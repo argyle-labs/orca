@@ -128,6 +128,8 @@ impl Backlog {
         let bytes = self.bytes.fetch_add(len, Ordering::Relaxed) + len;
         let plugin = self.plugin.fetch_add(len, Ordering::Relaxed) + len;
         let daemon = DAEMON_USED.fetch_add(len, Ordering::Relaxed) + len;
+        #[cfg(test)]
+        crate::signal_state_change();
         count <= MAX_BACKLOG
             && bytes <= self.max_bytes
             && plugin <= PLUGIN_BUDGET
@@ -139,6 +141,8 @@ impl Backlog {
         self.bytes.fetch_sub(len, Ordering::Relaxed);
         self.plugin.fetch_sub(len, Ordering::Relaxed);
         DAEMON_USED.fetch_sub(len, Ordering::Relaxed);
+        #[cfg(test)]
+        crate::signal_state_change();
     }
 }
 
@@ -147,6 +151,8 @@ impl Drop for Backlog {
         let bytes = *self.bytes.get_mut();
         self.plugin.fetch_sub(bytes, Ordering::Relaxed);
         DAEMON_USED.fetch_sub(bytes, Ordering::Relaxed);
+        #[cfg(test)]
+        crate::signal_state_change();
     }
 }
 
@@ -269,7 +275,7 @@ pub(crate) fn open(mut req: WsOpen, principal: &str) -> Result<WsChunk> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (in_tx, in_rx) = mpsc::unbounded_channel();
     let backlog = Arc::new(Backlog::new(max_message, budget));
-    let pump = cap_runtime().spawn(pump(ws, cmd_rx, in_tx, Arc::clone(&backlog)));
+    let pump = cap_runtime()?.spawn(pump(ws, cmd_rx, in_tx, Arc::clone(&backlog)));
     let session = Session {
         cmds: cmd_tx,
         inbound: Arc::new(tokio::sync::Mutex::new(in_rx)),
@@ -297,7 +303,7 @@ pub(crate) fn open(mut req: WsOpen, principal: &str) -> Result<WsChunk> {
     let done = REVOKE_DONE.with_borrow(Clone::clone);
     if let Some(url) = watch {
         let revoke = revoke_when_unmarked(principal.to_owned(), id, url, db_path);
-        cap_runtime().spawn(async move {
+        cap_runtime()?.spawn(async move {
             revoke.await;
             #[cfg(test)]
             if let Some(done) = done {
@@ -425,11 +431,19 @@ pub(crate) fn drop_sessions(principal: &str) {
         // A dropped command queue makes the pump send a close frame; abort it
         // if that does not finish in time.
         drop(cmds);
-        cap_runtime().spawn(async move {
-            if timeout(CLOSE_TIMEOUT, &mut pump).await.is_err() {
+        match cap_runtime() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    if timeout(CLOSE_TIMEOUT, &mut pump).await.is_err() {
+                        pump.abort();
+                    }
+                });
+            }
+            Err(e) => {
+                tracing::warn!("ws: aborting session pump without a close handshake: {e:#}");
                 pump.abort();
             }
-        });
+        }
     }
 }
 
@@ -456,7 +470,7 @@ impl IdleSession {
 pub(crate) fn insert_idle_session(principal: &str) -> IdleSession {
     let (cmds, cmd_rx) = mpsc::unbounded_channel();
     let (_, in_rx) = mpsc::unbounded_channel();
-    let pump = cap_runtime().spawn(std::future::pending());
+    let pump = cap_runtime().unwrap().spawn(std::future::pending());
     let mut table = table();
     let owned = table.entry(principal.to_owned()).or_default();
     owned.next += 1;
@@ -618,68 +632,99 @@ fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
     rustls::crypto::ring::default_provider().signature_verification_algorithms
 }
 
-/// Own one socket: run commands, queue inbound data. Pings are answered by
-/// tungstenite while the stream is polled; they never reach the plugin.
+enum Flow {
+    Continue,
+    Stop,
+}
+
+async fn run_cmd(
+    ws: &mut WebSocketStream<Box<dyn Io>>,
+    cmds: &mut mpsc::UnboundedReceiver<Cmd>,
+    inbound: &mpsc::UnboundedSender<Result<WsChunk>>,
+    cmd: Option<Cmd>,
+) -> Flow {
+    use futures::SinkExt;
+    match cmd {
+        Some(Cmd::Send(msg, ack)) => {
+            if let Ok(sent) = timeout(WRITE_TIMEOUT, ws.send(msg)).await {
+                drop(ack.send(sent.map_err(|e| anyhow!("ws.send: {e}"))));
+                return Flow::Continue;
+            }
+            let ended = || anyhow!("ws.send: peer stalled for {WRITE_TIMEOUT:?}; session ended");
+            cmds.close();
+            drop(inbound.send(Err(ended())));
+            drop(ack.send(Err(ended())));
+            Flow::Stop
+        }
+        Some(Cmd::Close(code, ack)) => {
+            let frame = CloseFrame {
+                code: CloseCode::from(code),
+                reason: "".into(),
+            };
+            drop(timeout(CLOSE_TIMEOUT, ws.close(Some(frame))).await);
+            _ = ack.send(());
+            Flow::Stop
+        }
+        None => {
+            drop(timeout(CLOSE_TIMEOUT, ws.close(None)).await);
+            Flow::Stop
+        }
+    }
+}
+
+async fn run_frame(
+    ws: &mut WebSocketStream<Box<dyn Io>>,
+    inbound: &mpsc::UnboundedSender<Result<WsChunk>>,
+    backlog: &Backlog,
+    frame: Option<std::result::Result<Message, tokio_tungstenite::tungstenite::Error>>,
+) -> Flow {
+    let chunk = match frame {
+        Some(Ok(Message::Text(text))) => WsChunk::Text {
+            text: text.to_string(),
+        },
+        Some(Ok(Message::Binary(bytes))) => WsChunk::Binary {
+            bytes: Bytes::into(bytes),
+        },
+        Some(Ok(Message::Close(_))) => {
+            drop(timeout(CLOSE_TIMEOUT, ws.close(None)).await);
+            return Flow::Stop;
+        }
+        None => return Flow::Stop,
+        Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {
+            return Flow::Continue;
+        }
+        Some(Err(e)) => {
+            drop(inbound.send(Err(anyhow!("ws: connection dropped: {e}"))));
+            return Flow::Stop;
+        }
+    };
+    if !backlog.push(chunk_len(&chunk)) {
+        drop(inbound.send(Err(anyhow!(
+            "ws: plugin left over {MAX_BACKLOG} messages or {} bytes unread; session dropped",
+            backlog.max_bytes
+        ))));
+        return Flow::Stop;
+    }
+    if inbound.send(Ok(chunk)).is_err() {
+        return Flow::Stop;
+    }
+    Flow::Continue
+}
+
 async fn pump(
     mut ws: WebSocketStream<Box<dyn Io>>,
     mut cmds: mpsc::UnboundedReceiver<Cmd>,
     inbound: mpsc::UnboundedSender<Result<WsChunk>>,
     backlog: Arc<Backlog>,
 ) {
-    use futures::{SinkExt, StreamExt};
+    use futures::StreamExt;
     loop {
-        tokio::select! {
-            cmd = cmds.recv() => match cmd {
-                Some(Cmd::Send(msg, ack)) => if let Ok(sent) = timeout(WRITE_TIMEOUT, ws.send(msg)).await {
-                    _ = ack.send(sent.map_err(|e| anyhow!("ws.send: {e}")));
-                } else {
-                    let ended = || anyhow!("ws.send: peer stalled for {WRITE_TIMEOUT:?}; session ended");
-                    cmds.close();
-                    _ = inbound.send(Err(ended()));
-                    _ = ack.send(Err(ended()));
-                    return;
-                },
-                Some(Cmd::Close(code, ack)) => {
-                    let frame = CloseFrame {
-                        code: CloseCode::from(code),
-                        reason: "".into(),
-                    };
-                    _ = timeout(CLOSE_TIMEOUT, ws.close(Some(frame))).await;
-                    _ = ack.send(());
-                    return;
-                }
-                None => {
-                    _ = timeout(CLOSE_TIMEOUT, ws.close(None)).await;
-                    return;
-                }
-            },
-            frame = ws.next() => {
-                let chunk = match frame {
-                    Some(Ok(Message::Text(text))) => WsChunk::Text { text: text.to_string() },
-                    Some(Ok(Message::Binary(bytes))) => WsChunk::Binary { bytes: Bytes::into(bytes) },
-                    Some(Ok(Message::Close(_))) => {
-                        // Flushes the queued close reply.
-                        _ = timeout(CLOSE_TIMEOUT, ws.close(None)).await;
-                        return;
-                    }
-                    None => return,
-                    Some(Ok(_)) => continue,
-                    Some(Err(e)) => {
-                        _ = inbound.send(Err(anyhow!("ws: connection dropped: {e}")));
-                        return;
-                    }
-                };
-                if !backlog.push(chunk_len(&chunk)) {
-                    _ = inbound.send(Err(anyhow!(
-                        "ws: plugin left over {MAX_BACKLOG} messages or {} bytes unread; session dropped",
-                        backlog.max_bytes
-                    )));
-                    return;
-                }
-                if inbound.send(Ok(chunk)).is_err() {
-                    return;
-                }
-            }
+        let flow = tokio::select! {
+            cmd = cmds.recv() => run_cmd(&mut ws, &mut cmds, &inbound, cmd).await,
+            frame = ws.next() => run_frame(&mut ws, &inbound, &backlog, frame).await,
+        };
+        if matches!(flow, Flow::Stop) {
+            return;
         }
     }
 }
@@ -729,23 +774,30 @@ mod tests {
                 loop {
                     let (tcp, _) = listener.accept().await.unwrap();
                     let (tx, acceptor) = (tx.clone(), acceptor.clone());
-                    tokio::spawn(async move {
-                        let io: Box<dyn Io> = match acceptor {
-                            Some(acceptor) => match acceptor.accept(tcp).await {
-                                Ok(stream) => Box::new(stream),
-                                Err(_) => return,
-                            },
-                            None => Box::new(tcp),
-                        };
-                        if let Ok(ws) = tokio_tungstenite::accept_async(io).await {
-                            run_peer(ws, peer, tx).await;
-                        }
-                    });
+                    tokio::spawn(accept_peer(tcp, acceptor, peer, tx));
                 }
             });
         });
         let scheme = if tls { "wss" } else { "ws" };
         (format!("{scheme}://{addr}/"), rx)
+    }
+
+    async fn accept_peer(
+        tcp: tokio::net::TcpStream,
+        acceptor: Option<tokio_rustls::TlsAcceptor>,
+        peer: Peer,
+        tx: std::sync::mpsc::Sender<Option<u16>>,
+    ) {
+        let io: Box<dyn Io> = match acceptor {
+            Some(acceptor) => match acceptor.accept(tcp).await {
+                Ok(stream) => Box::new(stream),
+                Err(_) => return,
+            },
+            None => Box::new(tcp),
+        };
+        if let Ok(ws) = tokio_tungstenite::accept_async(io).await {
+            run_peer(ws, peer, tx).await;
+        }
     }
 
     fn server(peer: Peer) -> (String, std::sync::mpsc::Receiver<Option<u16>>) {
@@ -817,17 +869,18 @@ mod tests {
                 (_, msg @ (Message::Text(_) | Message::Binary(_))) => {
                     ws.send(msg).await.unwrap();
                 }
-                _ => {}
+                (_, Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
             }
         }
     }
 
     fn open(url: &str, principal: &str) -> u64 {
         let reply = handle_cap_full("ws.open", json!({"url": url}), principal).unwrap();
-        match serde_json::from_value(reply).unwrap() {
-            WsChunk::Open { session } => session,
-            other => panic!("expected Open, got {other:?}"),
-        }
+        let chunk: WsChunk = serde_json::from_value(reply).unwrap();
+        let WsChunk::Open { session } = chunk else {
+            panic!("expected Open, got {chunk:?}");
+        };
+        session
     }
 
     fn recv(session: u64, principal: &str) -> Result<Value> {
@@ -969,18 +1022,6 @@ mod tests {
         assert_eq!(session_count("ws-quiet"), 1);
     }
 
-    fn poll_until(mut done: impl FnMut() -> bool) {
-        let budget = Duration::from_secs(5);
-        let deadline = Instant::now() + budget;
-        while !done() {
-            assert!(
-                Instant::now() < deadline,
-                "condition not met within {budget:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     fn backlog_overflowed(principal: &str, session: u64) -> bool {
         with_session(principal, session, "test", |s| {
             let b = &s.backlog;
@@ -1008,7 +1049,7 @@ mod tests {
             size: 1,
         });
         let s = open(&url, "ws-flood-count");
-        poll_until(|| backlog_overflowed("ws-flood-count", s));
+        crate::wait_until(|| backlog_overflowed("ws-flood-count", s));
         let err = recv_until_error(s, "ws-flood-count");
         assert!(err.contains("unread"), "got: {err}");
         assert_eq!(session_count("ws-flood-count"), 0);
@@ -1021,7 +1062,7 @@ mod tests {
             size: 200_000,
         });
         let s = open(&url, "ws-flood-bytes");
-        poll_until(|| backlog_overflowed("ws-flood-bytes", s));
+        crate::wait_until(|| backlog_overflowed("ws-flood-bytes", s));
         let err = recv_until_error(s, "ws-flood-bytes");
         assert!(err.contains("unread"), "got: {err}");
     }
@@ -1085,7 +1126,7 @@ mod tests {
         let (url, _closed) = server(Peer::Flood { count, size });
         let before = budget_used(principal);
         let s = open(&url, principal);
-        poll_until(|| budget_used(principal) >= before + count * size);
+        crate::wait_until(|| budget_used(principal) >= before + count * size);
         s
     }
 
@@ -1124,11 +1165,7 @@ mod tests {
 
         let s = open_flooded(35, 200_000, p);
         handle_cap_full("ws.close", json!({"session": s}), p).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while budget_used(p) > 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(budget_used(p), 0);
+        crate::wait_until(|| budget_used(p) == 0);
         open(&url, p);
     }
 

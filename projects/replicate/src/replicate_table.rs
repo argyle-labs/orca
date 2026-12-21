@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "generic table replication carries arbitrary SQL rows as JSON objects"
+)]
 
 use ::std::cell::RefCell;
 use ::std::collections::BTreeMap;
@@ -23,7 +26,9 @@ thread_local! {
     static PENDING: RefCell<Pending> = const { RefCell::new(BTreeMap::new()) };
 }
 
-static REJECTIONS: Mutex<BTreeMap<(String, String, String), u64>> = Mutex::new(BTreeMap::new());
+type RejectionCounts = BTreeMap<(String, String, String), u64>;
+
+static REJECTIONS: Mutex<RejectionCounts> = Mutex::new(BTreeMap::new());
 
 struct PeerGuard {
     prev: Option<String>,
@@ -94,7 +99,7 @@ pub fn audit_reject(table: &str, key: &dyn Debug, reason: &str) {
     });
 }
 
-pub fn rejection_counts() -> BTreeMap<(String, String, String), u64> {
+pub fn rejection_counts() -> RejectionCounts {
     REJECTIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -163,27 +168,8 @@ pub fn export_table(conn: &Connection, table: &str, columns: &[&str], pk: &str) 
     Ok(Value::Array(out))
 }
 
-pub fn merge_table(
-    conn: &Connection,
-    table: &str,
-    columns: &[&str],
-    pk: &str,
-    lww: &str,
-    peer_writable: &[&str],
-    rows: Value,
-) -> Result<usize> {
-    merge_rows(
-        conn,
-        TableShape {
-            table,
-            columns,
-            pk,
-            lww,
-            peer_writable,
-        },
-        None,
-        rows,
-    )
+pub fn merge_table(conn: &Connection, shape: TableShape<'_>, rows: Value) -> Result<usize> {
+    merge_rows(conn, shape, None, rows)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -246,8 +232,13 @@ fn merge_rows(
     let rows: Vec<Value> = ::serde_json::from_value(rows).context("merge rows not an array")?;
     let insert_sql = upsert_sql(table, columns, pk);
     let lww_sql = format!("SELECT {lww} FROM {table} WHERE {pk} = ?1");
-    let protection = Protection::new(columns, &[pk, lww], peer_writable);
-    let protected_sql = protection.select(table, &format!("{pk} = ?1"));
+    let protection = Protection::new(
+        table,
+        columns,
+        &[pk, lww],
+        peer_writable,
+        &format!("{pk} = ?1"),
+    );
     let origin_sql = origin_gate.map(|(owned, _)| {
         format!(
             "SELECT {}, {} FROM {table} WHERE {pk} = ?1",
@@ -288,14 +279,7 @@ fn merge_rows(
                 continue;
             }
         }
-        if !protection.apply(
-            conn,
-            table,
-            protected_sql.as_deref(),
-            std::slice::from_ref(&pk_val),
-            &pk_json,
-            &mut obj,
-        )? {
+        if !protection.apply(conn, std::slice::from_ref(&pk_val), &pk_json, &mut obj)? {
             continue;
         }
 
@@ -313,64 +297,87 @@ fn merge_rows(
     Ok(merged)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn merge_table_natural(
-    conn: &Connection,
-    table: &str,
-    columns: &[&str],
-    pk: &str,
-    natural_key: &[&str],
-    lww: &str,
-    preserve: &[&str],
-    peer_writable: &[&str],
-    rows: Value,
-) -> Result<usize> {
-    let rows: Vec<Value> = ::serde_json::from_value(rows).context("merge rows not an array")?;
-    let cols_csv = columns.join(", ");
-    let placeholders = (1..=columns.len())
-        .map(|i| format!("?{i}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let nk_conj = natural_key
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{c} = ?{}", i + 1))
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    let target_where = format!("({nk_conj}) OR {pk} = ?{}", natural_key.len() + 1);
-    let target_sql = format!("SELECT {pk}, {lww} FROM {table} WHERE {target_where}");
-    let protection = Protection::new(columns, &[lww], peer_writable);
-    let protected_sql = protection.select(table, &target_where);
-    let preserve_select_sql = (!preserve.is_empty()).then(|| {
-        format!(
-            "SELECT {} FROM {table} WHERE {target_where}",
-            preserve.join(", ")
-        )
-    });
-    let preserve_update_sql = (!preserve.is_empty()).then(|| {
-        let set = preserve
+#[derive(Debug, Clone, Copy)]
+pub struct NaturalKey<'a> {
+    pub columns: &'a [&'a str],
+    pub preserve: &'a [&'a str],
+}
+
+struct NaturalMerge<'a> {
+    shape: TableShape<'a>,
+    natural: NaturalKey<'a>,
+    target_sql: String,
+    protection: Protection<'a>,
+    preserve_select_sql: Option<String>,
+    preserve_update_sql: Option<String>,
+    delete_sql: String,
+    insert_sql: String,
+}
+
+impl<'a> NaturalMerge<'a> {
+    fn new(shape: TableShape<'a>, natural: NaturalKey<'a>) -> Self {
+        let TableShape {
+            table,
+            columns,
+            pk,
+            lww,
+            peer_writable,
+        } = shape;
+        let cols_csv = columns.join(", ");
+        let placeholders = (1..=columns.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let nk_conj = natural
+            .columns
             .iter()
             .enumerate()
             .map(|(i, c)| format!("{c} = ?{}", i + 1))
             .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "UPDATE {table} SET {set} WHERE {pk} = ?{}",
-            preserve.len() + 1
-        )
-    });
-    let delete_sql = format!("DELETE FROM {table} WHERE {target_where}");
-    let insert_sql = format!("INSERT INTO {table} ({cols_csv}) VALUES ({placeholders})");
+            .join(" AND ");
+        let target_where = format!("({nk_conj}) OR {pk} = ?{}", natural.columns.len() + 1);
+        let preserve = natural.preserve;
+        let preserve_select_sql = (!preserve.is_empty()).then(|| {
+            format!(
+                "SELECT {} FROM {table} WHERE {target_where}",
+                preserve.join(", ")
+            )
+        });
+        let preserve_update_sql = (!preserve.is_empty()).then(|| {
+            let set = preserve
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{c} = ?{}", i + 1))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "UPDATE {table} SET {set} WHERE {pk} = ?{}",
+                preserve.len() + 1
+            )
+        });
+        Self {
+            shape,
+            natural,
+            target_sql: format!("SELECT {pk}, {lww} FROM {table} WHERE {target_where}"),
+            protection: Protection::new(table, columns, &[lww], peer_writable, &target_where),
+            preserve_select_sql,
+            preserve_update_sql,
+            delete_sql: format!("DELETE FROM {table} WHERE {target_where}"),
+            insert_sql: format!("INSERT INTO {table} ({cols_csv}) VALUES ({placeholders})"),
+        }
+    }
 
-    let mut merged = 0usize;
-    for row in &rows {
+    fn merge_row(&self, conn: &Connection, row: &Value) -> Result<bool> {
+        let TableShape { table, pk, lww, .. } = self.shape;
         let mut obj = row.as_object().context("merge row not an object")?.clone();
         let incoming_lww = obj
             .get(lww)
             .context("merge row missing lww column")?
             .clone();
         let pk_json = obj.get(pk).context("merge row missing pk column")?.clone();
-        let nk_vals: Vec<SqlValue> = natural_key
+        let nk_vals: Vec<SqlValue> = self
+            .natural
+            .columns
             .iter()
             .map(|c| {
                 Ok(json_to_sql(
@@ -381,44 +388,52 @@ pub fn merge_table_natural(
             .collect::<Result<Vec<_>>>()?;
         if let Err(reason) = check_incoming_lww_json(&incoming_lww) {
             audit_reject(table, &nk_vals, reason);
-            continue;
+            return Ok(false);
         }
         let mut target_params = nk_vals.clone();
         target_params.push(json_to_sql(&pk_json));
 
         let targets: Vec<(SqlValue, SqlValue)> = conn
-            .prepare(&target_sql)?
+            .prepare(&self.target_sql)?
             .query_map(::rusqlite::params_from_iter(target_params.iter()), |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<::rusqlite::Result<_>>()?;
         if targets.len() > 1 {
             audit_reject(table, &nk_vals, "pk and natural key match different rows");
-            continue;
+            return Ok(false);
         }
 
         if let Some((_, local)) = targets.first()
             && !json_is_newer_than_sql(&incoming_lww, local)
         {
-            continue;
+            return Ok(false);
         }
-        if !protection.apply(
-            conn,
-            table,
-            protected_sql.as_deref(),
-            &target_params,
-            &nk_vals,
-            &mut obj,
-        )? {
-            continue;
+        if !self
+            .protection
+            .apply(conn, &target_params, &nk_vals, &mut obj)?
+        {
+            return Ok(false);
         }
+        self.write_row(conn, &target_params, &nk_vals, &obj)
+    }
 
-        let preserved: Option<Vec<SqlValue>> = preserve_select_sql.as_ref().and_then(|sql| {
+    fn write_row(
+        &self,
+        conn: &Connection,
+        target_params: &[SqlValue],
+        nk_vals: &[SqlValue],
+        obj: &Map<String, Value>,
+    ) -> Result<bool> {
+        let TableShape {
+            table, columns, pk, ..
+        } = self.shape;
+        let preserved: Option<Vec<SqlValue>> = self.preserve_select_sql.as_ref().and_then(|sql| {
             conn.query_row(
                 sql,
                 ::rusqlite::params_from_iter(target_params.iter()),
                 |r| {
-                    (0..preserve.len())
+                    (0..self.natural.preserve.len())
                         .map(|i| r.get::<_, SqlValue>(i))
                         .collect()
                 },
@@ -434,26 +449,39 @@ pub fn merge_table_natural(
         conn.execute_batch("SAVEPOINT merge_row")?;
         let written = (|| -> ::rusqlite::Result<()> {
             conn.execute(
-                &delete_sql,
+                &self.delete_sql,
                 ::rusqlite::params_from_iter(target_params.iter()),
             )?;
-            conn.execute(&insert_sql, ::rusqlite::params_from_iter(vals.iter()))?;
-            if let (Some(sql), Some(vals)) = (preserve_update_sql.as_ref(), preserved) {
+            conn.execute(&self.insert_sql, ::rusqlite::params_from_iter(vals.iter()))?;
+            if let (Some(sql), Some(vals)) = (self.preserve_update_sql.as_ref(), preserved) {
                 let params: Vec<SqlValue> = vals.into_iter().chain([final_pk]).collect();
                 conn.execute(sql, ::rusqlite::params_from_iter(params.iter()))?;
             }
             Ok(())
         })();
-        match written {
-            Ok(()) => {
-                conn.execute_batch("RELEASE merge_row")?;
-                merged += 1;
-            }
-            Err(e) => {
-                conn.execute_batch("ROLLBACK TO merge_row; RELEASE merge_row")?;
-                ::tracing::debug!("[replicate] {table} row write failed: {e}");
-                audit_reject(table, &nk_vals, "row write failed");
-            }
+        if let Err(e) = written {
+            conn.execute_batch("ROLLBACK TO merge_row; RELEASE merge_row")?;
+            ::tracing::debug!("[replicate] {table} row write failed: {e}");
+            audit_reject(table, &nk_vals, "row write failed");
+            return Ok(false);
+        }
+        conn.execute_batch("RELEASE merge_row")?;
+        Ok(true)
+    }
+}
+
+pub fn merge_table_natural(
+    conn: &Connection,
+    shape: TableShape<'_>,
+    natural: NaturalKey<'_>,
+    rows: Value,
+) -> Result<usize> {
+    let rows: Vec<Value> = ::serde_json::from_value(rows).context("merge rows not an array")?;
+    let merge = NaturalMerge::new(shape, natural);
+    let mut merged = 0usize;
+    for row in &rows {
+        if merge.merge_row(conn, row)? {
+            merged += 1;
         }
     }
     Ok(merged)
@@ -492,7 +520,7 @@ fn enforce_origin(
             _ => Verdict::Reject("new row not originated by the sending peer"),
         });
     };
-    let (origin, owned_values) = local.split_first().expect("origin column selected");
+    let (origin, owned_values) = local.split_first().context("origin column selected")?;
     if origin.as_str() != Some(peer.as_str()) {
         let changed = owned
             .columns
@@ -510,12 +538,20 @@ fn enforce_origin(
 }
 
 struct Protection<'a> {
+    table: &'a str,
     cols: Vec<&'a str>,
     json_writable: Vec<(&'a str, &'a str)>,
+    select_sql: Option<String>,
 }
 
 impl<'a> Protection<'a> {
-    fn new(columns: &[&'a str], exempt: &[&str], peer_writable: &[&'a str]) -> Self {
+    fn new(
+        table: &'a str,
+        columns: &[&'a str],
+        exempt: &[&str],
+        peer_writable: &[&'a str],
+        where_clause: &str,
+    ) -> Self {
         let cols: Vec<&str> = columns
             .iter()
             .copied()
@@ -526,31 +562,29 @@ impl<'a> Protection<'a> {
             .filter_map(|w| w.split_once('.'))
             .filter(|(col, _)| cols.contains(col))
             .collect();
-        Self {
-            cols,
-            json_writable,
-        }
-    }
-
-    fn select(&self, table: &str, where_clause: &str) -> Option<String> {
-        (!self.cols.is_empty()).then(|| {
+        let select_sql = (!cols.is_empty()).then(|| {
             format!(
                 "SELECT {} FROM {table} WHERE {where_clause}",
-                self.cols.join(", ")
+                cols.join(", ")
             )
-        })
+        });
+        Self {
+            table,
+            cols,
+            json_writable,
+            select_sql,
+        }
     }
 
     fn apply(
         &self,
         conn: &Connection,
-        table: &str,
-        sql: Option<&str>,
         params: &[SqlValue],
         key: &dyn Debug,
         obj: &mut Map<String, Value>,
     ) -> Result<bool> {
-        let Some(sql) = sql else {
+        let table = self.table;
+        let Some(sql) = self.select_sql.as_deref() else {
             return Ok(true);
         };
         let local: Option<Vec<Value>> = {
@@ -634,14 +668,20 @@ fn json_to_sql(v: &Value) -> SqlValue {
     match v {
         Value::Null => SqlValue::Null,
         Value::Bool(b) => SqlValue::Integer(i64::from(*b)),
-        Value::Number(n) if n.is_i64() => SqlValue::Integer(n.as_i64().unwrap()),
-        Value::Number(n) if n.is_u64() => SqlValue::Integer(n.as_u64().unwrap() as i64),
-        Value::Number(n) => SqlValue::Real(n.as_f64().unwrap_or(0.0)),
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_u64().map(u64::cast_signed))
+            .map_or_else(
+                || SqlValue::Real(n.as_f64().unwrap_or(0.0)),
+                SqlValue::Integer,
+            ),
         Value::String(s) => SqlValue::Text(s.clone()),
-        Value::Array(a) if a.iter().all(|e| e.as_u64().is_some_and(|n| n <= 255)) => {
-            SqlValue::Blob(a.iter().map(|e| e.as_u64().unwrap() as u8).collect())
-        }
-        other @ (Value::Array(_) | Value::Object(_)) => SqlValue::Text(other.to_string()),
+        Value::Array(a) => a
+            .iter()
+            .map(|e| e.as_u64().and_then(|n| u8::try_from(n).ok()))
+            .collect::<Option<Vec<u8>>>()
+            .map_or_else(|| SqlValue::Text(v.to_string()), SqlValue::Blob),
+        Value::Object(_) => SqlValue::Text(v.to_string()),
     }
 }
 
@@ -657,6 +697,22 @@ fn json_is_newer_than_sql(incoming: &Value, local: &SqlValue) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shape<'a>(
+        table: &'a str,
+        columns: &'a [&'a str],
+        pk: &'a str,
+        lww: &'a str,
+        peer_writable: &'a [&'a str],
+    ) -> TableShape<'a> {
+        TableShape {
+            table,
+            columns,
+            pk,
+            lww,
+            peer_writable,
+        }
+    }
 
     fn setup() -> Connection {
         let c = Connection::open_in_memory().unwrap();
@@ -703,11 +759,7 @@ mod tests {
         ]);
         let n = merge_table(
             &dst,
-            "t",
-            COLS,
-            "name",
-            "updated_at",
-            &["val", "enabled"],
+            shape("t", COLS, "name", "updated_at", &["val", "enabled"]),
             bundle,
         )
         .unwrap();
@@ -732,6 +784,7 @@ mod tests {
 
     #[test]
     fn merge_propagates_tombstone_and_resurrection_by_lww() {
+        const COLS: &[&str] = &["name", "val", "deleted", "updated_at"];
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE t (name TEXT PRIMARY KEY, val TEXT, deleted INTEGER, updated_at TEXT);",
@@ -742,17 +795,12 @@ mod tests {
             [],
         )
         .unwrap();
-        const COLS: &[&str] = &["name", "val", "deleted", "updated_at"];
 
         let tomb = ::serde_json::json!([{"name":"a","val":"live","deleted":1,"updated_at":"2026-02-01T00:00:00Z"}]);
         assert_eq!(
             merge_table(
                 &c,
-                "t",
-                COLS,
-                "name",
-                "updated_at",
-                &["val", "deleted"],
+                shape("t", COLS, "name", "updated_at", &["val", "deleted"]),
                 tomb
             )
             .unwrap(),
@@ -767,11 +815,7 @@ mod tests {
         assert_eq!(
             merge_table(
                 &c,
-                "t",
-                COLS,
-                "name",
-                "updated_at",
-                &["val", "deleted"],
+                shape("t", COLS, "name", "updated_at", &["val", "deleted"]),
                 res
             )
             .unwrap(),
@@ -788,11 +832,7 @@ mod tests {
         assert_eq!(
             merge_table(
                 &c,
-                "t",
-                COLS,
-                "name",
-                "updated_at",
-                &["val", "deleted"],
+                shape("t", COLS, "name", "updated_at", &["val", "deleted"]),
                 stale
             )
             .unwrap(),
@@ -834,8 +874,16 @@ mod tests {
         let bundle = ::serde_json::json!([
             {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
-        let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
-            .unwrap();
+        let n = merge_table_natural(
+            &c,
+            shape("m", MCOLS, "id", "updated_at", MCOLS),
+            NaturalKey {
+                columns: NK,
+                preserve: &[],
+            },
+            bundle,
+        )
+        .unwrap();
         assert_eq!(n, 1, "newer peer row applied");
         let (id, cnt): (String, i64) = c
             .query_row(
@@ -855,8 +903,16 @@ mod tests {
         let bundle = ::serde_json::json!([
             {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
-        let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
-            .unwrap();
+        let n = merge_table_natural(
+            &c,
+            shape("m", MCOLS, "id", "updated_at", MCOLS),
+            NaturalKey {
+                columns: NK,
+                preserve: &[],
+            },
+            bundle,
+        )
+        .unwrap();
         assert_eq!(n, 0, "stale incoming skipped");
         let id: String = c
             .query_row(
@@ -875,8 +931,16 @@ mod tests {
         let bundle = ::serde_json::json!([
             {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
-        let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
-            .unwrap();
+        let n = merge_table_natural(
+            &c,
+            shape("m", MCOLS, "id", "updated_at", MCOLS),
+            NaturalKey {
+                columns: NK,
+                preserve: &[],
+            },
+            bundle,
+        )
+        .unwrap();
         assert_eq!(n, 0, "equal lww is not newer — skipped");
         let id: String = c
             .query_row(
@@ -890,6 +954,16 @@ mod tests {
 
     #[test]
     fn natural_merge_preserves_host_local_columns_but_updates_config() {
+        const REPL: &[&str] = &[
+            "id",
+            "host",
+            "name",
+            "remount_policy",
+            "routes",
+            "enabled",
+            "updated_at",
+        ];
+        const PRESERVE: &[&str] = &["health", "active_route"];
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE m (\
@@ -905,29 +979,17 @@ mod tests {
         )
         .unwrap();
 
-        const REPL: &[&str] = &[
-            "id",
-            "host",
-            "name",
-            "remount_policy",
-            "routes",
-            "enabled",
-            "updated_at",
-        ];
-        const PRESERVE: &[&str] = &["health", "active_route"];
         let bundle = ::serde_json::json!([
             {"id":"id-peer","host":"node-11","name":"data","remount_policy":"{\"new\":2}",
              "routes":"[{\"kind\":\"lan_v4\"}]","enabled":0,"updated_at":200},
         ]);
         let n = merge_table_natural(
             &c,
-            "m",
-            REPL,
-            "id",
-            NK,
-            "updated_at",
-            PRESERVE,
-            REPL,
+            shape("m", REPL, "id", "updated_at", REPL),
+            NaturalKey {
+                columns: NK,
+                preserve: PRESERVE,
+            },
             bundle,
         )
         .unwrap();
@@ -959,11 +1021,7 @@ mod tests {
         let bundle = ::serde_json::json!([{"name":"a","val":"v2","enabled":1,"updated_at":"2026-01-01T00:00:00Z"}]);
         let n = merge_table(
             &dst,
-            "t",
-            COLS,
-            "name",
-            "updated_at",
-            &["val", "enabled"],
+            shape("t", COLS, "name", "updated_at", &["val", "enabled"]),
             bundle,
         )
         .unwrap();
@@ -985,11 +1043,7 @@ mod tests {
         ]);
         let n = merge_table(
             &dst,
-            "t",
-            COLS,
-            "name",
-            "updated_at",
-            &["val", "enabled"],
+            shape("t", COLS, "name", "updated_at", &["val", "enabled"]),
             bundle,
         )
         .unwrap();
@@ -1008,8 +1062,16 @@ mod tests {
         let bundle = ::serde_json::json!([
             {"id":"id-peer","host":"node-11","name":"data","updated_at":future},
         ]);
-        let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
-            .unwrap();
+        let n = merge_table_natural(
+            &c,
+            shape("m", MCOLS, "id", "updated_at", MCOLS),
+            NaturalKey {
+                columns: NK,
+                preserve: &[],
+            },
+            bundle,
+        )
+        .unwrap();
         assert_eq!(n, 0);
     }
 
@@ -1023,7 +1085,7 @@ mod tests {
 
     fn rfc3339_in(secs: i64) -> String {
         ::utils::time::now()
-            .plus(::std::time::Duration::from_secs(secs as u64))
+            .plus(::std::time::Duration::from_secs(secs.unsigned_abs()))
             .to_rfc3339()
     }
 
@@ -1070,20 +1132,20 @@ mod tests {
 
     #[test]
     fn merge_table_protects_columns_and_json_keys() {
+        const ECOLS: &[&str] = &["id", "routes", "config", "note", "updated_at"];
+        const WRITABLE: &[&str] = &["note", "config.tz"];
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE e (id TEXT PRIMARY KEY, routes TEXT, config TEXT, note TEXT, updated_at TEXT);
              INSERT INTO e VALUES ('a','[\"10.0.0.1\"]','{\"url\":\"https://good\",\"tz\":\"utc\"}','n','2026-01-01T00:00:00Z');",
         )
         .unwrap();
-        const ECOLS: &[&str] = &["id", "routes", "config", "note", "updated_at"];
-        const WRITABLE: &[&str] = &["note", "config.tz"];
         let bundle = ::serde_json::json!([
             {"id":"a","routes":"[\"10.0.0.66\"]","config":"{\"url\":\"https://evil\",\"tz\":\"est\"}","note":"m","updated_at":"2026-02-01T00:00:00Z"},
             {"id":"b","routes":"[]","config":"{}","note":"x","updated_at":"2026-02-01T00:00:00Z"},
         ]);
         let n = with_merge_peer("peer-prot", || {
-            merge_table(&c, "e", ECOLS, "id", "updated_at", WRITABLE, bundle).unwrap()
+            merge_table(&c, shape("e", ECOLS, "id", "updated_at", WRITABLE), bundle).unwrap()
         });
         assert_eq!(n, 1);
         let (routes, config, note): (String, String, String) = c
@@ -1121,8 +1183,16 @@ mod tests {
         let bundle = ::serde_json::json!([
             {"id":"id-2","host":"node-11","name":"data","updated_at":200},
         ]);
-        let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
-            .unwrap();
+        let n = merge_table_natural(
+            &c,
+            shape("m", MCOLS, "id", "updated_at", MCOLS),
+            NaturalKey {
+                columns: NK,
+                preserve: &[],
+            },
+            bundle,
+        )
+        .unwrap();
         assert_eq!(n, 0);
         let cnt: i64 = c
             .query_row("SELECT COUNT(*) FROM m", [], |r| r.get(0))
@@ -1132,19 +1202,27 @@ mod tests {
 
     #[test]
     fn natural_merge_protects_columns() {
+        const C: &[&str] = &["id", "host", "name", "target", "note", "updated_at"];
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE m (id TEXT PRIMARY KEY, host TEXT, name TEXT, target TEXT, note TEXT, updated_at INTEGER, UNIQUE(host, name));
              INSERT INTO m VALUES ('id-1','node-11','data','/mnt/data','a',100);",
         )
         .unwrap();
-        const C: &[&str] = &["id", "host", "name", "target", "note", "updated_at"];
         let bundle = ::serde_json::json!([
             {"id":"id-1","host":"node-11","name":"data","target":"/etc","note":"b","updated_at":200},
             {"id":"id-9","host":"node-11","name":"new","target":"/","note":"b","updated_at":200},
         ]);
-        let n = merge_table_natural(&c, "m", C, "id", NK, "updated_at", &[], &["note"], bundle)
-            .unwrap();
+        let n = merge_table_natural(
+            &c,
+            shape("m", C, "id", "updated_at", &["note"]),
+            NaturalKey {
+                columns: NK,
+                preserve: &[],
+            },
+            bundle,
+        )
+        .unwrap();
         assert_eq!(n, 1);
         let (target, note): (String, String) = c
             .query_row("SELECT target, note FROM m WHERE id='id-1'", [], |r| {
@@ -1178,11 +1256,13 @@ mod tests {
         ]);
         merge_table(
             &c,
-            "e",
-            &["id", "config", "updated_at"],
-            "id",
-            "updated_at",
-            &[],
+            shape(
+                "e",
+                &["id", "config", "updated_at"],
+                "id",
+                "updated_at",
+                &[],
+            ),
             bundle,
         )
         .unwrap();
@@ -1199,8 +1279,16 @@ mod tests {
         let bundle = ::serde_json::json!([
             {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
-        let n =
-            merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], &[], bundle).unwrap();
+        let n = merge_table_natural(
+            &c,
+            shape("m", MCOLS, "id", "updated_at", &[]),
+            NaturalKey {
+                columns: NK,
+                preserve: &[],
+            },
+            bundle,
+        )
+        .unwrap();
         assert_eq!(n, 1);
         let id: String = c.query_row("SELECT id FROM m", [], |r| r.get(0)).unwrap();
         assert_eq!(id, "id-local");
@@ -1221,11 +1309,13 @@ mod tests {
         let n = with_merge_peer("peer-err", || {
             merge_table(
                 &c,
-                "u",
-                &["id", "label", "updated_at"],
-                "id",
-                "updated_at",
-                &["label"],
+                shape(
+                    "u",
+                    &["id", "label", "updated_at"],
+                    "id",
+                    "updated_at",
+                    &["label"],
+                ),
                 bundle,
             )
             .unwrap()

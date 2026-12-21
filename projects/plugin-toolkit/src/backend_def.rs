@@ -25,8 +25,8 @@ pub fn schemas_json(namespace: &str, tables: Vec<crate::abi::TableDef>) -> Strin
 }
 
 #[must_use]
-pub fn backends_json(defs: Vec<crate::abi::BackendDef>) -> String {
-    sj::to_string(&defs).unwrap_or_else(|_| "[]".to_owned())
+pub fn backends_json(defs: &[crate::abi::BackendDef]) -> String {
+    sj::to_string(defs).unwrap_or_else(|_| "[]".to_owned())
 }
 
 /// Derive a [`BackendDef`](crate::abi::BackendDef) from a live media backend.
@@ -438,23 +438,27 @@ mod tests {
 
     #[test]
     fn schemas_json_serializes_a_declaration_the_daemon_parses() {
-        use crate::abi::{ColumnDef, TableDef};
+        use crate::abi::{ColumnConstraints, ColumnDef, TableDef};
         let table = TableDef {
             table: "deploy_target".to_owned(),
             columns: vec![
                 ColumnDef {
                     name: "id".to_owned(),
                     sql_type: "TEXT".to_owned(),
-                    not_null: true,
-                    primary_key: true,
+                    constraints: ColumnConstraints {
+                        not_null: true,
+                        primary_key: true,
+                    },
                     default: None,
                     secret: false,
                 },
                 ColumnDef {
                     name: "cores".to_owned(),
                     sql_type: "INTEGER".to_owned(),
-                    not_null: true,
-                    primary_key: false,
+                    constraints: ColumnConstraints {
+                        not_null: true,
+                        primary_key: false,
+                    },
                     default: Some("1".to_owned()),
                     secret: false,
                 },
@@ -469,7 +473,7 @@ mod tests {
         assert_eq!(decl.tables.len(), 1);
         assert_eq!(decl.tables[0].table, "deploy_target");
         assert_eq!(decl.tables[0].columns.len(), 2);
-        assert!(decl.tables[0].columns[0].primary_key);
+        assert!(decl.tables[0].columns[0].constraints.primary_key);
     }
 
     #[test]
@@ -513,7 +517,7 @@ mod tests {
             Box::pin(async { Ok(vec![]) })
         }
         fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, anyhow::Result<VerbOutcome>> {
-            Box::pin(async { unreachable!("not exercised by this test") })
+            Box::pin(async { anyhow::bail!("not exercised by this test") })
         }
     }
 
@@ -531,7 +535,7 @@ mod tests {
 
     #[test]
     fn unit_backends_json_wraps_the_def_in_a_one_element_array() {
-        let json = backends_json(vec![unit_backend_def(&DemoProvider, "demo.__unit")]);
+        let json = backends_json(&[unit_backend_def(&DemoProvider, "demo.__unit")]);
         assert!(json.starts_with('['));
         assert!(json.contains("\"domain\":\"unit\""));
         assert!(json.contains("\"name\":\"demo\""));
@@ -563,7 +567,7 @@ mod tests {
 
     #[test]
     fn topology_backends_json_wraps_the_def() {
-        let json = backends_json(vec![topology_backend_def("demo", "demo")]);
+        let json = backends_json(&[topology_backend_def("demo", "demo")]);
         assert!(json.starts_with('['));
         assert!(json.contains("\"domain\":\"topology\""));
         assert!(json.contains(&format!("\"{}\"", contract::topology::COLLECT_OP)));
@@ -586,7 +590,7 @@ mod tests {
 
     #[test]
     fn secrets_backends_json_wraps_the_def() {
-        let json = backends_json(vec![secrets_backend_def("onepassword", "op")]);
+        let json = backends_json(&[secrets_backend_def("onepassword", "op")]);
         assert!(json.contains("\"domain\":\"secrets_backend\""));
         assert!(json.contains("\"name\":\"onepassword\""));
         assert!(json.contains("\"invoke_prefix\":\"op\""));
@@ -602,7 +606,7 @@ mod tests {
             def.capabilities,
             vec![contract::service_identity::LIST_OP.to_owned()]
         );
-        let json = backends_json(vec![service_identity_backend_def("demo", "demo.__si")]);
+        let json = backends_json(&[service_identity_backend_def("demo", "demo.__si")]);
         assert!(json.contains("\"domain\":\"service_identity\""));
         assert!(json.contains("\"name\":\"demo\""));
     }
@@ -619,10 +623,7 @@ mod tests {
             def.capabilities,
             vec!["instances", "layout", "backup", "restore"]
         );
-        let json = backends_json(vec![backup_kind_backend_def(
-            "vm",
-            "proxmox.__backup_kind.vm",
-        )]);
+        let json = backends_json(&[backup_kind_backend_def("vm", "proxmox.__backup_kind.vm")]);
         assert!(json.contains("\"domain\":\"backup_kind\""));
         assert!(json.contains("\"kind\":\"vm\""));
     }
@@ -657,10 +658,7 @@ mod tests {
                 "backing_key",
             ]
         );
-        let json = backends_json(vec![backup_target_backend_def(
-            "nfs",
-            "core.__backup_target.nfs",
-        )]);
+        let json = backends_json(&[backup_target_backend_def("nfs", "core.__backup_target.nfs")]);
         assert!(json.contains("\"domain\":\"backup_target\""));
         assert!(json.contains("\"name\":\"nfs\""));
     }
@@ -712,7 +710,7 @@ mod tests {
         assert_eq!(def.default_source_port, Some(2049));
         assert_eq!(def.invoke_prefix, "nfs.__storage");
 
-        let json = backends_json(vec![storage_backend_def(&MockStorage, "nfs.__storage")]);
+        let json = backends_json(&[storage_backend_def(&MockStorage, "nfs.__storage")]);
         assert!(json.contains("\"domain\":\"storage\""));
         assert!(json.contains("\"kind\":\"network_share\""));
         assert!(json.contains("\"mount_style\":\"kernel_mount\""));
@@ -756,7 +754,7 @@ mod tests {
         assert_eq!(def.invoke_prefix, "abs.__service");
         assert!(def.backup_include.is_empty());
 
-        let json = backends_json(vec![service_backend_def(&MockService, "abs.__service")]);
+        let json = backends_json(&[service_backend_def(&MockService, "abs.__service")]);
         assert!(json.contains("\"domain\":\"service\""));
         assert!(json.contains("\"runtime\":\"docker,lxc\""));
     }
@@ -869,10 +867,7 @@ mod tests {
         assert_eq!(def.invoke_prefix, "dockge.__deploy.host-d");
         assert_eq!(def.capabilities, vec!["launch", "stop", "restart"]);
 
-        let json = backends_json(vec![deploy_backend_def(
-            &MockDeploy,
-            "dockge.__deploy.host-d",
-        )]);
+        let json = backends_json(&[deploy_backend_def(&MockDeploy, "dockge.__deploy.host-d")]);
         assert!(json.contains("\"domain\":\"deploy_target\""));
         assert!(json.contains("\"runtime\":\"docker\""));
     }
@@ -885,23 +880,15 @@ mod tests {
     // futures are ready immediately) so no runtime is nested inside the proxy's
     // `spawn_blocking`.
     #[cfg(feature = "in-process")]
-    #[test]
-    fn deploy_backend_def_registers_and_answers_through_dispatch() {
-        use crate::deploy_target::{
-            self, InvokeThunk, TargetId, dispatch_op, register_from_def,
-            target_by_triple as lookup_target,
-        };
-        use std::sync::Arc;
-
-        let def = deploy_backend_def(&MockDeploy, "dockge.__deploy.host-d");
-
-        // The deploy-target host thunk keeps a `String`/`DeployError` shape, so
-        // bridge it to the `Value`-based plugin-side `dispatch_op` (same as the
-        // loader does) — no wire change.
-        let thunk: InvokeThunk = Arc::new(|op: &str, args_json: String, _call| {
+    fn register_bridged(
+        def: &crate::abi::BackendDef,
+        target: std::sync::Arc<dyn DeployTarget + Send + Sync>,
+    ) {
+        use crate::deploy_target::{self, InvokeThunk, dispatch_op, register_from_def};
+        let thunk: InvokeThunk = std::sync::Arc::new(move |op: &str, args_json: String, _call| {
             let args =
                 sj::from_str(&args_json).map_err(|e| DeployError::Transport(format!("{e}")))?;
-            match futures_block(dispatch_op(&MockDeploy, op, args)) {
+            match futures_block(dispatch_op(target.as_ref(), op, args)) {
                 Ok(v) => sj::to_string(&v).map_err(|e| DeployError::Transport(format!("{e}"))),
                 Err(v) => Err(DeployError::Transport(match v {
                     sj::Value::String(s) => s,
@@ -913,18 +900,29 @@ mod tests {
                 })),
             }
         });
-
         register_from_def(
-            def.name.clone(),
-            &def.runtime,
-            &def.kind,
-            def.endpoint.clone(),
-            &def.capabilities,
-            def.provisioning.clone(),
-            def.data_roots.clone(),
+            deploy_target::BackendSpec {
+                host: def.name.clone(),
+                runtime: &def.runtime,
+                kind: &def.kind,
+                endpoint: def.endpoint.clone(),
+                capabilities: &def.capabilities,
+                provisioning: def.provisioning.clone(),
+                data_roots: def.data_roots.clone(),
+            },
             thunk,
         )
         .expect("register deploy target from def");
+    }
+
+    #[test]
+    fn deploy_backend_def_registers_and_answers_through_dispatch() {
+        use crate::deploy_target::{TargetId, target_by_triple as lookup_target};
+        use std::sync::Arc;
+
+        let def = deploy_backend_def(&MockDeploy, "dockge.__deploy.host-d");
+
+        register_bridged(&def, Arc::new(MockDeploy));
 
         let id = TargetId {
             host: "host-d".into(),
@@ -1015,7 +1013,7 @@ mod tests {
 
         // The typed profile survives the JSON round-trip the loader carries it
         // over — no opaque blob, no dropped fields.
-        let json = backends_json(vec![deploy_backend_def(&target, "proxmox.__deploy.host-e")]);
+        let json = backends_json(&[deploy_backend_def(&target, "proxmox.__deploy.host-e")]);
         assert!(json.contains("\"proxmox\""));
         assert!(json.contains("\"node\":\"pve\""));
         assert!(json.contains("\"cores\":4"));
@@ -1029,8 +1027,7 @@ mod tests {
     #[test]
     fn provisioning_survives_registration_and_reaches_launch() {
         use crate::deploy_target::{
-            self, InvokeThunk, ProvisioningConfig, TargetId, dispatch_op, register_from_def,
-            target_by_triple as lookup_target,
+            ProvisioningConfig, TargetId, target_by_triple as lookup_target,
         };
         use std::sync::Arc;
 
@@ -1041,36 +1038,12 @@ mod tests {
             "proxmox.__deploy.host-e",
         );
 
-        let thunk: InvokeThunk = Arc::new(|op: &str, args_json: String, _call| {
-            let target = MockProxmox {
+        register_bridged(
+            &def,
+            Arc::new(MockProxmox {
                 provisioning: sample_proxmox_provisioning(),
-            };
-            let args =
-                sj::from_str(&args_json).map_err(|e| DeployError::Transport(format!("{e}")))?;
-            match futures_block(dispatch_op(&target, op, args)) {
-                Ok(v) => sj::to_string(&v).map_err(|e| DeployError::Transport(format!("{e}"))),
-                Err(v) => Err(DeployError::Transport(match v {
-                    sj::Value::String(s) => s,
-                    other @ (sj::Value::Null
-                    | sj::Value::Bool(_)
-                    | sj::Value::Number(_)
-                    | sj::Value::Array(_)
-                    | sj::Value::Object(_)) => other.to_string(),
-                })),
-            }
-        });
-
-        register_from_def(
-            def.name.clone(),
-            &def.runtime,
-            &def.kind,
-            def.endpoint.clone(),
-            &def.capabilities,
-            def.provisioning.clone(),
-            def.data_roots.clone(),
-            thunk,
-        )
-        .expect("register proxmox deploy target from def");
+            }),
+        );
 
         let id = TargetId {
             host: "host-e".into(),
@@ -1096,19 +1069,10 @@ mod tests {
         assert!(deploy_target::deregister_target(&id));
     }
 
-    // Tokio-free executor for the dispatch thunk: the mock's futures are ready on
-    // first poll, so a trivial poll loop drives them without nesting a tokio
-    // runtime inside the proxy's `spawn_blocking` thread.
     #[cfg(feature = "in-process")]
     fn futures_block<F: Future>(fut: F) -> F::Output {
-        use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-        fn noop(_: *const ()) {}
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(std::ptr::null(), &VT)
-        }
-        static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) };
-        let mut cx = Context::from_waker(&waker);
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
         let mut fut = Box::pin(fut);
         loop {
             if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {

@@ -18,7 +18,7 @@ use crate::StorageError;
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -44,11 +44,6 @@ pub struct ReplicationStatus {
     pub detail: Option<String>,
 }
 
-/// A replication-status provider adapter. The `syncthing` plugin implements one;
-/// the loader registers it from the plugin's descriptor, exactly as
-/// [`register_from_def`](crate::register_from_def) does for a
-/// [`StorageBackend`](crate::StorageBackend). Default trait shape mirrors
-/// `StorageBackend`: a `name` the registry dedupes on plus the observation call.
 #[orca_async]
 pub trait ReplicationStatusProvider: Send + Sync {
     /// Provider name the registry keys/dedupes on — the same string a
@@ -73,9 +68,7 @@ static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn ReplicationStatusProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_status_provider(provider: Arc<dyn ReplicationStatusProvider>) {
-    let mut g = PROVIDERS
-        .write()
-        .expect("replication status registry poisoned");
+    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -88,16 +81,14 @@ pub fn register_status_provider(provider: Arc<dyn ReplicationStatusProvider>) {
 pub fn status_providers() -> Vec<Arc<dyn ReplicationStatusProvider>> {
     PROVIDERS
         .read()
-        .expect("replication status registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
 /// Deregister the provider named `name`, if present. Returns `true` if one was
 /// removed — the reversibility a plugin unload needs.
 pub fn deregister_status_provider(name: &str) -> bool {
-    let mut g = PROVIDERS
-        .write()
-        .expect("replication status registry poisoned");
+    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -143,7 +134,10 @@ struct StatusArgs {
     members: Vec<String>,
 }
 
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the plugin FFI invoke boundary carries raw JSON-RPC args and results"
+)]
 pub async fn dispatch_op(
     provider: &dyn ReplicationStatusProvider,
     op: &str,

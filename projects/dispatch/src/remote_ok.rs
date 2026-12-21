@@ -5,7 +5,7 @@ static LOCAL_ONLY: OnceLock<HashSet<&'static str>> = OnceLock::new();
 
 pub fn install(local_only: impl IntoIterator<Item = &'static str>) {
     let set: HashSet<&'static str> = local_only.into_iter().collect();
-    _ = LOCAL_ONLY.set(set);
+    LOCAL_ONLY.set(set).ok();
 }
 
 pub fn is_allowed(tool: &str) -> bool {

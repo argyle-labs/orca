@@ -39,7 +39,7 @@ const MAX_SCAN_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Resolve orca's own log directory.
 fn logs_dir() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = utils::env::var("HOME").unwrap_or_default();
     std::path::Path::new(&home)
         .join(APP_STATE_DIR)
         .join(APP_LOGS_SUBDIR)
@@ -55,8 +55,9 @@ fn tail_text(path: &std::path::Path, max_bytes: u64) -> Result<String> {
     let len = f.metadata()?.len();
     let start = len.saturating_sub(max_bytes);
     f.seek(SeekFrom::Start(start))?;
-    let mut buf = Vec::with_capacity((len - start) as usize);
-    f.read_to_end(&mut buf)?;
+    let window = len - start;
+    let mut buf = Vec::with_capacity(usize::try_from(window).unwrap_or_default());
+    f.take(window).read_to_end(&mut buf)?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -76,12 +77,10 @@ fn finding_for(source: &str, f: &ParseFailure) -> Finding {
         .map(|x| format!(" ({} parse failure)", x.as_str()))
         .unwrap_or_default();
     Finding {
-        // Include the path so two broken files are two findings, not one that
-        // overwrites the other in any id-keyed view.
-        id: match &f.path {
-            Some(p) => format!("{}:{}", f.signature, p),
-            None => f.signature.to_owned(),
-        },
+        id: f.path.as_ref().map_or_else(
+            || f.signature.to_owned(),
+            |p| format!("{}:{}", f.signature, p),
+        ),
         provider: PROVIDER_NAME.to_owned(),
         severity: Severity::Crit,
         title: format!("Config not parseable: {where_}{fmt}"),
@@ -98,6 +97,7 @@ fn finding_for(source: &str, f: &ParseFailure) -> Finding {
 
 /// Diagnoses config-parse failures in orca's own logs. See the module docs for
 /// why the guest half belongs to plugins.
+#[derive(Clone, Copy, Debug)]
 pub struct ConfigParseDiagnostics;
 
 impl DiagnosticsProvider for ConfigParseDiagnostics {

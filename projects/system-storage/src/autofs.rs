@@ -1,33 +1,3 @@
-//! autofs renderer + privileged applier — turns the declarative `managed_mounts`
-//! store into an autofs **direct map** so autofs owns the mount mechanics we
-//! would otherwise hand-build: on-demand mounting, idle unmount, and — the
-//! reason this exists — **replicated-server failover** across a mount's ordered
-//! sources (primary → secondary). A map entry with multiple locations lets
-//! autofs probe and pick a live server itself.
-//!
-//! ## Two-process split (privilege boundary)
-//!
-//! The orca daemon runs as the unprivileged `orca` user, but autofs config lives
-//! in root-owned `/etc` and reloading autofs needs root. So the work is split:
-//!
-//! * **Daemon side** (`orca` user, has the encrypted DB): [`plan`] reads the
-//!   store, renders the map, detects the host's master-file location + init
-//!   system, take-over-merges the master file, and diffs against what's on disk
-//!   to produce a [`PrivilegedOp`] describing exactly which files to write.
-//! * **Root side** (`orca admin storage-apply`, invoked via `sudo -n`):
-//!   [`execute_privileged`] validates every path against a fixed allowlist,
-//!   writes atomically, and restarts autofs. It makes no decisions and never
-//!   touches the DB — it just executes a validated plan.
-//!
-//! [`run_privileged`] is the daemon-side bridge that shells out to the helper.
-//! The one failure mode autofs does *not* self-heal — an actively-held stale
-//! `hard` mount — is handled by [`recover`] (the `storage.mount.update{action=recover}` tool) and the
-//! per-host convergence loop in [`crate::mount_converge`]; its `umount -lf` also
-//! needs root, so it routes through the same seam ([`PrivilegedOp::Unmount`]).
-//!
-//! The pure builders ([`render_map`], [`master_line`], [`merge_master`],
-//! [`map_line`], [`autofs_options`]) unit-test without touching the host.
-
 use crate::managed_mounts::{ManagedMount, ordered_sources};
 use crate::source_election::{Election, RemountAggression, Transition, elect, transition};
 use plugin_toolkit::storage::{
@@ -103,9 +73,6 @@ pub struct FileWrite {
     pub mode: Option<u32>,
 }
 
-/// The privileged operation handed to `orca admin storage-apply` over stdin.
-/// A closed, validated vocabulary — the helper does exactly these and nothing
-/// else, so the `sudo` grant is a narrow, auditable surface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PrivilegedOp {
@@ -193,9 +160,6 @@ pub struct PrivilegedResult {
 
 // ── Pure rendering ────────────────────────────────────────────────────────────
 
-/// Render the direct-map body for every enabled network-share mount. Non-network
-/// mounts (disk/object) are ignored. Rows are sorted by target so output is
-/// byte-stable across runs (what makes the on-disk diff a reliable drift check).
 pub fn render_map(mounts: &[ManagedMount]) -> String {
     let mut lines: Vec<String> = mounts
         .iter()
@@ -213,6 +177,7 @@ pub fn render_map(mounts: &[ManagedMount]) -> String {
 }
 
 /// The single direct-map master line pointing autofs at [`MAP_FILE`].
+#[must_use]
 pub fn master_line() -> String {
     format!("/-  {MAP_FILE} --timeout={TIMEOUT_SECS}")
 }
@@ -238,18 +203,10 @@ fn map_line(m: &ManagedMount) -> String {
     format!("{}  {}  {}", m.target, opts, locations)
 }
 
-/// Render the direct-map body writing the **single elected source** per mount
-/// instead of all ordered sources. `elected` maps a mount `target` to the source
-/// its election chose; a mount absent from the map (no live source) is omitted
-/// so autofs is never handed a dead location. This is the failback-correct
-/// renderer the daemon uses — [`render_map`] (all sources on one line) is kept
-/// only for the legacy no-election path.
-///
-/// Byte-stable (sorted by target, same header) so the on-disk diff stays a
-/// reliable drift check.
-pub fn render_map_elected(
+#[must_use]
+pub fn render_map_elected<S: std::hash::BuildHasher>(
     mounts: &[ManagedMount],
-    elected: &std::collections::HashMap<String, String>,
+    elected: &std::collections::HashMap<String, String, S>,
 ) -> String {
     let mut lines: Vec<String> = mounts
         .iter()
@@ -290,12 +247,18 @@ fn autofs_options(m: &ManagedMount) -> String {
 /// Render a mount's options through the registered backend named `backend`,
 /// falling back to the raw declared string when no such backend is registered.
 /// Kept separate so it is trivially testable without touching the global registry.
-fn render_backend_options(backend: &str, _fstype: &str, options: Option<&str>) -> String {
+fn render_backend_options(backend: &str, fstype: &str, options: Option<&str>) -> String {
     use plugin_toolkit::storage::{
         NormalizedSpec, OptionSet, SecretRef, backend as lookup, render_option_set,
     };
-    match lookup(backend) {
-        Some(b) => {
+    lookup(backend).map_or_else(
+        || {
+            options
+                .map(str::to_owned)
+                .map(|o| render_option_set(&OptionSet::Raw { options: Some(o) }))
+                .unwrap_or_default()
+        },
+        |b| {
             // The autofs map is rendered synchronously and per-source, so we
             // render from the raw option string via the backend's own
             // `render_options`. A backend that has not migrated to a typed
@@ -304,7 +267,7 @@ fn render_backend_options(backend: &str, _fstype: &str, options: Option<&str>) -
             let normalized = NormalizedSpec {
                 backend: backend.to_owned(),
                 target: String::new(),
-                fstype: _fstype.to_owned(),
+                fstype: fstype.to_owned(),
                 source: String::new(),
                 failover_sources: Vec::new(),
                 options: OptionSet::Raw {
@@ -316,12 +279,8 @@ fn render_backend_options(backend: &str, _fstype: &str, options: Option<&str>) -
                 enabled: true,
             };
             b.render_options(&normalized)
-        }
-        None => options
-            .map(str::to_owned)
-            .map(|o| render_option_set(&OptionSet::Raw { options: Some(o) }))
-            .unwrap_or_default(),
-    }
+        },
+    )
 }
 
 /// Prepend `fstype=` and strip fstab/systemd-only options from a rendered option
@@ -379,13 +338,7 @@ fn registers_our_map(line: &str) -> bool {
     t.split_whitespace().any(|field| field == MAP_FILE)
 }
 
-/// Take-over-merge the host's master file: preserve every foreign line except
-/// those whose mountpoint would shadow a target we now manage, drop any prior
-/// orca-managed block, and append a fresh orca block containing [`master_line`].
-///
-/// This is what lets orca *take over* an existing autofs setup (e.g. an indirect
-/// `/mnt/pool` map) rather than fighting it with a parallel entry over the same
-/// tree — the shadowing foreign entry is removed and replaced by our direct map.
+#[must_use]
 pub fn merge_master(existing: &str, managed_targets: &[String]) -> String {
     let mut kept: Vec<&str> = Vec::new();
     let mut in_block = false;
@@ -437,12 +390,7 @@ pub fn merge_master(existing: &str, managed_targets: &[String]) -> String {
     out
 }
 
-/// Strip orca's autofs ownership from a master file: drop the orca-managed block
-/// and any line that still registers our direct map ([`MAP_FILE`]), preserving
-/// every foreign line untouched. The inverse of [`merge_master`] — used to
-/// RETIRE the autofs direct map on hosts where native convergence
-/// ([`crate::mount_converge`]) is now the sole mount owner. Pure; idempotent
-/// (a master with no orca block returns unchanged modulo trailing-blank tidy).
+#[must_use]
 pub fn retire_master(existing: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     let mut in_block = false;
@@ -479,6 +427,7 @@ pub fn retire_master(existing: &str) -> String {
 /// The autofs master file this host actually reads. Alpine ships
 /// `/etc/autofs/auto.master`; Debian/RHEL/systemd use `/etc/auto.master`.
 /// Detection prefers whichever exists, Alpine's location first.
+#[must_use]
 pub fn detect_master_file() -> &'static str {
     if Path::new("/etc/autofs/auto.master").exists() {
         "/etc/autofs/auto.master"
@@ -487,9 +436,7 @@ pub fn detect_master_file() -> &'static str {
     }
 }
 
-/// systemd if `/run/systemd/system` exists (the canonical runtime probe), else
-/// OpenRC. autofs on both is restarted (not reloaded): a master-map change is
-/// only picked up by a full restart.
+#[must_use]
 pub fn detect_init() -> AutofsInit {
     if Path::new("/run/systemd/system").exists() {
         AutofsInit::Systemd
@@ -524,10 +471,6 @@ pub struct ApplyOutcome {
     pub errors: Vec<String>,
 }
 
-/// Build the privileged [`PrivilegedOp::Apply`] for a mount set. Reads the
-/// current master file (world-readable) to take-over-merge it, and diffs both
-/// files against disk so only genuinely-changed files are written (an unchanged
-/// host yields empty `writes` — an idempotent no-op).
 pub async fn plan(mounts: &[ManagedMount]) -> PrivilegedOp {
     plan_with_map(mounts, render_map(mounts)).await
 }
@@ -572,13 +515,9 @@ pub async fn apply(mounts: &[ManagedMount]) -> ApplyOutcome {
     apply_op(plan(mounts).await).await
 }
 
-/// Render the **elected single-source** map, plan, and apply. This is the
-/// failback-correct daemon path: each mount is pinned to the source its election
-/// chose (see [`crate::source_election`]). Idempotent — no privileged call when
-/// the on-disk map already matches.
-pub async fn apply_elected(
+pub async fn apply_elected<S: std::hash::BuildHasher + Sync>(
     mounts: &[ManagedMount],
-    elected: &std::collections::HashMap<String, String>,
+    elected: &std::collections::HashMap<String, String, S>,
 ) -> ApplyOutcome {
     apply_op(plan_with_map(mounts, render_map_elected(mounts, elected)).await).await
 }
@@ -587,7 +526,13 @@ pub async fn apply_elected(
 async fn apply_op(op: PrivilegedOp) -> ApplyOutcome {
     match op {
         PrivilegedOp::Apply { ref writes, .. } if writes.is_empty() => ApplyOutcome::default(),
-        op => {
+        op @ (PrivilegedOp::Apply { .. }
+        | PrivilegedOp::Unmount { .. }
+        | PrivilegedOp::Mount { .. }
+        | PrivilegedOp::Reload { .. }
+        | PrivilegedOp::SecretFiles { .. }
+        | PrivilegedOp::SetShareMode { .. }
+        | PrivilegedOp::SetShareOwner { .. }) => {
             let r = run_privileged(&op).await;
             ApplyOutcome {
                 changed: r.changed,
@@ -598,17 +543,6 @@ async fn apply_op(op: PrivilegedOp) -> ApplyOutcome {
     }
 }
 
-/// Retire orca's autofs direct map on this host: rewrite the master file without
-/// the orca block (and any bare `/-  MAP_FILE` registration), then restart autofs
-/// so it stops mounting the retired targets. Native convergence
-/// ([`crate::mount_converge`]) is the sole mount owner now, so the autofs direct
-/// map is a second, competing writer of the same tree — it stacked mounts and
-/// masked converge's active-source read, defeating option-drift reconcile.
-///
-/// Self-healing for the ALREADY-DEPLOYED fleet: called once on daemon startup.
-/// Idempotent — a master with no orca block diffs clean and makes no privileged
-/// call. Best-effort: errors are returned in [`ApplyOutcome`], never thrown, so a
-/// host that can't rewrite its master still boots.
 pub async fn retire_direct_map() -> ApplyOutcome {
     let master_path = detect_master_file();
     let existing = tokio::fs::read_to_string(master_path)
@@ -630,10 +564,6 @@ pub async fn retire_direct_map() -> ApplyOutcome {
     .await
 }
 
-/// Bridge to the root helper: spawn `sudo -n <self> admin storage-apply` and
-/// pipe the op as JSON on stdin, returning the parsed [`PrivilegedResult`]. A
-/// spawn/parse failure (e.g. no sudoers grant) surfaces as an error in the
-/// result rather than a panic.
 pub async fn run_privileged(op: &PrivilegedOp) -> PrivilegedResult {
     let refused = |e: String| PrivilegedResult {
         errors: vec![e],
@@ -811,7 +741,7 @@ pub async fn execute_privileged(op: PrivilegedOp) -> PrivilegedResult {
 /// it would hand root ownership of operator data and can lock the real service
 /// account out of its own tree. Every legitimate repair target is a service
 /// account (PBS runs as 34; Unraid shares are 99:100).
-fn is_allowed_share_owner(uid: u32, gid: u32) -> bool {
+const fn is_allowed_share_owner(uid: u32, gid: u32) -> bool {
     uid != 0 && gid != 0
 }
 
@@ -849,7 +779,7 @@ fn set_owner_tree(path: &str, uid: u32, gid: u32, recursive: bool) -> std::io::R
 /// `0o777` (no setuid/setgid/sticky bits), and owner always keeps `rwx` (so a
 /// repair can never lock the share's owner out of its own tree). Everything else
 /// is refused even from the trusted caller.
-fn is_allowed_share_mode(mode: u32) -> bool {
+const fn is_allowed_share_mode(mode: u32) -> bool {
     mode <= 0o777 && (mode & 0o700) == 0o700
 }
 
@@ -1006,9 +936,8 @@ async fn reap_orphan_secret_files_in(dir: &str, keep: &[String], res: &mut Privi
 
     let kept: std::collections::HashSet<&str> = keep.iter().map(String::as_str).collect();
 
-    let mut rd = match tokio::fs::read_dir(dir).await {
-        Ok(d) => d,
-        Err(_) => return, // dir absent → nothing to reap
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+        return;
     };
     while let Ok(Some(entry)) = rd.next_entry().await {
         let path = entry.path();
@@ -1040,7 +969,7 @@ async fn restart_autofs(init: AutofsInit) -> Result<(), String> {
         AutofsInit::Systemd => ("systemctl", &["restart", "autofs"]),
         AutofsInit::OpenRc => ("rc-service", &["autofs", "restart"]),
     };
-    let out = Command::new(bin)
+    let out = Command::from(utils::command::new(bin))
         .args(args)
         .output()
         .await
@@ -1058,13 +987,15 @@ async fn restart_autofs(init: AutofsInit) -> Result<(), String> {
 
 // ── Trigger + self-heal (probes are unprivileged; unmount routes via helper) ───
 
-/// Force an immediate mount of each target by accessing it (a direct-map
-/// mountpoint mounts on access). Best-effort — used after an apply so declared
-/// mounts come up now rather than on first consumer access.
 pub async fn trigger(targets: &[String]) -> Vec<String> {
     let mut errors = Vec::new();
     for t in targets {
-        if let Err(e) = Command::new("stat").arg("--").arg(t).output().await {
+        if let Err(e) = Command::from(utils::command::new("stat"))
+            .arg("--")
+            .arg(t)
+            .output()
+            .await
+        {
             errors.push(format!("trigger {t}: {e}"));
         }
     }
@@ -1090,10 +1021,6 @@ pub async fn probe(target: &str, health_timeout: Duration) -> MountHealth {
         .unwrap_or(MountHealth::Error)
 }
 
-/// Probe every target and return those that need recovery — stale, hung
-/// (`Timeout`), or not-mounted (`Missing`). Healthy and indeterminate (`Error`)
-/// targets are omitted (never act on an ambiguous probe). This is the probe-only
-/// half the self-heal loop calls each tick *without* acting.
 pub async fn probe_stale(targets: &[String], health_timeout: Duration) -> Vec<String> {
     // Read the kernel mount table once so we can catch the false-positive
     // `probe_health` misses: a managed mountpoint that exists as a bare directory
@@ -1128,10 +1055,6 @@ fn target_absent_from_table(table: &[MountEntry], target: &str) -> bool {
         .any(|e| e.mountpoint.trim_end_matches('/') == t)
 }
 
-/// Async convenience: read the live mount table and report whether `target` has
-/// no entry. Offloaded to the blocking pool (reads `/proc/mounts`). Shared with
-/// the native-mount convergence loop, which must catch the same bare-dir
-/// false-positive `probe_health` misses.
 pub async fn target_has_no_mount(target: &str) -> bool {
     let target = target.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -1143,11 +1066,6 @@ pub async fn target_has_no_mount(target: &str) -> bool {
 
 // ── Source-liveness election + failback (the autofs-can't-do-it core) ──────────
 
-/// The source currently mounted at `target`, read from the **live kernel mount
-/// table** filtered to network filesystem types — not a `stat` on the autofs
-/// trigger dir, which is a false positive (the trigger dir exists whether or not
-/// anything is mounted through it). `None` means nothing network-shaped is
-/// mounted there right now. Runtime-agnostic; offloaded to the blocking pool.
 pub async fn current_source_for_target(target: &str) -> Option<String> {
     let target = target.to_owned();
     let fstypes = net_fstypes();
@@ -1164,11 +1082,6 @@ pub async fn current_source_for_target(target: &str) -> Option<String> {
     .flatten()
 }
 
-/// Elect the first live source for one mount by TCP-probing its ordered sources
-/// (real transport probe — NFS `:2049` / SMB `:445` — not a directory `stat`).
-/// Deterministic: index 0 (primary) wins whenever live, so a recovered primary
-/// always re-wins == fail-back. Returns [`Election::Empty`] if every source is
-/// down. Each probe is offloaded so a black-holed host can't stall the runtime.
 pub async fn elect_live_source(m: &ManagedMount, probe_timeout: Duration) -> Election {
     let sources = ordered_sources(&m.source, m.failover_sources.as_deref());
     let fstype = m.fstype.clone();
@@ -1190,7 +1103,7 @@ pub async fn elect_live_source(m: &ManagedMount, probe_timeout: Duration) -> Ele
 /// remounted under the Safe policy — we log a pending failback instead. A probe
 /// error is treated as **busy** (fail safe: never disrupt on uncertainty).
 pub(crate) async fn is_busy(target: &str) -> bool {
-    match Command::new("fuser")
+    match Command::from(utils::command::new("fuser"))
         .args(["-sm", "--", target])
         .output()
         .await
@@ -1201,16 +1114,6 @@ pub(crate) async fn is_busy(target: &str) -> bool {
     }
 }
 
-/// Reconcile one mount's live source: elect, compare to what's mounted, and
-/// (when they differ) remount to the elected source per the `aggression` policy.
-/// The map re-render is handled by the caller's `apply`; this drives the actual
-/// mount swap. Returns the [`Transition`] taken so the caller logs it non-silently.
-///
-/// Safety (the Plex/Jellyfin guarantee): under [`RemountAggression::Safe`] a
-/// **busy** mount is never force-swapped — the elected source is already in the
-/// freshly-rendered map, so autofs serves it on the next idle re-trigger, and we
-/// return the transition with a logged *pending* note. [`RemountAggression::Force`]
-/// escalates a busy mount to a lazy force-unmount + retrigger.
 pub async fn reconcile_source(
     m: &ManagedMount,
     aggression: RemountAggression,
@@ -1271,12 +1174,6 @@ async fn force_remount_to_elected(target: &str, probe_timeout: Duration) -> Vec<
     remount_to_elected(target, probe_timeout).await
 }
 
-/// Force an unconditional autofs restart (privileged) so it re-parses the master
-/// map and the `/etc/auto.orca` direct map. Unlike [`apply`], this issues the
-/// restart even when no file changed — the escalation for a `Missing` target whose
-/// map is already correct on disk but was never loaded by the running autofs (map
-/// written post-start, or the daemon restarted without it). Returns any errors
-/// (empty on success).
 pub async fn force_reload() -> Vec<String> {
     run_privileged(&PrivilegedOp::Reload {
         init: detect_init(),
@@ -1353,12 +1250,6 @@ pub async fn force_and_retrigger(
     (recovered, errors)
 }
 
-/// Self-heal the one failure mode autofs can't recover on its own: an
-/// actively-held **stale** `hard` mount that never idles out. Probes each target
-/// and immediately recovers any that are stale/hung/not-mounted. This is the
-/// *manual* / on-demand path (the `storage.mount.update{action=recover}` tool) — it acts on the first
-/// stale probe. The automated per-host loop instead confirms across several
-/// ticks before acting (see [`crate::mount_converge`]).
 pub async fn recover(targets: &[String], health_timeout: Duration) -> RecoverOutcome {
     let mut out = RecoverOutcome::default();
 
@@ -1450,7 +1341,7 @@ mod tests {
         // The root itself (no <share> component) is refused.
         assert!(!path_under_share_root(root_str, root_str));
         // Traversal that escapes the root is refused (canonicalize collapses `..`).
-        let escape = format!("{}/data/../../etc", root_str);
+        let escape = format!("{root_str}/data/../../etc");
         assert!(!path_under_share_root(&escape, root_str));
         // A symlink that points outside the root is refused (canonicalize follows
         // it): `<root>/data/evil -> /etc`.
@@ -1524,7 +1415,7 @@ mod tests {
             options: Some("_netdev,nofail,x-systemd.automount,vers=4.2,hard,nconnect=4".into()),
             credential: None,
             remount_policy: None,
-            routes: Default::default(),
+            routes: utils::route::Routes::default(),
             enabled: true,
         }
     }
@@ -2067,7 +1958,7 @@ mod tests {
         let path = target.to_str().unwrap().to_owned();
         write_atomic(&path, "body\n", None).await.unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "body\n");
-        assert!(!std::path::Path::new(&format!("{path}.orca.tmp")).exists());
+        assert!(!Path::new(&format!("{path}.orca.tmp")).exists());
     }
 
     #[tokio::test]
@@ -2123,7 +2014,7 @@ mod tests {
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "password=p\n");
-        assert!(!std::path::Path::new(&format!("{path}.orca.tmp")).exists());
+        assert!(!Path::new(&format!("{path}.orca.tmp")).exists());
     }
 
     #[tokio::test]
@@ -2138,7 +2029,7 @@ mod tests {
         let mode = std::fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "secret-file must be 0600");
         // No temp file left behind, and the secret is on disk exactly once.
-        assert!(!std::path::Path::new(&format!("{path}.orca.tmp")).exists());
+        assert!(!Path::new(&format!("{path}.orca.tmp")).exists());
     }
 
     #[tokio::test]
@@ -2426,7 +2317,12 @@ mod tests {
                 assert!(keep_secret_files.is_empty(), "defaulted to empty");
                 assert_eq!(init, AutofsInit::Systemd);
             }
-            other => panic!("expected Apply, got {other:?}"),
+            other @ (PrivilegedOp::Unmount { .. }
+            | PrivilegedOp::Mount { .. }
+            | PrivilegedOp::Reload { .. }
+            | PrivilegedOp::SecretFiles { .. }
+            | PrivilegedOp::SetShareMode { .. }
+            | PrivilegedOp::SetShareOwner { .. }) => panic!("expected Apply, got {other:?}"),
         }
     }
 
@@ -2788,7 +2684,12 @@ mod tests {
                 );
                 assert!(matches!(init, AutofsInit::Systemd | AutofsInit::OpenRc));
             }
-            other => panic!("expected Apply, got {other:?}"),
+            other @ (PrivilegedOp::Unmount { .. }
+            | PrivilegedOp::Mount { .. }
+            | PrivilegedOp::Reload { .. }
+            | PrivilegedOp::SecretFiles { .. }
+            | PrivilegedOp::SetShareMode { .. }
+            | PrivilegedOp::SetShareOwner { .. }) => panic!("expected Apply, got {other:?}"),
         }
     }
 
@@ -2821,7 +2722,12 @@ mod tests {
                     assert!(w.mode.is_none(), "map file carries no explicit mode");
                 }
             }
-            other => panic!("expected Apply, got {other:?}"),
+            other @ (PrivilegedOp::Unmount { .. }
+            | PrivilegedOp::Mount { .. }
+            | PrivilegedOp::Reload { .. }
+            | PrivilegedOp::SecretFiles { .. }
+            | PrivilegedOp::SetShareMode { .. }
+            | PrivilegedOp::SetShareOwner { .. }) => panic!("expected Apply, got {other:?}"),
         }
     }
 
@@ -2852,7 +2758,7 @@ mod tests {
         let op = PrivilegedOp::Unmount {
             targets: vec!["/orca/x".into()],
         };
-        let r = with_exec(rec.clone(), run_privileged(&op)).await;
+        let r = with_exec(std::sync::Arc::<Recorder>::clone(&rec), run_privileged(&op)).await;
         assert!(r.restarted, "{r:?}");
         let calls = rec.calls();
         assert_eq!(calls.len(), 1);

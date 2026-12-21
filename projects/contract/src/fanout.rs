@@ -57,7 +57,7 @@ pub async fn remote_systems(
 pub async fn exec_at<D>(peer: &str, args: &D::Args, ctx: &ToolCtx) -> anyhow::Result<D::Output>
 where
     D: crate::OrcaToolDef,
-    D::Args: serde::Serialize,
+    D::Args: serde::Serialize + Sync,
     D::Output: serde::de::DeserializeOwned,
 {
     if ctx.relay_stops_here() {
@@ -71,8 +71,10 @@ where
             peer,
             D::NAME,
             payload,
-            outgoing.caller,
-            outgoing.correlation_id,
+            crate::RemoteCallOrigin {
+                caller: outgoing.caller,
+                correlation_id: outgoing.correlation_id,
+            },
         )
         .await?;
     Ok(serde_json::from_value(value)?)
@@ -212,14 +214,13 @@ mod tests {
         async fn peers(&self) -> anyhow::Result<Vec<PeerRef>> {
             Ok(self.peers.clone())
         }
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            _caller: Option<CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: crate::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             self.dialed.lock().unwrap().push(peer.to_owned());
             if self.fail.as_deref() == Some(peer) {
@@ -264,7 +265,7 @@ mod tests {
 
     fn ctx_with(roster: Arc<Roster>) -> ToolCtx {
         let mut ctx = ToolCtx::new(cfg());
-        ctx.register_service::<Arc<dyn RemoteExec>>(roster as Arc<dyn RemoteExec>);
+        ctx.register_service::<Arc<dyn RemoteExec>>(roster);
         ctx
     }
 
@@ -296,8 +297,16 @@ mod tests {
         let ctx = ctx_with(Arc::clone(&r));
         let out = gather(&ctx, vec!["local"], |id, ctx| async move {
             let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
-            svc.exec(&id, "t", serde_json::Value::Null, None, None)
-                .await?;
+            svc.exec(
+                &id,
+                "t",
+                serde_json::Value::Null,
+                crate::RemoteCallOrigin {
+                    caller: None,
+                    correlation_id: None,
+                },
+            )
+            .await?;
             Ok(vec!["remote"])
         })
         .await;
@@ -321,8 +330,16 @@ mod tests {
         let ctx = ctx_with(r);
         let out = gather(&ctx, vec!["local".to_owned()], |id, ctx| async move {
             let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
-            svc.exec(&id, "t", serde_json::Value::Null, None, None)
-                .await?;
+            svc.exec(
+                &id,
+                "t",
+                serde_json::Value::Null,
+                crate::RemoteCallOrigin {
+                    caller: None,
+                    correlation_id: None,
+                },
+            )
+            .await?;
             Ok(vec![format!("row-from-{id}")])
         })
         .await;
@@ -339,15 +356,18 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RemoteExec for Recording {
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            caller: Option<CallerIdentity>,
-            _correlation_id: Option<String>,
+            origin: crate::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
+            let crate::RemoteCallOrigin {
+                caller,
+                correlation_id: _correlation_id,
+            } = origin;
             self.0.lock().unwrap().push(caller.map(|c| c.username));
             Ok(serde_json::Value::Null)
         }
@@ -434,8 +454,7 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            _caller: Option<CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: crate::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             Ok(serde_json::Value::Null)
         }

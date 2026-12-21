@@ -206,7 +206,7 @@ pub fn client_key<'a>(
     let hops: Vec<&str> = forwarded_for.flat_map(|v| v.split(',')).collect();
     for hop in hops.into_iter().rev() {
         match parse_hop(hop) {
-            Some(ip) if trusted.contains(ip) => continue,
+            Some(ip) if trusted.contains(ip) => {}
             Some(ip) => return throttle_key(ip),
             None => return throttle_key(peer),
         }
@@ -262,7 +262,7 @@ fn normalized(value: &str) -> String {
     role = "admin",
     description = "Proxies whose `X-Forwarded-For` the web sign-in routes believe."
 )]
-async fn auth_trusted_proxies_detail(
+fn auth_trusted_proxies_detail(
     _args: TrustedProxiesDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<TrustedProxiesReport> {
@@ -281,20 +281,23 @@ async fn auth_trusted_proxies_detail(
     data_mutation = false,
     description = "[MUTATES STATE] Replace the proxies whose `X-Forwarded-For` the web sign-in routes believe. Every entry must be an IP address or CIDR range no wider than /8 (IPv4) or /32 (IPv6), and public addresses need `allow_public`, or nothing is changed."
 )]
-async fn auth_trusted_proxies_update(
-    args: TrustedProxiesUpdateArgs,
+fn auth_trusted_proxies_update(
+    TrustedProxiesUpdateArgs {
+        value,
+        allow_public,
+    }: TrustedProxiesUpdateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<TrustedProxiesReport> {
-    let parsed = TrustedProxies::parse(&args.value)?;
-    if parsed.covers_public_space() && !args.allow_public {
+    let parsed = TrustedProxies::parse(&value)?;
+    if parsed.covers_public_space() && !allow_public {
         bail!("an entry covers public address space; pass allow_public to trust it");
     }
-    let value = normalized(&args.value);
+    let value = normalized(&value);
     let conn = db::open_default()?;
     let old = db::settings::get(&conn, TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
     db::settings::set(&conn, TRUSTED_PROXIES_SETTING, &value)?;
     let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
-    tracing::info!(target: "audit", caller = %caller, old = %old, new = %value, allow_public = args.allow_public, "trusted proxies update");
+    tracing::info!(target: "audit", caller = %caller, old = %old, new = %value, allow_public, "trusted proxies update");
     Ok(TrustedProxiesReport { value })
 }
 

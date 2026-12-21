@@ -302,8 +302,8 @@ mod tests {
 
     #[test]
     fn a_new_row_and_its_later_edit_replicate_to_a_peer() {
-        let here = crate::testing::test_conn();
-        let peer = crate::testing::test_conn();
+        let here = crate::testing::test_conn().unwrap();
+        let peer = crate::testing::test_conn().unwrap();
         let original = row(&utils::id::new(), "inst-a");
         upsert(&here, &original).unwrap();
         assert_eq!(merge_from(&peer, HERE, export(&here).unwrap()), 1);
@@ -323,8 +323,8 @@ mod tests {
 
     #[test]
     fn a_delete_replicates_and_a_stale_peer_copy_does_not_resurrect_it() {
-        let here = crate::testing::test_conn();
-        let peer = crate::testing::test_conn();
+        let here = crate::testing::test_conn().unwrap();
+        let peer = crate::testing::test_conn().unwrap();
         let r = row(&utils::id::new(), "inst-a");
         upsert(&here, &r).unwrap();
         merge_from(&peer, HERE, export(&here).unwrap());
@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn a_foreign_peer_cannot_repoint_or_delete_a_row_it_did_not_create() {
-        let here = crate::testing::test_conn();
+        let here = crate::testing::test_conn().unwrap();
         let original = row(&utils::id::new(), "inst-a");
         upsert(&here, &original).unwrap();
         let mut forged = export(&here).unwrap();
@@ -356,8 +356,8 @@ mod tests {
 
     #[test]
     fn the_origin_peers_edit_lands() {
-        let origin = crate::testing::test_conn();
-        let replica = crate::testing::test_conn();
+        let origin = crate::testing::test_conn().unwrap();
+        let replica = crate::testing::test_conn().unwrap();
         let original = row(&utils::id::new(), "inst-a");
         upsert(&origin, &original).unwrap();
         merge_from(&replica, HERE, export(&origin).unwrap());
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn an_update_does_not_revive_a_row_deleted_since_it_was_read() {
-        let conn = crate::testing::test_conn();
+        let conn = crate::testing::test_conn().unwrap();
         let r = row(&utils::id::new(), "inst-a");
         upsert(&conn, &r).unwrap();
         let read = get(&conn, &r.id).unwrap().unwrap();
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_local_edit_beats_a_peer_clock_running_ahead_within_skew() {
-        let here = crate::testing::test_conn();
+        let here = crate::testing::test_conn().unwrap();
         let theirs = ServiceEndpointRow {
             origin_system_id: "sys-peer".into(),
             ..row(&utils::id::new(), "inst-a")
@@ -419,9 +419,9 @@ mod tests {
 
     #[test]
     fn a_peer_row_with_an_invalid_url_is_rejected() {
-        let here = crate::testing::test_conn();
+        let here = crate::testing::test_conn().unwrap();
         let mut bundle = export(&{
-            let c = crate::testing::test_conn();
+            let c = crate::testing::test_conn().unwrap();
             upsert(&c, &row(&utils::id::new(), "inst-a")).unwrap();
             c
         })

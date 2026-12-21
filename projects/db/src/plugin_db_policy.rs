@@ -166,17 +166,17 @@ fn exec_shared_write(
     table: &str,
     principal: &str,
 ) -> Result<DbReply> {
+    if let DbOp::Insert { row, .. } | DbOp::Upsert { row, .. } = op
+        && !row_provider_is(row, principal)
+    {
+        return Err(deny(
+            principal,
+            op,
+            table,
+            "row provider must be the caller",
+        ));
+    }
     let owned = match op {
-        DbOp::List { .. } | DbOp::Get { .. } => true,
-        DbOp::Insert { row, .. } | DbOp::Upsert { row, .. } if !row_provider_is(row, principal) => {
-            return Err(deny(
-                principal,
-                op,
-                table,
-                "row provider must be the caller",
-            ));
-        }
-        DbOp::Insert { .. } => true,
         DbOp::Upsert { row, .. } => match key_text(row.get("id"))? {
             Some(id) => existing_rows_owned(conn, table, "id", &id, principal)?,
             None => true,
@@ -198,6 +198,7 @@ fn exec_shared_write(
         DbOp::Delete { key_col, key, .. } => {
             existing_rows_owned(conn, table, key_col, key, principal)?
         }
+        DbOp::List { .. } | DbOp::Get { .. } | DbOp::Insert { .. } => true,
     };
     if !owned {
         return Ok(DbReply::default());
@@ -429,7 +430,7 @@ mod tests {
 
     #[test]
     fn every_policy_table_exists_in_migrated_schema() {
-        let conn = crate::testing::test_conn();
+        let conn = crate::testing::test_conn().unwrap();
         for (table, _, _) in CORE_TABLE_POLICY {
             let n: i64 = conn
                 .query_row(

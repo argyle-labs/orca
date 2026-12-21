@@ -30,18 +30,6 @@
 //!   `plugin_fetch`'s HTTP client and is deliberately left as a TODO so this
 //!   module stays pure and unit-testable.
 
-/// The first-party plugin release target triples actually in use across the
-/// fleet today. **Canonical.** The shared reusable release workflow's default
-/// `targets` array must equal this set.
-///
-/// Every plugin release builds all three: x86_64 linux gnu (proxmox/LXC/
-/// and aarch64 darwin (the Mac controller). ARM is built for macOS only.
-/// aarch64-linux and x86_64-darwin are not built; add them here (the workflow
-/// menus already list them) when a host needs one.
-///
-/// Ordering is deliberate: linux first (the mesh's server hosts), musl after
-/// its gnu sibling, darwin last (developer/Mac nodes). Callers that need a
-/// stable set should not depend on order.
 pub const TARGET_TRIPLES: &[&str] = &[
     "x86_64-unknown-linux-gnu",
     "x86_64-unknown-linux-musl",
@@ -93,11 +81,7 @@ pub fn linux_asset_candidates(build_target: &str) -> Vec<String> {
     // Preferred first (musl-static), then the gnu fallback. If the daemon was
     // itself built for gnu, the musl-static asset still runs (static libc), so
     // preferring musl here is safe and maximizes asset reuse.
-    let mut out = vec![musl];
-    if gnu != out[0] {
-        out.push(gnu);
-    }
-    out
+    vec![musl, gnu]
 }
 
 // ── Scaffolded / structural centralizations (flagged, not forced) ───────────
@@ -119,12 +103,6 @@ pub struct RcAssetCompleteness {
     pub missing: Vec<String>,
 }
 
-/// Pure core of the asset-completeness check: given the set of asset filenames
-/// present on a release and the plugin `name`+`version`, return the triples
-/// whose binary and/or `.sha256` is absent. `version` is the tag with any
-/// leading `v` stripped (matching `plugin_fetch::asset_name`).
-///
-/// This is the safe, testable half; the network half is the TODO above.
 #[must_use]
 pub fn missing_release_assets(
     name: &str,

@@ -1,18 +1,6 @@
 use auth as _;
-use contract::CallerIdentity;
 
-fn ctx(role: &str, second_factor: bool) -> contract::ToolCtx {
-    let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
-    let mut ctx = contract::ToolCtx::new(cfg);
-    ctx.set_caller(Some(CallerIdentity {
-        user_id: format!("u_{role}"),
-        username: role.into(),
-        role: role.into(),
-        can_mutate: false,
-    }));
-    ctx.set_second_factor(second_factor);
-    ctx
-}
+use crate::support::caller_ctx as ctx;
 
 #[tokio::test]
 async fn super_admin_without_a_second_factor_passes_the_gate() {
@@ -36,7 +24,7 @@ async fn super_admin_without_a_second_factor_passes_the_gate() {
             serde_json::json!({ "name": "orca-gate-probe", "dryRun": true }),
         ),
     ] {
-        let out = dispatch::dispatch(tool, args, &ctx("super-admin", false))
+        let out = dispatch::dispatch(tool, args, &ctx("super-admin", false).unwrap())
             .await
             .expect(tool);
         assert_eq!(out["dryRun"], serde_json::json!(true), "{tool}: {out}");
@@ -54,7 +42,7 @@ async fn admin_is_forbidden_on_secret_writes() {
         let err = dispatch::dispatch(
             tool,
             serde_json::json!({ "name": "orca-gate-probe", "value": "v", "dryRun": true }),
-            &ctx("admin", true),
+            &ctx("admin", true).unwrap(),
         )
         .await
         .expect_err("admin");
@@ -70,7 +58,7 @@ async fn super_admin_with_a_second_factor_passes_the_gate() {
     let out = dispatch::dispatch(
         "secrets.put",
         serde_json::json!({ "name": "orca-gate-probe", "value": "v", "dryRun": true }),
-        &ctx("super-admin", true),
+        &ctx("super-admin", true).unwrap(),
     )
     .await
     .expect("plan");

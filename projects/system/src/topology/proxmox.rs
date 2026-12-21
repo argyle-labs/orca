@@ -1,29 +1,8 @@
-//! Proxmox → TopologyClaim collector.
-//!
-//! Reads pmxcfs directly on the Proxmox host. No API client, no credentials —
-//! the cluster filesystem is already mounted and world-readable. Each conf
-//! contains `name`/`hostname` plus one or more `netN:` lines with the MAC,
-//! which is exactly the join key the inference layer matches against other
-//! peers' `interfaces[].mac`.
-//!
-//! Attribution comes from the pmxcfs path itself. The cluster-shared tree
-//! `/etc/pve/nodes/<node>/{qemu-server,lxc}/<vmid>.conf` encodes the running
-//! node in the path — so a single healthy PVE daemon can register *every*
-//! guest in the cluster with an authoritative `runs_on = <node>`, resilient
-//! to any one node's daemon/permission gap. The legacy `/etc/pve/qemu-server`
-//! and `/etc/pve/lxc` entries are symlinks to the *local* node's dir only, so
-//! they're used solely as a fallback when the `nodes/` tree is unavailable
-//! (older/standalone installs); there `runs_on` stays `None`.
-//!
-//! Runs only when `/etc/pve/` exists (the pmxcfs marker that also drives the
-//! `proxmox-ve` `system_type`). Non-Proxmox hosts return an empty list
-//! silently — collector failure must not blank out the snapshot.
-
 use contract::TopologyClaim;
 
-pub(super) async fn collect_all() -> anyhow::Result<Vec<TopologyClaim>> {
+pub(super) fn collect_all() -> Vec<TopologyClaim> {
     if !std::path::Path::new("/etc/pve").is_dir() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let mut out = Vec::new();
 
@@ -58,7 +37,7 @@ pub(super) async fn collect_all() -> anyhow::Result<Vec<TopologyClaim>> {
         out.extend(scan_dir("/etc/pve/lxc", "lxc", None));
     }
 
-    Ok(out)
+    out
 }
 
 fn scan_dir(dir: &str, kind: &str, runs_on: Option<&str>) -> Vec<TopologyClaim> {
@@ -149,12 +128,14 @@ fn extract_mac(line: &str) -> Option<String> {
     // Walk char-by-char looking for the MAC pattern XX:XX:XX:XX:XX:XX.
     let bytes = lower.as_bytes();
     for start in 0..bytes.len().saturating_sub(17) {
-        let win = &lower[start..start + 17];
-        if is_mac(win) {
-            // Reject if preceded by hex (avoids matching the tail of a longer hex run).
-            if start > 0 && lower.as_bytes()[start - 1].is_ascii_hexdigit() {
-                continue;
-            }
+        let Some(win) = lower.get(start..start + 17) else {
+            continue;
+        };
+        let after_hex = start
+            .checked_sub(1)
+            .and_then(|prev| bytes.get(prev))
+            .is_some_and(u8::is_ascii_hexdigit);
+        if is_mac(win) && !after_hex {
             return Some(win.to_owned());
         }
     }

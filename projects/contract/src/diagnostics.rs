@@ -13,12 +13,12 @@
 //! for an external subprocess plugin, via the [`register_from_def`] JSON proxy the
 //! plugin-loader installs for `domain = "diagnostics"`.
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -169,7 +169,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn DiagnosticsProvider>>>> =
 /// Register a diagnostics provider. Re-registering the same `name()` replaces
 /// the existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn DiagnosticsProvider>) {
-    let mut g = GLOBAL.write().expect("diagnostics registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -182,13 +182,13 @@ pub fn register_provider(provider: Arc<dyn DiagnosticsProvider>) {
 pub fn providers() -> Vec<Arc<dyn DiagnosticsProvider>> {
     GLOBAL
         .read()
-        .expect("diagnostics registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
 /// Deregister the provider named `name`, if present. Returns `true` if removed.
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("diagnostics registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -512,8 +512,46 @@ mod tests {
         };
         use std::sync::{Arc, Mutex};
 
-        /// Diagnostics provider that emits one delegated finding until its shared
-        /// `resolved` flag is set — modeling a condition the unit action clears.
+        fn delegated_findings(name: String, mgr: String, resolved: &Mutex<bool>) -> Vec<Finding> {
+            if *resolved.lock().unwrap() {
+                return vec![];
+            }
+            vec![Finding {
+                id: "undersized".into(),
+                provider: name,
+                severity: Severity::Warn,
+                title: "scratch undersized".into(),
+                detail: "grow runtime RAM".into(),
+                repair: Some(RepairSpec {
+                    id: "grow-ram".into(),
+                    description: "grow runtime RAM".into(),
+                    automatic: false,
+                    privileged: true,
+                    delegate: Some(DelegatedRepair {
+                        unit: UnitId {
+                            manager: mgr,
+                            kind: "lxc".into(),
+                            id: "110".into(),
+                            name: "mediabox".into(),
+                        },
+                        action: ACTION_SET_RESOURCES.into(),
+                        payload: Some(r#"{"memory_mib":8192}"#.into()),
+                    }),
+                }),
+            }]
+        }
+
+        fn record_update(args: &VerbArgs, seen: &Mutex<Vec<String>>, resolved: &Mutex<bool>) {
+            if let VerbArgs::Update(u) = args {
+                seen.lock().unwrap().push(format!(
+                    "{}:{}",
+                    u.action,
+                    u.payload.clone().unwrap_or_default()
+                ));
+                *resolved.lock().unwrap() = true;
+            }
+        }
+
         struct DelegatingProvider {
             name: String,
             unit_manager: String,
@@ -530,34 +568,7 @@ mod tests {
                     self.unit_manager.clone(),
                     std::sync::Arc::clone(&self.resolved),
                 );
-                Box::pin(async move {
-                    if *resolved.lock().unwrap() {
-                        return Ok(vec![]);
-                    }
-                    Ok(vec![Finding {
-                        id: "undersized".into(),
-                        provider: name,
-                        severity: Severity::Warn,
-                        title: "scratch undersized".into(),
-                        detail: "grow runtime RAM".into(),
-                        repair: Some(RepairSpec {
-                            id: "grow-ram".into(),
-                            description: "grow runtime RAM".into(),
-                            automatic: false,
-                            privileged: true,
-                            delegate: Some(DelegatedRepair {
-                                unit: UnitId {
-                                    manager: mgr,
-                                    kind: "lxc".into(),
-                                    id: "110".into(),
-                                    name: "mediabox".into(),
-                                },
-                                action: ACTION_SET_RESOURCES.into(),
-                                payload: Some(r#"{"memory_mib":8192}"#.into()),
-                            }),
-                        }),
-                    }])
-                })
+                Box::pin(async move { Ok(delegated_findings(name, mgr, &resolved)) })
             }
             fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
                 // The in-place path must never run for a delegated repair.
@@ -573,7 +584,6 @@ mod tests {
             }
         }
 
-        /// Unit provider that records the dispatched update and flips `resolved`.
         struct RecordingUnit {
             name: String,
             seen: Arc<Mutex<Vec<String>>>,
@@ -599,14 +609,7 @@ mod tests {
                     std::sync::Arc::clone(&self.resolved),
                 );
                 Box::pin(async move {
-                    if let VerbArgs::Update(u) = &args {
-                        seen.lock().unwrap().push(format!(
-                            "{}:{}",
-                            u.action,
-                            u.payload.clone().unwrap_or_default()
-                        ));
-                        *resolved.lock().unwrap() = true;
-                    }
+                    record_update(&args, &seen, &resolved);
                     Ok(VerbOutcome::Action(ActionOutcome {
                         changed: true,
                         message: "resized".into(),

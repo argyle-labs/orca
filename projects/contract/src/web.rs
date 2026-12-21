@@ -1,7 +1,7 @@
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
 use std::fmt;
 use std::sync::{Arc, LazyLock, RwLock};
@@ -483,13 +483,19 @@ mod tests {
         let b64 = "bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI=";
         for (src, ok) in [
             (format!("'sha256-{b64}'"), true),
-            (format!("'sha256-{}'", &b64[1..]), false),
+            (
+                format!("'sha256-{}'", b64.get(1..).unwrap_or_default()),
+                false,
+            ),
             (format!("'sha256-{b64}AAAA'"), false),
             (format!("'sha1-{b64}'"), false),
             (format!("'SHA256-{b64}'"), false),
             (format!("'sha256-{b64}' ; x"), false),
             (format!("'sha256-{b64}'; script-src *"), false),
-            (format!("'sha256-{}=='", &b64[..b64.len() - 1]), false),
+            (
+                format!("'sha256-{}=='", b64.strip_suffix('=').unwrap_or_default()),
+                false,
+            ),
             (format!("sha256-{b64}"), false),
             (format!("'sha256-{b64}"), false),
             (String::new(), false),
@@ -822,7 +828,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn web_proxy_render_success_deserializes_response() {
-        let _g = guard();
+        let serialized = guard();
         let invoke: InvokeThunk = Arc::new(|op: &str, args: serde_json::Value, _call| {
             assert_eq!(op, RENDER_OP);
             // The request path threads through as JSON.
@@ -840,7 +846,7 @@ mod tests {
         assert_eq!(provider.route().prefix, "/");
         // Hold only the provider Arc across the await — release the serialize
         // guard (clippy: await_holding_lock).
-        drop(_g);
+        drop(serialized);
 
         let resp = provider
             .render(WebRequest {
@@ -856,13 +862,13 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn web_proxy_render_propagates_invoke_error() {
-        let _g = guard();
+        let serialized = guard();
         let invoke: InvokeThunk =
             Arc::new(|_op, _args, _call| Err(serde_json::json!({"message": "boom"})));
         register_from_def("peacock".to_owned(), route("/", true), invoke).unwrap();
 
         let provider = resolve("/").unwrap();
-        drop(_g);
+        drop(serialized);
         let err = provider.render(WebRequest::default()).await.unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("web 'peacock' render failed"), "got: {msg}");
@@ -871,14 +877,14 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn web_proxy_render_rejects_invalid_json_response() {
-        let _g = guard();
+        let serialized = guard();
         // `status` is a required u16 — a string cannot deserialize into WebResponse.
         let invoke: InvokeThunk =
             Arc::new(|_op, _args, _call| Ok(serde_json::json!({"status": "not-a-number"})));
         register_from_def("peacock".to_owned(), route("/", true), invoke).unwrap();
 
         let provider = resolve("/").unwrap();
-        drop(_g);
+        drop(serialized);
         let err = provider.render(WebRequest::default()).await.unwrap_err();
         assert!(err.to_string().contains("returned invalid JSON"));
     }

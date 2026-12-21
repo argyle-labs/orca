@@ -85,7 +85,7 @@ const HOSTNAME: &str = "a hostname";
 const DISPLAY_NAME: &str = "a display name";
 const ADDRESS: &str = "an address";
 
-/// A system as far as name matching is concerned.
+#[derive(Debug)]
 struct KnownSystem {
     id: String,
     /// `(kind, value)`, in the order a match is reported.
@@ -161,6 +161,7 @@ pub fn resolve(conn: &rusqlite::Connection, name: &str) -> Option<SystemId> {
 }
 
 /// The known systems read once, for resolving many names against one roster.
+#[derive(Debug)]
 pub struct KnownSystems(Vec<KnownSystem>);
 
 impl KnownSystems {
@@ -221,8 +222,8 @@ fn name_match(input: &str, known: &[KnownSystem]) -> Option<Hint> {
 
 /// The input an [`InvalidSystemId`] rejected, found in a refusal message.
 fn rejected_input(message: &str) -> Option<&str> {
-    let rest = &message[message.find(INVALID_PREFIX)? + INVALID_PREFIX.len()..];
-    rest.find('`').map(|end| &rest[..end])
+    let (_, rest) = message.split_once(INVALID_PREFIX)?;
+    rest.split_once('`').map(|(input, _)| input)
 }
 
 fn hint_for(message: &str, known: &[KnownSystem]) -> Option<String> {
@@ -230,9 +231,7 @@ fn hint_for(message: &str, known: &[KnownSystem]) -> Option<String> {
     name_match(input, known).map(|h| hint_text(input, &h))
 }
 
-/// Names the system a refused system id's text belongs to. Peers and display
-/// names come from the roster, which only a process with an open pool (the
-/// daemon) reads; elsewhere only this system's hostname can be named.
+#[derive(Clone, Copy, Debug)]
 pub struct SystemIdHint;
 
 impl contract::ArgRefusalHint for SystemIdHint {
@@ -451,33 +450,15 @@ mod tests {
         }
     }
 
-    /// Runs `f` with ORCA_HOME and ORCA_DB_PATH in an empty dir and returns what
-    /// it left there.
     fn files_left_in_an_empty_home(f: impl FnOnce()) -> Vec<std::ffi::OsString> {
         let home = tempfile::tempdir().expect("tempdir");
-        let saved: Vec<_> = ["ORCA_HOME", "ORCA_DB_PATH"]
-            .into_iter()
-            .map(|k| (k, std::env::var_os(k)))
-            .collect();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", home.path());
-            std::env::set_var("ORCA_DB_PATH", home.path().join("orca.db"));
-        }
+        utils::env::testing::set("ORCA_HOME", home.path());
+        utils::env::testing::set("ORCA_DB_PATH", home.path().join("orca.db"));
         f();
         let entries: Vec<_> = std::fs::read_dir(home.path())
             .expect("read home")
             .map(|e| e.expect("entry").file_name())
             .collect();
-        for (k, v) in saved {
-            // SAFETY: as above.
-            unsafe {
-                match v {
-                    Some(v) => std::env::set_var(k, v),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
         entries
     }
 

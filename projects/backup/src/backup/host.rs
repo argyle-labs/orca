@@ -57,15 +57,6 @@ pub fn default_includes() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Paths always skipped, on top of any config `exclude`. The mesh LEAF certs
-/// (`pki/mesh/{server,client}/node.{cert,key}.pem`) are DERIVED identity, not
-/// portable config: the mesh runtime re-mints them from the mesh CA on every
-/// daemon start when their CN doesn't match this host
-/// ([[data-classification-config-syncs-history-local]]). Capturing them makes a
-/// host backup that can never round-trip byte-for-byte (the live daemon
-/// overwrites the restored leaves), so they are excluded at capture. The mesh CA
-/// and everything else under `pki/` — the actual root of trust — is still
-/// captured, and the leaves re-derive from it on restore.
 #[must_use]
 pub fn default_excludes() -> Vec<PathBuf> {
     let Ok(state) = contract::config::state_dir() else {
@@ -81,7 +72,7 @@ pub fn default_excludes() -> Vec<PathBuf> {
 }
 
 /// The `host` provider.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct HostBackupProvider;
 
 impl HostBackupProvider {
@@ -350,16 +341,13 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn default_includes_filters_to_existing() {
-        let _env = system::test_env::snapshot();
-        // Point ORCA_HOME at a temp state dir with only some of the expected entries.
         let tmp = tempfile::tempdir().unwrap();
-        let state = tmp.path().join("state");
+        let _env = system::test_env::pin_home(tmp.path());
+        let state = tmp.path().join(".orca");
         fs::create_dir_all(state.join("pki")).unwrap();
         fs::write(state.join("orca.toml"), "x=1").unwrap();
         // no profiles/, no memory/, no orca.db
 
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe { std::env::set_var("ORCA_HOME", &state) };
         let inc = default_includes();
 
         let names: Vec<String> = inc
@@ -375,10 +363,9 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn default_excludes_skip_mesh_leaf_certs_but_keep_ca() {
-        let _env = system::test_env::snapshot();
-        // A pki tree under a temp state dir: mesh CA + server/client leaf pairs.
         let tmp = tempfile::tempdir().unwrap();
-        let state = tmp.path().join("state");
+        let _env = system::test_env::pin_home(tmp.path());
+        let state = tmp.path().join(".orca");
         let pki = state.join("pki");
         let mesh = pki.join("mesh");
         fs::create_dir_all(mesh.join("server")).unwrap();
@@ -389,8 +376,6 @@ mod tests {
         fs::write(mesh.join("client").join("node.cert.pem"), "cc").unwrap();
         fs::write(mesh.join("client").join("node.key.pem"), "ck").unwrap();
 
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe { std::env::set_var("ORCA_HOME", &state) };
         let excludes = default_excludes();
 
         let payload = tmp.path().join("payload");

@@ -1,43 +1,3 @@
-//! Periodic container-reconcile driver — the scheduler that activates the
-//! otherwise-dormant containers reconciler (auto-start + circuit breaker) on a
-//! timer, gated by the host [`RemediationPolicy`] so a fleet-wide rollout never
-//! surprise-restarts a container.
-//!
-//! Mirrors [`crate::mount_converge`]: a pure decision core
-//! ([`plan_from_policy`], [`actionable_summary`]) plus an async tick that feeds
-//! it the reconcile result and raises a dismissable notification when the policy
-//! says notify. The reconcile machinery (breaker, wedge recovery, stale-mount
-//! gate) already lives in the `containers` crate; this driver only SCHEDULES it
-//! and gates its state-changing actions:
-//!
-//! * `auto_fix`          — reconcile for real (`dry_run=false`); act silently.
-//! * `auto_fix_notify`   — reconcile for real; raise a notification of what was done.
-//! * `notify`  (default) — reconcile READ-ONLY (`dry_run=true`); NEVER restart;
-//!   raise a notification carrying the proposed actions for the operator.
-//! * `disabled`          — reconcile read-only; stay silent.
-//!
-//! The default policy is [`RemediationPolicy::Notify`], so this driver never
-//! restarts a container until the operator opts a host into an acting policy —
-//! the critical safety property for the first fleet-wide roll.
-//!
-//! ## Notification plane
-//!
-//! The reconciler's typed-Event [`notifications::Dispatcher`] plane is not
-//! constructed anywhere in the daemon today (the wired path is
-//! [`notifications::dismissable`]). This driver therefore passes `dispatcher: None`
-//! — exactly as the `container.update{action=reconcile}` tool does — and raises
-//! a dismissable notification from the returned plan, mirroring the storage
-//! converge loop's [`crate::mount_converge`] use of `notifications_store::raise`.
-//!
-//! ## Wedge auto-recovery
-//!
-//! The reconciler gates its wedge detection + auto-recovery on a present
-//! dispatcher (`!dry_run && dispatcher.is_some()`). Because no `Dispatcher` is
-//! constructed in the daemon, wedge auto-recovery stays dormant even under an
-//! acting policy; this driver activates auto-start and the crashloop breaker.
-//! Wiring the typed-Event dispatcher (or a bridge to `notifications_store`) to
-//! unlock wedge recovery is a separate follow-up.
-
 use containers::breaker::BreakerStore;
 use containers::reconciler::{
     self, RealMountProbe, ReconcileAction, ReconcileInput, ReconcileOutput,
@@ -69,9 +29,6 @@ pub struct ReconcilePlan {
     pub notify: bool,
 }
 
-/// Pure policy → run-mode decision. The safety core: only `acts()` policies
-/// (`auto_fix` / `auto_fix_notify`) clear `dry_run`; the default `notify` (and
-/// `disabled`) run read-only, so a container is never restarted by default.
 #[must_use]
 pub const fn plan_from_policy(policy: RemediationPolicy) -> ReconcilePlan {
     ReconcilePlan {
@@ -80,9 +37,6 @@ pub const fn plan_from_policy(policy: RemediationPolicy) -> ReconcilePlan {
     }
 }
 
-/// Rows that represent a remediation the reconciler took (or, under a read-only
-/// pass, WOULD take): a (re)start, a breaker hold, or a stale-mount block. Pure
-/// so the notification body is unit-tested; NoOp / skipped rows are omitted.
 #[must_use]
 pub fn actionable_summary(out: &ReconcileOutput) -> Vec<String> {
     out.rows
@@ -123,20 +77,12 @@ const fn action_word(a: ReconcileAction) -> &'static str {
 /// Outcome of one reconcile pass — the raw reconcile result plus whether a
 /// notification was raised. Returned so the tick can log it and tests can assert
 /// on the policy gate + notification seam.
+#[derive(Debug)]
 pub struct PassOutcome {
     pub reconcile: ReconcileOutput,
     pub notified: bool,
 }
 
-/// The async half of a pass: run the reconciler under `policy`'s gate against
-/// `adapters`, persisting breaker state through `breaker_store`. Takes NO db
-/// handle so its future stays `Send` (rusqlite's `Connection` is `!Send`) — the
-/// db-touching notify runs synchronously AFTER the await, mirroring the storage
-/// converge loop's split.
-///
-/// `dispatcher` is intentionally `None` (see module docs): the state-changing
-/// gate is `dry_run`, and operator-visible feedback is the dismissable
-/// notification raised by [`notify_pass`].
 pub async fn reconcile_pass(
     policy: RemediationPolicy,
     adapters: Vec<Arc<dyn container_runtime::RuntimeAdapter>>,
@@ -154,9 +100,6 @@ pub async fn reconcile_pass(
     .await
 }
 
-/// The sync half of a pass: when `policy` notifies and the reconcile produced
-/// actionable rows, raise the dismissable notification. Returns whether one was
-/// raised. Pure db work — no awaits — so it runs after the reconcile future.
 #[must_use]
 pub fn notify_pass(policy: RemediationPolicy, out: &ReconcileOutput) -> bool {
     let plan = plan_from_policy(policy);
@@ -171,9 +114,6 @@ pub fn notify_pass(policy: RemediationPolicy, out: &ReconcileOutput) -> bool {
     true
 }
 
-/// One full reconcile pass — the async reconcile followed by the sync notify.
-/// Convenience wrapper used by tests and any synchronous caller; the periodic
-/// [`tick`] instead sequences [`reconcile_pass`] then [`notify_pass`] directly.
 pub async fn run_pass(
     policy: RemediationPolicy,
     adapters: Vec<Arc<dyn container_runtime::RuntimeAdapter>>,
@@ -205,7 +145,7 @@ fn raise_notification(dry_run: bool, summary: &[String]) {
         body: Some(summary.join("\n")),
         user_id: None,
     };
-    if let Err(e) = notifications::dismissable::raise(input) {
+    if let Err(e) = notifications::dismissable::raise(&input) {
         warn!("[containers.reconcile] notify raise failed: {e}");
     }
 }
@@ -358,7 +298,7 @@ mod tests {
 
     fn adapters(starts: &Arc<AtomicUsize>) -> Vec<Arc<dyn RuntimeAdapter>> {
         vec![Arc::new(MockAdapter {
-            starts: starts.clone(),
+            starts: Arc::clone(starts),
         })]
     }
 
@@ -447,7 +387,7 @@ mod tests {
             db.starts_with(std::env::temp_dir()),
             "reconcile tests must write to the sandbox, got {db:?}"
         );
-        if let Some(home) = std::env::var_os("HOME") {
+        if let Some(home) = utils::env::var_os("HOME") {
             assert!(
                 !db.starts_with(std::path::PathBuf::from(home).join(".orca")),
                 "never the live state dir: {db:?}"

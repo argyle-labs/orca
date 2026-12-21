@@ -47,15 +47,25 @@ pub struct SchedulerRun {
 }
 
 /// Record a completed run and trim history for this job.
-pub fn record(
-    conn: &Connection,
-    job_name: &str,
-    started_at: &str,
-    finished_at: &str,
-    ok: bool,
-    error: Option<&str>,
-    duration_ms: i64,
-) -> Result<()> {
+#[derive(Debug, Clone, Copy)]
+pub struct RunRecord<'a> {
+    pub job_name: &'a str,
+    pub started_at: &'a str,
+    pub finished_at: &'a str,
+    pub ok: bool,
+    pub error: Option<&'a str>,
+    pub duration_ms: i64,
+}
+
+pub fn record(conn: &Connection, run: RunRecord<'_>) -> Result<()> {
+    let RunRecord {
+        job_name,
+        started_at,
+        finished_at,
+        ok,
+        error,
+        duration_ms,
+    } = run;
     conn.execute(
         "INSERT INTO scheduler_runs (job_name, started_at, finished_at, ok, error, duration_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -134,15 +144,17 @@ mod tests {
 
     #[test]
     fn record_and_last() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         record(
             &conn,
-            "x.run",
-            "2026-05-14T00:00:00Z",
-            "2026-05-14T00:00:01Z",
-            true,
-            None,
-            1000,
+            RunRecord {
+                job_name: "x.run",
+                started_at: "2026-05-14T00:00:00Z",
+                finished_at: "2026-05-14T00:00:01Z",
+                ok: true,
+                error: None,
+                duration_ms: 1000,
+            },
         )
         .unwrap();
         let r = last(&conn, "x.run").unwrap().unwrap();
@@ -152,10 +164,43 @@ mod tests {
 
     #[test]
     fn last_per_job_returns_one_row_each() {
-        let conn = test_conn();
-        record(&conn, "a", "t1", "t2", true, None, 1).unwrap();
-        record(&conn, "a", "t3", "t4", true, None, 2).unwrap();
-        record(&conn, "b", "t5", "t6", false, Some("boom"), 9).unwrap();
+        let conn = test_conn().unwrap();
+        record(
+            &conn,
+            RunRecord {
+                job_name: "a",
+                started_at: "t1",
+                finished_at: "t2",
+                ok: true,
+                error: None,
+                duration_ms: 1,
+            },
+        )
+        .unwrap();
+        record(
+            &conn,
+            RunRecord {
+                job_name: "a",
+                started_at: "t3",
+                finished_at: "t4",
+                ok: true,
+                error: None,
+                duration_ms: 2,
+            },
+        )
+        .unwrap();
+        record(
+            &conn,
+            RunRecord {
+                job_name: "b",
+                started_at: "t5",
+                finished_at: "t6",
+                ok: false,
+                error: Some("boom"),
+                duration_ms: 9,
+            },
+        )
+        .unwrap();
         let v = last_per_job(&conn).unwrap();
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].job_name, "a");
@@ -166,16 +211,18 @@ mod tests {
 
     #[test]
     fn retention_trims_oldest() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         for i in 0..(RETAIN_PER_JOB + 5) {
             record(
                 &conn,
-                "noisy",
-                &format!("{i}"),
-                &format!("{i}"),
-                true,
-                None,
-                0,
+                RunRecord {
+                    job_name: "noisy",
+                    started_at: &format!("{i}"),
+                    finished_at: &format!("{i}"),
+                    ok: true,
+                    error: None,
+                    duration_ms: 0,
+                },
             )
             .unwrap();
         }
@@ -191,18 +238,20 @@ mod tests {
 
     #[test]
     fn retention_honors_settings_override() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         crate::settings::set(&conn, RETAIN_SETTING, "3").unwrap();
         assert_eq!(retain_per_job(&conn), 3);
         for i in 0..10 {
             record(
                 &conn,
-                "capped",
-                &format!("{i}"),
-                &format!("{i}"),
-                true,
-                None,
-                0,
+                RunRecord {
+                    job_name: "capped",
+                    started_at: &format!("{i}"),
+                    finished_at: &format!("{i}"),
+                    ok: true,
+                    error: None,
+                    duration_ms: 0,
+                },
             )
             .unwrap();
         }
@@ -218,7 +267,7 @@ mod tests {
 
     #[test]
     fn retention_ignores_invalid_setting() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         crate::settings::set(&conn, RETAIN_SETTING, "not-a-number").unwrap();
         assert_eq!(retain_per_job(&conn), RETAIN_PER_JOB);
         crate::settings::set(&conn, RETAIN_SETTING, "0").unwrap();

@@ -13,11 +13,12 @@
 //! plugin, via the [`register_from_def`] JSON proxy the plugin-loader installs
 //! for `domain = "permissions"` — the same shape the `diagnostics` domain uses.
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`,
-// the sanctioned opaque seam scoped to this module's proxy.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -50,12 +51,6 @@ pub struct PermCandidate {
     pub sample_paths: Vec<String>,
 }
 
-/// A filesystem's permission-introspection capability. Registered per backend so
-/// core never hardcodes one filesystem's rules; the host serving a share owns the
-/// answer for its own filesystem. A provider that does not own `path` returns
-/// `None` from [`read`](PermissionsProvider::read), and the resolver moves on —
-/// so ownership needs no separate synchronous predicate that would have to cross
-/// the FFI boundary.
 pub trait PermissionsProvider: Send + Sync {
     /// Registry name (e.g. `"posix"`, `"unraid"`). The default fallback is named
     /// `"posix"` and is always tried last.
@@ -74,7 +69,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn PermissionsProvider>>>> =
 /// Register a permissions provider (replace-in-place by name, mirroring the
 /// storage/diagnostics registries so a plugin reload doesn't duplicate it).
 pub fn register_provider(provider: Arc<dyn PermissionsProvider>) {
-    let mut g = GLOBAL.write().expect("permissions registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -87,14 +82,14 @@ pub fn register_provider(provider: Arc<dyn PermissionsProvider>) {
 pub fn providers() -> Vec<Arc<dyn PermissionsProvider>> {
     GLOBAL
         .read()
-        .expect("permissions registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
 /// Deregister the provider named `name` (on plugin unload). Returns whether one
 /// was removed.
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("permissions registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()

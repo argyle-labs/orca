@@ -3,7 +3,7 @@ use derive::orca_async;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 // ── Shared request/response types (identical across every adapter) ────────────
 
@@ -236,9 +236,6 @@ pub struct LibraryState {
 
 // ── Seam 1: Requester (WHAT to get) ──────────────────────────────────────────
 
-/// A requester backend for ONE media type. Every requester (LazyLibrarian,
-/// Mylar3, Sonarr, Radarr, Lidarr) implements this IDENTICAL verb set. Backend
-/// quirks are hidden inside the adapter; nothing backend-specific appears here.
 #[orca_async]
 pub trait Requester: Send + Sync {
     /// App identity (`lazylibrarian`). Registry key is `(name, media_type)`.
@@ -279,10 +276,6 @@ pub trait Requester: Send + Sync {
 
 // ── Seam 2: LibraryServer (serve / organize) ─────────────────────────────────
 
-/// A library-server backend for ONE media type. Every server (Calibre, Komga,
-/// Audiobookshelf, Plex, Jellyfin, Navidrome) implements this IDENTICAL verb
-/// set. Backend quirks (Plex section scoping, ABS rotating JWT, Calibre embed)
-/// are hidden inside the adapter.
 #[orca_async]
 pub trait LibraryServer: Send + Sync {
     /// App identity (`calibre`). Registry key is `(name, media_type)`.
@@ -320,7 +313,7 @@ static SERVERS: LazyLock<RwLock<Vec<Arc<dyn LibraryServer>>>> =
 /// Register a requester. Re-registering the same `(name, media_type)` replaces
 /// the entry so a plugin reload doesn't duplicate providers.
 pub fn register_requester(r: Arc<dyn Requester>) {
-    let mut g = REQUESTERS.write().expect("requester registry poisoned");
+    let mut g = REQUESTERS.write().unwrap_or_else(PoisonError::into_inner);
     let (name, ty) = (r.name().to_owned(), r.media_type());
     if let Some(slot) = g
         .iter_mut()
@@ -334,7 +327,7 @@ pub fn register_requester(r: Arc<dyn Requester>) {
 
 /// Register a library server. Re-registering `(name, media_type)` replaces.
 pub fn register_server(s: Arc<dyn LibraryServer>) {
-    let mut g = SERVERS.write().expect("server registry poisoned");
+    let mut g = SERVERS.write().unwrap_or_else(PoisonError::into_inner);
     let (name, ty) = (s.name().to_owned(), s.media_type());
     if let Some(slot) = g
         .iter_mut()
@@ -350,7 +343,7 @@ pub fn register_server(s: Arc<dyn LibraryServer>) {
 pub fn requesters_for(media_type: MediaType) -> Vec<Arc<dyn Requester>> {
     REQUESTERS
         .read()
-        .expect("requester registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .filter(|b| b.media_type() == media_type)
         .cloned()
@@ -361,7 +354,7 @@ pub fn requesters_for(media_type: MediaType) -> Vec<Arc<dyn Requester>> {
 pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn LibraryServer>> {
     SERVERS
         .read()
-        .expect("server registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .filter(|b| b.media_type() == media_type)
         .cloned()
@@ -372,7 +365,7 @@ pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn LibraryServer>> {
 pub fn requester(name: &str, media_type: MediaType) -> Option<Arc<dyn Requester>> {
     REQUESTERS
         .read()
-        .expect("requester registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|b| b.name() == name && b.media_type() == media_type)
         .cloned()
@@ -382,7 +375,7 @@ pub fn requester(name: &str, media_type: MediaType) -> Option<Arc<dyn Requester>
 pub fn server(name: &str, media_type: MediaType) -> Option<Arc<dyn LibraryServer>> {
     SERVERS
         .read()
-        .expect("server registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|b| b.name() == name && b.media_type() == media_type)
         .cloned()
@@ -394,13 +387,13 @@ pub fn server(name: &str, media_type: MediaType) -> Option<Arc<dyn LibraryServer
 pub fn deregister(name: &str) -> usize {
     let mut removed = 0;
     {
-        let mut g = REQUESTERS.write().expect("requester registry poisoned");
+        let mut g = REQUESTERS.write().unwrap_or_else(PoisonError::into_inner);
         let before = g.len();
         g.retain(|b| b.name() != name);
         removed += before - g.len();
     }
     {
-        let mut g = SERVERS.write().expect("server registry poisoned");
+        let mut g = SERVERS.write().unwrap_or_else(PoisonError::into_inner);
         let before = g.len();
         g.retain(|b| b.name() != name);
         removed += before - g.len();

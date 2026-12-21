@@ -1,8 +1,7 @@
-// The tool surface crosses this loader as opaque JSON (`sj::Value`) — the JSON
-// dispatch protocol of the type-erased boundary, identical to dispatch's
-// `ErasedTool::run_json`. This is the designated opaque seam; the workspace
-// disallowed-types lint is suppressed for this file only.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "plugin wire boundary: tool args, results, and capability payloads cross the subprocess protocol as untyped JSON"
+)]
 
 //! Runtime loader for out-of-process (subprocess) plugins.
 //!
@@ -108,7 +107,7 @@ impl Backing {
         &self,
         tool: &str,
         args: sj::Value,
-        inv: Option<spec::surfaces::Invocation>,
+        inv: Option<&spec::surfaces::Invocation>,
     ) -> Result<sj::Value> {
         match self {
             Self::Process(proc) => proc.invoke(tool, args, inv),
@@ -122,7 +121,7 @@ impl Backing {
         &self,
         _tool: &str,
         _args: sj::Value,
-        _inv: Option<spec::surfaces::Invocation>,
+        _inv: Option<&spec::surfaces::Invocation>,
     ) -> Result<sj::Value> {
         match *self {}
     }
@@ -179,7 +178,10 @@ fn domain_register(domain: &str) -> Option<DomainRegister> {
     match domain {
         "storage" => Some(register_storage_backend),
         "media" => Some(register_media_backend),
-        "guest_mount" => Some(register_guest_mount_applier),
+        "guest_mount" => Some(|def, invoke| {
+            register_guest_mount_applier(def, invoke);
+            Ok(())
+        }),
         "service" => Some(register_service_backend),
         "deploy_target" => Some(register_deploy_target_backend),
         "notifications" => Some(register_notify_backend),
@@ -196,7 +198,10 @@ fn domain_register(domain: &str) -> Option<DomainRegister> {
         "vpn" => Some(register_vpn_backend),
         "security" => Some(register_security_backend),
         "guest_exec" => Some(register_guest_exec_backend),
-        "agents" => Some(register_agent_provider_backend),
+        "agents" => Some(|def, invoke| {
+            register_agent_provider_backend(def, invoke);
+            Ok(())
+        }),
         "container_runtime" => Some(register_container_runtime_backend),
         "unit" => Some(register_unit_backend),
         "web" => Some(register_web_backend),
@@ -296,9 +301,8 @@ fn register_container_runtime_backend(def: &BackendDef, invoke: BackendInvoke) -
 /// String>` — identical to the loader's [`BackendInvoke`] — so it passes
 /// through unwrapped. This is how an external plugin contributes composed Claude
 /// artifacts, exactly like a storage or service backend registers its domain.
-fn register_agent_provider_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+fn register_agent_provider_backend(def: &BackendDef, invoke: BackendInvoke) {
     agents::register_from_def(def.name.clone(), invoke);
-    Ok(())
 }
 
 /// Cluster-roster-domain entry: register a roster provider that routes
@@ -475,7 +479,7 @@ fn register_media_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()>
 /// that realizes a mount INSIDE a guest (`lxc.mount.entry` / cloud-init). Bridges
 /// the loader's `Value` [`BackendInvoke`] to the storage crate's `String`-payload
 /// [`InvokeThunk`], same as [`register_storage_backend`].
-fn register_guest_mount_applier(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+fn register_guest_mount_applier(def: &BackendDef, invoke: BackendInvoke) {
     use plugin_toolkit::storage::{self, InvokeThunk, StorageError};
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
         let args = sj::from_str(&args_json)
@@ -487,7 +491,6 @@ fn register_guest_mount_applier(def: &BackendDef, invoke: BackendInvoke) -> Resu
         }
     });
     storage::register_guest_applier_from_def(def.name.clone(), thunk);
-    Ok(())
 }
 
 /// Service-domain entry in the dispatch table: register a `ServiceProxy` that
@@ -516,12 +519,14 @@ fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
         strategies: vec![contract::backup::BackupStrategy::Paths],
     });
     service::register_from_def(
-        def.name.clone(),
-        &def.kind,    // default port
-        &def.runtime, // modality CSV
-        def.endpoint.clone(),
-        &def.capabilities,
-        backup_spec,
+        service::ServiceSpec {
+            name: def.name.clone(),
+            default_port: &def.kind,
+            runtimes_csv: &def.runtime,
+            endpoint: def.endpoint.clone(),
+            capabilities: &def.capabilities,
+            backup_spec,
+        },
         thunk,
     )
     .map_err(|e| anyhow!("register service backend '{}': {e}", def.name))
@@ -557,17 +562,17 @@ fn register_deploy_target_backend(def: &BackendDef, invoke: BackendInvoke) -> Re
             Err(v) => Err(DeployError::Transport(contract::render_invoke_error(&v))),
         }
     });
-    deploy_target::register_from_def(
-        def.name.clone(), // host axis
-        &def.runtime,
-        &def.kind,
-        def.endpoint.clone(),
-        &def.capabilities,
-        def.provisioning.clone(),
-        def.data_roots.clone(),
-        thunk,
-    )
-    .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
+    let spec = deploy_target::BackendSpec {
+        host: def.name.clone(),
+        runtime: &def.runtime,
+        kind: &def.kind,
+        endpoint: def.endpoint.clone(),
+        capabilities: &def.capabilities,
+        provisioning: def.provisioning.clone(),
+        data_roots: def.data_roots.clone(),
+    };
+    deploy_target::register_from_def(spec, thunk)
+        .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
 }
 
 /// Notifications-domain entry in the dispatch table: register a `NotifyProxy`
@@ -593,105 +598,51 @@ fn register_notify_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()
         .map_err(|e| anyhow!("register notification backend '{}': {e}", def.name))
 }
 
-/// Deregister one backend from its domain registry. Domain-agnostic reverse of
-/// [`domain_register`]; the deregistration path a reload/unload needs. Logs and
-/// continues on an unknown domain (a recorded pair always came from a known
-/// domain, so this is defensive only).
+fn deregister_builtin(domain: &str, name: &str) -> Option<bool> {
+    Some(match domain {
+        "storage" => plugin_toolkit::storage::deregister_backend(name),
+        "media" => plugin_toolkit::media::deregister_backend(name) > 0,
+        "guest_mount" => plugin_toolkit::storage::deregister_guest_applier(name),
+        "deploy_target" => plugin_toolkit::deploy_target::deregister_host(name) > 0,
+        "notifications" => plugin_toolkit::notify::deregister_backend(name),
+        "cluster_roster" => contract::cluster_roster::deregister_backend(name),
+        "topology" => contract::topology::deregister_collector(name),
+        "host_facts" => contract::host_facts::deregister_provider(name),
+        "secrets_backend" => contract::secrets_backend::deregister_provider(name),
+        "service_identity" => contract::service_identity::deregister_backend(name),
+        "diagnostics" => contract::diagnostics::deregister_provider(name),
+        "permissions" => contract::permissions::deregister_provider(name),
+        "notification_source" => contract::notification_source::deregister_source(name),
+        "ups" => contract::ups::deregister_provider(name),
+        "tunnel" => contract::tunnel::deregister_provider(name),
+        "vpn" => contract::vpn::deregister_provider(name),
+        "security" => contract::security::deregister_scanner(name),
+        "guest_exec" => contract::guest_exec::deregister_provider(name),
+        "agents" => agents::deregister_provider(name),
+        "container_runtime" => containers::deregister_adapter(name),
+        "unit" => contract::unit::deregister_provider(name),
+        "web" => contract::web::deregister_provider(name),
+        "subprocess_env" => contract::subprocess_env::deregister_provider(name),
+        "replication" => plugin_toolkit::storage::deregister_status_provider(name),
+        "template_kind" => contract::template_kind::deregister_provider(name),
+        "account" => contract::account::deregister_provider(name),
+        _ => return None,
+    })
+}
+
 fn domain_deregister(domain: &str, name: &str) {
-    match domain {
-        "storage" => {
-            plugin_toolkit::storage::deregister_backend(name);
-        }
-        "media" => {
-            plugin_toolkit::media::deregister_backend(name);
-        }
-        "guest_mount" => {
-            plugin_toolkit::storage::deregister_guest_applier(name);
-        }
-        "deploy_target" => {
-            // `name` is the host axis recorded at load; drop every target the
-            // plugin registered on that host.
-            plugin_toolkit::deploy_target::deregister_host(name);
-        }
-        "notifications" => {
-            plugin_toolkit::notify::deregister_backend(name);
-        }
-        "cluster_roster" => {
-            contract::cluster_roster::deregister_backend(name);
-        }
-        "topology" => {
-            contract::topology::deregister_collector(name);
-        }
-        "host_facts" => {
-            contract::host_facts::deregister_provider(name);
-        }
-        "secrets_backend" => {
-            contract::secrets_backend::deregister_provider(name);
-        }
-        "service_identity" => {
-            contract::service_identity::deregister_backend(name);
-        }
-        "diagnostics" => {
-            contract::diagnostics::deregister_provider(name);
-        }
-        "permissions" => {
-            contract::permissions::deregister_provider(name);
-        }
-        "notification_source" => {
-            contract::notification_source::deregister_source(name);
-        }
-        "ups" => {
-            contract::ups::deregister_provider(name);
-        }
-        "tunnel" => {
-            contract::tunnel::deregister_provider(name);
-        }
-        "vpn" => {
-            contract::vpn::deregister_provider(name);
-        }
-        "security" => {
-            contract::security::deregister_scanner(name);
-        }
-        "guest_exec" => {
-            contract::guest_exec::deregister_provider(name);
-        }
-        "agents" => {
-            agents::deregister_provider(name);
-        }
-        "container_runtime" => {
-            containers::deregister_adapter(name);
-        }
-        "unit" => {
-            contract::unit::deregister_provider(name);
-        }
-        "web" => {
-            contract::web::deregister_provider(name);
-        }
-        "subprocess_env" => {
-            contract::subprocess_env::deregister_provider(name);
-        }
-        "replication" => {
-            plugin_toolkit::storage::deregister_status_provider(name);
-        }
-        "template_kind" => {
-            contract::template_kind::deregister_provider(name);
-        }
-        "account" => {
-            contract::account::deregister_provider(name);
-        }
-        other => {
-            // A domain injected by a downstream crate (backup KIND / TARGET)?
-            let injected = EXTRA_DOMAINS
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(other)
-                .map(|(_, deregister, _)| *deregister);
-            match injected {
-                Some(deregister) => deregister(name),
-                None => {
-                    tracing::warn!(domain = %other, %name, "deregister for unknown domain ignored");
-                }
-            }
+    if deregister_builtin(domain, name).is_some() {
+        return;
+    }
+    let injected = EXTRA_DOMAINS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(domain)
+        .map(|(_, deregister, _)| *deregister);
+    match injected {
+        Some(deregister) => deregister(name),
+        None => {
+            tracing::warn!(%domain, %name, "deregister for unknown domain ignored");
         }
     }
 }
@@ -734,7 +685,7 @@ impl std::error::Error for HandshakeReason {}
 impl HandshakeReason {
     /// Tag `e` with this reason, keeping its text as the top message.
     #[must_use]
-    pub fn tag(self, e: anyhow::Error) -> anyhow::Error {
+    pub fn tag(self, e: &anyhow::Error) -> anyhow::Error {
         anyhow::Error::new(self).context(format!("{e:#}"))
     }
 }
@@ -801,7 +752,9 @@ const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
 ];
 
 /// `(domain, name)` → plugin id for [`NameScope::Claimed`] registrations.
-static BACKEND_CLAIMS: std::sync::LazyLock<RwLock<HashMap<(String, String), String>>> =
+type BackendClaims = HashMap<(String, String), String>;
+
+static BACKEND_CLAIMS: std::sync::LazyLock<RwLock<BackendClaims>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
 /// Refuse a backend whose name `software` may not register under.
@@ -909,7 +862,7 @@ fn make_backend_invoke(
             with_declared_tool_calls(backend_invocation(call.as_ref(), &reaches), &tool_calls);
         // Domain registries call this thunk directly, often from async code, so
         // this layer keeps it off the async worker itself.
-        utils::reactor::off_async_worker(|| backing.invoke(&tool, args, inv))
+        utils::reactor::off_async_worker(|| backing.invoke(&tool, args, inv.as_ref()))
             .map_err(|e| contract::invoke_error_value(&e))
     })
 }
@@ -976,7 +929,7 @@ fn register_backends_with(
         };
         if let Err(e) = check_backend_owner(software, def) {
             rollback_domain_backends(software, &registered);
-            return Err(HandshakeReason::BackendNameRefused.tag(e));
+            return Err(HandshakeReason::BackendNameRefused.tag(&e));
         }
         if let Err(e) = register(def, make_invoke(def)) {
             rollback_domain_backends(software, &registered);
@@ -1124,18 +1077,23 @@ pub fn spawn_plugin_for_install(exe: &Path, expected_id: &str) -> Result<LoadRep
 }
 
 #[cfg(unix)]
-fn spawn_plugin_with(
-    exe: &Path,
-    expected_id: &str,
-    pins: Option<&ToolCallPins>,
-) -> Result<LoadReport> {
-    let proc = supervisor::PluginProcess::spawn(exe, expected_id)?;
-    let software = proc.software.clone();
-    let semver = proc.semver.clone();
+struct DeclaredPlugin {
+    tools: HashMap<String, ToolDef>,
+    surfaces: Vec<openapi::surface::ApiSurface>,
+    backend_defs: Vec<BackendDef>,
+    tool_policies: Vec<(String, dispatch::tool_roles::PluginToolPolicy)>,
+    tool_calls: ToolCallPins,
+    surface_tools: Vec<SurfaceTool>,
+    tool_names: Vec<String>,
+    declared_schema: Option<SchemaDecl>,
+}
 
-    // proto `ToolDef` → abi `ToolDef`: identical JSON shape (name/description/
-    // input_schema/output_schema), so a serde round-trip is lossless. The
-    // registry + surfaces speak abi types.
+#[cfg(unix)]
+fn read_declared(
+    proc: &supervisor::PluginProcess,
+    pins: Option<&ToolCallPins>,
+) -> Result<DeclaredPlugin> {
+    let software = &proc.software;
     let mut tools: HashMap<String, ToolDef> = HashMap::new();
     for def in &proc.manifest {
         let abi_def: ToolDef = sj::to_value(def)
@@ -1145,41 +1103,88 @@ fn spawn_plugin_with(
             })?;
         tools.insert(abi_def.name.clone(), abi_def);
     }
-    let surfaces = load_surfaces(&software, &proc.api_surfaces, |n| proc.fetch_surface(n))?;
-    // Backend defs arrive as verbatim JSON so the daemon's richer shape survives
-    // the wire; parse each into `abi::BackendDef` here.
+    let surfaces = load_surfaces(software, &proc.api_surfaces, |n| proc.fetch_surface(n))?;
     let backend_defs: Vec<BackendDef> = proc
         .backends
         .iter()
         .map(|v| sj::from_value(v.clone()))
         .collect::<std::result::Result<_, _>>()
         .with_context(|| format!("plugin '{software}' returned an invalid backends list"))?;
-    check_reaches(&software, &tools, &surfaces)?;
-    check_tool_calls(&software, &tools, &backend_defs)?;
-    check_remote_admin(&software, &tools)?;
-    let tool_policies = tool_policies(&software, &tools)?;
+    check_reaches(software, &tools, &surfaces)?;
+    check_tool_calls(software, &tools, &backend_defs)?;
+    check_remote_admin(software, &tools)?;
+    let tool_policies = tool_policies(software, &tools)?;
     let tool_calls = declared_tool_calls(&tools, &backend_defs);
     if let Some(pins) = pins {
-        check_tool_call_pins(&software, &tool_calls, pins)?;
+        check_tool_call_pins(software, &tool_calls, pins)?;
     }
-    check_backend_reaches(&software, &backend_defs, &surfaces)?;
-    let surface_tools = surface_tools(&software, &surfaces, &tools)?;
+    check_backend_reaches(software, &backend_defs, &surfaces)?;
+    let surface_tools = surface_tools(software, &surfaces, &tools)?;
     let mut tool_names: Vec<String> = tools
         .keys()
         .cloned()
         .chain(surface_tools.iter().map(|t| t.name.clone()))
         .collect();
     tool_names.sort();
-
     let declared_schema: Option<SchemaDecl> = sj::from_value(proc.schema.clone())
         .with_context(|| format!("plugin '{software}' returned an invalid schema declaration"))
-        .map_err(|e| HandshakeReason::SchemaInvalid.tag(e))?;
+        .map_err(|e| HandshakeReason::SchemaInvalid.tag(&e))?;
+    Ok(DeclaredPlugin {
+        tools,
+        surfaces,
+        backend_defs,
+        tool_policies,
+        tool_calls,
+        surface_tools,
+        tool_names,
+        declared_schema,
+    })
+}
 
+#[cfg(unix)]
+fn attach_registered(
+    reg: &mut Registry,
+    software: &str,
+    backing: &Backing,
+    declared: &DeclaredPlugin,
+    previous: Vec<LoadedPlugin>,
+) -> Result<Vec<(String, String)>> {
+    let attached = attach_checked(
+        reg,
+        software,
+        &declared.tool_names,
+        backing,
+        &declared.backend_defs,
+    )
+    .and_then(
+        |registered| match register_surfaces(software, &declared.surfaces) {
+            Ok(()) => Ok(registered),
+            Err(e) => {
+                rollback_domain_backends(software, &registered);
+                Err(e)
+            }
+        },
+    );
+    if attached.is_err() {
+        for old in previous {
+            restore_plugin(reg, old);
+        }
+    }
+    attached
+}
+
+#[cfg(unix)]
+fn spawn_plugin_with(
+    exe: &Path,
+    expected_id: &str,
+    pins: Option<&ToolCallPins>,
+) -> Result<LoadReport> {
+    let proc = supervisor::PluginProcess::spawn(exe, expected_id)?;
+    let software = proc.software.clone();
+    let semver = proc.semver.clone();
+    let declared = read_declared(&proc, pins)?;
     let backing = Backing::Process(Arc::new(proc));
 
-    // Reload: detach any plugin already loaded under this id so its tool routes
-    // and backend names free up, all under one write lock so nothing else can
-    // claim them in between. If the new load fails, the previous one is restored.
     let mut reg = registry()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1187,30 +1192,23 @@ fn spawn_plugin_with(
     if !previous.is_empty() {
         tracing::info!(plugin = %software, "reloading plugin (same software already loaded)");
     }
-    let registered = match attach_checked(&reg, &software, &tool_names, &backing, &backend_defs)
-        .and_then(|registered| match register_surfaces(&software, &surfaces) {
-            Ok(()) => Ok(registered),
-            Err(e) => {
-                rollback_domain_backends(&software, &registered);
-                Err(e)
-            }
-        }) {
-        Ok(registered) => registered,
-        Err(e) => {
-            for old in previous {
-                restore_plugin(&mut reg, old);
-            }
-            return Err(e);
-        }
-    };
+    let registered = attach_registered(&mut reg, &software, &backing, &declared, previous)?;
     let backend_names: Vec<String> = registered.iter().map(|(_, n)| n.clone()).collect();
+    let DeclaredPlugin {
+        tools,
+        surfaces,
+        backend_defs,
+        tool_policies,
+        tool_calls,
+        surface_tools,
+        tool_names,
+        declared_schema,
+    } = declared;
     attach_plugin(
         &mut reg,
         LoadedPlugin {
             software: software.clone(),
             semver: semver.clone(),
-            // Process plugins negotiate compat at the wire level; there is no
-            // target/orca semver range on this path. Empty = "not applicable".
             target_compat: String::new(),
             orca_compat: String::new(),
             backing,
@@ -1414,6 +1412,27 @@ struct SurfaceTool {
     policy: dispatch::tool_roles::PluginToolPolicy,
 }
 
+fn add_endpoint_arg(input: &mut sj::Value) {
+    let Some(schema) = input.as_object_mut() else {
+        return;
+    };
+    let properties = schema
+        .entry("properties")
+        .or_insert_with(|| sj::Value::Object(sj::Map::new()));
+    if properties.is_null() {
+        *properties = sj::Value::Object(sj::Map::new());
+    }
+    if let Some(properties) = properties.as_object_mut() {
+        properties.insert(
+            spec::surfaces::ENDPOINT_ARG.to_owned(),
+            sj::json!({"type": "string"}),
+        );
+    }
+    if let Some(required) = schema.get_mut("required").and_then(sj::Value::as_array_mut) {
+        required.push(sj::Value::String(spec::surfaces::ENDPOINT_ARG.into()));
+    }
+}
+
 fn surface_tools(
     software: &str,
     surfaces: &[openapi::surface::ApiSurface],
@@ -1430,16 +1449,13 @@ fn surface_tools(
                 );
             }
             let mut input = op.input_schema();
-            input["properties"][spec::surfaces::ENDPOINT_ARG] = sj::json!({"type": "string"});
-            if let Some(required) = input["required"].as_array_mut() {
-                required.push(sj::Value::String(spec::surfaces::ENDPOINT_ARG.into()));
-            }
+            add_endpoint_arg(&mut input);
             let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 spec::surfaces::required_role(surface.kind, op),
-                surface.execute_gated(op),
-                op.policy.data_mutation,
             )
-            .local_only(op.policy.local_only);
+            .execute_gated(surface.execute_gated(op))
+            .data_mutation(op.policy.data_mutation)
+            .local_only(op.policy.local_only.is_local_only());
             derived.push(SurfaceTool {
                 name: op.tool.clone(),
                 description: format!("{} {}", op.method.to_ascii_uppercase(), op.path),
@@ -1502,15 +1518,13 @@ fn tool_policies(
                     );
                 }
             }
-            let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                d.role,
-                d.execute_gated,
-                d.data_mutation,
-            )
-            .local_only(d.local_only)
-            .tool_callable(d.tool_callable)
-            .remote_admin(d.remote_admin)
-            .dry_run_aware(d.dry_run_aware);
+            let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(d.role)
+                .execute_gated(d.execute_gated)
+                .data_mutation(d.data_mutation)
+                .local_only(d.local_only)
+                .tool_callable(d.tool_callable)
+                .remote_admin(d.remote_admin)
+                .dry_run_aware(d.dry_run_aware);
             Ok((d.name.clone(), policy))
         })
         .collect()
@@ -1540,7 +1554,7 @@ fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>, derived:
             t.name.clone(),
             t.description.clone(),
             t.input_schema.to_string(),
-            sensitivity(t.policy.data_mutation),
+            sensitivity(t.policy.is_data_mutation()),
             None,
         )
     });
@@ -1668,7 +1682,11 @@ pub fn unload_plugin(software: &str) -> usize {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     evict_surfaces(software);
-    detach_plugins(&mut reg, software).len()
+    let detached = detach_plugins(&mut reg, software).len();
+    drop(reg);
+    #[cfg(test)]
+    signal_state_change();
+    detached
 }
 
 /// Unload `software` only if it is still served by the process at `proc_addr`,
@@ -1681,7 +1699,7 @@ pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
     let current = reg.plugins.iter().any(|p| {
         p.software == software
             && match &p.backing {
-                Backing::Process(proc) => Arc::as_ptr(proc) as usize == proc_addr,
+                Backing::Process(proc) => Arc::as_ptr(proc).addr() == proc_addr,
             }
     });
     if current {
@@ -1689,6 +1707,8 @@ pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
     }
     let detached = current && !detach_plugins(&mut reg, software).is_empty();
     drop(reg);
+    #[cfg(test)]
+    signal_state_change();
     detached
 }
 
@@ -1783,8 +1803,7 @@ fn backing_for(name: &str) -> Option<(Backing, String)> {
     let reg = registry()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let idx = *reg.by_tool.get(name)?;
-    let plugin = &reg.plugins[idx];
+    let plugin = reg.plugins.get(*reg.by_tool.get(name)?)?;
     let owned = (plugin.backing.clone(), plugin.software.clone());
     drop(reg);
     Some(owned)
@@ -1794,7 +1813,7 @@ fn surface_owner(name: &str) -> Option<String> {
     let reg = registry()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let plugin = &reg.plugins[*reg.by_tool.get(name)?];
+    let plugin = reg.plugins.get(*reg.by_tool.get(name)?)?;
     let owner = plugin
         .surface_tools
         .iter()
@@ -1810,7 +1829,7 @@ fn tool_reaches(name: &str) -> Vec<String> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     reg.by_tool
         .get(name)
-        .and_then(|idx| reg.plugins[*idx].tools.get(name))
+        .and_then(|idx| reg.plugins.get(*idx)?.tools.get(name))
         .map(|d| d.reaches.clone())
         .unwrap_or_default()
 }
@@ -1821,7 +1840,7 @@ fn tool_tool_calls(name: &str) -> Vec<String> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     reg.by_tool
         .get(name)
-        .and_then(|idx| reg.plugins[*idx].tools.get(name))
+        .and_then(|idx| reg.plugins.get(*idx)?.tools.get(name))
         .map(|d| d.tool_calls.clone())
         .unwrap_or_default()
 }
@@ -1892,7 +1911,7 @@ async fn execute_surface(
     };
     if let Some(rerun) = upstream_remediation::rerun_args(&args, &action) {
         let outcome = spec::surfaces::execute(software, name, rerun, &invocation).await?;
-        return upstream_remediation::follow_up(name, surface_value(outcome)?, action.steps);
+        return upstream_remediation::follow_up(name, &surface_value(outcome)?, action.steps);
     }
     Err(upstream_remediation::blocked(action, name, &args))
 }
@@ -1945,9 +1964,10 @@ pub async fn dispatch(name: &str, args: sj::Value, ctx: &ToolCtx) -> Result<sj::
         let owned = name.to_owned();
         let inv = invocation_for(ctx, name, &args);
         let dry_run = dry_run_args(&args);
-        let result = tokio::task::spawn_blocking(move || backing.invoke(&owned, args, inv))
-            .await
-            .with_context(|| format!("plugin invoke task for '{name}' panicked"))?;
+        let result =
+            tokio::task::spawn_blocking(move || backing.invoke(&owned, args, inv.as_ref()))
+                .await
+                .with_context(|| format!("plugin invoke task for '{name}' panicked"))?;
         return plan_with_reaches(parse_invoke_result(result, name, &software), name, dry_run);
     }
     dispatch::dispatch(name, args, ctx).await
@@ -1967,7 +1987,8 @@ pub fn invoke_plugin(name: &str, args: &sj::Value, ctx: &ToolCtx) -> Option<Resu
     if let Err(e) = refuse_reentry(ctx, &software, name) {
         return Some(Err(e));
     }
-    let result = backing.invoke(name, args.clone(), invocation_for(ctx, name, args));
+    let inv = invocation_for(ctx, name, args);
+    let result = backing.invoke(name, args.clone(), inv.as_ref());
     Some(plan_with_reaches(
         parse_invoke_result(result, name, &software),
         name,
@@ -1980,7 +2001,47 @@ pub fn invoke_plugin(name: &str, args: &sj::Value, ctx: &ToolCtx) -> Option<Resu
 static FAKE_PLUGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
-fn test_tool_def(name: &str, overrides: sj::Value) -> ToolDef {
+pub(crate) fn fake_plugin_socket() -> Option<String> {
+    utils::env::var(supervisor::SOCKET_ENV)
+}
+
+#[cfg(test)]
+static STATE_GENERATION: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+#[cfg(test)]
+static STATE_CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+
+#[cfg(test)]
+pub(crate) fn signal_state_change() {
+    *STATE_GENERATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+    STATE_CHANGED.notify_all();
+}
+
+#[cfg(test)]
+pub(crate) fn wait_until(mut done: impl FnMut() -> bool) {
+    let budget = std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        let generation = STATE_GENERATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if done() {
+            return;
+        }
+        let left = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .unwrap_or_else(|| panic!("condition not met within {budget:?}"));
+        drop(
+            STATE_CHANGED
+                .wait_timeout(generation, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
+}
+
+#[cfg(test)]
+fn test_tool_def(name: &str, overrides: &sj::Value) -> ToolDef {
     let mut def = sj::json!({
         "id": format!("{name}-id"),
         "name": name,
@@ -2077,8 +2138,8 @@ mod surface_tests {
         let tool = |n: &str| derived.iter().find(|t| t.name == n).unwrap();
         assert_eq!(tool("floorp.get").policy.role, "read");
         assert_eq!(tool("floorp.make").policy.role, "admin");
-        assert!(tool("floorp.make").policy.data_mutation);
-        assert!(tool("floorp.make").policy.local_only);
+        assert!(tool("floorp.make").policy.is_data_mutation());
+        assert!(tool("floorp.make").policy.is_local_only());
         let schema = &tool("floorp.get").input_schema;
         assert_eq!(
             schema.pointer("/properties/endpoint/type"),
@@ -2093,7 +2154,7 @@ mod surface_tests {
 
         let manifest = HashMap::from([(
             "floorp.get".to_owned(),
-            test_tool_def("floorp.get", sj::json!({})),
+            test_tool_def("floorp.get", &sj::json!({})),
         )]);
         assert!(surface_tools("floorp", std::slice::from_ref(&surface), &manifest).is_err());
 
@@ -2112,8 +2173,8 @@ mod surface_tests {
         let derived =
             surface_tools("mutp", std::slice::from_ref(&surface), &HashMap::new()).unwrap();
         let write = derived.iter().find(|t| t.name == "mutp.make").unwrap();
-        assert!(write.policy.data_mutation);
-        assert!(!write.policy.read_unconfirmed);
+        assert!(write.policy.is_data_mutation());
+        assert!(!write.policy.read_unconfirmed());
         dispatch::tool_roles::install_plugin_tools([(write.name.clone(), write.policy)]);
         let required = dispatch::tool_roles::required_role(&write.name);
         let data_mutation = dispatch::tool_roles::is_data_mutation(&write.name);
@@ -2121,16 +2182,12 @@ mod surface_tests {
         assert_eq!(required, "admin");
         assert!(data_mutation);
         assert!(dispatch::tool_roles::authorize(
-            "member",
-            true,
-            required,
-            data_mutation
+            dispatch::tool_roles::CallerGrant::new("member", true),
+            dispatch::tool_roles::ToolRequirement::new(required, data_mutation),
         ));
         assert!(!dispatch::tool_roles::authorize(
-            "member",
-            false,
-            required,
-            data_mutation
+            dispatch::tool_roles::CallerGrant::new("member", false),
+            dispatch::tool_roles::ToolRequirement::new(required, data_mutation),
         ));
     }
 
@@ -2138,7 +2195,7 @@ mod surface_tests {
     fn reaches_must_name_an_op_in_the_plugins_own_surfaces() {
         let surface = openapi::surface::ApiSurface::parse(&surface_json("main", "reachp")).unwrap();
         let tool = |reaches: &[&str]| -> HashMap<String, ToolDef> {
-            let def = test_tool_def("reachp.outer", sj::json!({ "reaches": reaches }));
+            let def = test_tool_def("reachp.outer", &sj::json!({ "reaches": reaches }));
             HashMap::from([(def.name.clone(), def)])
         };
         let surfaces = std::slice::from_ref(&surface);
@@ -2233,7 +2290,7 @@ mod surface_tests {
             .to_string();
         assert!(err.contains("collides"), "{err}");
 
-        let def = test_tool_def("security.__backend.os-pkg", sj::json!({}));
+        let def = test_tool_def("security.__backend.os-pkg", &sj::json!({}));
         let tools = HashMap::from([(def.name.clone(), def)]);
         let err = check_tool_calls("p", &tools, &[security_backend(&["guest.*"])])
             .unwrap_err()
@@ -2249,70 +2306,66 @@ mod surface_tests {
         assert!(with_declared_tool_calls(None, &calls).is_none());
     }
 
-    #[test]
-    fn backend_api_call_runs_under_the_core_verb_invocation() {
-        use contract::invocation_scope::testing::{sync_core_verb, sync_targeting};
-        use contract::invocation_scope::{CoreVerb, VerbCaller, capture};
+    fn register_bkv_surface() {
+        let op = |tool: &str, method: &str, path: &str, role: &str| {
+            sj::json!({
+                "tool": tool,
+                "method": method,
+                "path": path,
+                "policy": {"role": role, "execute_gated": false, "data_mutation": false, "local_only": false},
+                "internal": true
+            })
+        };
         let surface = openapi::surface::ApiSurface::parse(
             &sj::json!({
                 "format": openapi::surface::FORMAT,
                 "surface": "main",
                 "kind": "openapi",
                 "ops": [
-                    {
-                        "tool": "bkv.make",
-                        "method": "POST",
-                        "path": "/x",
-                        "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false},
-                        "internal": true
-                    },
-                    {
-                        "tool": "bkv.peek",
-                        "method": "GET",
-                        "path": "/x",
-                        "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false},
-                        "internal": true
-                    },
-                    {
-                        "tool": "bkv.admin_peek",
-                        "method": "GET",
-                        "path": "/y",
-                        "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false},
-                        "internal": true
-                    }
+                    op("bkv.make", "POST", "/x", "admin"),
+                    op("bkv.peek", "GET", "/x", "read"),
+                    op("bkv.admin_peek", "GET", "/y", "admin"),
                 ]
             })
             .to_string(),
         )
         .unwrap();
         spec::surfaces::register("bkv", surface).unwrap();
-        let verb = |gated: bool, role: &'static str| {
-            contract::invocation_scope::testing::verb(
-                VerbCaller {
-                    user_id: "u-ann".into(),
-                    username: "ann".into(),
-                    role: "admin".into(),
-                    can_mutate: true,
-                },
-                role,
-                gated,
-                false,
-                false,
-                false,
-            )
-        };
-        let reaches = vec!["bkv.make".to_owned()];
+    }
+
+    fn ann_verb(gated: bool, role: &'static str) -> contract::invocation_scope::CoreVerb {
+        contract::invocation_scope::testing::verb(
+            contract::invocation_scope::VerbCaller {
+                user_id: "u-ann".into(),
+                username: "ann".into(),
+                role: "admin".into(),
+                can_mutate: true,
+            },
+            role,
+            contract::invocation_scope::VerbGates::NONE.execute_gated(gated),
+        )
+    }
+
+    fn bkv_api_error(
+        op: &str,
+        call: Option<&contract::invocation_scope::BackendCall>,
+        reaches: &[String],
+    ) -> anyhow::Error {
+        let payload = sj::json!({"op": op, "endpoint": "main", "args": {"unexpected": 1}});
+        capability::handle_api_call(payload, "bkv", backend_invocation(call, reaches).as_ref())
+            .unwrap_err()
+    }
+
+    #[test]
+    fn backend_api_call_runs_under_the_core_verb_invocation() {
+        use contract::invocation_scope::testing::{sync_core_verb, sync_targeting};
+        use contract::invocation_scope::{CoreVerb, capture};
+        register_bkv_surface();
+        let verb = ann_verb;
         let api = |op: &str,
                    call: Option<contract::invocation_scope::BackendCall>,
-                   reaches: &[String]| {
-            let payload = sj::json!({"op": op, "endpoint": "main", "args": {"unexpected": 1}});
-            capability::handle_api_call(
-                payload,
-                "bkv",
-                backend_invocation(call.as_ref(), reaches).as_ref(),
-            )
-            .unwrap_err()
-        };
+                   reaches: &[String]| bkv_api_error(op, call.as_ref(), reaches);
+        let reaches = vec!["bkv.make".to_owned()];
         let targeted = |v: CoreVerb| {
             sync_core_verb(v, || sync_targeting("unit", "b", || capture("unit", "b")))
         };
@@ -2435,7 +2488,7 @@ mod extra_domain_tests {
 
     #[test]
     fn an_unknown_role_is_refused_when_the_manifest_is_read() {
-        let mut def = sj::to_value(test_tool_def("policyprobe.get", sj::json!({}))).unwrap();
+        let mut def = sj::to_value(test_tool_def("policyprobe.get", &sj::json!({}))).unwrap();
         def["role"] = sj::json!("wizard");
         let err = sj::from_value::<ToolDef>(def).unwrap_err().to_string();
         assert!(err.contains("unknown variant `wizard`"), "{err}");
@@ -2443,7 +2496,7 @@ mod extra_domain_tests {
 
     #[test]
     fn a_super_admin_tool_keeps_its_role() {
-        let def = test_tool_def("policyprobe.root", sj::json!({ "role": "super-admin" }));
+        let def = test_tool_def("policyprobe.root", &sj::json!({ "role": "super-admin" }));
         let policies = policies_for(def).unwrap();
         assert_eq!(policies[0].1.role, "super-admin");
     }
@@ -2452,7 +2505,7 @@ mod extra_domain_tests {
     fn an_ungated_any_tool_with_a_write_verb_is_refused_at_load() {
         let err = policies_for(test_tool_def(
             "policyprobe.update",
-            sj::json!({ "role": "any" }),
+            &sj::json!({ "role": "any" }),
         ))
         .unwrap_err()
         .to_string();
@@ -2462,12 +2515,12 @@ mod extra_domain_tests {
         );
         policies_for(test_tool_def(
             "policyprobe.list",
-            sj::json!({ "role": "any" }),
+            &sj::json!({ "role": "any" }),
         ))
         .unwrap();
         policies_for(test_tool_def(
             "policyprobe.update",
-            sj::json!({ "role": "any", "execute_gated": true }),
+            &sj::json!({ "role": "any", "execute_gated": true }),
         ))
         .unwrap();
     }
@@ -2477,7 +2530,7 @@ mod extra_domain_tests {
         let name = "policyprobe.aware";
         install_policy(test_tool_def(
             name,
-            sj::json!({ "role": "any", "execute_gated": true, "dry_run_aware": true }),
+            &sj::json!({ "role": "any", "execute_gated": true, "dry_run_aware": true }),
         ));
         assert!(dispatch::tool_roles::plugin_dry_run_aware(name));
         assert_eq!(dispatch::tool_roles::known_role(name), Some("admin"));
@@ -2488,7 +2541,7 @@ mod extra_domain_tests {
     fn a_mutating_tool_marked_remote_admin_is_refused_at_install() {
         let def = |mut extra: sj::Value| -> ToolDef {
             extra["remote_admin"] = sj::json!(true);
-            test_tool_def("policyprobe.thing", extra)
+            test_tool_def("policyprobe.thing", &extra)
         };
         let check =
             |d: ToolDef| check_remote_admin("policyprobe", &HashMap::from([(d.name.clone(), d)]));
@@ -2507,7 +2560,7 @@ mod extra_domain_tests {
     fn an_ungated_any_tool_that_mutates_data_is_refused_even_when_read_shaped() {
         let err = policies_for(test_tool_def(
             "policyprobe.list",
-            sj::json!({ "role": "any", "data_mutation": true }),
+            &sj::json!({ "role": "any", "data_mutation": true }),
         ))
         .unwrap_err()
         .to_string();
@@ -2517,14 +2570,9 @@ mod extra_domain_tests {
         );
         policies_for(test_tool_def(
             "policyprobe.list",
-            sj::json!({ "role": "any", "execute_gated": true, "data_mutation": true }),
+            &sj::json!({ "role": "any", "execute_gated": true, "data_mutation": true }),
         ))
         .unwrap();
-    }
-
-    fn fake_register(_def: &BackendDef, _invoke: BackendInvoke) -> Result<()> {
-        REGISTERED.fetch_add(1, Ordering::SeqCst);
-        Ok(())
     }
 
     fn fake_deregister(_name: &str) {
@@ -2537,7 +2585,15 @@ mod extra_domain_tests {
         // Unknown before injection.
         assert!(domain_register(domain).is_none());
 
-        register_domain_constructor(domain, fake_register, fake_deregister, NameScope::Own);
+        register_domain_constructor(
+            domain,
+            |_, _| {
+                REGISTERED.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            fake_deregister,
+            NameScope::Own,
+        );
 
         // domain_register now resolves the injected constructor.
         let ctor = domain_register(domain).expect("injected domain resolves");
@@ -3035,12 +3091,14 @@ mod loader_tests {
 
     #[test]
     fn injected_domains_take_their_declared_scope() {
-        fn reg(_: &BackendDef, _: BackendInvoke) -> Result<()> {
-            Ok(())
-        }
         fn dereg(_: &str) {}
-        register_domain_constructor("scope-test-claimed", reg, dereg, NameScope::Claimed);
-        register_domain_constructor("scope-test-own", reg, dereg, NameScope::Own);
+        register_domain_constructor(
+            "scope-test-claimed",
+            |_, _| Ok(()),
+            dereg,
+            NameScope::Claimed,
+        );
+        register_domain_constructor("scope-test-own", |_, _| Ok(()), dereg, NameScope::Own);
         assert_eq!(name_scope("scope-test-claimed"), NameScope::Claimed);
         assert_eq!(name_scope("scope-test-own"), NameScope::Own);
         assert_eq!(name_scope("scope-test-unregistered"), NameScope::Own);
@@ -3527,23 +3585,21 @@ mod loader_tests {
                 &'a self,
                 ctx: BackupContext<'a>,
             ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
-                let instance = ctx.instance.to_owned();
-                Box::pin(async move {
-                    Ok(BackupArtifact {
-                        service: "fallback".into(),
-                        instance,
-                        path: "/backups/fallback.tar.gz".into(),
-                        timestamp: "20260101-000000".into(),
-                        ..Default::default()
-                    })
-                })
+                let artifact = BackupArtifact {
+                    service: "fallback".into(),
+                    instance: ctx.instance.to_owned(),
+                    path: "/backups/fallback.tar.gz".into(),
+                    timestamp: "20260101-000000".into(),
+                    ..Default::default()
+                };
+                Box::pin(std::future::ready(Ok(artifact)))
             }
             fn restore<'a>(
                 &'a self,
                 _ctx: BackupContext<'a>,
                 _from: &'a BackupArtifact,
             ) -> BoxFuture<'a, Result<(), ServiceError>> {
-                Box::pin(async move { Ok(()) })
+                Box::pin(std::future::ready(Ok(())))
             }
         }
         register_method(Arc::new(StubMethod));
@@ -3712,61 +3768,48 @@ mod loader_tests {
         );
     }
 
-    /// Child-process entrypoint for [`spawn_plugin_loads_serves_and_unloads`].
-    ///
-    /// The driver test spawns *this same test binary* as the plugin subprocess
-    /// (`spawn_plugin` runs `current_exe`), inheriting `ORCA_PLUGIN_SOCKET`. Every
-    /// test in that child sees the env var set, but only this one acts as the
-    /// plugin: it connects back on the daemon's socket and runs the real
-    /// `plugin_proto` serve loop, advertising one tool and one (agents) backend.
-    /// With the env var unset — an ordinary test run — it is a no-op.
     #[cfg(unix)]
-    #[test]
-    fn plugin_child_serve_entrypoint() {
-        use std::os::unix::net::UnixStream;
-        let Ok(sock) = std::env::var(supervisor::SOCKET_ENV) else {
-            return; // ordinary run: not the spawned child.
-        };
-        let stream = UnixStream::connect(&sock).expect("plugin connects to daemon socket");
-        let hello = plugin_proto::Frame::Hello {
+    fn fake_tool_def(id: &str, name: &str, description: &str) -> plugin_proto::ToolDef {
+        plugin_proto::ToolDef {
+            id: id.into(),
+            name: name.into(),
+            description: description.into(),
+            input_schema: sj::json!({ "type": "object" }),
+            output_schema: sj::json!({ "type": "object" }),
+            role: ToolRole::Admin,
+            execute_gated: false,
+            risk: "medium".into(),
+            dry_run_aware: false,
+            data_mutation: false,
+            local_only: false,
+            reaches: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_callable: false,
+            remote_admin: false,
+        }
+    }
+
+    #[cfg(unix)]
+    fn fake_plugin_hello() -> plugin_proto::Frame {
+        plugin_proto::Frame::Hello {
             protocol: plugin_proto::PROTOCOL_VERSION.into(),
             plugin: "loaderfakeplugin".into(),
             version: "9.9.9".into(),
             manifest: vec![
                 plugin_proto::ToolDef {
-                    id: "019a5c1e-7b3a-7c4d-8e2f-0123456789ab".into(),
-                    name: "loaderfakeplugin.ping".into(),
-                    description: "echo the args back".into(),
-                    input_schema: sj::json!({ "type": "object" }),
-                    output_schema: sj::json!({ "type": "object" }),
-                    role: ToolRole::Admin,
-                    execute_gated: false,
-                    risk: "medium".into(),
-                    dry_run_aware: false,
                     data_mutation: true,
                     local_only: true,
-                    reaches: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_callable: false,
-                    remote_admin: false,
+                    ..fake_tool_def(
+                        "019a5c1e-7b3a-7c4d-8e2f-0123456789ab",
+                        "loaderfakeplugin.ping",
+                        "echo the args back",
+                    )
                 },
-                plugin_proto::ToolDef {
-                    id: "019a5c1e-7b3a-7c4d-8e2f-0123456789ac".into(),
-                    name: "loaderfakeplugin.fetch".into(),
-                    description: "relay an http.request capability call".into(),
-                    input_schema: sj::json!({ "type": "object" }),
-                    output_schema: sj::json!({ "type": "object" }),
-                    role: ToolRole::Admin,
-                    execute_gated: false,
-                    risk: "medium".into(),
-                    dry_run_aware: false,
-                    data_mutation: false,
-                    local_only: false,
-                    reaches: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_callable: false,
-                    remote_admin: false,
-                },
+                fake_tool_def(
+                    "019a5c1e-7b3a-7c4d-8e2f-0123456789ac",
+                    "loaderfakeplugin.fetch",
+                    "relay an http.request capability call",
+                ),
             ],
             backends: vec![
                 sj::to_value(BackendDef {
@@ -3780,33 +3823,59 @@ mod loader_tests {
             schema: sj::Value::Null,
             api_surfaces: Vec::new(),
             inventory_count: 2,
-        };
-        // Serve until the daemon sends Shutdown (on unload/drop). The tool echoes
-        // its args so the driver can assert the round-trip; anything else errors.
-        let _served = plugin_proto::serve(stream, hello, |tool, args, caps| match tool {
+        }
+    }
+
+    #[cfg(unix)]
+    fn simulate_work(duration: std::time::Duration) {
+        let (_keep_open, never) = std::sync::mpsc::channel::<()>();
+        assert!(never.recv_timeout(duration).is_err());
+    }
+
+    #[cfg(unix)]
+    fn serve_fake_tool<S: std::io::Read + std::io::Write>(
+        tool: &str,
+        args: sj::Value,
+        caps: &mut plugin_proto::session::Caps<'_, S>,
+    ) -> std::result::Result<sj::Value, String> {
+        match tool {
             "loaderfakeplugin.ping" => Ok(args),
             "loaderfakeplugin.fetch" => caps.call("http.request", args),
-            "loaderfakeplugin.hang" => {
-                std::thread::sleep(std::time::Duration::from_secs(30));
-                Ok(args)
-            }
+            "loaderfakeplugin.hang" => loop {
+                std::thread::park();
+            },
             "loaderfakeplugin.beat" => {
                 for _ in 0..5 {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    simulate_work(std::time::Duration::from_millis(100));
                     caps.heartbeat()?;
                 }
                 Ok(args)
             }
             "loaderfakeplugin.wedge" => loop {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                simulate_work(std::time::Duration::from_millis(50));
                 caps.heartbeat()?;
             },
             "loaderfakeplugin.late" => {
-                std::thread::sleep(std::time::Duration::from_millis(400));
+                simulate_work(std::time::Duration::from_millis(400));
                 Ok(args)
             }
             _ => Err(format!("no such tool: {tool}")),
-        });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_child_serve_entrypoint() {
+        use std::os::unix::net::UnixStream;
+        let Some(sock) = fake_plugin_socket() else {
+            return;
+        };
+        let stream = UnixStream::connect(&sock).expect("plugin connects to daemon socket");
+        drop(plugin_proto::serve(
+            stream,
+            &fake_plugin_hello(),
+            serve_fake_tool,
+        ));
     }
 
     /// End-to-end load path: spawn a real subprocess plugin (this test binary
@@ -3824,8 +3893,8 @@ mod loader_tests {
         std::thread::spawn(move || {
             if let Ok((mut sock, _)) = listener.accept() {
                 let mut buf = [0u8; 1024];
-                _ = sock.read(&mut buf);
-                _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                drop(sock.read(&mut buf));
+                drop(sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"));
             }
         });
         format!("http://{addr}/")
@@ -3837,7 +3906,7 @@ mod loader_tests {
         // When this test runs *inside* the spawned child, the socket env is set;
         // act only as the plugin (via `plugin_child_serve_entrypoint`), never
         // re-spawn — that would recurse.
-        if std::env::var(supervisor::SOCKET_ENV).is_ok() {
+        if fake_plugin_socket().is_some() {
             return;
         }
         // attach_plugin/detach_plugins now sync into orca.db's plugin_tools
@@ -3851,14 +3920,8 @@ mod loader_tests {
     }
 
     #[cfg(unix)]
-    async fn spawn_plugin_loads_serves_and_unloads_inner() {
-        let _g = FAKE_PLUGIN_LOCK.lock().await;
-        // A prior aborted run could leave it loaded; start from a clean slate.
-        unload_plugin("loaderfakeplugin");
-
-        let exe = std::env::current_exe().expect("test binary path");
-
-        let (id, version) = probe_plugin(&exe).expect("probe reads Hello");
+    fn assert_probe_and_id_refusal(exe: &Path) {
+        let (id, version) = probe_plugin(exe).expect("probe reads Hello");
         assert_eq!(
             (id.as_str(), version.as_str()),
             ("loaderfakeplugin", "9.9.9")
@@ -3867,13 +3930,14 @@ mod loader_tests {
             !is_loaded("loaderfakeplugin"),
             "probe must register nothing"
         );
-
         let err =
-            spawn_plugin(&exe, "someotherid").expect_err("declared id != expected id is refused");
+            spawn_plugin(exe, "someotherid").expect_err("declared id != expected id is refused");
         assert!(format!("{err:#}").contains("id mismatch"), "got: {err:#}");
         assert!(!is_loaded("someotherid") && !is_loaded("loaderfakeplugin"));
+    }
 
-        let report = spawn_plugin(&exe, "loaderfakeplugin").expect("fake plugin loads");
+    #[cfg(unix)]
+    fn assert_fake_plugin_registered(report: &LoadReport) {
         assert_eq!(report.software, "loaderfakeplugin");
         assert_eq!(report.semver, "9.9.9");
         assert!(
@@ -3881,8 +3945,6 @@ mod loader_tests {
             "tool registered: {:?}",
             report.tools
         );
-
-        // The manifest's declared role now gates the tool on every surface.
         assert_eq!(
             dispatch::tool_roles::required_role("loaderfakeplugin.ping"),
             "admin"
@@ -3890,12 +3952,8 @@ mod loader_tests {
         assert!(dispatch::tool_roles::is_data_mutation(
             "loaderfakeplugin.ping"
         ));
-        // A manifest `local_only` reaches the mesh denylist; an undeclared one
-        // stays remote-callable.
         assert!(!dispatch::remote_ok::is_allowed("loaderfakeplugin.ping"));
         assert!(dispatch::remote_ok::is_allowed("loaderfakeplugin.fetch"));
-
-        // Registry accessors now see the live plugin.
         assert!(is_loaded("loaderfakeplugin"));
         assert!(
             loaded_plugins()
@@ -3917,42 +3975,37 @@ mod loader_tests {
                 .as_deref(),
             Some("019a5c1e-7b3a-7c4d-8e2f-0123456789ab")
         );
+    }
 
-        // Async dispatch routes through spawn_blocking → the subprocess, which
-        // echoes the args back verbatim.
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
-        let ctx = ToolCtx::new(cfg);
-        let out = dispatch("loaderfakeplugin.ping", sj::json!({ "x": 1 }), &ctx)
+    #[cfg(unix)]
+    async fn assert_fake_plugin_dispatches(ctx: &ToolCtx) {
+        let out = dispatch("loaderfakeplugin.ping", sj::json!({ "x": 1 }), ctx)
             .await
             .expect("async dispatch to plugin succeeds");
         assert_eq!(out, sj::json!({ "x": 1 }), "plugin echoed the args");
-
-        // Sync invoke_plugin routes to the same subprocess.
-        let sync = invoke_plugin("loaderfakeplugin.ping", &sj::json!({ "y": 2 }), &ctx)
+        let sync = invoke_plugin("loaderfakeplugin.ping", &sj::json!({ "y": 2 }), ctx)
             .expect("a loaded plugin owns the tool")
             .expect("sync invoke succeeds");
         assert_eq!(sync, sj::json!({ "y": 2 }), "sync path echoed the args");
-
-        // The daemon's dynamic fallback: `dispatch::dispatch` → bounded invoke
-        // thread → `invoke_plugin` → the subprocess, whose `http.request`
-        // capability runs on the cap runtime (#798).
         dispatch::set_dynamic_dispatch(Box::new(invoke_plugin), Box::new(Vec::new));
         let url = oneshot_http_ok();
         let fetched = dispatch::dispatch(
             "loaderfakeplugin.fetch",
             capability::complete_args("http.request", sj::json!({ "method": "GET", "url": url })),
-            &ctx,
+            ctx,
         )
         .await
         .expect("dynamic dispatch with capability I/O succeeds");
         assert_eq!(fetched["status"], 200, "got: {fetched}");
+    }
 
-        // Unload drops the tool route and the agents backend.
+    #[cfg(unix)]
+    fn assert_fake_plugin_unloads(ctx: &ToolCtx) {
         let removed = unload_plugin("loaderfakeplugin");
         assert_eq!(removed, 1, "exactly the one fake plugin was unloaded");
         assert!(!is_loaded("loaderfakeplugin"));
         assert!(
-            invoke_plugin("loaderfakeplugin.ping", &sj::json!({}), &ctx).is_none(),
+            invoke_plugin("loaderfakeplugin.ping", &sj::json!({}), ctx).is_none(),
             "tool route freed after unload"
         );
         assert_eq!(
@@ -3969,6 +4022,19 @@ mod loader_tests {
         );
     }
 
+    #[cfg(unix)]
+    async fn spawn_plugin_loads_serves_and_unloads_inner() {
+        let _g = FAKE_PLUGIN_LOCK.lock().await;
+        unload_plugin("loaderfakeplugin");
+        let exe = std::env::current_exe().expect("test binary path");
+        assert_probe_and_id_refusal(&exe);
+        let report = spawn_plugin(&exe, "loaderfakeplugin").expect("fake plugin loads");
+        assert_fake_plugin_registered(&report);
+        let ctx = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        assert_fake_plugin_dispatches(&ctx).await;
+        assert_fake_plugin_unloads(&ctx);
+    }
+
     fn fake_agents_registered() -> bool {
         agents::registry::providers()
             .iter()
@@ -3978,7 +4044,7 @@ mod loader_tests {
     #[cfg(unix)]
     #[test]
     fn failed_reload_restores_the_previous_plugin() {
-        if std::env::var(supervisor::SOCKET_ENV).is_ok() {
+        if fake_plugin_socket().is_some() {
             return;
         }
         // attach_plugin/detach_plugins now sync into orca.db's plugin_tools
@@ -4050,7 +4116,7 @@ mod loader_tests {
     #[cfg(unix)]
     #[test]
     fn unload_if_backed_by_spares_a_replacement() {
-        if std::env::var(supervisor::SOCKET_ENV).is_ok() {
+        if fake_plugin_socket().is_some() {
             return;
         }
         // attach_plugin/detach_plugins now sync into orca.db's plugin_tools
@@ -4071,7 +4137,7 @@ mod loader_tests {
         let Some((Backing::Process(proc), _)) = backing_for("loaderfakeplugin.ping") else {
             panic!("loaded plugin has a backing");
         };
-        let addr = Arc::as_ptr(&proc) as usize;
+        let addr = Arc::as_ptr(&proc).addr();
         drop(proc);
 
         assert!(!unload_if_backed_by("loaderfakeplugin", addr ^ 1));

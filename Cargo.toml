@@ -102,8 +102,8 @@ jsonschema = { version = "0.66", default-features = false }
 # runtime + derive; `graphql_client_codegen` is the build-script-time
 # codegen helper that turns an introspection JSON + .graphql query files
 # into typed Rust modules.
-graphql_client = { version = "0.14", default-features = false }
-graphql_client_codegen = "0.14"
+graphql_client = { version = "0.16", default-features = false }
+graphql_client_codegen = "0.16"
 
 # Hashing & RNG
 sha2 = "0.11"
@@ -120,7 +120,7 @@ ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 
 # REPL/TUI
 rustyline = "18"
-ratatui = "0.30"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "all-widgets", "layout-cache", "macros"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 
 # CLI
@@ -146,14 +146,14 @@ pulldown-cmark = "0.13"
 # System introspection for system.runtime-spec / system.list enrichment.
 # Maintained cross-platform crate (macOS/Linux/Windows). Interface MACs
 # come from `if-addrs` which is already in the server crate.
-sysinfo = { version = "0.32", default-features = false, features = ["system", "disk", "network"] }
+sysinfo = { version = "0.39", default-features = false, features = ["system", "disk", "network"] }
 
 # Centralized member deps (dep-hygiene consolidation — single source of truth).
 # Previously pinned locally in individual member crates; hoisted here so there
 # is exactly one version per crate across the workspace.
 argon2 = "0.6"
 axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 futures = "0.3"
 futures-core = "0.3"
@@ -166,11 +166,13 @@ if-addrs = "0.15"
 include_dir = "0.7"
 indexmap = "2"
 libc = "0.2"
+num-traits = "0.2"
 wol = { path = "projects/wol", package = "orca-wol" }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 rustix = { version = "1", features = ["fs"] }
+nix = { version = "0.31", default-features = false }
 md-5 = "0.11"
-mdns-sd = "0.19"
+mdns-sd = "0.23"
 # `profiling` compiles jemalloc with `--enable-prof` so heap profiling is
 # available on every build via `MALLOC_CONF=prof:true,...` at runtime. It stays
 # inactive (near-zero cost) unless activated by MALLOC_CONF, so shipping it by

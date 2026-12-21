@@ -40,7 +40,6 @@ glob = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
 rustix = { workspace = true }
 
 [dev-dependencies]
@@ -51,7 +50,6 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 serial_test = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
-libc = { workspace = true }
 
 [lints]
 workspace = true

@@ -52,17 +52,21 @@ pub fn letters(bits: u32) -> String {
     if s.is_empty() { "d".to_owned() } else { s }
 }
 
-fn attr(kind: u16, payload: &[u8]) -> Vec<u8> {
+fn attr(kind: u16, payload: &[u8]) -> Result<Vec<u8>> {
     let len = 4 + payload.len();
     let mut out = Vec::with_capacity(len.next_multiple_of(4));
-    out.extend_from_slice(&(len as u16).to_ne_bytes());
+    out.extend_from_slice(
+        &u16::try_from(len)
+            .context("netlink attribute too long")?
+            .to_ne_bytes(),
+    );
     out.extend_from_slice(&kind.to_ne_bytes());
     out.extend_from_slice(payload);
     out.resize(len.next_multiple_of(4), 0);
-    out
+    Ok(out)
 }
 
-fn nested(kind: u16, children: &[Vec<u8>]) -> Vec<u8> {
+fn nested(kind: u16, children: &[Vec<u8>]) -> Result<Vec<u8>> {
     attr(kind | NLA_F_NESTED, &children.concat())
 }
 
@@ -72,73 +76,81 @@ fn cstr(s: &str) -> Vec<u8> {
     b
 }
 
-fn message(family: u16, cmd: u8, seq: u32, attrs: &[Vec<u8>]) -> Vec<u8> {
+fn message(family: u16, cmd: u8, seq: u32, attrs: &[Vec<u8>]) -> Result<Vec<u8>> {
     let body = attrs.concat();
     let len = NLMSG_HDR_LEN + GENL_HDR_LEN + body.len();
     let mut out = Vec::with_capacity(len);
-    out.extend_from_slice(&(len as u32).to_ne_bytes());
+    out.extend_from_slice(
+        &u32::try_from(len)
+            .context("netlink message too long")?
+            .to_ne_bytes(),
+    );
     out.extend_from_slice(&family.to_ne_bytes());
     out.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
     out.extend_from_slice(&seq.to_ne_bytes());
     out.extend_from_slice(&0u32.to_ne_bytes());
     out.extend_from_slice(&[cmd, ETHTOOL_GENL_VERSION, 0, 0]);
     out.extend_from_slice(&body);
-    out
+    Ok(out)
 }
 
-fn header(iface: &str) -> Vec<u8> {
+fn header(iface: &str) -> Result<Vec<u8>> {
     nested(
         ETHTOOL_A_WOL_HEADER,
         &[
-            attr(ETHTOOL_A_HEADER_DEV_NAME, &cstr(iface)),
+            attr(ETHTOOL_A_HEADER_DEV_NAME, &cstr(iface))?,
             attr(
                 ETHTOOL_A_HEADER_FLAGS,
                 &ETHTOOL_FLAG_COMPACT_BITSETS.to_ne_bytes(),
-            ),
+            )?,
         ],
     )
 }
 
-#[must_use]
-pub fn family_request(seq: u32) -> Vec<u8> {
+pub fn family_request(seq: u32) -> Result<Vec<u8>> {
     message(
         GENL_ID_CTRL,
         CTRL_CMD_GETFAMILY,
         seq,
-        &[attr(CTRL_ATTR_FAMILY_NAME, &cstr(ETHTOOL_GENL_NAME))],
+        &[attr(CTRL_ATTR_FAMILY_NAME, &cstr(ETHTOOL_GENL_NAME))?],
     )
 }
 
-#[must_use]
-pub fn wol_get_request(family: u16, iface: &str, seq: u32) -> Vec<u8> {
-    message(family, ETHTOOL_MSG_WOL_GET, seq, &[header(iface)])
+pub fn wol_get_request(family: u16, iface: &str, seq: u32) -> Result<Vec<u8>> {
+    message(family, ETHTOOL_MSG_WOL_GET, seq, &[header(iface)?])
 }
 
-/// `NOMASK` makes the value the whole mode set, so every other wake source is
-/// cleared: unicast, ARP or multicast traffic can no longer wake the machine.
-#[must_use]
-pub fn wol_set_magic_only_request(family: u16, iface: &str, seq: u32) -> Vec<u8> {
+pub fn wol_set_magic_only_request(family: u16, iface: &str, seq: u32) -> Result<Vec<u8>> {
     let modes = nested(
         ETHTOOL_A_WOL_MODES,
         &[
-            attr(ETHTOOL_A_BITSET_NOMASK, &[]),
-            attr(ETHTOOL_A_BITSET_SIZE, &WAKE_BITS.to_ne_bytes()),
-            attr(ETHTOOL_A_BITSET_VALUE, &WAKE_MAGIC.to_ne_bytes()),
+            attr(ETHTOOL_A_BITSET_NOMASK, &[])?,
+            attr(ETHTOOL_A_BITSET_SIZE, &WAKE_BITS.to_ne_bytes())?,
+            attr(ETHTOOL_A_BITSET_VALUE, &WAKE_MAGIC.to_ne_bytes())?,
         ],
-    );
-    message(family, ETHTOOL_MSG_WOL_SET, seq, &[header(iface), modes])
+    )?;
+    message(family, ETHTOOL_MSG_WOL_SET, seq, &[header(iface)?, modes])
+}
+
+fn ne_u16(buf: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_ne_bytes(buf.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn ne_u32(buf: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_ne_bytes(buf.get(at..at + 4)?.try_into().ok()?))
 }
 
 fn attrs(mut buf: &[u8]) -> Vec<(u16, &[u8])> {
     let mut out = Vec::new();
-    while buf.len() >= 4 {
-        let len = u16::from_ne_bytes([buf[0], buf[1]]) as usize;
-        let kind = u16::from_ne_bytes([buf[2], buf[3]]) & NLA_TYPE_MASK;
-        if len < 4 || len > buf.len() {
+    while let (Some(len), Some(kind)) = (ne_u16(buf, 0), ne_u16(buf, 2)) {
+        let len = usize::from(len);
+        let Some(payload) = buf.get(4..len) else {
             break;
-        }
-        out.push((kind, &buf[4..len]));
-        buf = &buf[len.next_multiple_of(4).min(buf.len())..];
+        };
+        out.push((kind & NLA_TYPE_MASK, payload));
+        buf = buf
+            .get(len.next_multiple_of(4).min(buf.len())..)
+            .unwrap_or_default();
     }
     out
 }
@@ -152,23 +164,20 @@ fn find(buf: &[u8], kind: u16) -> Option<&[u8]> {
 
 fn u32_prefix(b: &[u8]) -> u32 {
     let mut word = [0u8; 4];
-    let n = b.len().min(4);
-    word[..n].copy_from_slice(&b[..n]);
+    for (w, byte) in word.iter_mut().zip(b) {
+        *w = *byte;
+    }
     u32::from_ne_bytes(word)
 }
 
-/// Data payloads (after the netlink header) of each message in one datagram,
-/// stopping at the ack. A non-zero ack is the kernel refusing the request.
 pub fn split_reply(mut buf: &[u8]) -> Result<(Vec<Vec<u8>>, bool)> {
     let mut data = Vec::new();
     while buf.len() >= NLMSG_HDR_LEN {
-        let len = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-        let kind = u16::from_ne_bytes([buf[4], buf[5]]);
-        anyhow::ensure!(
-            (NLMSG_HDR_LEN..=buf.len()).contains(&len),
-            "truncated netlink message"
-        );
-        let payload = &buf[NLMSG_HDR_LEN..len];
+        let len = usize::try_from(ne_u32(buf, 0).context("truncated netlink message")?)?;
+        let kind = ne_u16(buf, 4).context("truncated netlink message")?;
+        let payload = buf
+            .get(NLMSG_HDR_LEN..len)
+            .context("truncated netlink message")?;
         match kind {
             NLMSG_ERROR => {
                 let code = i32::from_ne_bytes(
@@ -188,7 +197,9 @@ pub fn split_reply(mut buf: &[u8]) -> Result<(Vec<Vec<u8>>, bool)> {
             NLMSG_DONE => return Ok((data, true)),
             _ => data.push(payload.to_vec()),
         }
-        buf = &buf[len.next_multiple_of(4).min(buf.len())..];
+        buf = buf
+            .get(len.next_multiple_of(4).min(buf.len())..)
+            .unwrap_or_default();
     }
     Ok((data, false))
 }
@@ -221,11 +232,16 @@ pub use linux::{is_eperm, read_wol, set_magic_only};
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::OwnedFd;
+    use std::time::Duration;
+
+    use rustix::io::Errno;
+    use rustix::net::{
+        AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, netlink, recv, send,
+        socket_with, sockopt,
+    };
 
     use super::*;
-
-    const NETLINK_GENERIC: libc::c_int = 16;
 
     struct Socket {
         fd: OwnedFd,
@@ -234,60 +250,36 @@ mod linux {
 
     impl Socket {
         fn open() -> Result<Self> {
-            // SAFETY: plain socket(2); the fd is owned immediately below.
-            let raw = unsafe {
-                libc::socket(
-                    libc::AF_NETLINK,
-                    libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-                    NETLINK_GENERIC,
-                )
-            };
-            if raw < 0 {
-                return Err(std::io::Error::last_os_error()).context("open netlink socket");
-            }
-            // SAFETY: `raw` is a fresh fd nothing else owns.
-            let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-            let timeout = libc::timeval {
-                tv_sec: 2,
-                tv_usec: 0,
-            };
-            // SAFETY: valid fd, option value points at a live timeval of the stated size.
-            let set = unsafe {
-                libc::setsockopt(
-                    fd.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_RCVTIMEO,
-                    (&timeout as *const libc::timeval).cast(),
-                    std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-                )
-            };
-            if set != 0 {
-                return Err(std::io::Error::last_os_error())
-                    .context("set a receive timeout on the netlink socket");
-            }
+            let fd = socket_with(
+                AddressFamily::NETLINK,
+                SocketType::RAW,
+                SocketFlags::CLOEXEC,
+                Some(netlink::GENERIC),
+            )
+            .map_err(std::io::Error::from)
+            .context("open netlink socket")?;
+            sockopt::set_socket_timeout(&fd, sockopt::Timeout::Recv, Some(Duration::from_secs(2)))
+                .map_err(std::io::Error::from)
+                .context("set a receive timeout on the netlink socket")?;
             Ok(Self { fd, seq: 1 })
         }
 
-        fn transact(&mut self, build: impl FnOnce(u32) -> Vec<u8>) -> Result<Vec<Vec<u8>>> {
+        fn transact(&mut self, build: impl FnOnce(u32) -> Result<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
             self.seq += 1;
-            let msg = build(self.seq);
-            // SAFETY: valid fd; buffer pointer and length describe `msg`.
-            let sent =
-                unsafe { libc::send(self.fd.as_raw_fd(), msg.as_ptr().cast(), msg.len(), 0) };
-            if sent < 0 {
-                return Err(std::io::Error::last_os_error()).context("send netlink request");
-            }
+            let msg = build(self.seq)?;
+            send(&self.fd, &msg, SendFlags::empty())
+                .map_err(std::io::Error::from)
+                .context("send netlink request")?;
             let mut data = Vec::new();
             let mut buf = vec![0u8; 64 * 1024];
             loop {
-                // SAFETY: valid fd; buffer pointer and length describe `buf`.
-                let n = unsafe {
-                    libc::recv(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0)
-                };
-                if n < 0 {
-                    return Err(std::io::Error::last_os_error()).context("read netlink reply");
-                }
-                let (mut chunk, done) = split_reply(&buf[..n as usize])?;
+                let (received, _) = recv(&self.fd, buf.as_mut_slice(), RecvFlags::empty())
+                    .map_err(std::io::Error::from)
+                    .context("read netlink reply")?;
+                let reply = buf
+                    .get(..received)
+                    .context("netlink reply overran the buffer")?;
+                let (mut chunk, done) = split_reply(reply)?;
                 data.append(&mut chunk);
                 if done {
                     return Ok(data);
@@ -305,7 +297,7 @@ mod linux {
     pub fn is_eperm(e: &anyhow::Error) -> bool {
         e.chain()
             .filter_map(|c| c.downcast_ref::<std::io::Error>())
-            .any(|io| io.raw_os_error() == Some(libc::EPERM))
+            .any(|io| io.raw_os_error() == Some(Errno::PERM.raw_os_error()))
     }
 
     pub fn read_wol(iface: &str) -> Result<WolModes> {
@@ -343,7 +335,7 @@ mod tests {
 
     fn reply(kind: u16, payload: &[u8]) -> Vec<u8> {
         let len = NLMSG_HDR_LEN + payload.len();
-        let mut out = (len as u32).to_ne_bytes().to_vec();
+        let mut out = u32::try_from(len).unwrap().to_ne_bytes().to_vec();
         out.extend_from_slice(&kind.to_ne_bytes());
         out.extend_from_slice(&[0; 10]);
         out.extend_from_slice(payload);
@@ -366,10 +358,10 @@ mod tests {
 
     #[test]
     fn the_set_request_is_magic_only_with_nomask() {
-        let msg = wol_set_magic_only_request(30, "enp5s0", 7);
+        let msg = wol_set_magic_only_request(30, "enp5s0", 7).unwrap();
         assert_eq!(
-            u32::from_ne_bytes(msg[..4].try_into().unwrap()) as usize,
-            msg.len()
+            u32::from_ne_bytes(msg[..4].try_into().unwrap()),
+            u32::try_from(msg.len()).unwrap()
         );
         assert_eq!(u16::from_ne_bytes([msg[4], msg[5]]), 30);
         assert_eq!(msg[NLMSG_HDR_LEN], ETHTOOL_MSG_WOL_SET);
@@ -390,7 +382,7 @@ mod tests {
 
     #[test]
     fn nested_attributes_carry_the_nested_flag() {
-        let msg = wol_get_request(30, "eth0", 1);
+        let msg = wol_get_request(30, "eth0", 1).unwrap();
         let first = &msg[NLMSG_HDR_LEN + GENL_HDR_LEN..];
         let kind = u16::from_ne_bytes([first[2], first[3]]);
         assert_eq!(kind, ETHTOOL_A_WOL_HEADER | NLA_F_NESTED);
@@ -401,13 +393,14 @@ mod tests {
         let modes = nested(
             ETHTOOL_A_WOL_MODES,
             &[
-                attr(ETHTOOL_A_BITSET_SIZE, &8u32.to_ne_bytes()),
-                attr(ETHTOOL_A_BITSET_VALUE, &(WAKE_MAGIC | 1).to_ne_bytes()),
-                attr(ETHTOOL_A_BITSET_MASK, &0b0010_0111u32.to_ne_bytes()),
+                attr(ETHTOOL_A_BITSET_SIZE, &8u32.to_ne_bytes()).unwrap(),
+                attr(ETHTOOL_A_BITSET_VALUE, &(WAKE_MAGIC | 1).to_ne_bytes()).unwrap(),
+                attr(ETHTOOL_A_BITSET_MASK, &0b0010_0111u32.to_ne_bytes()).unwrap(),
             ],
-        );
+        )
+        .unwrap();
         let mut payload = vec![ETHTOOL_MSG_WOL_GET, 1, 0, 0];
-        payload.extend_from_slice(&header("eth0"));
+        payload.extend_from_slice(&header("eth0").unwrap());
         payload.extend_from_slice(&modes);
         let mut datagram = reply(30, &payload);
         datagram.extend_from_slice(&ack(0));
@@ -421,8 +414,8 @@ mod tests {
     #[test]
     fn the_family_id_comes_from_the_controller_reply() {
         let mut payload = vec![1, 2, 0, 0];
-        payload.extend_from_slice(&attr(CTRL_ATTR_FAMILY_NAME, &cstr("ethtool")));
-        payload.extend_from_slice(&attr(CTRL_ATTR_FAMILY_ID, &29u16.to_ne_bytes()));
+        payload.extend_from_slice(&attr(CTRL_ATTR_FAMILY_NAME, &cstr("ethtool")).unwrap());
+        payload.extend_from_slice(&attr(CTRL_ATTR_FAMILY_ID, &29u16.to_ne_bytes()).unwrap());
         let (data, _) = split_reply(&reply(GENL_ID_CTRL, &payload)).unwrap();
         assert_eq!(family_id(&data[0]).unwrap(), 29);
     }

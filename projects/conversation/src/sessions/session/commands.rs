@@ -8,155 +8,165 @@ use colored::Colorize;
 use contract::config::Model;
 use tokio_util::sync::CancellationToken;
 
+struct CommandLine<'a> {
+    name: &'a str,
+    rest: Option<&'a str>,
+}
+
+impl<'a> CommandLine<'a> {
+    fn parse(input: &'a str) -> Self {
+        match input.split_once(' ') {
+            Some((name, rest)) => Self {
+                name,
+                rest: Some(rest),
+            },
+            None => Self {
+                name: input,
+                rest: None,
+            },
+        }
+    }
+
+    fn first_arg(&self) -> Option<&'a str> {
+        self.rest
+            .map(|rest| rest.split_once(' ').map_or(rest, |(first, _)| first))
+    }
+}
+
 impl Session {
     pub(super) async fn handle_command(&mut self, input: &str) -> Result<()> {
-        let parts: Vec<&str> = input.splitn(3, ' ').collect();
-        match parts[0] {
-            "/model" => {
-                if parts.len() < 2 {
-                    self.cmd_list_models().await?;
-                } else {
-                    self.cmd_switch_model(parts[1]).await?;
-                }
-            }
+        let line = CommandLine::parse(input);
+        match line.name {
+            "/model" => match line.first_arg() {
+                None => self.cmd_list_models().await?,
+                Some(spec) => self.cmd_switch_model(spec)?,
+            },
             "/models" => self.cmd_list_models().await?,
+            "/escalate" => match line.rest {
+                None => self.usage("usage: /escalate <question>"),
+                Some(question) => self.cmd_escalate(question).await?,
+            },
+            "/quit" | "/exit" | "/q" => {
+                self.out(&"bye.".dimmed().to_string());
+                anyhow::bail!("__exit__");
+            }
+            "/bg" => match line.rest {
+                None => self.usage("usage: /bg <prompt>"),
+                Some(prompt) => self.cmd_bg(prompt)?,
+            },
+            _ => self.handle_local_command(&line),
+        }
+        Ok(())
+    }
+
+    fn usage(&self, text: &str) {
+        self.out(&text.yellow().to_string());
+    }
+
+    fn handle_local_command(&mut self, line: &CommandLine<'_>) {
+        match line.name {
             "/clear" => {
                 self.messages.clear();
                 self.out(&"context cleared.".dimmed().to_string());
             }
-            "/tokens" | "/t" => {
-                self.out(&self.ledger.format().dimmed().to_string());
-            }
+            "/tokens" | "/t" => self.out(&self.ledger.format().dimmed().to_string()),
             "/context" | "/ctx" => self.cmd_context(),
             "/system" => self.out(&self.system_prompt.dimmed().to_string()),
             "/agent" => self.out(&"you're talking to Orca.".cyan().to_string()),
-            "/flag" => {
-                let note = parts.get(1).copied().unwrap_or("flagged as important");
-                if let Some(log) = &mut self.log {
-                    log.flag_last(note).ok();
-                    self.out(&format!("flagged: {note}").green().to_string());
-                } else {
-                    self.out(&"logging not active".yellow().to_string());
-                }
-            }
-            "/log" => {
-                if let Some(log) = &self.log {
-                    self.out(
-                        &format!("session: {}", log.session_id())
-                            .dimmed()
-                            .to_string(),
-                    );
-                    self.out(
-                        &format!("file: {}", log.path().display())
-                            .dimmed()
-                            .to_string(),
-                    );
-                } else {
-                    self.out(&"logging not active".yellow().to_string());
-                }
-            }
-            "/search" => {
-                if parts.len() < 2 {
-                    self.out(&"usage: /search <query>".yellow().to_string());
-                } else {
-                    let query = parts[1..].join(" ");
-                    self.cmd_search_logs(&query);
-                }
-            }
+            "/flag" => self.cmd_flag(line.first_arg().unwrap_or("flagged as important")),
+            "/log" => self.cmd_log(),
+            "/search" => match line.rest {
+                None => self.usage("usage: /search <query>"),
+                Some(query) => self.cmd_search_logs(query),
+            },
             "/sessions" => self.cmd_list_sessions(),
-            "/recall" => {
-                if parts.len() < 2 {
-                    self.out(
-                        &"usage: /recall <session_id or partial>"
-                            .yellow()
-                            .to_string(),
-                    );
-                } else {
-                    self.cmd_recall_session(parts[1]);
-                }
-            }
-            "/escalate" => {
-                if parts.len() < 2 {
-                    self.out(&"usage: /escalate <question>".yellow().to_string());
-                } else {
-                    let question = parts[1..].join(" ");
-                    self.cmd_escalate(&question).await?;
-                }
-            }
+            "/recall" => match line.first_arg() {
+                None => self.usage("usage: /recall <session_id or partial>"),
+                Some(id) => self.cmd_recall_session(id),
+            },
             "/narration" => {
                 self.narration = !self.narration;
                 let state = if self.narration { "on" } else { "off" };
                 self.out(&format!("narration: {state}").green().to_string());
-            }
-            "/bg" => {
-                if parts.len() < 2 {
-                    self.out(&"usage: /bg <prompt>".yellow().to_string());
-                } else {
-                    let bg_prompt = parts[1..].join(" ");
-                    self.cmd_bg(&bg_prompt)?;
-                }
             }
             "/jobs" => {
                 for line in self.jobs.list() {
                     self.out(&line);
                 }
             }
-            "/output" => {
-                if parts.len() < 2 {
-                    self.out(&"usage: /output <job_id>".yellow().to_string());
-                } else if let Ok(id) = parts[1].trim_start_matches('#').parse::<usize>() {
-                    match self.jobs.get_output(id) {
-                        Some(out) if out.is_empty() => {
-                            self.out(&"(no output yet)".dimmed().to_string());
-                        }
-                        Some(out) => {
-                            self.out(&format!("── job #{id} output ──").cyan().to_string());
-                            self.out_raw(&out);
-                            self.out(&"── end ──".to_owned().cyan().to_string());
-                        }
-                        None => self.out(&format!("job #{id} not found").yellow().to_string()),
-                    }
-                } else {
-                    self.out(
-                        &"usage: /output <job_id>  (e.g. /output 1)"
-                            .yellow()
-                            .to_string(),
-                    );
-                }
-            }
-            "/cancel" => {
-                if parts.len() < 2 {
-                    self.out(&"usage: /cancel <job_id>".yellow().to_string());
-                } else if let Ok(id) = parts[1].trim_start_matches('#').parse::<usize>() {
-                    if self.jobs.cancel(id) {
-                        self.out(&format!("cancelled job #{id}").green().to_string());
-                    } else {
-                        self.out(
-                            &format!("job #{id} not found or already finished")
-                                .yellow()
-                                .to_string(),
-                        );
-                    }
-                } else {
-                    self.out(&"usage: /cancel <job_id>".yellow().to_string());
-                }
-            }
+            "/output" => self.cmd_output(line.first_arg()),
+            "/cancel" => self.cmd_cancel(line.first_arg()),
             "/cleanup" => self.cleanup_phantom_processes(),
-            "/quit" | "/exit" | "/q" => {
-                self.out(&"bye.".dimmed().to_string());
-                anyhow::bail!("__exit__");
-            }
             "/help" | "/h" => self.print_help(),
-            _ => {
-                self.out(
-                    &format!("unknown command: {}", parts[0])
-                        .yellow()
-                        .to_string(),
-                );
+            other => {
+                self.out(&format!("unknown command: {other}").yellow().to_string());
                 self.out(&"  type /help or help for commands".dimmed().to_string());
             }
         }
-        Ok(())
+    }
+
+    fn cmd_flag(&mut self, note: &str) {
+        if let Some(log) = &mut self.log {
+            log.flag_last(note).ok();
+            self.out(&format!("flagged: {note}").green().to_string());
+        } else {
+            self.usage("logging not active");
+        }
+    }
+
+    fn cmd_log(&self) {
+        if let Some(log) = &self.log {
+            self.out(
+                &format!("session: {}", log.session_id())
+                    .dimmed()
+                    .to_string(),
+            );
+            self.out(
+                &format!("file: {}", log.path().display())
+                    .dimmed()
+                    .to_string(),
+            );
+        } else {
+            self.usage("logging not active");
+        }
+    }
+
+    fn cmd_output(&self, arg: Option<&str>) {
+        let Some(arg) = arg else {
+            self.usage("usage: /output <job_id>");
+            return;
+        };
+        let Ok(id) = arg.trim_start_matches('#').parse::<usize>() else {
+            self.usage("usage: /output <job_id>  (e.g. /output 1)");
+            return;
+        };
+        match self.jobs.get_output(id) {
+            Some(out) if out.is_empty() => {
+                self.out(&"(no output yet)".dimmed().to_string());
+            }
+            Some(out) => {
+                self.out(&format!("── job #{id} output ──").cyan().to_string());
+                self.out_raw(&out);
+                self.out(&"── end ──".to_owned().cyan().to_string());
+            }
+            None => self.out(&format!("job #{id} not found").yellow().to_string()),
+        }
+    }
+
+    fn cmd_cancel(&mut self, arg: Option<&str>) {
+        let Some(id) = arg.and_then(|a| a.trim_start_matches('#').parse::<usize>().ok()) else {
+            self.usage("usage: /cancel <job_id>");
+            return;
+        };
+        if self.jobs.cancel(id) {
+            self.out(&format!("cancelled job #{id}").green().to_string());
+        } else {
+            self.out(
+                &format!("job #{id} not found or already finished")
+                    .yellow()
+                    .to_string(),
+            );
+        }
     }
 
     fn cmd_bg(&mut self, prompt: &str) -> Result<()> {
@@ -182,8 +192,9 @@ impl Session {
             .filter(|m| matches!(m, Message::User { .. }))
             .count();
         let session_tokens = self.ledger.session_input + self.ledger.session_output;
-        let pct = if self.context_window > 0 {
-            (f64::from(session_tokens) / self.context_window as f64 * 100.0).min(100.0)
+        let window = u32::try_from(self.context_window).unwrap_or(u32::MAX);
+        let pct = if window > 0 {
+            (f64::from(session_tokens) / f64::from(window) * 100.0).min(100.0)
         } else {
             0.0
         };
@@ -199,7 +210,7 @@ impl Session {
         self.out(&format!(
             "  tokens (est):  {} / {} ({:.0}%)",
             fmt_tokens(session_tokens),
-            fmt_tokens(self.context_window as u32),
+            fmt_tokens(window),
             pct,
         ));
         if let Some(log) = &self.log {
@@ -214,7 +225,7 @@ impl Session {
         }
     }
 
-    async fn cmd_switch_model(&mut self, spec: &str) -> Result<()> {
+    fn cmd_switch_model(&mut self, spec: &str) -> Result<()> {
         let model = Model::parse(spec);
         let new_backend = build_backend(&self.config, &model)?;
         self.context_window = estimate_context_window(&model);
@@ -232,7 +243,7 @@ impl Session {
         Ok(())
     }
 
-    async fn cmd_list_models(&mut self) -> Result<()> {
+    async fn cmd_list_models(&self) -> Result<()> {
         let current = format!("{}:{}", self.backend.name(), self.backend.model_id());
         let mut all: Vec<(String, String)> = vec![];
 
@@ -355,12 +366,12 @@ impl Session {
                         .to_string(),
                 );
                 for m in &matches {
-                    let session = m["session"].as_str().unwrap_or("?");
-                    let role = m["role"].as_str().unwrap_or("?");
-                    let agent = m["agent"].as_str().unwrap_or("?");
-                    let content = m["content"].as_str().unwrap_or("");
+                    let session = m.session.as_deref().unwrap_or("?");
+                    let role = m.role.as_deref().unwrap_or("?");
+                    let agent = m.agent.as_deref().unwrap_or("?");
+                    let content = m.content.as_deref().unwrap_or("");
                     let preview: String = content.chars().take(120).collect();
-                    let important = m["important"].as_bool() == Some(true);
+                    let important = m.is_important();
                     let flag = if important { " ★" } else { "" };
                     self.out(&format!(
                         "  {} {} @{} {}{}",
@@ -412,10 +423,10 @@ impl Session {
                         .to_string(),
                 );
                 for r in &records {
-                    let role = r["role"].as_str().unwrap_or("?");
-                    let agent = r["agent"].as_str().unwrap_or("");
-                    let content = r["content"].as_str().unwrap_or("");
-                    let important = r["important"].as_bool() == Some(true);
+                    let role = r.role.as_deref().unwrap_or("?");
+                    let agent = r.agent.as_deref().unwrap_or("");
+                    let content = r.content.as_deref().unwrap_or("");
+                    let important = r.is_important();
                     let flag = if important { " ★" } else { "" };
                     let prefix = if agent.is_empty() {
                         format!("[{role}]")

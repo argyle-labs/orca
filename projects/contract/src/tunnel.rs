@@ -1,8 +1,9 @@
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`;
-// the type-erased plugin seam cannot be typed, so the lint is allowed for this file only.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -140,7 +141,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TunnelProvider>>>> =
 /// Register a tunnel provider. Re-registering the same `name()` replaces the
 /// existing entry so a plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn TunnelProvider>) {
-    let mut g = GLOBAL.write().expect("tunnel registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -151,12 +152,15 @@ pub fn register_provider(provider: Arc<dyn TunnelProvider>) {
 
 /// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn TunnelProvider>> {
-    GLOBAL.read().expect("tunnel registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// Deregister the provider named `name`, if present. Returns `true` if removed.
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("tunnel registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()

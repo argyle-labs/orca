@@ -7,8 +7,7 @@ pub fn serve(plugin: Plugin) -> Result<()> {
     plugin.serve(&tool_registry::INVENTORY_DISPATCHER)
 }
 
-#[must_use]
-pub fn into_spec(plugin: Plugin) -> PluginSpec {
+pub fn into_spec(plugin: Plugin) -> Result<PluginSpec> {
     plugin.into_spec(&tool_registry::INVENTORY_DISPATCHER)
 }
 

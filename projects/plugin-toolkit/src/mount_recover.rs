@@ -123,10 +123,6 @@ pub struct ConsumerRecoverResult {
     pub no_consumers_found: bool,
 }
 
-/// Abstraction over the container runtime so the consumer sweep is testable
-/// without Docker/Proxmox. Production impls ([`DockerCli`], [`PctCli`]) shell
-/// out behind this trait, confining every runtime shell-out to one swappable
-/// seam rather than scattering `Command::new(..)` through the sweep logic.
 #[orca_async]
 pub trait ContainerRuntime: Send + Sync {
     /// Enumerate containers bind-mounting any host path under one of `watch`.
@@ -325,9 +321,11 @@ where
 {
     let home = utils::home::orca_home();
     recover_consumers_for_owner_at(
-        owner,
-        runtimes,
-        watch,
+        ConsumerScope {
+            owner,
+            runtimes,
+            watch,
+        },
         health_timeout,
         host_healthy,
         home.as_deref(),
@@ -342,10 +340,14 @@ fn valid_owner(owner: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
+struct ConsumerScope<'a> {
+    owner: &'a str,
+    runtimes: &'a [Box<dyn ContainerRuntime>],
+    watch: &'a [String],
+}
+
 async fn recover_consumers_for_owner_at<F>(
-    owner: &str,
-    runtimes: &[Box<dyn ContainerRuntime>],
-    watch: &[String],
+    scope: ConsumerScope<'_>,
     health_timeout: Duration,
     host_healthy: F,
     home: Option<&Path>,
@@ -353,6 +355,11 @@ async fn recover_consumers_for_owner_at<F>(
 where
     F: Fn(&str) -> Option<bool> + Sync,
 {
+    let ConsumerScope {
+        owner,
+        runtimes,
+        watch,
+    } = scope;
     let mut merged = ConsumerRecoverResult {
         no_consumers_found: true,
         ..Default::default()
@@ -369,8 +376,6 @@ where
             .errors
             .push("no orca home resolved: stopped consumers are not tracked or restored".into());
     }
-    // Held across load→save so a concurrent sweep of the same owner cannot
-    // drop this run's records.
     let _lock = match ledger_path.as_deref().map(lock_ledger).transpose() {
         Ok(Some(None)) => {
             merged.errors.push(format!(
@@ -403,28 +408,9 @@ where
             &mut stopped,
         )
         .await;
-        for s in stopped {
-            ledger.retain(|e| !(e.runtime == s.runtime && e.container_id == s.container_id));
-            ledger.push(s);
-        }
-        if !c.no_consumers_found {
-            merged.no_consumers_found = false;
-        }
-        merged.healthy.extend(c.healthy);
-        merged.recovered.extend(c.recovered);
-        merged.skipped_host_stale.extend(c.skipped_host_stale);
-        merged.still_stale.extend(c.still_stale);
-        merged.errors.extend(c.errors);
-
-        // Hook replacement: start stopped guests whose managed bind's host mount
-        // is now healthy. Reported as `started:<name>` in `recovered`.
-        let started = rt.start_gated(watch, &healthy_bool).await;
-        if !started.is_empty() {
-            merged.no_consumers_found = false;
-            merged
-                .recovered
-                .extend(started.into_iter().map(|n| format!("started:{n}")));
-        }
+        record_stopped(&mut ledger, stopped);
+        merged.absorb(c);
+        merged.absorb_started(rt.start_gated(watch, &healthy_bool).await);
     }
     if let Some(path) = ledger_path.as_deref()
         && ledger != before
@@ -435,6 +421,34 @@ where
             .push(format!("persist stopped-consumer ledger: {e}"));
     }
     merged
+}
+
+fn record_stopped(ledger: &mut Vec<StoppedConsumer>, stopped: Vec<StoppedConsumer>) {
+    for s in stopped {
+        ledger.retain(|e| !(e.runtime == s.runtime && e.container_id == s.container_id));
+        ledger.push(s);
+    }
+}
+
+impl ConsumerRecoverResult {
+    fn absorb(&mut self, sweep: Self) {
+        if !sweep.no_consumers_found {
+            self.no_consumers_found = false;
+        }
+        self.healthy.extend(sweep.healthy);
+        self.recovered.extend(sweep.recovered);
+        self.skipped_host_stale.extend(sweep.skipped_host_stale);
+        self.still_stale.extend(sweep.still_stale);
+        self.errors.extend(sweep.errors);
+    }
+
+    fn absorb_started(&mut self, started: Vec<String>) {
+        if !started.is_empty() {
+            self.no_consumers_found = false;
+            self.recovered
+                .extend(started.into_iter().map(|n| format!("started:{n}")));
+        }
+    }
 }
 
 /// Consecutive sweeps a recorded consumer's host source must probe healthy
@@ -893,10 +907,6 @@ pub struct PctGuest {
     pub name: String,
 }
 
-/// Production [`ContainerRuntime`] for Proxmox LXC guests, shelling `pct`.
-/// Mirrors [`DockerCli`]: every `pct` shell-out is confined here. Unlike Docker,
-/// a Proxmox guest can be STOPPED yet still declare a managed bind in its config,
-/// so this runtime also implements [`ContainerRuntime::start_gated`].
 #[derive(Debug, Clone, Copy)]
 pub struct PctCli;
 
@@ -1079,7 +1089,9 @@ fn parse_pct_config_binds(
         };
         // mpN: keys are the additional mountpoints; rootfs is never a network bind.
         let key = key.trim();
-        if !(key.starts_with("mp") && key.len() > 2 && key[2..].chars().all(|c| c.is_ascii_digit()))
+        if !key
+            .strip_prefix("mp")
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
         {
             continue;
         }
@@ -1454,9 +1466,11 @@ mod tests {
         home: &Path,
     ) -> ConsumerRecoverResult {
         recover_consumers_for_owner_at(
-            owner,
-            rts,
-            &["/mnt/data".to_owned()],
+            ConsumerScope {
+                owner,
+                runtimes: rts,
+                watch: &["/mnt/data".to_owned()],
+            },
             Duration::from_secs(1),
             |_| healthy,
             Some(home),
@@ -1661,7 +1675,10 @@ mod tests {
         );
         let res = sweep(&rts, true, dir.path()).await;
         assert!(res.errors.is_empty());
-        assert_eq!(started.lock().unwrap().len() as u32, MAX_START_FAILURES);
+        assert_eq!(
+            u32::try_from(started.lock().unwrap().len()).unwrap(),
+            MAX_START_FAILURES
+        );
         Ok(())
     }
 
@@ -1712,9 +1729,11 @@ mod tests {
     async fn no_home_is_reported() {
         let (rts, _) = boxed(StatefulRuntime::default());
         let res = recover_consumers_for_owner_at(
-            OWNER,
-            &rts,
-            &["/mnt/data".to_owned()],
+            ConsumerScope {
+                owner: OWNER,
+                runtimes: &rts,
+                watch: &["/mnt/data".to_owned()],
+            },
             Duration::from_secs(1),
             |_| Some(true),
             None,
@@ -1756,18 +1775,18 @@ mod tests {
         let path = stopped_ledger_file(dir.path(), OWNER);
         let barrier = std::sync::Barrier::new(8);
         let acquired = std::sync::atomic::AtomicUsize::new(0);
+        let contend = || {
+            barrier.wait();
+            let guard = lock_ledger(&path).unwrap();
+            if guard.is_some() {
+                acquired.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            barrier.wait();
+            drop(guard);
+        };
         std::thread::scope(|s| {
             for _ in 0..8 {
-                s.spawn(|| {
-                    barrier.wait();
-                    if let Some(g) = lock_ledger(&path).unwrap() {
-                        acquired.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        barrier.wait();
-                        drop(g);
-                    } else {
-                        barrier.wait();
-                    }
-                });
+                s.spawn(contend);
             }
         });
         assert_eq!(acquired.into_inner(), 1);

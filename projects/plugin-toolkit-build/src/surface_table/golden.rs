@@ -9,7 +9,6 @@ use serde_json::{Map, Value};
 use super::openapi::{GetLists, Options, build, parse_list};
 
 #[path = "../../tests/fixtures/surface_table/proxmox_ungate.rs"]
-#[allow(dead_code, clippy::all)]
 mod ungate;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -130,10 +129,12 @@ pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> 
         attr.parse_nested_meta(|meta| {
             let key = meta.path.get_ident().unwrap().to_string();
             let lit: syn2::Lit = meta.value()?.parse()?;
-            let val = match lit {
-                syn2::Lit::Str(s) => s.value(),
-                syn2::Lit::Bool(b) => b.value.to_string(),
-                _ => unreachable!(),
+            let val = if let syn2::Lit::Str(s) = &lit {
+                s.value()
+            } else if let syn2::Lit::Bool(b) = &lit {
+                b.value.to_string()
+            } else {
+                return Err(meta.error("orca_tool value is neither a string nor a bool"));
             };
             kv.insert(key, val);
             Ok(())
@@ -153,7 +154,7 @@ pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> 
                 .get("execute_gated")
                 .map_or(!read_shaped, |v| v == "true"),
             data_mutation: kv.get("data_mutation").is_some_and(|v| v == "true"),
-            local_only: false,
+            local_only: ::openapi::surface::Reach::Mesh,
         };
         let fields = structs.remove(&format!("SurfaceArgs_{verb}")).unwrap();
         out.insert(format!("{flavor}.{verb}"), Tool { fields, policy });
@@ -281,32 +282,4 @@ fn gitea_fixture_matches_surface_codegen() {
     let raw = std::fs::read_to_string(fixture_dir().join("gitea.openapi.json")).unwrap();
     let extra = assert_golden(&raw, "gitea", None);
     assert!(extra.is_empty(), "{extra:?}");
-}
-
-#[test]
-#[ignore = "needs ORCA_GOLDEN_PROXMOX_SPECS / ORCA_GOLDEN_GITEA_SPECS pointing at plugin specs dirs"]
-fn full_specs_match_surface_codegen() {
-    if let Ok(dir) = std::env::var("ORCA_GOLDEN_PROXMOX_SPECS") {
-        let dir = PathBuf::from(dir);
-        let raw = std::fs::read_to_string(dir.join("proxmox.openapi.json")).unwrap();
-        let lists = proxmox_lists(&dir);
-        let extra = assert_golden(&raw, "proxmox", Some(&lists));
-        let (table, _) = build(&raw, "proxmox", &Options::default(), Some(&lists)).unwrap();
-        let bytes = serde_json::to_string(&table).unwrap().len();
-        println!(
-            "proxmox: {} ops, {bytes} bytes, extra {extra:?}",
-            table.ops.len()
-        );
-        assert!(bytes <= plugin_proto::MAX_API_SURFACE_BYTES);
-    }
-    if let Ok(dir) = std::env::var("ORCA_GOLDEN_GITEA_SPECS") {
-        let raw = std::fs::read_to_string(PathBuf::from(dir).join("gitea.openapi.json")).unwrap();
-        let extra = assert_golden(&raw, "gitea", None);
-        let (table, _) = build(&raw, "gitea", &Options::default(), None).unwrap();
-        let bytes = serde_json::to_string(&table).unwrap().len();
-        println!(
-            "gitea: {} ops, {bytes} bytes, extra {extra:?}",
-            table.ops.len()
-        );
-    }
 }

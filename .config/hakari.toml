@@ -40,9 +40,12 @@ workspace-members = [
     "orca-tool-registry",
     "orca-utils",
     "orca-verb-shape",
+    "orca-wol",
 ]
 
 [traversal-excludes]
 third-party = [
     { name = "tikv-jemalloc-ctl" },
+    { name = "backoff" },
+    { name = "lipsum" },
 ]

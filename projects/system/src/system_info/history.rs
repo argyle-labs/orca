@@ -1,15 +1,3 @@
-//! Per-host rolling history for system metrics — the `system` time-series.
-//!
-//! Backed by the generic, ENCRYPTED history subsystem (`db::metrics`, a separate
-//! SQLCipher `~/.orca/metrics.db`), NOT the plaintext JSONL ring this replaced
-//! and NOT `orca.db`. `append` records one sample per refresher tick; readers
-//! pull a cursor-paginated window. Retention is per-series (series `system`)
-//! with a system-wide default; a positive age cap prunes older samples at write
-//! time, `retention = 0` keeps only the latest sample.
-//!
-//! The old `~/.orca/history/system.jsonl` (unencrypted) is imported once into
-//! `metrics.db` and then deleted — see [`migrate_legacy_jsonl_once`].
-
 use crate::system_info_types::{GpuPoint, SystemHistoryPoint, SystemInfoReport};
 use std::path::PathBuf;
 use std::sync::Once;
@@ -75,10 +63,6 @@ pub fn point_from(snap: &SystemInfoReport) -> Option<SystemHistoryPoint> {
     })
 }
 
-/// Append one sample to the encrypted `system` series, then enforce retention:
-/// a positive age cap prunes older samples; `retention = 0` keeps only the
-/// latest. Best-effort — a metrics-store failure is logged, never propagated
-/// (losing a datapoint must not break a refresher tick).
 pub fn append(point: &SystemHistoryPoint) {
     migrate_legacy_jsonl_once();
     let ts_ms = point.ts.saturating_mul(1000);

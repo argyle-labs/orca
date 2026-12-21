@@ -178,12 +178,15 @@ pub fn transition(
     use ApprovalState as S;
     let expired = req.is_expired_at(now_ms);
     match (req.state, event) {
-        (S::Pending, ApprovalEvent::Approve) if expired => Err(TransitionError::Expired),
+        (S::Pending, ApprovalEvent::Approve) | (S::Approved, ApprovalEvent::Execute { .. })
+            if expired =>
+        {
+            Err(TransitionError::Expired)
+        }
         (S::Pending, ApprovalEvent::Approve) => Ok(S::Approved),
         (S::Pending, ApprovalEvent::Deny) => Ok(S::Denied),
         (S::Pending, ApprovalEvent::Expire) if expired => Ok(S::Expired),
         (S::Pending, ApprovalEvent::Expire) => Err(TransitionError::NotYetExpired),
-        (S::Approved, ApprovalEvent::Execute { .. }) if expired => Err(TransitionError::Expired),
         (S::Approved, ApprovalEvent::Execute { args_hash }) => {
             if *args_hash == req.args_hash {
                 Ok(S::Executed)

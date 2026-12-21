@@ -3,6 +3,7 @@ use ::model::{
     buffer_sink, classify_model, discover_all, estimate_context_window, resolve_model,
     select_for_task, stdout_sink,
 };
+use contract::ToolDef;
 use contract::config::Ports;
 use contract::config::{Config, Model};
 use serde_json::json;
@@ -30,25 +31,34 @@ async fn lmstudio_lock() -> MutexGuard<'static, ()> {
 
 /// Result of `lmstudio_if_available()` — owns the serialization guard for
 /// the test's lifetime so the lock auto-releases when the test ends.
+fn skip_note(msg: std::fmt::Arguments<'_>) {
+    use std::io::Write as _;
+    writeln!(std::io::stderr().lock(), "{msg}").ok();
+}
+
+fn preview(text: &str, max: usize) -> &str {
+    text.get(..text.floor_char_boundary(max)).unwrap_or(text)
+}
+
 struct LmStudio {
     backend: LMStudioBackend,
     model_id: String,
-    _guard: MutexGuard<'static, ()>,
+    guard: MutexGuard<'static, ()>,
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 fn lmstudio_url() -> String {
-    std::env::var("LMSTUDIO_URL").unwrap_or_else(|_| "http://localhost:1234".into())
+    utils::env::var("LMSTUDIO_URL").unwrap_or_else(|| "http://localhost:1234".into())
 }
 
 fn ollama_url() -> String {
-    std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://localhost:11434".into())
+    utils::env::var("OLLAMA_URL").unwrap_or_else(|| "http://localhost:11434".into())
 }
 
 fn test_config() -> Config {
     Config {
-        anthropic_api_key: std::env::var("ANTHROPIC_API_KEY").ok(),
+        anthropic_api_key: utils::env::var("ANTHROPIC_API_KEY"),
         lmstudio_url: lmstudio_url(),
         ollama_url: ollama_url(),
         default_model: Model::LMStudio {
@@ -104,29 +114,32 @@ async fn lmstudio_if_available() -> Option<LmStudio> {
                         .filter(|m| !m.to_ascii_lowercase().contains("embed"))
                         .collect();
                     if chat.is_empty() {
-                        eprintln!("SKIP: LM Studio at {url} has no chat models loaded");
+                        skip_note(format_args!(
+                            "SKIP: LM Studio at {url} has no chat models loaded"
+                        ));
                         None
                     } else {
                         Some(chat)
                     }
                 }
                 Ok(Err(e)) => {
-                    eprintln!("SKIP: LM Studio not available at {url}: {e}");
+                    skip_note(format_args!("SKIP: LM Studio not available at {url}: {e}"));
                     None
                 }
                 Err(_) => {
-                    eprintln!("SKIP: LM Studio probe timed out at {url}");
+                    skip_note(format_args!("SKIP: LM Studio probe timed out at {url}"));
                     None
                 }
             }
         })
         .await
         .as_ref()?;
+    let first_model = chat_models.first()?;
     let guard = lmstudio_lock().await;
     Some(LmStudio {
-        backend: LMStudioBackend::new(lmstudio_url(), &chat_models[0]),
-        model_id: chat_models[0].clone(),
-        _guard: guard,
+        backend: LMStudioBackend::new(lmstudio_url(), first_model),
+        model_id: first_model.clone(),
+        guard,
     })
 }
 
@@ -301,18 +314,14 @@ async fn context_window_estimate_is_sensible() {
 
 #[tokio::test]
 async fn lmstudio_chat_returns_non_empty_response() {
-    // Bind `_guard` explicitly — destructuring with `..` would drop the
-    // MutexGuard at the pattern site, releasing the LM Studio lock before
-    // the test body even runs.
     let Some(LmStudio {
         backend,
         model_id,
-        _guard,
+        guard: _guard,
     }) = lmstudio_if_available().await
     else {
         return;
     };
-    let _guard = _guard; // keep the lock for the whole test scope
 
     eprintln!("Testing chat with model: {model_id}");
     let messages = vec![Message::user("Say exactly: pong")];
@@ -365,18 +374,14 @@ async fn lmstudio_chat_returns_non_empty_response() {
 
 #[tokio::test]
 async fn lmstudio_chat_streams_to_sink() {
-    // Bind `_guard` explicitly — destructuring with `..` would drop the
-    // MutexGuard at the pattern site, releasing the LM Studio lock before
-    // the test body even runs.
     let Some(LmStudio {
         backend,
         model_id,
-        _guard,
+        guard: _guard,
     }) = lmstudio_if_available().await
     else {
         return;
     };
-    let _guard = _guard; // keep the lock for the whole test scope
 
     let messages = vec![Message::user("Count to 3, one number per line.")];
     let cancel = CancellationToken::new();
@@ -421,18 +426,14 @@ async fn lmstudio_empty_response_errors() {
 
 #[tokio::test]
 async fn lmstudio_cancellation_returns_partial_response() {
-    // Bind `_guard` explicitly — destructuring with `..` would drop the
-    // MutexGuard at the pattern site, releasing the LM Studio lock before
-    // the test body even runs.
     let Some(LmStudio {
         backend,
         model_id,
-        _guard,
+        guard: _guard,
     }) = lmstudio_if_available().await
     else {
         return;
     };
-    let _guard = _guard; // keep the lock for the whole test scope
 
     let messages = vec![Message::user(
         "Write a very long detailed essay about the history of computing. Be thorough.",
@@ -464,18 +465,14 @@ async fn lmstudio_cancellation_returns_partial_response() {
 
 #[tokio::test]
 async fn lmstudio_tool_call_round_trip() {
-    // Bind `_guard` explicitly — destructuring with `..` would drop the
-    // MutexGuard at the pattern site, releasing the LM Studio lock before
-    // the test body even runs.
     let Some(LmStudio {
         backend,
         model_id,
-        _guard,
+        guard: _guard,
     }) = lmstudio_if_available().await
     else {
         return;
     };
-    let _guard = _guard; // keep the lock for the whole test scope
 
     // Only run this test on models that support tools.
     let caps = classify_model(&model_id, "lmstudio");
@@ -484,7 +481,6 @@ async fn lmstudio_tool_call_round_trip() {
         return;
     }
 
-    use contract::ToolDef;
     let tools = vec![ToolDef {
         name: "get_weather".into(),
         description: "Get the current weather for a location.".into(),
@@ -549,18 +545,14 @@ async fn lmstudio_tool_call_round_trip() {
 
 #[tokio::test]
 async fn lmstudio_multi_turn_conversation() {
-    // Bind `_guard` explicitly — destructuring with `..` would drop the
-    // MutexGuard at the pattern site, releasing the LM Studio lock before
-    // the test body even runs.
     let Some(LmStudio {
         backend,
         model_id,
-        _guard,
+        guard: _guard,
     }) = lmstudio_if_available().await
     else {
         return;
     };
-    let _guard = _guard; // keep the lock for the whole test scope
 
     let messages = vec![
         Message::user("My name is Alice. Remember that."),
@@ -677,12 +669,12 @@ async fn switching_models_mid_session() {
     eprintln!(
         "Model A ({}) response: {:?}",
         models[0],
-        &resp_a.text[..resp_a.text.len().min(80)]
+        preview(&resp_a.text, 80)
     );
     eprintln!(
         "Model B ({}) response: {:?}",
         models[1],
-        &resp_b.text[..resp_b.text.len().min(80)]
+        preview(&resp_b.text, 80)
     );
 }
 
@@ -737,7 +729,7 @@ async fn reasoning_model_fallback_to_reasoning_content() {
     );
     eprintln!(
         "Reasoning model response (first 200 chars): {:?}",
-        &resp.text[..resp.text.len().min(200)]
+        preview(&resp.text, 200)
     );
 }
 

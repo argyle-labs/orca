@@ -51,7 +51,7 @@ pub fn state_dir() -> Result<PathBuf> {
 
 /// The orca DB file path: `$ORCA_DB_PATH` if set, else `<state_dir>/orca.db`.
 pub fn db_path() -> Result<PathBuf> {
-    if let Some(explicit) = std::env::var_os(ENV_ORCA_DB_PATH) {
+    if let Some(explicit) = utils::env::var_os(ENV_ORCA_DB_PATH) {
         let p = PathBuf::from(explicit);
         // Same guard as `$ORCA_HOME`: this variable names the DB file directly,
         // so an ambient one aims a test run straight at the live database and
@@ -101,25 +101,21 @@ mod tests {
         let home = base.join("home");
 
         // $ORCA_HOME wins over $HOME/.orca.
-        unsafe {
-            std::env::set_var("HOME", &home);
-            std::env::set_var(ENV_ORCA_HOME, &orca);
-            std::env::remove_var(ENV_ORCA_DB_PATH);
-        }
+        utils::env::testing::set("HOME", &home);
+        utils::env::testing::set(ENV_ORCA_HOME, &orca);
+        utils::env::testing::unset(ENV_ORCA_DB_PATH);
         assert_eq!(orca_home().unwrap(), orca);
         assert_eq!(db_path().unwrap(), orca.join(consts::APP_DB_FILE));
         assert_eq!(pki_dir().unwrap(), orca.join(consts::APP_PKI_DIR));
 
         // $ORCA_DB_PATH overrides just the DB file.
         let dbp = orca.join("custom").join("x.db");
-        unsafe { std::env::set_var(ENV_ORCA_DB_PATH, &dbp) };
+        utils::env::testing::set(ENV_ORCA_DB_PATH, &dbp);
         assert_eq!(db_path().unwrap(), dbp);
 
         // A real process with no $ORCA_HOME resolves $HOME/.orca.
-        unsafe {
-            std::env::remove_var(ENV_ORCA_HOME);
-            std::env::remove_var(ENV_ORCA_DB_PATH);
-        }
+        utils::env::testing::unset(ENV_ORCA_HOME);
+        utils::env::testing::unset(ENV_ORCA_DB_PATH);
         assert_eq!(home_state_dir().unwrap(), home.join(consts::APP_STATE_DIR));
 
         // This test binary, with no $ORCA_HOME, gets a sandbox instead — a suite
@@ -146,8 +142,8 @@ mod tests {
         let _guard = env_guard();
         // The guard that failed on 2026-09-26: with $ORCA_HOME unset the suite
         // opened ~/.orca/orca.db and applied a pending migration to it.
-        unsafe { std::env::remove_var(ENV_ORCA_HOME) };
-        let real = std::env::var_os("HOME")
+        utils::env::testing::unset(ENV_ORCA_HOME);
+        let real = utils::env::var_os("HOME")
             .map(|h| PathBuf::from(h).join(consts::APP_STATE_DIR))
             .expect("HOME set");
         assert_ne!(orca_home().unwrap(), real);
@@ -161,31 +157,25 @@ mod tests {
 
         // The #583 shape: a developer's shell exports $ORCA_HOME, which is
         // checked before $HOME and so defeats every $HOME-based harness.
-        unsafe {
-            std::env::set_var(ENV_ORCA_HOME, &live);
-            std::env::remove_var(ENV_ORCA_DB_PATH);
-        }
+        utils::env::testing::set(ENV_ORCA_HOME, &live);
+        utils::env::testing::unset(ENV_ORCA_DB_PATH);
         let resolved = orca_home().unwrap();
         assert_ne!(resolved, live, "a test run must not resolve live state");
         assert!(resolved.starts_with(std::env::temp_dir()));
 
         // $ORCA_DB_PATH names the file directly, skipping the state dir, so it
         // needs the same guard and not a state-dir-shaped one.
-        unsafe { std::env::set_var(ENV_ORCA_DB_PATH, &live_db) };
+        utils::env::testing::set(ENV_ORCA_DB_PATH, &live_db);
         assert_ne!(db_path().unwrap(), live_db);
 
         // A tempdir is test-owned: isolation that already works keeps working,
         // or every harness in the suite would be diverted into one shared dir.
         let owned = std::env::temp_dir().join(format!("orca-owned-{}", std::process::id()));
-        unsafe {
-            std::env::set_var(ENV_ORCA_HOME, &owned);
-            std::env::remove_var(ENV_ORCA_DB_PATH);
-        }
+        utils::env::testing::set(ENV_ORCA_HOME, &owned);
+        utils::env::testing::unset(ENV_ORCA_DB_PATH);
         assert_eq!(orca_home().unwrap(), owned);
 
-        unsafe {
-            std::env::remove_var(ENV_ORCA_HOME);
-            std::env::remove_var(ENV_ORCA_DB_PATH);
-        }
+        utils::env::testing::unset(ENV_ORCA_HOME);
+        utils::env::testing::unset(ENV_ORCA_DB_PATH);
     }
 }

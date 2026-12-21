@@ -2,27 +2,41 @@ pub mod config;
 
 pub use utils::BoxFuture;
 
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the backend error wire carries untyped JSON from plugins"
+)]
 #[must_use]
 pub fn render_invoke_error(err: &serde_json::Value) -> String {
     let text = match err {
         serde_json::Value::String(s) => s.clone(),
-        other => utils::scrub::redact_json(other.clone()).to_string(),
+        other @ (serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::Array(_)
+        | serde_json::Value::Object(_)) => utils::scrub::redact_json(other.clone()).to_string(),
     };
-    redact_error_text(text)
+    redact_error_text(&text)
 }
 
-fn redact_error_text(text: String) -> String {
-    #[cfg(feature = "in-process")]
-    let text = utils::scrub::redact_text(&text);
-    text
+#[cfg(feature = "in-process")]
+fn redact_error_text(text: &str) -> String {
+    utils::scrub::redact_text(text)
+}
+
+#[cfg(not(feature = "in-process"))]
+fn redact_error_text(text: &str) -> String {
+    text.to_owned()
 }
 
 /// Wraps a serialized [`OrcaError`] on the backend error wire, so an upstream
 /// JSON body that happens to look like one stays plain text.
 const ORCA_ERROR_ENVELOPE: &str = "orca_error";
 
-#[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
+#[expect(
+    clippy::disallowed_types,
+    reason = "the backend error wire carries untyped JSON from plugins"
+)]
 #[must_use]
 pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
     let mut outer = Vec::new();
@@ -36,21 +50,29 @@ pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
         };
         if !outer.is_empty() {
             outer.extend(oe.context.clone());
-            wire["context"] = serde_json::Value::String(outer.join(": "));
+            if let Some(fields) = wire.as_object_mut() {
+                fields.insert(
+                    "context".to_owned(),
+                    serde_json::Value::String(outer.join(": ")),
+                );
+            }
         }
         return serde_json::json!({ ORCA_ERROR_ENVELOPE: wire });
     }
     serde_json::Value::String(format!("{e:#}"))
 }
 
-#[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
+#[expect(
+    clippy::disallowed_types,
+    reason = "the backend error wire carries untyped JSON from plugins"
+)]
 pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
     let inner = err.get(ORCA_ERROR_ENVELOPE)?;
     let mut oe: OrcaError =
         serde_json::from_value(utils::scrub::redact_json(inner.clone())).ok()?;
-    oe.message = redact_error_text(oe.message);
-    oe.code = oe.code.map(redact_error_text);
-    oe.context = oe.context.map(redact_error_text);
+    oe.message = redact_error_text(&oe.message);
+    oe.code = oe.code.as_deref().map(redact_error_text);
+    oe.context = oe.context.as_deref().map(redact_error_text);
     if matches!(oe.kind, ErrorKind::Forbidden | ErrorKind::Unauthorized) {
         let detail = match oe.context.take() {
             Some(context) => format!("{context}: {}", oe.message),
@@ -174,7 +196,7 @@ mod tool;
 
 pub use cluster_roster::{AggregateClusterRoster, ClusterEntry, ClusterNode, ClusterRoster};
 pub use ctx::{Outgoing, ToolCtx};
-pub use remote::{CallerIdentity, PeerRef, RemoteExec};
+pub use remote::{CallerIdentity, PeerRef, RemoteCallOrigin, RemoteExec};
 pub use tool::OrcaTool;
 
 pub mod topology;

@@ -51,15 +51,7 @@ impl Parse for PluginStructAttr {
                         .map(ToString::to_string)
                         .unwrap_or_default();
                     match key.as_str() {
-                        "crate" => match &nv.value {
-                            Expr::Path(p) => out.crate_path = p.path.clone(),
-                            _ => {
-                                return Err(syn::Error::new_spanned(
-                                    &nv.value,
-                                    "expected a path (e.g. `::plugin_toolkit` or `::macro_runtime`)",
-                                ));
-                            }
-                        },
+                        "crate" => out.crate_path = crate::parse_path(&nv.value)?,
                         other => {
                             return Err(syn::Error::new_spanned(
                                 &nv.path,
@@ -68,7 +60,7 @@ impl Parse for PluginStructAttr {
                         }
                     }
                 }
-                other => {
+                other @ Meta::List(_) => {
                     return Err(syn::Error::new_spanned(
                         other,
                         "expected `args`, `output`, or `crate = ::path`",
@@ -187,7 +179,9 @@ fn translate_attrs(attrs: &mut Vec<Attribute>, clap_help: ClapHelp) -> syn::Resu
                 Meta::NameValue(nv) if nv.path.is_ident("description") => {
                     description = Some(description_lit(nv, description.is_some())?);
                 }
-                _ => serde_parts.push(map_plugin_meta(m)?),
+                Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                    serde_parts.push(map_plugin_meta(m)?);
+                }
             }
         }
     }
@@ -201,7 +195,7 @@ fn translate_attrs(attrs: &mut Vec<Attribute>, clap_help: ClapHelp) -> syn::Resu
                 attrs.push(parse_quote! { #[arg(help = #summary, long_help = #d)] });
             }
             ClapHelp::Value => attrs.push(parse_quote! { #[value(help = #summary)] }),
-            _ => {}
+            ClapHelp::Arg | ClapHelp::None => {}
         }
     }
     if !serde_parts.is_empty() {
@@ -214,15 +208,18 @@ fn description_lit(nv: &syn::MetaNameValue, duplicate: bool) -> syn::Result<syn:
     if duplicate {
         return Err(syn::Error::new_spanned(&nv.path, "duplicate `description`"));
     }
-    match &nv.value {
-        Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(s),
-            ..
-        }) if !s.value().trim().is_empty() => Ok(s.clone()),
-        other => Err(syn::Error::new_spanned(
-            other,
+    if let Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(s),
+        ..
+    }) = &nv.value
+        && !s.value().trim().is_empty()
+    {
+        Ok(s.clone())
+    } else {
+        Err(syn::Error::new_spanned(
+            &nv.value,
             "`description` must be a non-empty string literal",
-        )),
+        ))
     }
 }
 
@@ -278,7 +275,7 @@ fn translate_fields(fields: &mut Fields, clap_help: ClapHelp) -> syn::Result<()>
 }
 
 #[must_use]
-pub fn expand(attr: PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
+pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
     let plugin_attr_shim = deprecated_plugin_attr_span(&item).map(|span| {
         crate::deprecation_shim(
             span,
@@ -336,7 +333,7 @@ pub fn expand(attr: PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
 mod tests {
     use super::*;
 
-    fn expand_str(attr: PluginStructAttr, item: TokenStream2) -> String {
+    fn expand_str(attr: &PluginStructAttr, item: TokenStream2) -> String {
         expand(attr, syn::parse2(item).unwrap()).to_string()
     }
 
@@ -350,7 +347,7 @@ mod tests {
     #[test]
     fn description_feeds_schema_and_clap_help() {
         let out = expand_str(
-            args(),
+            &args(),
             quote! {
                 pub struct A {
                     #[orca(description = "Short.\n\nLonger detail.")]
@@ -371,7 +368,7 @@ mod tests {
     #[test]
     fn description_on_value_enum_variant_is_value_help() {
         let out = expand_str(
-            args(),
+            &args(),
             quote! {
                 pub enum E {
                     #[orca(description = "First.")]
@@ -392,7 +389,7 @@ mod tests {
             quote!(#[command(subcommand)]),
         ] {
             let out = expand_str(
-                args(),
+                &args(),
                 quote! {
                     pub struct A {
                         #[orca(description = "Group.")]
@@ -407,9 +404,30 @@ mod tests {
     }
 
     #[test]
+    fn deprecated_plugin_field_attr_maps_to_serde_and_flags_deprecation() {
+        let out = expand_str(
+            &PluginStructAttr::default(),
+            quote! {
+                #[serde(rename_all = "camelCase")]
+                pub struct LegacyAliasArgs {
+                    #[plugin(rename = "renamedField")]
+                    pub some_field: String,
+                }
+            },
+        );
+        assert!(out.contains("serde (rename = \"renamedField\")"), "{out}");
+        assert!(!out.contains("# [plugin"), "{out}");
+        assert!(out.contains("OrcaDeprecatedNaming"), "{out}");
+        assert!(
+            out.contains("`#[plugin(...)]` field attribute is deprecated"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn description_without_args_flavor_is_schema_only() {
         let out = expand_str(
-            PluginStructAttr::default(),
+            &PluginStructAttr::default(),
             quote! {
                 pub struct A {
                     #[orca(description = "X.")]
@@ -424,7 +442,7 @@ mod tests {
     #[test]
     fn doc_comment_is_a_compile_error() {
         let out = expand_str(
-            PluginStructAttr::default(),
+            &PluginStructAttr::default(),
             quote! {
                 pub struct A {
                     #[doc = "x"]
@@ -444,7 +462,7 @@ mod tests {
             quote!(#[orca(description = "a", description = "b")]),
         ] {
             let out = expand_str(
-                PluginStructAttr::default(),
+                &PluginStructAttr::default(),
                 quote! {
                     pub struct A {
                         #bad

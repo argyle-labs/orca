@@ -7,7 +7,7 @@ mod native;
 pub mod profile_creds;
 pub mod profiles;
 
-pub use manager::{Access, Namespace, NamespaceManager, Role};
+pub use manager::{Access, Credential, Grant, Namespace, NamespaceEdit, NamespaceManager, Role};
 
 // ── Shared rows ─────────────────────────────────────────────────────────────
 
@@ -156,11 +156,11 @@ pub struct NamespaceUnshareArgs {
     verb = "list",
     description = "List all namespaces the current user can access (owned + shared)."
 )]
-async fn namespace_list(
+fn namespace_list(
     args: NamespaceListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NamespaceListReport> {
-    let namespaces = native::list(&ctx.config).await?;
+    let namespaces = native::list(&ctx.config)?;
     let params = contract::paging::PageParams {
         limit: args.limit,
         cursor: args.cursor,
@@ -178,11 +178,12 @@ async fn namespace_list(
     verb = "detail",
     description = "Show details of a namespace (defaults to the active one)."
 )]
-async fn namespace_show(
+fn namespace_show(
     args: NamespaceShowArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NamespaceDetail> {
-    native::show(&ctx.config, args.spec.as_deref()).await
+    let NamespaceShowArgs { spec } = args;
+    native::show(&ctx.config, spec.as_deref())
 }
 
 #[orca_tool(
@@ -190,11 +191,12 @@ async fn namespace_show(
     verb = "create",
     description = "[MUTATES STATE] Create a new namespace owned by the current user."
 )]
-async fn namespace_create(
+fn namespace_create(
     args: NamespaceCreateArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NamespaceDetail> {
-    native::create(&ctx.config, &args.name, args.description.as_deref()).await
+    let NamespaceCreateArgs { name, description } = args;
+    native::create(&ctx.config, &name, description.as_deref())
 }
 
 #[orca_tool(
@@ -202,11 +204,12 @@ async fn namespace_create(
     verb = "delete",
     description = "[MUTATES STATE] Delete a namespace (owner only)."
 )]
-async fn namespace_delete(
+fn namespace_delete(
     args: NamespaceSpecArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NamespaceMutationResult> {
-    native::delete(&ctx.config, &args.spec).await
+    let NamespaceSpecArgs { spec } = args;
+    native::delete(&ctx.config, &spec)
 }
 
 #[orca_tool(
@@ -214,11 +217,12 @@ async fn namespace_delete(
     verb = "use",
     description = "[MUTATES STATE] Set the active namespace for the current user."
 )]
-async fn namespace_use(
+fn namespace_use(
     args: NamespaceSpecArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NamespaceMutationResult> {
-    native::use_namespace(&ctx.config, &args.spec).await
+    let NamespaceSpecArgs { spec } = args;
+    native::use_namespace(&ctx.config, &spec)
 }
 
 #[orca_tool(
@@ -226,11 +230,12 @@ async fn namespace_use(
     verb = "create",
     description = "[MUTATES STATE] Grant another user access to a namespace.\n\n`role` is `viewer` (read-only) or `collaborator` (read/write). The word \"share\" is intentionally avoided here because orca reserves `share.*` for filesystem-protocol shares (smb/nfs/s3). Granting another principal access to a namespace is an access-control change, not a share."
 )]
-async fn namespace_access_create(
+fn namespace_access_create(
     args: NamespaceShareArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NamespaceMutationResult> {
-    native::share(&ctx.config, &args.spec, &args.user, &args.role).await
+    let NamespaceShareArgs { spec, user, role } = args;
+    native::share(&ctx.config, &spec, &user, &role)
 }
 
 #[orca_tool(
@@ -238,11 +243,12 @@ async fn namespace_access_create(
     verb = "delete",
     description = "[MUTATES STATE] Revoke a user's access to a namespace."
 )]
-async fn namespace_access_delete(
+fn namespace_access_delete(
     args: NamespaceUnshareArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NamespaceMutationResult> {
-    native::unshare(&ctx.config, &args.spec, &args.user).await
+    let NamespaceUnshareArgs { spec, user } = args;
+    native::unshare(&ctx.config, &spec, &user)
 }
 
 #[orca_tool(
@@ -250,11 +256,11 @@ async fn namespace_access_delete(
     verb = "list",
     description = "List the access grants on a namespace (owner only)."
 )]
-async fn namespace_access_list(
+fn namespace_access_list(
     args: NamespaceAccessListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NamespaceSharesReport> {
-    let (namespace_id, shares) = native::shares(&ctx.config, &args.spec).await?;
+    let (namespace_id, shares) = native::shares(&ctx.config, &args.spec)?;
     let params = contract::paging::PageParams {
         limit: args.limit,
         cursor: args.cursor,

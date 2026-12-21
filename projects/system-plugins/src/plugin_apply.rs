@@ -23,16 +23,12 @@
 //! (`plugin_toolkit::privileged`) reads the last JSON line as `{ok, detail |
 //! error}`.
 
-// `payload` is the plugin's own op schema, opaque to core: it is forwarded to
-// the plugin verbatim and never interpreted here.
-#![allow(clippy::disallowed_types)]
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::value::RawValue;
 
 pub use plugin_toolkit::privileged::CALLER_UID_ENV;
 
@@ -59,7 +55,7 @@ pub struct PluginApplyRequest {
     pub plugin: String,
     pub op: String,
     #[serde(default)]
-    pub payload: Option<Value>,
+    pub payload: Option<Box<RawValue>>,
 }
 
 /// What the plugin receives on stdin: the request minus `plugin`.
@@ -67,7 +63,7 @@ pub struct PluginApplyRequest {
 struct PluginOp<'a> {
     op: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    payload: Option<&'a Value>,
+    payload: Option<&'a RawValue>,
 }
 
 /// The reply shape the seam prints when it refuses before running a plugin.
@@ -133,13 +129,8 @@ fn validate_op_name(op: &str) -> Result<()> {
     Ok(())
 }
 
-/// The orca home of the user who invoked `sudo`: their passwd home plus the
-/// state dir. `SUDO_UID` is set by sudo itself, and sudo strips a caller's
-/// `ORCA_HOME`, so the passwd entry is the source of truth; a malformed
-/// `SUDO_UID` or a uid with no passwd entry is an error. Outside sudo this is
-/// the current process's own orca home.
 pub fn invoking_orca_home() -> Result<PathBuf> {
-    if std::env::var_os("SUDO_UID").is_some() {
+    if utils::env::var_os("SUDO_UID").is_some() {
         return orca_home_for_uid(invoking_uid()?);
     }
     files::ops::orca_home().context("no orca home for this process")
@@ -153,13 +144,13 @@ pub fn orca_home_for_uid(uid: u32) -> Result<PathBuf> {
 /// euid (0 when root runs it directly). A present but non-numeric `SUDO_UID`
 /// is refused rather than falling back.
 pub fn invoking_uid() -> Result<u32> {
-    match std::env::var("SUDO_UID") {
-        Ok(raw) => raw
-            .parse()
-            .with_context(|| format!("SUDO_UID {raw:?} is not a uid")),
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        Err(_) => Ok(unsafe { libc::geteuid() }),
-    }
+    utils::env::var("SUDO_UID").map_or_else(
+        || Ok(rustix::process::geteuid().as_raw()),
+        |raw| {
+            raw.parse()
+                .with_context(|| format!("SUDO_UID {raw:?} is not a uid"))
+        },
+    )
 }
 
 /// Root-owned directory of expected plugin hashes, one `<name>.sha256` each.
@@ -235,8 +226,8 @@ impl TrustStore {
         );
         let anchor = std::fs::canonicalize(&self.anchor)
             .with_context(|| format!("resolve {}", self.anchor.display()))?;
-        let real = anchor.join(rel);
-        for dir in real.ancestors() {
+        let resolved = anchor.join(rel);
+        for dir in resolved.ancestors() {
             let meta = std::fs::symlink_metadata(dir)
                 .with_context(|| format!("stat {}", dir.display()))?;
             ensure!(meta.is_dir(), "{} is not a directory", dir.display());
@@ -245,7 +236,7 @@ impl TrustStore {
                 break;
             }
         }
-        Ok(real)
+        Ok(resolved)
     }
 
     /// The recorded sha256 for `name`, read through one fd whose owner and mode
@@ -296,7 +287,7 @@ impl TrustStore {
         let dir = self.check_dirs()?;
         let dest = dir.join(format!("{name}.sha256"));
         let tmp = dir.join(format!(".{name}.sha256.incoming"));
-        _ = std::fs::remove_file(&tmp);
+        std::fs::remove_file(&tmp).ok();
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -379,9 +370,7 @@ fn read_owned(
     missing: impl FnOnce() -> String,
 ) -> Result<Vec<u8>> {
     use std::io::Read;
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
-    // O_NONBLOCK so a FIFO planted at the path cannot block the open.
     let file = match open_nofollow(path, libc::O_NONBLOCK) {
         Ok(f) => f,
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
@@ -399,19 +388,17 @@ fn read_owned(
         path.display()
     );
     check_owner(path, meta.uid(), meta.mode(), owner_uid)?;
-    let fd = file.as_raw_fd();
-    // SAFETY: fd is a valid open descriptor owned by `file`.
-    let cleared = unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) >= 0
-    };
-    ensure!(cleared, "clear O_NONBLOCK on {}", path.display());
+    rustix::fs::fcntl_getfl(&file)
+        .and_then(|flags| {
+            rustix::fs::fcntl_setfl(&file, flags.difference(rustix::fs::OFlags::NONBLOCK))
+        })
+        .with_context(|| format!("clear O_NONBLOCK on {}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(max + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("read {}", path.display()))?;
     ensure!(
-        bytes.len() as u64 <= max,
+        u64::try_from(bytes.len()).is_ok_and(|n| n <= max),
         "{} is implausibly large",
         path.display()
     );
@@ -438,8 +425,7 @@ pub fn verified_binary(
 
 #[must_use]
 pub fn is_root() -> bool {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() == 0 }
+    rustix::process::geteuid().is_root()
 }
 
 /// How [`trust`] decides a binary may be recorded.
@@ -489,10 +475,6 @@ pub fn trust(
     Ok(trusted)
 }
 
-/// Run one request: verify, stage, execute, relay. `caller_uid` is the
-/// invoking user: it must own the installed binary and is passed to the
-/// plugin as [`CALLER_UID_ENV`]. `timeout` bounds the whole run, including
-/// reading the binary.
 pub async fn apply(
     orca_home: &Path,
     store: &TrustStore,
@@ -500,10 +482,13 @@ pub async fn apply(
     caller_uid: u32,
     timeout: Duration,
 ) -> Result<ApplyOutcome> {
+    let staging = TrustStore::staging();
     apply_staged_in(
-        orca_home,
-        store,
-        &TrustStore::staging(),
+        Roots {
+            orca_home,
+            trust: store,
+            staging: &staging,
+        },
         req,
         caller_uid,
         timeout,
@@ -511,10 +496,15 @@ pub async fn apply(
     .await
 }
 
+#[derive(Clone, Copy)]
+struct Roots<'a> {
+    orca_home: &'a Path,
+    trust: &'a TrustStore,
+    staging: &'a TrustStore,
+}
+
 async fn apply_staged_in(
-    orca_home: &Path,
-    store: &TrustStore,
-    stage_dir: &TrustStore,
+    roots: Roots<'_>,
     req: &PluginApplyRequest,
     caller_uid: u32,
     timeout: Duration,
@@ -523,12 +513,12 @@ async fn apply_staged_in(
     validate_op_name(&req.op)?;
     let input = serde_json::to_vec(&PluginOp {
         op: &req.op,
-        payload: req.payload.as_ref(),
+        payload: req.payload.as_deref(),
     })?;
     let (home, store, stage_dir, name) = (
-        orca_home.to_path_buf(),
-        store.clone(),
-        stage_dir.clone(),
+        roots.orca_home.to_path_buf(),
+        roots.trust.clone(),
+        roots.staging.clone(),
         req.plugin.clone(),
     );
     let run = async move {
@@ -550,7 +540,7 @@ async fn run_staged(stage: &Stage, input: &[u8], caller_uid: u32) -> Result<Appl
     use tokio::io::AsyncWriteExt;
     stage.verify()?;
     let bin = stage.exec_path();
-    let mut cmd = tokio::process::Command::new(&bin);
+    let mut cmd = tokio::process::Command::from(utils::command::new(&bin));
     cmd.arg(PRIVILEGED_FLAG)
         .env_clear()
         .env("PATH", SAFE_PATH)
@@ -562,29 +552,25 @@ async fn run_staged(stage: &Stage, input: &[u8], caller_uid: u32) -> Result<Appl
         .process_group(0)
         .kill_on_drop(true);
     #[cfg(target_os = "linux")]
-    if let Stage::Memfd(fd) = stage {
-        use std::os::fd::AsRawFd;
-        let fd = fd.as_raw_fd();
-        // The memfd must survive exec: a `#!` plugin's interpreter reopens
-        // `/proc/self/fd/N` after the exec. fcntl is async-signal-safe.
-        // SAFETY: the closure only calls fcntl on an fd this process owns.
-        unsafe {
-            cmd.pre_exec(move || {
-                let flags = libc::fcntl(fd, libc::F_GETFD);
-                if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+    let inherited = match stage {
+        Stage::Memfd(fd) => {
+            rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty())
+                .context("let the staged memfd survive exec")?;
+            Some(fd)
         }
-    }
-    let child = cmd
-        .spawn()
-        .with_context(|| format!("spawn {}", bin.display()))?;
-    let mut running = GroupKill {
+        Stage::Dir { .. } => None,
+    };
+    let spawned = cmd.spawn().map(|child| GroupKill {
         pgid: child.id().and_then(|p| i32::try_from(p).ok()),
         child,
-    };
+    });
+    #[cfg(target_os = "linux")]
+    if let Some(fd) = inherited
+        && let Err(e) = rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)
+    {
+        tracing::warn!("restore close-on-exec on the staged memfd: {e}");
+    }
+    let mut running = spawned.with_context(|| format!("spawn {}", bin.display()))?;
     let child = &mut running.child;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     if let Some(mut stdin) = stdin {
@@ -629,9 +615,8 @@ struct GroupKill {
 
 impl Drop for GroupKill {
     fn drop(&mut self) {
-        if let Some(pgid) = self.pgid {
-            // SAFETY: kill has no memory-safety preconditions.
-            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        if let Some(pgid) = self.pgid.and_then(rustix::process::Pid::from_raw) {
+            rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL).ok();
         }
     }
 }
@@ -661,7 +646,6 @@ impl Stage {
 
     fn in_dir(root: &TrustStore, name: &str, bytes: &[u8]) -> Result<Self> {
         use std::io::Write;
-        use std::os::unix::ffi::OsStringExt;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -669,20 +653,11 @@ impl Stage {
             .create(&root.dir)
             .with_context(|| format!("create {}", root.dir.display()))?;
         let base = root.check_dirs()?;
-        let template = std::ffi::CString::new(base.join("run-XXXXXX").into_os_string().into_vec())
-            .context("staging path contains NUL")?;
-        let raw = template.into_raw();
-        // SAFETY: raw is a NUL-terminated buffer we own; mkdtemp rewrites the
-        // X's in place and from_raw reclaims it.
-        let made = unsafe { !libc::mkdtemp(raw).is_null() };
-        let template = unsafe { std::ffi::CString::from_raw(raw) };
-        ensure!(
-            made,
-            "mkdtemp in {}: {}",
-            base.display(),
-            std::io::Error::last_os_error()
-        );
-        let dir = PathBuf::from(std::ffi::OsString::from_vec(template.into_bytes()));
+        let dir = base.join(format!("run-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("create a private staging dir in {}", base.display()))?;
         let path = dir.join(name);
         let staged = Self::Dir {
             root: root.clone(),
@@ -752,7 +727,9 @@ impl Drop for Stage {
         match self {
             #[cfg(target_os = "linux")]
             Self::Memfd(_) => {}
-            Self::Dir { dir, .. } => _ = std::fs::remove_dir_all(dir),
+            Self::Dir { dir, .. } => {
+                std::fs::remove_dir_all(dir).ok();
+            }
         }
     }
 }
@@ -762,32 +739,26 @@ impl Drop for Stage {
 /// writer open (ETXTBSY).
 #[cfg(target_os = "linux")]
 fn sealed_memfd(bytes: &[u8]) -> Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{MemfdFlags, SealFlags};
     use std::io::Write;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    // SAFETY: the name is a valid C string; the result is checked.
-    let raw = unsafe {
-        libc::memfd_create(
-            c"orca-plugin".as_ptr(),
-            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-        )
-    };
-    ensure!(
-        raw >= 0,
-        "memfd_create: {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: raw is a fresh fd owned by nothing else.
-    let mut f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+    let fd = rustix::fs::memfd_create(
+        c"orca-plugin",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )
+    .context("memfd_create")?;
+    let mut f = std::fs::File::from(fd);
     f.write_all(bytes).context("write memfd")?;
-    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
-    // SAFETY: fcntl on an fd owned by `f`.
-    let sealed = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_ADD_SEALS, seals) } >= 0;
-    ensure!(sealed, "seal memfd: {}", std::io::Error::last_os_error());
+    rustix::fs::fcntl_add_seals(
+        &f,
+        SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL,
+    )
+    .context("seal memfd")?;
     let ro = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_CLOEXEC)
-        .open(format!("/proc/self/fd/{raw}"))
+        .open(format!("/proc/self/fd/{}", f.as_raw_fd()))
         .context("reopen memfd read-only")?;
     drop(f);
     Ok(ro.into())
@@ -814,7 +785,7 @@ esac
         TrustStore {
             dir: home.join("etc/orca/plugin-trust"),
             anchor: home.to_path_buf(),
-            owner_uid: unsafe { libc::geteuid() },
+            owner_uid: rustix::process::geteuid().as_raw(),
         }
     }
 
@@ -838,7 +809,7 @@ esac
     }
 
     fn me() -> u32 {
-        unsafe { libc::geteuid() }
+        rustix::process::geteuid().as_raw()
     }
 
     /// A staging root owned by the test user stands in for the root-owned one.
@@ -851,7 +822,18 @@ esac
     }
 
     async fn apply_in(home: &Path, r: &PluginApplyRequest, t: Duration) -> Result<ApplyOutcome> {
-        apply_staged_in(home, &store_in(home), &stage_in(home), r, me(), t).await
+        let (trust, staging) = (store_in(home), stage_in(home));
+        apply_staged_in(
+            Roots {
+                orca_home: home,
+                trust: &trust,
+                staging: &staging,
+            },
+            r,
+            me(),
+            t,
+        )
+        .await
     }
 
     fn req(plugin: &str, op: &str) -> PluginApplyRequest {
@@ -886,6 +868,10 @@ esac
 
     #[test]
     fn the_unraid_request_shape_parses_with_and_without_payload() {
+        #[derive(Deserialize)]
+        struct Autostart {
+            name: String,
+        }
         let r = parse_request(r#"{"plugin":"unraid","op":"ping"}"#).unwrap();
         assert_eq!((r.plugin.as_str(), r.op.as_str()), ("unraid", "ping"));
         assert!(r.payload.is_none());
@@ -893,7 +879,8 @@ esac
             r#"{"op":"set_autostart","payload":{"name":"pbs","on":true},"plugin":"unraid"}"#,
         )
         .unwrap();
-        assert_eq!(r.payload.unwrap()["name"], "pbs");
+        let payload: Autostart = serde_json::from_str(r.payload.unwrap().get()).unwrap();
+        assert_eq!(payload.name, "pbs");
         assert!(parse_request(r#"{"plugin":"unraid","op":"ping","path":"/x"}"#).is_err());
     }
 
@@ -939,17 +926,16 @@ esac
                     .map(|(_, rest)| rest.trim_start().starts_with('Z'))
             })
             .unwrap_or(false);
-        !zombie && unsafe { libc::kill(pid, 0) } == 0
+        !zombie
+            && rustix::process::Pid::from_raw(pid)
+                .is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
     }
 
     #[test]
     #[serial_test::serial(env)]
     fn a_sudo_uid_with_no_account_is_an_error() {
         let _env = system::test_env::snapshot();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("SUDO_UID", "3999999999");
-        }
+        utils::env::testing::set("SUDO_UID", "3999999999");
         assert!(invoking_orca_home().is_err());
     }
 
@@ -1000,7 +986,7 @@ esac
     async fn a_plugin_exiting_without_reading_its_op_reports_its_exit() {
         let home = orca_home_with("deaf", "#!/bin/sh\nexit 3\n");
         let mut r = req("deaf", "ping");
-        r.payload = Some(Value::String("x".repeat(1 << 20)));
+        r.payload = Some(RawValue::from_string(format!("\"{}\"", "x".repeat(1 << 20))).unwrap());
         let out = apply_in(home.path(), &r, Duration::from_secs(10))
             .await
             .unwrap();
@@ -1332,8 +1318,13 @@ esac
     fn a_fifo_plugin_is_refused_without_blocking() {
         let home = orca_home_with("fakeplug", FAKE_PLUGIN);
         let fifo = home.path().join("plugins/fifoplug");
-        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+        assert!(
+            utils::command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
         let store = store_in(home.path());
         store.record("fifoplug", &"0".repeat(64)).unwrap();
         let err = verified_binary(home.path(), &store, "fifoplug", me()).unwrap_err();

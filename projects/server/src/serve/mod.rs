@@ -26,6 +26,25 @@ use utils::state::{DaemonMode, DaemonState};
 /// block a deploy.
 const GLOBAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
+pub const RESTART_EXIT_CODE: i32 = 75;
+
+fn restart_token() -> &'static tokio_util::sync::CancellationToken {
+    static TOKEN: std::sync::OnceLock<tokio_util::sync::CancellationToken> =
+        std::sync::OnceLock::new();
+    TOKEN.get_or_init(tokio_util::sync::CancellationToken::new)
+}
+
+#[must_use]
+pub fn restart_requested() -> bool {
+    restart_token().is_cancelled()
+}
+
+fn release_daemon_state() {
+    if !restart_requested() {
+        drop(utils::state::clear());
+    }
+}
+
 /// Drain background + in-flight tasks under the global timeout. Cancels the
 /// shutdown token, closes the tracker, and waits for tracked work (mesh
 /// in-flight peer tool-calls, etc.) to complete. Returns whether everything
@@ -59,10 +78,13 @@ pub(crate) fn dev_multi_user_guard(users: i64) -> Result<()> {
 /// port set via the DB rather than `ORCA_HTTP_PORT`. Best-effort: a write
 /// failure only means the CLI falls back to env/const resolution.
 fn publish_http_port(port: u16) {
-    let Some(home) = files::ops::orca_home() else {
-        return;
-    };
-    if let Err(e) = std::fs::create_dir_all(&home)
+    if let Some(home) = files::ops::orca_home() {
+        publish_http_port_under(&home, port);
+    }
+}
+
+fn publish_http_port_under(home: &std::path::Path, port: u16) {
+    if let Err(e) = std::fs::create_dir_all(home)
         .and_then(|()| std::fs::write(home.join("http.port"), port.to_string()))
     {
         tracing::warn!(
@@ -72,73 +94,42 @@ fn publish_http_port(port: u16) {
     }
 }
 
-pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()> {
-    install_panic_hook();
-    dispatch::init()?;
-    system::init()?;
-    // Prod guard for `--dev`: drops `Secure` cookie, serves plain HTTP, and
-    // relaxes SameSite. Safe on a single-user laptop; unsafe the moment a
-    // multi-user host adopts it. Refuse if more than one user exists.
-    if dev {
-        let conn = db::open(&db_path)
-            .with_context(|| format!("open {} for --dev guard", db_path.display()))?;
-        let users = identities::users::count(&conn).context("count users for --dev guard")?;
-        drop(conn);
-        dev_multi_user_guard(users)?;
-    }
-    let pki_dir = db_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join(contract::config::APP_PKI_DIR);
-    let app = build_router(dev, db_path);
+fn guard_dev_single_user(db_path: &std::path::Path) -> Result<()> {
+    let conn =
+        db::open(db_path).with_context(|| format!("open {} for --dev guard", db_path.display()))?;
+    let users = identities::users::count(&conn).context("count users for --dev guard")?;
+    drop(conn);
+    dev_multi_user_guard(users)
+}
 
-    let addr: SocketAddr = if dev {
-        format!("127.0.0.1:{port}").parse()?
-    } else {
-        format!("0.0.0.0:{port}").parse()?
+fn register_dev_process() {
+    let Ok(Some(s)) = utils::state::read() else {
+        return;
     };
-    publish_http_port(port);
-
-    // In dev we serve plain HTTP — no self-signed cert ordeal, browsers
-    // happily store cookies, http://localhost:12000 "just works". Production
-    // still gets TLS.
-    let tls = if dev {
-        None
-    } else {
-        Some(load_rest_tls(&pki_dir).await?)
-    };
-    info!(
-        "[orca] binding {} ({})...",
-        addr,
-        if dev { "http" } else { "https" }
-    );
-
-    // Register as the active dev process so the parked daemon won't auto-reclaim.
-    // Use ORCA_DEV_PARENT_PID (the shell script PID) so the registration stays
-    // valid across cargo-watch rebuilds — the shell script outlives each server instance.
-    if dev && let Ok(Some(s)) = utils::state::read() {
-        let active_pid = std::env::var("ORCA_DEV_PARENT_PID")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_else(std::process::id);
-        if let Err(e) = utils::state::write(&DaemonState {
-            mode: DaemonMode::Dev,
-            active_pid,
-            ..s
-        }) {
-            tracing::warn!("failed to write dev state: {e}");
-        }
+    let active_pid = utils::env::var("ORCA_DEV_PARENT_PID")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(std::process::id);
+    if let Err(e) = utils::state::write(&DaemonState {
+        mode: DaemonMode::Dev,
+        active_pid,
+        ..s
+    }) {
+        tracing::warn!("failed to write dev state: {e}");
     }
+}
 
-    spawn_all_runtime_tasks(&pki_dir).await;
+async fn shut_down_gracefully(handle: &axum_server::Handle) {
+    info!("[orca] shutting down");
+    system::periodic::shutdown();
+    handle.graceful_shutdown(Some(Duration::from_secs(1)));
+    drain_with_timeout().await;
+}
 
-    let scheme = if dev { "http" } else { "https" };
-    info!("[orca] listening on {scheme}://localhost:{port}");
-
-    // Serve with cooperative shutdown: SIGTERM / Ctrl-C cancel the shutdown
-    // token, drain background + in-flight tasks, then return. Without this the
-    // foreground `run()` path left every background loop to be aborted
-    // mid-await when the process was killed.
+async fn serve_until_shutdown(
+    app: Router,
+    addr: SocketAddr,
+    tls: Option<RustlsConfig>,
+) -> Result<()> {
     let handle = axum_server::Handle::new();
     let server = async {
         match tls {
@@ -156,24 +147,47 @@ pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()
             }
         }
     };
-
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         result = server => result?,
-        _ = sigterm.recv() => {
-            info!("[orca] shutting down");
-            system::periodic::shutdown();
-            handle.graceful_shutdown(Some(Duration::from_secs(1)));
-            drain_with_timeout().await;
-        }
-        _ = tokio::signal::ctrl_c() => {
-            info!("[orca] shutting down");
-            system::periodic::shutdown();
-            handle.graceful_shutdown(Some(Duration::from_secs(1)));
-            drain_with_timeout().await;
-        }
+        _ = sigterm.recv() => shut_down_gracefully(&handle).await,
+        _ = tokio::signal::ctrl_c() => shut_down_gracefully(&handle).await,
+        () = restart_token().cancelled() => shut_down_gracefully(&handle).await,
     }
     Ok(())
+}
+
+pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()> {
+    install_panic_hook();
+    dispatch::init()?;
+    system::init()?;
+    if dev {
+        guard_dev_single_user(&db_path)?;
+    }
+    let pki_dir = db_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(contract::config::APP_PKI_DIR);
+    let app = build_router(dev, &db_path);
+    let addr: SocketAddr = if dev {
+        format!("127.0.0.1:{port}").parse()?
+    } else {
+        format!("0.0.0.0:{port}").parse()?
+    };
+    publish_http_port(port);
+    let tls = if dev {
+        None
+    } else {
+        Some(load_rest_tls(&pki_dir).await?)
+    };
+    let scheme = if dev { "http" } else { "https" };
+    info!("[orca] binding {addr} ({scheme})...");
+    if dev {
+        register_dev_process();
+    }
+    spawn_all_runtime_tasks(&pki_dir).await;
+    info!("[orca] listening on {scheme}://localhost:{port}");
+    serve_until_shutdown(app, addr, tls).await
 }
 
 pub fn install_panic_hook() {
@@ -191,175 +205,327 @@ pub fn install_panic_hook() {
     }));
 }
 
-/// Daemon serve loop with cooperative port handoff via UNIX signals.
-///
-/// SIGUSR1 → drop listener (release port), write mode=parked, wait.
-/// SIGUSR2 → rebind port, write mode=daemon, resume serving.
-/// SIGTERM / Ctrl-C → clean shutdown, remove state file.
-///
-/// While parked, polls every 5 s: if the active dev process has died,
-/// auto-reclaims the port without waiting for a signal.
+#[derive(Clone)]
+struct DaemonListen {
+    port: u16,
+    https_port: u16,
+    mesh_port: u16,
+    http_addr: SocketAddr,
+    https_addr: SocketAddr,
+    pki_dir: std::path::PathBuf,
+}
+
+enum ServeOutcome {
+    Parked,
+    ShutDown,
+    Exited,
+}
+
+fn verify_pending_restart() {
+    let Some((target, age)) = system::update::read_pending_restart() else {
+        return;
+    };
+    let running = utils::build_info::version();
+    if target.trim_start_matches('v') == running {
+        tracing::info!("[update] restart verified: now running v{running}");
+        system::update::clear_pending_restart();
+    } else {
+        tracing::warn!(
+            "[update] pending_restart marker present: target={target} running={running} age_secs={age}"
+        );
+    }
+}
+
+fn dev_parent_pid() -> Option<u32> {
+    utils::env::var("ORCA_DEV_PARENT_PID").and_then(|v| v.parse().ok())
+}
+
+async fn repark_production_daemon(mut state: DaemonState, mesh_port: u16) -> DaemonState {
+    if !matches!(state.mode, DaemonMode::Daemon) {
+        return state;
+    }
+    tracing::info!(
+        "[dev] re-parking production daemon (pid {}) before bind",
+        state.daemon_pid
+    );
+    drop(
+        utils::command::new("kill")
+            .args(["-USR1", &state.daemon_pid.to_string()])
+            .status(),
+    );
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Ok(Some(parked)) = utils::state::read()
+            && matches!(parked.mode, DaemonMode::Parked)
+        {
+            state = parked;
+            break;
+        }
+    }
+    for _ in 0..50 {
+        if tokio::net::TcpListener::bind(("0.0.0.0", mesh_port))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    state
+}
+
+async fn adopt_dev_state(listen: &DaemonListen, binary: &str) {
+    if let Ok(Some(state)) = utils::state::read() {
+        let mut state = repark_production_daemon(state, listen.mesh_port).await;
+        state.active_pid = std::process::id();
+        state.mode = DaemonMode::Dev;
+        if let Err(e) = utils::state::write(&state) {
+            tracing::warn!("failed to update dev state: {e}");
+        }
+        return;
+    }
+    if let Err(e) = utils::state::write(&DaemonState {
+        daemon_pid: std::process::id(),
+        active_pid: dev_parent_pid().unwrap_or_else(std::process::id),
+        port: listen.port,
+        mode: DaemonMode::Dev,
+        binary: binary.to_owned(),
+        version: utils::build_info::version().to_owned(),
+        started_at: utils::time::now(),
+    }) {
+        tracing::warn!("failed to initialize dev state: {e}");
+    }
+}
+
+async fn serve_dev_binary(app: Router, listen: &DaemonListen) -> Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let tls = load_rest_tls(&listen.pki_dir).await?;
+    info!(
+        "[orca] dev binary listening on http://localhost:{} + https://localhost:{}",
+        listen.port, listen.https_port
+    );
+    spawn_all_runtime_tasks(&listen.pki_dir).await;
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let tls_handle = axum_server::Handle::new();
+    let plain_handle = axum_server::Handle::new();
+    let tls_serve = axum_server::bind_rustls(listen.https_addr, tls)
+        .handle(tls_handle.clone())
+        .serve(
+            app.clone()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        );
+    let plain_serve = axum_server::bind(listen.http_addr)
+        .handle(plain_handle.clone())
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>());
+    tokio::select! {
+        result = tls_serve => result?,
+        result = plain_serve => result?,
+        () = restart_token().cancelled() => {
+            system::periodic::shutdown();
+            tls_handle.graceful_shutdown(Some(Duration::from_secs(1)));
+            plain_handle.graceful_shutdown(Some(Duration::from_secs(1)));
+            drain_with_timeout().await;
+        }
+        _ = sigterm.recv() => {
+            system::periodic::shutdown();
+            tls_handle.graceful_shutdown(Some(Duration::from_secs(1)));
+            plain_handle.graceful_shutdown(Some(Duration::from_secs(1)));
+            drain_with_timeout().await;
+        }
+    }
+    Ok(())
+}
+
+async fn shut_down_daemon() {
+    system::periodic::shutdown();
+    drain_with_timeout().await;
+    release_daemon_state();
+}
+
+fn dev_session_over() -> bool {
+    utils::state::read()
+        .ok()
+        .flatten()
+        .is_none_or(|s| s.mode != DaemonMode::Dev || !pid_alive(s.active_pid))
+}
+
+async fn wait_out_dev_session(
+    port: u16,
+    sigterm: &mut tokio::signal::unix::Signal,
+) -> Result<ServeOutcome> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(Some(mut s)) = utils::state::read() else {
+        return Ok(ServeOutcome::Exited);
+    };
+    if s.mode != DaemonMode::Dev {
+        return Ok(ServeOutcome::Exited);
+    }
+    info!("[orca] restarted while dev session active — waiting for dev to exit");
+    s.daemon_pid = std::process::id();
+    if let Err(e) = utils::state::write(&s) {
+        tracing::warn!("failed to update daemon_pid in state: {e}");
+    }
+    let mut sigusr2 = signal(SignalKind::user_defined2())?;
+    loop {
+        tokio::select! {
+            _ = sigusr2.recv() => break,
+            _ = sigterm.recv() => {
+                shut_down_daemon().await;
+                return Ok(ServeOutcome::ShutDown);
+            }
+            () = restart_token().cancelled() => {
+                shut_down_daemon().await;
+                return Ok(ServeOutcome::ShutDown);
+            }
+            () = tokio::time::sleep(Duration::from_secs(5)) => {
+                if dev_session_over() {
+                    break;
+                }
+            }
+        }
+    }
+    info!("[orca] dev session ended — binding port {port}");
+    Ok(ServeOutcome::Exited)
+}
+
+async fn graceful_daemon_stop(
+    tls_handle: &axum_server::Handle,
+    plain_handle: &axum_server::Handle,
+) -> ServeOutcome {
+    info!("[orca] daemon shutting down");
+    system::periodic::shutdown();
+    tls_handle.graceful_shutdown(Some(Duration::from_secs(1)));
+    plain_handle.graceful_shutdown(Some(Duration::from_secs(1)));
+    drain_with_timeout().await;
+    release_daemon_state();
+    ServeOutcome::ShutDown
+}
+
+async fn serve_until_parked(
+    app: &Router,
+    listen: &DaemonListen,
+    sigusr1: &mut tokio::signal::unix::Signal,
+    sigterm: &mut tokio::signal::unix::Signal,
+) -> Result<ServeOutcome> {
+    let tls = load_rest_tls(&listen.pki_dir).await?;
+    info!(
+        "[orca] daemon listening on http://localhost:{} + https://localhost:{}",
+        listen.port, listen.https_port
+    );
+    if let Err(e) = utils::state::set_mode(DaemonMode::Daemon) {
+        tracing::warn!("failed to set daemon mode: {e}");
+    }
+    if let Err(e) = utils::state::set_active_pid(std::process::id()) {
+        tracing::warn!("failed to set active_pid: {e}");
+    }
+    let tls_handle = axum_server::Handle::new();
+    let plain_handle = axum_server::Handle::new();
+    let tls_serve = axum_server::bind_rustls(listen.https_addr, tls)
+        .handle(tls_handle.clone())
+        .serve(
+            app.clone()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        );
+    let plain_serve = axum_server::bind(listen.http_addr)
+        .handle(plain_handle.clone())
+        .serve(
+            app.clone()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        );
+    Ok(tokio::select! {
+        result = tls_serve => { result?; ServeOutcome::Exited }
+        result = plain_serve  => { result?; ServeOutcome::Exited }
+        _ = sigusr1.recv() => {
+            tls_handle.shutdown();
+            plain_handle.shutdown();
+            ServeOutcome::Parked
+        }
+        _ = sigterm.recv() => graceful_daemon_stop(&tls_handle, &plain_handle).await,
+        _ = tokio::signal::ctrl_c() => graceful_daemon_stop(&tls_handle, &plain_handle).await,
+        () = restart_token().cancelled() => graceful_daemon_stop(&tls_handle, &plain_handle).await,
+    })
+}
+
+fn parked_port_abandoned() -> bool {
+    let Ok(Some(s)) = utils::state::read() else {
+        return false;
+    };
+    match s.mode {
+        DaemonMode::Dev => !pid_alive(s.active_pid),
+        DaemonMode::Parked => s.active_pid == s.daemon_pid,
+        DaemonMode::Daemon => false,
+    }
+}
+
+async fn wait_while_parked(
+    port: u16,
+    sigterm: &mut tokio::signal::unix::Signal,
+) -> Result<ServeOutcome> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut sigusr2 = signal(SignalKind::user_defined2())?;
+    if let Err(e) = utils::state::set_mode(DaemonMode::Parked) {
+        tracing::warn!("failed to set parked mode: {e}");
+    }
+    info!("[orca] daemon parked — port {port} released");
+    loop {
+        tokio::select! {
+            _ = sigusr2.recv() => {
+                info!("[orca] daemon reclaiming port {port}");
+                return Ok(ServeOutcome::Parked);
+            }
+            _ = sigterm.recv() => {
+                info!("[orca] daemon shutting down (while parked)");
+                shut_down_daemon().await;
+                return Ok(ServeOutcome::ShutDown);
+            }
+            () = restart_token().cancelled() => {
+                info!("[orca] daemon restarting (while parked)");
+                shut_down_daemon().await;
+                return Ok(ServeOutcome::ShutDown);
+            }
+            () = tokio::time::sleep(Duration::from_secs(5)) => {
+                if parked_port_abandoned() {
+                    info!("[orca] auto-reclaiming port {port} (dev abandoned)");
+                    return Ok(ServeOutcome::Parked);
+                }
+            }
+        }
+    }
+}
+
 pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
 
     install_panic_hook();
     dispatch::init()?;
     system::init()?;
+    verify_pending_restart();
 
-    // If we restarted because of an in-progress update, verify the swap took
-    // and clear the marker. `system.update` surfaces the marker on stale
-    // daemons so a remote probe can tell apply-but-no-restart apart from
-    // apply-and-restarted.
-    if let Some((target, age)) = system::update::read_pending_restart() {
-        let running = utils::build_info::version();
-        if target.trim_start_matches('v') == running {
-            tracing::info!("[update] restart verified: now running v{running}");
-            system::update::clear_pending_restart();
-        } else {
-            tracing::warn!(
-                "[update] pending_restart marker present: target={target} running={running} age_secs={age}"
-            );
-        }
-    }
-
-    let pki_dir = db_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join(contract::config::APP_PKI_DIR);
-    // `port` is the HTTP bind, already resolved per-instance by the caller
-    // (explicit `--port` > env `ORCA_HTTP_PORT` > persisted DB port > const).
-    // HTTPS uses the Config-resolved https port (same precedence). Both
-    // listen concurrently — homelab clients without an internal CA reach
-    // http://host:<port> while internal mesh traffic and Caddy fronts
-    // dial https://host:<https_port>.
     let ports = db::ports::current();
     publish_http_port(port);
-    let http_addr: SocketAddr = format!("0.0.0.0:{port}").parse()?;
-    let https_addr: SocketAddr = format!("0.0.0.0:{}", ports.https).parse()?;
-    let app = build_router(false, db_path);
-
+    let listen = DaemonListen {
+        port,
+        https_port: ports.https,
+        mesh_port: ports.mesh,
+        http_addr: format!("0.0.0.0:{port}").parse()?,
+        https_addr: format!("0.0.0.0:{}", ports.https).parse()?,
+        pki_dir: db_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(contract::config::APP_PKI_DIR),
+    };
+    let app = build_router(false, &db_path);
     let binary = resolve_daemon_binary();
 
-    // If we were spawned by cargo-watch (cmd_dev_enable), the production daemon
-    // is parked. Don't overwrite its daemon_pid; we'll re-park it below and register
-    // ourselves as the active dev process before binding.
-    // Primary signal: env-var set by `mesh dev_enable` when it spawns cargo-watch.
-    // Fallback: detect when this binary itself lives under `target/debug/` — that's
-    // the unambiguous footprint of `cargo run` / `cargo watch`, and catches legacy
-    // cargo-watch instances that pre-date the env-var convention.
-    let dev_spawn = std::env::var("ORCA_DEV_PARENT_PID").is_ok() || spawned_by_cargo_watch();
-    if !dev_spawn {
-        tokio::task::spawn_blocking(system_lifecycle::daemon::migrate_legacy_unit_on_startup);
-    }
-
+    let dev_spawn = utils::env::var("ORCA_DEV_PARENT_PID").is_some() || spawned_by_cargo_watch();
     if dev_spawn {
-        if let Ok(Some(mut s)) = utils::state::read() {
-            // If production thinks it's still in Daemon mode, send SIGUSR1 to park.
-            if matches!(s.mode, DaemonMode::Daemon) {
-                tracing::info!(
-                    "[dev] re-parking production daemon (pid {}) before bind",
-                    s.daemon_pid
-                );
-                drop(
-                    std::process::Command::new("kill")
-                        .args(["-USR1", &s.daemon_pid.to_string()])
-                        .status(),
-                );
-                for _ in 0..30 {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    if let Ok(Some(s2)) = utils::state::read()
-                        && matches!(s2.mode, DaemonMode::Parked)
-                    {
-                        s = s2;
-                        break;
-                    }
-                }
-                // Production released :12000 but its plugin host on :12002 is
-                // independent — poll until :12002 actually frees so our bind
-                // below doesn't race the prior listener's TCP teardown.
-                for _ in 0..50 {
-                    if tokio::net::TcpListener::bind(("0.0.0.0", ports.mesh))
-                        .await
-                        .is_ok()
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }
-            s.active_pid = std::process::id();
-            s.mode = DaemonMode::Dev;
-            if let Err(e) = utils::state::write(&s) {
-                tracing::warn!("failed to update dev state: {e}");
-            }
-        } else {
-            // No prior state on disk (first dev spawn or state cleared).
-            // Initialize a Dev state so peers' `mesh/dev-sync` sees we're in
-            // dev mode after cargo-watch respawns us across rebuilds.
-            let parent_pid: u32 = std::env::var("ORCA_DEV_PARENT_PID")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or_else(std::process::id);
-            if let Err(e) = utils::state::write(&DaemonState {
-                daemon_pid: std::process::id(),
-                active_pid: parent_pid,
-                port,
-                mode: DaemonMode::Dev,
-                binary: binary.clone(),
-                version: utils::build_info::version().to_owned(),
-                started_at: utils::time::now(),
-            }) {
-                tracing::warn!("failed to initialize dev state: {e}");
-            }
-        }
-
-        // Simple dev-binary serve loop: bind both HTTP + HTTPS, exit on SIGTERM.
-        // Production daemon will reclaim ports when we exit.
-        let tls = load_rest_tls(&pki_dir).await?;
-        info!(
-            "[orca] dev binary listening on http://localhost:{port} + https://localhost:{}",
-            ports.https
-        );
-
-        spawn_all_runtime_tasks(&pki_dir).await;
-
-        let mut sigterm = signal(SignalKind::terminate())?;
-        let https_handle = axum_server::Handle::new();
-        let http_handle = axum_server::Handle::new();
-        let https_serve = axum_server::bind_rustls(https_addr, tls)
-            .handle(https_handle.clone())
-            .serve(
-                app.clone()
-                    .into_make_service_with_connect_info::<SocketAddr>(),
-            );
-        let http_serve = axum_server::bind(http_addr)
-            .handle(http_handle.clone())
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>());
-        tokio::select! {
-            result = https_serve => result?,
-            result = http_serve => result?,
-            _ = sigterm.recv() => {
-                system::periodic::shutdown();
-                https_handle.graceful_shutdown(Some(Duration::from_secs(1)));
-                http_handle.graceful_shutdown(Some(Duration::from_secs(1)));
-                drain_with_timeout().await;
-            }
-        }
-        return Ok(());
+        adopt_dev_state(&listen, &binary).await;
+        return serve_dev_binary(app, &listen).await;
     }
+    tokio::task::spawn_blocking(system_lifecycle::daemon::migrate_legacy_unit_on_startup);
 
-    // Install the signal handlers BEFORE state.json reaches mode=Daemon.
-    // The state file is the readiness gate operators (and the daemon test)
-    // watch on, then immediately send USR1/USR2/TERM. tokio installs the
-    // process-wide handler lazily on first `signal()` for a given kind; until
-    // then the signal keeps its default disposition — and SIGUSR1/USR2's
-    // default is *terminate*. Registering after the mode=Daemon write left a
-    // race window (seen flaking under saturated parallel test load) where a
-    // USR1 arriving in that gap killed the daemon instead of parking it. The
-    // same receivers are reused inside the serve loop for park/reclaim.
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigusr1 = signal(SignalKind::user_defined1())?;
-
     if let Err(e) = utils::state::write(&DaemonState {
         daemon_pid: std::process::id(),
         active_pid: std::process::id(),
@@ -371,156 +537,28 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
     }) {
         tracing::warn!("failed to write initial daemon state: {e}");
     }
+    spawn_all_runtime_tasks(&listen.pki_dir).await;
 
-    spawn_all_runtime_tasks(&pki_dir).await;
-
-    // Crash-restart recovery: if launchd restarted us while a dev session was active,
-    // wait for the dev server to finish rather than immediately fighting it for the port.
-    if let Ok(Some(mut s)) = utils::state::read()
-        && s.mode == DaemonMode::Dev
-    {
-        info!("[orca] restarted while dev session active — waiting for dev to exit");
-        s.daemon_pid = std::process::id();
-        if let Err(e) = utils::state::write(&s) {
-            tracing::warn!("failed to update daemon_pid in state: {e}");
-        }
-
-        // Register SIGUSR2 now so dev can signal us at the new PID
-        let mut sigusr2 = signal(SignalKind::user_defined2())?;
-        loop {
-            tokio::select! {
-                _ = sigusr2.recv() => break,
-                _ = sigterm.recv() => {
-                    // Background tasks were already spawned (above) — signal
-                    // and drain them rather than letting the runtime abort
-                    // them mid-await on return.
-                    system::periodic::shutdown();
-                    drain_with_timeout().await;
-                    drop(utils::state::clear());
-                    return Ok(());
-                }
-                () = tokio::time::sleep(Duration::from_secs(5)) => {
-                    if let Ok(Some(s)) = utils::state::read() {
-                        if s.mode != DaemonMode::Dev || !pid_alive(s.active_pid) { break; }
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-        info!("[orca] dev session ended — binding port {port}");
+    if matches!(
+        wait_out_dev_session(port, &mut sigterm).await?,
+        ServeOutcome::ShutDown
+    ) {
+        return Ok(());
     }
-
     loop {
-        let tls = load_rest_tls(&pki_dir).await?;
-        info!(
-            "[orca] daemon listening on http://localhost:{port} + https://localhost:{}",
-            ports.https
-        );
-        if let Err(e) = utils::state::set_mode(DaemonMode::Daemon) {
-            tracing::warn!("failed to set daemon mode: {e}");
+        match serve_until_parked(&app, &listen, &mut sigusr1, &mut sigterm).await? {
+            ServeOutcome::ShutDown => return Ok(()),
+            ServeOutcome::Exited => break,
+            ServeOutcome::Parked => {}
         }
-        if let Err(e) = utils::state::set_active_pid(std::process::id()) {
-            tracing::warn!("failed to set active_pid: {e}");
+        if matches!(
+            wait_while_parked(port, &mut sigterm).await?,
+            ServeOutcome::ShutDown
+        ) {
+            return Ok(());
         }
-
-        let https_handle = axum_server::Handle::new();
-        let http_handle = axum_server::Handle::new();
-        let https_serve = axum_server::bind_rustls(https_addr, tls)
-            .handle(https_handle.clone())
-            .serve(
-                app.clone()
-                    .into_make_service_with_connect_info::<SocketAddr>(),
-            );
-        let http_serve = axum_server::bind(http_addr)
-            .handle(http_handle.clone())
-            .serve(
-                app.clone()
-                    .into_make_service_with_connect_info::<SocketAddr>(),
-            );
-
-        let parked = tokio::select! {
-            result = https_serve => { result?; false }
-            result = http_serve  => { result?; false }
-            _ = sigusr1.recv() => {
-                // Park: drop both REST listeners so the dev binary can take
-                // the port. Plugins are compile-time-linked now — no separate
-                // host process to stop.
-                https_handle.shutdown();
-                http_handle.shutdown();
-                true
-            }
-            _ = sigterm.recv() => {
-                info!("[orca] daemon shutting down");
-                system::periodic::shutdown();
-                https_handle.graceful_shutdown(Some(Duration::from_secs(1)));
-                http_handle.graceful_shutdown(Some(Duration::from_secs(1)));
-                // Drain in-flight tasks BEFORE releasing on-disk state so a
-                // final flush (mesh peer call, DB write) completes first.
-                drain_with_timeout().await;
-                drop(utils::state::clear());
-                return Ok(());
-            }
-            _ = tokio::signal::ctrl_c() => {
-                info!("[orca] daemon shutting down");
-                system::periodic::shutdown();
-                https_handle.graceful_shutdown(Some(Duration::from_secs(1)));
-                http_handle.graceful_shutdown(Some(Duration::from_secs(1)));
-                drain_with_timeout().await;
-                drop(utils::state::clear());
-                return Ok(());
-            }
-        };
-
-        if !parked {
-            break;
-        }
-
-        // A5 fix: register SIGUSR2 handler BEFORE writing Parked to state.
-        // Default SIGUSR2 disposition is process termination — if the signal
-        // arrives between set_mode(Parked) and the handler registration it kills us.
-        let mut sigusr2 = signal(SignalKind::user_defined2())?;
-
-        // Port released (listener dropped by select! cancellation)
-        if let Err(e) = utils::state::set_mode(DaemonMode::Parked) {
-            tracing::warn!("failed to set parked mode: {e}");
-        }
-        info!("[orca] daemon parked — port {port} released");
-
-        loop {
-            tokio::select! {
-                _ = sigusr2.recv() => {
-                    info!("[orca] daemon reclaiming port {port}");
-                    break;
-                }
-                _ = sigterm.recv() => {
-                    info!("[orca] daemon shutting down (while parked)");
-                    system::periodic::shutdown();
-                    drain_with_timeout().await;
-                    drop(utils::state::clear());
-                    return Ok(());
-                }
-                () = tokio::time::sleep(Duration::from_secs(5)) => {
-                    // Auto-reclaim if dev process died OR nobody ever took the port
-                    if let Ok(Some(s)) = utils::state::read() {
-                        let abandoned = match s.mode {
-                            DaemonMode::Dev => !pid_alive(s.active_pid),
-                            // Parked with active_pid still pointing at daemon → dev never started
-                            DaemonMode::Parked => s.active_pid == s.daemon_pid,
-                            DaemonMode::Daemon => false,
-                        };
-                        if abandoned {
-                            info!("[orca] auto-reclaiming port {port} (dev abandoned)");
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        // Outer loop: rebind and serve again
     }
-
-    drop(utils::state::clear());
+    release_daemon_state();
     Ok(())
 }
 
@@ -684,17 +722,21 @@ async fn mcp_jsonrpc_handler(
         .map(|axum::Extension(a)| (a.role.clone(), a.can_mutate))
         .unzip();
     // Per-request local registry: tools/list rebuilds federation on demand.
-    let mut tool_registry: std::collections::HashMap<String, (String, String)> =
-        std::collections::HashMap::new();
+    let mut tool_registry = crate::mcp::FederatedTools::default();
+    let rpc = crate::mcp::RpcContext {
+        tool_ctx: &tool_ctx,
+        pool: &pool,
+        config: &cfg,
+    };
     crate::mcp::handle_jsonrpc(
         &req,
-        &tool_ctx,
-        &pool,
+        &rpc,
         &mut tool_registry,
-        &cfg,
-        true,
-        caller_role.as_deref(),
-        can_mutate.unwrap_or(false),
+        crate::mcp::RpcCaller {
+            in_daemon: true,
+            role: caller_role.as_deref(),
+            can_mutate: can_mutate.unwrap_or(false),
+        },
     )
     .await
     .map_or_else(
@@ -707,11 +749,8 @@ async fn bootstrap_status_handler(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
 ) -> axum::Json<BootstrapStatus> {
     let loopback = peer.ip().is_loopback();
-    let no_tokens = db::open_default().is_ok_and(|conn| {
-        auth::api_tokens::count(&conn)
-            .map(|n| n == 0)
-            .unwrap_or(false)
-    });
+    let no_tokens =
+        db::open_default().is_ok_and(|conn| auth::api_tokens::count(&conn).is_ok_and(|n| n == 0));
     axum::Json(BootstrapStatus {
         available: loopback && no_tokens,
     })
@@ -799,16 +838,17 @@ const DOCS_AUTH_JS: &str = r"    (function () {
 
 async fn docs_auth_js_handler() -> axum::response::Response {
     use axum::body::Body;
-    use axum::http::{Response, header};
-    Response::builder()
-        .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
-        .body(Body::from(DOCS_AUTH_JS))
-        .expect("hardcoded headers are valid")
+    use axum::http::header;
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        Body::from(DOCS_AUTH_JS),
+    )
+        .into_response()
 }
 
 fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
     use axum::body::Body;
-    use axum::http::{Response, header};
+    use axum::http::header;
     // Sign-in widget (`/docs/auth.js`). Scalar runs same-origin with the API, so the
     // browser auto-attaches the `orca_session` cookie to every "try it"
     // request once you sign in here. The widget lives in a fixed banner so
@@ -866,10 +906,11 @@ fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
 </html>"#
     );
 
-    Response::builder()
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(Body::from(html))
-        .expect("hardcoded headers are valid")
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        Body::from(html),
+    )
+        .into_response()
 }
 
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
@@ -1015,7 +1056,8 @@ async fn dev_source_auto_poll(src: String) {
                 if let Err(e) = system_lifecycle::dev::apply_update_dev(&src).await {
                     tracing::warn!("[dev] apply failed: {e}");
                 } else {
-                    std::process::exit(0);
+                    restart_token().cancel();
+                    return;
                 }
             }
             Ok(None) => {}
@@ -1027,6 +1069,8 @@ async fn dev_source_auto_poll(src: String) {
 /// Best-effort startup of the mesh runtime: mDNS responder + auto-offer
 /// scheduler. Returns even if the bootstrap key can't be generated (e.g.
 /// PKI dir unwritable) — mesh features are simply unavailable for this run.
+static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> = std::sync::OnceLock::new();
+
 async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
     // Reconcile the on-disk mesh leaf to this host's current identity/format,
     // MIGRATING it in place from the existing CA when it has drifted (e.g. an
@@ -1036,7 +1080,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
         tracing::warn!("[mesh] mesh leaf reconcile failed: {e:#}");
     }
 
-    match mesh::mdns::build_advertisement(pki_dir.to_path_buf(), db::ports::mesh_port()) {
+    match mesh::mdns::build_advertisement(pki_dir, db::ports::mesh_port()) {
         Ok(ad) => {
             // Self-heal stale-self identity rows: a mesh_discovery row whose
             // hostname matches ours but whose pubkey_fp differs is a previous
@@ -1069,8 +1113,6 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
                 match mesh::mdns::Mdns::start(ad) {
                     Ok(handle) => {
                         info!("[mesh] mDNS responder + discoverer up");
-                        static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> =
-                            std::sync::OnceLock::new();
                         if MDNS_HANDLE_KEPT_ALIVE.set(handle).is_err() {
                             tracing::warn!("[mesh] mDNS handle already parked");
                         }
@@ -1259,10 +1301,10 @@ fn spawned_by_cargo_watch() -> bool {
 }
 
 fn pid_alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .status()
-        .is_ok_and(|s| s.success())
+    i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
 }
 
 fn resolve_daemon_binary() -> String {
@@ -1333,16 +1375,14 @@ where
 
 async fn static_handler(req: axum::extract::Request) -> axum::response::Response {
     use axum::body::Body;
-    use axum::http::Response;
 
     let Some(provider) = contract::web::resolve(req.uri().path()) else {
-        return Response::builder()
-            .status(404)
-            .header("content-type", "text/plain")
-            .body(Body::from(
-                "no web UI plugin registered — install a web provider (e.g. peacock)",
-            ))
-            .expect("hardcoded response is valid");
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+            Body::from("no web UI plugin registered — install a web provider (e.g. peacock)"),
+        )
+            .into_response();
     };
     let additions = declared_csp(provider.route());
     let mut resp = render_static(req, provider).await;
@@ -1395,25 +1435,44 @@ fn declared_csp(route: &contract::web::WebRoute) -> middleware::CspAdditions {
 
 /// Fallback handler in prod: route the request to the matching registered
 /// [`contract::web::WebProvider`], applying SPA fallback and a short-TTL cache.
+fn render_web_response(wr: contract::web::WebResponse) -> axum::response::Response {
+    use axum::body::Body;
+    use axum::http::{Response, header};
+    let mut builder = Response::builder().status(wr.status);
+    let mut has_ct = false;
+    for (k, v) in wr.headers {
+        if k.eq_ignore_ascii_case(header::CONTENT_TYPE.as_str()) {
+            has_ct = true;
+        }
+        builder = builder.header(k, v);
+    }
+    if !has_ct {
+        builder = builder.header(header::CONTENT_TYPE, "application/octet-stream");
+    }
+    let body = utils::encoding::base64_decode(&wr.body_b64).unwrap_or_default();
+    builder
+        .body(Body::from(body))
+        .unwrap_or_else(|_| axum::http::StatusCode::BAD_GATEWAY.into_response())
+}
+
 async fn render_static(
     req: axum::extract::Request,
     provider: Arc<dyn contract::web::WebProvider>,
 ) -> axum::response::Response {
     use axum::body::Body;
-    use axum::http::{Response, header};
+    use axum::http::header;
 
     let uri_path = req.uri().path().to_owned();
 
     // The `ui.enabled` gate applies only to the root (`/`) owner — the SPA.
     // Non-root asset/viewer providers are not toggled by it.
     if provider.route().prefix == "/" && !ui_enabled() {
-        return Response::builder()
-            .status(404)
-            .header("content-type", "text/plain")
-            .body(Body::from(
-                "web UI disabled — set settings.ui.enabled = 'true' and restart",
-            ))
-            .expect("hardcoded response is valid");
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/plain")],
+            Body::from("web UI disabled — set settings.ui.enabled = 'true' and restart"),
+        )
+            .into_response();
     }
 
     let method = req.method().as_str().to_owned();
@@ -1435,29 +1494,11 @@ async fn render_static(
     let cacheable = method == "GET" && body_bytes.is_empty();
     let cache_key = format!("{}:{method} {uri_path}", provider.name());
 
-    let render = |wr: contract::web::WebResponse| -> axum::response::Response {
-        let mut builder = Response::builder().status(wr.status);
-        let mut has_ct = false;
-        for (k, v) in &wr.headers {
-            if k.eq_ignore_ascii_case(header::CONTENT_TYPE.as_str()) {
-                has_ct = true;
-            }
-            builder = builder.header(k, v);
-        }
-        if !has_ct {
-            builder = builder.header(header::CONTENT_TYPE, "application/octet-stream");
-        }
-        let body = utils::encoding::base64_decode(&wr.body_b64).unwrap_or_default();
-        builder
-            .body(Body::from(body))
-            .unwrap_or_else(|_| Response::builder().status(502).body(Body::empty()).unwrap())
-    };
-
     if cacheable
         && let Some(hit) = db::cache::WEB_RESPONSE.get(&cache_key)
         && let Ok(wr) = serde_json::from_str::<contract::web::WebResponse>(&hit.response_json)
     {
-        return render(wr);
+        return render_web_response(wr);
     }
 
     let request = contract::web::WebRequest {
@@ -1475,10 +1516,11 @@ async fn render_static(
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(provider = %provider.name(), error = %e, "web render failed");
-            return Response::builder()
-                .status(502)
-                .body(Body::from("web provider render failed"))
-                .expect("502 response is valid");
+            return (
+                axum::http::StatusCode::BAD_GATEWAY,
+                Body::from("web provider render failed"),
+            )
+                .into_response();
         }
     };
 
@@ -1510,7 +1552,7 @@ async fn render_static(
         );
     }
 
-    render(resp)
+    render_web_response(resp)
 }
 
 // ── Dev proxy ─────────────────────────────────────────────────────────────────
@@ -1557,7 +1599,7 @@ fn dev_origins(path: &str) -> (String, String) {
     contract::web::resolve(path)
         .and_then(|p| p.route().dev_upstream.clone())
         .map_or_else(
-            || (VITE_ORIGIN.to_string(), VITE_WS_ORIGIN.to_string()),
+            || (VITE_ORIGIN.to_owned(), VITE_WS_ORIGIN.to_owned()),
             |http| {
                 let ws = http
                     .replacen("http://", "ws://", 1)
@@ -1617,8 +1659,7 @@ async fn proxy_to(
         let path = req
             .uri()
             .path_and_query()
-            .map(|p| p.as_str())
-            .unwrap_or("/")
+            .map_or("/", axum::http::uri::PathAndQuery::as_str)
             .to_owned();
         return match WebSocketUpgrade::from_request(req, &()).await {
             Ok(ws) => ws.on_upgrade(move |sock| proxy_ws(sock, path, ws_origin)),
@@ -1636,16 +1677,12 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
     let path_and_query = req
         .uri()
         .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/")
+        .map_or("/", axum::http::uri::PathAndQuery::as_str)
         .to_owned();
     let url = format!("{origin}{path_and_query}");
 
     let Ok(mut rb) = utils::http::shared().request_str(req.method().as_str(), &url) else {
-        return Response::builder()
-            .status(axum::http::StatusCode::METHOD_NOT_ALLOWED)
-            .body(Body::empty())
-            .expect("405 response is valid");
+        return axum::http::StatusCode::METHOD_NOT_ALLOWED.into_response();
     };
     // Relay 30x to the browser; following would forward its cookies and
     // custom headers to whatever host the upstream names.
@@ -1688,19 +1725,15 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
                 }
                 builder = builder.header(k, v);
             }
-            builder.body(Body::from(resp.body)).unwrap_or_else(|_| {
-                Response::builder()
-                    .status(502)
-                    .body(Body::empty())
-                    .expect("502 response is valid")
-            })
+            builder
+                .body(Body::from(resp.body))
+                .unwrap_or_else(|_| axum::http::StatusCode::BAD_GATEWAY.into_response())
         }
-        Err(_) => Response::builder()
-            .status(502)
-            .body(Body::from(
-                "orca: dev upstream unreachable — is the dev server running?",
-            ))
-            .expect("502 response is valid"),
+        Err(_) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            Body::from("orca: dev upstream unreachable — is the dev server running?"),
+        )
+            .into_response(),
     }
 }
 
@@ -1759,7 +1792,7 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
         let event = tokio::select! {
             ev = rx.recv() => ev,
             incoming = socket.recv() => match incoming {
-                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                None | Some(Err(_) | Ok(Message::Close(_))) => break,
                 _ => continue,
             },
         };
@@ -1846,7 +1879,7 @@ async fn systems_ws(mut socket: axum::extract::ws::WebSocket, ctx: contract::Too
 }
 
 /// Build the axum `Router` — exposed so integration tests can call it directly.
-pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
+pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
     use std::sync::Arc;
 
     // Ensures reqwest (rustls-no-provider) has a crypto provider; idempotent.
@@ -1880,7 +1913,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
             .allow_credentials(true)
     };
 
-    let mcp_pool = Arc::new(::mcp::client::McpPool::new_with_db(db_path.clone()));
+    let mcp_pool = Arc::new(::mcp::client::McpPool::new_with_db(db_path.to_path_buf()));
 
     let (api, spec) = openapi::openapi_router().split_for_parts();
     // Stash the assembled spec so the spec-serving handlers can read it.
@@ -1956,7 +1989,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
         api.fallback(|req| api_not_found_or(req, static_handler))
     };
 
-    let relax = match open_router_db(&db_path) {
+    let relax = match open_router_db(db_path) {
         Ok(c) => system_lifecycle::csp::Relaxations::load(&c),
         Err(e) => {
             tracing::warn!(
@@ -1990,7 +2023,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
 }
 
 fn open_router_db(path: &std::path::Path) -> Result<db::Conn> {
-    if std::env::var_os("ORCA_DB_PATH").is_some_and(|p| std::path::Path::new(&p) == path) {
+    if utils::env::var_os("ORCA_DB_PATH").is_some_and(|p| std::path::Path::new(&p) == path) {
         return db::open_unencrypted(path);
     }
     anyhow::ensure!(path.exists(), "no database at {}", path.display());
@@ -2526,7 +2559,7 @@ mod tests {
         let db_path = scratch_db_path("router-health");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = build_router(false, std::path::PathBuf::from("/nonexistent/orca.db"));
+            let router = build_router(false, std::path::Path::new("/nonexistent/orca.db"));
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/api/health")
@@ -2550,7 +2583,7 @@ mod tests {
         let db_path = scratch_db_path("router-noauth");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = build_router(false, std::path::PathBuf::from("/nonexistent/orca.db"));
+            let router = build_router(false, std::path::Path::new("/nonexistent/orca.db"));
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/api/mcp/catalog")
@@ -2571,7 +2604,7 @@ mod tests {
         let db_path = scratch_db_path("router-static");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = build_router(false, std::path::PathBuf::from("/nonexistent/orca.db"));
+            let router = build_router(false, std::path::Path::new("/nonexistent/orca.db"));
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/definitely/not/a/route")
@@ -2598,7 +2631,7 @@ mod tests {
         let db_path = scratch_db_path("router-dev-health");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = build_router(true, std::path::PathBuf::from("/nonexistent/orca.db"));
+            let router = build_router(true, std::path::Path::new("/nonexistent/orca.db"));
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/api/health")
@@ -3152,13 +3185,10 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        // SAFETY: ORCA_HOME_LOCK serializes every test that mutates this env.
-        unsafe { std::env::set_var("ORCA_HOME", &dir) };
-        publish_http_port(54321);
+        publish_http_port_under(&dir, 54321);
         let contents = std::fs::read_to_string(dir.join("http.port"))
             .expect("http.port hint file must be written under ORCA_HOME");
         assert_eq!(contents, "54321");
-        unsafe { std::env::remove_var("ORCA_HOME") };
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3361,7 +3391,7 @@ mod tests {
     fn write_orca_spec_to_disk_emits_valid_json() {
         // build_router (called by the router tests above) installs the spec; call
         // the writer directly and confirm the on-disk artifact parses.
-        let _router = build_router(false, std::path::PathBuf::from("/nonexistent/orca.db"));
+        let _router = build_router(false, std::path::Path::new("/nonexistent/orca.db"));
         write_orca_spec_to_disk();
         let path = db::openapi_specs_registry::specs_dir().join("orca.json");
         let raw = std::fs::read_to_string(&path).expect("orca spec must be written");

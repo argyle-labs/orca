@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)] // mirrors trait signature — see trait-level allow
+#![expect(
+    clippy::disallowed_types,
+    reason = "MCP JSON-RPC envelopes and tool args/results are free-form JSON"
+)]
 use anyhow::Result;
 use contract::config::Config;
 use serde_json::Value;

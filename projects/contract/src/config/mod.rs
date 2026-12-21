@@ -10,7 +10,7 @@ pub use consts::*;
 pub use paths::{db_path, memory_root, orca_home, pki_dir, profiles_dir, state_dir};
 
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// All runtime configuration for the orca binary.
 ///
@@ -87,11 +87,9 @@ impl Ports {
 }
 
 fn parse_port_env(name: &str, fallback: u16) -> u16 {
-    std::env::var(name).map_or(fallback, |raw| {
+    utils::env::var(name).map_or(fallback, |raw| {
         raw.parse::<u16>().unwrap_or_else(|_| {
-            eprintln!(
-                "[orca::config] {name}={raw:?} could not be parsed as u16; using default {fallback}"
-            );
+            tracing::warn!("{name}={raw:?} could not be parsed as u16; using default {fallback}");
             fallback
         })
     })
@@ -118,29 +116,26 @@ impl Model {
     /// Accepts: "claude-sonnet-4-6", "claude:claude-sonnet-4-6", "lmstudio:model-id", "ollama:model-id"
     #[must_use]
     pub fn parse(s: &str) -> Self {
-        s.strip_prefix("lmstudio:").map_or_else(
-            || {
-                if let Some(m) = s.strip_prefix("ollama:") {
-                    Self::Ollama {
-                        id: m.to_owned(),
-                        url: String::new(),
-                    }
-                } else if let Some(m) = s.strip_prefix("claude:") {
-                    Self::Claude(m.to_owned())
-                } else if s.starts_with("claude-") {
-                    Self::Claude(s.to_owned())
-                } else {
-                    Self::LMStudio {
-                        id: s.to_owned(),
-                        url: String::new(),
-                    }
-                }
-            },
-            |m| Self::LMStudio {
+        let lmstudio = |id: &str| Self::LMStudio {
+            id: id.to_owned(),
+            url: String::new(),
+        };
+        if let Some(m) = s.strip_prefix("lmstudio:") {
+            return lmstudio(m);
+        }
+        if let Some(m) = s.strip_prefix("ollama:") {
+            return Self::Ollama {
                 id: m.to_owned(),
                 url: String::new(),
-            },
-        )
+            };
+        }
+        if let Some(m) = s.strip_prefix("claude:") {
+            return Self::Claude(m.to_owned());
+        }
+        if s.starts_with("claude-") {
+            return Self::Claude(s.to_owned());
+        }
+        lmstudio(s)
     }
 
     #[must_use]
@@ -150,6 +145,9 @@ impl Model {
         }
     }
 }
+
+const DEFAULT_LMSTUDIO_URL: &str = "http://localhost:1234";
+const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 
 impl Config {
     /// Load config from the environment and filesystem paths only.
@@ -162,11 +160,11 @@ impl Config {
         let memory_root = memory_root()?;
         let db_path = db_path()?;
 
-        let api_key = std::env::var("ANTHROPIC_API_KEY").ok();
+        let api_key = utils::env::var("ANTHROPIC_API_KEY");
         let lmstudio_url =
-            std::env::var("LMSTUDIO_URL").unwrap_or_else(|_| "http://localhost:1234".to_owned());
+            utils::env::var("LMSTUDIO_URL").unwrap_or_else(|| DEFAULT_LMSTUDIO_URL.to_owned());
         let ollama_url =
-            std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://localhost:11434".to_owned());
+            utils::env::var("OLLAMA_URL").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_owned());
 
         Ok(Self {
             anthropic_api_key: api_key,
@@ -183,6 +181,23 @@ impl Config {
             // `db::ports::current()` to see operator overrides.
             ports: Ports::default(),
         })
+    }
+
+    #[must_use]
+    pub fn under(app_dir: &Path) -> Self {
+        Self {
+            anthropic_api_key: None,
+            lmstudio_url: DEFAULT_LMSTUDIO_URL.to_owned(),
+            ollama_url: DEFAULT_OLLAMA_URL.to_owned(),
+            default_model: Model::LMStudio {
+                id: String::new(),
+                url: String::new(),
+            },
+            app_dir: app_dir.to_path_buf(),
+            memory_root: app_dir.to_path_buf(),
+            db_path: app_dir.join("test.db"),
+            ports: Ports::default(),
+        }
     }
 
     #[must_use]
@@ -282,9 +297,9 @@ mod tests {
         // override, but the typical test env has them unset. Skip the
         // assertion in that case to keep the test robust.
         let out = base.apply_env_overrides();
-        if std::env::var("ORCA_HTTP_PORT").is_err()
-            && std::env::var("ORCA_HTTPS_PORT").is_err()
-            && std::env::var("ORCA_MESH_PORT").is_err()
+        if utils::env::var("ORCA_HTTP_PORT").is_none()
+            && utils::env::var("ORCA_HTTPS_PORT").is_none()
+            && utils::env::var("ORCA_MESH_PORT").is_none()
         {
             assert_eq!(out.http, base.http);
             assert_eq!(out.https, base.https);

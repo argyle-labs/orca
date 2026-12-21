@@ -117,14 +117,23 @@ mod tests {
     use db::testing::test_conn;
 
     fn seed_user(conn: &Connection) -> String {
-        identities::users::insert(conn, "u1", "alice", "$h$", "admin", "2026-05-15T00:00:00Z")
-            .unwrap()
-            .id
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id: "u1",
+                username: "alice",
+                password_hash: "$h$",
+                role: "admin",
+                now: "2026-05-15T00:00:00Z",
+            },
+        )
+        .unwrap()
+        .id
     }
 
     #[test]
     fn create_lookup_slide_revoke() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let uid = seed_user(&conn);
 
         insert(&conn, "s1", &uid, "t0", "t30").unwrap();
@@ -143,7 +152,7 @@ mod tests {
 
     #[test]
     fn revoke_all_for_user_clears_every_active() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let uid = seed_user(&conn);
         insert(&conn, "s1", &uid, "t0", "t30").unwrap();
         insert(&conn, "s2", &uid, "t0", "t30").unwrap();

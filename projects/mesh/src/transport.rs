@@ -1,6 +1,7 @@
-// Bundles are heterogeneous per-entity JSON — same allow rationale as
-// db::replicate_engine and replicate_wire.
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "replication bundles carry heterogeneous per-entity rows as JSON"
+)]
 
 //! Mesh-mesh implementation of `db::replicate_engine::ReplicationTransport`.
 //!
@@ -21,6 +22,7 @@ use crate::{
 };
 use db::mesh as pdb;
 
+#[derive(Debug, Clone, Copy)]
 pub struct MeshTransport;
 
 impl MeshTransport {
@@ -142,27 +144,36 @@ pub fn sign_bundle(
     utils::pki::sign_bound_envelope(
         &signing,
         &body,
-        method,
-        &sender,
-        receiver,
+        utils::pki::EnvelopeRoute {
+            method,
+            sender: &sender,
+            receiver,
+        },
         nonce,
-        now,
-        BUNDLE_TTL_SECS,
+        now + BUNDLE_TTL_SECS,
     )
     .context("sign replicate bundle")
 }
 
-/// Verify a bound bundle from `sender` to `receiver` against `sender`'s
-/// pinned bootstrap fp. Returns the entities and the binding, whose nonce the
-/// caller must record or match.
+#[derive(Debug, Clone, Copy)]
+pub struct BundleRoute<'a> {
+    pub method: &'a str,
+    pub sender: &'a str,
+    pub receiver: &'a str,
+    pub now: i64,
+}
+
 pub fn verify_bundle<'a>(
     envelope: &'a utils::pki::SignedEnvelope,
     pinned_fp: &str,
-    method: &str,
-    sender: &str,
-    receiver: &str,
-    now: i64,
+    route: BundleRoute<'_>,
 ) -> Result<(BTreeMap<String, Value>, &'a utils::pki::BoundEnvelope)> {
+    let BundleRoute {
+        method,
+        sender,
+        receiver,
+        now,
+    } = route;
     let (bundle, verifying, binding) = utils::pki::verify_bound_envelope::<ReplicateBundle>(
         envelope, method, sender, receiver, now,
     )
@@ -209,10 +220,12 @@ pub fn verify_export(
     let (entities, binding) = verify_bundle(
         envelope,
         pinned_fp,
-        crate::MESH_REPLICATE_EXPORT_METHOD,
-        sender,
-        receiver,
-        exporter_now,
+        BundleRoute {
+            method: crate::MESH_REPLICATE_EXPORT_METHOD,
+            sender,
+            receiver,
+            now: exporter_now,
+        },
     )?;
     anyhow::ensure!(
         binding.nonce == nonce,
@@ -240,12 +253,13 @@ mod tests {
         utils::pki::sign_bound_envelope(
             signing,
             &body,
-            crate::MESH_REPLICATE_PUSH_METHOD,
-            "a",
-            "b",
+            utils::pki::EnvelopeRoute {
+                method: crate::MESH_REPLICATE_PUSH_METHOD,
+                sender: "a",
+                receiver: "b",
+            },
             "019f0000-0000-7000-8000-000000000001",
-            100,
-            60,
+            100 + 60,
         )
         .unwrap()
     }
@@ -259,10 +273,12 @@ mod tests {
         let (entities, _) = verify_bundle(
             &envelope,
             &fp,
-            crate::MESH_REPLICATE_PUSH_METHOD,
-            "a",
-            "b",
-            110,
+            BundleRoute {
+                method: crate::MESH_REPLICATE_PUSH_METHOD,
+                sender: "a",
+                receiver: "b",
+                now: 110,
+            },
         )
         .unwrap();
         assert!(entities.contains_key("users"));
@@ -275,10 +291,12 @@ mod tests {
         let err = verify_bundle(
             &bound(&signing),
             "not-the-actual-fp",
-            crate::MESH_REPLICATE_PUSH_METHOD,
-            "a",
-            "b",
-            110,
+            BundleRoute {
+                method: crate::MESH_REPLICATE_PUSH_METHOD,
+                sender: "a",
+                receiver: "b",
+                now: 110,
+            },
         )
         .unwrap_err();
         assert!(

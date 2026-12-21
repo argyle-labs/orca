@@ -7,7 +7,7 @@ pub fn expand_tilde(path: &str) -> String {
     path.strip_prefix("~/").map_or_else(
         || path.to_owned(),
         |rest| {
-            let home = std::env::var("HOME").unwrap_or_default();
+            let home = crate::env::var("HOME").unwrap_or_default();
             format!("{home}/{rest}")
         },
     )
@@ -23,7 +23,7 @@ pub fn which(name: &str) -> Option<String> {
         let p = Path::new(name);
         return is_executable_file(p).then(|| p.to_string_lossy().into_owned());
     }
-    resolve_bin(name, None, std::env::var_os("PATH").as_deref(), &[])
+    resolve_bin(name, None, crate::env::var_os("PATH").as_deref(), &[])
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -131,16 +131,11 @@ mod tests {
         let _guard = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: setting HOME for the duration of this test; restored after.
-        let prev = std::env::var("HOME").ok();
-        unsafe { std::env::set_var("HOME", "/tmp/fakehome") };
+        crate::env::testing::set("HOME", "/tmp/fakehome");
         assert_eq!(expand_tilde("~/foo/bar"), "/tmp/fakehome/foo/bar");
         assert_eq!(expand_tilde("/abs/path"), "/abs/path");
         assert_eq!(expand_tilde("relative/path"), "relative/path");
-        match prev {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
+        crate::env::testing::restore("HOME");
     }
 
     #[test]
@@ -148,12 +143,9 @@ mod tests {
         let _guard = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prev = std::env::var("HOME").ok();
-        unsafe { std::env::remove_var("HOME") };
+        crate::env::testing::unset("HOME");
         assert_eq!(expand_tilde("~/x"), "/x");
-        if let Some(v) = prev {
-            unsafe { std::env::set_var("HOME", v) }
-        }
+        crate::env::testing::restore("HOME");
     }
 
     #[test]
@@ -186,16 +178,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        let prior = std::env::var_os("PATH");
-        // SAFETY: serialized behind ENV_LOCK with the other env-mutating tests.
-        unsafe { std::env::set_var("PATH", dir.path()) };
+        crate::env::testing::set("PATH", dir.path());
         let found = which("orca-fake-tool");
         let missing = which("orca-definitely-absent");
-        match prior {
-            // SAFETY: as above.
-            Some(v) => unsafe { std::env::set_var("PATH", v) },
-            None => unsafe { std::env::remove_var("PATH") },
-        }
+        crate::env::testing::restore("PATH");
         assert_eq!(
             found.as_deref(),
             exe.to_str(),
@@ -214,19 +200,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let f = dir.path().join("orca-not-exec");
         std::fs::write(&f, "data").expect("write");
-        let prior = std::env::var_os("PATH");
-        // SAFETY: serialized behind ENV_LOCK.
-        unsafe { std::env::set_var("PATH", dir.path()) };
+        crate::env::testing::set("PATH", dir.path());
         let got = which("orca-not-exec");
-        match prior {
-            // SAFETY: as above.
-            Some(v) => unsafe { std::env::set_var("PATH", v) },
-            None => unsafe { std::env::remove_var("PATH") },
-        }
+        crate::env::testing::restore("PATH");
         #[cfg(unix)]
         assert!(got.is_none(), "{got:?}");
         #[cfg(not(unix))]
-        let _ = got;
+        drop(got);
     }
 
     const ABSENT: &[&str] = &[

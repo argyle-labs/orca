@@ -1,10 +1,17 @@
+use anyhow::{Result, anyhow};
 use db::pool::Db;
-use std::time::Instant;
+use std::io::Write as _;
+use std::time::{Duration, Instant};
 
 const SEED_ROWS: i64 = 40_000;
 const READS_PER_THREAD: usize = 40;
 
-fn seed(db: &Db) {
+fn emit(line: &str) -> Result<()> {
+    writeln!(std::io::stdout().lock(), "{line}")?;
+    Ok(())
+}
+
+fn seed(db: &Db) -> Result<()> {
     db.write(|c| {
         c.execute_batch(
             "DROP TABLE IF EXISTS bench_scan;
@@ -20,76 +27,101 @@ fn seed(db: &Db) {
         c.execute_batch("COMMIT;")?;
         Ok(())
     })
-    .expect("seed");
 }
 
-/// One CPU-bound read: a full-table aggregate scan. Returns the aggregate so
-/// the optimizer can't elide the work.
-fn one_read(conn: &rusqlite::Connection) -> i64 {
-    conn.query_row(
+fn one_read(conn: &rusqlite::Connection) -> Result<i64> {
+    Ok(conn.query_row(
         "SELECT COALESCE(SUM(v), 0) FROM bench_scan WHERE v > 0",
         [],
         |r| r.get(0),
-    )
-    .expect("scan")
+    )?)
 }
 
-/// Which intent each read is routed through.
 #[derive(Clone, Copy)]
 enum Route {
     Writer,
     Readers,
 }
 
-fn run(db: &Db, threads: usize, route: Route) -> (f64, f64, f64, f64) {
-    let start = Instant::now();
-    let mut handles = Vec::with_capacity(threads);
-    for _ in 0..threads {
-        let db = db.clone();
-        handles.push(std::thread::spawn(move || {
-            let mut lat = Vec::with_capacity(READS_PER_THREAD);
-            for _ in 0..READS_PER_THREAD {
-                let t = Instant::now();
-                let n = match route {
-                    Route::Writer => db.write(|c| Ok(one_read(c))).unwrap(),
-                    Route::Readers => db.read(|c| Ok(one_read(c))).unwrap(),
-                };
-                std::hint::black_box(n);
-                lat.push(t.elapsed().as_secs_f64() * 1000.0);
-            }
-            lat
-        }));
-    }
-    let mut all: Vec<f64> = handles
-        .into_iter()
-        .flat_map(|h| h.join().unwrap())
-        .collect();
-    let wall = start.elapsed().as_secs_f64() * 1000.0;
-    all.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let pct = |p: f64| all[((all.len() as f64 * p) as usize).min(all.len() - 1)];
-    (wall, pct(0.50), pct(0.95), all[all.len() - 1])
+struct RunStats {
+    wall: Duration,
+    p50: Duration,
+    p95: Duration,
+    max: Duration,
 }
 
-fn main() {
-    // Initialize the process-wide pooled strategy against the ORCA_DB_PATH DB.
-    let db = Db::init_process().expect("init pool");
-    seed(&db);
+fn percentile(sorted: &[Duration], percent: usize) -> Duration {
+    let last = sorted.len().saturating_sub(1);
+    let idx = (sorted.len() * percent / 100).min(last);
+    sorted.get(idx).copied().unwrap_or_default()
+}
 
-    println!(
+fn timed_reads(db: &Db, route: Route) -> Result<Vec<Duration>> {
+    let mut lat = Vec::with_capacity(READS_PER_THREAD);
+    for _ in 0..READS_PER_THREAD {
+        let t = Instant::now();
+        let n = match route {
+            Route::Writer => db.write(one_read)?,
+            Route::Readers => db.read(one_read)?,
+        };
+        std::hint::black_box(n);
+        lat.push(t.elapsed());
+    }
+    Ok(lat)
+}
+
+fn run(db: &Db, threads: usize, route: Route) -> Result<RunStats> {
+    let start = Instant::now();
+    let handles: Vec<_> = (0..threads)
+        .map(|_| {
+            let db = db.clone();
+            std::thread::spawn(move || timed_reads(&db, route))
+        })
+        .collect();
+    let mut all = Vec::with_capacity(threads * READS_PER_THREAD);
+    for h in handles {
+        all.extend(h.join().map_err(|_| anyhow!("bench thread panicked"))??);
+    }
+    let wall = start.elapsed();
+    all.sort_unstable();
+    Ok(RunStats {
+        wall,
+        p50: percentile(&all, 50),
+        p95: percentile(&all, 95),
+        max: all.last().copied().unwrap_or_default(),
+    })
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn main() -> Result<()> {
+    let db = Db::init_process()?;
+    seed(&db)?;
+
+    emit(&format!(
         "orca-db concurrency bench — {SEED_ROWS} rows, {READS_PER_THREAD} reads/thread\n\
          path={}\n",
-        std::env::var("ORCA_DB_PATH").unwrap_or_else(|_| "<default>".into())
-    );
-    println!(
+        utils::env::var("ORCA_DB_PATH").unwrap_or_else(|| "<default>".into())
+    ))?;
+    emit(&format!(
         "{:>8} | {:<7} | {:>10} {:>9} {:>9} {:>9}",
         "threads", "route", "wall_ms", "p50_ms", "p95_ms", "max_ms"
-    );
-    println!("{}", "-".repeat(64));
+    ))?;
+    emit(&"-".repeat(64))?;
 
     for &n in &[1usize, 10, 50, 100, 200] {
         for (label, route) in [("writer", Route::Writer), ("readers", Route::Readers)] {
-            let (wall, p50, p95, max) = run(&db, n, route);
-            println!("{n:>8} | {label:<7} | {wall:>10.1} {p50:>9.2} {p95:>9.2} {max:>9.2}");
+            let stats = run(&db, n, route)?;
+            emit(&format!(
+                "{n:>8} | {label:<7} | {:>10.1} {:>9.2} {:>9.2} {:>9.2}",
+                ms(stats.wall),
+                ms(stats.p50),
+                ms(stats.p95),
+                ms(stats.max)
+            ))?;
         }
     }
+    Ok(())
 }

@@ -45,7 +45,8 @@ impl PageParams {
     /// [`DEFAULT_LIMIT`].
     #[must_use]
     pub fn effective_limit(&self) -> usize {
-        self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize
+        usize::try_from(self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT))
+            .unwrap_or(usize::MAX)
     }
 
     /// Decode the opaque cursor into a start offset. An absent or unparseable
@@ -88,7 +89,7 @@ impl<T> Page<T> {
     /// consistent across pages.
     #[must_use]
     pub fn from_slice(all: Vec<T>, params: &PageParams) -> Self {
-        let total = all.len() as u64;
+        let total = u64::try_from(all.len()).unwrap_or(u64::MAX);
         let start = params.start_offset().min(all.len());
         let limit = params.effective_limit();
         let end = start.saturating_add(limit).min(all.len());
@@ -136,10 +137,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn effective_limit_clamps() {
+    fn effective_limit_clamps() -> anyhow::Result<()> {
         assert_eq!(
             PageParams::default().effective_limit(),
-            DEFAULT_LIMIT as usize
+            usize::try_from(DEFAULT_LIMIT)?
         );
         assert_eq!(
             PageParams {
@@ -155,8 +156,9 @@ mod tests {
                 cursor: None
             }
             .effective_limit(),
-            MAX_LIMIT as usize
+            usize::try_from(MAX_LIMIT)?
         );
+        Ok(())
     }
 
     #[test]

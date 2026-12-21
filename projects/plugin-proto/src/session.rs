@@ -68,9 +68,7 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
                 Some(Frame::Shutdown) => {
                     return Err(format!("capability {cap}: shutdown received"));
                 }
-                // Serial contract: nothing else should arrive mid-capability.
-                // Ignore stray frames defensively rather than deadlock.
-                Some(_) => continue,
+                Some(_) => {}
                 None => return Err(format!("capability {cap}: connection closed")),
             }
         }
@@ -136,14 +134,14 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
                 Some(Frame::Shutdown) => {
                     return Err(format!("capability {cap}: shutdown received"));
                 }
-                Some(_) => continue,
+                Some(_) => {}
                 None => return Err(format!("capability {cap}: connection closed")),
             }
         }
     }
 }
 
-pub fn serve<S, F>(mut stream: S, hello: Frame, mut handler: F) -> Result<(), ProtoError>
+pub fn serve<S, F>(mut stream: S, hello: &Frame, mut handler: F) -> Result<(), ProtoError>
 where
     S: std::io::Read + std::io::Write,
     F: FnMut(&str, Value, &mut Caps<'_, S>) -> Result<Value, String>,
@@ -151,7 +149,7 @@ where
     if !matches!(hello, Frame::Hello { .. }) {
         return Err(ProtoError::Handshake("first frame must be Hello".into()));
     }
-    write_frame(&mut stream, &hello)?;
+    write_frame(&mut stream, hello)?;
 
     match read_frame(&mut stream)? {
         Some(Frame::Welcome { protocol, .. }) => check_protocol(&protocol)?,
@@ -206,8 +204,15 @@ where
                 )?;
             }
             Frame::Shutdown => break,
-            // Stray frames (a late CapResult, an unexpected Hello) — ignore.
-            _ => {}
+            Frame::Hello { .. }
+            | Frame::Welcome { .. }
+            | Frame::Result { .. }
+            | Frame::Cap { .. }
+            | Frame::CapResult { .. }
+            | Frame::CapStreamChunk { .. }
+            | Frame::CapStreamEnd { .. }
+            | Frame::Surface { .. }
+            | Frame::Log { .. } => {}
         }
     }
     Ok(())
@@ -252,54 +257,82 @@ mod tests {
         }
     }
 
+    struct Mock {
+        read: Cursor<Vec<u8>>,
+    }
+
+    impl std::io::Read for Mock {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            self.read.read(b)
+        }
+    }
+
+    impl std::io::Write for Mock {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn handshake(orca: &mut UnixStream, capabilities: Vec<String>) {
+        let h = read_frame(orca).unwrap().unwrap();
+        assert!(matches!(h, Frame::Hello { .. }));
+        write_frame(
+            orca,
+            &Frame::Welcome {
+                protocol: PROTOCOL_VERSION.into(),
+                capabilities,
+            },
+        )
+        .unwrap();
+    }
+
+    fn invoke(orca: &mut UnixStream, id: u64, tool: &str, args: Value) {
+        write_frame(
+            orca,
+            &Frame::Invoke {
+                id,
+                tool: tool.into(),
+                args,
+                caller: None,
+                call_chain: Vec::new(),
+            },
+        )
+        .unwrap();
+    }
+
+    fn expect_result(orca: &mut UnixStream, want_id: u64, want: &Value) {
+        let frame = read_frame(orca).unwrap().unwrap();
+        let Frame::Result { id, ok, value, .. } = frame.clone() else {
+            panic!("expected Result, got {frame:?}");
+        };
+        assert_eq!(id, want_id);
+        assert!(ok);
+        assert_eq!(&value, want);
+    }
+
     #[test]
     fn handshake_rejects_incompatible_welcome() {
-        let mut buf = Vec::new();
-        buf.extend(crate::encode(&hello()).unwrap()); // (ignored on read side)
         let welcome = crate::encode(&Frame::Welcome {
             protocol: "1.0".into(),
             capabilities: vec![],
         })
         .unwrap();
-        // A duplex mock: reads the welcome, discards writes.
-        struct Mock {
-            read: Cursor<Vec<u8>>,
-        }
-        impl std::io::Read for Mock {
-            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-                self.read.read(b)
-            }
-        }
-        impl std::io::Write for Mock {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                Ok(b.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        _ = buf;
         let mock = Mock {
             read: Cursor::new(welcome),
         };
-        let err = serve(mock, hello(), |_, _, _| Ok(Value::Null)).unwrap_err();
+        let err = serve(mock, &hello(), |_, _, _| Ok(Value::Null)).unwrap_err();
         assert!(matches!(err, ProtoError::Incompatible(_)), "{err}");
     }
 
     #[test]
     fn surface_get_without_surfaces_is_refused() {
         let (plugin_end, orca_end) = UnixStream::pair().unwrap();
-        let plugin = thread::spawn(move || serve(plugin_end, hello(), |_, a, _| Ok(a)));
+        let plugin = thread::spawn(move || serve(plugin_end, &hello(), |_, a, _| Ok(a)));
         let mut orca = orca_end;
-        read_frame(&mut orca).unwrap().unwrap();
-        write_frame(
-            &mut orca,
-            &Frame::Welcome {
-                protocol: PROTOCOL_VERSION.into(),
-                capabilities: vec![],
-            },
-        )
-        .unwrap();
+        handshake(&mut orca, vec![]);
         write_frame(
             &mut orca,
             &Frame::SurfaceGet {
@@ -308,18 +341,18 @@ mod tests {
             },
         )
         .unwrap();
-        match read_frame(&mut orca).unwrap().unwrap() {
-            Frame::Surface {
-                id,
-                ok,
-                body,
-                error,
-            } => {
-                assert_eq!((id, ok, body.as_str()), (3, false, ""));
-                assert!(error.unwrap().contains("pve"));
-            }
-            f => panic!("expected Surface, got {f:?}"),
-        }
+        let frame = read_frame(&mut orca).unwrap().unwrap();
+        let Frame::Surface {
+            id,
+            ok,
+            body,
+            error,
+        } = frame.clone()
+        else {
+            panic!("expected Surface, got {frame:?}");
+        };
+        assert_eq!((id, ok, body.as_str()), (3, false, ""));
+        assert!(error.unwrap().contains("pve"));
         write_frame(&mut orca, &Frame::Shutdown).unwrap();
         plugin.join().unwrap().unwrap();
     }
@@ -327,10 +360,8 @@ mod tests {
     #[test]
     fn full_session_invoke_and_capability() {
         let (plugin_end, orca_end) = UnixStream::pair().unwrap();
-
-        // Plugin: echoes args, and for tool "with_cap" makes an http.request cap.
         let plugin = thread::spawn(move || {
-            serve(plugin_end, hello(), |tool, args, caps| {
+            serve(plugin_end, &hello(), |tool, args, caps| {
                 if tool == "with_cap" {
                     let got = caps.call("http.request", json!({"url": "x"}))?;
                     Ok(json!({"cap_said": got}))
@@ -340,85 +371,38 @@ mod tests {
             })
         });
 
-        // Orca side of the socket.
         let mut orca = orca_end;
-        // 1. read Hello
-        let h = read_frame(&mut orca).unwrap().unwrap();
-        assert!(matches!(h, Frame::Hello { .. }));
-        // 2. send Welcome
+        handshake(&mut orca, vec!["http.request".into()]);
+        invoke(&mut orca, 1, "echo", json!({"a": 1}));
+        expect_result(&mut orca, 1, &json!({"a": 1}));
+
+        invoke(&mut orca, 2, "with_cap", Value::Null);
+        let frame = read_frame(&mut orca).unwrap().unwrap();
+        let Frame::Cap {
+            id,
+            cap,
+            args,
+            invoke: invoked_by,
+        } = frame.clone()
+        else {
+            panic!("expected Cap, got {frame:?}");
+        };
+        assert_eq!(invoked_by, Some(2));
+        assert_eq!(cap, "http.request");
+        assert_eq!(args, json!({"url": "x"}));
         write_frame(
             &mut orca,
-            &Frame::Welcome {
-                protocol: PROTOCOL_VERSION.into(),
-                capabilities: vec!["http.request".into()],
-            },
-        )
-        .unwrap();
-        // 3. plain invoke → echo
-        write_frame(
-            &mut orca,
-            &Frame::Invoke {
-                id: 1,
-                tool: "echo".into(),
-                args: json!({"a": 1}),
-                caller: None,
-                call_chain: Vec::new(),
-            },
-        )
-        .unwrap();
-        match read_frame(&mut orca).unwrap().unwrap() {
-            Frame::Result { id, ok, value, .. } => {
-                assert_eq!(id, 1);
-                assert!(ok);
-                assert_eq!(value, json!({"a": 1}));
-            }
-            f => panic!("expected Result, got {f:?}"),
-        }
-        // 4. invoke that triggers a capability round-trip
-        write_frame(
-            &mut orca,
-            &Frame::Invoke {
-                id: 2,
-                tool: "with_cap".into(),
-                args: Value::Null,
-                caller: None,
-                call_chain: Vec::new(),
-            },
-        )
-        .unwrap();
-        match read_frame(&mut orca).unwrap().unwrap() {
-            Frame::Cap {
+            &Frame::CapResult {
                 id,
-                cap,
-                args,
-                invoke,
-            } => {
-                assert_eq!(invoke, Some(2));
-                assert_eq!(cap, "http.request");
-                assert_eq!(args, json!({"url": "x"}));
-                write_frame(
-                    &mut orca,
-                    &Frame::CapResult {
-                        id,
-                        ok: true,
-                        value: json!({"status": 200}),
-                        error: None,
-                        error_kind: None,
-                    },
-                )
-                .unwrap();
-            }
-            f => panic!("expected Cap, got {f:?}"),
-        }
-        match read_frame(&mut orca).unwrap().unwrap() {
-            Frame::Result { id, ok, value, .. } => {
-                assert_eq!(id, 2);
-                assert!(ok);
-                assert_eq!(value, json!({"cap_said": {"status": 200}}));
-            }
-            f => panic!("expected Result, got {f:?}"),
-        }
-        // 5. shutdown ends the loop cleanly
+                ok: true,
+                value: json!({"status": 200}),
+                error: None,
+                error_kind: None,
+            },
+        )
+        .unwrap();
+        expect_result(&mut orca, 2, &json!({"cap_said": {"status": 200}}));
+
         write_frame(&mut orca, &Frame::Shutdown).unwrap();
         plugin.join().unwrap().unwrap();
     }

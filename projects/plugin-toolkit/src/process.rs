@@ -116,6 +116,7 @@ impl Command {
         self
     }
 
+    #[must_use]
     pub fn stdin_bytes(mut self, data: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(data.into());
         self
@@ -149,12 +150,14 @@ impl Command {
     }
 
     /// Append one argument.
+    #[must_use]
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
         self.inner.arg(arg);
         self
     }
 
     /// Append several arguments.
+    #[must_use]
     pub fn args<I, S>(mut self, args: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -166,6 +169,7 @@ impl Command {
 
     /// Set an environment variable for the child. Lets a plugin inject e.g.
     /// `DOCKER_HOST` without naming the executor's process API.
+    #[must_use]
     pub fn env(mut self, key: impl AsRef<OsStr>, val: impl AsRef<OsStr>) -> Self {
         self.inner.env(key, val);
         self
@@ -190,6 +194,7 @@ impl Command {
         self.inner.as_std_mut().exec()
     }
 
+    #[must_use]
     pub fn envs<I, K, V>(mut self, vars: I) -> Self
     where
         I: IntoIterator<Item = (K, V)>,
@@ -201,6 +206,7 @@ impl Command {
     }
 
     /// Set the child's working directory.
+    #[must_use]
     pub fn current_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.inner.current_dir(dir);
         self
@@ -237,7 +243,7 @@ impl Command {
     ) -> std::io::Result<Option<ExitStatus>> {
         self.pipe_stdin();
         let mut child = spawn(&mut self.inner)?;
-        let writer = self.start_writer(&mut child);
+        let writer = self.start_writer(&mut child)?;
         let mut guard = GroupGuard::new(self.kill_group, &child);
         let mut cancel = std::pin::pin!(cancel);
         let finished = tokio::select! {
@@ -287,15 +293,9 @@ impl Command {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let mut child = spawn(&mut self.inner)?;
-        let writer = self.start_writer(&mut child);
-        let stdout = child
-            .stdout
-            .take()
-            .expect("stdout was piped, so it is present");
-        let stderr = child
-            .stderr
-            .take()
-            .expect("stderr was piped, so it is present");
+        let writer = self.start_writer(&mut child)?;
+        let stdout = piped(child.stdout.take(), "stdout")?;
+        let stderr = piped(child.stderr.take(), "stderr")?;
         let mut guard = GroupGuard::new(self.kill_group, &child);
         let out_buf = SharedBuf::default();
         let err_buf = SharedBuf::default();
@@ -364,14 +364,19 @@ impl Command {
         });
     }
 
-    fn start_writer(&mut self, child: &mut tokio::process::Child) -> Option<StdinWriter> {
-        self.stdin.take().map(|data| {
-            let mut pipe = child
-                .stdin
-                .take()
-                .expect("stdin was piped, so it is present");
-            AbortOnDrop(tokio::spawn(async move { pipe.write_all(&data).await }))
-        })
+    fn start_writer(
+        &mut self,
+        child: &mut tokio::process::Child,
+    ) -> std::io::Result<Option<StdinWriter>> {
+        self.stdin
+            .take()
+            .map(|data| {
+                let mut pipe = piped(child.stdin.take(), "stdin")?;
+                Ok(AbortOnDrop(tokio::spawn(async move {
+                    pipe.write_all(&data).await
+                })))
+            })
+            .transpose()
     }
 
     /// Spawn a long-lived child with piped stdin/stdout, returning an orca-owned
@@ -388,14 +393,8 @@ impl Command {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         let mut child = spawn(&mut self.inner)?;
-        let stdin = child
-            .stdin
-            .take()
-            .expect("stdin was piped, so it is present");
-        let stdout = child
-            .stdout
-            .take()
-            .expect("stdout was piped, so it is present");
+        let stdin = piped(child.stdin.take(), "stdin")?;
+        let stdout = piped(child.stdout.take(), "stdout")?;
         Ok(Child {
             inner: child,
             stdio: Mutex::new(Stdio {
@@ -578,7 +577,7 @@ async fn read_pipe(
         }
         buf.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(&chunk[..n]);
+            .extend_from_slice(chunk.get(..n).unwrap_or_default());
     }
 }
 
@@ -604,12 +603,12 @@ impl GroupGuard {
     fn kill(&self) {
         #[cfg(unix)]
         if let Some(pgid) = self.pgid
-            && unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) } != 0
+            && let Some(group) = unix_pid(pgid)
+            && let Err(e) =
+                rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+            && e != rustix::io::Errno::SRCH
         {
-            let e = std::io::Error::last_os_error();
-            if e.raw_os_error() != Some(libc::ESRCH) {
-                tracing::debug!(pgid, error = %e, "killpg failed");
-            }
+            tracing::debug!(pgid, error = %e, "killpg failed");
         }
     }
 
@@ -632,26 +631,29 @@ impl GroupGuard {
     }
 }
 
+fn piped<T>(handle: Option<T>, name: &str) -> std::io::Result<T> {
+    handle.ok_or_else(|| std::io::Error::other(format!("{name} was piped but is absent")))
+}
+
+#[cfg(unix)]
+fn unix_pid(raw: u32) -> Option<rustix::process::Pid> {
+    i32::try_from(raw)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+}
+
 #[cfg(unix)]
 fn leader_exited(pid: u32) -> std::io::Result<bool> {
+    use rustix::process::{WaitId, WaitIdOptions};
+    let pid =
+        unix_pid(pid).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     loop {
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let rc = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        if rc == 0 {
-            return Ok(unsafe { info.si_pid() } != 0);
-        }
-        let e = std::io::Error::last_os_error();
-        match e.raw_os_error() {
-            Some(libc::EINTR) => continue,
-            Some(libc::ECHILD) => return Ok(true),
-            _ => return Err(e),
+        match rustix::process::waitid(WaitId::Pid(pid), options) {
+            Ok(status) => return Ok(status.is_some()),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(rustix::io::Errno::CHILD) => return Ok(true),
+            Err(e) => return Err(e.into()),
         }
     }
 }
@@ -715,6 +717,14 @@ pub struct Child {
     inner: tokio::process::Child,
     stdio: Mutex<Stdio>,
     next_id: AtomicU64,
+}
+
+impl std::fmt::Debug for Child {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Child")
+            .field("pid", &self.inner.id())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Child {
@@ -898,16 +908,26 @@ mod tests {
 
     #[cfg(unix)]
     fn process_alive(pid: libc::pid_t) -> bool {
-        if unsafe { libc::kill(pid, 0) } != 0 {
+        let Some(target) = rustix::process::Pid::from_raw(pid) else {
             return false;
-        }
-        #[cfg(target_os = "linux")]
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            && let Some((_, rest)) = stat.rsplit_once(')')
-        {
-            return !matches!(rest.trim_start().chars().next(), Some('Z' | 'X'));
-        }
-        true
+        };
+        rustix::process::test_kill_process(target).is_ok() && !is_zombie(pid)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_zombie(pid: libc::pid_t) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(')')
+                    .map(|(_, rest)| matches!(rest.trim_start().chars().next(), Some('Z' | 'X')))
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    fn is_zombie(_pid: libc::pid_t) -> bool {
+        false
     }
 
     #[cfg(unix)]
@@ -1018,27 +1038,14 @@ mod tests {
     /// the child only, so the process under test is its sole writer.
     #[cfg(unix)]
     fn cloexec_pipe() -> (std::fs::File, std::os::fd::OwnedFd) {
-        use std::os::fd::FromRawFd;
-        let mut fds = [0; 2];
-        // macOS has no pipe2, so a fork between pipe() and FD_CLOEXEC would
-        // leak these ends into an unrelated child and delay EOF.
         let _gate = FORK_GATE
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe");
-        for fd in fds {
-            assert_ne!(
-                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
-                -1,
-                "FD_CLOEXEC"
-            );
+        let (read, write) = rustix::pipe::pipe().expect("pipe");
+        for fd in [&read, &write] {
+            rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC).expect("FD_CLOEXEC");
         }
-        unsafe {
-            (
-                std::fs::File::from_raw_fd(fds[0]),
-                std::os::fd::OwnedFd::from_raw_fd(fds[1]),
-            )
-        }
+        (std::fs::File::from(read), write)
     }
 
     /// Every spawn in this file reads it; [`cloexec_pipe`] writes it.
@@ -1047,15 +1054,18 @@ mod tests {
 
     #[cfg(unix)]
     fn set_nonblocking(file: &std::fs::File, on: bool) {
-        use std::os::fd::AsRawFd;
-        let fd = file.as_raw_fd();
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        let flags = if on {
-            flags | libc::O_NONBLOCK
-        } else {
-            flags & !libc::O_NONBLOCK
-        };
-        unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+        use rustix::fs::OFlags;
+        if let Ok(mut flags) = rustix::fs::fcntl_getfl(file) {
+            flags.set(OFlags::NONBLOCK, on);
+            rustix::fs::fcntl_setfl(file, flags).ok();
+        }
+    }
+
+    #[cfg(unix)]
+    fn sigkill(pid: libc::pid_t) {
+        if let Some(target) = rustix::process::Pid::from_raw(pid) {
+            rustix::process::kill_process(target, rustix::process::Signal::KILL).ok();
+        }
     }
 
     /// Reads byte by byte so a second line on the same pipe is left unread;
@@ -1079,15 +1089,9 @@ mod tests {
     /// Returns once every process holding the pipe's write end has exited.
     #[cfg(unix)]
     async fn read_to_eof(file: std::fs::File) -> String {
-        use std::io::Read;
-        let mut file = file;
-        tokio::task::spawn_blocking(move || {
-            let mut out = String::new();
-            file.read_to_string(&mut out).unwrap();
-            out
-        })
-        .await
-        .unwrap()
+        tokio::task::spawn_blocking(move || std::io::read_to_string(file).unwrap())
+            .await
+            .unwrap()
     }
 
     /// Kills every holder and group leader it has seen and removes the dir, on
@@ -1194,7 +1198,7 @@ mod tests {
                     .filter_map(|l| l.trim().parse::<libc::pid_t>().ok()),
             );
             for pid in pids {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
+                sigkill(pid);
             }
             std::fs::remove_dir_all(&self.path).ok();
         }
@@ -1203,7 +1207,7 @@ mod tests {
     #[cfg(unix)]
     async fn kill_holder_once_ready(dir: &HolderDir) {
         let pid = dir.pid().await;
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        sigkill(pid);
     }
 
     #[cfg(unix)]
@@ -1346,7 +1350,7 @@ mod tests {
         let (release_clock, clock_held) = std::sync::mpsc::channel::<()>();
         let kill_holder_after_deadline = async {
             tokio::time::sleep_until(deadline + Duration::from_secs(1)).await;
-            unsafe { libc::kill(holder, libc::SIGKILL) };
+            sigkill(holder);
             drop(tokio::task::spawn_blocking(move || {
                 clock_held.recv_timeout(Duration::from_secs(30))
             }));
@@ -1366,13 +1370,14 @@ mod tests {
 
     #[cfg(unix)]
     fn block_until_exited(pid: libc::pid_t) {
+        let pid = u32::try_from(pid).expect("leader pid");
         let give_up = std::time::Instant::now() + Duration::from_secs(30);
-        while !leader_exited(pid as u32).unwrap() {
+        while !leader_exited(pid).expect("waitid on leader") {
             assert!(
                 std::time::Instant::now() < give_up,
                 "leader {pid} never exited"
             );
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::park_timeout(Duration::from_millis(1));
         }
     }
 

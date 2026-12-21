@@ -10,11 +10,9 @@ use notifications::{Event, EventClass, Severity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::storage_lease::LeaseStore;
+use crate::storage_lease::{LeaseSnapshot, LeaseStore};
 use system::periodic::{self, PeriodicSpec};
-use system::policy_scope::{
-    LOCAL_WRITER, Scope, member_classes, scope_write_check, trusted_by_name, writer_is_admin,
-};
+use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
 
 pub const CONFIG_KEY: &str = "storage.quota.config";
 pub const CONFIG_NOUN: &str = "storage.quota";
@@ -31,14 +29,12 @@ const MAX_LEASE_SECS: u64 = 30 * 24 * 3600;
 const DEFAULT_FLOOR_MIN_AGE_SECS: u64 = 6 * 3600;
 const DEFAULT_FLOOR_MAX_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 const DEFAULT_FLOOR_MAX_UNITS: u32 = 20;
-const TICK_INTERVAL: Duration = Duration::from_secs(1800);
-const LIST_TTL: Duration = Duration::from_secs(60);
+const TICK_INTERVAL: Duration = Duration::from_mins(30);
+const LIST_TTL: Duration = Duration::from_mins(1);
 const WALK_WORKERS: usize = 4;
 const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock", ".orca-in-use"];
 /// Deep enough for `<workspace>/target/<triple>/<profile>/.cargo-lock`.
 const LOCK_PROBE_DEPTH: usize = 3;
-/// act_runner's cache server keeps its index in `bolt.db` and the blobs it can
-/// refetch under `cache/<shard>/`.
 const ACT_CACHE_BLOBS: &str = "cache";
 const RUNNER_STATE_FILES: &[&str] = &["bolt.db"];
 const ACT_UPLOADS: &str = "tmp";
@@ -86,7 +82,8 @@ pub enum PathClass {
 }
 
 impl PathClass {
-    pub fn rebuildable(self) -> bool {
+    #[must_use]
+    pub const fn rebuildable(self) -> bool {
         !matches!(self, Self::VmDisk)
     }
 }
@@ -153,14 +150,17 @@ pub struct QuotaConfig {
 }
 
 impl QuotaConfig {
+    #[must_use]
     pub fn enabled(&self) -> bool {
         self.enabled.unwrap_or(false)
     }
 
+    #[must_use]
     pub fn auto_apply(&self) -> bool {
         self.auto_apply.unwrap_or(false)
     }
 
+    #[must_use]
     pub fn floor_pct(&self) -> u8 {
         self.floor_pct
             .unwrap_or(DEFAULT_FLOOR_PCT)
@@ -227,14 +227,19 @@ struct Unit {
     volume: Option<String>,
     bytes: u64,
     newest_unix: u64,
-    locked: bool,
-    crosses: bool,
+    guards: UnitGuards,
     rebuildable: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct UnitGuards {
+    locked: bool,
+    crosses: bool,
+}
+
 impl Unit {
-    fn evictable(&self) -> bool {
-        self.rebuildable && !self.locked && !self.crosses
+    const fn evictable(&self) -> bool {
+        self.rebuildable && !self.guards.locked && !self.guards.crosses
     }
 }
 
@@ -263,6 +268,12 @@ struct Scan {
     janitor_roots: Vec<PathBuf>,
 }
 
+impl Scan {
+    fn class_of(&self, u: &Unit) -> Option<PathClass> {
+        self.classes.get(u.class_idx).map(|c| c.class)
+    }
+}
+
 fn temp_roots() -> Vec<PathBuf> {
     [std::env::temp_dir(), PathBuf::from("/tmp")]
         .iter()
@@ -270,9 +281,6 @@ fn temp_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Bases accepted ahead of the system-dir refusal: anything strictly inside
-/// `inside` (orca's home and state dir), or exactly one of `exact` (runner-owned
-/// dirs from act_runner's config).
 #[derive(Debug, Default)]
 struct AllowedBases {
     inside: Vec<PathBuf>,
@@ -298,8 +306,6 @@ impl AllowedBases {
     }
 }
 
-/// Runner dirs from act_runner's config, only when this member carries the
-/// ci-runner class marker. The docker data root is never accepted by path.
 fn runner_owned_dirs(orca_home: Option<&Path>) -> Vec<PathBuf> {
     if !member_classes(orca_home)
         .iter()
@@ -552,14 +558,14 @@ fn id_of(_path: &Path) -> Option<FileId> {
 }
 
 #[cfg(unix)]
-fn dev_of(md: &std::fs::Metadata) -> Option<u64> {
+fn crosses_device(md: &std::fs::Metadata, dev: Option<u64>) -> bool {
     use std::os::unix::fs::MetadataExt;
-    Some(md.dev())
+    dev.is_some_and(|d| md.dev() != d)
 }
 
 #[cfg(not(unix))]
-fn dev_of(_md: &std::fs::Metadata) -> Option<u64> {
-    None
+fn crosses_device(_md: &std::fs::Metadata, dev: Option<u64>) -> bool {
+    dev.is_some()
 }
 
 #[cfg(unix)]
@@ -620,7 +626,7 @@ fn measure(path: &Path, dev: Option<u64>, seen: &Mutex<HashSet<(u64, u64)>>) -> 
         id: id_of(path),
         bytes: unshared_bytes(&md, seen),
         newest: mtime_unix(&md),
-        crosses: dev.is_some() && dev_of(&md) != dev,
+        crosses: crosses_device(&md, dev),
     };
     if out.crosses || !md.is_dir() {
         return out;
@@ -634,7 +640,7 @@ fn measure(path: &Path, dev: Option<u64>, seen: &Mutex<HashSet<(u64, u64)>>) -> 
             let Ok(md) = std::fs::symlink_metadata(e.path()) else {
                 continue;
             };
-            if dev.is_some() && dev_of(&md) != dev {
+            if crosses_device(&md, dev) {
                 out.crosses = true;
                 continue;
             }
@@ -671,7 +677,7 @@ fn units_of(class: PathClass, root: &Path) -> Vec<PathBuf> {
             }
             match class {
                 PathClass::CargoTarget => t.is_dir(),
-                _ => {
+                PathClass::CiCache | PathClass::Sccache | PathClass::Tmp | PathClass::VmDisk => {
                     !t.is_symlink()
                         && name != OPT_IN_MARKER
                         && !RUNNER_STATE_FILES.iter().any(|n| name == *n)
@@ -712,7 +718,7 @@ type VolumeOf<'a> = &'a mut dyn FnMut(&Path) -> Option<(String, Volume)>;
 fn local_volumes() -> impl FnMut(&Path) -> Option<(String, Volume)> {
     let mut by_device: HashMap<u64, (String, Volume)> = HashMap::new();
     move |path| {
-        let device = dev_of(&std::fs::metadata(path).ok()?)?;
+        let device = std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(path).ok()?);
         if let Some(known) = by_device.get(&device) {
             return Some(known.clone());
         }
@@ -734,7 +740,9 @@ fn local_volumes() -> impl FnMut(&Path) -> Option<(String, Volume)> {
 
 #[cfg(unix)]
 fn mount_point_of(path: &Path, device: u64) -> PathBuf {
-    let on_device = |p: &Path| std::fs::metadata(p).ok().and_then(|m| dev_of(&m)) == Some(device);
+    let on_device = |p: &Path| {
+        std::fs::metadata(p).is_ok_and(|m| std::os::unix::fs::MetadataExt::dev(&m) == device)
+    };
     let mut mount = path;
     while let Some(parent) = mount.parent().filter(|p| on_device(p)) {
         mount = parent;
@@ -751,12 +759,116 @@ struct Pending {
     class: PathClass,
 }
 
-/// `locks` is the lease store to honour; without one no lock is probed.
+struct PendingQueue<'a> {
+    seen: &'a mut HashSet<PathBuf>,
+    pending: &'a mut Vec<Pending>,
+}
+
+#[derive(Clone, Copy)]
+struct ScanRoot<'a> {
+    class_idx: usize,
+    class: PathClass,
+    root: &'a Path,
+    root_id: Option<FileId>,
+}
+
+fn enqueue_root_units(
+    at: ScanRoot<'_>,
+    queue: &mut PendingQueue<'_>,
+    out: &mut Scan,
+    volume_of: VolumeOf<'_>,
+) {
+    let ScanRoot {
+        class_idx,
+        class,
+        root,
+        root_id,
+    } = at;
+    for unit in units_of(class, root) {
+        if !queue.seen.insert(unit.clone()) {
+            continue;
+        }
+        let unit_root = unit.parent().unwrap_or(root).to_path_buf();
+        let unit_root_id = if unit_root == root {
+            root_id
+        } else {
+            id_of(&unit_root)
+        };
+        let volume = volume_of(&unit).map(|(name, vol)| {
+            out.volumes.entry(name.clone()).or_insert(vol);
+            name
+        });
+        queue.pending.push(Pending {
+            path: unit,
+            volume,
+            root: unit_root,
+            root_id: unit_root_id,
+            class_idx,
+            class,
+        });
+    }
+}
+
+struct MeasureShared<'a> {
+    locks: Option<&'a LeaseStore>,
+    leases: Option<&'a LeaseSnapshot>,
+    seen_inodes: &'a Mutex<HashSet<(u64, u64)>>,
+}
+
+fn measure_unit(p: &Pending, shared: &MeasureShared<'_>) -> Unit {
+    let m = measure(&p.path, p.root_id.map(|(d, ..)| d), shared.seen_inodes);
+    let flocked = shared.locks.is_some()
+        && p.class.rebuildable()
+        && any_lock_held(&unit_lock_files(&p.root, &p.path));
+    let lease_held = shared.leases.is_some_and(|l| l.covers(&p.path));
+    Unit {
+        path: p.path.clone(),
+        name: p.path.file_name().map(OsString::from).unwrap_or_default(),
+        id: m.id,
+        root: p.root.clone(),
+        root_id: p.root_id,
+        class_idx: p.class_idx,
+        volume: p.volume.clone(),
+        bytes: m.bytes,
+        newest_unix: m.newest,
+        guards: UnitGuards {
+            locked: flocked || lease_held,
+            crosses: m.crosses,
+        },
+        rebuildable: p.class.rebuildable(),
+    }
+}
+
+fn measure_all(pending: &[Pending], shared: &MeasureShared<'_>) -> Vec<Unit> {
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(pending.len()));
+    let next_pending = || {
+        let i = next.fetch_add(1, Ordering::Relaxed);
+        pending.get(i).map(|p| (i, p))
+    };
+    let worker = || {
+        while let Some((i, p)) = next_pending() {
+            let unit = measure_unit(p, shared);
+            if let Ok(mut r) = results.lock() {
+                r.push((i, unit));
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..WALK_WORKERS.min(pending.len()) {
+            s.spawn(worker);
+        }
+    });
+    let mut results = results.into_inner().unwrap_or_default();
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().map(|(_, u)| u).collect()
+}
+
 fn scan(
     cfg: &QuotaConfig,
     home: Option<&Path>,
     locks: Option<&LeaseStore>,
-    volume_of: VolumeOf,
+    volume_of: VolumeOf<'_>,
 ) -> Scan {
     let (bases, refused_bases) = resolve_bases(&cfg.bases, home);
     let mut out = Scan {
@@ -775,28 +887,17 @@ fn scan(
             }
             let root_id = id_of(root);
             root_ids.push(root_id);
-            for unit in units_of(b.class, root) {
-                let unit_root = unit.parent().unwrap_or(root).to_path_buf();
-                let unit_root_id = if unit_root == *root {
-                    root_id
-                } else {
-                    id_of(&unit_root)
-                };
-                if seen.insert(unit.clone()) {
-                    let volume = volume_of(&unit).map(|(name, vol)| {
-                        out.volumes.entry(name.clone()).or_insert(vol);
-                        name
-                    });
-                    pending.push(Pending {
-                        path: unit,
-                        volume,
-                        root: unit_root,
-                        root_id: unit_root_id,
-                        class_idx,
-                        class: b.class,
-                    });
-                }
-            }
+            let mut queue = PendingQueue {
+                seen: &mut seen,
+                pending: &mut pending,
+            };
+            let at = ScanRoot {
+                class_idx,
+                class: b.class,
+                root,
+                root_id,
+            };
+            enqueue_root_units(at, &mut queue, &mut out, volume_of);
         }
         out.classes.push(ClassScan {
             class: b.class,
@@ -810,46 +911,15 @@ fn scan(
 
     out.janitor_roots = janitor_roots_of(cfg, &bases, home);
     let leases = locks.map(|l| l.snapshot(&out.janitor_roots));
-    let next = AtomicUsize::new(0);
     let seen_inodes = Mutex::new(HashSet::new());
-    let results = Mutex::new(Vec::with_capacity(pending.len()));
-    std::thread::scope(|s| {
-        for _ in 0..WALK_WORKERS.min(pending.len()) {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(p) = pending.get(i) else {
-                        break;
-                    };
-                    let m = measure(&p.path, p.root_id.map(|(d, ..)| d), &seen_inodes);
-                    let flocked = locks.is_some()
-                        && p.class.rebuildable()
-                        && any_lock_held(&unit_lock_files(&p.root, &p.path));
-                    let leased = leases.as_ref().is_some_and(|l| l.covers(&p.path));
-                    let unit = Unit {
-                        path: p.path.clone(),
-                        name: p.path.file_name().map(OsString::from).unwrap_or_default(),
-                        id: m.id,
-                        root: p.root.clone(),
-                        root_id: p.root_id,
-                        class_idx: p.class_idx,
-                        volume: p.volume.clone(),
-                        bytes: m.bytes,
-                        newest_unix: m.newest,
-                        locked: flocked || leased,
-                        crosses: m.crosses,
-                        rebuildable: p.class.rebuildable(),
-                    };
-                    if let Ok(mut r) = results.lock() {
-                        r.push((i, unit));
-                    }
-                }
-            });
-        }
-    });
-    let mut results = results.into_inner().unwrap_or_default();
-    results.sort_by_key(|(i, _)| *i);
-    out.units = results.into_iter().map(|(_, u)| u).collect();
+    out.units = measure_all(
+        &pending,
+        &MeasureShared {
+            locks,
+            leases: leases.as_ref(),
+            seen_inodes: &seen_inodes,
+        },
+    );
     out
 }
 
@@ -860,7 +930,7 @@ fn floor_bytes(total: u64, floor_pct: u8) -> u64 {
 fn class_used(scan: &Scan, class_idx: usize) -> u64 {
     scan.units
         .iter()
-        .filter(|u| u.class_idx == class_idx && !u.crosses)
+        .filter(|u| u.class_idx == class_idx && !u.guards.crosses)
         .map(|u| u.bytes)
         .sum()
 }
@@ -880,105 +950,132 @@ struct Plan {
     shortfalls: Vec<FloorShortfall>,
 }
 
-fn plan_evictions(scan: &Scan, limits: FloorLimits, now_unix: u64) -> Plan {
-    let mut plan = Plan::default();
-    let mut picked: HashSet<usize> = HashSet::new();
-    let mut freed: HashMap<&str, u64> = HashMap::new();
+#[derive(Default)]
+struct EvictionState<'a> {
+    plan: Plan,
+    picked: HashSet<usize>,
+    freed: HashMap<&'a str, u64>,
+    floor_units: u32,
+    floor_spent: u64,
+}
 
-    let mut oldest_first: Vec<usize> = (0..scan.units.len()).collect();
-    oldest_first.sort_by_key(|&i| scan.units[i].newest_unix);
+impl<'a> EvictionState<'a> {
+    fn pick(&mut self, i: usize, u: &'a Unit, used_after: u64) {
+        if let Some(v) = &u.volume {
+            *self.freed.entry(v.as_str()).or_default() += u.bytes;
+        }
+        self.picked.insert(i);
+        self.plan.used_after.insert(i, used_after);
+        self.plan.evict.push(i);
+    }
+}
 
-    for (class_idx, class) in scan.classes.iter().enumerate() {
-        if !class.class.rebuildable() {
+type OldestFirst<'a> = [(usize, &'a Unit)];
+
+fn evict_over_budget<'a>(
+    scan: &Scan,
+    class_idx: usize,
+    oldest_first: &OldestFirst<'a>,
+    now_unix: u64,
+    state: &mut EvictionState<'a>,
+) {
+    let Some(class) = scan.classes.get(class_idx) else {
+        return;
+    };
+    let in_class = |u: &Unit| u.class_idx == class_idx && u.evictable();
+    let mut used = class_used(scan, class_idx);
+    if let Some(max_age) = class.max_age_secs {
+        let cutoff = now_unix.saturating_sub(max_age);
+        for &(i, u) in oldest_first {
+            if in_class(u) && u.newest_unix <= cutoff {
+                used = used.saturating_sub(u.bytes);
+                state.pick(i, u, cutoff);
+            }
+        }
+    }
+    for &(i, u) in oldest_first {
+        if used <= class.budget_bytes {
+            break;
+        }
+        if in_class(u) && !state.picked.contains(&i) {
+            used = used.saturating_sub(u.bytes);
+            state.pick(i, u, u.newest_unix);
+        }
+    }
+}
+
+fn evict_for_volume_floor<'a>(
+    (name, vol): (&str, &Volume),
+    limits: FloorLimits,
+    now_unix: u64,
+    oldest_first: &OldestFirst<'a>,
+    state: &mut EvictionState<'a>,
+) {
+    let need = floor_bytes(vol.total, limits.floor_pct);
+    let start = vol
+        .avail
+        .saturating_add(state.freed.get(name).copied().unwrap_or(0));
+    if start >= need {
+        return;
+    }
+    let mut free = start;
+    let mut tentative = Vec::new();
+    let (mut units, mut spent) = (state.floor_units, state.floor_spent);
+    for &(i, u) in oldest_first {
+        if free >= need {
+            break;
+        }
+        if state.picked.contains(&i)
+            || !u.evictable()
+            || u.volume.as_deref() != Some(name)
+            || now_unix.saturating_sub(u.newest_unix) < limits.min_age_secs
+        {
             continue;
         }
-        let mut used = class_used(scan, class_idx);
-        if let Some(max_age) = class.max_age_secs {
-            let cutoff = now_unix.saturating_sub(max_age);
-            for &i in &oldest_first {
-                let u = &scan.units[i];
-                if u.class_idx != class_idx || !u.evictable() || u.newest_unix > cutoff {
-                    continue;
-                }
-                used = used.saturating_sub(u.bytes);
-                if let Some(v) = &u.volume {
-                    *freed.entry(v.as_str()).or_default() += u.bytes;
-                }
-                picked.insert(i);
-                plan.used_after.insert(i, cutoff);
-                plan.evict.push(i);
-            }
+        if units >= limits.max_units || spent.saturating_add(u.bytes) > limits.max_bytes {
+            break;
         }
-        for &i in &oldest_first {
-            if used <= class.budget_bytes {
-                break;
-            }
-            let u = &scan.units[i];
-            if u.class_idx != class_idx || !u.evictable() || picked.contains(&i) {
-                continue;
-            }
-            used = used.saturating_sub(u.bytes);
-            if let Some(v) = &u.volume {
-                *freed.entry(v.as_str()).or_default() += u.bytes;
-            }
-            picked.insert(i);
-            plan.used_after.insert(i, u.newest_unix);
-            plan.evict.push(i);
+        units += 1;
+        spent = spent.saturating_add(u.bytes);
+        free = free.saturating_add(u.bytes);
+        tentative.push(i);
+    }
+    if free < need {
+        state.plan.shortfalls.push(FloorShortfall {
+            volume: name.to_owned(),
+            need_bytes: need,
+            reachable_bytes: free,
+        });
+        return;
+    }
+    state.floor_units = units;
+    state.floor_spent = spent;
+    state.picked.extend(tentative.iter().copied());
+    let cutoff = now_unix.saturating_sub(limits.min_age_secs);
+    state
+        .plan
+        .used_after
+        .extend(tentative.iter().map(|&i| (i, cutoff)));
+    state.plan.evict.extend(tentative);
+}
+
+fn plan_evictions(scan: &Scan, limits: FloorLimits, now_unix: u64) -> Plan {
+    let mut oldest_first: Vec<(usize, &Unit)> = scan.units.iter().enumerate().collect();
+    oldest_first.sort_by_key(|(_, u)| u.newest_unix);
+    let mut state = EvictionState::default();
+
+    for (class_idx, class) in scan.classes.iter().enumerate() {
+        if class.class.rebuildable() {
+            evict_over_budget(scan, class_idx, &oldest_first, now_unix, &mut state);
         }
     }
 
-    let mut floor_units: u32 = 0;
-    let mut floor_spent: u64 = 0;
     let mut vols: Vec<(&String, &Volume)> = scan.volumes.iter().collect();
     vols.sort_by_key(|(n, _)| n.as_str());
     for (name, vol) in vols {
-        let need = floor_bytes(vol.total, limits.floor_pct);
-        let start = vol
-            .avail
-            .saturating_add(freed.get(name.as_str()).copied().unwrap_or(0));
-        if start >= need {
-            continue;
-        }
-        let mut free = start;
-        let mut tentative = Vec::new();
-        let (mut units, mut spent) = (floor_units, floor_spent);
-        for &i in &oldest_first {
-            if free >= need {
-                break;
-            }
-            let u = &scan.units[i];
-            if picked.contains(&i)
-                || !u.evictable()
-                || u.volume.as_ref() != Some(name)
-                || now_unix.saturating_sub(u.newest_unix) < limits.min_age_secs
-            {
-                continue;
-            }
-            if units >= limits.max_units || spent.saturating_add(u.bytes) > limits.max_bytes {
-                break;
-            }
-            units += 1;
-            spent = spent.saturating_add(u.bytes);
-            free = free.saturating_add(u.bytes);
-            tentative.push(i);
-        }
-        if free < need {
-            plan.shortfalls.push(FloorShortfall {
-                volume: name.clone(),
-                need_bytes: need,
-                reachable_bytes: free,
-            });
-            continue;
-        }
-        floor_units = units;
-        floor_spent = spent;
-        picked.extend(tentative.iter().copied());
-        let cutoff = now_unix.saturating_sub(limits.min_age_secs);
-        plan.used_after
-            .extend(tentative.iter().map(|&i| (i, cutoff)));
-        plan.evict.extend(tentative);
+        evict_for_volume_floor((name, vol), limits, now_unix, &oldest_first, &mut state);
     }
-    plan
+    state.plan
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1032,14 +1129,34 @@ mod fd_remove {
 
     type EvictStep = Result<(), (EvictionOutcome, String)>;
 
-    #[allow(clippy::unnecessary_cast)]
+    #[cfg(target_vendor = "apple")]
     fn id(st: &Stat, birth: u128) -> FileId {
-        (
-            st.st_dev as u64,
-            st.st_ino as u64,
-            st.st_mode as u32 & libc::S_IFMT as u32,
-            birth,
-        )
+        (device(st), st.st_ino, kind(st), birth)
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    const fn id(st: &Stat, birth: u128) -> FileId {
+        (device(st), st.st_ino, kind(st), birth)
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn device(st: &Stat) -> u64 {
+        i64::from(st.st_dev).cast_unsigned()
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    const fn device(st: &Stat) -> u64 {
+        st.st_dev
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn kind(st: &Stat) -> u32 {
+        u32::from(FileType::from_raw_mode(st.st_mode).as_raw_mode())
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    const fn kind(st: &Stat) -> u32 {
+        FileType::from_raw_mode(st.st_mode).as_raw_mode()
     }
 
     fn nanos(sec: i64, nsec: u64) -> u128 {
@@ -1063,9 +1180,11 @@ mod fd_remove {
     }
 
     #[cfg(target_vendor = "apple")]
-    #[allow(clippy::unnecessary_cast)]
     fn birth<P: Arg>(_dir: impl AsFd, _p: P, _flags: AtFlags, st: &Stat) -> u128 {
-        nanos(st.st_birthtime as i64, st.st_birthtime_nsec as u64)
+        nanos(
+            st.st_birthtime,
+            u64::try_from(st.st_birthtime_nsec).unwrap_or(0),
+        )
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
@@ -1090,19 +1209,20 @@ mod fd_remove {
     }
 
     #[cfg(test)]
+    type AfterRenameHook = Option<Box<dyn Fn()>>;
+
+    #[cfg(test)]
     thread_local! {
         pub(super) static FAIL_UNLINK: std::cell::RefCell<Option<CString>> =
             const { std::cell::RefCell::new(None) };
-        pub(super) static AFTER_RENAME: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        pub(super) static AFTER_RENAME: std::cell::RefCell<AfterRenameHook> =
             const { std::cell::RefCell::new(None) };
     }
 
-    #[allow(clippy::unnecessary_cast)]
     fn disk_bytes(st: &Stat) -> u64 {
-        (st.st_blocks as u64).saturating_mul(512)
+        u64::try_from(st.st_blocks).unwrap_or(0).saturating_mul(512)
     }
 
-    #[allow(clippy::unnecessary_cast)]
     fn bytes_freed_by_unlink(st: &Stat) -> u64 {
         if st.st_nlink > 1 { 0 } else { disk_bytes(st) }
     }
@@ -1194,37 +1314,37 @@ mod fd_remove {
         Ok(())
     }
 
+    #[derive(Clone, Copy)]
+    pub(super) struct UnitRef<'a> {
+        pub(super) root: &'a Path,
+        pub(super) root_id: FileId,
+        pub(super) name: &'a OsStr,
+        pub(super) unit_id: FileId,
+    }
+
     pub(super) fn remove_unit(
-        root: &Path,
-        root_id: FileId,
-        name: &OsStr,
-        unit_id: FileId,
+        unit: UnitRef<'_>,
         used_after: u64,
         hold_unleased: impl Fn() -> anyhow::Result<Hold>,
     ) -> RemoveResult {
         let mut freed = 0;
-        remove_unit_inner(
-            root,
-            root_id,
-            name,
-            unit_id,
-            used_after,
-            hold_unleased,
-            &mut freed,
-        )
-        .map(|()| freed)
-        .map_err(|(o, m)| (o, m, freed))
+        remove_unit_inner(unit, used_after, hold_unleased, &mut freed)
+            .map(|()| freed)
+            .map_err(|(o, m)| (o, m, freed))
     }
 
     fn remove_unit_inner(
-        root: &Path,
-        root_id: FileId,
-        name: &OsStr,
-        unit_id: FileId,
+        unit: UnitRef<'_>,
         used_after: u64,
         hold_unleased: impl Fn() -> anyhow::Result<Hold>,
         freed: &mut u64,
     ) -> EvictStep {
+        let UnitRef {
+            root,
+            root_id,
+            name,
+            unit_id,
+        } = unit;
         let rfd = open_dir(CWD, root).map_err(|_| refuse("root is no longer a real directory"))?;
         if id_fd(&rfd).map_err(io)? != root_id {
             return Err(refuse("root changed since the scan"));
@@ -1333,9 +1453,9 @@ mod fd_remove {
         pending: Vec<CString>,
     }
 
-    fn remove_tree(unit_fd: OwnedFd, unit_id: FileId, dev: u64, freed: &mut u64) -> EvictStep {
-        let mut top = list(&unit_fd).map_err(io)?;
-        let mut cur = unit_fd;
+    fn remove_tree(unit_dir: OwnedFd, unit_id: FileId, dev: u64, freed: &mut u64) -> EvictStep {
+        let mut top = list(&unit_dir).map_err(io)?;
+        let mut cur = unit_dir;
         let mut stack: Vec<Frame> = Vec::new();
         loop {
             let next = match stack.last_mut() {
@@ -1405,7 +1525,13 @@ fn remove_unit(
             ))
         }
         (Some(root_id), Some(id)) => {
-            fd_remove::remove_unit(&unit.root, root_id, &unit.name, id, used_after, || {
+            let target = fd_remove::UnitRef {
+                root: &unit.root,
+                root_id,
+                name: &unit.name,
+                unit_id: id,
+            };
+            fd_remove::remove_unit(target, used_after, || {
                 leases.hold_unleased(&unit.path, janitor_roots)
             })
         }
@@ -1442,7 +1568,7 @@ fn remove_tombstones(scan: &Scan) -> Vec<Eviction> {
     let unit_roots = scan
         .units
         .iter()
-        .map(|u| (&u.root, u.root_id, scan.classes[u.class_idx].class));
+        .filter_map(|u| Some((&u.root, u.root_id, scan.class_of(u)?)));
     let mut swept = HashSet::new();
     let mut reported = Vec::new();
     for (root, id, class) in class_roots.chain(unit_roots) {
@@ -1451,8 +1577,9 @@ fn remove_tombstones(scan: &Scan) -> Vec<Eviction> {
             continue;
         }
         for (path, result) in fd_remove::remove_tombstones(root, id) {
-            let (outcome, error, freed) = outcome_of(result);
-            reported.push(eviction(&path, class, freed, 0, outcome, error, freed));
+            let result = outcome_of(result);
+            let freed = result.2;
+            reported.push(eviction(&path, class, freed, 0, result));
         }
     }
     reported
@@ -1470,14 +1597,14 @@ fn outcome_of(result: RemoveResult) -> (EvictionOutcome, Option<String>, u64) {
     }
 }
 
+type EvictionResult = (EvictionOutcome, Option<String>, u64);
+
 fn eviction(
     path: &Path,
     class: PathClass,
     bytes: u64,
     last_used_unix: u64,
-    outcome: EvictionOutcome,
-    error: Option<String>,
-    freed_bytes: u64,
+    (outcome, error, freed_bytes): EvictionResult,
 ) -> Eviction {
     Eviction {
         path: path.display().to_string(),
@@ -1508,9 +1635,10 @@ fn apply(
     leases: &LeaseStore,
 ) -> Vec<Eviction> {
     plan.iter()
-        .map(|&i| {
-            let u = &scan.units[i];
-            let (outcome, error, freed_bytes) = if dry_run {
+        .filter_map(|&i| {
+            let u = scan.units.get(i)?;
+            let class = scan.class_of(u)?;
+            let result = if dry_run {
                 (EvictionOutcome::Planned, None, 0)
             } else {
                 evict(
@@ -1520,15 +1648,7 @@ fn apply(
                     &scan.janitor_roots,
                 )
             };
-            eviction(
-                &u.path,
-                scan.classes[u.class_idx].class,
-                u.bytes,
-                u.newest_unix,
-                outcome,
-                error,
-                freed_bytes,
-            )
+            Some(eviction(&u.path, class, u.bytes, u.newest_unix, result))
         })
         .collect()
 }
@@ -1631,7 +1751,7 @@ fn ci_runner_default(paths: &RunnerPaths) -> QuotaConfig {
     let budget = |class, budget_bytes, max_age_days: u64, roots: &[&str]| ClassBudget {
         class,
         budget_bytes,
-        roots: roots.iter().map(|r| r.to_string()).collect(),
+        roots: roots.iter().map(ToString::to_string).collect(),
         max_age_secs: Some(max_age_days * DAY_SECS),
     };
     let mut bases = Vec::new();
@@ -1749,7 +1869,7 @@ fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
                 }
             }
         } else if !l.bases.is_empty() {
-            acc.bases = l.bases.clone();
+            acc.bases.clone_from(&l.bases);
         }
         acc.floor_pct = l.floor_pct.or(acc.floor_pct);
         acc.floor_min_age_secs = l.floor_min_age_secs.or(acc.floor_min_age_secs);
@@ -1812,11 +1932,12 @@ fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").and_then(|h| std::fs::canonicalize(h).ok())
+    utils::env::var_os("HOME").and_then(|h| std::fs::canonicalize(h).ok())
 }
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct StorageQuotaListArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
@@ -1886,7 +2007,7 @@ fn report(
                 crossing: scan
                     .units
                     .iter()
-                    .filter(|u| u.class_idx == idx && u.crosses)
+                    .filter(|u| u.class_idx == idx && u.guards.crosses)
                     .map(|u| u.path.display().to_string())
                     .collect(),
             }
@@ -2037,6 +2158,7 @@ async fn quota_list() -> anyhow::Result<StorageQuotaListOutput> {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct StorageQuotaEnforceArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -2340,37 +2462,31 @@ async fn record(out: &StorageQuotaEnforceOutput) {
         .count();
     for b in &out.build_cache {
         let runtime = b.runtime.as_deref().unwrap_or("-");
-        match &b.error {
-            Some(e) => {
-                let line = format!("[storage.quota] {runtime} build cache prune failed: {e}");
-                tracing::warn!("{}", utils::scrub::scrub_line(&line));
-            }
-            None => {
-                let line = format!(
-                    "[storage.quota] {runtime} build cache pruned to {} MiB ({} item(s), {} MiB reclaimed)",
-                    b.keep_bytes / 1_048_576,
-                    b.items.len(),
-                    b.reclaimed_bytes / 1_048_576
-                );
-                tracing::info!("{}", utils::scrub::scrub_line(&line));
-            }
+        if let Some(e) = &b.error {
+            let line = format!("[storage.quota] {runtime} build cache prune failed: {e}");
+            tracing::warn!("{}", utils::scrub::scrub_line(&line));
+        } else {
+            let line = format!(
+                "[storage.quota] {runtime} build cache pruned to {} MiB ({} item(s), {} MiB reclaimed)",
+                b.keep_bytes / 1_048_576,
+                b.items.len(),
+                b.reclaimed_bytes / 1_048_576
+            );
+            tracing::info!("{}", utils::scrub::scrub_line(&line));
         }
     }
     for d in &out.dangling_images {
         let runtime = d.runtime.as_deref().unwrap_or("-");
-        match &d.error {
-            Some(e) => {
-                let line = format!("[storage.quota] {runtime} dangling image prune failed: {e}");
-                tracing::warn!("{}", utils::scrub::scrub_line(&line));
-            }
-            None => {
-                let line = format!(
-                    "[storage.quota] {runtime} dangling images pruned ({} item(s), {} MiB reclaimed)",
-                    d.items.len(),
-                    d.reclaimed_bytes / 1_048_576
-                );
-                tracing::info!("{}", utils::scrub::scrub_line(&line));
-            }
+        if let Some(e) = &d.error {
+            let line = format!("[storage.quota] {runtime} dangling image prune failed: {e}");
+            tracing::warn!("{}", utils::scrub::scrub_line(&line));
+        } else {
+            let line = format!(
+                "[storage.quota] {runtime} dangling images pruned ({} item(s), {} MiB reclaimed)",
+                d.items.len(),
+                d.reclaimed_bytes / 1_048_576
+            );
+            tracing::info!("{}", utils::scrub::scrub_line(&line));
         }
     }
     for r in &out.refused_bases {
@@ -2560,6 +2676,7 @@ fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct StorageQuotaConfigUpsertArgs {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2587,33 +2704,16 @@ pub struct StorageQuotaConfigUpsertOutput {
     role = "admin",
     description = "[MUTATES STATE] Replace the storage quota config at one scope after validating it: bases may not be `/`, `$HOME`, its ancestors or system directories (fleet and class bases are checked for shape only, as existence is per member), the floor is capped at 90%, and every root must be a valid path or glob. Only rows this member wrote count; replicated rows are ignored."
 )]
-async fn storage_quota_config_upsert(
+fn storage_quota_config_upsert(
     args: StorageQuotaConfigUpsertArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaConfigUpsertOutput> {
-    let local = system::host_identity::machine_id().to_owned();
-    let scope = match args.scope.as_deref() {
-        Some(s) => Scope::parse(s)?,
-        None => Scope::Member(local.clone()),
-    };
-    let here = scope == Scope::Member(local.clone());
-    let warning = scope_write_check(&scope, &local)?;
+    let write = ScopeWrite::resolve(args.scope.as_deref())?;
+    let here = write.scope == Scope::Member(write.local.clone());
     validate(&args.config, home_dir().as_deref(), here)?;
     let json = serde_json::to_string(&args.config)?;
-    let token = scope.token();
-    let updated_by = ctx
-        .verified_caller()
-        .map_or(LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
     db::pool::with_pooled_or_open(|conn| {
-        db::config_store::set(
-            conn,
-            &local,
-            &local,
-            CONFIG_NOUN,
-            &token,
-            &json,
-            &updated_by,
-        )?;
+        write.store(conn, CONFIG_NOUN, &json, ctx)?;
         if here {
             db::settings::delete(conn, CONFIG_KEY)?;
         }
@@ -2621,9 +2721,9 @@ async fn storage_quota_config_upsert(
     })?;
     invalidate_list_cache();
     Ok(StorageQuotaConfigUpsertOutput {
-        scope: token,
+        scope: write.scope.token(),
         config: args.config,
-        warning,
+        warning: write.warning,
     })
 }
 
@@ -2677,16 +2777,20 @@ async fn janitor_pass<F, Fut>(
 ) -> anyhow::Result<Option<(StorageQuotaEnforceOutput, Vec<String>)>>
 where
     F: FnOnce(QuotaConfig, bool) -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<StorageQuotaEnforceOutput>>,
+    Fut: Future<Output = anyhow::Result<StorageQuotaEnforceOutput>>,
 {
     if cfg.auto_apply() {
-        *last_proposed.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *last_proposed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         enforce(cfg, false).await?;
         return Ok(None);
     }
     let out = enforce(cfg, true).await?;
     let plan = planned_items(&out);
-    let mut last = last_proposed.lock().unwrap_or_else(|p| p.into_inner());
+    let mut last = last_proposed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let unchanged = last.as_ref() == Some(&plan);
     *last = (!plan.is_empty()).then(|| plan.clone());
     drop(last);
@@ -2755,10 +2859,10 @@ pub fn spawn_periodic() {
     if SPAWNED.set(()).is_err() {
         return;
     }
-    std::mem::drop(periodic::spawn(
+    drop(periodic::spawn(
         PeriodicSpec {
             name: "storage.quota.janitor",
-            initial_delay: Duration::from_secs(360),
+            initial_delay: Duration::from_mins(6),
             interval: TICK_INTERVAL,
         },
         periodic::boxed(janitor_tick),
@@ -2771,6 +2875,7 @@ mod tests {
 
     use super::*;
     use crate::storage_lease::own_store;
+    use system::policy_scope::{LOCAL_WRITER, scope_write_check};
 
     const OPEN: FloorLimits = FloorLimits {
         floor_pct: 0,
@@ -2789,7 +2894,7 @@ mod tests {
             total: 1 << 40,
             avail: 1 << 40,
         };
-        super::scan(cfg, home, locks, &mut |_| {
+        scan(cfg, home, locks, &mut |_| {
             Some(("test-volume".to_owned(), roomy))
         })
     }
@@ -2880,10 +2985,12 @@ mod tests {
         write(&unit.join("a"), 64 * 1024);
         std::fs::hard_link(unit.join("a"), base.join("kept")).unwrap();
         let freed = fd_remove::remove_unit(
-            &base,
-            id_of(&base).unwrap(),
-            std::ffi::OsStr::new("unit"),
-            id_of(&unit).unwrap(),
+            fd_remove::UnitRef {
+                root: &base,
+                root_id: id_of(&base).unwrap(),
+                name: std::ffi::OsStr::new("unit"),
+                unit_id: id_of(&unit).unwrap(),
+            },
             u64::MAX,
             || leases.hold_unleased(&unit, &[]),
         )
@@ -2900,10 +3007,12 @@ mod tests {
         write(&unit.join("a"), 1024);
         let refusal = |hold: fn() -> anyhow::Result<crate::storage_lease::Hold>| {
             fd_remove::remove_unit(
-                &base,
-                id_of(&base).unwrap(),
-                std::ffi::OsStr::new("unit"),
-                id_of(&unit).unwrap(),
+                fd_remove::UnitRef {
+                    root: &base,
+                    root_id: id_of(&base).unwrap(),
+                    name: std::ffi::OsStr::new("unit"),
+                    unit_id: id_of(&unit).unwrap(),
+                },
                 u64::MAX,
                 hold,
             )
@@ -3000,8 +3109,7 @@ mod tests {
             volume: Some("/v".into()),
             bytes,
             newest_unix: newest,
-            locked: false,
-            crosses: false,
+            guards: UnitGuards::default(),
             rebuildable: true,
         }
     }
@@ -3161,7 +3269,7 @@ mod tests {
     #[test]
     fn crossing_units_are_neither_counted_nor_evicted() {
         let mut big = unit("mnt", 1, 1_000_000);
-        big.crosses = true;
+        big.guards.crosses = true;
         let s = synthetic(vec![big, unit("a", 5, 100)], 500, 10_000);
         let plan = plan_evictions(&s, OPEN, 100);
         assert!(plan.evict.is_empty());
@@ -3187,7 +3295,7 @@ mod tests {
         leases.grant(&base, "test", 60, 60).unwrap();
         let s = scan_honouring(&c, None, Some(&leases));
         assert_eq!(names_of(&s), vec!["unit"]);
-        assert!(s.units.iter().all(|u| !u.locked));
+        assert!(s.units.iter().all(|u| !u.guards.locked));
     }
 
     #[test]
@@ -3208,9 +3316,9 @@ mod tests {
         .unwrap();
         let (_state, leases) = own_store();
         leases.grant(&disk, "test", 60, 60).unwrap();
-        let leased = scan_honouring(&c, None, Some(&leases));
-        assert!(!leased.units.is_empty());
-        assert!(leased.units.iter().all(|u| u.locked));
+        let honoured = scan_honouring(&c, None, Some(&leases));
+        assert!(!honoured.units.is_empty());
+        assert!(honoured.units.iter().all(|u| u.guards.locked));
     }
 
     #[test]
@@ -3699,7 +3807,7 @@ mod tests {
             !scan_with_no_leases(&c, None, false)
                 .units
                 .iter()
-                .any(|u| u.locked)
+                .any(|u| u.guards.locked)
         );
         drop(holder);
     }
@@ -3748,7 +3856,7 @@ mod tests {
             scan_with_no_leases(&c, None, true)
                 .units
                 .iter()
-                .all(|u| u.locked)
+                .all(|u| u.guards.locked)
         );
         let ev = apply(&unlocked, &plan, &HashMap::new(), false);
         assert_eq!(ev[0].outcome, EvictionOutcome::SkippedLocked);
@@ -3774,10 +3882,10 @@ mod tests {
         let unleased = scan_honouring(&c, None, Some(&leases));
         let plan = plan_evictions(&unleased, OPEN, 0).evict;
         assert_eq!(names_of(&unleased), vec!["flocked", "leased"]);
-        assert!(unleased.units[0].locked && !unleased.units[1].locked);
+        assert!(unleased.units[0].guards.locked && !unleased.units[1].guards.locked);
         leases.grant(&root.join("leased"), "test", 60, 60).unwrap();
-        let leased = scan_honouring(&c, None, Some(&leases));
-        assert!(leased.units.iter().all(|u| u.locked));
+        let honoured = scan_honouring(&c, None, Some(&leases));
+        assert!(honoured.units.iter().all(|u| u.guards.locked));
         let ev = super::apply(&unleased, &plan, &HashMap::new(), false, &leases);
         assert_eq!(ev.len(), 1, "{ev:?}");
         assert_eq!(ev[0].outcome, EvictionOutcome::SkippedLocked, "{ev:?}");
@@ -4151,14 +4259,12 @@ mod tests {
     fn fifo_and_symlinked_lock_files_are_not_locks() {
         let (_d, base) = tmp_base();
         let target = target_with_profiles(&base);
-        let fifo = std::ffi::CString::new(
-            target
-                .join("debug/.cargo-lock")
-                .as_os_str()
-                .as_encoded_bytes(),
-        )
-        .unwrap();
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        let made_fifo = utils::command::new("mkfifo")
+            .args(["-m", "644"])
+            .arg(target.join("debug/.cargo-lock"))
+            .status()
+            .unwrap();
+        assert!(made_fifo.success());
         let held = base.join("held.lock");
         write(&held, 0);
         let holder = File::open(&held).unwrap();
@@ -4171,7 +4277,7 @@ mod tests {
             vec![target.display().to_string()],
         );
         let s = scan_with_no_leases(&c, None, true);
-        assert!(s.units.iter().all(|u| !u.locked));
+        assert!(s.units.iter().all(|u| !u.guards.locked));
         let ev = apply(
             &s,
             &plan_evictions(&s, OPEN, 0).evict,
@@ -4247,9 +4353,9 @@ mod tests {
     #[test]
     fn max_age_skips_locked_and_crossing_units() {
         let mut locked = unit("locked", 100, 10);
-        locked.locked = true;
+        locked.guards.locked = true;
         let mut crossing = unit("crossing", 100, 10);
-        crossing.crosses = true;
+        crossing.guards.crosses = true;
         let mut s = synthetic(
             vec![locked, crossing, unit("free", 100, 10)],
             u64::MAX,
@@ -4837,10 +4943,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("quota.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
-                .unwrap();
-            identities::users::insert(&conn, "u-bob", "bob", "x", "member", "2026-01-01T00:00:00Z")
-                .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-ann",
+                    username: "ann",
+                    password_hash: "x",
+                    role: "admin",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-bob",
+                    username: "bob",
+                    password_hash: "x",
+                    role: "member",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
             assert!(writer_is_admin(&conn, "u-ann"));
             assert!(writer_is_admin(&conn, LOCAL_WRITER));
             assert!(!writer_is_admin(&conn, "u-bob"));
@@ -4851,8 +4975,8 @@ mod tests {
     struct PruneMock {
         kind: container_runtime::RuntimeKind,
         supports: bool,
-        calls: std::sync::Mutex<Vec<(u64, bool)>>,
-        image_calls: std::sync::Mutex<Vec<bool>>,
+        calls: Mutex<Vec<(u64, bool)>>,
+        image_calls: Mutex<Vec<bool>>,
     }
 
     #[derive::orca_async]
@@ -4924,12 +5048,28 @@ mod tests {
         std::sync::Arc::new(PruneMock {
             kind,
             supports,
-            calls: std::sync::Mutex::new(Vec::new()),
-            image_calls: std::sync::Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            image_calls: Mutex::new(Vec::new()),
         })
     }
 
-    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    type Adapters = Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>>;
+
+    fn docker_and_lxc() -> (
+        std::sync::Arc<PruneMock>,
+        std::sync::Arc<PruneMock>,
+        Adapters,
+    ) {
+        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
+        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
+        let adapters: Adapters = vec![
+            std::sync::Arc::<PruneMock>::clone(&docker),
+            std::sync::Arc::<PruneMock>::clone(&lxc),
+        ];
+        (docker, lxc, adapters)
+    }
+
+    fn block_on<F: Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
@@ -4938,10 +5078,7 @@ mod tests {
 
     #[test]
     fn build_cache_prune_calls_the_runtime_seam_with_keep_and_execute() {
-        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
-        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
-        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
-            vec![docker.clone(), lxc.clone()];
+        let (docker, lxc, adapters) = docker_and_lxc();
         let out = block_on(prune_build_caches(&adapters, 7, false));
         assert_eq!(*docker.calls.lock().unwrap(), vec![(7, false)]);
         assert!(lxc.calls.lock().unwrap().is_empty());
@@ -4957,7 +5094,7 @@ mod tests {
     fn build_cache_dry_run_only_plans() {
         let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
         let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
-            vec![docker.clone()];
+            vec![std::sync::Arc::<PruneMock>::clone(&docker)];
         let out = block_on(prune_build_caches(&adapters, 9, true));
         assert_eq!(*docker.calls.lock().unwrap(), vec![(9, true)]);
         assert!(!out[0].pruned);
@@ -4983,10 +5120,7 @@ mod tests {
 
     #[test]
     fn dangling_image_prune_calls_the_runtime_seam_and_executes() {
-        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
-        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
-        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
-            vec![docker.clone(), lxc.clone()];
+        let (docker, lxc, adapters) = docker_and_lxc();
         let out = block_on(prune_dangling_images(&adapters, false));
         assert_eq!(*docker.image_calls.lock().unwrap(), vec![false]);
         assert!(lxc.image_calls.lock().unwrap().is_empty());
@@ -5002,7 +5136,7 @@ mod tests {
     fn dangling_image_dry_run_only_plans() {
         let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
         let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
-            vec![docker.clone()];
+            vec![std::sync::Arc::<PruneMock>::clone(&docker)];
         let out = block_on(prune_dangling_images(&adapters, true));
         assert_eq!(*docker.image_calls.lock().unwrap(), vec![true]);
         assert!(!out[0].pruned);
@@ -5050,11 +5184,30 @@ mod tests {
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("quota.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
-                .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-ann",
+                    username: "ann",
+                    password_hash: "x",
+                    role: "admin",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
             let local = system::host_identity::machine_id().to_owned();
-            db::config_store::set(&conn, &local, &local, CONFIG_NOUN, "class:x", "{}", "u-bob")
-                .unwrap();
+            db::config_store::set(
+                &conn,
+                &local,
+                db::config_store::RowKey {
+                    host_owner: &local,
+                    noun: CONFIG_NOUN,
+                    name: "class:x",
+                },
+                "{}",
+                "u-bob",
+            )
+            .unwrap();
             let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(Config {
                 anthropic_api_key: None,
                 lmstudio_url: String::new(),
@@ -5066,7 +5219,7 @@ mod tests {
                 app_dir: dir.path().to_path_buf(),
                 memory_root: dir.path().to_path_buf(),
                 db_path: dir.path().join("ctx.db"),
-                ports: Default::default(),
+                ports: contract::config::Ports::default(),
             }));
             ctx.set_verified_caller(Some(contract::CallerIdentity {
                 user_id: "u-ann".into(),
@@ -5074,20 +5227,17 @@ mod tests {
                 role: "admin".into(),
                 can_mutate: true,
             }));
-            let out = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(storage_quota_config_upsert(
-                    StorageQuotaConfigUpsertArgs {
-                        scope: Some("fleet".into()),
-                        config: QuotaConfig {
-                            enabled: Some(false),
-                            ..QuotaConfig::default()
-                        },
+            let out = storage_quota_config_upsert(
+                StorageQuotaConfigUpsertArgs {
+                    scope: Some("fleet".into()),
+                    config: QuotaConfig {
+                        enabled: Some(false),
+                        ..QuotaConfig::default()
                     },
-                    &ctx,
-                ))
-                .unwrap();
+                },
+                &ctx,
+            )
+            .unwrap();
             assert!(out.warning.is_some_and(|w| w.contains("#1249")));
             let (loaded, ignored) = load_config().unwrap();
             assert!(loaded.unwrap().layers.contains(&"fleet".to_owned()));

@@ -13,7 +13,7 @@
 
 use anyhow::{Context, Result};
 use rand::Rng;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use utils::path::chmod_dir_owner_only;
 
@@ -28,13 +28,12 @@ const SECRETS_SUBDIR: &str = "secrets";
 const TOKEN_FILENAME: &str = "loopback.token";
 
 fn secrets_dir() -> Result<PathBuf> {
-    // Resolve via the canonical state-dir resolver so the daemon writes the
-    // token to the SAME place the CLI (`read_loopback_token`) and the rest of
-    // orca read it from: `$ORCA_HOME` if set, else `$HOME/.orca`. Using
-    // `dirs::home_dir()` directly here silently diverged from `$ORCA_HOME` and
-    // produced a guaranteed 401 on any host running under a custom ORCA_HOME.
     let home = files::ops::orca_home().context("no ORCA_HOME or HOME set")?;
-    Ok(home.join(SECRETS_SUBDIR))
+    Ok(secrets_dir_under(&home))
+}
+
+fn secrets_dir_under(orca_home: &Path) -> PathBuf {
+    orca_home.join(SECRETS_SUBDIR)
 }
 
 fn token_path() -> Result<PathBuf> {
@@ -76,13 +75,11 @@ pub fn loopback_only_request(method: &str, url: &str) -> Result<utils::http::Req
         .trim_start_matches("http://");
     let authority = after_scheme.split('/').next().unwrap_or("");
     let host = if authority.starts_with('[') {
-        // IPv6 literal: [::1]:port or [::1]
-        &authority[..authority.find(']').map_or(authority.len(), |i| i + 1)]
+        authority.split_inclusive(']').next().unwrap_or(authority)
     } else {
-        // hostname or hostname:port — drop port
         authority.split(':').next().unwrap_or("")
     };
-    assert!(
+    anyhow::ensure!(
         host == "127.0.0.1" || host == "localhost" || host == "[::1]",
         "loopback_only_request called with non-loopback URL '{url}' — \
          disabled cert verification is only safe on the loopback interface"
@@ -95,12 +92,15 @@ pub fn loopback_only_request(method: &str, url: &str) -> Result<utils::http::Req
 }
 
 pub fn set_for_tests(s: String) {
-    _ = TOKEN.set(s);
+    TOKEN.set(s).ok();
 }
 
 #[must_use]
 pub fn read_from_disk() -> Option<String> {
-    let path = token_path().ok()?;
+    read_token(&token_path().ok()?)
+}
+
+fn read_token(path: &Path) -> Option<String> {
     let s = std::fs::read_to_string(path).ok()?;
     let trimmed = s.trim();
     if trimmed.is_empty() {
@@ -111,7 +111,7 @@ pub fn read_from_disk() -> Option<String> {
 }
 
 #[cfg(unix)]
-pub(crate) fn write_secret_file(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_secret_file(path: &Path, content: &str) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -123,28 +123,13 @@ pub(crate) fn write_secret_file(path: &std::path::Path, content: &str) -> std::i
 }
 
 #[cfg(not(unix))]
-pub(crate) fn write_secret_file(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_secret_file(path: &Path, content: &str) -> std::io::Result<()> {
     std::fs::write(path, content)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    /// Serializes tests that mutate process-wide `HOME`/`ORCA_HOME`. Rust runs
-    /// a crate's tests as parallel threads in one process, so without this lock
-    /// these env-mutating tests race each other (one clears `ORCA_HOME` while
-    /// another expects it set), producing intermittent failures under the
-    /// workspace test run. Poison-tolerant: a panic mid-test must not wedge the
-    /// rest.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    fn env_guard() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
 
     #[test]
     fn get_returns_none_before_install() {
@@ -163,49 +148,39 @@ mod tests {
 
     #[test]
     fn read_from_disk_returns_none_when_file_absent() {
-        let _env = env_guard();
-        // Point HOME at a fresh temp dir — no loopback.token file present.
         let dir = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var("HOME", dir.path()) };
-        // May return Some if the file somehow exists, None if absent
-        std::hint::black_box(read_from_disk());
+        let _env = utils::env::testing::snapshot();
+        utils::env::testing::set("HOME", dir.path());
+        utils::env::testing::set("ORCA_HOME", dir.path().join(".orca"));
+        assert_eq!(read_from_disk(), None);
     }
 
     #[test]
     fn read_from_disk_reads_written_content() {
-        let _env = env_guard();
         let dir = tempfile::tempdir().unwrap();
-        let secrets = dir.path().join(".orca").join("secrets");
+        let secrets = secrets_dir_under(&dir.path().join(".orca"));
         std::fs::create_dir_all(&secrets).unwrap();
-        let token_file = secrets.join("loopback.token");
+        let token_file = secrets.join(TOKEN_FILENAME);
         write_secret_file(&token_file, "orca_loopback_abcdef").unwrap();
-        // Name the state dir outright: with `ORCA_HOME` unset a test binary
-        // resolves a sandbox, never `$HOME/.orca`.
-        unsafe {
-            std::env::set_var("ORCA_HOME", dir.path().join(".orca"));
-            std::env::set_var("HOME", dir.path());
-        }
-        let got = read_from_disk();
-        assert_eq!(got, Some("orca_loopback_abcdef".to_owned()));
+        assert_eq!(
+            read_token(&token_file),
+            Some("orca_loopback_abcdef".to_owned())
+        );
     }
 
     #[test]
     fn token_path_honors_orca_home_override() {
-        let _env = env_guard();
         let orca = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
-        // ORCA_HOME points somewhere OTHER than $HOME/.orca.
         let secrets = orca.path().join("secrets");
         std::fs::create_dir_all(&secrets).unwrap();
         write_secret_file(&secrets.join("loopback.token"), "orca_loopback_via_env").unwrap();
-        unsafe {
-            std::env::set_var("HOME", home.path()); // no token here
-            std::env::set_var("ORCA_HOME", orca.path());
-        }
-        let got = read_from_disk();
-        unsafe { std::env::remove_var("ORCA_HOME") };
+        let _env = utils::env::testing::snapshot();
+        utils::env::testing::set("HOME", home.path());
+        utils::env::testing::set("ORCA_HOME", orca.path());
+        assert_eq!(token_path().unwrap(), secrets.join("loopback.token"));
         assert_eq!(
-            got,
+            read_from_disk(),
             Some("orca_loopback_via_env".to_owned()),
             "read_from_disk must resolve under $ORCA_HOME, not $HOME/.orca"
         );

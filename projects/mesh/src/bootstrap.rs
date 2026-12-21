@@ -1,27 +1,6 @@
-// JSON-RPC envelopes are inherently opaque at the wire boundary; mirroring
-// the allow in projects/sdk/rust/src/jsonrpc.rs.
-#![allow(clippy::disallowed_types)]
-
-//! Server-side handler for SNI=mesh-bootstrap.orca.local.
-//!
-//! Two methods live here, both unauthenticated at the TLS layer and gated by
-//! signed-envelope verification at the application layer:
-//!
-//!   mesh/offer        — inviter → joiner. Inviter pushes an offer (mesh CA
-//!                      cert, mesh id, hashed pairing code, TTL). Joiner stores
-//!                      a pending_offer row and surfaces via `orca mesh pending`.
-//!
-//!   mesh/join-confirm — joiner → inviter. After the user types `orca mesh accept
-//!                      <code>` on the joiner, the joiner dials back here with
-//!                      the raw code + CSRs. Inviter looks up the pending
-//!                      outbound offer (peer_pubkey_fp from envelope, code_hash
-//!                      derived from raw code), verifies, signs CSRs, returns
-//!                      the certs.
-
 use super::refusal::{PeerRefusal, peer_facing_error, refuse_unless};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio_rustls::server::TlsStream;
 use tracing::{info, warn};
 use utils::framing::{read_frame, write_frame};
@@ -139,8 +118,6 @@ struct OfferBody {
     mesh_id: String,
     code_hash: String,
     expires_at: i64,
-    /// Human-readable hostname (slice 7). Optional + serde(default) so an
-    /// rc.25 daemon can parse an rc.24 OfferBody that omits the field.
     #[serde(default)]
     inviter_display_name: Option<String>,
     /// Accepted for wire compat and ignored: an inviter push never admits the
@@ -214,7 +191,7 @@ pub(crate) async fn handle_mesh_bootstrap_connection_as(
         }
     };
 
-    let response = dispatch(request, peer, own_id).await;
+    let response = dispatch(request, peer, own_id);
     let envelope = serde_json::to_vec(&response).context("serialize bootstrap response")?;
     write_frame(&mut tls, &envelope)
         .await
@@ -223,7 +200,7 @@ pub(crate) async fn handle_mesh_bootstrap_connection_as(
     Ok(())
 }
 
-async fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Response {
+fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Response {
     let id = request.id.clone();
     let method = request.method.as_str();
 
@@ -319,19 +296,21 @@ fn handle_offer(env: &SignedEnvelope, peer: std::net::SocketAddr) -> Result<Offe
     }
     pdb::insert_pending_offer(
         &conn,
-        &offer_id,
-        "in",
-        &signer_fp,
-        inviter_label,
-        inviter_addr,
-        body.inviter_port,
-        &body.code_hash,
-        Some(&body.mesh_ca_cert_pem),
-        Some(&body.inviter_peer_id),
-        Some(&body.mesh_id),
-        ttl,
-        None,
-        &candidate_addrs,
+        pdb::NewPendingOffer {
+            offer_id: &offer_id,
+            direction: "in",
+            peer_pubkey_fp: &signer_fp,
+            peer_hostname: inviter_label,
+            peer_addr: inviter_addr,
+            peer_port: body.inviter_port,
+            code_hash: &body.code_hash,
+            mesh_ca_cert_pem: Some(&body.mesh_ca_cert_pem),
+            inviter_peer_id: Some(&body.inviter_peer_id),
+            mesh_id: Some(&body.mesh_id),
+            ttl_secs: ttl,
+            code_plain: None,
+            candidate_addrs: &candidate_addrs,
+        },
     )?;
     info!(
         "[mesh-bootstrap] received offer from {} ({}, {}@{}:{}); run `orca mesh pending` to view",
@@ -374,10 +353,12 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
     let peer_label = select_peer_label(&body.joiner_hostname, body.joiner_display_name.as_deref());
     pdb::upsert_peer(
         &conn,
-        &joiner_peer_id,
-        peer_label,
-        &offer.peer_addr,
-        offer.peer_port,
+        pdb::PeerEndpoint {
+            peer_id: &joiner_peer_id,
+            hostname: peer_label,
+            addr: &offer.peer_addr,
+            port: offer.peer_port,
+        },
         Some(&signer_fp),
         &ca_cert_pem,
     )?;
@@ -460,17 +441,37 @@ struct RefreshCertBootstrapBody {
 
 #[derive(Debug, Serialize)]
 struct RefreshCertBootstrapResult {
-    client_cert_pem: String,
-    server_cert_pem: String,
-    ca_cert_pem: String,
+    #[serde(rename = "client_cert_pem")]
+    client: String,
+    #[serde(rename = "server_cert_pem")]
+    server: String,
+    #[serde(rename = "ca_cert_pem")]
+    ca: String,
 }
 
-/// Sign refreshed CSRs for a peer over the bootstrap channel. Authorization
-/// mirrors the mTLS `handle_refresh_cert` CN check, but binds identity to the
-/// envelope signer's bootstrap fp: the signer must be a known, non-departed
-/// mesh member whose pinned bootstrap fp matches AND whose peer_id equals the
-/// claimed `joiner_hostname` (== machine_id). This ensures an unauthenticated
-/// bootstrap caller can only mint leaves for the identity it already owns.
+fn consume_refresh_nonce(
+    conn: &rusqlite::Connection,
+    binding: &utils::pki::BoundEnvelope,
+    sender: &str,
+    now: i64,
+) -> Result<()> {
+    refuse_unless!(
+        pdb::record_mesh_nonce(
+            conn,
+            pdb::MeshNonce {
+                method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
+                sender,
+                nonce: &binding.nonce,
+                expires_at: binding.expires_at
+            },
+            now
+        )?,
+        "refresh refused: envelope was already delivered (replay)"
+    );
+    pdb::mark_bound_envelopes(conn, sender)?;
+    Ok(())
+}
+
 fn handle_refresh_cert_bootstrap(
     env: &SignedEnvelope,
     own_id: &str,
@@ -505,9 +506,11 @@ fn handle_refresh_cert_bootstrap(
             binding
                 .verify(
                     &signer_vk,
-                    MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-                    &peer.peer_id,
-                    own_id,
+                    utils::pki::EnvelopeRoute {
+                        method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
+                        sender: &peer.peer_id,
+                        receiver: own_id,
+                    },
                     env.payload.as_bytes(),
                     now,
                 )
@@ -520,18 +523,7 @@ fn handle_refresh_cert_bootstrap(
                         now,
                     ))
                 })?;
-            refuse_unless!(
-                pdb::record_mesh_nonce(
-                    &conn,
-                    MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-                    &peer.peer_id,
-                    &binding.nonce,
-                    binding.expires_at,
-                    now
-                )?,
-                "refresh refused: envelope was already delivered (replay)"
-            );
-            pdb::mark_bound_envelopes(&conn, &peer.peer_id)?;
+            consume_refresh_nonce(&conn, binding, &peer.peer_id, now)?;
         }
         None => refuse_unless!(
             crate::trust_registry::unbound_allowed(&conn, &pki_d, &peer.peer_id),
@@ -552,9 +544,9 @@ fn handle_refresh_cert_bootstrap(
         PeerRole::Server,
     )?;
     Ok(RefreshCertBootstrapResult {
-        client_cert_pem,
-        server_cert_pem,
-        ca_cert_pem,
+        client: client_cert_pem,
+        server: server_cert_pem,
+        ca: ca_cert_pem,
     })
 }
 
@@ -580,12 +572,24 @@ fn handle_ca_attest() -> Result<CaAttestResult> {
     })
 }
 
-/// Joiner-initiated handshake (Slice JU-3). Joiner calls this over TOFU TLS
-/// asking "please offer me membership". We treat the request like an mDNS
-/// discovery hit: record the joiner in `mesh_discovery`, mint a pairing code,
-/// insert an outbound pending offer keyed by `joiner_pubkey_fp`, and return
-/// the offer details so the joiner can land an inbound pending row in the
-/// same round-trip.
+fn admit_offer_request(
+    conn: &rusqlite::Connection,
+    body: &RequestOfferBody,
+    joiner_label: &str,
+) -> Result<()> {
+    let token = body.join_token.as_deref().unwrap_or_default();
+    refuse_unless!(
+        !token.is_empty() && pdb::consume_join_token(conn, token)?,
+        "mesh/request-offer refused: a valid admin-issued join token is required"
+    );
+    if pdb::has_open_outbound_offer(conn, &body.joiner_pubkey_fp)? {
+        anyhow::bail!(
+            "an outbound offer to {joiner_label} is already pending — try `orca mesh accept` with the existing code"
+        );
+    }
+    Ok(())
+}
+
 fn handle_request_offer(
     env: &SignedEnvelope,
     peer: std::net::SocketAddr,
@@ -609,16 +613,7 @@ fn handle_request_offer(
         .context("this host has no mesh CA; run `orca mesh init` first")?;
     let joiner_label =
         select_peer_label(&body.joiner_hostname, body.joiner_display_name.as_deref());
-    let token = body.join_token.as_deref().unwrap_or_default();
-    refuse_unless!(
-        !token.is_empty() && pdb::consume_join_token(&conn, token)?,
-        "mesh/request-offer refused: a valid admin-issued join token is required"
-    );
-    if pdb::has_open_outbound_offer(&conn, &body.joiner_pubkey_fp)? {
-        anyhow::bail!(
-            "an outbound offer to {joiner_label} is already pending — try `orca mesh accept` with the existing code"
-        );
-    }
+    admit_offer_request(&conn, &body, joiner_label)?;
     let mesh_id = pdb::get_mesh_id(&conn)?.unwrap_or_else(|| "default".to_owned());
 
     // Record the joiner in discovery (idempotent — same fp = same row).
@@ -626,13 +621,15 @@ fn handle_request_offer(
     let joiner_mesh_port = dialable_joiner_port(body.joiner_mesh_port);
     pdb::upsert_discovery(
         &conn,
-        &body.joiner_pubkey_fp,
-        Some(&body.joiner_peer_id),
-        joiner_label,
-        &peer.ip().to_string(),
-        joiner_mesh_port,
-        "unclaimed",
-        true,
+        pdb::DiscoveredPeer {
+            pubkey_fp: &body.joiner_pubkey_fp,
+            peer_id: Some(&body.joiner_peer_id),
+            hostname: joiner_label,
+            addr: &peer.ip().to_string(),
+            port: joiner_mesh_port,
+            state: "unclaimed",
+            can_invite: true,
+        },
     )?;
 
     let code = crate::scheduler::mint_pairing_code();
@@ -646,19 +643,21 @@ fn handle_request_offer(
     let inviter_peer_id = system::host_identity::machine_id().to_owned();
     pdb::insert_pending_offer(
         &conn,
-        &offer_id,
-        "out",
-        &body.joiner_pubkey_fp,
-        joiner_label,
-        &peer.ip().to_string(),
-        joiner_mesh_port,
-        &code_hash,
-        None,
-        Some(&inviter_peer_id),
-        None,
-        crate::scheduler::OFFER_TTL_SECS,
-        None,
-        &[], // outbound offer: the joiner dials us, not the reverse
+        pdb::NewPendingOffer {
+            offer_id: &offer_id,
+            direction: "out",
+            peer_pubkey_fp: &body.joiner_pubkey_fp,
+            peer_hostname: joiner_label,
+            peer_addr: &peer.ip().to_string(),
+            peer_port: joiner_mesh_port,
+            code_hash: &code_hash,
+            mesh_ca_cert_pem: None,
+            inviter_peer_id: Some(&inviter_peer_id),
+            mesh_id: None,
+            ttl_secs: crate::scheduler::OFFER_TTL_SECS,
+            code_plain: None,
+            candidate_addrs: &[],
+        },
     )?;
 
     info!(
@@ -675,7 +674,7 @@ fn handle_request_offer(
         inviter_pubkey_fp: inviter_fp,
         inviter_peer_id,
         inviter_hostname,
-        inviter_addr: String::new(), // joiner already knows our addr — it dialed us
+        inviter_addr: String::new(),
         inviter_port: db::ports::mesh_port(),
         mesh_ca_cert_pem,
         mesh_id,
@@ -694,7 +693,11 @@ fn handle_request_offer(
     })
 }
 
-fn value_response<T: Serialize>(id: Value, v: &T) -> Response {
+#[expect(
+    clippy::disallowed_types,
+    reason = "a JSON-RPC response id is untyped at the wire boundary"
+)]
+fn value_response<T: Serialize>(id: serde_json::Value, v: &T) -> Response {
     match serde_json::to_value(v) {
         Ok(val) => Response::ok(id, val),
         Err(e) => Response::err(id, peer_facing_error("response", &e.into())),
@@ -899,16 +902,13 @@ mod tests {
         assert!(r.code_hint.is_none());
     }
 
-    fn dummy_envelope_value() -> Value {
-        // A structurally-valid SignedEnvelope: the three String fields are
-        // present so `serde_json::from_value::<SignedEnvelope>` succeeds. The
-        // signature is meaningless, but the unknown-method path is reached
-        // before any verification, so it never gets checked.
-        serde_json::json!({
-            "payload": "{}",
-            "signer_pubkey_b64": "AA==",
-            "signature_b64": "AA==",
-        })
+    fn dummy_envelope() -> SignedEnvelope {
+        SignedEnvelope {
+            payload: "{}".into(),
+            signer_pubkey_b64: "AA==".into(),
+            signature_b64: "AA==".into(),
+            binding: None,
+        }
     }
 
     fn test_peer() -> std::net::SocketAddr {
@@ -918,7 +918,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_missing_params_is_internal_error() {
         let req = Request::new(1, MESH_OFFER_METHOD, None);
-        let resp = dispatch(req, test_peer(), "own-id").await;
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("expected error");
         assert_eq!(err.code, -32603);
         assert!(
@@ -926,14 +926,14 @@ mod tests {
             "got: {}",
             err.message
         );
-        assert_eq!(resp.id, Value::from(1));
+        assert_eq!(resp.id, serde_json::json!(1));
     }
 
     #[tokio::test]
     async fn dispatch_unparseable_params_is_internal_error() {
         // A bare number is not a SignedEnvelope object.
-        let req = Request::new(7, MESH_OFFER_METHOD, Some(Value::from(42)));
-        let resp = dispatch(req, test_peer(), "own-id").await;
+        let req = Request::new(7, MESH_OFFER_METHOD, Some(serde_json::json!(42)));
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("expected error");
         assert_eq!(err.code, -32603);
         assert!(
@@ -945,8 +945,12 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_unknown_method_is_method_not_found() {
-        let req = Request::new("abc", "mesh/does-not-exist", Some(dummy_envelope_value()));
-        let resp = dispatch(req, test_peer(), "own-id").await;
+        let req = Request::new(
+            "abc",
+            "mesh/does-not-exist",
+            Some(serde_json::to_value(dummy_envelope()).unwrap()),
+        );
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("expected error");
         assert_eq!(err.code, -32601);
         assert!(
@@ -954,7 +958,7 @@ mod tests {
             "got: {}",
             err.message
         );
-        assert_eq!(resp.id, Value::from("abc"));
+        assert_eq!(resp.id, serde_json::json!("abc"));
     }
 
     #[test]
@@ -962,17 +966,17 @@ mod tests {
         let ack = OfferAck {
             code_hint: Some("AB".into()),
         };
-        let resp = value_response(Value::from(5), &ack);
+        let resp = value_response(serde_json::json!(5), &ack);
         assert!(!resp.is_error());
-        assert_eq!(resp.id, Value::from(5));
+        assert_eq!(resp.id, serde_json::json!(5));
         let result = resp.result.expect("expected result");
-        assert_eq!(result["code_hint"], Value::from("AB"));
+        assert_eq!(result["code_hint"], serde_json::json!("AB"));
     }
 
     #[test]
     fn value_response_ok_preserves_null_id() {
         let ack = OfferAck { code_hint: None };
-        let resp = value_response(Value::Null, &ack);
+        let resp = value_response(serde_json::Value::Null, &ack);
         assert!(!resp.is_error());
         let result = resp.result.expect("expected result");
         assert!(result["code_hint"].is_null());
@@ -1039,9 +1043,9 @@ mod tests {
     #[test]
     fn refresh_cert_bootstrap_result_serializes_all_fields() {
         let r = RefreshCertBootstrapResult {
-            client_cert_pem: "C".into(),
-            server_cert_pem: "S".into(),
-            ca_cert_pem: "A".into(),
+            client: "C".into(),
+            server: "S".into(),
+            ca: "A".into(),
         };
         let s = serde_json::to_string(&r).unwrap();
         assert_eq!(
@@ -1089,7 +1093,7 @@ mod tests {
         let ack = OfferAck {
             code_hint: Some("AB".into()),
         };
-        let resp = value_response(Value::from(7u64), &ack);
+        let resp = value_response(serde_json::json!(7u64), &ack);
         assert!(!resp.is_error());
         assert!(resp.error.is_none());
         let s = serde_json::to_string(&resp).unwrap();
@@ -1154,7 +1158,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_rejects_missing_params() {
         let req = Request::new(1u64, MESH_OFFER_METHOD, None);
-        let resp = dispatch(req, test_peer(), "own-id").await;
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32603);
         assert!(err.message.contains("requires signed params"));
@@ -1165,7 +1169,7 @@ mod tests {
         // An empty object is not a valid SignedEnvelope (missing fields).
         let params = serde_json::to_value(serde_json::Map::new()).unwrap();
         let req = Request::new(1u64, MESH_OFFER_METHOD, Some(params));
-        let resp = dispatch(req, test_peer(), "own-id").await;
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32603);
         assert!(err.message.contains("malformed signed envelope"));
@@ -1183,7 +1187,7 @@ mod tests {
         };
         let params = serde_json::to_value(&env).unwrap();
         let req = Request::new(1u64, "mesh/does-not-exist", Some(params));
-        let resp = dispatch(req, test_peer(), "own-id").await;
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32601);
         assert!(err.message.contains("not supported"));
@@ -1193,16 +1197,13 @@ mod tests {
     //    signed envelope fails verification (empty signer). None of these
     //    reach the DB — verification bails first. ──────────────────────────────
 
-    fn unverifiable_envelope_params() -> Value {
-        // Structurally valid SignedEnvelope but the signer/signature are empty,
-        // so verify_envelope fails at base64/key parsing before any DB work.
-        let env = SignedEnvelope {
+    fn unverifiable_envelope() -> SignedEnvelope {
+        SignedEnvelope {
             payload: "{}".into(),
             signer_pubkey_b64: String::new(),
             signature_b64: String::new(),
             binding: None,
-        };
-        serde_json::to_value(&env).unwrap()
+        }
     }
 
     #[test]
@@ -1223,9 +1224,9 @@ mod tests {
         let req = Request::new(
             1u64,
             MESH_JOIN_CONFIRM_METHOD,
-            Some(unverifiable_envelope_params()),
+            Some(serde_json::to_value(unverifiable_envelope()).unwrap()),
         );
-        let resp = dispatch(req, test_peer(), "own-id").await;
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32603);
         assert_eq!(
@@ -1239,9 +1240,9 @@ mod tests {
         let req = Request::new(
             1u64,
             MESH_REQUEST_OFFER_METHOD,
-            Some(unverifiable_envelope_params()),
+            Some(serde_json::to_value(unverifiable_envelope()).unwrap()),
         );
-        let resp = dispatch(req, test_peer(), "own-id").await;
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32603);
         assert_eq!(
@@ -1258,9 +1259,9 @@ mod tests {
         let req = Request::new(
             1u64,
             MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-            Some(unverifiable_envelope_params()),
+            Some(serde_json::to_value(unverifiable_envelope()).unwrap()),
         );
-        let resp = dispatch(req, test_peer(), "own-id").await;
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32603);
         assert_eq!(
@@ -1458,7 +1459,7 @@ mod tests {
             inviter_peer_id: "host-g".into(),
             mesh_id: "p1".into(),
         };
-        let resp = value_response(Value::from("req-1"), &r);
+        let resp = value_response(serde_json::json!("req-1"), &r);
         assert!(!resp.is_error());
         let s = serde_json::to_string(&resp).unwrap();
         assert!(s.contains(r#""id":"req-1""#));
@@ -1591,7 +1592,7 @@ mod tests {
             let env = utils::pki::sign_envelope(&key, &body).unwrap();
             let params = serde_json::to_value(&env).unwrap();
             let req = Request::new(1u64, MESH_OFFER_METHOD, Some(params));
-            let resp = dispatch(req, test_peer(), "own-id").await;
+            let resp = dispatch(req, test_peer(), "own-id");
             assert!(!resp.is_error(), "valid offer must succeed");
             let conn = db::open_default().unwrap();
             assert_eq!(pdb::list_pending_offers(&conn, "in").unwrap().len(), 1);
@@ -1614,21 +1615,7 @@ mod tests {
 
     fn run_with_home<T>(with_ca: bool, body: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
         let home = tempfile::tempdir().unwrap();
-        let prev = std::env::var("HOME").ok();
-        let prev_orca_home = std::env::var(contract::config::paths::ENV_ORCA_HOME).ok();
-        // SAFETY: both vars are set for the closure's duration and restored
-        // right after; callers are serialized via #[serial(env)].
-        //
-        // `$ORCA_HOME` is checked BEFORE `$HOME`, so isolating by `$HOME` alone
-        // left an ambient `$ORCA_HOME` pointing every one of these tests at the
-        // same dir — they passed alone and collided as a suite. Pin both.
-        unsafe {
-            std::env::set_var("HOME", home.path());
-            std::env::set_var(
-                contract::config::paths::ENV_ORCA_HOME,
-                home.path().join(".orca"),
-            );
-        }
+        let restore = system::test_env::pin_home(home.path());
         let pki = pki_dir();
         std::fs::create_dir_all(&pki).unwrap();
         // `handle_request_offer` reads the local machine id; init the global
@@ -1642,14 +1629,7 @@ mod tests {
             .build()
             .unwrap();
         let out = body(&rt);
-        match prev {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
-        match prev_orca_home {
-            Some(v) => unsafe { std::env::set_var(contract::config::paths::ENV_ORCA_HOME, v) },
-            None => unsafe { std::env::remove_var(contract::config::paths::ENV_ORCA_HOME) },
-        }
+        drop(restore);
         out
     }
 
@@ -1857,6 +1837,30 @@ mod tests {
         });
     }
 
+    fn plant_outbound_offer(conn: &rusqlite::Connection, code: &str, fp: &str) {
+        let offer_id = utils::id::new();
+        let code_hash = pdb::hash_code(code);
+        pdb::insert_pending_offer(
+            conn,
+            pdb::NewPendingOffer {
+                offer_id: &offer_id,
+                direction: "out",
+                peer_pubkey_fp: fp,
+                peer_hostname: "Joiner Box",
+                peer_addr: "192.0.2.87",
+                peer_port: 12002,
+                code_hash: &code_hash,
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: Some("inv-peer-id"),
+                mesh_id: Some("mesh-z"),
+                ttl_secs: 3600,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
+        )
+        .unwrap();
+    }
+
     #[test]
     #[serial_test::serial(env)]
     fn handle_join_confirm_signs_csrs_pins_peer_and_consumes_offer() {
@@ -1882,25 +1886,7 @@ mod tests {
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let conn = db::open_default().unwrap();
                 // Plant the matching outbound offer the joiner is confirming.
-                let offer_id = utils::id::new();
-                let code_hash = pdb::hash_code(code);
-                pdb::insert_pending_offer(
-                    &conn,
-                    &offer_id,
-                    "out",
-                    &fp,
-                    "Joiner Box",
-                    "192.0.2.87",
-                    12002,
-                    &code_hash,
-                    None,
-                    Some("inv-peer-id"),
-                    Some("mesh-z"),
-                    3600,
-                    None,
-                    &[],
-                )
-                .unwrap();
+                plant_outbound_offer(&conn, code, &fp);
 
                 let res = handle_join_confirm(&env).unwrap();
                 assert!(res.client_cert_pem.contains("BEGIN CERTIFICATE"));
@@ -1932,7 +1918,18 @@ mod tests {
             let active = utils::id::new();
             let departed = utils::id::new();
             for id in [&active, &departed] {
-                pdb::upsert_peer(&conn, id, "m", "10.0.0.2", 12002, Some("fp-other"), "").unwrap();
+                pdb::upsert_peer(
+                    &conn,
+                    pdb::PeerEndpoint {
+                        peer_id: id,
+                        hostname: "m",
+                        addr: "10.0.0.2",
+                        port: 12002,
+                    },
+                    Some("fp-other"),
+                    "",
+                )
+                .unwrap();
             }
             pdb::mark_peer_departed(&conn, &departed).unwrap();
 
@@ -1946,7 +1943,18 @@ mod tests {
                 );
             }
             let unpinned = utils::id::new();
-            pdb::upsert_peer(&conn, &unpinned, "m", "10.0.0.3", 12002, None, "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &unpinned,
+                    hostname: "m",
+                    addr: "10.0.0.3",
+                    port: 12002,
+                },
+                None,
+                "",
+            )
+            .unwrap();
             let err = refuse_taken_joiner_id(&conn, &unpinned, "fp-joiner", &own).unwrap_err();
             assert!(format!("{err}").contains("--action forget"), "got: {err}");
             refuse_taken_joiner_id(&conn, &active, "fp-other", &own).unwrap();
@@ -1989,25 +1997,7 @@ mod tests {
                     pdb::is_peer_forgotten(&conn, JOINER_UUID).unwrap(),
                     "precondition: joiner carries an active forget-tombstone"
                 );
-                let offer_id = utils::id::new();
-                let code_hash = pdb::hash_code(code);
-                pdb::insert_pending_offer(
-                    &conn,
-                    &offer_id,
-                    "out",
-                    &fp,
-                    "Joiner Box",
-                    "192.0.2.87",
-                    12002,
-                    &code_hash,
-                    None,
-                    Some("inv-peer-id"),
-                    Some("mesh-z"),
-                    3600,
-                    None,
-                    &[],
-                )
-                .unwrap();
+                plant_outbound_offer(&conn, code, &fp);
 
                 handle_join_confirm(&env).unwrap();
 
@@ -2080,12 +2070,13 @@ mod tests {
             let env = utils::pki::sign_bound_envelope(
                 &key,
                 &body,
-                MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-                JOINER_UUID,
-                system::host_identity::machine_id(),
+                utils::pki::EnvelopeRoute {
+                    method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
+                    sender: JOINER_UUID,
+                    receiver: system::host_identity::machine_id(),
+                },
                 &utils::id::new(),
-                utils::time::now().unix_seconds(),
-                60,
+                utils::time::now().unix_seconds() + 60,
             )
             .unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
@@ -2095,10 +2086,12 @@ mod tests {
                 // whose pinned bootstrap fp matches the envelope signer.
                 pdb::upsert_peer(
                     &conn,
-                    JOINER_UUID,
-                    "Joiner",
-                    "192.0.2.87",
-                    12002,
+                    pdb::PeerEndpoint {
+                        peer_id: JOINER_UUID,
+                        hostname: "Joiner",
+                        addr: "192.0.2.87",
+                        port: 12002,
+                    },
                     Some(&fp),
                     "",
                 )
@@ -2106,9 +2099,9 @@ mod tests {
 
                 let res = handle_refresh_cert_bootstrap(&env, system::host_identity::machine_id())
                     .unwrap();
-                assert!(res.client_cert_pem.contains("BEGIN CERTIFICATE"));
-                assert!(res.server_cert_pem.contains("BEGIN CERTIFICATE"));
-                assert!(res.ca_cert_pem.contains("BEGIN CERTIFICATE"));
+                assert!(res.client.contains("BEGIN CERTIFICATE"));
+                assert!(res.server.contains("BEGIN CERTIFICATE"));
+                assert!(res.ca.contains("BEGIN CERTIFICATE"));
             }));
         });
     }
@@ -2128,12 +2121,13 @@ mod tests {
         utils::pki::sign_bound_envelope(
             key,
             &body,
-            MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-            JOINER_UUID,
-            receiver,
+            utils::pki::EnvelopeRoute {
+                method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
+                sender: JOINER_UUID,
+                receiver,
+            },
             &utils::id::new(),
-            now,
-            60,
+            now + 60,
         )
         .unwrap()
     }
@@ -2151,10 +2145,12 @@ mod tests {
                 let conn = db::open_default().unwrap();
                 pdb::upsert_peer(
                     &conn,
-                    JOINER_UUID,
-                    "Joiner",
-                    "192.0.2.87",
-                    12002,
+                    pdb::PeerEndpoint {
+                        peer_id: JOINER_UUID,
+                        hostname: "Joiner",
+                        addr: "192.0.2.87",
+                        port: 12002,
+                    },
                     Some(&fp),
                     "",
                 )
@@ -2371,10 +2367,12 @@ mod tests {
                 // asks certs for → the CN-binding guard must fire.
                 pdb::upsert_peer(
                     &conn,
-                    other_uuid,
-                    "Other",
-                    "192.0.2.87",
-                    12002,
+                    pdb::PeerEndpoint {
+                        peer_id: other_uuid,
+                        hostname: "Other",
+                        addr: "192.0.2.87",
+                        port: 12002,
+                    },
                     Some(&fp),
                     "",
                 )

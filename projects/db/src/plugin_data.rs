@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn set_get_list_delete() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(get(&conn, "p", "k").unwrap().is_none());
 
         set(&conn, "p", "key1", "val1").unwrap();

@@ -47,6 +47,13 @@ Core ships two kinds; plugins register more via the same seam:
 | `host` | The host's orca config/state under the state dir (`orca.toml`, PKI, profiles, memory). |
 | `service` | Bridges every `ServiceBackend` — one instance per backend, via the existing `BackupMethod`. |
 
+The `host` kind always skips the mesh leaf certs
+(`pki/mesh/{server,client}/node.{cert,key}.pem`). They are derived identity: the
+daemon re-mints them from the mesh CA on start when their CN doesn't match the
+host, so capturing them would make a backup that can never restore byte-for-byte.
+The mesh CA and the rest of `pki/` are captured, and the leaves re-derive from
+them on restore.
+
 Adding a KIND is: implement `BackupProvider`, `register_provider(...)` at plugin
 load. It then appears on CLI/REST/MCP automatically and participates in
 `orca backup` fan-out and retention. A plugin's own docs describe the kinds it
@@ -132,6 +139,12 @@ Detection is fleet-wide:
 - Collisions are keyed on **(backing identity, sub-path)**, not the local
   mountpoint string — so per-host local disks (`local://<host>`) never false-
   positive, while a shared `scheme://server/export` correctly does.
+- Two distinct entries with the same identity still collide (writing one folder
+  twice is itself the bug); the same row echoed twice with the same path does
+  not.
+- Two destinations of the same kind that are both on `shared` targets never
+  collide: a shared pool writes the same folder by design, and the slot ids
+  carry the writer.
 - Each collision raises a **dismissable notification** with a suggested fix.
   Non-blocking — a warning to correct, not a hard failure.
 
@@ -149,6 +162,22 @@ same-path misconfiguration.
    to it through the core machinery.
 
 The plugin's own repo documents the concrete kinds and targets it registers.
+
+### Out-of-process plugins
+
+A subprocess plugin registers a KIND under the `backup_kind` loader domain and a
+TARGET under `backup_target`. Core installs both domain constructors into the
+plugin loader at startup (`backup::proxy::install`), because the loader sits
+upstream of this crate and cannot name the registries itself. The backend's
+`name` must equal its `kind`: the loader deregisters by name, the registries key
+by kind. A kind already held by a built-in or another plugin is refused.
+
+The plugin subprocess runs on the same host and shares its filesystem, so a
+KIND's `payload_dir` and a TARGET's store root cross the boundary as path
+strings. The host creates the directory, the plugin reads and writes it
+directly, and only small JSON metadata travels over `invoke`; no backup bytes
+are serialized across the seam. A plugin's title is fetched once at
+registration and falls back to the kind when the op is absent.
 
 ## Ownership summary
 

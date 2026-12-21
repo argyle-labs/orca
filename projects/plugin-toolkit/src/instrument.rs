@@ -35,7 +35,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 /// Environment marker the parent sets (to `"1"`) on a plugin subprocess to
@@ -44,7 +44,7 @@ pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 
 #[must_use]
 pub fn enabled() -> bool {
-    std::env::var_os(INSTRUMENT_ENV).is_some_and(|v| v == "1")
+    utils::env::var_os(INSTRUMENT_ENV).is_some_and(|v| v == "1")
 }
 
 // ── Allocator substrate ──────────────────────────────────────────────────────
@@ -178,7 +178,7 @@ where
 {
     fn stats(&self) -> InventoryStats {
         let now = Instant::now();
-        let mut g = self.lock().expect("PollInventory poisoned");
+        let mut g = self.lock().unwrap_or_else(PoisonError::into_inner);
         g.prune_expired(now);
         InventoryStats {
             name: g.name.clone(),
@@ -194,6 +194,18 @@ where
     V: Send + 'static,
 {
     inner: Arc<Mutex<Inner<K, V>>>,
+}
+
+impl<K, V> std::fmt::Debug for PollInventory<K, V>
+where
+    K: Eq + Hash + Clone + Send + 'static,
+    V: Send + 'static,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PollInventory")
+            .field("stats", &self.stats())
+            .finish()
+    }
 }
 
 impl<K, V> Clone for PollInventory<K, V>
@@ -213,6 +225,10 @@ where
     K: Eq + Hash + Clone + Send + 'static,
     V: Send + 'static,
 {
+    fn locked(&self) -> MutexGuard<'_, Inner<K, V>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A new inventory labeled `name` (surfaced in diagnostics), unbounded, no TTL.
     pub fn new(name: impl Into<String>) -> Self {
         let inner = Arc::new(Mutex::new(Inner {
@@ -235,7 +251,7 @@ where
     /// [`insert`](Self::insert) evict the oldest entries.
     #[must_use]
     pub fn with_capacity(self, capacity: usize) -> Self {
-        self.inner.lock().expect("PollInventory poisoned").capacity = Some(capacity);
+        self.locked().capacity = Some(capacity);
         self
     }
 
@@ -243,7 +259,7 @@ where
     /// mutation or stats read.
     #[must_use]
     pub fn with_ttl(self, ttl: Duration) -> Self {
-        self.inner.lock().expect("PollInventory poisoned").ttl = Some(ttl);
+        self.locked().ttl = Some(ttl);
         self
     }
 
@@ -253,7 +269,7 @@ where
     /// enforced after the replace.
     pub fn reconcile(&self, snapshot: impl IntoIterator<Item = (K, V)>) {
         let now = Instant::now();
-        let mut g = self.inner.lock().expect("PollInventory poisoned");
+        let mut g = self.locked();
         g.prune_expired(now);
         let mut next: HashMap<K, Entry<V>> = HashMap::new();
         let mut order: VecDeque<K> = VecDeque::new();
@@ -273,7 +289,7 @@ where
     /// rather than snapshot). Refreshes the insertion time. Capacity is enforced.
     pub fn insert(&self, key: K, value: V) {
         let now = Instant::now();
-        let mut g = self.inner.lock().expect("PollInventory poisoned");
+        let mut g = self.locked();
         g.prune_expired(now);
         if !g.map.contains_key(&key) {
             g.order.push_back(key.clone());
@@ -292,7 +308,7 @@ where
     #[must_use]
     pub fn len(&self) -> usize {
         let now = Instant::now();
-        let mut g = self.inner.lock().expect("PollInventory poisoned");
+        let mut g = self.locked();
         g.prune_expired(now);
         g.map.len()
     }
@@ -306,7 +322,7 @@ where
     /// Read a value by key, if present and unexpired (via `f` to avoid cloning `V`).
     pub fn with<R>(&self, key: &K, f: impl FnOnce(&V) -> R) -> Option<R> {
         let now = Instant::now();
-        let mut g = self.inner.lock().expect("PollInventory poisoned");
+        let mut g = self.locked();
         g.prune_expired(now);
         g.map.get(key).map(|e| f(&e.value))
     }
@@ -456,42 +472,35 @@ impl StatsSource for JemallocSource {
 
 /// Count this process's open file descriptors (Linux: entries in `/proc/self/fd`).
 /// `None` off Linux.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn open_fd_count() -> Option<usize> {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_dir("/proc/self/fd")
-            .ok()
-            .map(|d| d.count().saturating_sub(1)) // minus the readdir handle itself
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    std::fs::read_dir("/proc/self/fd")
+        .ok()
+        .map(|d| d.count().saturating_sub(1))
+}
+
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub const fn open_fd_count() -> Option<usize> {
+    None
 }
 
 /// This process's resident set size in bytes (Linux: `/proc/self/statm`).
 /// `None` off Linux.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn process_rss_bytes() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
-        let rss_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
-        let page = libc_sysconf_pagesize();
-        Some(rss_pages.saturating_mul(page))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    const PAGE_BYTES: u64 = 4096;
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let rss_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    Some(rss_pages.saturating_mul(PAGE_BYTES))
 }
 
-#[cfg(target_os = "linux")]
-fn libc_sysconf_pagesize() -> u64 {
-    // 4 KiB is the near-universal Linux page size; reading `_SC_PAGESIZE` would
-    // add a libc dep for a value that is constant on every host orca runs.
-    4096
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub const fn process_rss_bytes() -> Option<u64> {
+    None
 }
 
 // ── Auto-diagnostics provider (opt-in, gated on `tools`) ─────────────────────
@@ -603,7 +612,7 @@ pub mod diag {
     /// diagnostics proxy invokes. Returns `None` for any tool outside this
     /// prefix, so the serve loop falls through to normal dispatch.
     #[must_use]
-    pub fn dispatch(plugin: &str, tool: &str, _args: Value) -> Option<Result<Value, Value>> {
+    pub fn dispatch(plugin: &str, tool: &str, args: Value) -> Option<Result<Value, Value>> {
         let op = tool
             .strip_prefix(&invoke_prefix(plugin))
             .and_then(|r| r.strip_prefix('.'))?;
@@ -611,19 +620,19 @@ pub mod diag {
             DIAGNOSE_OP => {
                 // Args are a DiagnoseArgs filter; we ignore the provider filter
                 // (core already routes to us) and always return our findings.
-                drop(serde_json::from_value::<DiagnoseArgs>(_args));
+                drop(serde_json::from_value::<DiagnoseArgs>(args));
                 let findings = findings(plugin, &JemallocSource);
                 serde_json::to_value(findings).map_err(|e| Value::String(e.to_string()))
             }
             REPAIR_OP => {
                 // Instrumentation findings are read-only observations; there is
                 // nothing to repair. Return a benign no-op outcome.
-                let args: RepairArgs = match serde_json::from_value(_args) {
+                let repair: RepairArgs = match serde_json::from_value(args) {
                     Ok(a) => a,
                     Err(e) => return Some(Err(Value::String(e.to_string()))),
                 };
                 let outcome = RepairOutcome {
-                    id: args.repair_id,
+                    id: repair.repair_id,
                     provider: provider_name(plugin),
                     ok: false,
                     message: "instrumentation findings are observational; nothing to repair".into(),
@@ -678,7 +687,12 @@ mod tests {
             PollInventory::new("t-ttl").with_ttl(Duration::from_millis(20));
         inv.insert(1, 1);
         assert_eq!(inv.len(), 1);
-        std::thread::sleep(Duration::from_millis(40));
+        for entry in inv.locked().map.values_mut() {
+            entry.inserted = entry
+                .inserted
+                .checked_sub(Duration::from_millis(40))
+                .expect("backdate entry");
+        }
         assert_eq!(inv.len(), 0, "expired entry pruned on read");
     }
 
@@ -735,7 +749,7 @@ mod tests {
     fn enabled_reads_the_marker() {
         // Off by default in the test process (marker unset or not "1").
         // Guard against a parallel test setting it: only assert the exact-match rule.
-        assert!(!enabled() || std::env::var(INSTRUMENT_ENV).as_deref() == Ok("1"));
+        assert!(!enabled() || utils::env::var(INSTRUMENT_ENV).as_deref() == Some("1"));
     }
 }
 

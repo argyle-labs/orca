@@ -38,6 +38,7 @@ derive-tool = { workspace = true }
 contract = { workspace = true, default-features = true }
 db = { workspace = true, default-features = true }
 identities = { workspace = true }
+rustix = { workspace = true, features = ["process"] }
 # Domain crates
 auth = { workspace = true }
 orca-inventory = { workspace = true }

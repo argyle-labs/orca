@@ -46,11 +46,21 @@ pub struct ArmReport {
 
 /// Held for as long as orca must keep the machine awake; dropping it releases
 /// the OS inhibitor.
-pub struct Inhibitor(#[allow(dead_code)] Box<dyn Send + Sync>);
+pub struct Inhibitor {
+    _token: Box<dyn Send + Sync>,
+}
 
 impl Inhibitor {
     pub fn new(token: impl Send + Sync + 'static) -> Self {
-        Self(Box::new(token))
+        Self {
+            _token: Box::new(token),
+        }
+    }
+}
+
+impl std::fmt::Debug for Inhibitor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inhibitor").finish_non_exhaustive()
     }
 }
 
@@ -101,6 +111,7 @@ impl Drop for TestProvider {
     }
 }
 
+#[must_use]
 pub fn provider() -> Option<Arc<dyn PowerProvider>> {
     #[cfg(test)]
     if let Some(fake) = TEST_PROVIDER.with_borrow(Clone::clone) {

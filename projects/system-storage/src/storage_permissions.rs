@@ -1,20 +1,3 @@
-//! Storage permission-drift diagnostics — surfaces write-denied shares.
-//!
-//! A [`MountHealth::WriteDenied`](plugin_toolkit::storage::MountHealth::WriteDenied) share
-//! is live and readable but denies writes because its SERVER-SIDE mode/owner
-//! drifted (the immich upload-loop class: a share that slipped 777→775 so the
-//! mounting identity lands on "other" without write). orca detects this and
-//! persists it on the placement's `health`; a remount can't fix it because the
-//! drift is on the host that *serves* the share, not the one that mounts it.
-//!
-//! This provider surfaces every such placement through `diagnostics.diagnose`
-//! with a [`RepairSpec`] carrying the exact repair commands. It performs **no**
-//! privileged action itself — execution lives in the peer-dispatchable
-//! `storage.share.repair-permissions` tool (a DiagnosticsProvider has no
-//! `ToolCtx` to reach the mesh transport). That tool detects a candidate mode
-//! from what sibling shares use, and applies an explicitly-confirmed mode via the
-//! allowlisted `SetShareMode` privileged op — confirm-required, never a guess.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -62,9 +45,8 @@ impl DiagnosticsProvider for StoragePermissions {
 /// and never replicated), so we filter to placements this host owns.
 fn scan() -> Vec<Finding> {
     let me = host_identity::machine_id();
-    let placements = match mounts::endpoint_db::list() {
-        Ok(p) => p,
-        Err(_) => return Vec::new(),
+    let Ok(placements) = mounts::endpoint_db::list() else {
+        return Vec::new();
     };
     let shares: HashMap<String, shares::EndpointRow> = shares::endpoint_db::list()
         .unwrap_or_default()
@@ -101,10 +83,10 @@ fn resolve_server_path(
         return ("unknown".to_owned(), None);
     };
     let route = pick_route(&share.fstype, ep.active_route.as_deref(), &share.routes);
-    match route {
-        Some(r) => (r.value.clone(), r.path.clone()),
-        None => ("unknown".to_owned(), None),
-    }
+    route.map_or_else(
+        || ("unknown".to_owned(), None),
+        |r| (r.value.clone(), r.path.clone()),
+    )
 }
 
 /// Pick the route a write-denied placement resolves through. If `active_route`
@@ -176,11 +158,6 @@ fn repair_id(target: &str) -> String {
     format!("write-denied:{target}")
 }
 
-/// The provider's `repair` entry. Execution lives in the peer-dispatchable
-/// `storage.share.repair-permissions` tool (it needs the mesh transport, which a
-/// DiagnosticsProvider has no `ToolCtx` to reach), so this points the caller at
-/// that tool's detect→confirm→apply flow rather than acting here. The repair
-/// stays confirm-required: the admin runs the tool, choosing an explicit mode.
 fn plan_only(args: &RepairArgs) -> RepairOutcome {
     RepairOutcome {
         id: args.repair_id.clone(),

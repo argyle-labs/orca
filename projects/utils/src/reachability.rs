@@ -1,37 +1,3 @@
-//! Unified per-peer reachability source of truth.
-//!
-//! The single authority the three dial loops consult before contacting a peer —
-//! the liveness refresher (`system::mesh::exec`), `replicate.pull`
-//! (`db::replicate_engine`), and roster-sync (`system::mesh::roster_sync`). They share one
-//! per-peer backoff/dormant state so a down peer is dialed at most once per its
-//! shared window, never re-dialed every tick by a loop that hasn't backed off.
-//!
-//! ## Model
-//! Per peer we track a [`PeerClass`] (from config) and a [`ReachState`] that
-//! moves through:
-//!
-//! ```text
-//!   Reachable ──fail──▶ Backoff{until,streak} ──streak saturates──▶ Dormant
-//!       ▲                     │                                        │
-//!       └──────────── ok ─────┴──────────────── ok ────────────────────┘
-//!                        (down→up: fires the catch-up hook)
-//! ```
-//!
-//! * **Backoff** — recently failed; not dialed on the fast path until `until`.
-//!   The window widens exponentially [`BACKOFF_BASE`]→[`BACKOFF_MAX`].
-//! * **Dormant** — persistently unreachable (streak saturated, ~15 min). Dropped
-//!   from the fast loops entirely. An `AlwaysOn` peer still gets a slow heartbeat
-//!   probe every [`BACKOFF_MAX`] so we notice it return; a `Wakeable` peer is not
-//!   probed at all (Phase 3 wires the wake path — until then every peer is
-//!   `AlwaysOn`).
-//! * **Waking** — a wake (WoL) is in flight (Phase 3). Not dialed by the loops;
-//!   the wake path drives it.
-//!
-//! Every state read is a cheap map lookup — this module never dials. The dial
-//! loops call [`should_dial`] before a probe and [`record_probe`] after; a
-//! `false→true` (down→up) transition returns `became_reachable = true`, and the
-//! caller invokes [`notify_reachable`] to run the registered catch-up hook.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -217,6 +183,7 @@ pub struct ProbeOutcome {
 /// transitions to `Dormant`. A `Wakeable` peer's own down transition goes
 /// straight toward Dormant without being treated as a fault (Phase 3 reads the
 /// class for health).
+#[must_use]
 pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ProbeOutcome {
     let Ok(mut g) = table().write() else {
         return ProbeOutcome::default();
@@ -265,6 +232,7 @@ pub fn mark_asleep(peer_id: &str, now: Instant) {
 
 /// The peer is awake again. Returns whether it was asleep, so the caller can
 /// run the catch-up hook.
+#[must_use]
 pub fn mark_awake(peer_id: &str, now: Instant) -> bool {
     let Ok(mut g) = table().write() else {
         return false;
@@ -305,7 +273,7 @@ pub fn remove(peer_id: &str) {
 
 /// Retain only the supplied peer ids; evict the rest. Called from the periodic
 /// peer reconcile (mirrors `peer_info::retain_only`).
-pub fn retain_only(active_peer_ids: &HashSet<String>) {
+pub fn retain_only<S: std::hash::BuildHasher>(active_peer_ids: &HashSet<String, S>) {
     if let Ok(mut g) = table().write() {
         g.retain(|k, _| active_peer_ids.contains(k));
     }
@@ -512,9 +480,9 @@ mod tests {
 
     #[test]
     fn notify_reachable_invokes_registered_hook() {
-        let _g = guard();
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        let _g = guard();
         let hits = Arc::new(AtomicUsize::new(0));
         let h = Arc::clone(&hits);
         set_on_peer_reachable(move |_peer| {

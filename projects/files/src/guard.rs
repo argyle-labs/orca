@@ -28,7 +28,7 @@ fn denied_dirs() -> Vec<PathBuf> {
     if let Ok(state) = contract::config::state_dir() {
         dirs.push(state);
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+    if let Some(home) = utils::env::var_os("HOME").filter(|h| !h.is_empty()) {
         let home = PathBuf::from(home);
         dirs.extend(HOME_KEY_DIRS.iter().map(|d| home.join(d)));
     }
@@ -194,7 +194,7 @@ mod tests {
     fn system_and_home_key_dirs_are_refused() {
         assert_refused(Path::new("/etc/ssh/ssh_host_ed25519_key"));
         assert_refused(Path::new("/etc/orca/secret-files/mnt_media.secret"));
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let home = PathBuf::from(utils::env::var_os("HOME").unwrap());
         assert_refused(&home.join(".ssh").join("id_ed25519"));
     }
 
@@ -266,7 +266,7 @@ mod tests {
             assert_refused(&alias.join("not-yet").join("file"));
             assert_refused(&alias);
         }
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        if let Some(home) = utils::env::var_os("HOME").map(PathBuf::from)
             && let Some(alias) = data_volume_alias(&home)
         {
             // Whether or not these dirs exist yet.
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn macos_volfs_and_case_variants_are_refused() {
         assert_refused(Path::new("/.vol/16777220/2/etc"));
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let home = PathBuf::from(utils::env::var_os("HOME").unwrap());
         assert_refused(&home.join(".GNUPG").join("x"));
         assert_refused(&home.join(".Ssh").join("id_ed25519"));
         let state = state_key().parent().unwrap().to_path_buf();

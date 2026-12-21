@@ -95,6 +95,7 @@ pub struct PrivilegeAudit {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct IdentityPrivilegeAuditArgs {
     #[arg(long)]
     #[orca(
@@ -131,8 +132,7 @@ fn parse_sudoers_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
     // Drop a leading `(runas)` spec, then any tags, leaving the command list.
     let mut rest = right.trim();
     if rest.starts_with('(') {
-        let close = rest.find(')')?;
-        rest = rest[close + 1..].trim();
+        rest = rest.split_once(')')?.1.trim();
     }
     let mut nopasswd = false;
     loop {
@@ -152,7 +152,7 @@ fn parse_sudoers_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
                 if t == "NOPASSWD:" {
                     nopasswd = true;
                 }
-                rest = rest[t.len()..].trim();
+                rest = rest.get(t.len()..).unwrap_or_default().trim();
             }
             None => break,
         }
@@ -248,6 +248,7 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn sudoers_finding(check: crate::sysadmin::SudoersCheck) -> PrivilegeFinding {
     use crate::sysadmin::SudoersCheck;
     let (kind, severity, principal, detail) = match check {
@@ -302,9 +303,7 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
         if !path.exists() {
             continue;
         }
-        let text = if let Ok(t) = std::fs::read_to_string(&path) {
-            t
-        } else {
+        let Ok(text) = std::fs::read_to_string(&path) else {
             unreadable.push(path.display().to_string());
             continue;
         };
@@ -374,8 +373,9 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
         if *principal == "root" {
             continue;
         }
-        if prules.len() == 1 && !prules[0].is_group {
-            let r = prules[0];
+        if let [r] = prules.as_slice()
+            && !r.is_group
+        {
             findings.push(PrivilegeFinding {
                 kind: "sole_grant".into(),
                 severity: "medium".into(),
@@ -436,10 +436,10 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
     remote_admin = true,
     description = "Report every sudo/doas grant on the host this runs on, flagging dangling targets and sole grants. Pure filesystem read: `audit` is a read-shaped verb, so it is neither gated nor a mutation. `role = \"read\"` because the grant list maps out which accounts can become root."
 )]
-async fn identity_privilege_audit(
+fn identity_privilege_audit(
     args: IdentityPrivilegeAuditArgs,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<PrivilegeAudit> {
+) -> PrivilegeAudit {
     let root = args
         .root
         .filter(|_| ctx.service::<mesh::RelayingPeer>().is_err());
@@ -447,16 +447,18 @@ async fn identity_privilege_audit(
     let root = PathBuf::from(root.unwrap_or_else(|| "/".to_owned()));
     let mut audit = audit_root(&root, system::host_identity::hostname().to_owned());
     if live {
+        #[cfg(target_os = "linux")]
         for check in crate::sysadmin::sudoers_drift() {
             audit.findings.push(sudoers_finding(check));
         }
         audit.findings.sort_by_key(|f| severity_rank(&f.severity));
     }
-    Ok(audit)
+    audit
 }
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct IdentityPrivilegeRepairArgs {
     #[arg(long)]
     pub service_user: Option<String>,

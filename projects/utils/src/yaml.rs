@@ -1,13 +1,3 @@
-//! YAML deserialization — the one place in the workspace that knows how orca
-//! parses YAML (OpenAPI specs, GraphQL descriptors). **Every callsite that used
-//! to inline `serde_yaml::…` should call through here.** The backing library is
-//! hidden: no caller names it. This is an abstraction, not a re-export.
-//!
-//! Motivation beyond consistency: `serde_yaml` is unmaintained upstream, so
-//! confining it behind this seam means it can be swapped (e.g. `serde_yml`,
-//! `saphyr`) with zero churn at any call site. Gated by the `yaml` feature so a
-//! consumer that never parses YAML links no YAML parser.
-
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 

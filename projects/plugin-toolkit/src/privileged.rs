@@ -60,7 +60,7 @@ pub const CALLER_UID_ENV: &str = "ORCA_CALLER_UID";
 /// malformed. Fail closed on `None`.
 #[must_use]
 pub fn caller_uid() -> Option<u32> {
-    parse_caller_uid(std::env::var(CALLER_UID_ENV).ok().as_deref())
+    parse_caller_uid(utils::env::var(CALLER_UID_ENV).as_deref())
 }
 
 fn parse_caller_uid(raw: Option<&str>) -> Option<u32> {
@@ -87,8 +87,17 @@ struct Request<'a> {
 
 /// Run `op` with `payload` as root through `sudo -n $ORCA_BIN admin
 /// plugin-apply`. Returns the op's `detail` on success.
-pub async fn apply<P: Serialize>(plugin: &str, op: &str, payload: Option<&P>) -> Result<String> {
-    let input = request_json(plugin, op, payload)?;
+pub fn apply<P: Serialize>(
+    plugin: &str,
+    op: &str,
+    payload: Option<&P>,
+) -> impl Future<Output = Result<String>> + use<P> {
+    let input = request_json(plugin, op, payload);
+    let orca_bin = utils::env::var(ORCA_BIN_ENV);
+    async move { apply_input(input?, orca_bin).await }
+}
+
+async fn apply_input(input: Vec<u8>, orca_bin: Option<String>) -> Result<String> {
     if let Some(out) = crate::capsink::privileged_route(
         crate::abi::PRIVILEGED_APPLY,
         &String::from_utf8(input.clone())?,
@@ -96,7 +105,7 @@ pub async fn apply<P: Serialize>(plugin: &str, op: &str, payload: Option<&P>) ->
         let out = out?;
         return parse_reply(out.success, out.code, &out.stdout, &out.stderr);
     }
-    let orca_bin = std::env::var(ORCA_BIN_ENV).with_context(|| {
+    let orca_bin = orca_bin.with_context(|| {
         format!("{ORCA_BIN_ENV} is not set, so the orca privileged seam is unavailable")
     })?;
     anyhow::ensure!(
@@ -161,12 +170,21 @@ pub fn requested() -> bool {
     std::env::args().nth(1).as_deref() == Some(PRIVILEGED_FLAG)
 }
 
-type Handler = Box<dyn Fn(Value) -> Pin<Box<dyn Future<Output = Result<String>>>>>;
+type Handler =
+    Box<dyn Fn(Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> + Send + Sync>;
 
 /// The closed set of ops a plugin accepts in `--privileged-op` mode.
 #[derive(Default)]
 pub struct PrivilegedOps {
     ops: BTreeMap<String, Handler>,
+}
+
+impl std::fmt::Debug for PrivilegedOps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivilegedOps")
+            .field("ops", &self.ops.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// What arrives on stdin. `plugin` is the seam's routing key, ignored here.
@@ -185,18 +203,19 @@ impl PrivilegedOps {
 
     /// Register `name`. The payload is deserialized into `T`; an absent payload
     /// is `null`, so a no-payload op takes `()`.
+    #[must_use]
     pub fn op<T, F, Fut>(mut self, name: &str, handler: F) -> Self
     where
         T: DeserializeOwned + 'static,
-        F: Fn(T) -> Fut + 'static,
-        Fut: Future<Output = Result<String>> + 'static,
+        F: Fn(T) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String>> + Send + 'static,
     {
         let name_owned = name.to_owned();
-        let handler = std::rc::Rc::new(handler);
+        let handler = std::sync::Arc::new(handler);
         self.ops.insert(
             name.to_owned(),
             Box::new(move |payload: Value| {
-                let handler = std::rc::Rc::clone(&handler);
+                let handler = std::sync::Arc::clone(&handler);
                 let name = name_owned.clone();
                 Box::pin(async move {
                     let args: T = serde_json::from_value(payload)
@@ -246,7 +265,11 @@ impl PrivilegedOps {
         };
         let line = serde_json::to_string(&reply)
             .unwrap_or_else(|_| r#"{"ok":false,"error":"could not encode the reply"}"#.to_owned());
-        println!("{line}");
+        std::io::Write::write_all(
+            &mut std::io::stdout().lock(),
+            format!("{line}\n").as_bytes(),
+        )
+        .ok();
         std::process::exit(i32::from(!reply.ok));
     }
 }
@@ -361,11 +384,11 @@ mod tests {
             stdout: br#"{"ok":true,"detail":"done"}"#.to_vec(),
             ..Default::default()
         });
-        // SAFETY: no other toolkit test reads or writes ORCA_BIN.
-        unsafe { std::env::set_var(ORCA_BIN_ENV, "/usr/local/libexec/orca/orca") };
+        let input =
+            request_json("p", "set_autostart", Some(&serde_json::json!({"on": true}))).unwrap();
         let detail = with_exec(
             std::sync::Arc::<Recorder>::clone(&rec),
-            apply("p", "set_autostart", Some(&serde_json::json!({"on": true}))),
+            apply_input(input, Some("/usr/local/libexec/orca/orca".to_owned())),
         )
         .await
         .unwrap();

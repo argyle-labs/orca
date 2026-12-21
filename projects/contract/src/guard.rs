@@ -95,10 +95,13 @@ impl GuardViolation {
     pub fn reason(&self) -> String {
         match self {
             Self::UnderCpu { min, actual } => {
-                format!("cpu {} below minimum {min}", fmt_opt(actual))
+                format!("cpu {} below minimum {min}", fmt_opt(actual.as_ref()))
             }
             Self::UnderMem { min, actual } => {
-                format!("memory {}MiB below minimum {min}MiB", fmt_opt(actual))
+                format!(
+                    "memory {}MiB below minimum {min}MiB",
+                    fmt_opt(actual.as_ref())
+                )
             }
             Self::NoRootConsole => "no reachable root console".to_owned(),
             Self::NoUpdateCommand => "no working update command".to_owned(),
@@ -106,9 +109,8 @@ impl GuardViolation {
     }
 }
 
-fn fmt_opt<T: std::fmt::Display>(v: &Option<T>) -> String {
-    v.as_ref()
-        .map_or_else(|| "unknown".to_owned(), ToString::to_string)
+fn fmt_opt<T: std::fmt::Display>(v: Option<&T>) -> String {
+    v.map_or_else(|| "unknown".to_owned(), ToString::to_string)
 }
 
 impl UnitGuard {

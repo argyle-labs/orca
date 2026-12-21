@@ -83,7 +83,7 @@ impl Session {
 
         self.out_fmt(format!("found {} other orca process(es):", others.len()).yellow());
         for pid in &others {
-            let info = std::process::Command::new("ps")
+            let info = utils::command::new("ps")
                 .args(["-p", &pid.to_string(), "-o", "pid,etime,args"])
                 .output();
             if let Ok(out) = info {

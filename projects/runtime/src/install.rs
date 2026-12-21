@@ -70,9 +70,12 @@ fn install_manifest(
     } else {
         format!("{} (as '{instance_id}')", m.plugin.id)
     };
-    println!(
+    tracing::info!(
         "registered plugin {} v{} ({}) from {}",
-        display_id, m.plugin.version, m.plugin.tier, abs_path
+        display_id,
+        m.plugin.version,
+        m.plugin.tier,
+        abs_path
     );
 
     // Recursively install uses, resolving paths relative to this manifest's directory.

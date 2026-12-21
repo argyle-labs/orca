@@ -6,7 +6,7 @@ use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 #[cfg(not(test))]
 use syn::{
-    Data, DeriveInput, Expr, ExprLit, Fields, Ident, Lit, MetaNameValue, Token, Type,
+    Data, DeriveInput, Expr, ExprLit, Field, Fields, Ident, Lit, MetaNameValue, Token, Type,
     parse_macro_input, punctuated::Punctuated,
 };
 
@@ -23,7 +23,7 @@ mod endpoint_resource_attr;
 pub fn endpoint_resource(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr = parse_macro_input!(attr as endpoint_resource_attr::EndpointResourceAttr);
     let item = parse_macro_input!(item as syn::ItemStruct);
-    match endpoint_resource_attr::expand(attr, item) {
+    match endpoint_resource_attr::expand(attr, &item) {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
     }
@@ -33,11 +33,11 @@ pub fn endpoint_resource(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_derive(Replicated, attributes(replicate))]
 pub fn derive_replicated(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
-    expand_replicated_to_tokens(input).into()
+    expand_replicated_to_tokens(&input).into()
 }
 
 #[cfg(not(test))]
-fn expand_replicated_to_tokens(input: DeriveInput) -> TokenStream2 {
+fn expand_replicated_to_tokens(input: &DeriveInput) -> TokenStream2 {
     match expand_replicated(input) {
         Ok(ts) => ts,
         Err(e) => e.to_compile_error(),
@@ -58,63 +58,58 @@ struct ReplicateAttr {
 }
 
 #[cfg(not(test))]
-fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> {
-    let attr = attrs
-        .iter()
-        .find(|a| a.path().is_ident("replicate"))
-        .ok_or_else(|| {
-            syn::Error::new(
-                Span::call_site(),
-                "#[derive(Replicated)] requires a #[replicate(table = \"...\", lww = \"...\")] attribute",
-            )
-        })?;
-    let items = attr.parse_args_with(Punctuated::<MetaNameValue, Token![,]>::parse_terminated)?;
-    let mut table = None;
-    let mut lww = None;
-    let mut pk = None;
-    let mut unique = None;
-    let mut protected = Vec::new();
-    let mut crate_path: Option<syn::Path> = None;
-    let mut peer_delete = None;
-    let mut verify = None;
-    let mut immutable = false;
-    for nv in items {
+#[derive(Default)]
+struct ReplicateAttrBuilder {
+    table: Option<String>,
+    lww: Option<String>,
+    pk: Option<String>,
+    unique: Option<String>,
+    protected: Vec<String>,
+    peer_delete: Option<syn::Path>,
+    verify: Option<syn::Path>,
+    immutable: bool,
+    crate_path: Option<syn::Path>,
+}
+
+#[cfg(not(test))]
+fn replicate_string(value: &Expr) -> syn::Result<String> {
+    if let Expr::Lit(ExprLit {
+        lit: Lit::Str(s), ..
+    }) = value
+    {
+        Ok(s.value())
+    } else {
+        Err(syn::Error::new_spanned(value, "expected a string literal"))
+    }
+}
+
+#[cfg(not(test))]
+impl ReplicateAttrBuilder {
+    fn apply(&mut self, nv: &MetaNameValue) -> syn::Result<()> {
         let key = nv
             .path
             .get_ident()
             .map(ToString::to_string)
             .unwrap_or_default();
-        if key == "crate" {
-            crate_path = Some(parse_path(&nv.value)?);
-            continue;
-        }
-        if key == "peer_delete" {
-            peer_delete = Some(parse_path(&nv.value)?);
-            continue;
-        }
-        if key == "verify" {
-            verify = Some(parse_path(&nv.value)?);
-            continue;
-        }
-        let val = match &nv.value {
-            Expr::Lit(ExprLit {
-                lit: Lit::Str(s), ..
-            }) => s.value(),
-            _ => {
-                return Err(syn::Error::new_spanned(
-                    &nv.value,
-                    "expected a string literal",
-                ));
-            }
-        };
         match key.as_str() {
-            "table" => table = Some(val),
-            "lww" => lww = Some(val),
-            "pk" => pk = Some(val),
-            "unique" => unique = Some(val),
-            "immutable" => immutable = val == "true",
+            "crate" => self.crate_path = Some(parse_path(&nv.value)?),
+            "peer_delete" => self.peer_delete = Some(parse_path(&nv.value)?),
+            "verify" => self.verify = Some(parse_path(&nv.value)?),
+            _ => self.apply_string(&key, nv)?,
+        }
+        Ok(())
+    }
+
+    fn apply_string(&mut self, key: &str, nv: &MetaNameValue) -> syn::Result<()> {
+        let val = replicate_string(&nv.value)?;
+        match key {
+            "table" => self.table = Some(val),
+            "lww" => self.lww = Some(val),
+            "pk" => self.pk = Some(val),
+            "unique" => self.unique = Some(val),
+            "immutable" => self.immutable = val == "true",
             "peer_writable" => {
-                protected = val
+                self.protected = val
                     .split(',')
                     .map(|f| f.trim().to_owned())
                     .filter(|f| !f.is_empty())
@@ -127,221 +122,318 @@ fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> 
                 ));
             }
         }
+        Ok(())
     }
-    Ok(ReplicateAttr {
-        table: table
-            .ok_or_else(|| syn::Error::new(Span::call_site(), "#[replicate] requires `table`"))?,
-        lww: lww
-            .ok_or_else(|| syn::Error::new(Span::call_site(), "#[replicate] requires `lww`"))?,
-        pk: pk.unwrap_or_else(|| "id".to_owned()),
-        unique,
-        protected,
-        peer_delete,
-        verify,
-        immutable,
-        crate_path: crate_path.unwrap_or_else(|| syn::parse_quote!(::plugin_toolkit)),
-    })
+
+    fn build(self) -> syn::Result<ReplicateAttr> {
+        Ok(ReplicateAttr {
+            table: self.table.ok_or_else(|| {
+                syn::Error::new(Span::call_site(), "#[replicate] requires `table`")
+            })?,
+            lww: self
+                .lww
+                .ok_or_else(|| syn::Error::new(Span::call_site(), "#[replicate] requires `lww`"))?,
+            pk: self.pk.unwrap_or_else(|| "id".to_owned()),
+            unique: self.unique,
+            protected: self.protected,
+            peer_delete: self.peer_delete,
+            verify: self.verify,
+            immutable: self.immutable,
+            crate_path: self
+                .crate_path
+                .unwrap_or_else(|| syn::parse_quote!(::plugin_toolkit)),
+        })
+    }
 }
 
 #[cfg(not(test))]
-fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
-    let mut cfg = parse_replicate_attr(&input.attrs)?;
-    let crate_path = &cfg.crate_path;
-    let ty = &input.ident;
-
-    let named = match &input.data {
-        Data::Struct(s) => match &s.fields {
-            Fields::Named(n) => &n.named,
-            Fields::Unnamed(_) | Fields::Unit => {
-                return Err(syn::Error::new_spanned(
-                    ty,
-                    "#[derive(Replicated)] requires a struct with named fields",
-                ));
-            }
-        },
-        Data::Enum(_) | Data::Union(_) => {
-            return Err(syn::Error::new_spanned(
-                ty,
-                "#[derive(Replicated)] can only be applied to structs",
-            ));
-        }
-    };
-
-    let field_idents: Vec<&Ident> = named
+fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> {
+    let attr = attrs
         .iter()
-        .map(|f| f.ident.as_ref().expect("named field"))
-        .collect();
-    let field_names: Vec<String> = field_idents.iter().map(ToString::to_string).collect();
-
-    if !field_names.contains(&cfg.pk) {
-        return Err(syn::Error::new_spanned(
-            ty,
-            format!("#[replicate] pk '{}' is not a field of the struct", cfg.pk),
-        ));
-    }
-    if !field_names.contains(&cfg.lww) {
-        return Err(syn::Error::new_spanned(
-            ty,
-            format!(
-                "#[replicate] lww '{}' is not a field of the struct",
-                cfg.lww
-            ),
-        ));
-    }
-    if let Some(u) = &cfg.unique
-        && !field_names.contains(u)
-    {
-        return Err(syn::Error::new_spanned(
-            ty,
-            format!("#[replicate] unique '{u}' is not a field of the struct"),
-        ));
-    }
-
-    for p in &cfg.protected {
-        if !field_names.contains(p) {
-            return Err(syn::Error::new_spanned(
-                ty,
-                format!("#[replicate] peer_writable '{p}' is not a field of the struct"),
-            ));
-        }
-    }
-    cfg.protected = if cfg.immutable {
-        Vec::new()
-    } else {
-        field_names
-            .iter()
-            .filter(|f| **f != cfg.pk && **f != cfg.lww && !cfg.protected.contains(f))
-            .cloned()
-            .collect()
-    };
-
-    let table = &cfg.table;
-    let pk = &cfg.pk;
-    let lww_ident = Ident::new(&cfg.lww, Span::call_site());
-    let pk_ident = Ident::new(&cfg.pk, Span::call_site());
-
-    let columns_csv = field_names.join(", ");
-    let select_sql = format!("SELECT {columns_csv} FROM {table} ORDER BY {pk} ASC");
-
-    let get_indices: Vec<syn::Index> = (0..field_idents.len()).map(syn::Index::from).collect();
-
-    let placeholders = (1..=field_idents.len())
-        .map(|i| format!("?{i}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let update_set = field_names
-        .iter()
-        .filter(|f| **f != cfg.pk)
-        .map(|f| format!("{f} = excluded.{f}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let conflict_clause = match &cfg.unique {
-        None if cfg.immutable => format!("ON CONFLICT({pk}) DO NOTHING"),
-        None => format!("ON CONFLICT({pk}) DO UPDATE SET {update_set}"),
-        Some(unique) => {
-            let update_set_unique = field_names
-                .iter()
-                .filter(|f| **f != cfg.pk && **f != *unique)
-                .map(|f| format!("{f} = excluded.{f}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(
-                "ON CONFLICT({pk}) DO UPDATE SET {update_set} \
-                 ON CONFLICT({unique}) DO UPDATE SET {update_set_unique}"
+        .find(|a| a.path().is_ident("replicate"))
+        .ok_or_else(|| {
+            syn::Error::new(
+                Span::call_site(),
+                "#[derive(Replicated)] requires a #[replicate(table = \"...\", lww = \"...\")] attribute",
             )
-        }
-    };
-    let insert_sql =
-        format!("INSERT INTO {table} ({columns_csv}) VALUES ({placeholders}) {conflict_clause}");
-    let (lww_select_sql, lww_lookup_params) = match &cfg.unique {
-        None => (
-            format!("SELECT {} FROM {table} WHERE {pk} = ?1", cfg.lww),
-            {
-                let pk_ident = Ident::new(&cfg.pk, Span::call_site());
-                quote! { #crate_path::rusqlite::params![row.#pk_ident] }
+        })?;
+    let items = attr.parse_args_with(Punctuated::<MetaNameValue, Token![,]>::parse_terminated)?;
+    let mut builder = ReplicateAttrBuilder::default();
+    for nv in &items {
+        builder.apply(nv)?;
+    }
+    builder.build()
+}
+
+#[cfg(not(test))]
+fn named_fields(input: &DeriveInput) -> syn::Result<&Punctuated<Field, Token![,]>> {
+    let ty = &input.ident;
+    match &input.data {
+        Data::Struct(s) => match &s.fields {
+            Fields::Named(n) => Ok(&n.named),
+            Fields::Unnamed(_) | Fields::Unit => Err(syn::Error::new_spanned(
+                ty,
+                "#[derive(Replicated)] requires a struct with named fields",
+            )),
+        },
+        Data::Enum(_) | Data::Union(_) => Err(syn::Error::new_spanned(
+            ty,
+            "#[derive(Replicated)] can only be applied to structs",
+        )),
+    }
+}
+
+#[cfg(not(test))]
+fn require_field(field_names: &[String], ty: &Ident, role: &str, name: &str) -> syn::Result<()> {
+    if field_names.iter().any(|f| f == name) {
+        Ok(())
+    } else {
+        Err(syn::Error::new_spanned(
+            ty,
+            format!("#[replicate] {role} '{name}' is not a field of the struct"),
+        ))
+    }
+}
+
+#[cfg(not(test))]
+fn validate_replicate_fields(
+    cfg: &ReplicateAttr,
+    field_names: &[String],
+    ty: &Ident,
+) -> syn::Result<()> {
+    require_field(field_names, ty, "pk", &cfg.pk)?;
+    require_field(field_names, ty, "lww", &cfg.lww)?;
+    if let Some(u) = &cfg.unique {
+        require_field(field_names, ty, "unique", u)?;
+    }
+    for p in &cfg.protected {
+        require_field(field_names, ty, "peer_writable", p)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn locally_owned_fields(cfg: &ReplicateAttr, field_names: &[String]) -> Vec<String> {
+    if cfg.immutable {
+        return Vec::new();
+    }
+    field_names
+        .iter()
+        .filter(|f| **f != cfg.pk && **f != cfg.lww && !cfg.protected.contains(f))
+        .cloned()
+        .collect()
+}
+
+#[cfg(not(test))]
+struct ReplicationAttr<'a> {
+    cfg: ReplicateAttr,
+    ty: &'a Ident,
+    named: &'a Punctuated<Field, Token![,]>,
+    field_idents: Vec<&'a Ident>,
+    field_names: Vec<String>,
+    pk_ident: Ident,
+    lww_ident: Ident,
+}
+
+#[cfg(not(test))]
+impl<'a> ReplicationAttr<'a> {
+    fn new(input: &'a DeriveInput) -> syn::Result<Self> {
+        let mut cfg = parse_replicate_attr(&input.attrs)?;
+        let ty = &input.ident;
+        let named = named_fields(input)?;
+        let field_idents: Vec<&Ident> = named.iter().filter_map(|f| f.ident.as_ref()).collect();
+        let field_names: Vec<String> = field_idents.iter().map(ToString::to_string).collect();
+        validate_replicate_fields(&cfg, &field_names, ty)?;
+        cfg.protected = locally_owned_fields(&cfg, &field_names);
+        let pk_ident = Ident::new(&cfg.pk, Span::call_site());
+        let lww_ident = Ident::new(&cfg.lww, Span::call_site());
+        Ok(Self {
+            cfg,
+            ty,
+            named,
+            field_idents,
+            field_names,
+            pk_ident,
+            lww_ident,
+        })
+    }
+
+    fn assignments_except(&self, skip: &[&String]) -> String {
+        self.field_names
+            .iter()
+            .filter(|f| !skip.contains(f))
+            .map(|f| format!("{f} = excluded.{f}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn select_sql(&self) -> String {
+        let columns_csv = self.field_names.join(", ");
+        format!(
+            "SELECT {columns_csv} FROM {} ORDER BY {} ASC",
+            self.cfg.table, self.cfg.pk
+        )
+    }
+
+    fn insert_sql(&self) -> String {
+        let cfg = &self.cfg;
+        let pk = &cfg.pk;
+        let columns_csv = self.field_names.join(", ");
+        let placeholders = (1..=self.field_idents.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let update_set = self.assignments_except(&[pk]);
+        let conflict_clause = match &cfg.unique {
+            None if cfg.immutable => format!("ON CONFLICT({pk}) DO NOTHING"),
+            None => format!("ON CONFLICT({pk}) DO UPDATE SET {update_set}"),
+            Some(unique) => {
+                let update_set_unique = self.assignments_except(&[pk, unique]);
+                format!(
+                    "ON CONFLICT({pk}) DO UPDATE SET {update_set} \
+                     ON CONFLICT({unique}) DO UPDATE SET {update_set_unique}"
+                )
+            }
+        };
+        format!(
+            "INSERT INTO {} ({columns_csv}) VALUES ({placeholders}) {conflict_clause}",
+            cfg.table
+        )
+    }
+
+    fn lww_select_sql(&self) -> String {
+        let cfg = &self.cfg;
+        cfg.unique.as_ref().map_or_else(
+            || {
+                format!(
+                    "SELECT {} FROM {} WHERE {} = ?1",
+                    cfg.lww, cfg.table, cfg.pk
+                )
             },
-        ),
-        Some(unique) => (
-            format!(
-                "SELECT {} FROM {table} WHERE {pk} = ?1 OR {unique} = ?2 \
-                 ORDER BY {} DESC LIMIT 1",
-                cfg.lww, cfg.lww
-            ),
-            {
-                let pk_ident = Ident::new(&cfg.pk, Span::call_site());
+            |unique| {
+                format!(
+                    "SELECT {} FROM {} WHERE {} = ?1 OR {unique} = ?2 \
+                     ORDER BY {} DESC LIMIT 1",
+                    cfg.lww, cfg.table, cfg.pk, cfg.lww
+                )
+            },
+        )
+    }
+
+    fn lww_lookup_params(&self) -> TokenStream2 {
+        let crate_path = &self.cfg.crate_path;
+        let pk_ident = &self.pk_ident;
+        self.cfg.unique.as_ref().map_or_else(
+            || quote! { #crate_path::rusqlite::params![row.#pk_ident] },
+            |unique| {
                 let unique_ident = Ident::new(unique, Span::call_site());
                 quote! { #crate_path::rusqlite::params![row.#pk_ident, row.#unique_ident] }
             },
-        ),
-    };
+        )
+    }
 
-    let poison_guard = cfg.unique.as_ref().map_or_else(
-        || quote! {},
-        |unique| {
-            let count_sql =
-                format!("SELECT COUNT(*) FROM {table} WHERE {pk} = ?1 OR {unique} = ?2");
-            quote! {
-                let matches: i64 = conn.query_row(#count_sql, #lww_lookup_params, |r| r.get(0))?;
-                if matches > 1 {
-                    #crate_path::replicate_table::audit_reject(
-                        #table,
-                        &row.#pk_ident,
-                        "pk and unique key match different rows",
-                    );
-                    continue;
+    fn poison_guard(&self) -> TokenStream2 {
+        let cfg = &self.cfg;
+        let crate_path = &cfg.crate_path;
+        let table = &cfg.table;
+        let pk = &cfg.pk;
+        let pk_ident = &self.pk_ident;
+        let lww_lookup_params = self.lww_lookup_params();
+        cfg.unique.as_ref().map_or_else(
+            || quote! {},
+            |unique| {
+                let count_sql =
+                    format!("SELECT COUNT(*) FROM {table} WHERE {pk} = ?1 OR {unique} = ?2");
+                quote! {
+                    let matches: i64 = conn.query_row(#count_sql, #lww_lookup_params, |r| r.get(0))?;
+                    if matches > 1 {
+                        #crate_path::replicate_table::audit_reject(
+                            #table,
+                            &row.#pk_ident,
+                            "pk and unique key match different rows",
+                        );
+                        continue;
+                    }
                 }
-            }
-        },
-    );
-    let key_literals: Vec<&String> = ::std::iter::once(&cfg.pk)
-        .chain(cfg.unique.as_ref())
-        .collect();
-    let peer_delete = if let Some(pred) = &cfg.peer_delete {
-        quote! { ::std::option::Option::Some(#pred) }
-    } else if cfg.immutable {
-        quote! { ::std::option::Option::None }
-    } else if cfg.protected.is_empty() {
-        quote! { ::std::option::Option::Some(#crate_path::allow_peer_delete) }
-    } else {
-        quote! { ::std::option::Option::None }
-    };
+            },
+        )
+    }
 
-    let protected_vars: Vec<Ident> = cfg
-        .protected
-        .iter()
-        .map(|p| Ident::new(&format!("__local_{p}"), Span::call_site()))
-        .collect();
-    let param_exprs: Vec<TokenStream2> = field_idents
-        .iter()
-        .zip(&field_names)
-        .map(|(ident, name)| {
-            if let Some(i) = cfg.protected.iter().position(|p| p == name) {
-                let var = &protected_vars[i];
-                quote! { #var }
-            } else {
-                quote! { row.#ident }
-            }
-        })
-        .collect();
-    let protected_guard = if cfg.protected.is_empty() {
-        quote! {}
-    } else {
+    fn peer_delete(&self) -> TokenStream2 {
+        let cfg = &self.cfg;
+        let crate_path = &cfg.crate_path;
+        cfg.peer_delete.as_ref().map_or_else(
+            || {
+                if cfg.immutable || !cfg.protected.is_empty() {
+                    quote! { ::std::option::Option::None }
+                } else {
+                    quote! { ::std::option::Option::Some(#crate_path::allow_peer_delete) }
+                }
+            },
+            |pred| quote! { ::std::option::Option::Some(#pred) },
+        )
+    }
+
+    fn protected_vars(&self) -> Vec<Ident> {
+        self.cfg
+            .protected
+            .iter()
+            .map(|p| Ident::new(&format!("__local_{p}"), Span::call_site()))
+            .collect()
+    }
+
+    fn param_exprs(&self) -> Vec<TokenStream2> {
+        let protected_vars = self.protected_vars();
+        self.field_idents
+            .iter()
+            .zip(&self.field_names)
+            .map(|(ident, name)| {
+                self.cfg
+                    .protected
+                    .iter()
+                    .zip(&protected_vars)
+                    .find(|(p, _)| *p == name)
+                    .map_or_else(|| quote! { row.#ident }, |(_, var)| quote! { #var })
+            })
+            .collect()
+    }
+
+    fn protected_tys(&self) -> syn::Result<Vec<&'a Type>> {
+        self.cfg
+            .protected
+            .iter()
+            .map(|p| {
+                self.named
+                    .iter()
+                    .find(|f| f.ident.as_ref().is_some_and(|i| i == p))
+                    .map(|f| &f.ty)
+                    .ok_or_else(|| {
+                        syn::Error::new_spanned(
+                            self.ty,
+                            format!("#[replicate] field '{p}' is not a field of the struct"),
+                        )
+                    })
+            })
+            .collect()
+    }
+
+    fn protected_guard(&self) -> syn::Result<TokenStream2> {
+        let cfg = &self.cfg;
+        if cfg.protected.is_empty() {
+            return Ok(quote! {});
+        }
+        let crate_path = &cfg.crate_path;
+        let table = &cfg.table;
+        let pk = &cfg.pk;
+        let pk_ident = &self.pk_ident;
+        let lww_lookup_params = self.lww_lookup_params();
+        let protected_vars = self.protected_vars();
         let protected_idents: Vec<Ident> = cfg
             .protected
             .iter()
             .map(|p| Ident::new(p, Span::call_site()))
             .collect();
-        let protected_tys: Vec<&Type> = cfg
-            .protected
-            .iter()
-            .map(|p| {
-                &named
-                    .iter()
-                    .find(|f| f.ident.as_ref().is_some_and(|i| i == p))
-                    .expect("validated protected field")
-                    .ty
-            })
-            .collect();
+        let protected_tys = self.protected_tys()?;
         let protected_idx: Vec<syn::Index> =
             (0..cfg.protected.len()).map(syn::Index::from).collect();
         let lookup_where = cfg.unique.as_ref().map_or_else(
@@ -353,7 +445,7 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
             cfg.protected.join(", "),
             cfg.lww
         );
-        quote! {
+        Ok(quote! {
             let ( #( #protected_vars, )* ) = match conn
                 .query_row(#protected_sql, #lww_lookup_params, |r| {
                     ::std::result::Result::Ok(( #( r.get::<_, #protected_tys>(#protected_idx)?, )* ))
@@ -377,85 +469,132 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
                     "peer change to protected fields dropped",
                 );
             }
-        }
-    };
+        })
+    }
 
-    let verify_guard = cfg.verify.as_ref().map_or_else(
-        || quote! {},
-        |verify| {
-            quote! {
-                if !#verify(conn, row) {
-                    #crate_path::replicate_table::audit_reject(
-                        #table,
-                        &row.#pk_ident,
-                        "row failed verification",
-                    );
-                    continue;
+    fn verify_guard(&self) -> TokenStream2 {
+        let crate_path = &self.cfg.crate_path;
+        let table = &self.cfg.table;
+        let pk_ident = &self.pk_ident;
+        self.cfg.verify.as_ref().map_or_else(
+            || quote! {},
+            |verify| {
+                quote! {
+                    if !#verify(conn, row) {
+                        #crate_path::replicate_table::audit_reject(
+                            #table,
+                            &row.#pk_ident,
+                            "row failed verification",
+                        );
+                        continue;
+                    }
                 }
-            }
-        },
-    );
+            },
+        )
+    }
 
-    let expanded = quote! {
+    fn export_fn(&self) -> TokenStream2 {
+        let crate_path = &self.cfg.crate_path;
+        let ty = self.ty;
+        let select_sql = self.select_sql();
+        let field_idents = &self.field_idents;
+        let get_indices: Vec<syn::Index> = (0..field_idents.len()).map(syn::Index::from).collect();
+        quote! {
+            fn __replicate_export(
+                conn: &#crate_path::rusqlite::Connection,
+            ) -> #crate_path::anyhow::Result<#crate_path::serde_json::Value> {
+                let mut stmt = conn.prepare(#select_sql)?;
+                let rows = stmt.query_map([], |row| {
+                    ::std::result::Result::Ok(#ty {
+                        #( #field_idents: row.get(#get_indices)?, )*
+                    })
+                })?;
+                let all: ::std::vec::Vec<#ty> =
+                    rows.collect::<#crate_path::rusqlite::Result<::std::vec::Vec<_>>>()?;
+                ::std::result::Result::Ok(#crate_path::serde_json::to_value(all)?)
+            }
+        }
+    }
+
+    fn merge_fn(&self) -> syn::Result<TokenStream2> {
+        let crate_path = &self.cfg.crate_path;
+        let ty = self.ty;
+        let table = &self.cfg.table;
+        let pk_ident = &self.pk_ident;
+        let lww_ident = &self.lww_ident;
+        let lww_select_sql = self.lww_select_sql();
+        let lww_lookup_params = self.lww_lookup_params();
+        let insert_sql = self.insert_sql();
+        let param_exprs = self.param_exprs();
+        let verify_guard = self.verify_guard();
+        let poison_guard = self.poison_guard();
+        let protected_guard = self.protected_guard()?;
+        Ok(quote! {
+            fn __replicate_merge(
+                conn: &#crate_path::rusqlite::Connection,
+                rows: #crate_path::serde_json::Value,
+            ) -> #crate_path::anyhow::Result<usize> {
+                use #crate_path::rusqlite::OptionalExtension;
+                let rows: ::std::vec::Vec<#ty> = #crate_path::serde_json::from_value(rows)?;
+                let mut merged = 0usize;
+                for row in &rows {
+                    #verify_guard
+                    if let ::std::result::Result::Err(reason) =
+                        #crate_path::replicate_table::check_incoming_lww(&row.#lww_ident)
+                    {
+                        #crate_path::replicate_table::audit_reject(#table, &row.#pk_ident, reason);
+                        continue;
+                    }
+                    let existing: ::std::option::Option<::std::string::String> = conn
+                        .query_row(#lww_select_sql, #lww_lookup_params, |r| r.get(0))
+                        .optional()?;
+                    if let ::std::option::Option::Some(local) = &existing
+                        && !#crate_path::replicate_table::lww_str_is_newer(&row.#lww_ident, local)
+                    {
+                        continue;
+                    }
+                    #poison_guard
+                    #protected_guard
+                    match conn.execute(
+                        #insert_sql,
+                        #crate_path::rusqlite::params![ #( #param_exprs, )* ],
+                    ) {
+                        ::std::result::Result::Ok(_) => { merged += 1; }
+                        ::std::result::Result::Err(e) => {
+                            #crate_path::tracing::warn!(
+                                "[replicate] skipped one '{}' row (pk={:?}) — {}; other rows still merged",
+                                #table,
+                                row.#pk_ident,
+                                e
+                            );
+                        }
+                    }
+                }
+                ::std::result::Result::Ok(merged)
+            }
+        })
+    }
+}
+
+#[cfg(not(test))]
+fn expand_replicated(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let replication = ReplicationAttr::new(input)?;
+    let crate_path = &replication.cfg.crate_path;
+    let ty = replication.ty;
+    let table = &replication.cfg.table;
+    let export_fn = replication.export_fn();
+    let merge_fn = replication.merge_fn()?;
+    let peer_delete = replication.peer_delete();
+    let key_literals: Vec<&String> = ::std::iter::once(&replication.cfg.pk)
+        .chain(replication.cfg.unique.as_ref())
+        .collect();
+    Ok(quote! {
         const _: () = {
             #[allow(clippy::disallowed_types)]
             impl #ty {
-                fn __replicate_export(
-                    conn: &#crate_path::rusqlite::Connection,
-                ) -> #crate_path::anyhow::Result<#crate_path::serde_json::Value> {
-                    let mut stmt = conn.prepare(#select_sql)?;
-                    let rows = stmt.query_map([], |row| {
-                        ::std::result::Result::Ok(#ty {
-                            #( #field_idents: row.get(#get_indices)?, )*
-                        })
-                    })?;
-                    let all: ::std::vec::Vec<#ty> =
-                        rows.collect::<#crate_path::rusqlite::Result<::std::vec::Vec<_>>>()?;
-                    ::std::result::Result::Ok(#crate_path::serde_json::to_value(all)?)
-                }
+                #export_fn
 
-                fn __replicate_merge(
-                    conn: &#crate_path::rusqlite::Connection,
-                    rows: #crate_path::serde_json::Value,
-                ) -> #crate_path::anyhow::Result<usize> {
-                    use #crate_path::rusqlite::OptionalExtension;
-                    let rows: ::std::vec::Vec<#ty> = #crate_path::serde_json::from_value(rows)?;
-                    let mut merged = 0usize;
-                    for row in &rows {
-                        #verify_guard
-                        if let ::std::result::Result::Err(reason) =
-                            #crate_path::replicate_table::check_incoming_lww(&row.#lww_ident)
-                        {
-                            #crate_path::replicate_table::audit_reject(#table, &row.#pk_ident, reason);
-                            continue;
-                        }
-                        let existing: ::std::option::Option<::std::string::String> = conn
-                            .query_row(#lww_select_sql, #lww_lookup_params, |r| r.get(0))
-                            .optional()?;
-                        if let ::std::option::Option::Some(local) = &existing
-                            && !#crate_path::replicate_table::lww_str_is_newer(&row.#lww_ident, local)
-                        {
-                            continue;
-                        }
-                        #poison_guard
-                        #protected_guard
-                        match conn.execute(
-                            #insert_sql,
-                            #crate_path::rusqlite::params![ #( #param_exprs, )* ],
-                        ) {
-                            ::std::result::Result::Ok(_) => { merged += 1; }
-                            ::std::result::Result::Err(e) => {
-                                #crate_path::tracing::warn!(
-                                    "[replicate] skipped one '{}' row (pk={:?}) — {}; other rows still merged",
-                                    #table,
-                                    row.#pk_ident,
-                                    e
-                                );
-                            }
-                        }
-                    }
-                    ::std::result::Result::Ok(merged)
-                }
+                #merge_fn
             }
 
             #crate_path::inventory::submit! {
@@ -468,6 +607,5 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
                 }
             }
         };
-    };
-    Ok(expanded)
+    })
 }

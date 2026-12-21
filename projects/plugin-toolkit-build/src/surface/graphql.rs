@@ -6,8 +6,8 @@ use anyhow::{Context, Result, bail};
 use graphql_parser::query::{Definition, OperationDefinition};
 
 use crate::surface::common::{
-    GENERATED_HEADER, Markers, derive_list, has_serde_crate_attr, push_jsonschema_anchor,
-    tool_policy,
+    GENERATED_HEADER, Marker, Markers, ToolPolicy, derive_list, has_serde_crate_attr,
+    push_jsonschema_anchor, tool_policy,
 };
 
 /// GraphQL scalar type aliases `graphql_client` emits inside every operation
@@ -34,7 +34,6 @@ const PRIMITIVES: &[&str] = &[
 struct Op {
     /// Snake-case module name (`add_plugin`) — also the tool verb.
     module: String,
-    /// PascalCase marker struct implementing `GraphQLQuery` (`AddPlugin`).
     marker: String,
     /// `true` for `mutation` operations → `role = "admin"`.
     is_mutation: bool,
@@ -74,15 +73,15 @@ pub fn generate(out_dir: &Path, queries_dir: &Path, plugin_name: &str) -> Result
         else {
             continue;
         };
-        if markers.get(&marker).is_some_and(|m| m.no_tool) {
+        if markers.get(&marker).is_some_and(|m| m.no_tool()) {
             excluded += 1;
             continue;
         }
         let mod_qualifier = format!("{qualifier}::{module}");
         let Some(var_fields) = variables_fields(items, &qualifier, &mod_qualifier) else {
-            println!(
-                "cargo:warning=surface[{plugin_name}]: skipped `{module}` — unrenderable Variables shape"
-            );
+            crate::cargo_out::warning(format_args!(
+                "surface[{plugin_name}]: skipped `{module}` — unrenderable Variables shape"
+            ))?;
             continue;
         };
         anchored += anchor_module(items);
@@ -102,7 +101,7 @@ pub fn generate(out_dir: &Path, queries_dir: &Path, plugin_name: &str) -> Result
         .filter(|o| {
             markers
                 .get(&o.marker)
-                .is_some_and(|m| tool_policy(o.is_mutation, *m).1)
+                .is_some_and(|m| tool_policy(o.is_mutation, *m).data_mutation)
         })
         .count();
     let surface = emit_surface(&ops, &qualifier, plugin_name, &markers);
@@ -110,12 +109,12 @@ pub fn generate(out_dir: &Path, queries_dir: &Path, plugin_name: &str) -> Result
     std::fs::write(&surface_path, surface)
         .with_context(|| format!("write {}", surface_path.display()))?;
 
-    println!(
-        "cargo:warning=surface[{plugin_name}]: {} tool(s) emitted from {version}, \
+    crate::cargo_out::warning(format_args!(
+        "surface[{plugin_name}]: {} tool(s) emitted from {version}, \
          JsonSchema anchored on {anchored} type(s), {exception_hits} can_mutate opt-in(s), \
          {excluded} excluded",
         ops.len()
-    );
+    ))?;
     Ok(())
 }
 
@@ -131,7 +130,7 @@ pub(crate) fn operation_markers(queries_dir: &Path) -> Result<HashMap<String, Ma
         if p.extension().and_then(|e| e.to_str()) != Some("graphql") {
             continue;
         }
-        println!("cargo:rerun-if-changed={}", p.display());
+        crate::cargo_out::rerun_if_changed(&p)?;
         let text = std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?;
         let names = document_operation_names(&text).with_context(|| format!("{}", p.display()))?;
         for name in &names {
@@ -202,10 +201,10 @@ fn file_markers(text: &str) -> Result<Markers> {
             continue;
         };
         match name.split_whitespace().next().unwrap_or("") {
-            "user-callable" => m.user_callable = true,
-            "admin" => m.admin = true,
-            "no-tool" => m.no_tool = true,
-            "data-mutation" => m.data_mutation = true,
+            "user-callable" => m = m.with(Marker::UserCallable),
+            "admin" => m = m.with(Marker::Admin),
+            "no-tool" => m = m.with(Marker::NoTool),
+            "data-mutation" => m = m.with(Marker::DataMutation),
             _ => {}
         }
     }
@@ -219,13 +218,12 @@ fn file_markers(text: &str) -> Result<Markers> {
 fn newest_version(file: &syn2::File) -> Option<String> {
     file.items
         .iter()
-        .filter_map(|it| match it {
-            syn2::Item::Mod(m) => {
-                let id = m.ident.to_string();
-                (id.starts_with('v') && id[1..].starts_with(|c: char| c.is_ascii_digit()))
-                    .then_some(id)
-            }
-            _ => None,
+        .filter_map(|it| {
+            let syn2::Item::Mod(m) = it else { return None };
+            let id = m.ident.to_string();
+            id.strip_prefix('v')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+                .then_some(id)
         })
         .max()
 }
@@ -235,14 +233,23 @@ fn generated_items_mut<'a>(
     file: &'a mut syn2::File,
     version: &str,
 ) -> Option<&'a mut Vec<syn2::Item>> {
-    let ver_items = file.items.iter_mut().find_map(|it| match it {
-        syn2::Item::Mod(m) if m.ident == version => m.content.as_mut().map(|(_, i)| i),
-        _ => None,
-    })?;
-    ver_items.iter_mut().find_map(|it| match it {
-        syn2::Item::Mod(m) if m.ident == "generated" => m.content.as_mut().map(|(_, i)| i),
-        _ => None,
-    })
+    let ver_items = file
+        .items
+        .iter_mut()
+        .find_map(|it| module_items(it, version))?;
+    ver_items
+        .iter_mut()
+        .find_map(|it| module_items(it, "generated"))
+}
+
+fn module_items<'a>(item: &'a mut syn2::Item, name: &str) -> Option<&'a mut Vec<syn2::Item>> {
+    let syn2::Item::Mod(m) = item else {
+        return None;
+    };
+    if m.ident != name {
+        return None;
+    }
+    m.content.as_mut().map(|(_, i)| i)
 }
 
 /// Read an operation module's `OPERATION_NAME` (marker struct) and classify it
@@ -296,15 +303,18 @@ const fn op_name<'a>(o: &OperationDefinition<'a, &'a str>) -> Option<&'a str> {
 
 /// Value of a `pub const <name>: &str = "...";` item.
 fn const_str_value(items: &[syn2::Item], name: &str) -> Option<String> {
-    items.iter().find_map(|it| match it {
-        syn2::Item::Const(c) if c.ident == name => match &*c.expr {
-            syn2::Expr::Lit(syn2::ExprLit {
+    items.iter().find_map(|it| {
+        if let syn2::Item::Const(c) = it
+            && c.ident == name
+            && let syn2::Expr::Lit(syn2::ExprLit {
                 lit: syn2::Lit::Str(s),
                 ..
-            }) => Some(s.value()),
-            _ => None,
-        },
-        _ => None,
+            }) = &*c.expr
+        {
+            Some(s.value())
+        } else {
+            None
+        }
     })
 }
 
@@ -317,9 +327,14 @@ fn variables_fields(
     version_qualifier: &str,
     mod_qualifier: &str,
 ) -> Option<Vec<(String, String)>> {
-    let vars = items.iter().find_map(|it| match it {
-        syn2::Item::Struct(s) if s.ident == "Variables" => Some(s),
-        _ => None,
+    let vars = items.iter().find_map(|it| {
+        if let syn2::Item::Struct(s) = it
+            && s.ident == "Variables"
+        {
+            Some(s)
+        } else {
+            None
+        }
     })?;
     match &vars.fields {
         syn2::Fields::Unit => Some(vec![]),
@@ -346,7 +361,7 @@ fn render_type(ty: &syn2::Type, version_qualifier: &str, mod_qualifier: &str) ->
     if p.qself.is_some() || p.path.segments.len() != 1 {
         return None;
     }
-    let seg = &p.path.segments[0];
+    let seg = p.path.segments.first()?;
     if !matches!(seg.arguments, syn2::PathArguments::None) {
         return None;
     }
@@ -375,10 +390,12 @@ fn render_type(ty: &syn2::Type, version_qualifier: &str, mod_qualifier: &str) ->
 fn anchor_module(items: &mut [syn2::Item]) -> usize {
     let mut n = 0;
     for it in items.iter_mut() {
-        let attrs = match it {
-            syn2::Item::Struct(s) => &mut s.attrs,
-            syn2::Item::Enum(e) => &mut e.attrs,
-            _ => continue,
+        let attrs = if let syn2::Item::Struct(s) = it {
+            &mut s.attrs
+        } else if let syn2::Item::Enum(e) = it {
+            &mut e.attrs
+        } else {
+            continue;
         };
         let derives = derive_list(attrs);
         let has = |name: &str| derives.iter().any(|d| d == name);
@@ -460,7 +477,10 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
         format!("{mod_path}::Variables {{ {inits} }}")
     };
 
-    let (role, data_mutation) = tool_policy(*is_mutation, markers);
+    let ToolPolicy {
+        role,
+        data_mutation,
+    } = tool_policy(*is_mutation, markers);
     let role = if role.is_empty() {
         String::new()
     } else {
@@ -497,7 +517,7 @@ mod tests {
 
     #[test]
     fn marker_detected_various_spellings() {
-        let uc = |t: &str| file_markers(t).unwrap().user_callable;
+        let uc = |t: &str| file_markers(t).unwrap().user_callable();
         assert!(uc("# @orca:user-callable\nmutation X { y }"));
         assert!(uc("#   @Orca:User-Callable  (safe idempotent)\n"));
         assert!(uc("mutation X { y }\n#@orca:user-callable"));
@@ -512,12 +532,10 @@ mod tests {
                 .unwrap();
         assert_eq!(
             m,
-            Markers {
-                user_callable: false,
-                admin: true,
-                no_tool: true,
-                data_mutation: true,
-            }
+            Markers::default()
+                .with(Marker::Admin)
+                .with(Marker::NoTool)
+                .with(Marker::DataMutation)
         );
         assert_eq!(
             file_markers("# @orca:administrator").unwrap(),
@@ -530,14 +548,14 @@ mod tests {
         let text =
             "query X(\n  $a: String = \"\"\"\n# @orca:no-tool\n\"\"\"\n) { x }\n# @orca:admin\n";
         let m = file_markers(text).unwrap();
-        assert!(m.admin);
-        assert!(!m.no_tool);
+        assert!(m.admin());
+        assert!(!m.no_tool());
     }
 
     #[test]
     fn comment_triple_quote_does_not_open_block() {
         let m = file_markers("# \"\"\"\n# @orca:admin\nquery X { x }").unwrap();
-        assert!(m.admin);
+        assert!(m.admin());
     }
 
     #[test]
@@ -751,10 +769,10 @@ mod tests {
         );
         let n = anchor_module(&mut its);
         assert_eq!(n, 1);
-        let attrs = match &its[0] {
-            syn2::Item::Struct(s) => &s.attrs,
-            _ => unreachable!(),
+        let Some(syn2::Item::Struct(first)) = its.first() else {
+            panic!("expected a struct");
         };
+        let attrs = &first.attrs;
         let derives = derive_list(attrs);
         assert!(derives.iter().any(|d| d == "JsonSchema"));
         assert!(derives.iter().any(|d| d == "Deserialize"));
@@ -763,10 +781,10 @@ mod tests {
         // A hand-serde type (no `#[serde(crate)]`) gains only JsonSchema.
         let mut hand = items("pub enum E { A, B }");
         anchor_module(&mut hand);
-        let hattrs = match &hand[0] {
-            syn2::Item::Enum(e) => &e.attrs,
-            _ => unreachable!(),
+        let Some(syn2::Item::Enum(first_enum)) = hand.first() else {
+            panic!("expected an enum");
         };
+        let hattrs = &first_enum.attrs;
         let hderives = derive_list(hattrs);
         assert!(hderives.iter().any(|d| d == "JsonSchema"));
         assert!(!hderives.iter().any(|d| d == "Serialize"));
@@ -812,26 +830,29 @@ mod tests {
         assert!(out.contains("Variables { force: args.force }"));
     }
 
-    fn authorize(caller: &str, can_mutate: bool, is_mutation: bool, m: Markers) -> bool {
-        let (role, dm) = tool_policy(is_mutation, m);
+    fn authorize(caller: &str, can_mutate: bool, policy: ToolPolicy) -> bool {
+        let ToolPolicy {
+            role,
+            data_mutation: dm,
+        } = policy;
         let role = if role.is_empty() { "any" } else { role };
-        dispatch::tool_roles::authorize(caller, can_mutate, role, dm)
+        dispatch::tool_roles::authorize(
+            dispatch::tool_roles::CallerGrant::new(caller, can_mutate),
+            dispatch::tool_roles::ToolRequirement::new(role, dm),
+        )
     }
 
     #[test]
     fn emit_one_mutation_user_callable_stays_admin() {
         let o = op("add_plugin", "AddPlugin", true, vec![]);
-        let m = Markers {
-            user_callable: true,
-            ..Markers::default()
-        };
+        let m = Markers::default().with(Marker::UserCallable);
         let out = emit_one(&o, "crate::generated::v1", "unraid", m);
         assert!(out.contains("data_mutation = true"));
         assert!(out.contains("role = \"admin\""));
         assert!(!out.contains("role = \"read\""));
-        assert!(!authorize("read", false, true, m));
-        assert!(authorize("read", true, true, m));
-        assert!(authorize("admin", false, true, m));
+        assert!(!authorize("read", false, tool_policy(true, m)));
+        assert!(authorize("read", true, tool_policy(true, m)));
+        assert!(authorize("admin", false, tool_policy(true, m)));
     }
 
     #[test]
@@ -839,27 +860,30 @@ mod tests {
         for user_callable in [false, true] {
             for admin in [false, true] {
                 for data_mutation in [false, true] {
-                    let m = Markers {
-                        user_callable,
-                        admin,
-                        no_tool: false,
-                        data_mutation,
-                    };
-                    assert_eq!(tool_policy(true, m).0, "admin");
-                    assert!(!authorize("read", false, true, m));
+                    let m = [
+                        (user_callable, Marker::UserCallable),
+                        (admin, Marker::Admin),
+                        (data_mutation, Marker::DataMutation),
+                    ]
+                    .into_iter()
+                    .filter(|(on, _)| *on)
+                    .fold(Markers::default(), |set, (_, marker)| set.with(marker));
+                    assert_eq!(tool_policy(true, m).role, "admin");
+                    assert!(!authorize("read", false, tool_policy(true, m)));
                 }
             }
         }
-        assert!(!authorize("read", true, true, Markers::default()));
+        assert!(!authorize(
+            "read",
+            true,
+            tool_policy(true, Markers::default())
+        ));
     }
 
     #[test]
     fn emit_one_mutation_data_mutation_marker_opts_in() {
         let o = op("add_share", "AddShare", true, vec![]);
-        let m = Markers {
-            data_mutation: true,
-            ..Markers::default()
-        };
+        let m = Markers::default().with(Marker::DataMutation);
         let out = emit_one(&o, "crate::generated::v1", "unraid", m);
         assert!(out.contains("data_mutation = true"));
         assert!(out.contains("role = \"admin\""));
@@ -867,27 +891,22 @@ mod tests {
 
     #[test]
     fn emit_one_admin_marker_is_absolute() {
-        let admin = Markers {
-            admin: true,
-            ..Markers::default()
-        };
+        let admin = Markers::default().with(Marker::Admin);
         let q = op("api_keys", "ApiKeys", false, vec![]);
         let out = emit_one(&q, "crate::generated::v1", "unraid", admin);
         assert!(out.contains("role = \"admin\""));
         assert!(!out.contains("data_mutation"));
-        assert!(!authorize("read", true, false, admin));
+        assert!(!authorize("read", true, tool_policy(false, admin)));
 
-        let all = Markers {
-            admin: true,
-            user_callable: true,
-            data_mutation: true,
-            no_tool: false,
-        };
+        let all = Markers::default()
+            .with(Marker::Admin)
+            .with(Marker::UserCallable)
+            .with(Marker::DataMutation);
         let m = op("add_plugin", "AddPlugin", true, vec![]);
         let out = emit_one(&m, "crate::generated::v1", "unraid", all);
         assert!(out.contains("role = \"admin\""));
         assert!(!out.contains("data_mutation"));
-        assert!(!authorize("read", true, true, all));
+        assert!(!authorize("read", true, tool_policy(true, all)));
     }
 
     #[test]
@@ -937,8 +956,8 @@ mod tests {
             ("ignore.txt", "# @orca:admin\nmutation Nope { x }"),
         ])
         .unwrap();
-        assert!(set["AddPlugin"].user_callable);
-        assert!(set["Secrets"].no_tool);
+        assert!(set["AddPlugin"].user_callable());
+        assert!(set["Secrets"].no_tool());
         assert!(!set.contains_key("RemovePlugin"));
         assert!(!set.contains_key("Nope"));
     }

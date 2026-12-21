@@ -3,7 +3,7 @@
     reason = "untyped JSON at the plugin invoke boundary"
 )]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -142,7 +142,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TemplateKindProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn TemplateKindProvider>) {
-    let mut g = GLOBAL.write().expect("template_kind registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -154,12 +154,12 @@ pub fn register_provider(provider: Arc<dyn TemplateKindProvider>) {
 pub fn providers() -> Vec<Arc<dyn TemplateKindProvider>> {
     GLOBAL
         .read()
-        .expect("template_kind registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("template_kind registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -713,8 +713,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn template_kind_proxy_sends_every_op_on_the_wire() {
-        let calls: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
         let rec = Arc::clone(&calls);
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| {
             rec.lock().unwrap().push((op.to_owned(), args));

@@ -20,7 +20,7 @@ use crate::autofs::{self, PrivilegedOp, run_privileged};
 use crate::mount_exec::MountReq;
 use crate::source_election::{self, Election};
 use crate::{mounts, replication, shares};
-use notifications::dismissable::{Fix, RaiseInput, Severity, State};
+use notifications::dismissable::{RaiseInput, Severity, State};
 use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::{
     MountHealth, RemountAggression, RemountPolicy, SourceProbe, probe_source, probe_source_nfs,
@@ -42,9 +42,6 @@ const NOTIFY_SOURCE: &str = "remediation:storage.converge";
 pub const INTERVAL_SECS: u64 = 30;
 /// Per-target liveness-probe timeout — a live NFS `stat` answers in ms.
 pub const PROBE_TIMEOUT_SECS: u64 = 5;
-/// Consecutive stale probes before a mounted target is remounted. The blip
-/// filter: a single stale probe is usually a briefly-slow server, not a dead
-/// one. A *missing* mount is not gated — it is mounted immediately.
 pub const CONFIRM_TICKS: u32 = 2;
 
 /// Ticks a `(target, source)` pair whose mount failed is passed over by election.
@@ -94,10 +91,6 @@ pub enum Action {
     Unmount { target: String },
 }
 
-/// Resolve the mount placements assigned to `this_host`, each joined to its
-/// share. A placement whose share is missing or is disabled is skipped (it can't
-/// be materialized). Shares are keyed by their uuidv7 `id`, which the placement
-/// references via `share_id`.
 pub fn desired_for_host(this_host: &str) -> anyhow::Result<Vec<DesiredMount>> {
     let by_id: HashMap<String, shares::EndpointRow> = shares::endpoint_db::list()?
         .into_iter()
@@ -147,12 +140,6 @@ pub fn desired_for_host(this_host: &str) -> anyhow::Result<Vec<DesiredMount>> {
     Ok(out)
 }
 
-/// Resolve the guest-targeted mount placements for `this_host`, each joined to its
-/// share and rendered to a [`GuestMountSpec`](plugin_toolkit::storage::GuestMountSpec)
-/// — the counterpart to [`desired_for_host`] for placements whose `guest` is set.
-/// The host's convergence loop hands these to the registered
-/// [`GuestMountApplier`](plugin_toolkit::storage::GuestMountApplier) instead of
-/// mounting them on the host filesystem.
 pub fn desired_guest_mounts_for_host(
     this_host: &str,
 ) -> anyhow::Result<Vec<plugin_toolkit::storage::GuestMountSpec>> {
@@ -196,11 +183,7 @@ pub fn desired_guest_mounts_for_host(
     Ok(out)
 }
 
-/// Render one [`Route`] back to the mount source string its `fstype` expects.
-/// The fold-in inverse: an NFS `host:/export` source is `value = host`,
-/// `path = "/export"` → `host:/export`; an SMB `//server/share` is
-/// `value = server`, `path = "/share"` → `//server/share`. A route with no
-/// `path` degrades to the bare `value` (a source that is already whole).
+#[must_use]
 pub fn source_of_route(fstype: &str, route: &Route) -> String {
     match route.path.as_deref() {
         Some(path) if fstype.starts_with("nfs") => format!("{}:{}", route.value, path),
@@ -227,31 +210,17 @@ enum Presence {
 /// absent from it, the target is Missing even if `probe_health` returned
 /// `MountHealth::Ok` — a bare mountpoint dir with nothing mounted through it `stat`s
 /// clean and reads as `Ok`, the false positive that made convergence a no-op.
-fn classify(absent_from_table: bool, health: MountHealth) -> Presence {
+const fn classify(absent_from_table: bool, health: MountHealth) -> Presence {
     if absent_from_table {
         return Presence::Missing;
     }
     match health {
-        MountHealth::Ok => Presence::Healthy,
-        MountHealth::Missing => Presence::Missing,
+        MountHealth::Missing | MountHealth::Unknown => Presence::Missing,
         MountHealth::Stale | MountHealth::Timeout | MountHealth::Error => Presence::Stale,
-        // Present and live, only writes are denied (server-side perm drift). A
-        // remount cannot fix that, so converge must leave it mounted — the fix
-        // is a server-side chmod/chown, surfaced via the reported WriteDenied
-        // health, not by re-mounting here.
-        MountHealth::WriteDenied => Presence::Healthy,
-        // The convergence loop probes its own placements and never yields
-        // Unknown (that is a read-layer value for an unreached peer); treat it
-        // as unobserved-and-absent so a defensive path re-mounts rather than
-        // assuming health.
-        MountHealth::Unknown => Presence::Missing,
+        MountHealth::Ok | MountHealth::WriteDenied => Presence::Healthy,
     }
 }
 
-/// The election + placement signals `plan` needs to decide a **failover /
-/// fail-back swap** for a mount that is currently healthy but on the wrong
-/// source. Built by the tick from the (confirmed) election result and the kernel
-/// mount table; empty for a target with no evaluated election.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FailoverSignal {
     /// The election over the *enabled* (non-held) sources for this target.
@@ -300,21 +269,16 @@ async fn replication_health_by_target(desired: &[DesiredMount]) -> HashMap<Strin
         let healthy = if let Some(cached) = resolved.get(rep_id) {
             *cached
         } else {
-            let h = match by_id.get(rep_id) {
-                Some(rel) => {
-                    let members: Vec<String> = rel.routes.iter().map(|r| r.value.clone()).collect();
-                    resolve_replication_status(&rel.provider, &rel.folder, &members)
-                        .await
-                        .map(|s| s.healthy)
-                }
-                None => {
-                    // A dangling ref (relationship deleted out from under the
-                    // share) is unknown → hold, and surface it.
-                    warn!(
-                        "replication: share references unknown relationship `{rep_id}`; failover gate holds"
-                    );
-                    None
-                }
+            let h = if let Some(rel) = by_id.get(rep_id) {
+                let members: Vec<String> = rel.routes.iter().map(|r| r.value.clone()).collect();
+                resolve_replication_status(&rel.provider, &rel.folder, &members)
+                    .await
+                    .map(|s| s.healthy)
+            } else {
+                warn!(
+                    "replication: share references unknown relationship `{rep_id}`; failover gate holds"
+                );
+                None
             };
             resolved.insert(rep_id.to_owned(), h);
             h
@@ -466,22 +430,20 @@ fn norm_source(s: &str) -> String {
         p.trim_end_matches('/')
     }
     if let Some(rest) = s.strip_prefix("//") {
-        // SMB `//server/share…`
-        match rest.split_once('/') {
+        return match rest.split_once('/') {
             Some((host, path)) => format!("//{}/{}", host.to_ascii_lowercase(), trim(path)),
             None => format!("//{}", rest.to_ascii_lowercase()),
-        }
-    } else if s.starts_with('[')
+        };
+    }
+    if s.starts_with('[')
         && let Some((host, path)) = s.split_once("]:")
     {
-        // NFS `[v6addr]:/export` — the address itself contains ':'.
-        format!("{}]:{}", host.to_ascii_lowercase(), trim(path))
-    } else if let Some((host, path)) = s.split_once(':') {
-        // NFS `host:/export`
-        format!("{}:{}", host.to_ascii_lowercase(), trim(path))
-    } else {
-        trim(&s.to_ascii_lowercase()).to_owned()
+        return format!("{}]:{}", host.to_ascii_lowercase(), trim(path));
     }
+    if let Some((host, path)) = s.split_once(':') {
+        return format!("{}:{}", host.to_ascii_lowercase(), trim(path));
+    }
+    trim(&s.to_ascii_lowercase()).to_owned()
 }
 
 /// Whether two mount source strings name the same server+export, tolerating the
@@ -532,31 +494,13 @@ fn drift_action(
     DriftDecision::Remount
 }
 
-/// Decide the convergence actions. Pure: given the desired mounts for this host,
-/// the set of targets currently mounted at all, the subset that are mounted
-/// **and healthy**, and the per-target failover signals, return the
-/// mount/unmount actions that make reality match.
-///
-/// - desired, not mounted             → Mount
-/// - desired, mounted but stale        → Unmount then Mount (remount, fail forward)
-/// - desired, mounted, healthy, wrong source (per policy) → Unmount then Mount (swap)
-/// - desired, mounted, healthy, right source, options drifted → Unmount then Mount (re-option)
-/// - desired, mounted and healthy on the elected source   → nothing
-/// - mounted but no longer desired     → Unmount (removed placement)
-///
-/// The `option_drift` set is the targets the tick already cleared for an
-/// option-drift remount (drift detected, on the elected source, and either idle
-/// or Force — the Safe/busy defer is applied by the tick before this set is
-/// built, so `plan` just materializes the remount).
-///
-/// Ordering matters: the remount Unmount precedes its Mount, and stray-target
-/// Unmounts come last, so the applier can run the vector top-to-bottom.
-pub fn plan(
+#[must_use]
+pub fn plan<S: std::hash::BuildHasher>(
     desired: &[DesiredMount],
-    mounted_any: &HashSet<String>,
-    mounted_healthy: &HashSet<String>,
-    failover: &HashMap<String, FailoverSignal>,
-    option_drift: &HashSet<String>,
+    mounted_any: &HashSet<String, S>,
+    mounted_healthy: &HashSet<String, S>,
+    failover: &HashMap<String, FailoverSignal, S>,
+    option_drift: &HashSet<String, S>,
 ) -> Vec<Action> {
     let desired_targets: HashSet<&str> = desired.iter().map(|d| d.target.as_str()).collect();
     let mut actions = Vec::new();
@@ -837,9 +781,7 @@ fn retain_owned_unmounts(actions: Vec<Action>, ledger: &Ledger) -> Vec<Action> {
         .collect()
 }
 
-/// Build the [`MountReq`] for a desired target from an elected live `source` and
-/// an already-resolved optional secret-file (the owning backend produced its
-/// `contents`; core writes it 0600 before mounting).
+#[must_use]
 pub fn mount_req(
     d: &DesiredMount,
     source: &str,
@@ -974,7 +916,7 @@ async fn sync_secret_files(
     let Some(writes) = ({
         let written = written_secret_files()
             .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         secret_file_sync(&files, keep, &written)
     }) else {
         return;
@@ -989,7 +931,7 @@ async fn sync_secret_files(
     }
     let mut written = written_secret_files()
         .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     written.retain(|p, _| keep.contains(p));
     for sf in writes.iter().filter(|sf| r.changed.contains(&sf.path)) {
         info!("[converge] wrote managed secret-file {}", sf.path);
@@ -1004,16 +946,15 @@ async fn sync_secret_files(
 /// → `server`, `host:/export` → `host`). Used to aim the NFS RPC-NULL probe,
 /// which needs only the host (it dials port 2049 itself).
 fn host_of_source(source: &str) -> Option<String> {
-    if let Some(rest) = source.strip_prefix("//") {
-        let authority = rest.split('/').next().unwrap_or("");
-        let host = authority.rsplit('@').next().unwrap_or("").trim();
-        (!host.is_empty()).then(|| host.to_owned())
-    } else if let Some((host, _)) = source.split_once(':') {
-        let host = host.trim();
-        (!host.is_empty()).then(|| host.to_owned())
-    } else {
-        None
+    let host = match source.strip_prefix("//") {
+        Some(rest) => {
+            let authority = rest.split('/').next().unwrap_or("");
+            authority.rsplit('@').next().unwrap_or("")
+        }
+        None => source.split_once(':')?.0,
     }
+    .trim();
+    (!host.is_empty()).then(|| host.to_owned())
 }
 
 /// One transport-liveness probe of a source, resolving [`SourceProbe::Auto`]
@@ -1024,12 +965,11 @@ async fn probe_live(source: &str, fstype: &str, probe: SourceProbe, timeout: Dur
     let resolved = probe.resolve(fstype);
     let (src, fst) = (source.to_owned(), fstype.to_owned());
     tokio::task::spawn_blocking(move || match resolved {
-        SourceProbe::Nfs => match host_of_source(&src) {
-            Some(host) => probe_source_nfs(&host, timeout),
-            None => false,
-        },
+        SourceProbe::Nfs => {
+            host_of_source(&src).is_some_and(|host| probe_source_nfs(&host, timeout))
+        }
         // `Tcp` (and `Auto`, already resolved above to Tcp for non-nfs).
-        _ => probe_source(&src, &fst, timeout),
+        SourceProbe::Tcp | SourceProbe::Auto => probe_source(&src, &fst, timeout),
     })
     .await
     .unwrap_or(false)
@@ -1124,6 +1064,7 @@ fn elected_source(election: &Election) -> Option<String> {
 
 /// Spawn the per-host convergence loop. Returns the periodic handle the daemon
 /// leaks for the process lifetime (scheduler convention).
+#[must_use]
 pub fn spawn() -> JoinHandle<()> {
     // Per-target consecutive-stale counters (the confirm-ticks blip filter),
     // shared across ticks.
@@ -1135,7 +1076,7 @@ pub fn spawn() -> JoinHandle<()> {
             interval: Duration::from_secs(INTERVAL_SECS),
         },
         periodic::boxed(move || {
-            let counters = counters.clone();
+            let counters = Arc::clone(&counters);
             async move { tick(&counters).await }
         }),
     )
@@ -1147,53 +1088,68 @@ pub fn spawn() -> JoinHandle<()> {
 /// orphans (removed placements). Only ever unmounts a target in the ownership
 /// ledger whose live source still matches; a mount orca neither performed nor
 /// source-verified adopted is never touched.
-async fn tick(counters: &Mutex<HashMap<String, u32>>) -> anyhow::Result<()> {
-    let this_host = host_identity::machine_id();
-    let desired = desired_for_host(this_host)?;
-    let desired_targets: HashSet<String> = desired.iter().map(|d| d.target.clone()).collect();
-    let secret_files = resolve_secret_files(&desired).await;
-    let secret_keep = secret_file_keep(&desired, &secret_files);
-    let timeout = Duration::from_secs(PROBE_TIMEOUT_SECS);
+type Counters = Mutex<HashMap<String, u32>>;
+type ConfirmedSwap = (String, Election, Option<String>);
 
-    // The kernel mount table, read once: maps each desired target to the source
-    // it is currently mounted from (`active`) so election can classify a
-    // fail-back / degrade transition without a second probe, and to the live `-o`
-    // option tokens the kernel reports so option-drift can be detected without a
-    // second read.
-    let mount_table = plugin_toolkit::storage::mount_table().unwrap_or_default();
-    // Count entries per mountpoint BEFORE collapsing to the by-target maps: >1
-    // means the target is stacked (an anomaly the write path blocks but a
-    // reconcile must tolerate + surface). Surfaced per-target as `multi_mounted`.
-    let mut mount_count_by_target: HashMap<String, usize> = HashMap::new();
-    for e in &mount_table {
-        *mount_count_by_target
-            .entry(e.mountpoint.clone())
-            .or_insert(0) += 1;
+fn lock_counters(
+    counters: &Counters,
+) -> anyhow::Result<std::sync::MutexGuard<'_, HashMap<String, u32>>> {
+    counters
+        .lock()
+        .map_err(|_| anyhow::anyhow!("converge counters poisoned"))
+}
+
+struct TableView {
+    count_by_target: HashMap<String, usize>,
+    fstype_by_norm: HashMap<String, String>,
+    active_by_target: HashMap<String, String>,
+    live_options_by_target: HashMap<String, Vec<String>>,
+}
+
+impl TableView {
+    fn read() -> Self {
+        let mount_table = plugin_toolkit::storage::mount_table().unwrap_or_default();
+        let mut count_by_target: HashMap<String, usize> = HashMap::new();
+        for e in &mount_table {
+            *count_by_target.entry(e.mountpoint.clone()).or_insert(0) += 1;
+        }
+        let fstype_by_norm = mount_table
+            .iter()
+            .map(|e| (norm_target(&e.mountpoint), e.fstype.clone()))
+            .collect();
+        let active_by_target = mount_table
+            .iter()
+            .map(|e| (e.mountpoint.clone(), e.source.clone()))
+            .collect();
+        let live_options_by_target = mount_table
+            .into_iter()
+            .map(|e| (e.mountpoint, e.options))
+            .collect();
+        Self {
+            count_by_target,
+            fstype_by_norm,
+            active_by_target,
+            live_options_by_target,
+        }
     }
-    let fstype_by_norm: HashMap<String, String> = mount_table
-        .iter()
-        .map(|e| (norm_target(&e.mountpoint), e.fstype.clone()))
-        .collect();
-    let active_by_target: HashMap<String, String> = mount_table
-        .iter()
-        .map(|e| (e.mountpoint.clone(), e.source.clone()))
-        .collect();
-    let live_options_by_target: HashMap<String, Vec<String>> = mount_table
-        .into_iter()
-        .map(|e| (e.mountpoint, e.options))
-        .collect();
 
-    // No lock needed: `periodic::spawn` awaits each tick before the next, and
-    // this loop is the ledger's only writer.
-    let mut ledger = load_ledger();
+    fn active_by_norm(&self) -> HashMap<String, &str> {
+        self.active_by_target
+            .iter()
+            .map(|(t, s)| (norm_target(t), s.as_str()))
+            .collect()
+    }
 
-    // Removal reconcile: an owned target no longer desired is released only if
-    // the live source matches the recorded one.
-    let active_by_norm: HashMap<String, &str> = active_by_target
-        .iter()
-        .map(|(t, s)| (norm_target(t), s.as_str()))
-        .collect();
-    for (t, n) in &mount_count_by_target {
+    fn active_options_by_target(&self) -> HashMap<String, String> {
+        self.live_options_by_target
+            .iter()
+            .map(|(t, opts)| (t.clone(), opts.join(",")))
+            .collect()
+    }
+}
+
+fn warn_stacked_owned(count_by_target: &HashMap<String, usize>, ledger: &Ledger) {
+    for (t, n) in count_by_target {
         let t = norm_target(t);
         if *n > 1 && ledger.contains_key(&t) {
             warn!(
@@ -1202,8 +1158,15 @@ async fn tick(counters: &Mutex<HashMap<String, u32>>) -> anyhow::Result<()> {
             );
         }
     }
-    let mut orphan_unmounts: Vec<String> = Vec::new();
-    for t in orphan_targets(&ledger, &desired_targets) {
+}
+
+fn release_orphans(
+    ledger: &mut Ledger,
+    desired_targets: &HashSet<String>,
+    active_by_norm: &HashMap<String, &str>,
+) -> Vec<String> {
+    let mut orphan_unmounts = Vec::new();
+    for t in orphan_targets(ledger, desired_targets) {
         let recorded = ledger.get(&t).cloned().unwrap_or_default();
         match orphan_action(&recorded, active_by_norm.get(&t).copied()) {
             OrphanAction::Unmount => orphan_unmounts.push(t),
@@ -1219,150 +1182,208 @@ async fn tick(counters: &Mutex<HashMap<String, u32>>) -> anyhow::Result<()> {
             }
         }
     }
+    orphan_unmounts
+}
 
-    // Probe each desired target: mounted+Ok, mounted+stale, or missing. Record
-    // the classification as a stored `MountHealth` (written to the row at tick end so
-    // `storage.mount.detail` reports it without a live probe).
-    let mut mounted_any: HashSet<String> = HashSet::new();
-    let mut healthy: HashSet<String> = HashSet::new();
-    let mut stale_now: HashSet<String> = HashSet::new();
-    let mut health_by_target: HashMap<String, MountHealth> = HashMap::new();
-    for d in &desired {
-        // Cross-check the kernel mount table FIRST: a bare mountpoint dir that
-        // exists with nothing mounted through it `stat`s clean, so `probe_health`
-        // returns `MountHealth::Ok` and an unmounted target would be misread as healthy
-        // — leaving `plan()` with nothing to do and the placement never mounted.
-        // Absence from `/proc/mounts` is the only reliable "not mounted" signal.
+#[derive(Default)]
+struct Presences {
+    mounted_any: HashSet<String>,
+    healthy: HashSet<String>,
+    stale_now: HashSet<String>,
+    health_by_target: HashMap<String, MountHealth>,
+}
+
+async fn probe_presence(desired: &[DesiredMount], timeout: Duration) -> Presences {
+    let mut out = Presences::default();
+    for d in desired {
         let absent = autofs::target_has_no_mount(&d.target).await;
         let health = autofs::probe(&d.target, timeout).await;
-        match classify(absent, health) {
-            Presence::Missing => {
-                health_by_target.insert(d.target.clone(), MountHealth::Missing);
-            }
+        let recorded = match classify(absent, health) {
+            Presence::Missing => MountHealth::Missing,
             Presence::Healthy => {
-                mounted_any.insert(d.target.clone());
-                healthy.insert(d.target.clone());
-                health_by_target.insert(d.target.clone(), MountHealth::Ok);
+                out.mounted_any.insert(d.target.clone());
+                out.healthy.insert(d.target.clone());
+                MountHealth::Ok
             }
             Presence::Stale => {
-                mounted_any.insert(d.target.clone());
-                stale_now.insert(d.target.clone());
-                health_by_target.insert(d.target.clone(), MountHealth::Stale);
+                out.mounted_any.insert(d.target.clone());
+                out.stale_now.insert(d.target.clone());
+                MountHealth::Stale
             }
+        };
+        out.health_by_target.insert(d.target.clone(), recorded);
+    }
+    out
+}
+
+fn confirm_stale(
+    counters: &Counters,
+    desired: &[DesiredMount],
+    stale_now: &HashSet<String>,
+) -> anyhow::Result<HashSet<String>> {
+    Ok(tick_stale_counters(
+        &mut *lock_counters(counters)?,
+        desired,
+        stale_now,
+    ))
+}
+
+fn tick_stale_counters(
+    c: &mut HashMap<String, u32>,
+    desired: &[DesiredMount],
+    stale_now: &HashSet<String>,
+) -> HashSet<String> {
+    c.retain(|t, _| keep_stale_counter_key(t, desired));
+    let mut confirmed = HashSet::new();
+    for d in desired {
+        if !stale_now.contains(&d.target) {
+            c.remove(&d.target);
+            continue;
+        }
+        let n = c.entry(d.target.clone()).or_insert(0);
+        *n += 1;
+        if *n >= CONFIRM_TICKS {
+            confirmed.insert(d.target.clone());
+            *n = 0;
         }
     }
+    confirmed
+}
 
-    // Confirm-ticks: advance per-target stale streaks; only a target stale for
-    // CONFIRM_TICKS consecutive ticks is remounted. A stale-but-unconfirmed
-    // target is kept in `healthy` so `plan` leaves it alone this tick.
-    let confirmed_stale = {
-        let mut c = counters.lock().expect("converge counters poisoned");
-        // Prune only THIS streak's own (bare-target) keys for gone placements.
-        // The failover streak shares this map under a `failover:` prefix and is
-        // pruned by its own retain below; evicting those keys here would reset the
-        // failover confirm streak every tick, so a healthy mount on a held/drained
-        // source could never accrue `confirm_ticks` and would never swap off it.
-        c.retain(|t, _| keep_stale_counter_key(t, &desired));
-        let mut confirmed = HashSet::new();
-        for d in &desired {
-            if stale_now.contains(&d.target) {
-                let n = c.entry(d.target.clone()).or_insert(0);
-                *n += 1;
-                if *n >= CONFIRM_TICKS {
-                    confirmed.insert(d.target.clone());
-                    *n = 0; // reset so a still-down mount re-confirms
-                }
-            } else {
-                c.remove(&d.target);
-            }
+fn backoff_by_target(
+    counters: &Counters,
+    desired: &[DesiredMount],
+) -> anyhow::Result<HashMap<String, HashSet<String>>> {
+    let mut c = lock_counters(counters)?;
+    tick_mountfail_backoff(&mut c, desired);
+    Ok(desired
+        .iter()
+        .map(|d| (d.target.clone(), backed_off_sources(&c, d)))
+        .collect())
+}
+
+struct Elections {
+    by_target: HashMap<String, Election>,
+    backed_off: HashMap<String, HashSet<String>>,
+    timeout: Duration,
+}
+
+impl Elections {
+    async fn run(
+        desired: &[DesiredMount],
+        backed_off: HashMap<String, HashSet<String>>,
+        timeout: Duration,
+    ) -> Self {
+        let mut out = Self {
+            by_target: HashMap::new(),
+            backed_off,
+            timeout,
+        };
+        for d in desired {
+            let e = out.elect_fresh(d).await;
+            out.by_target.insert(d.target.clone(), e);
         }
-        confirmed
-    };
-    for d in &desired {
-        if stale_now.contains(&d.target) && !confirmed_stale.contains(&d.target) {
-            healthy.insert(d.target.clone()); // ride out the blip
-        }
+        out
     }
 
-    // Election pass: elect a live source per desired mount using the policy's
-    // resolved probe (RPC-NULL for nfs, so a hung primary with TCP up is NOT
-    // elected). Reused below both for the failover swap decision and to source
-    // the actual mount, so each source is probed once per tick.
-    let backed_off_by_target: HashMap<String, HashSet<String>> = {
-        let mut c = counters.lock().expect("converge counters poisoned");
-        tick_mountfail_backoff(&mut c, &desired);
-        desired
-            .iter()
-            .map(|d| (d.target.clone(), backed_off_sources(&c, d)))
-            .collect()
-    };
-    let no_backoff = HashSet::new();
-    let mut elected_by_target: HashMap<String, Election> = HashMap::new();
-    for d in &desired {
-        let e = elect(
+    async fn elect_fresh(&self, d: &DesiredMount) -> Election {
+        let none = HashSet::new();
+        elect(
             &d.sources,
-            backed_off_by_target.get(&d.target).unwrap_or(&no_backoff),
+            self.backed_off.get(&d.target).unwrap_or(&none),
             &d.fstype,
             d.remount_policy.failover.probe,
-            timeout,
+            self.timeout,
         )
-        .await;
-        elected_by_target.insert(d.target.clone(), e);
+        .await
     }
 
-    // Failover signals for HEALTHY mounts on the wrong source. Confirm-gated with
-    // the same counters map (namespaced `failover:`) so a single-tick election
-    // blip never force-swaps a live mount; only a target whose swap-worthy
-    // transition persists `confirm_ticks` is fed to `plan`.
-    let mut failover: HashMap<String, FailoverSignal> = HashMap::new();
-    // Observe replication health BEFORE the lock (the resolve is async; the
-    // counters lock forbids an await). Feeds both the dry candidacy check and the
-    // real signal so a replication-gated share never even enters the confirm
-    // streak while its relationship is unconfirmed.
-    let repl_health = replication_health_by_target(&desired).await;
-    // Phase 1: under the lock (no await), advance the confirm streaks and collect
-    // the targets whose swap-worthy transition has persisted `confirm_ticks`.
-    let confirmed_swaps: Vec<(String, Election, Option<String>)> = {
-        let mut c = counters.lock().expect("converge counters poisoned");
-        c.retain(|k, _| {
-            k.strip_prefix("failover:")
-                .map(|t| desired.iter().any(|d| d.target == t))
-                .unwrap_or(true)
-        });
-        let mut confirmed = Vec::new();
-        for d in &desired {
-            let key = format!("failover:{}", d.target);
-            if !healthy.contains(&d.target) {
-                c.remove(&key);
-                continue;
-            }
-            let election = elected_by_target
-                .get(&d.target)
-                .cloned()
-                .unwrap_or(Election::Empty);
-            let active = active_by_target.get(&d.target).cloned();
-            // A cheap dry-run signal (busy=false) tells us if this transition is
-            // even a swap candidate before we pay for the `fuser` busy probe.
-            let dry = FailoverSignal {
-                elected: election.clone(),
-                active: active.clone(),
-                busy: false,
-                replication_healthy: repl_health.get(&d.target).copied().flatten(),
-            };
-            if should_swap(d, &dry) {
-                let n = c.entry(key.clone()).or_insert(0);
-                *n += 1;
-                if *n >= d.remount_policy.failover.confirm_ticks.max(1) {
-                    *n = 0;
-                    confirmed.push((d.target.clone(), election, active));
-                }
-            } else {
-                c.remove(&key);
-            }
+    async fn source_for(&self, d: &DesiredMount) -> Option<String> {
+        match self.by_target.get(d.target.as_str()) {
+            Some(e) => elected_source(e),
+            None => elected_source(&self.elect_fresh(d).await),
         }
-        confirmed
+    }
+}
+
+struct SwapContext<'a> {
+    healthy: &'a HashSet<String>,
+    elections: &'a Elections,
+    active_by_target: &'a HashMap<String, String>,
+    repl_health: &'a HashMap<String, Option<bool>>,
+}
+
+fn confirm_swaps(
+    counters: &Counters,
+    desired: &[DesiredMount],
+    cx: &SwapContext<'_>,
+) -> anyhow::Result<Vec<ConfirmedSwap>> {
+    Ok(tick_swap_counters(
+        &mut *lock_counters(counters)?,
+        desired,
+        cx,
+    ))
+}
+
+fn tick_swap_counters(
+    c: &mut HashMap<String, u32>,
+    desired: &[DesiredMount],
+    cx: &SwapContext<'_>,
+) -> Vec<ConfirmedSwap> {
+    c.retain(|k, _| {
+        k.strip_prefix("failover:")
+            .is_none_or(|t| desired.iter().any(|d| d.target == t))
+    });
+    let mut confirmed = Vec::new();
+    for d in desired {
+        let key = format!("failover:{}", d.target);
+        if !cx.healthy.contains(&d.target) {
+            c.remove(&key);
+            continue;
+        }
+        let election = cx
+            .elections
+            .by_target
+            .get(&d.target)
+            .cloned()
+            .unwrap_or(Election::Empty);
+        let active = cx.active_by_target.get(&d.target).cloned();
+        let dry = FailoverSignal {
+            elected: election.clone(),
+            active: active.clone(),
+            busy: false,
+            replication_healthy: cx.repl_health.get(&d.target).copied().flatten(),
+        };
+        if !should_swap(d, &dry) {
+            c.remove(&key);
+            continue;
+        }
+        let n = c.entry(key).or_insert(0);
+        *n += 1;
+        if *n >= d.remount_policy.failover.confirm_ticks.max(1) {
+            *n = 0;
+            confirmed.push((d.target.clone(), election, active));
+        }
+    }
+    confirmed
+}
+
+async fn failover_signals(
+    counters: &Counters,
+    desired: &[DesiredMount],
+    healthy: &HashSet<String>,
+    elections: &Elections,
+    active_by_target: &HashMap<String, String>,
+) -> anyhow::Result<HashMap<String, FailoverSignal>> {
+    let repl_health = replication_health_by_target(desired).await;
+    let cx = SwapContext {
+        healthy,
+        elections,
+        active_by_target,
+        repl_health: &repl_health,
     };
-    // Phase 2: the `fuser` busy probe (async) runs with the lock released.
+    let confirmed_swaps = confirm_swaps(counters, desired, &cx)?;
+    let mut failover = HashMap::new();
     for (target, election, active) in confirmed_swaps {
         let busy = autofs::is_busy(&target).await;
         let replication_healthy = repl_health.get(&target).copied().flatten();
@@ -1376,338 +1397,439 @@ async fn tick(counters: &Mutex<HashMap<String, u32>>) -> anyhow::Result<()> {
             },
         );
     }
+    Ok(failover)
+}
 
-    // Option-drift detection for HEALTHY mounts already sitting on their elected
-    // source. The share's rendered options changed (e.g. `hard`→`soft`) but the
-    // live mount still carries the old options. `drift_by_target` records the raw
-    // divergence for EVERY genuinely-Ok target (so `storage.mount.list/detail`
-    // shows it even when a busy Safe mount is deferred); `option_drift_remount`
-    // is the subset actually scheduled to remount this tick.
-    let mut drift_by_target: HashMap<String, bool> = HashMap::new();
-    let mut option_drift_remount: HashSet<String> = HashSet::new();
-    for d in &desired {
-        // Only a genuinely-Ok mount is a drift candidate — never a stale-blip
-        // rider kept in `healthy` to ride out a single stale probe.
-        if health_by_target.get(&d.target) != Some(&MountHealth::Ok) {
+#[derive(Default)]
+struct DriftScan {
+    by_target: HashMap<String, bool>,
+    remount: HashSet<String>,
+}
+
+struct DriftInputs<'a> {
+    health_by_target: &'a HashMap<String, MountHealth>,
+    table: &'a TableView,
+    failover: &'a HashMap<String, FailoverSignal>,
+    elections: &'a Elections,
+}
+
+async fn scan_option_drift(desired: &[DesiredMount], inputs: &DriftInputs<'_>) -> DriftScan {
+    let mut out = DriftScan::default();
+    for d in desired {
+        if inputs.health_by_target.get(&d.target) != Some(&MountHealth::Ok) {
             continue;
         }
-        let Some(live) = live_options_by_target.get(&d.target) else {
+        let Some(live) = inputs.table.live_options_by_target.get(&d.target) else {
             continue;
         };
         if !options_drifted(&d.options, live) {
             continue;
         }
-        drift_by_target.insert(d.target.clone(), true);
-        // A target already being failover-swapped this tick remounts with the
-        // desired options anyway — don't double-schedule.
-        if failover
+        out.by_target.insert(d.target.clone(), true);
+        if inputs
+            .failover
             .get(&d.target)
             .is_some_and(|sig| should_swap(d, sig))
         {
             continue;
         }
-        // Only re-option a mount that is on its ELECTED source (compared through
-        // `same_source`, so a cosmetic rendering difference — trailing slash / host
-        // case, e.g. a legacy autofs mount adopted at cutover — does NOT skip it).
-        // A mount genuinely parked on a non-elected source is the failover/pin
-        // path's to decide. The `fuser` busy probe (for the Plex/Jellyfin defer) is
-        // paid only for a genuinely-drifted healthy mount, which is rare.
-        let elected = elected_by_target.get(&d.target).and_then(elected_source);
-        let active = active_by_target.get(&d.target).map(String::as_str);
+        let elected = inputs
+            .elections
+            .by_target
+            .get(&d.target)
+            .and_then(elected_source);
+        let active = inputs
+            .table
+            .active_by_target
+            .get(&d.target)
+            .map(String::as_str);
         let busy = autofs::is_busy(&d.target).await;
-        match drift_action(
+        let decision = drift_action(
             elected.as_deref(),
             active,
             d.remount_policy.aggression,
             busy,
-        ) {
-            DriftDecision::Remount => {
-                info!(
-                    "[converge] {} option drift (desired `{}`); scheduling lazy re-option remount",
-                    d.target, d.options
-                );
-                option_drift_remount.insert(d.target.clone());
-            }
-            // The Plex/Jellyfin guarantee: the lazy detach+remount momentarily has
-            // no filesystem bound at the path, so a NEW open racing it would fail.
-            // Under Safe a busy mount is deferred to the next idle tick.
-            DriftDecision::DeferBusySafe => info!(
+        );
+        if report_drift_decision(d, decision, active, elected.as_deref()) {
+            out.remount.insert(d.target.clone());
+        }
+    }
+    out
+}
+
+fn report_drift_decision(
+    d: &DesiredMount,
+    decision: DriftDecision,
+    active: Option<&str>,
+    elected: Option<&str>,
+) -> bool {
+    match decision {
+        DriftDecision::Remount => {
+            info!(
+                "[converge] {} option drift (desired `{}`); scheduling lazy re-option remount",
+                d.target, d.options
+            );
+            true
+        }
+        DriftDecision::DeferBusySafe => {
+            info!(
                 "[converge] {} option drift (desired `{}`); deferring remount — busy under \
                  Safe, will re-option when idle",
                 d.target, d.options
-            ),
-            DriftDecision::NotOnElected => info!(
+            );
+            false
+        }
+        DriftDecision::NotOnElected => {
+            info!(
                 "[converge] {} option drift (desired `{}`) but live source {active:?} is not the \
                  elected source {elected:?}; leaving re-option to the failover/pin path",
                 d.target, d.options
-            ),
-            DriftDecision::NoElection => warn!(
+            );
+            false
+        }
+        DriftDecision::NoElection => {
+            warn!(
                 "[converge] {} option drift (desired `{}`) but no live elected source; skipping \
                  re-option this tick",
                 d.target, d.options
-            ),
+            );
+            false
         }
     }
+}
 
-    // The live options projected for persistence (comma-joined, kernel order) so
-    // `storage.mount.list/detail` can show hard-vs-soft per host.
-    let active_options_by_target: HashMap<String, String> = live_options_by_target
+struct MountWork {
+    unmounts: Vec<String>,
+    reqs: Vec<MountReq>,
+}
+
+struct MountPlanning<'a> {
+    by_target: HashMap<&'a str, &'a DesiredMount>,
+    elections: &'a Elections,
+    table: &'a TableView,
+    active_by_norm: &'a HashMap<String, &'a str>,
+    secret_files: &'a HashMap<String, crate::mount_exec::SecretFile>,
+}
+
+fn adopt_or_refuse(
+    target: &str,
+    src: &str,
+    d: &DesiredMount,
+    planning: &MountPlanning<'_>,
+    ledger: &mut Ledger,
+) -> bool {
+    let active = planning
+        .table
+        .active_by_target
+        .get(target)
+        .map(String::as_str);
+    match mount_execution(src, &d.sources, active) {
+        MountExec::Adopt => {
+            let nt = norm_target(target);
+            if let Some(active) = planning.active_by_norm.get(&nt).copied()
+                && !ledger.contains_key(&nt)
+                && adopt_owns(
+                    active,
+                    planning
+                        .table
+                        .fstype_by_norm
+                        .get(&nt)
+                        .map_or("", String::as_str),
+                    &d.sources,
+                )
+            {
+                ledger.insert(nt, active.to_owned());
+            }
+            info!(
+                "[converge] {target} already mounted from a desired source; adopting (no remount)"
+            );
+            false
+        }
+        MountExec::Foreign(active) => {
+            warn!(
+                "[converge] {target} occupied by foreign mount {active} \
+                 (desired {src}); refusing to stack — a safe replace \
+                 requires the drain/unmount path, leaving as-is"
+            );
+            false
+        }
+        MountExec::Proceed => true,
+    }
+}
+
+async fn split_actions(
+    actions: &[Action],
+    planning: &MountPlanning<'_>,
+    ledger: &mut Ledger,
+) -> MountWork {
+    let mut work = MountWork {
+        unmounts: Vec::new(),
+        reqs: Vec::new(),
+    };
+    for a in actions {
+        let target = match a {
+            Action::Unmount { target } => {
+                work.unmounts.push(target.clone());
+                continue;
+            }
+            Action::Mount { target } => target,
+        };
+        let Some(d) = planning.by_target.get(target.as_str()).copied() else {
+            continue;
+        };
+        let Some(src) = planning.elections.source_for(d).await else {
+            warn!(
+                "[converge] {target} has NO live source ({} ordered sources down); leaving unmounted",
+                d.sources.len()
+            );
+            continue;
+        };
+        if !work.unmounts.contains(target) && !adopt_or_refuse(target, &src, d, planning, ledger) {
+            continue;
+        }
+        info!("[converge] {target}: elected source {src}");
+        work.reqs.push(mount_req(
+            d,
+            &src,
+            planning.secret_files.get(target).cloned(),
+        ));
+    }
+    work
+}
+
+async fn run_unmounts(unmounts: &[String], orphan_unmounts: &[String], ledger: &mut Ledger) {
+    if unmounts.is_empty() {
+        return;
+    }
+    let orphan_set: HashSet<&str> = orphan_unmounts.iter().map(String::as_str).collect();
+    let r = run_privileged(&PrivilegedOp::Unmount {
+        targets: unmounts.to_vec(),
+    })
+    .await;
+    for e in &r.errors {
+        warn!("[converge] unmount error: {e}");
+    }
+    for t in &r.changed {
+        if orphan_set.contains(t.as_str()) {
+            ledger.remove(&norm_target(t));
+            info!("[converge] unmounted removed placement {t}");
+        } else {
+            info!("[converge] released {t} (remounting)");
+        }
+    }
+}
+
+async fn run_mounts(
+    reqs: Vec<MountReq>,
+    secret_keep: &[String],
+    counters: &Counters,
+    ledger: &mut Ledger,
+) -> anyhow::Result<()> {
+    if reqs.is_empty() {
+        return Ok(());
+    }
+    let source_by_target = mounted_sources(&reqs);
+    let attempted: Vec<(String, String)> = reqs
         .iter()
-        .map(|(t, opts)| (t.clone(), opts.join(",")))
+        .map(|r| (r.target.clone(), r.source.clone()))
         .collect();
+    let r = run_privileged(&PrivilegedOp::Mount {
+        mounts: reqs,
+        keep_secret_files: secret_keep.to_vec(),
+    })
+    .await;
+    record_mounted_sources(ledger, &source_by_target, &r.changed);
+    let mut outcomes = lock_counters(counters)?;
+    record_mount_outcomes(&mut outcomes, &attempted, &r.changed);
+    drop(outcomes);
+    for t in &r.changed {
+        info!("[converge] mounted {t}");
+    }
+    for e in &r.errors {
+        warn!("[converge] mount error: {e}");
+    }
+    Ok(())
+}
 
-    // Plan the desired set (mount / stale-remount / failover swap / re-option),
-    // then append the orphan releases (removed placements orca still holds mounted).
+fn surface_unowned_stale(
+    confirmed_stale: &HashSet<String>,
+    ledger: &Ledger,
+    active_by_norm: &HashMap<String, &str>,
+) {
+    for t in confirmed_stale {
+        let nt = norm_target(t);
+        if ledger.contains_key(&nt) {
+            continue;
+        }
+        let active = active_by_norm
+            .get(&nt)
+            .copied()
+            .unwrap_or("an unknown source");
+        warn!("[converge] {t} is stale but held by unowned mount {active}; not remounting");
+        raise_notification(
+            stale_unowned_key(t),
+            Severity::Warn,
+            false,
+            format!("Stale mount at {t} is not managed by orca"),
+            format!(
+                "{t} is stale but occupied by {active}, which orca did not mount; \
+                 release it manually so orca can remount the placement."
+            ),
+        );
+    }
+}
+
+async fn backend_recovery_sweep(desired: &[DesiredMount], timeout: Duration) {
+    let policy = remediation_policy();
+    if !policy.acts() {
+        debug!("[converge] remediation disabled; skipping backend consumer recovery sweep");
+        return;
+    }
+    let merged = crate::storage_tools::recover_backends_only(
+        desired
+            .iter()
+            .map(|d| (d.backend.as_str(), d.target.as_str())),
+        timeout,
+    )
+    .await;
+    for t in &merged.recovered {
+        info!("[converge] backend recovered consumer-stale mount {t}");
+    }
+    for t in &merged.remounted {
+        info!("[converge] backend remounted absent mount {t}");
+    }
+    for t in &merged.still_stale {
+        warn!("[converge] backend reports {t} still stale after recovery");
+    }
+    for t in &merged.still_missing {
+        warn!("[converge] backend could not remount absent mount {t}");
+    }
+    for e in &merged.errors {
+        warn!("[converge] backend recover error: {e}");
+    }
+    if policy.notifies() && !merged.recovered.is_empty() {
+        raise_notification(
+            "remediation:converge:backend-recovered".to_owned(),
+            Severity::Info,
+            false,
+            "Backend recovered stale consumer mounts".to_owned(),
+            format!("Recovered consumer-stale mounts: {:?}", merged.recovered),
+        );
+    }
+}
+
+async fn probe_confirmed_presence(
+    counters: &Counters,
+    desired: &[DesiredMount],
+    timeout: Duration,
+) -> anyhow::Result<(Presences, HashSet<String>)> {
+    let mut presence = probe_presence(desired, timeout).await;
+    let confirmed_stale = confirm_stale(counters, desired, &presence.stale_now)?;
+    for d in desired {
+        if presence.stale_now.contains(&d.target) && !confirmed_stale.contains(&d.target) {
+            presence.healthy.insert(d.target.clone());
+        }
+    }
+    Ok((presence, confirmed_stale))
+}
+
+async fn failover_and_drift(
+    counters: &Counters,
+    desired: &[DesiredMount],
+    presence: &Presences,
+    elections: &Elections,
+    table: &TableView,
+) -> anyhow::Result<(HashMap<String, FailoverSignal>, DriftScan)> {
+    let failover = failover_signals(
+        counters,
+        desired,
+        &presence.healthy,
+        elections,
+        &table.active_by_target,
+    )
+    .await?;
+    let drift = scan_option_drift(
+        desired,
+        &DriftInputs {
+            health_by_target: &presence.health_by_target,
+            table,
+            failover: &failover,
+            elections,
+        },
+    )
+    .await;
+    Ok((failover, drift))
+}
+
+async fn tick(counters: &Counters) -> anyhow::Result<()> {
+    let this_host = host_identity::machine_id();
+    let desired = desired_for_host(this_host)?;
+    let desired_targets: HashSet<String> = desired.iter().map(|d| d.target.clone()).collect();
+    let secret_files = resolve_secret_files(&desired).await;
+    let secret_keep = secret_file_keep(&desired, &secret_files);
+    let timeout = Duration::from_secs(PROBE_TIMEOUT_SECS);
+    let table = TableView::read();
+    let mut ledger = load_ledger();
+    let active_by_norm = table.active_by_norm();
+    warn_stacked_owned(&table.count_by_target, &ledger);
+    let orphan_unmounts = release_orphans(&mut ledger, &desired_targets, &active_by_norm);
+
+    let (presence, confirmed_stale) = probe_confirmed_presence(counters, &desired, timeout).await?;
+
+    let elections = Elections::run(&desired, backoff_by_target(counters, &desired)?, timeout).await;
+    let (failover, drift) =
+        failover_and_drift(counters, &desired, &presence, &elections, &table).await?;
+
     let mut actions = retain_owned_unmounts(
         plan(
             &desired,
-            &mounted_any,
-            &healthy,
+            &presence.mounted_any,
+            &presence.healthy,
             &failover,
-            &option_drift_remount,
+            &drift.remount,
         ),
         &ledger,
     );
-    for t in &orphan_unmounts {
-        actions.push(Action::Unmount { target: t.clone() });
-    }
-    // No early-return on an empty plan: the execution blocks below already no-op
-    // when there is nothing to mount/unmount, and the tail must still run the
-    // consumer-stale sweep, adopt the ledger, and persist health. A healthy host
-    // with nothing to converge is EXACTLY when a container-pinned stale
-    // superblock (ESTALE inside the guest) needs the backend recovery sweep.
-
-    let orphan_set: HashSet<&str> = orphan_unmounts.iter().map(String::as_str).collect();
-
-    // Split: unmounts run first (a stale target's release precedes its remount),
-    // then mounts, each with a freshly-elected live source.
-    let by_target: HashMap<&str, &DesiredMount> =
-        desired.iter().map(|d| (d.target.as_str(), d)).collect();
-    let mut unmounts: Vec<String> = Vec::new();
-    let mut reqs: Vec<MountReq> = Vec::new();
-    for a in &actions {
-        match a {
-            Action::Unmount { target } => unmounts.push(target.clone()),
-            Action::Mount { target } => {
-                let Some(d) = by_target.get(target.as_str()) else {
-                    continue;
-                };
-                // Reuse this tick's election (probed with the policy's resolved
-                // probe); a target already elected above is not re-probed.
-                let elected = match elected_by_target.get(target.as_str()) {
-                    Some(e) => elected_source(e),
-                    None => elected_source(
-                        &elect(
-                            &d.sources,
-                            backed_off_by_target.get(target).unwrap_or(&no_backoff),
-                            &d.fstype,
-                            d.remount_policy.failover.probe,
-                            timeout,
-                        )
-                        .await,
-                    ),
-                };
-                match elected {
-                    Some(src) => {
-                        // Idempotent + non-stacking guard. A Mount paired with an
-                        // Unmount this tick (stale-remount / failover swap) has its
-                        // occupant released first, so proceed. A BARE Mount (target
-                        // classified missing) must never stack: consult the kernel
-                        // table captured this tick and adopt an already-desired
-                        // source, or refuse a foreign occupant.
-                        if !unmounts.contains(target) {
-                            match mount_execution(
-                                &src,
-                                &d.sources,
-                                active_by_target.get(target.as_str()).map(String::as_str),
-                            ) {
-                                MountExec::Adopt => {
-                                    let nt = norm_target(target);
-                                    if let Some(active) = active_by_norm.get(&nt).copied()
-                                        && !ledger.contains_key(&nt)
-                                        && adopt_owns(
-                                            active,
-                                            fstype_by_norm.get(&nt).map_or("", String::as_str),
-                                            &d.sources,
-                                        )
-                                    {
-                                        ledger.insert(nt, active.to_owned());
-                                    }
-                                    info!(
-                                        "[converge] {target} already mounted from a desired \
-                                         source; adopting (no remount)"
-                                    );
-                                    continue;
-                                }
-                                MountExec::Foreign(active) => {
-                                    warn!(
-                                        "[converge] {target} occupied by foreign mount {active} \
-                                         (desired {src}); refusing to stack — a safe replace \
-                                         requires the drain/unmount path, leaving as-is"
-                                    );
-                                    continue;
-                                }
-                                MountExec::Proceed => {}
-                            }
-                        }
-                        info!("[converge] {target}: elected source {src}");
-                        reqs.push(mount_req(d, &src, secret_files.get(target).cloned()));
-                    }
-                    None => warn!(
-                        "[converge] {} has NO live source ({} ordered sources down); \
-                         leaving unmounted",
-                        target,
-                        d.sources.len()
-                    ),
-                }
-            }
-        }
-    }
-
-    if !unmounts.is_empty() {
-        let r = run_privileged(&PrivilegedOp::Unmount {
-            targets: unmounts.clone(),
-        })
-        .await;
-        for e in &r.errors {
-            warn!("[converge] unmount error: {e}");
-        }
-        // A released target reported in `changed`: if it was an orphan, it is now
-        // fully torn down and leaves the ledger; a stale-remount release stays
-        // (its Mount re-adds it below).
-        for t in &r.changed {
-            if orphan_set.contains(t.as_str()) {
-                ledger.remove(&norm_target(t));
-                info!("[converge] unmounted removed placement {t}");
-            } else {
-                info!("[converge] released {t} (remounting)");
-            }
-        }
-    }
-    if !reqs.is_empty() {
-        let keep_secret_files = secret_keep.clone();
-        let source_by_target = mounted_sources(&reqs);
-        let attempted: Vec<(String, String)> = reqs
+    actions.extend(
+        orphan_unmounts
             .iter()
-            .map(|r| (r.target.clone(), r.source.clone()))
-            .collect();
-        let r = run_privileged(&PrivilegedOp::Mount {
-            mounts: reqs,
-            keep_secret_files,
-        })
-        .await;
-        record_mounted_sources(&mut ledger, &source_by_target, &r.changed);
-        record_mount_outcomes(
-            &mut counters.lock().expect("converge counters poisoned"),
-            &attempted,
-            &r.changed,
-        );
-        for t in &r.changed {
-            info!("[converge] mounted {t}");
-        }
-        for e in &r.errors {
-            warn!("[converge] mount error: {e}");
-        }
-    }
+            .map(|t| Action::Unmount { target: t.clone() }),
+    );
+    let planning = MountPlanning {
+        by_target: desired.iter().map(|d| (d.target.as_str(), d)).collect(),
+        elections: &elections,
+        table: &table,
+        active_by_norm: &active_by_norm,
+        secret_files: &secret_files,
+    };
+    let work = split_actions(&actions, &planning, &mut ledger).await;
+    run_unmounts(&work.unmounts, &orphan_unmounts, &mut ledger).await;
+    run_mounts(work.reqs, &secret_keep, counters, &mut ledger).await?;
 
     sync_secret_files(&secret_files, &secret_keep).await;
-
-    adopt_desired_owned(&mut ledger, &desired, &active_by_norm, &fstype_by_norm);
-
-    // An unowned confirmed-stale target can never be remounted by converge, so
-    // surface it to an operator. Confirmation resets the streak, so this re-raises
-    // every CONFIRM_TICKS ticks while it stays stale; the upsert keeps one row.
-    for t in &confirmed_stale {
-        let nt = norm_target(t);
-        if !ledger.contains_key(&nt) {
-            let active = active_by_norm
-                .get(&nt)
-                .copied()
-                .unwrap_or("an unknown source");
-            warn!("[converge] {t} is stale but held by unowned mount {active}; not remounting");
-            raise_notification(
-                stale_unowned_key(t),
-                Severity::Warn,
-                false,
-                format!("Stale mount at {t} is not managed by orca"),
-                format!(
-                    "{t} is stale but occupied by {active}, which orca did not mount; \
-                     release it manually so orca can remount the placement."
-                ),
-                None,
-            );
-        }
-    }
-    for key in stale_unowned_resolved(&desired, &ledger, &health_by_target) {
+    adopt_desired_owned(
+        &mut ledger,
+        &desired,
+        &active_by_norm,
+        &table.fstype_by_norm,
+    );
+    surface_unowned_stale(&confirmed_stale, &ledger, &active_by_norm);
+    for key in stale_unowned_resolved(&desired, &ledger, &presence.health_by_target) {
         resolve_notification(&key);
     }
-
-    // Backend consumer-stale recovery sweep — the one heal the host-mount
-    // lifecycle above cannot perform: a container pinning a stale NFS superblock
-    // (ESTALE inside the guest) while the host mount itself reads healthy. Ported
-    // from the retired autofs self-heal loop and driven off the desired
-    // (shares⋈mounts⋈routes) set, NEVER the legacy managed_mounts table. Gated by
-    // the host remediation policy exactly as the self-heal loop gated it: the
-    // sweep both detects AND repairs (the plugin restarts consumers behind its own
-    // host-healthy + consumer-stale guard), so under a non-acting policy there is
-    // no read-only probe to run and it is skipped entirely. Core never restarts
-    // containers itself — it only calls the backend. Runs every tick (healthy
-    // hosts included), which is exactly where consumer-stale surfaces.
-    let policy = remediation_policy();
-    if policy.acts() {
-        let merged = crate::storage_tools::recover_backends_only(
-            desired
-                .iter()
-                .map(|d| (d.backend.as_str(), d.target.as_str())),
-            timeout,
-        )
-        .await;
-        for t in &merged.recovered {
-            info!("[converge] backend recovered consumer-stale mount {t}");
-        }
-        for t in &merged.remounted {
-            info!("[converge] backend remounted absent mount {t}");
-        }
-        for t in &merged.still_stale {
-            warn!("[converge] backend reports {t} still stale after recovery");
-        }
-        for t in &merged.still_missing {
-            warn!("[converge] backend could not remount absent mount {t}");
-        }
-        for e in &merged.errors {
-            warn!("[converge] backend recover error: {e}");
-        }
-        if policy.notifies() && !merged.recovered.is_empty() {
-            raise_notification(
-                "remediation:converge:backend-recovered".to_owned(),
-                Severity::Info,
-                false,
-                "Backend recovered stale consumer mounts".to_owned(),
-                format!("Recovered consumer-stale mounts: {:?}", merged.recovered),
-                None,
-            );
-        }
-    } else {
-        debug!("[converge] remediation disabled; skipping backend consumer recovery sweep");
-    }
-
-    // Guest-mount reconcile: placements whose `guest` is set are never mounted on
-    // this host — they are rendered INTO the guest's own config (unprivileged LXC
-    // `lxc.mount.entry` / VM cloud-init) by the registered `GuestMountApplier` so
-    // the guest re-establishes the mount independently on its own lifecycle. On a
-    // virtualization host (e.g. Proxmox) the plugin registers exactly one applier;
-    // `apply` is idempotent, so re-applying every desired spec each tick is the
-    // reconcile. Hosts with no applier registered (no guest rows target them) skip.
+    backend_recovery_sweep(&desired, timeout).await;
     reconcile_guest_mounts(this_host).await;
 
     save_ledger(&ledger);
     persist_mount_state(
         this_host,
-        &health_by_target,
-        &active_by_target,
-        &active_options_by_target,
-        &drift_by_target,
-        &mount_count_by_target,
+        &MountObservations {
+            health: &presence.health_by_target,
+            active_route: &table.active_by_target,
+            active_options: &table.active_options_by_target(),
+            drift: &drift.by_target,
+            mount_count: &table.count_by_target,
+        },
     );
     Ok(())
 }
@@ -1907,7 +2029,7 @@ async fn reconcile_guest_mounts_at(this_host: &str, ledger_path: Option<&Path>) 
 fn warn_unregistered_once(applier: &str) -> bool {
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     SEEN.lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get_or_insert_with(HashSet::new)
         .insert(applier.to_owned())
 }
@@ -1918,14 +2040,22 @@ fn warn_unregistered_once(applier: &str) -> bool {
 /// `storage.mount.detail`/`list` report them WITHOUT a live probe — the read path
 /// takes no fan-out. Best-effort: a persistence failure is logged, never fatal to
 /// the tick.
-fn persist_mount_state(
-    this_host: &str,
-    health_by_target: &HashMap<String, MountHealth>,
-    active_by_target: &HashMap<String, String>,
-    active_options_by_target: &HashMap<String, String>,
-    drift_by_target: &HashMap<String, bool>,
-    mount_count_by_target: &HashMap<String, usize>,
-) {
+struct MountObservations<'a> {
+    health: &'a HashMap<String, MountHealth>,
+    active_route: &'a HashMap<String, String>,
+    active_options: &'a HashMap<String, String>,
+    drift: &'a HashMap<String, bool>,
+    mount_count: &'a HashMap<String, usize>,
+}
+
+fn persist_mount_state(this_host: &str, seen: &MountObservations<'_>) {
+    let MountObservations {
+        health: health_by_target,
+        active_route: active_by_target,
+        active_options: active_options_by_target,
+        drift: drift_by_target,
+        mount_count: mount_count_by_target,
+    } = seen;
     let rows = match mounts::endpoint_db::list() {
         Ok(rows) => rows,
         Err(e) => {
@@ -2003,7 +2133,6 @@ fn raise_notification(
     actionable: bool,
     title: String,
     body: String,
-    fix: Option<Fix>,
 ) {
     let input = RaiseInput {
         key,
@@ -2011,12 +2140,12 @@ fn raise_notification(
         source_ref: None,
         severity,
         actionable,
-        fix,
+        fix: None,
         title,
         body: Some(body),
         user_id: None,
     };
-    if let Err(e) = notifications::dismissable::raise(input) {
+    if let Err(e) = notifications::dismissable::raise(&input) {
         warn!("[converge] notify: raise: {e}");
     }
 }
@@ -2086,7 +2215,7 @@ mod tests {
             .collect()
     }
     fn set(items: &[&str]) -> HashSet<String> {
-        items.iter().map(|s| s.to_string()).collect()
+        items.iter().map(ToString::to_string).collect()
     }
     fn no_failover() -> HashMap<String, FailoverSignal> {
         HashMap::new()
@@ -3614,7 +3743,7 @@ mod tests {
             host: host.to_owned(),
             target: target.to_owned(),
             remount_policy: None,
-            health: plugin_toolkit::storage::MountHealth::Ok,
+            health: MountHealth::Ok,
             active_route: None,
             active_options: None,
             drift: false,
@@ -3663,7 +3792,7 @@ mod tests {
             host: host.to_owned(),
             target: target.to_owned(),
             remount_policy: None,
-            health: plugin_toolkit::storage::MountHealth::Ok,
+            health: MountHealth::Ok,
             active_route: None,
             active_options: None,
             drift: false,
@@ -3757,11 +3886,13 @@ mod tests {
             insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
             persist_mount_state(
                 "h1",
-                &map1("/mnt/data", MountHealth::Stale),
-                &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
-                &map1("/mnt/data", "soft,vers=4.2".to_owned()),
-                &map1("/mnt/data", true),
-                &map1("/mnt/data", 2usize), // stacked → multi_mounted
+                &MountObservations {
+                    health: &map1("/mnt/data", MountHealth::Stale),
+                    active_route: &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
+                    active_options: &map1("/mnt/data", "soft,vers=4.2".to_owned()),
+                    drift: &map1("/mnt/data", true),
+                    mount_count: &map1("/mnt/data", 2usize),
+                },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
             assert_eq!(row.health, MountHealth::Stale);
@@ -3780,11 +3911,13 @@ mod tests {
             // No maps carry this target → health defaults to Missing, others clear.
             persist_mount_state(
                 "h1",
-                &HashMap::new(),
-                &HashMap::new(),
-                &HashMap::new(),
-                &HashMap::new(),
-                &HashMap::new(),
+                &MountObservations {
+                    health: &HashMap::new(),
+                    active_route: &HashMap::new(),
+                    active_options: &HashMap::new(),
+                    drift: &HashMap::new(),
+                    mount_count: &HashMap::new(),
+                },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
             assert_eq!(row.health, MountHealth::Missing);
@@ -3802,11 +3935,13 @@ mod tests {
             insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
             persist_mount_state(
                 "other-host",
-                &map1("/mnt/data", MountHealth::Stale),
-                &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
-                &map1("/mnt/data", "soft".to_owned()),
-                &map1("/mnt/data", true),
-                &map1("/mnt/data", 2usize),
+                &MountObservations {
+                    health: &map1("/mnt/data", MountHealth::Stale),
+                    active_route: &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
+                    active_options: &map1("/mnt/data", "soft".to_owned()),
+                    drift: &map1("/mnt/data", true),
+                    mount_count: &map1("/mnt/data", 2usize),
+                },
             );
             // Row untouched: it stays at the inserted Ok health, no drift.
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
@@ -3827,7 +3962,6 @@ mod tests {
                 false,
                 "Test title".to_owned(),
                 "Test body".to_owned(),
-                None,
             );
             let got = notifications::dismissable::get("remediation:converge:test-key")
                 .unwrap()
@@ -3848,13 +3982,11 @@ mod tests {
                     true,
                     "Dup".to_owned(),
                     "again".to_owned(),
-                    None,
                 );
             }
-            let all = notifications::dismissable::list(
-                &notifications::dismissable::ListFilter::default(),
-            )
-            .unwrap();
+            let all =
+                notifications::dismissable::list(notifications::dismissable::ListFilter::default())
+                    .unwrap();
             let matching = all
                 .iter()
                 .filter(|n| n.key == "remediation:converge:dup")
@@ -3903,12 +4035,8 @@ mod tests {
     // and the fail-closed error path (validate_spec errs → None). Serialized on
     // `storage_registry` per the global-state race gotcha; deregistered after.
 
-    /// A fake backend whose `validate_spec` either returns a NormalizedSpec
-    /// carrying a rendered secret-file, or errors — selected by `render_secret`.
     struct SecretFileBackend {
         name: String,
-        /// `Some((path, contents))` → validate_spec renders that secret-file;
-        /// `None` → validate_spec returns an error (the fail-closed path).
         render_secret: Option<(String, String)>,
     }
 
@@ -3960,16 +4088,16 @@ mod tests {
     /// assert the converge tick routes guest-targeted placements to it.
     struct RecordingGuestApplier {
         name: String,
-        applied: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        applied: Arc<Mutex<Vec<(String, String)>>>,
     }
 
-    type RemoveLog = std::sync::Arc<std::sync::Mutex<Vec<(String, String, Option<String>)>>>;
+    type RemoveLog = Arc<Mutex<Vec<(String, String, Option<String>)>>>;
 
     /// Records every `remove`; fails while `fail_remove` is set.
     struct RemovingGuestApplier {
         name: String,
         removed: RemoveLog,
-        fail_remove: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        fail_remove: Arc<std::sync::atomic::AtomicBool>,
     }
 
     #[derive::orca_async]
@@ -4006,7 +4134,7 @@ mod tests {
     struct GuestRemoveHarness {
         name: String,
         removed: RemoveLog,
-        fail_remove: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        fail_remove: Arc<std::sync::atomic::AtomicBool>,
         _applier: crate::test_storage::RegisteredGuestApplier,
         _dir: tempfile::TempDir,
         ledger: PathBuf,
@@ -4016,15 +4144,14 @@ mod tests {
     /// enabled guest placement `m-guest` (guest 110, /mnt/backups), and run one
     /// reconcile so it lands in the ledger.
     async fn guest_remove_harness(name: &str) -> GuestRemoveHarness {
-        let removed: RemoveLog = Default::default();
-        let fail_remove = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let applier = crate::test_storage::RegisteredGuestApplier::new(std::sync::Arc::new(
-            RemovingGuestApplier {
+        let removed: RemoveLog = Arc::default();
+        let fail_remove = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let applier =
+            crate::test_storage::RegisteredGuestApplier::new(Arc::new(RemovingGuestApplier {
                 name: name.to_owned(),
-                removed: removed.clone(),
-                fail_remove: fail_remove.clone(),
-            },
-        ));
+                removed: Arc::clone(&removed),
+                fail_remove: Arc::clone(&fail_remove),
+            }));
         let dir = tempfile::tempdir().expect("tempdir");
         db::set_thread_db_path(Some(&dir.path().join("guest_remove.db").to_string_lossy()));
         let conn = db::open_default().expect("open temp db");
@@ -4104,14 +4231,13 @@ mod tests {
     #[serial_test::serial(storage_registry)]
     async fn remove_only_reaches_the_owning_applier() {
         let h = guest_remove_harness("guest-remove-owner").await;
-        let other_log: RemoveLog = Default::default();
-        let _bystander = crate::test_storage::RegisteredGuestApplier::new(std::sync::Arc::new(
-            RemovingGuestApplier {
+        let other_log: RemoveLog = Arc::default();
+        let _bystander =
+            crate::test_storage::RegisteredGuestApplier::new(Arc::new(RemovingGuestApplier {
                 name: "guest-remove-bystander".to_owned(),
-                removed: other_log.clone(),
-                fail_remove: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            },
-        ));
+                removed: Arc::clone(&other_log),
+                fail_remove: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            }));
         mounts::endpoint_db::remove("m-guest").unwrap();
         reconcile_guest_mounts_at("h1", Some(&h.ledger)).await;
         assert_eq!(*h.removed.lock().unwrap(), vec![removed_backups()]);
@@ -4273,14 +4399,13 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(storage_registry)]
     async fn reconcile_guest_mounts_routes_guest_placement_to_applier() {
-        let applied = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let applied = Arc::new(Mutex::new(Vec::new()));
         let name = "proxmox-guest-fake";
-        let _applier = crate::test_storage::RegisteredGuestApplier::new(std::sync::Arc::new(
-            RecordingGuestApplier {
+        let _applier =
+            crate::test_storage::RegisteredGuestApplier::new(Arc::new(RecordingGuestApplier {
                 name: name.to_owned(),
-                applied: applied.clone(),
-            },
-        ));
+                applied: Arc::clone(&applied),
+            }));
         // Pin a temp DB for the whole async body — `with_db`'s scoped closure
         // would not hold the thread-local across the `.await` in reconcile. The
         // `#[tokio::test]` current-thread runtime keeps this same thread across
@@ -4308,7 +4433,7 @@ mod tests {
     #[serial_test::serial(storage_registry)]
     async fn resolve_secret_file_threads_rendered_secret_from_backend() {
         let name = "smb-secret-fake";
-        let _reg = crate::test_storage::Registered::new(std::sync::Arc::new(SecretFileBackend {
+        let _reg = crate::test_storage::Registered::new(Arc::new(SecretFileBackend {
             name: name.to_owned(),
             render_secret: Some((
                 "/run/orca/secret-files/mnt-data".to_owned(),
@@ -4330,7 +4455,7 @@ mod tests {
     #[serial_test::serial(storage_registry)]
     async fn resolve_secret_file_none_when_backend_validate_errs_fails_closed() {
         let name = "smb-erroring-fake";
-        let _reg = crate::test_storage::Registered::new(std::sync::Arc::new(SecretFileBackend {
+        let _reg = crate::test_storage::Registered::new(Arc::new(SecretFileBackend {
             name: name.to_owned(),
             render_secret: None, // validate_spec returns Err → fail closed
         }));
@@ -4478,7 +4603,7 @@ mod tests {
 
     /// Block on an async future on THIS thread so the thread-local test db path
     /// set by `with_db` is still in scope for the resolve.
-    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    fn block_on<F: Future>(fut: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4620,7 +4745,7 @@ mod tests {
     fn remediation_policy_reads_stored_auto_fix_value() {
         with_db("remediation_stored.db", || {
             let conn = db::open_default().unwrap();
-            db::settings::set(&conn, system::remediation::POLICY_KEY, "auto_fix").unwrap();
+            db::settings::set(&conn, remediation::POLICY_KEY, "auto_fix").unwrap();
             drop(conn);
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
         });
@@ -4690,7 +4815,7 @@ mod tests {
                 host: "h1".to_owned(),
                 target: "/mnt/data".to_owned(),
                 remount_policy: Some(pol),
-                health: plugin_toolkit::storage::MountHealth::Ok,
+                health: MountHealth::Ok,
                 active_route: None,
                 active_options: None,
                 drift: false,
@@ -4732,11 +4857,13 @@ mod tests {
             // early `continue` fires and no update is issued (still readable).
             persist_mount_state(
                 "h1",
-                &map1("/mnt/data", MountHealth::Ok),
-                &HashMap::new(),
-                &HashMap::new(),
-                &HashMap::new(),
-                &HashMap::new(),
+                &MountObservations {
+                    health: &map1("/mnt/data", MountHealth::Ok),
+                    active_route: &HashMap::new(),
+                    active_options: &HashMap::new(),
+                    drift: &HashMap::new(),
+                    mount_count: &HashMap::new(),
+                },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
             assert_eq!(row.health, MountHealth::Ok);
@@ -4757,7 +4884,7 @@ mod tests {
     fn ledger_file_resolves_managed_mounts_under_orca_home() {
         let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        unsafe { std::env::set_var("ORCA_HOME", dir.path()) };
+        utils::env::testing::set("ORCA_HOME", dir.path());
         let path = ledger_file().expect("ledger path resolves from $ORCA_HOME");
         assert_eq!(path, dir.path().join("managed_mounts.json"));
     }
@@ -4767,7 +4894,7 @@ mod tests {
     fn save_ledger_then_load_ledger_round_trips_via_orca_home() {
         let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        unsafe { std::env::set_var("ORCA_HOME", dir.path()) };
+        utils::env::testing::set("ORCA_HOME", dir.path());
         // A fresh state dir with no ledger file yet loads as empty.
         assert!(
             load_ledger().is_empty(),
@@ -4829,8 +4956,8 @@ mod tests {
     fn tick_no_desired_placements_is_ok_noop_and_persists_empty_ledger() {
         let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        unsafe { std::env::set_var("ORCA_HOME", dir.path()) };
-        system::host_identity::init(dir.path()).ok();
+        utils::env::testing::set("ORCA_HOME", dir.path());
+        host_identity::init(dir.path()).ok();
         with_db("tick_noop.db", || {
             // A placement for a DIFFERENT host: desired_for_host(this_host) filters
             // it out, so the tick has nothing to converge and persist skips its row.
@@ -4856,14 +4983,14 @@ mod tests {
     fn tick_under_acting_policy_runs_backend_sweep_still_noop() {
         let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        unsafe { std::env::set_var("ORCA_HOME", dir.path()) };
-        system::host_identity::init(dir.path()).ok();
+        utils::env::testing::set("ORCA_HOME", dir.path());
+        host_identity::init(dir.path()).ok();
         with_db("tick_autofix.db", || {
             // Store an acting policy so `policy.acts()` is true and the backend
             // consumer-stale recovery sweep runs (over an empty desired set — no
             // backend is registered in this bare process, so it merges to nothing).
             let conn = db::open_default().unwrap();
-            db::settings::set(&conn, system::remediation::POLICY_KEY, "auto_fix").unwrap();
+            db::settings::set(&conn, remediation::POLICY_KEY, "auto_fix").unwrap();
             drop(conn);
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
 

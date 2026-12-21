@@ -1,16 +1,3 @@
-//! System install/uninstall lifecycle + system-detail snapshot tool.
-//!
-//! `system.detail` is the LEAN install/state/config snapshot: installation
-//! paths, orca runtime (version/target/mode/channel/pinned_to), storage
-//! footprint, and lean `TopologyFacts` (hostname/type/cluster/virt/macs/claims).
-//! The fat host snapshot (CPU/mem/distro/interfaces/history) + SVG charts live
-//! on `system.info.detail`, fetched on demand — never embedded here so this
-//! payload stays small enough to traverse the mesh and never dials on reads.
-//!
-//! Slice A4 dissolved the `SystemService` trait — this fn body now calls
-//! `install_status::install_status_report()`, `update_state::*`, and
-//! `system_info::current_or_collect()` directly. No service indirection.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +24,7 @@ use system::update_state::{self, read_channel_marker};
 // collapsed them onto the install-status types.
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[schemars(
     description = "Storage footprint snapshot — surfaces orca.db and log-dir sizes so operators can spot bloat. Per project_db_size_and_retention: orca.db stays small, logs go to files with size+retention."
 )]
@@ -166,6 +153,7 @@ pub enum SystemDetailView {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct SystemDetailArgs {
     #[arg(long, value_enum, default_value = "summary")]
     #[serde(default)]
@@ -296,6 +284,7 @@ async fn system_detail(
 #[orca(
     description = "Which system(s) to report on.\n\nThe system is the RESOURCE, never a host selector: `--id` names the thing being asked about, and orca resolves that id to a route internally. There is no way — and no need — for a caller to say *where* to run the probe (#647)."
 )]
+#[derive(Debug)]
 pub struct SystemHealthArgs {
     #[arg(long)]
     #[orca(
@@ -471,7 +460,7 @@ fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
     let down = mesh::route_health::known_down(&peer_id, &addresses)?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     let down_secs = now_ms.saturating_sub(down.down_since_ms) / 1000;
     Some(MeshHealthRow {
         host: host.to_owned(),
@@ -562,11 +551,8 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
 /// fail the health call.
 fn probe_orca_disk(dir: &std::path::Path) -> Option<DiskHealth> {
     let d = system::system_info::probe_disk(dir)?;
-    let used_pct = if d.total == 0 {
-        0
-    } else {
-        (((d.total - d.avail) as f64 / d.total as f64) * 100.0).round() as u8
-    };
+    let used_pct =
+        u8::try_from(crate::maintenance::used_percent(d.total, d.avail)).unwrap_or(u8::MAX);
     Some(DiskHealth {
         path: d.mount.display().to_string(),
         total_gb: d.total / 1024 / 1024 / 1024,
@@ -706,7 +692,7 @@ fn active_user_alerts() -> u32 {
         state: Some(notifications::dismissable::State::Active),
         audience: Some(notifications::dismissable::Audience::User),
     };
-    notifications::dismissable::list(&filter)
+    notifications::dismissable::list(filter)
         .map_or(0, |rows| u32::try_from(rows.len()).unwrap_or(u32::MAX))
 }
 
@@ -760,7 +746,7 @@ pub struct WebRouteReport {
     pub notes: Vec<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct WebRouteArgs {
     #[arg(long)]
     #[schemars(
@@ -861,7 +847,7 @@ fn web_route_table() -> Vec<WebRouteStatus> {
 
 fn collect_storage(db_path: &std::path::Path) -> StorageReport {
     let db_size_bytes = file_size_with_sidecars(db_path);
-    let logs_dir_path = std::env::var("HOME")
+    let logs_dir_path = utils::env::var("HOME")
         .map(|h| format!("{h}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}"))
         .unwrap_or_default();
     let logs_dir_bytes = if logs_dir_path.is_empty() {
@@ -942,7 +928,7 @@ mod tests {
             app_dir: dir.clone(),
             memory_root: dir.clone(),
             db_path: dir.join("system-test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
@@ -1046,7 +1032,9 @@ mod tests {
                 assert!(!r.version.is_empty());
                 assert!(!r.target.is_empty());
             }
-            _ => panic!("default view must be summary"),
+            SystemDetailOutput::Capabilities(_) | SystemDetailOutput::Retention(_) => {
+                panic!("default view must be summary")
+            }
         }
     }
 
@@ -1213,7 +1201,7 @@ mod tests {
         assert!(report.last_retention_sweep_at.is_none());
         // logs_dir_path is derived from $HOME; in CI/dev it is set, so the
         // path is non-empty. We don't assert on size (host-dependent).
-        if std::env::var("HOME").is_ok() {
+        if utils::env::var("HOME").is_some() {
             assert!(report.logs_dir_path.ends_with("/logs"));
         }
     }
@@ -1241,10 +1229,10 @@ mod tests {
             db_path: String::new(),
             logs_dir_bytes: 0,
             logs_dir_path: String::new(),
-            last_retention_sweep_at: Some(1700000000),
+            last_retention_sweep_at: Some(1_700_000_000),
         };
         let json = serde_json::to_value(&r).unwrap();
-        assert_eq!(json["last_retention_sweep_at"], 1700000000_i64);
+        assert_eq!(json["last_retention_sweep_at"], 1_700_000_000_i64);
     }
 
     #[test]

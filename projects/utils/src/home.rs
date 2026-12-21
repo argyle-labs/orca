@@ -16,7 +16,7 @@ pub const APP_STATE_DIR: &str = ".orca";
 /// Resolve orca's state dir. `None` only when no home can be resolved.
 #[must_use]
 pub fn orca_home() -> Option<PathBuf> {
-    if let Some(explicit) = env_var(ENV_ORCA_HOME) {
+    if let Some(explicit) = crate::env::var_os(ENV_ORCA_HOME) {
         let explicit = PathBuf::from(explicit);
         // An ambient `$ORCA_HOME` from the developer's shell points at the LIVE
         // state dir and is checked before `$HOME`, so it would defeat every
@@ -49,16 +49,12 @@ pub fn diverts_to_sandbox(requested: &Path) -> bool {
 #[doc(hidden)]
 #[must_use]
 pub fn home_state_dir() -> Option<PathBuf> {
-    env_var("HOME").map(|h| PathBuf::from(h).join(APP_STATE_DIR))
-}
-
-fn env_var(key: &str) -> Option<std::ffi::OsString> {
-    std::env::var_os(key)
+    crate::env::var_os("HOME").map(|h| PathBuf::from(h).join(APP_STATE_DIR))
 }
 
 #[must_use]
 pub fn orca_config_path() -> PathBuf {
-    env_var("ORCA_CONFIG").map_or_else(
+    crate::env::var_os("ORCA_CONFIG").map_or_else(
         || {
             home_state_dir()
                 .unwrap_or_else(|| Path::new("/").join(APP_STATE_DIR))
@@ -73,7 +69,7 @@ pub fn orca_config_path() -> PathBuf {
 #[doc(hidden)]
 #[must_use]
 pub fn is_cargo_test_binary() -> bool {
-    if env_var("CARGO_MANIFEST_DIR").is_none() {
+    if crate::env::var_os("CARGO_MANIFEST_DIR").is_none() {
         return false;
     }
     std::env::current_exe()
@@ -98,7 +94,7 @@ pub fn test_sandbox_home() -> PathBuf {
                 .join(APP_STATE_DIR);
             // A failure here surfaces at the first real read, which reports the path.
             if let Err(e) = std::fs::create_dir_all(&dir) {
-                eprintln!("could not create test state dir {}: {e}", dir.display());
+                tracing::warn!("could not create test state dir {}: {e}", dir.display());
             }
             dir
         })

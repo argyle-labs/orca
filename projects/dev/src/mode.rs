@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use utils::path::chmod_dir_owner_only;
 
 const DEV_REPO_SUBDIR: &str = "dev/orca";
@@ -27,25 +26,25 @@ fn dev_pid_path() -> Option<PathBuf> {
 /// Find `cargo` for `dev_enable` — daemon-inherited PATH typically lacks
 /// `~/.cargo/bin` because rustup's env hook only runs in interactive shells.
 fn resolve_cargo_bin() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("CARGO") {
+    if let Some(v) = utils::env::var_os("CARGO") {
         let p = PathBuf::from(v);
         if p.is_file() {
             return Some(p);
         }
     }
-    if let Some(home) = std::env::var_os("CARGO_HOME") {
+    if let Some(home) = utils::env::var_os("CARGO_HOME") {
         let p = PathBuf::from(home).join("bin").join("cargo");
         if p.is_file() {
             return Some(p);
         }
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = utils::env::var_os("HOME") {
         let p = PathBuf::from(home).join(".cargo/bin/cargo");
         if p.is_file() {
             return Some(p);
         }
     }
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = utils::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join("cargo");
             if candidate.is_file() {
@@ -85,12 +84,12 @@ fn write_dev_pid(pid: u32) -> Result<()> {
 
 fn clear_dev_pid() {
     if let Some(p) = dev_pid_path() {
-        _ = std::fs::remove_file(p);
+        drop(std::fs::remove_file(p));
     }
 }
 
 fn pid_alive(pid: u32) -> bool {
-    Command::new("kill")
+    utils::command::new("kill")
         .args(["-0", &pid.to_string()])
         .status()
         .is_ok_and(|s| s.success())
@@ -104,8 +103,6 @@ pub struct DevEnableResult {
 }
 
 pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
-    use contract::config::APP_REPO_URL;
-
     let repo = dev_repo_path().context("no ORCA_HOME or HOME")?;
 
     if let Ok(Some(s)) = utils::state::read()
@@ -133,63 +130,17 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
         });
     }
 
-    let cloned = if repo.exists() {
-        false
-    } else {
-        if let Some(parent) = repo.parent() {
-            std::fs::create_dir_all(parent)?;
-            chmod_dir_owner_only(parent)
-                .with_context(|| format!("chmod 0700 on dev dir {}", parent.display()))?;
-        }
-        let clone_url = if github_token.is_empty() {
-            APP_REPO_URL.to_owned()
-        } else if let Some(rest) = APP_REPO_URL.strip_prefix("https://") {
-            format!("https://x-access-token:{github_token}@{rest}")
-        } else {
-            APP_REPO_URL.to_owned()
-        };
-        let status = Command::new("git")
-            .args([
-                "clone",
-                "--depth=1",
-                &clone_url,
-                repo.to_str().unwrap_or("."),
-            ])
-            .status()?;
-        anyhow::ensure!(
-            status.success(),
-            "git clone failed (private repo — ensure `orca.github_token` secret is set on this host)"
-        );
-        true
-    };
-
-    let daemon_parked = match utils::state::read()? {
-        Some(s) if s.mode == utils::state::DaemonMode::Daemon => {
-            Command::new("kill")
-                .args(["-USR1", &s.daemon_pid.to_string()])
-                .status()?;
-            wait_for_park(s.daemon_pid)?;
-            true
-        }
-        _ => false,
-    };
+    let cloned = clone_dev_repo(&repo, github_token)?;
+    let daemon_parked = park_daemon()?;
 
     let cargo_bin = resolve_cargo_bin()
         .context("locate cargo binary (install rustup and ensure ~/.cargo/bin is reachable)")?;
-    let cargo_dir = cargo_bin.parent().unwrap_or_else(|| Path::new("/"));
-    let augmented_path = match std::env::var_os("PATH") {
-        Some(p) => {
-            let mut paths = vec![cargo_dir.to_path_buf()];
-            paths.extend(std::env::split_paths(&p));
-            std::env::join_paths(paths).context("join PATH")?
-        }
-        None => cargo_dir.as_os_str().to_owned(),
-    };
+    let augmented_path = path_with_cargo(&cargo_bin)?;
     // Child is intentionally dropped without wait/kill: std::process::Child does
     // NOT kill on drop, so the cargo-watch process outlives this call by design.
     // Lifecycle is owned via the PID file written below; teardown happens via
     // explicit `kill` in the dev disable path, not Drop.
-    let child = Command::new(&cargo_bin)
+    let child = utils::command::new(&cargo_bin)
         .args(["watch", "-x", "run -- daemon"])
         .current_dir(&repo)
         .env("PATH", &augmented_path)
@@ -205,7 +156,7 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
 
     if daemon_parked && let Ok(Some(mut s)) = utils::state::read() {
         s.active_pid = watch_pid;
-        _ = utils::state::write(&s);
+        drop(utils::state::write(&s));
     }
 
     Ok(DevEnableResult {
@@ -213,6 +164,64 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
         cloned,
         daemon_parked,
     })
+}
+
+fn clone_dev_repo(repo: &Path, github_token: &str) -> Result<bool> {
+    use contract::config::APP_REPO_URL;
+
+    if repo.exists() {
+        return Ok(false);
+    }
+    if let Some(parent) = repo.parent() {
+        std::fs::create_dir_all(parent)?;
+        chmod_dir_owner_only(parent)
+            .with_context(|| format!("chmod 0700 on dev dir {}", parent.display()))?;
+    }
+    let clone_url = if github_token.is_empty() {
+        APP_REPO_URL.to_owned()
+    } else if let Some(rest) = APP_REPO_URL.strip_prefix("https://") {
+        format!("https://x-access-token:{github_token}@{rest}")
+    } else {
+        APP_REPO_URL.to_owned()
+    };
+    let status = utils::command::new("git")
+        .args([
+            "clone",
+            "--depth=1",
+            &clone_url,
+            repo.to_str().unwrap_or("."),
+        ])
+        .status()?;
+    anyhow::ensure!(
+        status.success(),
+        "git clone failed (private repo — ensure `orca.github_token` secret is set on this host)"
+    );
+    Ok(true)
+}
+
+fn park_daemon() -> Result<bool> {
+    match utils::state::read()? {
+        Some(s) if s.mode == utils::state::DaemonMode::Daemon => {
+            utils::command::new("kill")
+                .args(["-USR1", &s.daemon_pid.to_string()])
+                .status()?;
+            wait_for_park(s.daemon_pid)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn path_with_cargo(cargo_bin: &Path) -> Result<std::ffi::OsString> {
+    let cargo_dir = cargo_bin.parent().unwrap_or_else(|| Path::new("/"));
+    utils::env::var_os("PATH").map_or_else(
+        || Ok(cargo_dir.as_os_str().to_owned()),
+        |p| {
+            let mut paths = vec![cargo_dir.to_path_buf()];
+            paths.extend(std::env::split_paths(&p));
+            std::env::join_paths(paths).context("join PATH")
+        },
+    )
 }
 
 fn wait_for_park(daemon_pid: u32) -> Result<()> {
@@ -243,9 +252,11 @@ pub fn cmd_dev_disable() -> Result<DevDisableResult> {
     let dev_process_stopped = if let Some(pid) = read_dev_pid()
         && pid_alive(pid)
     {
-        _ = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .status();
+        drop(
+            utils::command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status(),
+        );
         clear_dev_pid();
         true
     } else {
@@ -254,7 +265,7 @@ pub fn cmd_dev_disable() -> Result<DevDisableResult> {
     };
 
     let daemon_reclaimed = match utils::state::read()? {
-        Some(s) if s.mode != utils::state::DaemonMode::Daemon => Command::new("kill")
+        Some(s) if s.mode != utils::state::DaemonMode::Daemon => utils::command::new("kill")
             .args(["-USR2", &s.daemon_pid.to_string()])
             .status()
             .is_ok_and(|st| st.success()),
@@ -282,7 +293,7 @@ pub fn cmd_dev_sync() -> Result<DevSyncResult> {
         repo.display()
     );
 
-    let out = Command::new("git")
+    let out = utils::command::new("git")
         .args(["pull", "--ff-only"])
         .current_dir(&repo)
         .output()?;
@@ -301,7 +312,7 @@ pub fn cmd_dev_sync() -> Result<DevSyncResult> {
     let commits_pulled = if already_up_to_date {
         0
     } else {
-        detail.lines().filter(|l| l.starts_with("   ")).count() as u32
+        u32::try_from(detail.lines().filter(|l| l.starts_with("   ")).count()).unwrap_or(u32::MAX)
     };
 
     Ok(DevSyncResult {
@@ -363,10 +374,7 @@ fn read_overlay() -> Result<Option<DevOverlay>> {
     match serde_json::from_str(&raw) {
         Ok(overlay) => Ok(Some(overlay)),
         Err(e) => {
-            eprintln!(
-                "warning: ignoring corrupt dev overlay at {}: {e}",
-                path.display()
-            );
+            tracing::warn!("ignoring corrupt dev overlay at {}: {e}", path.display());
             clear_overlay();
             Ok(None)
         }
@@ -388,7 +396,7 @@ fn write_overlay(overlay: &DevOverlay) -> Result<()> {
 
 fn clear_overlay() {
     if let Some(p) = overlay_path() {
-        _ = std::fs::remove_file(p);
+        drop(std::fs::remove_file(p));
     }
 }
 
@@ -396,7 +404,7 @@ const DEV_OVERLAY_ENV: &str = "ORCA_DEV_OVERLAY";
 
 #[must_use]
 pub fn is_dev_overlay_instance() -> bool {
-    is_dev_overlay(|name| std::env::var_os(name))
+    is_dev_overlay(utils::env::var_os)
 }
 
 fn is_dev_overlay(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
@@ -451,7 +459,7 @@ fn resolve_checkout_root(path: Option<&Path>) -> Result<PathBuf> {
         None => std::env::current_dir().context("resolve current dir")?,
     };
     let start_str = start.to_str().context("checkout path is not valid UTF-8")?;
-    let out = Command::new("git")
+    let out = utils::command::new("git")
         .args(["-C", start_str, "rev-parse", "--show-toplevel"])
         // Strip any inherited git context (hooks/tooling export these) so we
         // resolve the CWD's repo, not the outer one that invoked us.
@@ -476,7 +484,7 @@ fn resolve_checkout_root(path: Option<&Path>) -> Result<PathBuf> {
 
 /// Does `cargo watch` resolve? Falls back to a one-shot `cargo run` if not.
 fn has_cargo_watch(cargo_bin: &Path) -> bool {
-    Command::new(cargo_bin)
+    utils::command::new(cargo_bin)
         .args(["watch", "--version"])
         .output()
         .is_ok_and(|o| o.status.success())
@@ -540,26 +548,18 @@ pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
     let bin_dir = checkout_bin_dir(
         &checkout_target_dir(&cargo_bin, &checkout)?,
         configured_build_target(
-            std::env::var("CARGO_BUILD_TARGET").ok(),
-            cargo_config_files(&checkout),
+            utils::env::var("CARGO_BUILD_TARGET"),
+            &cargo_config_files(&checkout),
         )?
         .as_deref(),
     );
-    let cargo_dir = cargo_bin.parent().unwrap_or_else(|| Path::new("/"));
-    let augmented_path = match std::env::var_os("PATH") {
-        Some(p) => {
-            let mut paths = vec![cargo_dir.to_path_buf()];
-            paths.extend(std::env::split_paths(&p));
-            std::env::join_paths(paths).context("join PATH")?
-        }
-        None => cargo_dir.as_os_str().to_owned(),
-    };
+    let augmented_path = path_with_cargo(&cargo_bin)?;
 
     let used_cargo_watch = has_cargo_watch(&cargo_bin);
     // Child is intentionally dropped without wait/kill (std::process::Child does
     // NOT kill on drop): the supervisor outlives this call by design and is torn
     // down via the overlay pgid in `cmd_dev_overlay_disable`, not Drop.
-    let mut cmd = Command::new(&cargo_bin);
+    let mut cmd = utils::command::new(&cargo_bin);
     if used_cargo_watch {
         cmd.args(["watch", "-x", "run -- daemon"]);
     } else {
@@ -585,8 +585,7 @@ pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
         .spawn()
         .context("spawn dev daemon supervisor")?;
     let pid = child.id();
-    // Leader's pgid equals its pid under `process_group(0)`.
-    let pgid = pid;
+    let group_leader = pid;
 
     // Persist the overlay AFTER spawn (pid is only known now). If that write
     // fails, never leave an untracked running supervisor: reap the whole group
@@ -599,10 +598,10 @@ pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
         https_port: https,
         mesh_port: mesh,
         pid,
-        pgid,
+        pgid: group_leader,
         started_at: utils::time::now(),
     }) {
-        terminate_group(pgid);
+        terminate_group(group_leader);
         terminate(pid);
         return Err(e).context("record dev overlay (supervisor reaped)");
     }
@@ -625,12 +624,14 @@ fn terminate_group(pgid: u32) {
     if pgid == 0 {
         return;
     }
-    _ = Command::new("kill")
-        .args(["-TERM", &format!("-{pgid}")])
-        .status();
+    drop(
+        utils::command::new("kill")
+            .args(["-TERM", &format!("-{pgid}")])
+            .status(),
+    );
     for _ in 0..25 {
         // ESRCH once the group is empty → nothing left to signal.
-        let alive = Command::new("kill")
+        let alive = utils::command::new("kill")
             .args(["-0", &format!("-{pgid}")])
             .status()
             .is_ok_and(|s| s.success());
@@ -639,25 +640,31 @@ fn terminate_group(pgid: u32) {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    _ = Command::new("kill")
-        .args(["-KILL", &format!("-{pgid}")])
-        .status();
+    drop(
+        utils::command::new("kill")
+            .args(["-KILL", &format!("-{pgid}")])
+            .status(),
+    );
 }
 
 /// SIGTERM a pid, then SIGKILL after a ~2.5s grace if it's still alive.
 fn terminate(pid: u32) {
-    _ = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status();
+    drop(
+        utils::command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status(),
+    );
     for _ in 0..25 {
         if !pid_alive(pid) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    _ = Command::new("kill")
-        .args(["-KILL", &pid.to_string()])
-        .status();
+    drop(
+        utils::command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status(),
+    );
 }
 
 #[derive(Debug)]
@@ -721,7 +728,7 @@ fn git_rev_dirty(checkout: &Path) -> (Option<String>, Option<bool>) {
     let Some(dir) = checkout.to_str() else {
         return (None, None);
     };
-    let rev = Command::new("git")
+    let rev = utils::command::new("git")
         .args(["-C", dir, "rev-parse", "--short", "HEAD"])
         // Strip inherited git context so we describe the checkout, not the caller.
         .env_remove("GIT_DIR")
@@ -731,7 +738,7 @@ fn git_rev_dirty(checkout: &Path) -> (Option<String>, Option<bool>) {
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
-    let dirty = Command::new("git")
+    let dirty = utils::command::new("git")
         .args(["-C", dir, "status", "--porcelain"])
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -763,7 +770,7 @@ pub fn cmd_dev_overlay_status() -> Result<DevOverlayStatus> {
 pub fn dev_overlay_exec_env() -> Result<Vec<(String, String)>> {
     let overlay =
         read_overlay()?.context("no dev overlay running — run `orca dev enable` first")?;
-    overlay_exec_env(&overlay, std::env::var_os("PATH"))
+    overlay_exec_env(&overlay, utils::env::var_os("PATH"))
 }
 
 fn overlay_exec_env(
@@ -800,9 +807,9 @@ fn checkout_bin_dir(target_dir: &Path, build_target: Option<&str>) -> PathBuf {
 }
 
 fn cargo_config_files(checkout: &Path) -> Vec<PathBuf> {
-    let cargo_home = std::env::var_os("CARGO_HOME")
+    let cargo_home = utils::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+        .or_else(|| utils::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
     checkout
         .ancestors()
         .map(|dir| dir.join(".cargo"))
@@ -813,7 +820,7 @@ fn cargo_config_files(checkout: &Path) -> Vec<PathBuf> {
 
 fn configured_build_target(
     env_target: Option<String>,
-    config_files: Vec<PathBuf>,
+    config_files: &[PathBuf],
 ) -> Result<Option<String>> {
     if let Some(target) = env_target.filter(|t| !t.is_empty()) {
         return Ok(Some(target));
@@ -843,7 +850,7 @@ fn checkout_target_dir(cargo_bin: &Path, checkout: &Path) -> Result<PathBuf> {
     struct Metadata {
         target_directory: PathBuf,
     }
-    let out = Command::new(cargo_bin)
+    let out = utils::command::new(cargo_bin)
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(checkout)
         .output()
@@ -878,7 +885,7 @@ mod tests {
             let lock = env_lock();
             let saved = Self::VARS
                 .iter()
-                .map(|k| (*k, std::env::var_os(k)))
+                .map(|k| (*k, utils::env::var_os(k)))
                 .collect();
             let g = Self { _lock: lock, saved };
             for k in Self::VARS {
@@ -887,12 +894,18 @@ mod tests {
             g
         }
 
+        fn restores(&self, key: &str) -> bool {
+            self.saved.iter().any(|(k, _)| *k == key)
+        }
+
         fn set(&self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
+            assert!(self.restores(key), "{key} is not restored by EnvGuard");
             // Safety: single-threaded within the env-lock critical section.
             unsafe { std::env::set_var(key, val) };
         }
 
         fn clear(&self, key: &str) {
+            assert!(self.restores(key), "{key} is not restored by EnvGuard");
             // Safety: single-threaded within the env-lock critical section.
             unsafe { std::env::remove_var(key) };
         }
@@ -1144,7 +1157,7 @@ mod tests {
         fn new() -> Self {
             let saved = Self::VARS
                 .iter()
-                .map(|k| (*k, std::env::var_os(k)))
+                .map(|k| (*k, utils::env::var_os(k)))
                 .collect();
             for k in Self::VARS {
                 // Safety: caller holds the crate env lock via EnvGuard.
@@ -1166,7 +1179,7 @@ mod tests {
 
     /// Runs `git args...` in `dir` with deterministic identity, asserting success.
     fn git_in(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
+        let status = utils::command::new("git")
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "t")
@@ -1616,7 +1629,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         // A git repo, but with no projects/server → not an orca checkout.
-        let ok = Command::new("git")
+        let ok = utils::command::new("git")
             .args(["-C", root.to_str().unwrap(), "init", "-q"])
             .status()
             .unwrap()
@@ -1635,7 +1648,7 @@ mod tests {
         let _git = GitEnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
-        Command::new("git")
+        utils::command::new("git")
             .args(["-C", root.to_str().unwrap(), "init", "-q"])
             .status()
             .unwrap();
@@ -1757,7 +1770,7 @@ mod tests {
             cargo_config(far.path(), "[build]\ntarget = \"aarch64-apple-darwin\"\n"),
         ];
         assert_eq!(
-            configured_build_target(None, files).unwrap().as_deref(),
+            configured_build_target(None, &files).unwrap().as_deref(),
             Some("x86_64-unknown-linux-gnu")
         );
     }
@@ -1770,7 +1783,7 @@ mod tests {
             "[build]\ntarget = \"aarch64-apple-darwin\"\n",
         )];
         assert_eq!(
-            configured_build_target(Some("wasm32-wasip1".into()), files)
+            configured_build_target(Some("wasm32-wasip1".into()), &files)
                 .unwrap()
                 .as_deref(),
             Some("wasm32-wasip1")
@@ -1785,7 +1798,7 @@ mod tests {
             "[build]\ntarget = [\"aarch64-apple-darwin\", \"x86_64-apple-darwin\"]\n",
         )];
         assert_eq!(
-            configured_build_target(None, files).unwrap().as_deref(),
+            configured_build_target(None, &files).unwrap().as_deref(),
             Some("aarch64-apple-darwin")
         );
     }
@@ -1795,7 +1808,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let files = vec![cargo_config(dir.path(), "[build]\njobs = 4\n")];
         assert_eq!(
-            configured_build_target(Some(String::new()), files).unwrap(),
+            configured_build_target(Some(String::new()), &files).unwrap(),
             None
         );
     }

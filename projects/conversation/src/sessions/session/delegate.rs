@@ -1,54 +1,58 @@
-// Session delegation; HashMap/Value appear in delegated tool calls as protocol-level passthrough.
-#![allow(clippy::disallowed_types)]
 use super::{Session, util};
 use ::model::Message;
 use ::model::tools::ToolRegistry;
 use colored::Colorize;
-use contract::ToolResult;
+use contract::{ToolDef, ToolResult};
+use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
+const MAX_DELEGATION_ROUNDS: usize = 20;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct DelegateArgs {
+    agent: String,
+    task: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ConfirmArgs {
+    question: Option<String>,
+}
+
+struct Delegation<'a> {
+    agent: &'a str,
+    prompt: &'a str,
+    tools: &'a [ToolDef],
+}
+
+const fn delegation_error(content: String) -> ToolResult {
+    ToolResult {
+        tool_use_id: String::new(),
+        content,
+        is_error: true,
+    }
+}
+
 impl Session {
-    pub(super) async fn execute_delegate(&mut self, input: &serde_json::Value) -> ToolResult {
-        let agent = input["agent"].as_str().unwrap_or("");
-        let task = input["task"].as_str().unwrap_or("");
-
+    pub(super) async fn execute_delegate<'de, D: serde::Deserializer<'de>>(
+        &mut self,
+        input: D,
+    ) -> ToolResult {
+        let args = DelegateArgs::deserialize(input).unwrap_or_default();
+        let (agent, task) = (args.agent.as_str(), args.task.as_str());
         if agent.is_empty() || task.is_empty() {
-            return ToolResult {
-                tool_use_id: String::new(),
-                content: "error: agent and task are required".into(),
-                is_error: true,
-            };
+            return delegation_error("error: agent and task are required".into());
         }
-
         let Some(agent_prompt) = agents::resolve::load_agent_prompt(agent, &self.config) else {
-            return ToolResult {
-                tool_use_id: String::new(),
-                content: format!("error: agent @{agent} not found"),
-                is_error: true,
-            };
+            return delegation_error(format!("error: agent @{agent} not found"));
         };
 
         let agent_icon = util::agent_emoji(agent, &self.config);
         if self.narration {
-            // The dispatch one-liner is the agent's own `tagline:` frontmatter
-            // field (supplied by the roster plugin), not a hardcoded roster in
-            // core; fall back to a generic line when none is declared.
-            let tagline = agents::resolve::load_agent_field(agent, &self.config, "tagline")
-                .unwrap_or_else(|| "This specialist knows what to do.".to_owned());
-            self.out("");
-            self.out_fmt(
-                format!(
-                    "  🐳 Orca: \"Otter, I'm sending this to {agent_icon} @{agent}. {tagline}\""
-                )
-                .dimmed(),
-            );
-            self.out_fmt(
-                format!("  🦦 Otter: \"Ooh! {agent_icon} @{agent}!  I'll write everything down!\"")
-                    .dimmed(),
-            );
-            self.out("");
+            self.narrate_dispatch(agent, &agent_icon);
         }
-
         if let Some(log) = &mut self.log {
             log.append(
                 "system",
@@ -63,107 +67,19 @@ impl Session {
             .into_iter()
             .filter(|t| t.name != "delegate")
             .collect();
-
-        let mut sub_messages = vec![Message::user(task)];
-        let mut full_response = String::new();
-        let max_rounds = 20;
+        let delegation = Delegation {
+            agent,
+            prompt: &agent_prompt,
+            tools: &specialist_tools,
+        };
 
         self.out_fmt(format!("  ┌─ {agent_icon} @{agent} ────────────────────────────").cyan());
-
-        let cancel = CancellationToken::new();
-        let cancel_clone = cancel.clone();
-        let ctrl_c_task = tokio::spawn(async move {
-            tokio::signal::ctrl_c().await.ok();
-            cancel_clone.cancel();
-        });
-
-        for round in 0..max_rounds {
-            self.out_raw(&"  │ ".cyan().to_string());
-            let result = self
-                .backend
-                .chat(
-                    &sub_messages,
-                    &specialist_tools,
-                    &agent_prompt,
-                    cancel.child_token(),
-                    &self.output,
-                )
-                .await;
-
-            let response = match result {
-                Ok(r) => r,
-                Err(e) => {
-                    self.out_fmt(format!("  └─ @{agent} error ──────────────────────").red());
-                    return ToolResult {
-                        tool_use_id: String::new(),
-                        content: format!("delegation error: {e}"),
-                        is_error: true,
-                    };
-                }
-            };
-
-            self.ledger
-                .record(response.input_tokens, response.output_tokens);
-
-            if !response.text.is_empty() {
-                full_response.push_str(&response.text);
-                if let Some(log) = &mut self.log {
-                    log.append("assistant", agent, &response.text, &["delegation"])
-                        .ok();
-                }
-            }
-
-            sub_messages.push(Message::Assistant {
-                text: if response.text.is_empty() {
-                    None
-                } else {
-                    Some(response.text.clone())
-                },
-                tool_calls: response.tool_calls.clone(),
-            });
-
-            if response.tool_calls.is_empty() {
-                break;
-            }
-
-            let mut tool_results: Vec<ToolResult> = Vec::new();
-            for tc in &response.tool_calls {
-                self.out_raw(&"  │ ".cyan().to_string());
-                self.out_fmt(format!("⚙ {} {}", tc.name, tc.input).dimmed());
-                let r = self.tools.execute(tc.id.clone(), &tc.name, &tc.input).await;
-
-                if let Some(log) = &mut self.log {
-                    log.append(
-                        "tool",
-                        agent,
-                        &format!("{}({})", tc.name, tc.input),
-                        &["delegation"],
-                    )
-                    .ok();
-                }
-
-                let summary = util::summarize_result(&tc.name, &r.content, r.is_error);
-                self.out_raw(&"  │ ".cyan().to_string());
-                if r.is_error {
-                    self.out(&summary.red().to_string());
-                } else {
-                    self.out(&summary.dimmed().to_string());
-                }
-
-                tool_results.push(r);
-            }
-
-            sub_messages.push(Message::ToolResults(tool_results));
-
-            if round == max_rounds - 1 {
-                self.out(&"  │ (max rounds reached)".yellow().to_string());
-            }
-        }
-        ctrl_c_task.abort();
-
+        let full_response = match self.run_delegation(&delegation, task).await {
+            Ok(text) => text,
+            Err(e) => return e,
+        };
         self.out_fmt(format!("  └─ {agent_icon} @{agent} done ──────────────────────").cyan());
         if self.narration {
-            // Generic completion banter — core knows no agent by name.
             self.out("");
             self.out_fmt(
                 format!(
@@ -182,8 +98,126 @@ impl Session {
         }
     }
 
-    pub(super) fn execute_confirm(&self, input: &serde_json::Value) -> ToolResult {
-        let question = input["question"].as_str().unwrap_or("Proceed?");
+    fn narrate_dispatch(&self, agent: &str, agent_icon: &str) {
+        let tagline = agents::resolve::load_agent_field(agent, &self.config, "tagline")
+            .unwrap_or_else(|| "This specialist knows what to do.".to_owned());
+        self.out("");
+        self.out_fmt(
+            format!("  🐳 Orca: \"Otter, I'm sending this to {agent_icon} @{agent}. {tagline}\"")
+                .dimmed(),
+        );
+        self.out_fmt(
+            format!("  🦦 Otter: \"Ooh! {agent_icon} @{agent}!  I'll write everything down!\"")
+                .dimmed(),
+        );
+        self.out("");
+    }
+
+    async fn run_delegation(
+        &mut self,
+        delegation: &Delegation<'_>,
+        task: &str,
+    ) -> Result<String, ToolResult> {
+        let mut sub_messages = vec![Message::user(task)];
+        let mut full_response = String::new();
+
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        let ctrl_c_task = tokio::spawn(async move {
+            tokio::signal::ctrl_c().await.ok();
+            cancel_clone.cancel();
+        });
+
+        for round in 0..MAX_DELEGATION_ROUNDS {
+            self.out_raw(&"  │ ".cyan().to_string());
+            let result = self
+                .backend
+                .chat(
+                    &sub_messages,
+                    delegation.tools,
+                    delegation.prompt,
+                    cancel.child_token(),
+                    &self.output,
+                )
+                .await;
+
+            let response = match result {
+                Ok(r) => r,
+                Err(e) => {
+                    self.out_fmt(
+                        format!("  └─ @{} error ──────────────────────", delegation.agent).red(),
+                    );
+                    return Err(delegation_error(format!("delegation error: {e}")));
+                }
+            };
+
+            self.ledger
+                .record(response.input_tokens, response.output_tokens);
+
+            if !response.text.is_empty() {
+                full_response.push_str(&response.text);
+                if let Some(log) = &mut self.log {
+                    log.append(
+                        "assistant",
+                        delegation.agent,
+                        &response.text,
+                        &["delegation"],
+                    )
+                    .ok();
+                }
+            }
+
+            sub_messages.push(Message::Assistant {
+                text: (!response.text.is_empty()).then(|| response.text.clone()),
+                tool_calls: response.tool_calls.clone(),
+            });
+
+            if response.tool_calls.is_empty() {
+                break;
+            }
+
+            let mut tool_results: Vec<ToolResult> = Vec::new();
+            for tc in &response.tool_calls {
+                tool_results.push(self.run_delegated_tool(delegation.agent, tc).await);
+            }
+            sub_messages.push(Message::ToolResults(tool_results));
+
+            if round == MAX_DELEGATION_ROUNDS - 1 {
+                self.out(&"  │ (max rounds reached)".yellow().to_string());
+            }
+        }
+        ctrl_c_task.abort();
+        Ok(full_response)
+    }
+
+    async fn run_delegated_tool(&mut self, agent: &str, tc: &contract::ToolCall) -> ToolResult {
+        self.out_raw(&"  │ ".cyan().to_string());
+        self.out_fmt(format!("⚙ {} {}", tc.name, tc.input).dimmed());
+        let r = self.tools.execute(tc.id.clone(), &tc.name, &tc.input).await;
+
+        if let Some(log) = &mut self.log {
+            log.append(
+                "tool",
+                agent,
+                &format!("{}({})", tc.name, tc.input),
+                &["delegation"],
+            )
+            .ok();
+        }
+
+        let summary = util::summarize_result(&tc.name, &r.content, r.is_error);
+        self.out_raw(&"  │ ".cyan().to_string());
+        if r.is_error {
+            self.out(&summary.red().to_string());
+        } else {
+            self.out(&summary.dimmed().to_string());
+        }
+        r
+    }
+
+    pub(super) fn execute_confirm<'de, D: serde::Deserializer<'de>>(&self, input: D) -> ToolResult {
+        let args = ConfirmArgs::deserialize(input).unwrap_or_default();
+        let question = args.question.as_deref().unwrap_or("Proceed?");
         self.out(&format!("{question} (auto-confirmed)").cyan().to_string());
         ToolResult {
             tool_use_id: String::new(),
@@ -290,7 +324,7 @@ mod tests {
     #[tokio::test]
     async fn confirm_auto_approves_with_question() {
         let (s, buf, _tmp) = test_session().await;
-        let r = s.execute_confirm(&serde_json::json!({ "question": "Delete all?" }));
+        let r = s.execute_confirm(serde_json::json!({ "question": "Delete all?" }));
         assert!(!r.is_error);
         assert_eq!(r.content, "yes");
         let text = output(&buf);
@@ -304,7 +338,7 @@ mod tests {
     #[tokio::test]
     async fn confirm_defaults_question_when_absent() {
         let (s, buf, _tmp) = test_session().await;
-        let r = s.execute_confirm(&serde_json::json!({}));
+        let r = s.execute_confirm(serde_json::json!({}));
         assert!(!r.is_error);
         assert_eq!(r.content, "yes");
         assert!(output(&buf).contains("Proceed?"));
@@ -363,7 +397,7 @@ mod tests {
         fn chat<'a>(
             &'a self,
             _messages: &'a [Message],
-            _tools: &'a [contract::ToolDef],
+            _tools: &'a [ToolDef],
             _system: &'a str,
             _cancel: CancellationToken,
             _output: &'a OutputSink,

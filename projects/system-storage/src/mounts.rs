@@ -1,28 +1,3 @@
-//! Per-host **mount placements** — "host X mounts share Y at target Z" —
-//! replicated mesh-wide so the whole fleet's mount topology is visible and any
-//! node can author a placement for any host ([[mesh-data-is-eventually-consistent]]).
-//! Each host's convergence loop materializes only the rows whose `host` is its
-//! own system id.
-//!
-//! Supersedes the per-host-local `managed_mounts` table (which, being local and
-//! unreplicated, is exactly why the fleet drifted). Named `mount` while the two
-//! coexist; `managed_mounts` + autofs are retired once the convergence loop owns
-//! materialization.
-//!
-//! A placement holds NO copy of the share's sources/options — it references the
-//! share by `share_id`, so a host cannot drift a share it only points at.
-//!
-//! Identity: the primary key is a minted uuidv7 `id` ([[pure-uuidv7-ids-not-composite]]);
-//! `name` is a human label that is unique **per host** (`UNIQUE(host, name)`),
-//! not fleet-wide — `data` / `backups` / `downloads` on each host. Mesh sync is
-//! last-write-wins on `updated_at`, keyed by `id`, so the row converges
-//! fleet-wide instead of drifting per-host.
-//!
-//! Hand-written (not `#[endpoint_resource]`): the generic macro hardcodes a
-//! `name` primary key and keys CRUD + replication by `name`, neither of which
-//! expresses an `id` PK with a per-host `name` label. The mount tool surface is
-//! hand-written next to `storage.mount.update` in `storage_tools.rs`.
-
 use plugin_toolkit::storage::{MountHealth, RemountPolicy};
 
 /// Table name — the mesh-replicated mount-placement store.
@@ -90,39 +65,25 @@ plugin_toolkit::inventory::submit! {
     plugin_toolkit::SchemaFragment { name: TABLE, sql: CREATE_TABLE_SQL }
 }
 
-// ── Mesh replication (last-write-wins on `updated_at`, keyed by `id`) ──────────
-// Free-form JSON at the replication boundary is intentional (heterogeneous
-// per-table rows) — same justified allow the generic replicator carries.
-#[allow(clippy::disallowed_types)]
-fn replicate_export_mounts(
-    conn: &plugin_toolkit::rusqlite::Connection,
-) -> plugin_toolkit::anyhow::Result<plugin_toolkit::serde_json::Value> {
-    plugin_toolkit::replicate_table::export_table(conn, TABLE, REPLICATED_COLS, "id")
-}
-
-#[allow(clippy::disallowed_types)]
-fn replicate_merge_mounts(
-    conn: &plugin_toolkit::rusqlite::Connection,
-    rows: plugin_toolkit::serde_json::Value,
-) -> plugin_toolkit::anyhow::Result<usize> {
-    plugin_toolkit::replicate_table::merge_table_natural(
-        conn,
-        TABLE,
-        REPLICATED_COLS,
-        "id",
-        &["host", "name"],
-        "updated_at",
-        LOCAL_ONLY_COLS,
-        &[],
-        rows,
-    )
-}
-
 plugin_toolkit::inventory::submit! {
     plugin_toolkit::ReplicatedRegistration {
         name: TABLE,
-        export: replicate_export_mounts,
-        merge: replicate_merge_mounts,
+        export: |conn| plugin_toolkit::replicate_table::export_table(conn, TABLE, REPLICATED_COLS, "id"),
+        merge: |conn, rows| plugin_toolkit::replicate_table::merge_table_natural(
+            conn,
+            plugin_toolkit::replicate_table::TableShape {
+                table: TABLE,
+                columns: REPLICATED_COLS,
+                pk: "id",
+                lww: "updated_at",
+                peer_writable: &[],
+            },
+            plugin_toolkit::replicate_table::NaturalKey {
+                columns: &["host", "name"],
+                preserve: LOCAL_ONLY_COLS,
+            },
+            rows,
+        ),
         keys: &["id"],
         peer_delete: None,
     }
@@ -200,17 +161,14 @@ pub mod endpoint_db {
         m.insert("guest".to_owned(), ToDbValue::to_dbvalue(&ep.guest));
         m.insert(
             "remount_policy".to_owned(),
-            match &ep.remount_policy {
-                Some(p) => DbValue::Text(
-                    plugin_toolkit::serde_json::to_string(p).unwrap_or_else(|_| "{}".to_owned()),
-                ),
-                None => DbValue::Null,
-            },
+            ep.remount_policy.as_ref().map_or(DbValue::Null, |p| {
+                DbValue::Text(serde_json::to_string(p).unwrap_or_else(|_| "{}".to_owned()))
+            }),
         );
         m.insert(
             "health".to_owned(),
             DbValue::Text(
-                plugin_toolkit::serde_json::to_value(ep.health)
+                serde_json::to_value(ep.health)
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_owned))
                     .unwrap_or_else(|| "missing".to_owned()),
@@ -246,20 +204,14 @@ pub mod endpoint_db {
                 let raw: Option<String> = field_from_row(m, "remount_policy")?;
                 raw.as_deref()
                     .filter(|s| !s.trim().is_empty())
-                    .map(
-                        plugin_toolkit::serde_json::from_str::<
-                            plugin_toolkit::storage::RemountPolicy,
-                        >,
-                    )
+                    .map(serde_json::from_str::<plugin_toolkit::storage::RemountPolicy>)
                     .transpose()
                     .unwrap_or(None)
             },
             health: {
                 let raw: String = field_from_row(m, "health")?;
-                plugin_toolkit::serde_json::from_value(plugin_toolkit::serde_json::Value::String(
-                    raw,
-                ))
-                .unwrap_or(plugin_toolkit::storage::MountHealth::Missing)
+                serde_json::from_value(serde_json::Value::String(raw))
+                    .unwrap_or(plugin_toolkit::storage::MountHealth::Missing)
             },
             active_route: field_from_row(m, "active_route")?,
             active_options: field_from_row(m, "active_options")?,
@@ -290,9 +242,6 @@ pub mod endpoint_db {
         }
     }
 
-    /// Resolve the placement for a `(host, name)` pair — the per-host label is
-    /// unique, so at most one row matches. SQLite has no composite `Get`, so the
-    /// list is scanned client-side.
     pub fn get_by_host_name(host: &str, name: &str) -> Result<Option<EndpointRow>> {
         Ok(list()?
             .into_iter()

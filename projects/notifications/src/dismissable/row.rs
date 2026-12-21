@@ -191,7 +191,7 @@ pub fn derive_audience(severity: Severity, actionable: bool) -> Audience {
 }
 
 /// Filter for [`list`]. `None` fields match everything.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ListFilter {
     pub state: Option<State>,
     pub audience: Option<Audience>,
@@ -207,7 +207,7 @@ pub struct ListFilter {
 /// * Otherwise a fresh `active` row is inserted.
 ///
 /// `audience` is always (re)derived from `severity`+`actionable`.
-pub(super) fn raise(conn: &Connection, input: RaiseInput, now_ms: i64) -> Result<Notification> {
+pub(super) fn raise(conn: &Connection, input: &RaiseInput, now_ms: i64) -> Result<Notification> {
     if let Some(existing) = get(conn, &input.key)?
         && existing.state == State::Suppressed
     {
@@ -294,7 +294,7 @@ pub(super) fn get(conn: &Connection, key: &str) -> Result<Option<Notification>> 
     row.transpose()
 }
 
-pub(super) fn list(conn: &Connection, filter: &ListFilter) -> Result<Vec<Notification>> {
+pub(super) fn list(conn: &Connection, filter: ListFilter) -> Result<Vec<Notification>> {
     let mut sql = String::from(
         "SELECT key, source, source_ref, severity, actionable, fix, title, body,
                 audience, state, user_id, created_at, updated_at
@@ -366,7 +366,7 @@ mod tests {
     use super::*;
 
     fn mem() -> Connection {
-        db::testing::test_conn()
+        db::testing::test_conn().unwrap()
     }
 
     fn input(key: &str, sev: Severity, actionable: bool) -> RaiseInput {
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn raise_then_get_roundtrips_and_derives_audience() {
         let c = mem();
-        let n = raise(&c, input("k1", Severity::Warn, false), 1000).unwrap();
+        let n = raise(&c, &input("k1", Severity::Warn, false), 1000).unwrap();
         assert_eq!(n.audience, Audience::System);
         assert_eq!(n.state, State::Active);
         assert_eq!(n.created_at, 1000);
@@ -410,10 +410,10 @@ mod tests {
     #[test]
     fn raise_is_idempotent_upsert_preserving_created_at() {
         let c = mem();
-        raise(&c, input("k", Severity::Info, false), 100).unwrap();
+        raise(&c, &input("k", Severity::Info, false), 100).unwrap();
         let mut second = input("k", Severity::Error, false);
         second.title = "updated".into();
-        let n = raise(&c, second, 200).unwrap();
+        let n = raise(&c, &second, 200).unwrap();
         assert_eq!(n.created_at, 100, "created_at preserved across re-raise");
         assert_eq!(n.updated_at, 200);
         assert_eq!(n.title, "updated");
@@ -422,16 +422,16 @@ mod tests {
             Audience::User,
             "severity bump re-derives audience"
         );
-        assert_eq!(list(&c, &ListFilter::default()).unwrap().len(), 1);
+        assert_eq!(list(&c, ListFilter::default()).unwrap().len(), 1);
     }
 
     #[test]
     fn dismiss_then_reraise_reactivates() {
         let c = mem();
-        raise(&c, input("k", Severity::Error, false), 1).unwrap();
+        raise(&c, &input("k", Severity::Error, false), 1).unwrap();
         let d = dismiss(&c, "k", 2).unwrap().unwrap();
         assert_eq!(d.state, State::Dismissed);
-        let r = raise(&c, input("k", Severity::Error, false), 3).unwrap();
+        let r = raise(&c, &input("k", Severity::Error, false), 3).unwrap();
         assert_eq!(
             r.state,
             State::Active,
@@ -442,11 +442,11 @@ mod tests {
     #[test]
     fn suppress_makes_reraise_a_noop() {
         let c = mem();
-        raise(&c, input("k", Severity::Error, false), 1).unwrap();
+        raise(&c, &input("k", Severity::Error, false), 1).unwrap();
         suppress(&c, "k", 2).unwrap();
         let mut louder = input("k", Severity::Critical, true);
         louder.title = "should not apply".into();
-        let n = raise(&c, louder, 3).unwrap();
+        let n = raise(&c, &louder, 3).unwrap();
         assert_eq!(n.state, State::Suppressed, "suppressed stays suppressed");
         assert_eq!(n.title, "t", "suppressed row is not overwritten");
     }
@@ -461,7 +461,7 @@ mod tests {
             url: Some("https://example.invalid/docs".into()),
             ..Default::default()
         });
-        raise(&c, i, 1).unwrap();
+        raise(&c, &i, 1).unwrap();
         let got = get(&c, "k").unwrap().unwrap();
         let fix = got.fix.expect("fix present");
         assert_eq!(fix.provider.as_deref(), Some("proxmox"));
@@ -474,20 +474,20 @@ mod tests {
         let c = mem();
         let mut i = input("k", Severity::Info, false);
         i.fix = Some(Fix::default());
-        raise(&c, i, 1).unwrap();
+        raise(&c, &i, 1).unwrap();
         assert!(get(&c, "k").unwrap().unwrap().fix.is_none());
     }
 
     #[test]
     fn list_filters_by_state_and_audience_newest_first() {
         let c = mem();
-        raise(&c, input("sys", Severity::Info, false), 10).unwrap(); // system
-        raise(&c, input("usr", Severity::Error, false), 20).unwrap(); // user
+        raise(&c, &input("sys", Severity::Info, false), 10).unwrap();
+        raise(&c, &input("usr", Severity::Error, false), 20).unwrap();
         dismiss(&c, "usr", 30).unwrap();
 
         let active = list(
             &c,
-            &ListFilter {
+            ListFilter {
                 state: Some(State::Active),
                 audience: None,
             },
@@ -498,7 +498,7 @@ mod tests {
 
         let user = list(
             &c,
-            &ListFilter {
+            ListFilter {
                 state: None,
                 audience: Some(Audience::User),
             },
@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(user.len(), 1);
         assert_eq!(user[0].key, "usr");
 
-        let all = list(&c, &ListFilter::default()).unwrap();
+        let all = list(&c, ListFilter::default()).unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].key, "usr", "newest (updated_at desc) first");
     }

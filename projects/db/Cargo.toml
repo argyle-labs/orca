@@ -39,6 +39,7 @@ serde_json = { workspace = true }
 rusqlite = { workspace = true }
 include_dir = { workspace = true }
 getrandom = { workspace = true }
+hex = { workspace = true }
 toml = { workspace = true, optional = true }
 schemars = { workspace = true }
 url = { workspace = true }
@@ -62,6 +63,7 @@ libsqlite3-sys = { workspace = true, features = ["bundled-sqlcipher-vendored-ope
 
 [dev-dependencies]
 tempfile = { workspace = true }
+utils = { workspace = true, features = ["test-scope"] }
 wiremock = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 rustls = { workspace = true }

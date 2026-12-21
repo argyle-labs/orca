@@ -5,11 +5,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use quote::ToTokens;
-use regex::Regex;
 
 use crate::surface::common::{
-    GENERATED_HEADER, Markers, collect_doc, first_generic, is_ident, option_inner,
-    push_jsonschema_anchor, tool_policy,
+    GENERATED_HEADER, Marker, Markers, ToolPolicy, collect_doc, first_generic, is_ident,
+    option_inner, push_jsonschema_anchor, tool_policy,
 };
 
 /// Spec filename suffixes scanned for `x-orca-*` markers.
@@ -43,7 +42,7 @@ pub(crate) fn is_write(http: &str) -> bool {
 }
 
 pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
-    println!("cargo:rerun-if-changed={}", specs_dir.display());
+    crate::cargo_out::rerun_if_changed(specs_dir)?;
     let gen_path = out_dir.join(format!("{flavor}_codegen.rs"));
     let src = std::fs::read_to_string(&gen_path)
         .with_context(|| format!("read {}", gen_path.display()))?;
@@ -52,7 +51,7 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     let markers = operation_markers(specs_dir)?;
 
     let type_idents = collect_type_idents(&file);
-    let methods = collect_methods(&file, &type_idents);
+    let methods = collect_methods(&file, &type_idents)?;
     check_marker_usage(&markers, &client_operation_keys(&file), flavor)?;
 
     let mut matched: Vec<(&Method, Markers)> = Vec::new();
@@ -63,16 +62,10 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
             .get(&(m.http.clone(), m.path.clone()))
             .copied()
             .unwrap_or_default();
-        if mk.no_tool {
+        if mk.no_tool() {
             excluded += 1;
             continue;
         }
-        // A 204 No Content is the NORMAL success shape for a DELETE — not a
-        // signal the operation is uninteresting. Skipping unit returns withheld
-        // 144 real mutating operations on the gitea spec alone, and did so in
-        // every OpenAPI-generated plugin: orca could not delete or set anything
-        // through them purely because the API was well-behaved (#642). The tool
-        // is emitted; its output is empty and success is the absence of an error.
         if m.ret.is_none() {
             unit_returns += 1;
         }
@@ -94,14 +87,14 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
 
     let exception_hits = matched
         .iter()
-        .filter(|(m, mk)| tool_policy(is_write(&m.http), *mk).1)
+        .filter(|(m, mk)| tool_policy(is_write(&m.http), *mk).data_mutation)
         .count();
-    println!(
-        "cargo:warning=surface[{flavor}]: {} tool(s) emitted ({unit_returns} returning no \
+    crate::cargo_out::warning(format_args!(
+        "surface[{flavor}]: {} tool(s) emitted ({unit_returns} returning no \
          content), JsonSchema on {anchored}/{} type(s), {exception_hits} can_mutate opt-in(s), {excluded} excluded",
         matched.len(),
         needed.len()
-    );
+    ))?;
 
     let surface = emit_surface(&matched, flavor);
     let surface_path = out_dir.join(format!("{flavor}_surface.rs"));
@@ -148,19 +141,22 @@ fn read_markers(obj: &serde_json::Map<String, serde_json::Value>, at: &str) -> R
             Some(other) => bail!("{at}: `{key}` must be a boolean, got {other}"),
         }
     };
-    Ok(Markers {
-        user_callable: flag("x-orca-user-callable")?,
-        admin: flag("x-orca-admin")?,
-        no_tool: flag("x-orca-no-tool")?,
-        data_mutation: flag("x-orca-data-mutation")?,
-    })
+    let mut markers = Markers::default();
+    for (key, marker) in [
+        ("x-orca-user-callable", Marker::UserCallable),
+        ("x-orca-admin", Marker::Admin),
+        ("x-orca-no-tool", Marker::NoTool),
+        ("x-orca-data-mutation", Marker::DataMutation),
+    ] {
+        if flag(key)? {
+            markers = markers.with(marker);
+        }
+    }
+    Ok(markers)
 }
 
 const fn merge(into: &mut Markers, mk: Markers) {
-    into.user_callable |= mk.user_callable;
-    into.admin |= mk.admin;
-    into.no_tool |= mk.no_tool;
-    into.data_mutation |= mk.data_mutation;
+    *into = into.union(mk);
 }
 
 pub(crate) fn markers_from_spec_value(v: &serde_json::Value, out: &mut MarkerMap) -> Result<()> {
@@ -201,8 +197,20 @@ pub(crate) fn markers_from_spec_value(v: &serde_json::Value, out: &mut MarkerMap
     Ok(())
 }
 
+fn sends_request(doc: &str) -> Option<(String, String)> {
+    const PREFIX: &str = "Sends a `";
+    doc.match_indices(PREFIX).find_map(|(at, _)| {
+        let rest = doc.get(at + PREFIX.len()..)?;
+        let (method, rest) = rest.split_once('`')?;
+        if !SUPPORTED_METHODS.contains(&method) {
+            return None;
+        }
+        let (path, _) = rest.strip_prefix(" request to `")?.split_once('`')?;
+        (!path.is_empty()).then(|| (method.to_owned(), path.to_owned()))
+    })
+}
+
 fn client_operation_keys(file: &syn2::File) -> BTreeSet<(String, String)> {
-    let re = Regex::new(r"Sends a `(GET|POST|PUT|DELETE|PATCH)` request to `([^`]+)`").unwrap();
     let mut out = BTreeSet::new();
     for item in &file.items {
         let syn2::Item::Impl(imp) = item else {
@@ -210,8 +218,8 @@ fn client_operation_keys(file: &syn2::File) -> BTreeSet<(String, String)> {
         };
         for ii in &imp.items {
             let syn2::ImplItem::Fn(f) = ii else { continue };
-            if let Some(c) = re.captures(&collect_doc(&f.attrs)) {
-                out.insert((c[1].to_string(), c[2].to_string()));
+            if let Some(key) = sends_request(&collect_doc(&f.attrs)) {
+                out.insert(key);
             }
         }
     }
@@ -228,12 +236,12 @@ pub(crate) fn check_marker_usage(
         if generated.contains(&(m.clone(), p.clone())) {
             continue;
         }
-        if mk.admin || mk.no_tool {
+        if mk.admin() || mk.no_tool() {
             unmatched.push(format!("{m} {p}"));
         } else {
-            println!(
-                "cargo:warning=surface[{flavor}]: opt-in marker on `{m} {p}` matches no generated method"
-            );
+            crate::cargo_out::warning(format_args!(
+                "surface[{flavor}]: opt-in marker on `{m} {p}` matches no generated method"
+            ))?;
         }
     }
     if !unmatched.is_empty() {
@@ -249,7 +257,7 @@ pub(crate) fn check_marker_usage(
 /// Walk every `impl Client` block and turn each surfaceable `pub async fn` into
 /// a [`Method`]. A method using an arg/return shape the emitter can't render is
 /// dropped (returns `None` from [`method_from_fn`]).
-fn collect_methods(file: &syn2::File, locals: &BTreeSet<String>) -> Vec<Method> {
+fn collect_methods(file: &syn2::File, locals: &BTreeSet<String>) -> Result<Vec<Method>> {
     let mut out = Vec::new();
     let mut total = 0usize;
     let mut drops: std::collections::BTreeMap<String, usize> =
@@ -273,24 +281,21 @@ fn collect_methods(file: &syn2::File, locals: &BTreeSet<String>) -> Vec<Method> 
         }
     }
     let dropped: usize = drops.values().sum();
-    println!(
-        "cargo:warning=surface: paired {}/{total} client methods ({dropped} dropped: {})",
+    crate::cargo_out::warning(format_args!(
+        "surface: paired {}/{total} client methods ({dropped} dropped: {})",
         out.len(),
         drops
             .iter()
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<_>>()
             .join(", ")
-    );
-    out
+    ))?;
+    Ok(out)
 }
 
 fn method_from_fn(f: &syn2::ImplItemFn, locals: &BTreeSet<String>) -> Result<Method, &'static str> {
     let doc = collect_doc(&f.attrs);
-    let re = Regex::new(r"Sends a `(GET|POST|PUT|DELETE|PATCH)` request to `([^`]+)`").unwrap();
-    let caps = re.captures(&doc).ok_or("no-doc-path")?;
-    let http = caps[1].to_string();
-    let path = caps[2].to_string();
+    let (http, path) = sends_request(&doc).ok_or("no-doc-path")?;
 
     let mut params = Vec::new();
     let mut seeds = Vec::new();
@@ -344,104 +349,102 @@ fn classify(
             return Some((field(name, scalar, &format!("args.{name}")), vec![]));
         }
     }
-    // `Option<...>` query params.
-    if let Some(inner) = option_inner(ty) {
-        // `Option<&str>` → `Option<String>`, `.as_deref()`.
-        if let syn2::Type::Reference(r) = inner
-            && is_ident(&r.elem, "str")
-        {
-            return Some((
-                field(name, "Option<String>", &format!("args.{name}.as_deref()")),
-                vec![],
-            ));
-        }
-        // `Option<&[T]>` / `Option<Vec<T>>` array query, for `String` or any
-        // scalar element. Element type is preserved so the wire shape is
-        // unchanged; accepting only `String` here silently dropped every
-        // operation carrying a numeric-array filter.
-        if let Some(elem) = slice_or_vec_inner(inner)
-            && let Some(elem_ty) = std::iter::once(&"String")
-                .chain(SCALARS.iter())
-                .find(|t| is_ident(elem, t))
-        {
-            // `&[T]` derefs from `Vec<T>`; `&Vec<T>` does NOT — `as_deref()`
-            // there yields `Option<&[T]>` and fails to compile. Pick per shape.
-            let call = match inner {
-                syn2::Type::Reference(r) if matches!(&*r.elem, syn2::Type::Slice(_)) => {
-                    format!("args.{name}.as_deref()")
-                }
-                syn2::Type::Reference(_) => format!("args.{name}.as_ref()"),
-                _ => format!("args.{name}"),
-            };
-            return Some((
-                field(name, &format!("Option<Vec<{elem_ty}>>"), &call),
-                vec![],
-            ));
-        }
-        // `Option<scalar>` → same, by value.
-        for scalar in SCALARS {
-            if is_ident(inner, scalar) {
-                return Some((
-                    field(name, &format!("Option<{scalar}>"), &format!("args.{name}")),
-                    vec![],
-                ));
+    classify_optional(name, option_inner(ty)?, locals)
+}
+
+fn classify_optional(
+    name: &str,
+    inner: &syn2::Type,
+    locals: &BTreeSet<String>,
+) -> Option<(Param, Vec<String>)> {
+    if let syn2::Type::Reference(r) = inner
+        && is_ident(&r.elem, "str")
+    {
+        return Some((
+            field(name, "Option<String>", &format!("args.{name}.as_deref()")),
+            vec![],
+        ));
+    }
+    if let Some(elem) = slice_or_vec_inner(inner)
+        && let Some(elem_ty) = std::iter::once(&"String")
+            .chain(SCALARS.iter())
+            .find(|t| is_ident(elem, t))
+    {
+        let call = if let syn2::Type::Reference(r) = inner {
+            if matches!(&*r.elem, syn2::Type::Slice(_)) {
+                format!("args.{name}.as_deref()")
+            } else {
+                format!("args.{name}.as_ref()")
             }
+        } else {
+            format!("args.{name}")
+        };
+        return Some((
+            field(name, &format!("Option<Vec<{elem_ty}>>"), &call),
+            vec![],
+        ));
+    }
+    classify_optional_value(name, inner, locals)
+}
+
+fn classify_optional_value(
+    name: &str,
+    inner: &syn2::Type,
+    locals: &BTreeSet<String>,
+) -> Option<(Param, Vec<String>)> {
+    for scalar in SCALARS {
+        if is_ident(inner, scalar) {
+            return Some((
+                field(name, &format!("Option<{scalar}>"), &format!("args.{name}")),
+                vec![],
+            ));
         }
-        // `Option<NonZeroU64>` (progenitor renders `page` this way) → take a
-        // plain integer from the caller and convert; a zero is dropped rather
-        // than rejected, matching "no page given".
-        for (nz, prim) in NONZERO {
-            if is_ident(inner, nz) {
-                return Some((
-                    field(
-                        name,
-                        &format!("Option<{prim}>"),
-                        &format!("args.{name}.and_then(::std::num::{nz}::new)"),
-                    ),
-                    vec![],
-                ));
-            }
-        }
-        // `Option<&Timestamp>` date-filter query. `Timestamp` is not a local
-        // `types::*` path so `rendered_local_type` rejects it, which dropped 24
-        // gitea operations (every `since`/`before` filter, e.g.
-        // `issue_search_issues`). It implements Serialize + Deserialize +
-        // JsonSchema, so it surfaces directly.
-        if let syn2::Type::Reference(r) = inner
-            && let Some(rendered) = rendered_external_type(&r.elem)
-        {
+    }
+    for (nz, prim) in NONZERO {
+        if is_ident(inner, nz) {
             return Some((
                 field(
                     name,
-                    &format!("Option<{rendered}>"),
-                    &format!("args.{name}.as_ref()"),
+                    &format!("Option<{prim}>"),
+                    &format!("args.{name}.and_then(::std::num::{nz}::new)"),
                 ),
                 vec![],
             ));
         }
-        if let Some(rendered) = rendered_external_type(inner) {
-            return Some((
-                field(
-                    name,
-                    &format!("Option<{rendered}>"),
-                    &format!("args.{name}"),
-                ),
-                vec![],
-            ));
-        }
-        // `Option<types::Enum>` query enum → keep the typed enum, by value.
-        if let Some(rendered) = rendered_local_type(inner, locals) {
-            let mut seeds = Vec::new();
-            collect_types_idents_in_ty(inner, &mut seeds);
-            return Some((
-                field(
-                    name,
-                    &format!("Option<{rendered}>"),
-                    &format!("args.{name}"),
-                ),
-                seeds,
-            ));
-        }
+    }
+    if let syn2::Type::Reference(r) = inner
+        && let Some(rendered) = rendered_external_type(&r.elem)
+    {
+        return Some((
+            field(
+                name,
+                &format!("Option<{rendered}>"),
+                &format!("args.{name}.as_ref()"),
+            ),
+            vec![],
+        ));
+    }
+    if let Some(rendered) = rendered_external_type(inner) {
+        return Some((
+            field(
+                name,
+                &format!("Option<{rendered}>"),
+                &format!("args.{name}"),
+            ),
+            vec![],
+        ));
+    }
+    if let Some(rendered) = rendered_local_type(inner, locals) {
+        let mut seeds = Vec::new();
+        collect_types_idents_in_ty(inner, &mut seeds);
+        return Some((
+            field(
+                name,
+                &format!("Option<{rendered}>"),
+                &format!("args.{name}"),
+            ),
+            seeds,
+        ));
     }
     None
 }
@@ -522,34 +525,20 @@ fn return_inner(
 /// `types::*`, a `Vec`/`Option` thereof, `String`, or a scalar. Byte streams and
 /// opaque `serde_json::Value` are rejected.
 fn return_is_surfaceable(ty: &syn2::Type, locals: &BTreeSet<String>) -> bool {
-    match ty {
-        syn2::Type::Path(p) => {
-            let Some(last) = p.path.segments.last() else {
-                return false;
-            };
-            let id = last.ident.to_string();
-            let ok_leaf = id == "String"
-                || id == "Vec"
-                || id == "Option"
-                || SCALARS.contains(&id.as_str())
-                || p.path.segments.first().is_some_and(|s| s.ident == "types")
-                || locals.contains(&id);
-            if !ok_leaf {
-                return false;
-            }
-            if let syn2::PathArguments::AngleBracketed(a) = &last.arguments {
-                for arg in &a.args {
-                    if let syn2::GenericArgument::Type(t) = arg
-                        && !return_is_surfaceable(t, locals)
-                    {
-                        return false;
-                    }
-                }
-            }
-            true
-        }
-        _ => false,
-    }
+    let syn2::Type::Path(p) = ty else {
+        return false;
+    };
+    let Some(last) = p.path.segments.last() else {
+        return false;
+    };
+    let id = last.ident.to_string();
+    let ok_leaf = id == "String"
+        || id == "Vec"
+        || id == "Option"
+        || SCALARS.contains(&id.as_str())
+        || p.path.segments.first().is_some_and(|s| s.ident == "types")
+        || locals.contains(&id);
+    ok_leaf && type_args(last).all(|t| return_is_surfaceable(t, locals))
 }
 
 /// Emit the surface source: header + one `#[orca_tool]` block per matched method.
@@ -563,7 +552,7 @@ fn emit_surface(matched: &[(&Method, Markers)], flavor: &str) -> String {
 }
 
 fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
-    let verb = &m.ident; // unique, deterministic; prettified later.
+    let verb = &m.ident;
     let struct_ident = format!("SurfaceArgs_{verb}");
     let mut fields = String::from("    pub endpoint: String,\n");
     let mut call_args = String::new();
@@ -575,7 +564,10 @@ fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
     }
     let ret = m.ret.as_deref().unwrap_or("()");
 
-    let (role, data_mutation) = tool_policy(is_write(&m.http), markers);
+    let ToolPolicy {
+        role,
+        data_mutation,
+    } = tool_policy(is_write(&m.http), markers);
     let role = if role.is_empty() {
         String::new()
     } else {
@@ -600,25 +592,13 @@ fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
     )
 }
 
-// ── JsonSchema anchoring ────────────────────────────────────────────────────
-
 /// All type idents defined under `pub mod types { ... }`.
 fn collect_type_idents(file: &syn2::File) -> BTreeSet<String> {
-    let mut set = BTreeSet::new();
-    if let Some(items) = types_mod_items(file) {
-        for it in items {
-            match it {
-                syn2::Item::Struct(s) => {
-                    set.insert(s.ident.to_string());
-                }
-                syn2::Item::Enum(e) => {
-                    set.insert(e.ident.to_string());
-                }
-                _ => {}
-            }
-        }
-    }
-    set
+    types_mod_items(file)
+        .into_iter()
+        .flatten()
+        .filter_map(|it| item_field_types(it).map(|(ident, _)| ident))
+        .collect()
 }
 
 /// For each type ident, the local type idents it references — the adjacency for
@@ -627,31 +607,37 @@ fn collect_type_field_refs(
     file: &syn2::File,
     locals: &BTreeSet<String>,
 ) -> HashMap<String, Vec<String>> {
-    let mut map: HashMap<String, Vec<String>> = HashMap::new();
-    if let Some(items) = types_mod_items(file) {
-        for it in items {
-            match it {
-                syn2::Item::Struct(s) => {
-                    let mut refs = Vec::new();
-                    for f in &s.fields {
-                        collect_local_idents(&f.ty, locals, &mut refs);
-                    }
-                    map.insert(s.ident.to_string(), refs);
-                }
-                syn2::Item::Enum(e) => {
-                    let mut refs = Vec::new();
-                    for v in &e.variants {
-                        for f in &v.fields {
-                            collect_local_idents(&f.ty, locals, &mut refs);
-                        }
-                    }
-                    map.insert(e.ident.to_string(), refs);
-                }
-                _ => {}
+    types_mod_items(file)
+        .into_iter()
+        .flatten()
+        .filter_map(|it| {
+            let (ident, field_types) = item_field_types(it)?;
+            let mut refs = Vec::new();
+            for ty in field_types {
+                collect_local_idents(ty, locals, &mut refs);
             }
-        }
+            Some((ident, refs))
+        })
+        .collect()
+}
+
+fn item_field_types(item: &syn2::Item) -> Option<(String, Vec<&syn2::Type>)> {
+    if let syn2::Item::Struct(s) = item {
+        Some((
+            s.ident.to_string(),
+            s.fields.iter().map(|f| &f.ty).collect(),
+        ))
+    } else if let syn2::Item::Enum(e) = item {
+        let field_types = e
+            .variants
+            .iter()
+            .flat_map(|v| v.fields.iter())
+            .map(|f| &f.ty)
+            .collect();
+        Some((e.ident.to_string(), field_types))
+    } else {
+        None
     }
-    map
 }
 
 fn close_over(seed: &str, refs: &HashMap<String, Vec<String>>, out: &mut BTreeSet<String>) {
@@ -670,10 +656,12 @@ fn anchor_jsonschema(file: &mut syn2::File, needed: &BTreeSet<String>) -> usize 
     let mut n = 0;
     if let Some(items) = types_mod_items_mut(file) {
         for it in items {
-            let (ident, attrs) = match it {
-                syn2::Item::Struct(s) => (s.ident.to_string(), &mut s.attrs),
-                syn2::Item::Enum(e) => (e.ident.to_string(), &mut e.attrs),
-                _ => continue,
+            let (ident, attrs) = if let syn2::Item::Struct(s) = it {
+                (s.ident.to_string(), &mut s.attrs)
+            } else if let syn2::Item::Enum(e) = it {
+                (e.ident.to_string(), &mut e.attrs)
+            } else {
+                continue;
             };
             if !needed.contains(&ident) {
                 continue;
@@ -685,87 +673,103 @@ fn anchor_jsonschema(file: &mut syn2::File, needed: &BTreeSet<String>) -> usize 
     n
 }
 
-// ── syn helpers (OpenAPI-closure specific) ──────────────────────────────────
-
 fn types_mod_items(file: &syn2::File) -> Option<&Vec<syn2::Item>> {
-    file.items.iter().find_map(|it| match it {
-        syn2::Item::Mod(m) if m.ident == "types" => m.content.as_ref().map(|(_, items)| items),
-        _ => None,
+    file.items.iter().find_map(|it| {
+        if let syn2::Item::Mod(m) = it
+            && m.ident == "types"
+        {
+            m.content.as_ref().map(|(_, items)| items)
+        } else {
+            None
+        }
     })
 }
 
 fn types_mod_items_mut(file: &mut syn2::File) -> Option<&mut Vec<syn2::Item>> {
-    file.items.iter_mut().find_map(|it| match it {
-        syn2::Item::Mod(m) if m.ident == "types" => m.content.as_mut().map(|(_, items)| items),
-        _ => None,
+    file.items.iter_mut().find_map(|it| {
+        if let syn2::Item::Mod(m) = it
+            && m.ident == "types"
+        {
+            m.content.as_mut().map(|(_, items)| items)
+        } else {
+            None
+        }
     })
 }
 
 /// If `ty` is `&[T]` or `Vec<T>`, return `T`.
 fn slice_or_vec_inner(ty: &syn2::Type) -> Option<&syn2::Type> {
-    match ty {
-        syn2::Type::Reference(r) => match &*r.elem {
-            syn2::Type::Slice(s) => Some(&s.elem),
-            other => slice_or_vec_inner(other),
-        },
-        _ => first_generic(ty, "Vec"),
+    let syn2::Type::Reference(r) = ty else {
+        return first_generic(ty, "Vec");
+    };
+    if let syn2::Type::Slice(s) = &*r.elem {
+        Some(&s.elem)
+    } else {
+        slice_or_vec_inner(&r.elem)
+    }
+}
+
+fn type_args(seg: &syn2::PathSegment) -> impl Iterator<Item = &syn2::Type> {
+    let args = if let syn2::PathArguments::AngleBracketed(a) = &seg.arguments {
+        Some(a)
+    } else {
+        None
+    };
+    args.into_iter()
+        .flat_map(|a| a.args.iter())
+        .filter_map(|arg| {
+            if let syn2::GenericArgument::Type(t) = arg {
+                Some(t)
+            } else {
+                None
+            }
+        })
+}
+
+fn wrapped_types(ty: &syn2::Type) -> Vec<&syn2::Type> {
+    if let syn2::Type::Reference(r) = ty {
+        vec![&*r.elem]
+    } else if let syn2::Type::Slice(s) = ty {
+        vec![&*s.elem]
+    } else if let syn2::Type::Tuple(t) = ty {
+        t.elems.iter().collect()
+    } else {
+        Vec::new()
     }
 }
 
 /// Collect bare `types::Ident` leaf idents referenced anywhere in `ty`.
 fn collect_types_idents_in_ty(ty: &syn2::Type, out: &mut Vec<String>) {
-    match ty {
-        syn2::Type::Path(p) => {
-            if p.path.segments.first().is_some_and(|s| s.ident == "types")
-                && let Some(last) = p.path.segments.last()
-            {
-                out.push(last.ident.to_string());
-            }
-            for seg in &p.path.segments {
-                if let syn2::PathArguments::AngleBracketed(a) = &seg.arguments {
-                    for arg in &a.args {
-                        if let syn2::GenericArgument::Type(t) = arg {
-                            collect_types_idents_in_ty(t, out);
-                        }
-                    }
-                }
-            }
+    if let syn2::Type::Path(p) = ty {
+        if p.path.segments.first().is_some_and(|s| s.ident == "types")
+            && let Some(last) = p.path.segments.last()
+        {
+            out.push(last.ident.to_string());
         }
-        syn2::Type::Reference(r) => collect_types_idents_in_ty(&r.elem, out),
-        syn2::Type::Slice(s) => collect_types_idents_in_ty(&s.elem, out),
-        syn2::Type::Tuple(t) => t
-            .elems
-            .iter()
-            .for_each(|e| collect_types_idents_in_ty(e, out)),
-        _ => {}
+        for t in p.path.segments.iter().flat_map(type_args) {
+            collect_types_idents_in_ty(t, out);
+        }
+    }
+    for inner in wrapped_types(ty) {
+        collect_types_idents_in_ty(inner, out);
     }
 }
 
 /// Collect local (defined-in-`types`) idents referenced in `ty` for adjacency.
 fn collect_local_idents(ty: &syn2::Type, locals: &BTreeSet<String>, out: &mut Vec<String>) {
-    match ty {
-        syn2::Type::Path(p) => {
-            if let Some(last) = p.path.segments.last() {
-                let id = last.ident.to_string();
-                if locals.contains(&id) {
-                    out.push(id);
-                }
-                if let syn2::PathArguments::AngleBracketed(a) = &last.arguments {
-                    for arg in &a.args {
-                        if let syn2::GenericArgument::Type(t) = arg {
-                            collect_local_idents(t, locals, out);
-                        }
-                    }
-                }
-            }
+    if let syn2::Type::Path(p) = ty
+        && let Some(last) = p.path.segments.last()
+    {
+        let id = last.ident.to_string();
+        if locals.contains(&id) {
+            out.push(id);
         }
-        syn2::Type::Reference(r) => collect_local_idents(&r.elem, locals, out),
-        syn2::Type::Slice(s) => collect_local_idents(&s.elem, locals, out),
-        syn2::Type::Tuple(t) => t
-            .elems
-            .iter()
-            .for_each(|e| collect_local_idents(e, locals, out)),
-        _ => {}
+        for t in type_args(last) {
+            collect_local_idents(t, locals, out);
+        }
+    }
+    for inner in wrapped_types(ty) {
+        collect_local_idents(inner, locals, out);
     }
 }
 
@@ -781,10 +785,7 @@ mod tests {
     use serde_json::json;
 
     fn uc() -> Markers {
-        Markers {
-            user_callable: true,
-            ..Markers::default()
-        }
+        Markers::default().with(Marker::UserCallable)
     }
 
     #[test]
@@ -805,8 +806,8 @@ mod tests {
         markers_from_spec_value(&spec, &mut out).unwrap();
         assert_eq!(out.len(), 3);
         assert_eq!(out[&("POST".to_owned(), "/vms".to_owned())], uc());
-        assert!(out[&("GET".to_owned(), "/vms".to_owned())].admin);
-        assert!(out[&("DELETE".to_owned(), "/vms/{id}".to_owned())].no_tool);
+        assert!(out[&("GET".to_owned(), "/vms".to_owned())].admin());
+        assert!(out[&("DELETE".to_owned(), "/vms/{id}".to_owned())].no_tool());
         assert!(!out.contains_key(&("PUT".to_owned(), "/vms/{id}".to_owned())));
     }
 
@@ -859,10 +860,22 @@ mod tests {
         markers_from_spec_value(&spec, &mut out).unwrap();
         let get = out[&("GET".to_owned(), "/x".to_owned())];
         let post = out[&("POST".to_owned(), "/x".to_owned())];
-        assert!(get.admin);
-        assert!(post.admin && post.user_callable);
-        assert_eq!(tool_policy(false, get), ("admin", false));
-        assert_eq!(tool_policy(true, post), ("admin", false));
+        assert!(get.admin());
+        assert!(post.admin() && post.user_callable());
+        assert_eq!(
+            tool_policy(false, get),
+            ToolPolicy {
+                role: "admin",
+                data_mutation: false
+            }
+        );
+        assert_eq!(
+            tool_policy(true, post),
+            ToolPolicy {
+                role: "admin",
+                data_mutation: false
+            }
+        );
     }
 
     #[test]
@@ -888,14 +901,8 @@ mod tests {
     fn unmatched_admin_or_no_tool_marker_fails() {
         let generated = client_operation_keys(&gen_file());
         for mk in [
-            Markers {
-                admin: true,
-                ..Markers::default()
-            },
-            Markers {
-                no_tool: true,
-                ..Markers::default()
-            },
+            Markers::default().with(Marker::Admin),
+            Markers::default().with(Marker::NoTool),
         ] {
             let mut markers = MarkerMap::new();
             markers.insert(("GET".to_owned(), "/vm/{id}".to_owned()), mk);
@@ -910,10 +917,7 @@ mod tests {
         let mut markers = MarkerMap::new();
         markers.insert(
             ("DELETE".to_owned(), "/vms/{id}".to_owned()),
-            Markers {
-                no_tool: true,
-                ..Markers::default()
-            },
+            Markers::default().with(Marker::NoTool),
         );
         markers.insert(("POST".to_owned(), "/nope".to_owned()), uc());
         assert!(check_marker_usage(&markers, &generated, "prox").is_ok());
@@ -933,8 +937,14 @@ mod tests {
         )
         .unwrap();
         let m = out[&("POST".to_owned(), "/x".to_owned())];
-        assert!(m.user_callable && m.admin);
-        assert_eq!(tool_policy(true, m), ("admin", false));
+        assert!(m.user_callable() && m.admin());
+        assert_eq!(
+            tool_policy(true, m),
+            ToolPolicy {
+                role: "admin",
+                data_mutation: false
+            }
+        );
     }
 
     fn ty(s: &str) -> syn2::Type {
@@ -1314,7 +1324,7 @@ mod tests {
     fn collect_methods_pairs_and_drops() {
         let file = gen_file();
         let ids = collect_type_idents(&file);
-        let methods = collect_methods(&file, &ids);
+        let methods = collect_methods(&file, &ids).unwrap();
         // get_vm, create_vm, delete_vm pair; mystery drops (no doc path).
         let names: Vec<_> = methods.iter().map(|m| m.ident.as_str()).collect();
         assert!(names.contains(&"get_vm"));
@@ -1328,6 +1338,7 @@ mod tests {
         let file = gen_file();
         let ids = collect_type_idents(&file);
         let m = collect_methods(&file, &ids)
+            .unwrap()
             .into_iter()
             .find(|m| m.ident == "create_vm")
             .unwrap();
@@ -1343,6 +1354,7 @@ mod tests {
         let file = gen_file();
         let ids = collect_type_idents(&file);
         let m = collect_methods(&file, &ids)
+            .unwrap()
             .into_iter()
             .find(|m| m.ident == "delete_vm")
             .unwrap();
@@ -1384,9 +1396,15 @@ mod tests {
     }
 
     fn authorize(caller: &str, can_mutate: bool, http: &str, m: Markers) -> bool {
-        let (role, dm) = tool_policy(is_write(http), m);
+        let ToolPolicy {
+            role,
+            data_mutation: dm,
+        } = tool_policy(is_write(http), m);
         let role = if role.is_empty() { "any" } else { role };
-        dispatch::tool_roles::authorize(caller, can_mutate, role, dm)
+        dispatch::tool_roles::authorize(
+            dispatch::tool_roles::CallerGrant::new(caller, can_mutate),
+            dispatch::tool_roles::ToolRequirement::new(role, dm),
+        )
     }
 
     #[test]
@@ -1427,10 +1445,7 @@ mod tests {
 
     #[test]
     fn emit_one_write_data_mutation_marker_opts_in() {
-        let dm = Markers {
-            data_mutation: true,
-            ..Markers::default()
-        };
+        let dm = Markers::default().with(Marker::DataMutation);
         let out = emit_one(&method("PUT", "/vms"), dm, "prox");
         assert!(out.contains("data_mutation = true"));
         assert!(out.contains("role = \"admin\""));
@@ -1446,19 +1461,14 @@ mod tests {
 
     #[test]
     fn emit_one_admin_marker_is_absolute() {
-        let admin = Markers {
-            admin: true,
-            ..Markers::default()
-        };
+        let admin = Markers::default().with(Marker::Admin);
         let out = emit_one(&method("GET", "/secrets"), admin, "prox");
         assert!(out.contains("role = \"admin\""));
         assert!(!authorize("read", true, "GET", admin));
-        let all = Markers {
-            user_callable: true,
-            admin: true,
-            no_tool: false,
-            data_mutation: true,
-        };
+        let all = Markers::default()
+            .with(Marker::UserCallable)
+            .with(Marker::Admin)
+            .with(Marker::DataMutation);
         let out = emit_one(&method("POST", "/vms"), all, "prox");
         assert!(out.contains("role = \"admin\""));
         assert!(!out.contains("data_mutation"));

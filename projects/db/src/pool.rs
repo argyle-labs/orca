@@ -89,7 +89,7 @@ impl Db {
         // Race-safe: if another thread won, drop ours and use theirs.
         match PROCESS.set(db.clone()) {
             Ok(()) => Ok(db),
-            Err(_) => Ok(PROCESS.get().expect("just-set").clone()),
+            Err(ours) => Ok(PROCESS.get().cloned().unwrap_or(ours)),
         }
     }
 
@@ -181,9 +181,13 @@ impl Pooled {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        // Round-robin the slot so callers spread across connections.
-        let i = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
-        let guard = self.readers[i]
+        let slot = self
+            .next_reader
+            .fetch_add(1, Ordering::Relaxed)
+            .checked_rem(self.readers.len())
+            .and_then(|i| self.readers.get(i))
+            .ok_or_else(|| anyhow::anyhow!("db reader pool is empty"))?;
+        let guard = slot
             .lock()
             .map_err(|e| anyhow::anyhow!("db reader pool poisoned: {e}"))?;
         f(&guard)

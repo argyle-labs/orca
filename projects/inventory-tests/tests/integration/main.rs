@@ -17,3 +17,4 @@ mod registry_sets;
 mod secrets_run_cli_only;
 mod secrets_write_gate;
 mod service_endpoint_delete_gate;
+mod support;

@@ -283,9 +283,10 @@ pub async fn backend_capabilities(
     contract::secrets_backend::capabilities(backend).await
 }
 
-static WRITE_LOCKS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
-> = std::sync::LazyLock::new(Default::default);
+type WriteLocks = std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>;
+
+static WRITE_LOCKS: std::sync::LazyLock<std::sync::Mutex<WriteLocks>> =
+    std::sync::LazyLock::new(Default::default);
 
 struct SecretWriteGuard {
     name: String,
@@ -435,10 +436,7 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     role = "admin",
     description = "List configured secrets (names + backends + metadata). Never returns values."
 )]
-async fn secret_list(
-    args: SecretListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretListReport> {
+fn secret_list(args: SecretListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SecretListReport> {
     let mut rows = db::pool::Db::process().read(secrets::list)?;
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     let secrets: Vec<SecretEntry> = rows
@@ -509,9 +507,10 @@ pub(crate) async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<Secret
         }
     }
 
-    let ref_path_for_storage = match args.backend.as_str() {
-        "inline" => String::new(),
-        _ => args.ref_path.clone().unwrap(),
+    let ref_path_for_storage = if args.backend == "inline" {
+        String::new()
+    } else {
+        args.ref_path.clone().unwrap_or_default()
     };
     let _guard = lock_secret(&args.name).await?;
     let created = db::pool::Db::process().tx(|conn| {
@@ -681,7 +680,7 @@ const _: () = {
     use ::clap::ArgMatches;
     use ::contract::ToolCtx;
     use ::tool_registry::ToolDispatcher;
-    use ::tool_registry::cli::{CliBuildFn, CliOp, CliRunFn, CliRunFuture};
+    use ::tool_registry::cli::{CliOp, CliRunFuture};
     use ::std::sync::Arc;
 
     fn build() -> ::clap::Command {
@@ -746,8 +745,8 @@ const _: () = {
             domain: "secrets",
             verb: $verb,
             summary: <$tool as OrcaToolDef>::DESCRIPTION,
-            build: build as CliBuildFn,
-            run: run as CliRunFn,
+            build,
+            run,
         }
     }
 };
@@ -791,7 +790,7 @@ fn caller_name(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
     data_mutation = false,
     description = "[MUTATES STATE] Grant a plugin read access to an existing secret outside its namespace."
 )]
-async fn secret_grant_create(
+fn secret_grant_create(
     args: SecretGrantArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretGrantReport> {
@@ -813,7 +812,7 @@ async fn secret_grant_create(
     data_mutation = false,
     description = "[MUTATES STATE] Revoke a plugin's grant on a secret."
 )]
-async fn secret_grant_delete(
+fn secret_grant_delete(
     args: SecretGrantArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretGrantReport> {
@@ -834,14 +833,14 @@ async fn secret_grant_delete(
     role = "admin",
     description = "List secret grants, optionally for one holder. Never returns values."
 )]
-async fn secret_grant_list(
-    args: SecretGrantListArgs,
+fn secret_grant_list(
+    SecretGrantListArgs { holder }: SecretGrantListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretGrantListReport> {
     let grants = db::pool::Db::process()
         .read(secrets::list_grants)?
         .into_iter()
-        .filter(|g| args.holder.as_ref().is_none_or(|h| *h == g.holder))
+        .filter(|g| holder.as_ref().is_none_or(|h| *h == g.holder))
         .map(|g| SecretGrantEntry {
             holder: g.holder,
             secret_name: g.secret_name,
@@ -1002,13 +1001,6 @@ mod tests {
 
     #[tokio::test]
     async fn external_backend_upserts_and_reports_missing_registry_on_read() {
-        let dir = std::env::temp_dir().join(format!("orca-secrets-test-{}", std::process::id()));
-        let db_path = dir.join("orca.db");
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let prev = std::env::var("ORCA_DB_PATH").ok();
-        // SAFETY: single-threaded test; env is restored before returning.
-        unsafe { std::env::set_var("ORCA_DB_PATH", &db_path) };
-
         struct Upsertable;
         #[async_trait::async_trait]
         impl contract::secrets_backend::SecretsBackend for Upsertable {
@@ -1019,33 +1011,31 @@ mod tests {
                 anyhow::bail!("unused")
             }
         }
-        contract::secrets_backend::register_provider(std::sync::Arc::new(Upsertable)).unwrap();
-        let report = write_secret(SecretWriteArgs {
-            name: "gh".into(),
-            backend: "upsert-test-backend".into(),
-            value: None,
-            value_stdin: false,
-            ref_path: Some("op://Personal/orca-gh/token".into()),
-            description: None,
+        let dir = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(dir.path().join("orca.db"), async {
+            contract::secrets_backend::register_provider(std::sync::Arc::new(Upsertable)).unwrap();
+            let report = write_secret(SecretWriteArgs {
+                name: "gh".into(),
+                backend: "upsert-test-backend".into(),
+                value: None,
+                value_stdin: false,
+                ref_path: Some("op://Personal/orca-gh/token".into()),
+                description: None,
+            })
+            .await
+            .expect("external-backend upsert succeeds");
+            assert_eq!(report.backend, "upsert-test-backend");
+            assert!(contract::secrets_backend::deregister_provider(
+                "upsert-test-backend"
+            ));
+
+            let err = get_secret("gh").await.expect_err("no backend registered");
+            assert!(
+                err.to_string().contains("no secrets backend"),
+                "unexpected error: {err}"
+            );
         })
-        .await
-        .expect("external-backend upsert succeeds");
-        assert_eq!(report.backend, "upsert-test-backend");
-        assert!(contract::secrets_backend::deregister_provider(
-            "upsert-test-backend"
-        ));
-
-        let err = get_secret("gh").await.expect_err("no backend registered");
-        assert!(
-            err.to_string().contains("no secrets backend"),
-            "unexpected error: {err}"
-        );
-
-        match prev {
-            Some(v) => unsafe { std::env::set_var("ORCA_DB_PATH", v) },
-            None => unsafe { std::env::remove_var("ORCA_DB_PATH") },
-        }
-        std::fs::remove_dir_all(&dir).ok();
+        .await;
     }
 
     struct WriteBackend {
@@ -1094,121 +1084,139 @@ mod tests {
 
     #[tokio::test]
     async fn put_and_restore_route_through_the_secret_backend() {
-        use contract::secrets_backend::BackendCapabilities;
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
-            write_secret(inline_args(Some("one"), false))
-                .await
-                .expect("seed inline");
-            assert_eq!(put_secret("s", "two").await.unwrap(), "inline");
-            assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "two");
-            restore_secret("s").await.unwrap();
-            assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "one");
-            assert!(restore_secret("s").await.is_err());
-            assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "one");
-            put_secret("s", "two").await.unwrap();
-            write_secret(inline_args(Some("three"), false))
-                .await
-                .expect("re-upsert inline");
-            assert!(restore_secret("s").await.is_err());
-            assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "three");
-            assert!(put_secret("s", "").await.is_err());
-
-            let writable = write_backend(BackendCapabilities::writable());
-            contract::secrets_backend::register_provider(std::sync::Arc::<WriteBackend>::clone(
-                &writable,
-            ))
-            .unwrap();
-            let readonly = write_backend(BackendCapabilities::write_unavailable(
-                "service account is read-only",
-            ));
-            contract::secrets_backend::register_provider(std::sync::Arc::<WriteBackend>::clone(
-                &readonly,
-            ))
-            .unwrap();
-            for (name, backend) in [("w", "auth-test-writable"), ("r", "auth-test-readonly")] {
-                write_secret(SecretWriteArgs {
-                    name: name.into(),
-                    backend: backend.into(),
-                    value: None,
-                    value_stdin: false,
-                    ref_path: Some(format!("op://v/{name}/password")),
-                    description: None,
-                })
-                .await
-                .expect("seed external");
-            }
-            assert!(restore_secret("w").await.is_err());
-            put_secret("w", "new").await.unwrap();
-            restore_secret("w").await.unwrap();
-            let err = restore_secret("w").await.unwrap_err().to_string();
-            assert!(err.contains("no previous value"), "{err}");
-            put_secret("w", "again").await.unwrap();
-            write_secret(SecretWriteArgs {
-                name: "w".into(),
-                backend: "auth-test-writable".into(),
-                value: None,
-                value_stdin: false,
-                ref_path: Some("op://v/w/password".into()),
-                description: None,
-            })
-            .await
-            .expect("re-upsert external");
-            assert!(restore_secret("w").await.is_err());
-            writable.puts.lock().unwrap().pop();
-            put_secret("w", "epoch").await.unwrap();
-            assert!(contract::secrets_backend::deregister_provider(
-                "auth-test-writable"
-            ));
-            contract::secrets_backend::register_provider(std::sync::Arc::<WriteBackend>::clone(
-                &writable,
-            ))
-            .unwrap();
-            let err = restore_secret("w").await.unwrap_err().to_string();
-            assert!(err.contains("no previous value"), "{err}");
-            writable.puts.lock().unwrap().pop();
-            assert!(!WRITE_LOCKS.lock().unwrap().contains_key("w"));
-            assert_eq!(
-                *writable.puts.lock().unwrap(),
-                vec![("op://v/w/password".to_owned(), "new".to_owned())]
-            );
-            assert_eq!(
-                *writable.restores.lock().unwrap(),
-                vec!["op://v/w/password"]
-            );
-
-            let err = put_secret("r", "new").await.unwrap_err().to_string();
-            assert!(err.contains("service account is read-only"), "{err}");
-            assert!(readonly.puts.lock().unwrap().is_empty());
-            let caps = backend_capabilities("auth-test-readonly").await.unwrap();
-            assert!(!caps.put.is_available());
-            assert!(
-                backend_capabilities("inline")
-                    .await
-                    .unwrap()
-                    .put
-                    .is_available()
-            );
-
-            db::pool::Db::process()
-                .write(|c| {
-                    c.execute(
-                        "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 0, 0)",
-                        [],
-                    )?;
-                    Ok(())
-                })
-                .unwrap();
-            assert!(put_secret("w", "blocked").await.is_err());
-            assert!(restore_secret("w").await.is_err());
-            assert!(put_secret("s", "blocked").await.is_err());
-            assert_eq!(writable.puts.lock().unwrap().len(), 1);
-            assert_eq!(writable.restores.lock().unwrap().len(), 1);
-
+            inline_put_and_restore_round_trip().await;
+            let (writable, readonly) = seed_external_backends().await;
+            writable_backend_puts_and_restores(&writable).await;
+            readonly_backend_refuses_puts(&readonly).await;
+            secure_mode_blocks_writes(&writable).await;
             contract::secrets_backend::deregister_provider("auth-test-writable");
             contract::secrets_backend::deregister_provider("auth-test-readonly");
         })
         .await;
+    }
+
+    async fn inline_put_and_restore_round_trip() {
+        write_secret(inline_args(Some("one"), false))
+            .await
+            .expect("seed inline");
+        assert_eq!(put_secret("s", "two").await.unwrap(), "inline");
+        assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "two");
+        restore_secret("s").await.unwrap();
+        assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "one");
+        assert!(restore_secret("s").await.is_err());
+        assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "one");
+        put_secret("s", "two").await.unwrap();
+        write_secret(inline_args(Some("three"), false))
+            .await
+            .expect("re-upsert inline");
+        assert!(restore_secret("s").await.is_err());
+        assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "three");
+        assert!(put_secret("s", "").await.is_err());
+    }
+
+    async fn seed_external_backends() -> (std::sync::Arc<WriteBackend>, std::sync::Arc<WriteBackend>)
+    {
+        use contract::secrets_backend::BackendCapabilities;
+        let writable = write_backend(BackendCapabilities::writable());
+        contract::secrets_backend::register_provider(std::sync::Arc::<WriteBackend>::clone(
+            &writable,
+        ))
+        .unwrap();
+        let readonly = write_backend(BackendCapabilities::write_unavailable(
+            "service account is read-only",
+        ));
+        contract::secrets_backend::register_provider(std::sync::Arc::<WriteBackend>::clone(
+            &readonly,
+        ))
+        .unwrap();
+        for (name, backend) in [("w", "auth-test-writable"), ("r", "auth-test-readonly")] {
+            write_secret(SecretWriteArgs {
+                name: name.into(),
+                backend: backend.into(),
+                value: None,
+                value_stdin: false,
+                ref_path: Some(format!("op://v/{name}/password")),
+                description: None,
+            })
+            .await
+            .expect("seed external");
+        }
+        (writable, readonly)
+    }
+
+    async fn writable_backend_puts_and_restores(writable: &std::sync::Arc<WriteBackend>) {
+        assert!(restore_secret("w").await.is_err());
+        put_secret("w", "new").await.unwrap();
+        restore_secret("w").await.unwrap();
+        let err = restore_secret("w").await.unwrap_err().to_string();
+        assert!(err.contains("no previous value"), "{err}");
+        put_secret("w", "again").await.unwrap();
+        write_secret(SecretWriteArgs {
+            name: "w".into(),
+            backend: "auth-test-writable".into(),
+            value: None,
+            value_stdin: false,
+            ref_path: Some("op://v/w/password".into()),
+            description: None,
+        })
+        .await
+        .expect("re-upsert external");
+        assert!(restore_secret("w").await.is_err());
+        writable.puts.lock().unwrap().pop();
+        put_secret("w", "epoch").await.unwrap();
+        assert!(contract::secrets_backend::deregister_provider(
+            "auth-test-writable"
+        ));
+        contract::secrets_backend::register_provider(std::sync::Arc::<WriteBackend>::clone(
+            writable,
+        ))
+        .unwrap();
+        let err = restore_secret("w").await.unwrap_err().to_string();
+        assert!(err.contains("no previous value"), "{err}");
+        writable.puts.lock().unwrap().pop();
+        assert!(!WRITE_LOCKS.lock().unwrap().contains_key("w"));
+        assert_eq!(
+            *writable.puts.lock().unwrap(),
+            vec![("op://v/w/password".to_owned(), "new".to_owned())]
+        );
+        assert_eq!(
+            *writable.restores.lock().unwrap(),
+            vec!["op://v/w/password"]
+        );
+    }
+
+    async fn readonly_backend_refuses_puts(readonly: &WriteBackend) {
+        let err = put_secret("r", "new").await.unwrap_err().to_string();
+        assert!(err.contains("service account is read-only"), "{err}");
+        assert!(readonly.puts.lock().unwrap().is_empty());
+        let caps = backend_capabilities("auth-test-readonly").await.unwrap();
+        assert!(!caps.put.is_available());
+        assert!(
+            backend_capabilities("inline")
+                .await
+                .unwrap()
+                .put
+                .is_available()
+        );
+    }
+
+    async fn secure_mode_blocks_writes(writable: &WriteBackend) {
+        db::pool::Db::process()
+            .write(|c| {
+                c.execute(
+                    "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 0, 0)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(put_secret("w", "blocked").await.is_err());
+        assert!(restore_secret("w").await.is_err());
+        assert!(put_secret("s", "blocked").await.is_err());
+        assert_eq!(writable.puts.lock().unwrap().len(), 1);
+        assert_eq!(writable.restores.lock().unwrap().len(), 1);
     }
 
     #[test]

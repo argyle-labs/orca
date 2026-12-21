@@ -38,6 +38,7 @@ impl PlannedChange {
         }
     }
 
+    #[must_use]
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
@@ -95,7 +96,7 @@ impl ExecutionPlan {
         }
     }
 
-    /// Attach a real enumeration of changes, flipping `detailed` on.
+    #[must_use]
     pub fn detailed(mut self, summary: impl Into<String>, changes: Vec<PlannedChange>) -> Self {
         self.summary = summary.into();
         self.changes = changes;

@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn insert_get_round_trips() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let req = open(&conn, 10);
         assert_eq!(get(&conn, &req.id).unwrap(), Some(req));
         assert_eq!(get(&conn, &utils::id::new()).unwrap(), None);
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn insert_rejects_a_non_v7_id() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let mut req = open(&conn, 10);
         req.id = "f47ac10b-58cc-4372-a567-0e02b2c3d479".into();
         assert!(insert(&conn, &req).is_err());
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn insert_rejects_anything_but_a_fresh_pending_request() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let base = open(&conn, 10);
         let mut forged = vec![base; 4];
         forged[0].state = ApprovalState::Approved;
@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn list_filters_by_state_newest_first() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let a = open(&conn, 10);
         let b = open(&conn, 10);
         decide(&conn, &decision(&a.id, ApprovalVerdict::Deny), 20).unwrap();
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn approve_records_the_decider_and_factor() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let req = open(&conn, 10);
         let d = decision(&req.id, ApprovalVerdict::Approve);
         let got = decide(&conn, &d, 20).unwrap();
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn a_decided_request_cannot_be_decided_again() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let req = open(&conn, 10);
         decide(&conn, &decision(&req.id, ApprovalVerdict::Approve), 20).unwrap();
         for v in [ApprovalVerdict::Approve, ApprovalVerdict::Deny] {
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn approving_after_the_window_records_expiry_and_refuses() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let req = open(&conn, 10);
         let e = decide(&conn, &decision(&req.id, ApprovalVerdict::Approve), 110).unwrap_err();
         assert_eq!(transition_err(&e), TransitionError::Expired);
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn execute_is_once_only_and_bound_to_the_args_hash() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let req = open(&conn, 10);
         decide(&conn, &decision(&req.id, ApprovalVerdict::Approve), 20).unwrap();
         let e = mark_executed(&conn, &req.id, "other", 30).unwrap_err();
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn an_unapproved_request_cannot_execute() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let req = open(&conn, 10);
         let e = mark_executed(&conn, &req.id, "h1", 20).unwrap_err();
         assert_eq!(
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn expire_due_only_touches_pending_past_their_window() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let late = open(&conn, 10);
         let fresh = open(&conn, 50);
         let approved = open(&conn, 10);

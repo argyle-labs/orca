@@ -1,6 +1,9 @@
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 #[cfg(feature = "in-process")]
@@ -105,7 +108,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn SecurityScanner>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_scanner(scanner: Arc<dyn SecurityScanner>) {
-    let mut g = GLOBAL.write().expect("security registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = scanner.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|s| s.name() == name) {
         tracing::warn!(scanner = %name, "security scanner re-registered; replacing");
@@ -116,7 +119,10 @@ pub fn register_scanner(scanner: Arc<dyn SecurityScanner>) {
 }
 
 pub fn scanners() -> Vec<Arc<dyn SecurityScanner>> {
-    GLOBAL.read().expect("security registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 pub fn resolve_scanners<'a>(
@@ -155,7 +161,7 @@ pub fn resolve_scanners<'a>(
 }
 
 pub fn deregister_scanner(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("security registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|s| s.name() != name);
     before != g.len()

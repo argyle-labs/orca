@@ -1,15 +1,26 @@
-// Ollama provider SDK request/response envelopes; HashMap/Value are wire-format passthrough.
-#![allow(clippy::disallowed_types)]
+use super::openai_compat::{
+    ChatChunk, ChatRequest, ModelList, ToolAccumulator, apply_finish_reason, apply_usage, drain_sse,
+};
 use super::{BoxFuture, ModelBackend, OutputSink, serialize, sink_write, sink_writeln};
-use crate::types::{BackendResponse, Message, StopReason};
+use crate::types::{BackendResponse, Message};
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
-use contract::{ToolCall, ToolDef};
-use futures_util::StreamExt;
-use serde_json::{Value, json};
-use std::collections::HashMap;
+use contract::ToolDef;
+use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use utils::http::{Client, StreamResponse};
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Tags {
+    models: Option<Vec<TagEntry>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct TagEntry {
+    name: Option<String>,
+}
 
 #[derive(Debug)]
 pub struct OllamaBackend {
@@ -32,35 +43,21 @@ impl OllamaBackend {
         // Prefer native /api/tags endpoint; fall back to OpenAI-compat /v1/models.
         let url = utils::url::join(&self.base_url, "api/tags");
         let tags_failure = match self.client.get(&url).send().await {
-            Ok(resp) => match resp.json::<Value>() {
-                Ok(body) => match body["models"].as_array() {
-                    Some(arr) => {
-                        return Ok(arr
-                            .iter()
-                            .filter_map(|m| m["name"].as_str().map(ToOwned::to_owned))
-                            .collect());
-                    }
-                    None => "no models array".to_owned(),
-                },
+            Ok(resp) => match resp.json::<Tags>() {
+                Ok(Tags {
+                    models: Some(models),
+                }) => return Ok(models.into_iter().filter_map(|m| m.name).collect()),
+                Ok(Tags { models: None }) => "no models array".to_owned(),
                 Err(e) => e.to_string(),
             },
             Err(e) => e.to_string(),
         };
 
-        // OpenAI-compat fallback
         let url = utils::url::join(&self.base_url, "v1/models");
         let resp = self.client.get(&url).send().await.with_context(|| {
             format!("Ollama /v1/models unreachable (and /api/tags: {tags_failure})")
         })?;
-        let body: Value = resp.json()?;
-        Ok(body["data"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|m| m["id"].as_str().map(ToOwned::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(resp.json::<ModelList>()?.ids())
     }
 }
 
@@ -87,19 +84,16 @@ impl ModelBackend for OllamaBackend {
         output: &'a OutputSink,
     ) -> BoxFuture<'a, Result<BackendResponse>> {
         Box::pin(async move {
-            let oai_messages = serialize::openai_messages(messages, system);
-
-            let mut body = json!({
-                "model": self.model,
-                "messages": oai_messages,
-                "stream": true,
-                "max_tokens": 8192,
-            });
-
-            if !tools.is_empty() {
-                body["tools"] = serialize::openai_tools(tools);
-                body["tool_choice"] = json!("auto");
-            }
+            let has_tools = !tools.is_empty();
+            let body = ChatRequest {
+                model: &self.model,
+                messages: serialize::openai_messages(messages, system),
+                stream: true,
+                temperature: None,
+                max_tokens: 8192,
+                tools: has_tools.then(|| serialize::openai_tools(tools)),
+                tool_choice: has_tools.then_some("auto"),
+            };
 
             let url = utils::url::join(&self.base_url, "v1/chat/completions");
             let response = self
@@ -122,153 +116,80 @@ impl ModelBackend for OllamaBackend {
     }
 }
 
+#[derive(Debug, Default)]
+struct OllamaStream {
+    result: BackendResponse,
+    tools: ToolAccumulator,
+    in_think_block: bool,
+    think_buf: String,
+    saw_stop: bool,
+}
+
+impl OllamaStream {
+    fn apply(&mut self, chunk: &ChatChunk, output: &OutputSink) {
+        let Some(choice) = chunk.choices.as_ref().and_then(|c| c.first()) else {
+            return;
+        };
+        if let Some(usage) = &chunk.usage {
+            apply_usage(&mut self.result, usage);
+        }
+        if let Some(delta) = &choice.delta {
+            if let Some(thinking) = delta.reasoning() {
+                sink_write(output, &format!("{}", thinking.dimmed()));
+            }
+            if let Some(text) = delta.content() {
+                let visible = filter_think_tokens(
+                    text,
+                    &mut self.in_think_block,
+                    &mut self.think_buf,
+                    output,
+                );
+                if !visible.is_empty() {
+                    sink_write(output, &visible);
+                    self.result.text.push_str(&visible);
+                }
+            }
+            for tc in delta.tool_calls.iter().flatten() {
+                self.tools.push(tc, output);
+            }
+        }
+        let finish_reason = choice.finish_reason.as_deref();
+        apply_finish_reason(&mut self.result, finish_reason);
+        if finish_reason == Some("stop") {
+            self.saw_stop = true;
+        }
+    }
+}
+
 async fn parse_ollama_stream(
     response: StreamResponse,
     cancel: CancellationToken,
     output: &OutputSink,
 ) -> Result<BackendResponse> {
-    let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
-    let mut result = BackendResponse::default();
-    let mut tool_accum: HashMap<usize, (String, String, String)> = HashMap::new();
-    // Qwen3 and similar models emit thinking inside <think>...</think> in the content stream.
-    let mut in_think_block = false;
-    let mut think_buf = String::new();
-    // Track whether the server sent a proper stop signal — empty content with "stop" is EndTurn.
-    let mut saw_stop = false;
-
-    loop {
-        let chunk = tokio::select! {
-            () = cancel.cancelled() => {
-                sink_writeln(output, &format!("{}", "\n[interrupted]".yellow()));
-                break;
-            }
-            chunk = stream.next() => {
-                match chunk {
-                    Some(c) => c,
-                    None => break,
-                }
-            }
-        };
-        let chunk = chunk.context("stream error")?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_owned();
-            buffer.drain(..=pos);
-
-            if !line.starts_with("data: ") {
-                continue;
-            }
-            let data = &line[6..];
-            if data == "[DONE]" || data.is_empty() {
-                continue;
-            }
-
-            let event: Value = match serde_json::from_str(data) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-
-            let choice = match event["choices"].as_array().and_then(|a| a.first()) {
-                Some(c) => c.clone(),
-                None => continue,
-            };
-
-            if let Some(usage) = event["usage"].as_object() {
-                result.input_tokens = usage
-                    .get("prompt_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_else(|| u64::from(result.input_tokens))
-                    as u32;
-                result.output_tokens = usage
-                    .get("completion_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_else(|| u64::from(result.output_tokens))
-                    as u32;
-            }
-
-            let delta = &choice["delta"];
-            let finish_reason = choice["finish_reason"].as_str();
-
-            // Ollama-native thinking/reasoning field (Qwen3, DeepSeek R1 via Ollama).
-            // Ollama uses "reasoning" in its OpenAI-compat stream; some builds use "thinking".
-            let reasoning_token = delta["reasoning"]
-                .as_str()
-                .or_else(|| delta["thinking"].as_str())
-                .filter(|s| !s.is_empty());
-            if let Some(thinking) = reasoning_token {
-                sink_write(output, &format!("{}", thinking.dimmed()));
-            }
-
-            if let Some(text) = delta["content"].as_str().filter(|s| !s.is_empty()) {
-                // Filter <think>...</think> blocks that leak into content.
-                let visible =
-                    filter_think_tokens(text, &mut in_think_block, &mut think_buf, output);
-                if !visible.is_empty() {
-                    sink_write(output, &visible);
-                    result.text.push_str(&visible);
-                }
-            }
-
-            if let Some(tool_calls) = delta["tool_calls"].as_array() {
-                for tc_delta in tool_calls {
-                    let idx = tc_delta["index"].as_u64().unwrap_or(0) as usize;
-                    let entry = tool_accum.entry(idx).or_insert_with(|| {
-                        let id = tc_delta["id"].as_str().unwrap_or("").to_owned();
-                        let name = tc_delta["function"]["name"]
-                            .as_str()
-                            .unwrap_or("")
-                            .to_owned();
-                        if !name.is_empty() {
-                            sink_write(output, &format!("\n{}", format!("⚙ {name}").cyan()));
-                        }
-                        (id, name, String::new())
-                    });
-
-                    if let Some(args) = tc_delta["function"]["arguments"].as_str() {
-                        entry.2.push_str(args);
-                    }
-                }
-            }
-
-            match finish_reason {
-                Some("tool_calls") => {
-                    result.stop_reason = StopReason::ToolUse;
-                }
-                Some("length") => {
-                    result.stop_reason = StopReason::MaxTokens;
-                }
-                Some("stop") => {
-                    saw_stop = true;
-                }
-                _ => {}
-            }
+    let mut state = OllamaStream::default();
+    drain_sse(response, &cancel, output, |data| {
+        if let Ok(event) = serde_json::from_str::<ChatChunk>(data) {
+            state.apply(&event, output);
         }
-    }
+    })
+    .await?;
 
-    // Empty content with a proper stop signal is EndTurn — model finished cleanly.
-    // Only bail when nothing arrived at all and no stop was signalled (model not loaded / crashed).
-    if result.text.is_empty() && tool_accum.is_empty() && !cancel.is_cancelled() && !saw_stop {
+    let OllamaStream {
+        mut result,
+        tools,
+        saw_stop,
+        ..
+    } = state;
+    if result.text.is_empty() && tools.is_empty() && !cancel.is_cancelled() && !saw_stop {
         bail!("Ollama returned an empty response — is the model loaded?");
     }
 
-    let mut indexed: Vec<(usize, ToolCall)> = tool_accum
-        .into_iter()
-        .map(|(idx, (id, name, args_str))| {
-            let input: Value = serde_json::from_str(&args_str).unwrap_or(json!({}));
-            let id = if id.is_empty() { utils::id::new() } else { id };
-            (idx, ToolCall { id, name, input })
-        })
-        .collect();
-    indexed.sort_by_key(|(i, _)| *i);
-    result.tool_calls = indexed.into_iter().map(|(_, tc)| tc).collect();
+    result.tool_calls = tools.into_calls();
 
     if !result.text.is_empty() || !result.tool_calls.is_empty() {
         sink_writeln(output, "");
     }
 
-    // Deduplicate repeated paragraphs — local models sometimes echo themselves.
     if !result.text.is_empty() {
         result.text = dedupe_paragraphs(&result.text);
     }
@@ -288,21 +209,20 @@ fn filter_think_tokens(
     let mut rest = chunk;
     loop {
         if *in_think {
-            if let Some(end) = rest.find("</think>") {
-                // Flush accumulated thinking dimmed.
-                buf.push_str(&rest[..end]);
+            if let Some((thought, after)) = rest.split_once("</think>") {
+                buf.push_str(thought);
                 sink_write(output, &format!("{}", buf.dimmed()));
                 buf.clear();
                 *in_think = false;
-                rest = &rest[end + "</think>".len()..];
+                rest = after;
             } else {
                 buf.push_str(rest);
                 break;
             }
-        } else if let Some(start) = rest.find("<think>") {
-            visible.push_str(&rest[..start]);
+        } else if let Some((before, after)) = rest.split_once("<think>") {
+            visible.push_str(before);
             *in_think = true;
-            rest = &rest[start + "<think>".len()..];
+            rest = after;
         } else {
             visible.push_str(rest);
             break;
@@ -324,7 +244,10 @@ fn dedupe_paragraphs(text: &str) -> String {
         }
         // Check if this paragraph is substantially the same as one already seen
         // (exact match or starts with the same 60 chars).
-        let key = &trimmed[..trimmed.len().min(60)];
+        let key = trimmed
+            .char_indices()
+            .nth(60)
+            .map_or(trimmed, |(end, _)| trimmed.get(..end).unwrap_or(trimmed));
         if seen.iter().any(|s| s.trim().starts_with(key)) {
             continue; // skip duplicate
         }
@@ -337,7 +260,10 @@ fn dedupe_paragraphs(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::openai_compat::fixtures;
     use crate::backend::{ModelBackend, buffer_sink};
+    use crate::types::StopReason;
+    use serde_json::json;
 
     // ── OllamaBackend construction / accessors ────────────────────────────────
 
@@ -694,32 +620,14 @@ mod tests {
     }
 
     fn run_chat(url: String) -> Result<BackendResponse> {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let b = OllamaBackend::new(url, "m");
-            let (sink, _) = buffer_sink();
-            let msgs = [user_msg("hi")];
-            b.chat(&msgs, &[], "sys", CancellationToken::new(), &sink)
-                .await
-        })
+        fixtures::run_chat(&OllamaBackend::new(url, "m"), user_msg("hi"))
     }
 
     #[test]
     fn chat_collects_streamed_text_and_usage() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| {
-            let body = sse(&[
-                r#"{"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{"content":"world"},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#,
-            ]);
-            (200, body)
-        }));
-        let resp = run_chat(url).unwrap();
-        assert_eq!(resp.text, "Hello world");
-        assert_eq!(resp.stop_reason, StopReason::EndTurn);
-        assert_eq!(resp.input_tokens, 11);
-        assert_eq!(resp.output_tokens, 7);
+        let url = rt.block_on(spawn_server(|_p| (200, sse(fixtures::TEXT_AND_USAGE))));
+        fixtures::assert_text_and_usage(&run_chat(url).unwrap());
     }
 
     #[test]

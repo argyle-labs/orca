@@ -1,13 +1,13 @@
-// LM Studio provider SDK request/response envelopes; HashMap/Value are wire-format passthrough.
-#![allow(clippy::disallowed_types)]
+use super::openai_compat::{
+    ChatChunk, ChatRequest, ModelList, ToolAccumulator, apply_finish_reason, apply_usage,
+    take_sse_payloads,
+};
 use super::{BoxFuture, ModelBackend, OutputSink, serialize, sink_write, sink_writeln};
-use crate::types::{BackendResponse, Message, StopReason};
+use crate::types::{BackendResponse, Message};
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
-use contract::{ToolCall, ToolDef};
+use contract::ToolDef;
 use futures_util::StreamExt;
-use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use utils::http::{Client, StreamResponse};
@@ -56,17 +56,7 @@ impl LMStudioBackend {
             .await
             .context("failed to connect to LM Studio")?;
 
-        let body: Value = resp.json()?;
-        let models = body["data"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|m| m["id"].as_str().map(ToOwned::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        Ok(models)
+        Ok(resp.json::<ModelList>()?.ids())
     }
 }
 
@@ -92,20 +82,16 @@ impl ModelBackend for LMStudioBackend {
         output: &'a OutputSink,
     ) -> BoxFuture<'a, Result<BackendResponse>> {
         Box::pin(async move {
-            let oai_messages = serialize::openai_messages(messages, system);
-
-            let mut body = json!({
-                "model": self.model,
-                "messages": oai_messages,
-                "stream": true,
-                "temperature": 0.7,
-                "max_tokens": 8192,
-            });
-
-            if !tools.is_empty() {
-                body["tools"] = serialize::openai_tools(tools);
-                body["tool_choice"] = json!("auto");
-            }
+            let has_tools = !tools.is_empty();
+            let body = ChatRequest {
+                model: &self.model,
+                messages: serialize::openai_messages(messages, system),
+                stream: true,
+                temperature: Some(0.7),
+                max_tokens: 8192,
+                tools: has_tools.then(|| serialize::openai_tools(tools)),
+                tool_choice: has_tools.then_some("auto"),
+            };
 
             let url = utils::url::join(&self.base_url, "v1/chat/completions");
             let response = self
@@ -139,6 +125,59 @@ impl ModelBackend for LMStudioBackend {
     }
 }
 
+#[derive(Debug, Default)]
+struct LmStudioStream {
+    result: BackendResponse,
+    reasoning: String,
+    tools: ToolAccumulator,
+}
+
+impl LmStudioStream {
+    fn apply(&mut self, chunk: &ChatChunk, output: &OutputSink) {
+        let Some(choice) = chunk.choices.as_ref().and_then(|c| c.first()) else {
+            return;
+        };
+        if let Some(usage) = &chunk.usage {
+            apply_usage(&mut self.result, usage);
+        }
+        if let Some(delta) = &choice.delta {
+            if let Some(thinking) = delta.reasoning_content() {
+                sink_write(output, &format!("{}", thinking.dimmed()));
+                self.reasoning.push_str(thinking);
+            }
+            if let Some(text) = delta.content() {
+                sink_write(output, text);
+                self.result.text.push_str(text);
+            }
+            for tc in delta.tool_calls.iter().flatten() {
+                self.tools.push(tc, output);
+            }
+        }
+        apply_finish_reason(&mut self.result, choice.finish_reason.as_deref());
+    }
+
+    fn finish(self, cancelled: bool, output: &OutputSink) -> Result<BackendResponse> {
+        let Self {
+            mut result,
+            reasoning,
+            tools,
+        } = self;
+        if result.text.is_empty() && !reasoning.is_empty() {
+            result.text = reasoning;
+        }
+        if result.text.is_empty() && tools.is_empty() && !cancelled {
+            bail!(
+                "model returned an empty response — is the model loaded and responding correctly?"
+            );
+        }
+        result.tool_calls = tools.into_calls();
+        if !result.text.is_empty() || !result.tool_calls.is_empty() {
+            sink_writeln(output, "");
+        }
+        Ok(result)
+    }
+}
+
 async fn parse_lmstudio_stream(
     response: StreamResponse,
     cancel: CancellationToken,
@@ -147,17 +186,9 @@ async fn parse_lmstudio_stream(
 ) -> Result<BackendResponse> {
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
-    let mut result = BackendResponse::default();
+    let mut state = LmStudioStream::default();
     let mut got_first_chunk = false;
     let mut hinted_first_chunk_wait = false;
-
-    // Reasoning models (deepseek-r1, qwen3-thinking, etc.) emit to
-    // `reasoning_content`. We accumulate it separately so it can serve as the
-    // response body when the model never produces non-empty `content`.
-    let mut reasoning_accum = String::new();
-
-    // Accumulate tool call deltas: index → (id, name, arguments)
-    let mut tool_accum: HashMap<usize, (String, String, String)> = HashMap::new();
 
     loop {
         let chunk = tokio::select! {
@@ -165,9 +196,6 @@ async fn parse_lmstudio_stream(
                 sink_writeln(output, &format!("{}", "\n[interrupted]".yellow()));
                 break;
             }
-            // First-chunk hint — fires at most once, only while we're still waiting
-            // on the very first byte. Keeps the user informed without polluting
-            // mid-stream output.
             () = tokio::time::sleep(FIRST_CHUNK_HINT_AFTER), if !got_first_chunk && !hinted_first_chunk_wait => {
                 sink_writeln(
                     output,
@@ -192,134 +220,23 @@ async fn parse_lmstudio_stream(
         got_first_chunk = true;
         let chunk = chunk.context("stream error")?;
         buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_owned();
-            buffer.drain(..=pos);
-
-            if !line.starts_with("data: ") {
-                continue;
-            }
-            let data = &line[6..];
-            if data == "[DONE]" || data.is_empty() {
-                continue;
-            }
-
-            let event: Value = match serde_json::from_str(data) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-
-            let choice = match event["choices"].as_array().and_then(|a| a.first()) {
-                Some(c) => c.clone(),
-                None => continue,
-            };
-
-            // Token usage (some models send this in the final chunk)
-            if let Some(usage) = event["usage"].as_object() {
-                result.input_tokens = usage
-                    .get("prompt_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_else(|| u64::from(result.input_tokens))
-                    as u32;
-                result.output_tokens = usage
-                    .get("completion_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_else(|| u64::from(result.output_tokens))
-                    as u32;
-            }
-
-            let delta = &choice["delta"];
-            let finish_reason = choice["finish_reason"].as_str();
-
-            // Thinking/reasoning content (Qwen3, o1-style models) — stream dimmed
-            // and accumulate so we can fall back to it if `content` is empty.
-            if let Some(thinking) = delta["reasoning_content"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-            {
-                sink_write(output, &format!("{}", thinking.dimmed()));
-                reasoning_accum.push_str(thinking);
-            }
-
-            // Text content (the actual response)
-            if let Some(text) = delta["content"].as_str().filter(|s| !s.is_empty()) {
-                sink_write(output, text);
-                result.text.push_str(text);
-            }
-
-            // Tool calls (streamed as deltas per index)
-            if let Some(tool_calls) = delta["tool_calls"].as_array() {
-                for tc_delta in tool_calls {
-                    let idx = tc_delta["index"].as_u64().unwrap_or(0) as usize;
-                    let entry = tool_accum.entry(idx).or_insert_with(|| {
-                        let id = tc_delta["id"].as_str().unwrap_or("").to_owned();
-                        let name = tc_delta["function"]["name"]
-                            .as_str()
-                            .unwrap_or("")
-                            .to_owned();
-                        if !name.is_empty() {
-                            sink_write(output, &format!("\n{}", format!("⚙ {name}").cyan()));
-                        }
-                        (id, name, String::new())
-                    });
-
-                    if let Some(args) = tc_delta["function"]["arguments"].as_str() {
-                        entry.2.push_str(args);
-                    }
-                }
-            }
-
-            // Handle finish reason
-            match finish_reason {
-                Some("tool_calls") => {
-                    result.stop_reason = StopReason::ToolUse;
-                }
-                Some("length") => {
-                    result.stop_reason = StopReason::MaxTokens;
-                }
-                _ => {}
+        for data in take_sse_payloads(&mut buffer) {
+            if let Ok(event) = serde_json::from_str::<ChatChunk>(&data) {
+                state.apply(&event, output);
             }
         }
     }
 
-    // Reasoning-only models (deepseek-r1 and similar) emit everything to
-    // `reasoning_content` and leave `content` empty when the token budget is
-    // consumed by thinking. Fall back to the reasoning text so the caller
-    // gets a usable response instead of an "empty" error.
-    if result.text.is_empty() && !reasoning_accum.is_empty() {
-        result.text = reasoning_accum;
-    }
-
-    // If the stream ended without producing anything (and wasn't cancelled), surface a clear error
-    // rather than returning an empty Ok that silently swallows the failure downstream.
-    if result.text.is_empty() && tool_accum.is_empty() && !cancel.is_cancelled() {
-        bail!("model returned an empty response — is the model loaded and responding correctly?");
-    }
-
-    // Flush accumulated tool calls
-    let mut indexed: Vec<(usize, ToolCall)> = tool_accum
-        .into_iter()
-        .map(|(idx, (id, name, args_str))| {
-            let input: Value = serde_json::from_str(&args_str).unwrap_or(json!({}));
-            let id = if id.is_empty() { utils::id::new() } else { id };
-            (idx, ToolCall { id, name, input })
-        })
-        .collect();
-    indexed.sort_by_key(|(i, _)| *i);
-    result.tool_calls = indexed.into_iter().map(|(_, tc)| tc).collect();
-
-    if !result.text.is_empty() || !result.tool_calls.is_empty() {
-        sink_writeln(output, "");
-    }
-
-    Ok(result)
+    state.finish(cancel.is_cancelled(), output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{ModelBackend, buffer_sink};
+    use crate::backend::ModelBackend;
+    use crate::backend::openai_compat::fixtures;
+    use crate::types::StopReason;
+    use serde_json::json;
 
     // ── construction / accessors ──────────────────────────────────────────────
 
@@ -495,32 +412,32 @@ mod tests {
     }
 
     fn run_chat(url: String) -> Result<BackendResponse> {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let b = LMStudioBackend::new(url, "m");
-            let (sink, _) = buffer_sink();
-            let msgs = [user_msg("hi")];
-            b.chat(&msgs, &[], "sys", CancellationToken::new(), &sink)
-                .await
-        })
+        fixtures::run_chat(&LMStudioBackend::new(url, "m"), user_msg("hi"))
     }
 
     #[test]
     fn chat_collects_streamed_text_and_usage() {
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let url = rt.block_on(spawn_server(|_p| (200, sse(fixtures::TEXT_AND_USAGE))));
+        fixtures::assert_text_and_usage(&run_chat(url).unwrap());
+    }
+
+    #[test]
+    fn chat_keeps_valid_fields_when_siblings_have_the_wrong_type() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
         let url = rt.block_on(spawn_server(|_p| {
             let body = sse(&[
-                r#"{"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{"content":"world"},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#,
+                r#"{"choices":[{"delta":{"content":"Hello","reasoning_content":5},"finish_reason":7}],"usage":"bogus"}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":"x","id":"c1","function":{"name":"t","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":"n","completion_tokens":3}}"#,
             ]);
             (200, body)
         }));
         let resp = run_chat(url).unwrap();
-        assert_eq!(resp.text, "Hello world");
-        assert_eq!(resp.stop_reason, StopReason::EndTurn);
-        assert_eq!(resp.input_tokens, 11);
-        assert_eq!(resp.output_tokens, 7);
+        assert_eq!(resp.text, "Hello");
+        assert_eq!(resp.stop_reason, StopReason::ToolUse);
+        assert_eq!(resp.output_tokens, 3);
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].name, "t");
     }
 
     #[test]

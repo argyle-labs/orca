@@ -1,35 +1,12 @@
-//! Background task that owns this host's OWN `host_status` rows.
-//!
-//! `spawn_local_writer` — every cadence tick, pulls the current `system_info`
-//! snapshot and writes one row to this host's own `host_status` timeseries,
-//! then fans it out to in-process subscribers (UI sessions, mesh forwarder).
-//!
-//! This is the ONLY host_status writer. Peer status is NOT mirrored into this
-//! host's DB — under the data-classification law telemetry stays local to its
-//! origin and is fetched on demand (`crate::mesh::peer_info`). The old cross-mesh sync
-//! puller and subscription replica have been removed; `host_status` is now this
-//! host's own local, retention-capped history (see `host_status_sweep`).
-//!
-//! The task is idempotent: callers can fire `spawn_local_writer` more than once
-//! and only the first invocation actually starts a task.
-
 use anyhow::{Context, Result};
 use std::sync::OnceLock;
 use std::time::Duration;
-use system::system_info_types::SystemInfoReport;
 
 // Cadence is adaptive — see `subscribe_demand::choose_cadence`. When any UI
 // session is actively subscribed the writer runs at FAST_CADENCE (~2s) so
 // version / mode / channel changes surface promptly; with nobody watching it
 // drops to SLOW_CADENCE (~30s).
 
-/// History points to embed in a *persisted* host_status row. The live
-/// snapshot carries `history::read_tail(720)` (~720 points ≈ 100 KB) for the
-/// UI graph, but the host_status ROWS are themselves the time series — storing
-/// the full ring in every row duplicates the whole history into each of the
-/// thousands of rows written per day (per-row payload ~104 KB), which balloons
-/// the DB to multiple GB fleet-wide. The live subscriber/API path keeps the
-/// full ring; only the durable copy is capped to this recent tail.
 const PERSIST_HISTORY_POINTS: usize = 60;
 
 pub fn spawn_local_writer() {
@@ -134,7 +111,3 @@ async fn persist_local_snapshot() -> Result<()> {
     }
     Ok(())
 }
-
-// Silence the unused-import warning when the file is touched in isolation.
-#[allow(dead_code)]
-fn _typecheck(_: SystemInfoReport) {}

@@ -70,11 +70,13 @@ fn parse_size(v: &str) -> Option<u64> {
     if v.is_empty() {
         return None;
     }
-    let (digits, mult) = match v.chars().last()?.to_ascii_uppercase() {
-        'K' => (&v[..v.len() - 1], 1024u64),
-        'M' => (&v[..v.len() - 1], 1024 * 1024),
-        'G' => (&v[..v.len() - 1], 1024 * 1024 * 1024),
-        'T' => (&v[..v.len() - 1], 1024u64.pow(4)),
+    let last = v.chars().last()?;
+    let without_unit = || v.strip_suffix(last).unwrap_or(v);
+    let (digits, mult) = match last.to_ascii_uppercase() {
+        'K' => (without_unit(), 1024u64),
+        'M' => (without_unit(), 1024 * 1024),
+        'G' => (without_unit(), 1024 * 1024 * 1024),
+        'T' => (without_unit(), 1024u64.pow(4)),
         c if c.is_ascii_digit() => (v, 1),
         _ => return None,
     };
@@ -98,7 +100,9 @@ pub fn parse_pct_config(vmid: &str, text: &str) -> Vec<ParsedMount> {
             continue;
         };
         let key = key.trim();
-        if !(key.starts_with("mp") && key[2..].chars().all(|c| c.is_ascii_digit()) && key.len() > 2)
+        if !key
+            .strip_prefix("mp")
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
         {
             continue;
         }
@@ -117,7 +121,7 @@ pub fn parse_pct_config(vmid: &str, text: &str) -> Vec<ParsedMount> {
                 continue;
             };
             match k.trim() {
-                "mp" => target = v.trim().to_string(),
+                "mp" => v.trim().clone_into(&mut target),
                 "size" => size_limit_bytes = parse_size(v),
                 // PVE spells it both ways depending on version.
                 "ro" | "readonly" => read_only = matches!(v.trim(), "1" | "true" | "yes"),
@@ -259,6 +263,7 @@ async fn vmids() -> Result<Vec<String>> {
 }
 
 /// Reports provisioned mounts that are shaped to cause an outage later.
+#[derive(Clone, Copy, Debug)]
 pub struct MountDiagnostics;
 
 impl DiagnosticsProvider for MountDiagnostics {

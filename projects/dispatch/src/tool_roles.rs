@@ -10,62 +10,123 @@ static PLUGIN_TOOLS: RwLock<Option<HashMap<String, PluginToolPolicy>>> = RwLock:
 
 pub use plugin_abi::ToolRole;
 
-/// Authorization policy a plugin declared for one of its tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PolicyFlag {
+    ExecuteGated,
+    DryRunAware,
+    DataMutation,
+    LocalOnly,
+    ToolCallable,
+    RemoteAdmin,
+}
+
+impl PolicyFlag {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::ExecuteGated => 1,
+            Self::DryRunAware => 1 << 1,
+            Self::DataMutation => 1 << 2,
+            Self::LocalOnly => 1 << 3,
+            Self::ToolCallable => 1 << 4,
+            Self::RemoteAdmin => 1 << 5,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PluginToolPolicy {
     pub role: &'static str,
-    pub execute_gated: bool,
-    pub dry_run_aware: bool,
-    pub data_mutation: bool,
-    pub local_only: bool,
-    pub read_unconfirmed: bool,
-    pub tool_callable: bool,
-    pub remote_admin: bool,
+    flags: u8,
 }
 
 impl PluginToolPolicy {
     #[must_use]
-    pub fn from_manifest(role: ToolRole, execute_gated: bool, data_mutation: bool) -> Self {
+    pub const fn from_manifest(role: ToolRole) -> Self {
         Self {
             role: role.as_str(),
-            execute_gated,
-            dry_run_aware: false,
-            data_mutation,
-            local_only: false,
-            read_unconfirmed: role == ToolRole::Any && !execute_gated && data_mutation,
-            tool_callable: false,
-            remote_admin: false,
+            flags: 0,
         }
     }
 
-    #[must_use]
-    pub const fn local_only(mut self, local_only: bool) -> Self {
-        self.local_only = local_only;
+    const fn with(mut self, flag: PolicyFlag, on: bool) -> Self {
+        if on {
+            self.flags |= flag.bit();
+        } else {
+            self.flags &= !flag.bit();
+        }
         self
     }
 
-    #[must_use]
-    pub const fn tool_callable(mut self, tool_callable: bool) -> Self {
-        self.tool_callable = tool_callable;
-        self
+    const fn has(self, flag: PolicyFlag) -> bool {
+        self.flags & flag.bit() != 0
     }
 
     #[must_use]
-    pub const fn remote_admin(mut self, remote_admin: bool) -> Self {
-        self.remote_admin = remote_admin;
-        self
+    pub const fn execute_gated(self, execute_gated: bool) -> Self {
+        self.with(PolicyFlag::ExecuteGated, execute_gated)
+    }
+
+    #[must_use]
+    pub const fn data_mutation(self, data_mutation: bool) -> Self {
+        self.with(PolicyFlag::DataMutation, data_mutation)
+    }
+
+    #[must_use]
+    pub const fn local_only(self, local_only: bool) -> Self {
+        self.with(PolicyFlag::LocalOnly, local_only)
+    }
+
+    #[must_use]
+    pub const fn tool_callable(self, tool_callable: bool) -> Self {
+        self.with(PolicyFlag::ToolCallable, tool_callable)
+    }
+
+    #[must_use]
+    pub const fn remote_admin(self, remote_admin: bool) -> Self {
+        self.with(PolicyFlag::RemoteAdmin, remote_admin)
     }
 
     #[must_use]
     pub fn dry_run_aware(mut self, dry_run_aware: bool) -> Self {
-        self.dry_run_aware = dry_run_aware;
-        if dry_run_aware {
-            if matches!(self.role, "any" | "read") {
-                self.role = ToolRole::Admin.as_str();
-            }
-            self.read_unconfirmed = false;
+        if dry_run_aware && matches!(self.role, "any" | "read") {
+            self.role = ToolRole::Admin.as_str();
         }
-        self
+        self.with(PolicyFlag::DryRunAware, dry_run_aware)
+    }
+
+    #[must_use]
+    pub const fn is_execute_gated(self) -> bool {
+        self.has(PolicyFlag::ExecuteGated)
+    }
+
+    #[must_use]
+    pub const fn is_dry_run_aware(self) -> bool {
+        self.has(PolicyFlag::DryRunAware)
+    }
+
+    #[must_use]
+    pub const fn is_data_mutation(self) -> bool {
+        self.has(PolicyFlag::DataMutation)
+    }
+
+    #[must_use]
+    pub const fn is_local_only(self) -> bool {
+        self.has(PolicyFlag::LocalOnly)
+    }
+
+    #[must_use]
+    pub const fn is_tool_callable(self) -> bool {
+        self.has(PolicyFlag::ToolCallable)
+    }
+
+    #[must_use]
+    pub const fn is_remote_admin(self) -> bool {
+        self.has(PolicyFlag::RemoteAdmin)
+    }
+
+    #[must_use]
+    pub fn read_unconfirmed(self) -> bool {
+        self.role == ToolRole::Any.as_str() && !self.is_execute_gated() && self.is_data_mutation()
     }
 }
 
@@ -93,7 +154,7 @@ pub fn remove_plugin_tools<'a>(names: impl IntoIterator<Item = &'a str>) {
 /// True if a loaded plugin declared `tool` local-only.
 #[must_use]
 pub fn is_plugin_local_only(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.local_only)
+    plugin_policy(tool).is_some_and(PluginToolPolicy::is_local_only)
 }
 
 fn plugin_policy(tool: &str) -> Option<PluginToolPolicy> {
@@ -108,47 +169,48 @@ fn plugin_policy(tool: &str) -> Option<PluginToolPolicy> {
 /// plans on `dryRun` instead of applying.
 #[must_use]
 pub fn plugin_execute_gated(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.execute_gated)
+    plugin_policy(tool).is_some_and(PluginToolPolicy::is_execute_gated)
 }
 
 #[must_use]
 pub fn plugin_dry_run_aware(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.dry_run_aware)
+    plugin_policy(tool).is_some_and(PluginToolPolicy::is_dry_run_aware)
 }
 
 #[must_use]
 pub fn plugin_dry_run_ok(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.execute_gated || p.dry_run_aware)
+    plugin_policy(tool).is_some_and(|p| p.is_execute_gated() || p.is_dry_run_aware())
 }
 
 #[must_use]
 pub fn is_tool_callable(tool: &str) -> bool {
-    crate::registry::tool_callable(tool) || plugin_policy(tool).is_some_and(|p| p.tool_callable)
+    crate::registry::tool_callable(tool)
+        || plugin_policy(tool).is_some_and(PluginToolPolicy::is_tool_callable)
 }
 
 /// Whether a loaded plugin's `any` tool lacks an explicit read declaration.
 #[must_use]
 pub fn plugin_read_unconfirmed(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.read_unconfirmed)
+    plugin_policy(tool).is_some_and(PluginToolPolicy::read_unconfirmed)
 }
 
 /// Install the lookup. Idempotent — first call wins; subsequent calls are
 /// no-ops. Matches the registry's single-instance lifecycle.
 pub fn install(pairs: impl IntoIterator<Item = (&'static str, &'static str)>) {
     let map: HashMap<&'static str, &'static str> = pairs.into_iter().collect();
-    _ = ROLES.set(map);
+    ROLES.set(map).ok();
 }
 
 /// Install the data-mutation lookup. Idempotent — first call wins. Populated
 /// once at startup from `dispatch::data_mutation_names`, sibling to [`install`].
 pub fn install_mutations(names: impl IntoIterator<Item = &'static str>) {
     let set: HashSet<&'static str> = names.into_iter().collect();
-    _ = MUTATIONS.set(set);
+    MUTATIONS.set(set).ok();
 }
 
 pub fn is_data_mutation(tool: &str) -> bool {
     MUTATIONS.get().is_some_and(|s| s.contains(tool))
-        || plugin_policy(tool).is_some_and(|p| p.data_mutation)
+        || plugin_policy(tool).is_some_and(PluginToolPolicy::is_data_mutation)
         || crate::unit_surface::unit_policy(tool).is_some_and(|(_, m)| m)
 }
 
@@ -157,7 +219,7 @@ pub fn is_data_mutation(tool: &str) -> bool {
 /// [`install_mutations`].
 pub fn install_second_factor(names: impl IntoIterator<Item = &'static str>) {
     let set: HashSet<&'static str> = names.into_iter().collect();
-    _ = SECOND_FACTOR.set(set);
+    SECOND_FACTOR.set(set).ok();
 }
 
 pub fn requires_fresh_second_factor(tool: &str) -> bool {
@@ -215,7 +277,8 @@ fn fixed_surface_role(tool: &str) -> Option<&'static str> {
 
 #[must_use]
 pub fn is_remote_admin_safe(tool: &str) -> bool {
-    crate::registry::remote_admin(tool) || plugin_policy(tool).is_some_and(|p| p.remote_admin)
+    crate::registry::remote_admin(tool)
+        || plugin_policy(tool).is_some_and(PluginToolPolicy::is_remote_admin)
 }
 
 #[must_use]
@@ -225,7 +288,7 @@ pub fn is_custody(tool: &str) -> bool {
 
 pub use contract::roles::{effective_role, role_rank, satisfies};
 
-pub use tool_registry::{authorize, second_factor_ok};
+pub use tool_registry::{CallerGrant, ToolRequirement, authorize, second_factor_missing};
 
 #[cfg(test)]
 mod tests {
@@ -249,11 +312,19 @@ mod tests {
 
     #[test]
     fn an_ungated_any_tool_that_mutates_is_unconfirmed() {
-        let p = |eg, dm| PluginToolPolicy::from_manifest(ToolRole::Any, eg, dm);
-        assert!(p(false, true).read_unconfirmed);
-        assert!(!p(false, false).read_unconfirmed);
-        assert!(!p(true, true).read_unconfirmed);
-        assert!(!PluginToolPolicy::from_manifest(ToolRole::Admin, false, true).read_unconfirmed);
+        let p = |eg, dm| {
+            PluginToolPolicy::from_manifest(ToolRole::Any)
+                .execute_gated(eg)
+                .data_mutation(dm)
+        };
+        assert!(p(false, true).read_unconfirmed());
+        assert!(!p(false, false).read_unconfirmed());
+        assert!(!p(true, true).read_unconfirmed());
+        assert!(
+            !PluginToolPolicy::from_manifest(ToolRole::Admin)
+                .data_mutation(true)
+                .read_unconfirmed()
+        );
     }
 
     #[test]
@@ -265,9 +336,11 @@ mod tests {
 
     #[test]
     fn second_factor_ok_is_independent_of_role() {
-        assert!(!second_factor_ok(true, false));
-        assert!(second_factor_ok(true, true));
-        assert!(second_factor_ok(false, false));
+        let mut ctx = tool_registry::test_ctx();
+        assert!(second_factor_missing(true, &ctx));
+        assert!(!second_factor_missing(false, &ctx));
+        ctx.set_second_factor(true);
+        assert!(!second_factor_missing(true, &ctx));
     }
 
     #[test]
@@ -297,42 +370,81 @@ mod tests {
 
     #[test]
     fn authorize_admin_passes_everything() {
-        assert!(authorize("admin", false, "admin", true));
-        assert!(authorize("admin", false, "admin", false));
-        assert!(authorize("admin", false, "read", false));
+        assert!(authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new("admin", true)
+        ));
+        assert!(authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new("admin", false)
+        ));
+        assert!(authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new("read", false)
+        ));
     }
 
     #[test]
     fn authorize_role_satisfied_without_opt_in() {
-        assert!(authorize("read", false, "read", false));
-        assert!(authorize("member", false, "any", false));
+        assert!(authorize(
+            CallerGrant::new("read", false),
+            ToolRequirement::new("read", false)
+        ));
+        assert!(authorize(
+            CallerGrant::new("member", false),
+            ToolRequirement::new("any", false)
+        ));
     }
 
     #[test]
     fn authorize_opt_in_unlocks_data_mutation_for_non_admin() {
         // read/member + can_mutate may run an admin-gated DATA MUTATION.
-        assert!(authorize("read", true, "admin", true));
-        assert!(authorize("member", true, "admin", true));
+        assert!(authorize(
+            CallerGrant::new("read", true),
+            ToolRequirement::new("admin", true)
+        ));
+        assert!(authorize(
+            CallerGrant::new("member", true),
+            ToolRequirement::new("admin", true)
+        ));
     }
 
     #[test]
     fn authorize_opt_in_never_unlocks_control_plane_admin() {
         // Same opt-in, but the tool is NOT a data mutation → still denied.
-        assert!(!authorize("read", true, "admin", false));
-        assert!(!authorize("member", true, "admin", false));
+        assert!(!authorize(
+            CallerGrant::new("read", true),
+            ToolRequirement::new("admin", false)
+        ));
+        assert!(!authorize(
+            CallerGrant::new("member", true),
+            ToolRequirement::new("admin", false)
+        ));
     }
 
     #[test]
     fn authorize_opt_in_requires_authenticated_identity() {
         // A data mutation, opted in, but no real identity → denied.
-        assert!(!authorize("", true, "admin", true));
-        assert!(!authorize("any", true, "admin", true));
+        assert!(!authorize(
+            CallerGrant::new("", true),
+            ToolRequirement::new("admin", true)
+        ));
+        assert!(!authorize(
+            CallerGrant::new("any", true),
+            ToolRequirement::new("admin", true)
+        ));
     }
 
     #[test]
     fn authorize_without_opt_in_denies_non_admin_mutation() {
-        assert!(!authorize("read", false, "admin", true));
-        assert!(!authorize("member", false, "admin", true));
+        assert!(!authorize(
+            CallerGrant::new("read", false),
+            ToolRequirement::new("admin", true)
+        ));
+        assert!(!authorize(
+            CallerGrant::new("member", false),
+            ToolRequirement::new("admin", true)
+        ));
     }
 
     #[test]
@@ -381,20 +493,13 @@ mod tests {
             ToolRole::Admin,
             ToolRole::SuperAdmin,
         ] {
-            assert_eq!(
-                PluginToolPolicy::from_manifest(role, false, false).role,
-                role.as_str()
-            );
+            assert_eq!(PluginToolPolicy::from_manifest(role).role, role.as_str());
         }
     }
 
     #[test]
     fn dry_run_aware_raises_low_roles_and_keeps_super_admin() {
-        let p = |r| {
-            PluginToolPolicy::from_manifest(r, false, false)
-                .dry_run_aware(true)
-                .role
-        };
+        let p = |r| PluginToolPolicy::from_manifest(r).dry_run_aware(true).role;
         assert_eq!(p(ToolRole::Any), "admin");
         assert_eq!(p(ToolRole::Read), "admin");
         assert_eq!(p(ToolRole::Admin), "admin");
@@ -404,9 +509,9 @@ mod tests {
     #[test]
     fn plugin_local_only_is_installed_and_removed() {
         let name = "tool_roles_test_plugin.engine_update";
-        let policy = PluginToolPolicy::from_manifest(ToolRole::Admin, false, false);
-        assert!(!policy.local_only);
-        assert!(!policy.local_only(false).local_only);
+        let policy = PluginToolPolicy::from_manifest(ToolRole::Admin);
+        assert!(!policy.is_local_only());
+        assert!(!policy.local_only(false).is_local_only());
         install_plugin_tools([(name.to_owned(), policy.local_only(true))]);
         assert!(is_plugin_local_only(name));
         assert!(!crate::remote_ok::is_allowed(name));
@@ -421,12 +526,20 @@ mod tests {
         assert_eq!(required_role(name), "any");
         install_plugin_tools([(
             name.to_owned(),
-            PluginToolPolicy::from_manifest(ToolRole::Admin, true, true),
+            PluginToolPolicy::from_manifest(ToolRole::Admin)
+                .execute_gated(true)
+                .data_mutation(true),
         )]);
         assert_eq!(required_role(name), "admin");
         assert!(is_data_mutation(name));
-        assert!(!authorize("member", false, required_role(name), true));
-        assert!(authorize("admin", false, required_role(name), true));
+        assert!(!authorize(
+            CallerGrant::new("member", false),
+            ToolRequirement::new(required_role(name), true)
+        ));
+        assert!(authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new(required_role(name), true)
+        ));
         remove_plugin_tools([name]);
         assert_eq!(required_role(name), "any");
         assert!(!is_data_mutation(name));
@@ -437,11 +550,17 @@ mod tests {
         let name = "tool_roles_test_plugin.root";
         install_plugin_tools([(
             name.to_owned(),
-            PluginToolPolicy::from_manifest(ToolRole::SuperAdmin, false, false),
+            PluginToolPolicy::from_manifest(ToolRole::SuperAdmin),
         )]);
         assert_eq!(required_role(name), "super-admin");
-        assert!(!authorize("admin", false, required_role(name), false));
-        assert!(authorize("super-admin", false, required_role(name), false));
+        assert!(!authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
+        assert!(authorize(
+            CallerGrant::new("super-admin", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
         remove_plugin_tools([name]);
     }
 
@@ -450,11 +569,20 @@ mod tests {
         let name = "tool_roles_test_plugin.read_role";
         install_plugin_tools([(
             name.to_owned(),
-            PluginToolPolicy::from_manifest(ToolRole::Read, false, false),
+            PluginToolPolicy::from_manifest(ToolRole::Read),
         )]);
-        assert!(authorize("read", false, required_role(name), false));
-        assert!(authorize("member", false, required_role(name), false));
-        assert!(!authorize("any", false, required_role(name), false));
+        assert!(authorize(
+            CallerGrant::new("read", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
+        assert!(authorize(
+            CallerGrant::new("member", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
+        assert!(!authorize(
+            CallerGrant::new("any", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
         remove_plugin_tools([name]);
     }
 

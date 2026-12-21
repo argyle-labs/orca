@@ -9,8 +9,8 @@ use auth::auth::{
 };
 use contract::OrcaTool;
 use contract::ToolCtx;
-use contract::config::{Config, Model};
-use std::path::PathBuf;
+use contract::config::Config;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 fn env_lock() -> MutexGuard<'static, ()> {
@@ -27,27 +27,15 @@ pub struct Fixture {
 }
 
 fn make_ctx() -> ToolCtx {
-    ToolCtx::new(Arc::new(Config {
-        anthropic_api_key: None,
-        lmstudio_url: "http://localhost:1234".into(),
-        ollama_url: "http://localhost:11434".into(),
-        default_model: Model::LMStudio {
-            id: String::new(),
-            url: String::new(),
-        },
-        app_dir: PathBuf::from("/tmp"),
-        memory_root: PathBuf::from("/tmp"),
-        db_path: PathBuf::from("/tmp/test.db"),
-        ports: Default::default(),
-    }))
+    ToolCtx::new(Arc::new(Config::under(Path::new("/tmp"))))
 }
 
-fn fixture_home() -> Fixture {
+fn fixture_home() -> anyhow::Result<Fixture> {
     // Hold the env lock for the entire test so parallel tests don't stomp
     // ORCA_HOME / HOME / ORCA_DB_PATH on each other (each pins them to its
     // own tempdir; without serialization sqlite races on the same file).
     let guard = env_lock();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("orca.db");
     // SAFETY: env mutation is serialized by `env_lock()` above.
     unsafe {
@@ -55,16 +43,25 @@ fn fixture_home() -> Fixture {
         std::env::set_var("HOME", dir.path());
         std::env::set_var("ORCA_DB_PATH", &db_path);
     }
-    Fixture { _guard: guard, dir }
+    Ok(Fixture { _guard: guard, dir })
 }
 
-fn seed_admin(username: &str, password: &str) -> String {
-    let conn = db::open_default().unwrap();
-    let hash = auth::password::hash_password(password).unwrap();
+fn seed_admin(username: &str, password: &str) -> anyhow::Result<String> {
+    let conn = db::open_default()?;
+    let hash = auth::password::hash_password(password)?;
     let now = utils::time::now_rfc3339();
     let id = utils::id::new();
-    identities::users::insert(&conn, &id, username, &hash, "admin", &now).unwrap();
-    id
+    identities::users::insert(
+        &conn,
+        &identities::users::NewUser {
+            id: &id,
+            username,
+            password_hash: &hash,
+            role: "admin",
+            now: &now,
+        },
+    )?;
+    Ok(id)
 }
 
 async fn login(username: &str, password: &str) -> anyhow::Result<LoginOutput> {
@@ -84,8 +81,8 @@ async fn logout() -> anyhow::Result<LogoutOutput> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn login_then_logout_roundtrips() {
-    let _h = fixture_home();
-    let uid = seed_admin("alice", "hunter2");
+    let _h = fixture_home().unwrap();
+    let uid = seed_admin("alice", "hunter2").unwrap();
 
     let out = login("alice", "hunter2").await.unwrap();
     assert_eq!(out.user_id, uid);
@@ -121,8 +118,8 @@ async fn login_then_logout_roundtrips() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn wrong_password_rejected() {
-    let _h = fixture_home();
-    seed_admin("bob", "correct-horse");
+    let _h = fixture_home().unwrap();
+    seed_admin("bob", "correct-horse").unwrap();
     let err = login("bob", "wrong").await.unwrap_err();
     assert!(
         err.to_string().contains("invalid credentials"),
@@ -134,7 +131,7 @@ async fn wrong_password_rejected() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn unknown_user_rejected() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let err = login("ghost", "anything").await.unwrap_err();
     assert!(
         err.to_string().contains("invalid credentials"),
@@ -144,14 +141,14 @@ async fn unknown_user_rejected() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn second_login_revokes_prior_session() {
-    let _h = fixture_home();
-    seed_admin("carol", "pw1");
+    let _h = fixture_home().unwrap();
+    seed_admin("carol", "pw1").unwrap();
     let first = login("carol", "pw1").await.unwrap();
     assert_eq!(first.username, "carol");
     let path = files::ops::orca_home().unwrap().join("session");
     let sid1 = std::fs::read_to_string(&path).unwrap().trim().to_owned();
 
-    _ = login("carol", "pw1").await.unwrap();
+    login("carol", "pw1").await.unwrap();
     let sid2 = std::fs::read_to_string(&path).unwrap().trim().to_owned();
     assert_ne!(sid1, sid2, "second login mints a fresh sid");
 
@@ -168,7 +165,7 @@ async fn second_login_revokes_prior_session() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn logout_with_no_session_is_noop() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let out = logout().await.unwrap();
     assert!(!out.revoked);
 }
@@ -180,7 +177,7 @@ async fn logout_with_no_session_is_noop() {
 /// and a second detail flips back to `configured=false`.
 #[tokio::test(flavor = "current_thread")]
 async fn anthropic_session_create_detail_delete_lifecycle() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let ctx = make_ctx();
 
     // Nothing configured yet.
@@ -270,7 +267,7 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
 /// without a live device flow).
 #[tokio::test(flavor = "current_thread")]
 async fn github_oauth_session_detail_and_delete() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let conn = db::open_default().unwrap();
     auth::oauth_store::upsert(
         &conn,
@@ -318,7 +315,7 @@ async fn github_oauth_session_detail_and_delete() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn session_create_anthropic_without_key_errors() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let err = AuthSessionCreate::run(
         AuthLoginArgs {
             provider: "anthropic".into(),
@@ -333,7 +330,7 @@ async fn session_create_anthropic_without_key_errors() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn session_create_unknown_provider_errors() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let err = AuthSessionCreate::run(
         AuthLoginArgs {
             provider: "gitlab".into(),
@@ -350,7 +347,7 @@ async fn session_create_unknown_provider_errors() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn session_delete_unknown_provider_errors() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let err = AuthSessionDelete::run(
         AuthLogoutArgs {
             provider: "gitlab".into(),
@@ -371,7 +368,7 @@ async fn session_delete_unknown_provider_errors() {
 /// shape, the round-tripped summary fields, and idempotent revoke.
 #[tokio::test(flavor = "current_thread")]
 async fn token_create_list_revoke_lifecycle() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let ctx = make_ctx();
 
     let created = AuthTokenCreate::run(
@@ -439,7 +436,7 @@ async fn token_create_list_revoke_lifecycle() {
 /// absent on the summary).
 #[tokio::test(flavor = "current_thread")]
 async fn token_create_without_expiry_never_expires() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let ctx = make_ctx();
     let created = AuthTokenCreate::run(
         TokenCreateArgs {
@@ -463,7 +460,7 @@ async fn token_create_without_expiry_never_expires() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn token_create_rejects_bad_role_before_touching_db() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let err = AuthTokenCreate::run(
         TokenCreateArgs {
             name: "bad".into(),
@@ -489,7 +486,7 @@ async fn token_create_rejects_bad_role_before_touching_db() {
 /// Listing is stable-sorted by id and honors the page limit.
 #[tokio::test(flavor = "current_thread")]
 async fn token_list_sorted_by_id_and_paginated() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let ctx = make_ctx();
     for i in 0..3 {
         AuthTokenCreate::run(
@@ -525,7 +522,7 @@ async fn token_list_sorted_by_id_and_paginated() {
 /// further cursor.
 #[tokio::test(flavor = "current_thread")]
 async fn token_list_cursor_follows_to_final_page() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let ctx = make_ctx();
     for i in 0..5 {
         AuthTokenCreate::run(
@@ -586,7 +583,7 @@ async fn token_list_cursor_follows_to_final_page() {
 /// still returns every row on a single page with no trailing cursor.
 #[tokio::test(flavor = "current_thread")]
 async fn token_list_large_limit_returns_all_on_one_page() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let ctx = make_ctx();
     for i in 0..4 {
         AuthTokenCreate::run(
@@ -619,7 +616,7 @@ async fn token_list_large_limit_returns_all_on_one_page() {
 /// masked identity tracks the new value and only one credential remains.
 #[tokio::test(flavor = "current_thread")]
 async fn anthropic_session_create_overwrites_existing_key() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let ctx = make_ctx();
 
     let first = AuthSessionCreate::run(
@@ -685,7 +682,7 @@ async fn anthropic_session_create_overwrites_existing_key() {
 /// `delete`, exercising the atlassian provider branch without a live PKCE flow.
 #[tokio::test(flavor = "current_thread")]
 async fn atlassian_oauth_session_detail_and_delete() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let conn = db::open_default().unwrap();
     auth::oauth_store::upsert(
         &conn,
@@ -735,7 +732,7 @@ async fn atlassian_oauth_session_detail_and_delete() {
 /// through the list surface with their fields intact.
 #[tokio::test(flavor = "current_thread")]
 async fn token_list_reflects_per_row_can_mutate() {
-    let _h = fixture_home();
+    let _h = fixture_home().unwrap();
     let ctx = make_ctx();
     let mutating = AuthTokenCreate::run(
         TokenCreateArgs {

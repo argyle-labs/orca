@@ -1,12 +1,10 @@
-// CLI command that passes through spec/config blobs; HashMap/Value are protocol-level passthrough.
-#![allow(clippy::disallowed_types)]
 use anyhow::Result;
 use clap::Subcommand;
-use serde_json::{Value, json};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone, Copy)]
 pub enum HookAction {
     #[command(about = "UserPromptSubmit: log user prompt to ~/.orca/logs/sessions/")]
     SessionStart,
@@ -40,29 +38,150 @@ pub fn cmd_hook(action: HookAction) -> Result<()> {
         HookAction::SessionStop => session_stop(),
         HookAction::PiiScan => pii_scan(),
         HookAction::SecretsScan => secrets_scan(),
-        HookAction::GlobCacheRead => Ok(()),
-        HookAction::GlobCacheWrite => Ok(()),
+        HookAction::GlobCacheRead | HookAction::GlobCacheWrite => Ok(()),
     }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-fn read_stdin() -> Value {
-    let mut buf = String::new();
-    _ = std::io::stdin().read_to_string(&mut buf);
-    serde_json::from_str(&buf).unwrap_or(Value::Null)
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct HookInput {
+    #[serde(deserialize_with = "string_or_none")]
+    session_id: Option<String>,
+    #[serde(deserialize_with = "string_or_none")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "string_or_none")]
+    prompt: Option<String>,
+    #[serde(deserialize_with = "string_or_none")]
+    transcript_path: Option<String>,
+    #[serde(deserialize_with = "tool_input_or_default")]
+    tool_input: ToolInput,
 }
 
-fn get_command(input: &Value) -> String {
-    input
-        .pointer("/tool_input/command")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned()
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ToolInput {
+    #[serde(deserialize_with = "string_or_none")]
+    command: Option<String>,
+    #[serde(deserialize_with = "string_or_none")]
+    file_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StringOrOther {
+    Text(String),
+    Other(serde::de::IgnoredAny),
+}
+
+fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Option::<StringOrOther>::deserialize(d)? {
+        Some(StringOrOther::Text(s)) => Some(s),
+        Some(StringOrOther::Other(_)) | None => None,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolInputOrOther {
+    Input(ToolInput),
+    Other(serde::de::IgnoredAny),
+}
+
+fn tool_input_or_default<'de, D: Deserializer<'de>>(d: D) -> Result<ToolInput, D::Error> {
+    Ok(match ToolInputOrOther::deserialize(d)? {
+        ToolInputOrOther::Input(input) => input,
+        ToolInputOrOther::Other(_) => ToolInput::default(),
+    })
+}
+
+fn parse_hook_input(raw: &str) -> HookInput {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+fn read_stdin() -> HookInput {
+    let mut buf = String::new();
+    if std::io::stdin().read_to_string(&mut buf).is_err() {
+        buf.clear();
+    }
+    parse_hook_input(&buf)
+}
+
+fn get_command(input: &HookInput) -> String {
+    input.tool_input.command.clone().unwrap_or_default()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SessionRecord {
+    id: String,
+    session: String,
+    timestamp: String,
+    project: String,
+    role: String,
+    agent: Option<String>,
+    content: String,
+    important: bool,
+    tags: Vec<String>,
+    note: String,
+}
+
+impl SessionRecord {
+    fn new(session: &str, project: String, role: &str, agent: Option<&str>, content: &str) -> Self {
+        Self {
+            id: utils::id::new(),
+            session: session.to_owned(),
+            timestamp: utils::time::now_rfc3339(),
+            project,
+            role: role.to_owned(),
+            agent: agent.map(str::to_owned),
+            content: content.to_owned(),
+            important: false,
+            tags: Vec::new(),
+            note: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct StopDecision {
+    #[serde(rename = "continue")]
+    proceed: bool,
+    #[serde(rename = "stopReason")]
+    stop_reason: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct TranscriptEntry {
+    #[serde(rename = "type", deserialize_with = "string_or_none")]
+    kind: Option<String>,
+    message: Option<TranscriptMessage>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct TranscriptMessage {
+    #[serde(deserialize_with = "string_or_none")]
+    role: Option<String>,
+    content: Option<Vec<TranscriptBlock>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct TranscriptBlock {
+    #[serde(rename = "type", deserialize_with = "string_or_none")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "string_or_none")]
+    text: Option<String>,
+}
+
+fn prefix(s: &str, max_bytes: usize) -> &str {
+    s.get(..s.floor_char_boundary(max_bytes)).unwrap_or(s)
 }
 
 fn log_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = utils::env::var("HOME").unwrap_or_default();
     PathBuf::from(home)
         .join(".orca")
         .join("logs")
@@ -74,7 +193,7 @@ fn session_file(session_short: &str, project: &str) -> PathBuf {
     log_dir().join(format!("{date}_{session_short}_{project}.jsonl"))
 }
 
-fn append_jsonl(path: &PathBuf, record: &Value) -> Result<()> {
+fn append_jsonl(path: &Path, record: &impl Serialize) -> Result<()> {
     use std::fs::OpenOptions;
     use std::io::Write;
     std::fs::create_dir_all(path.parent().unwrap_or(path))?;
@@ -83,9 +202,24 @@ fn append_jsonl(path: &PathBuf, record: &Value) -> Result<()> {
     Ok(())
 }
 
-fn block(message: &str) -> ! {
-    eprintln!("{message}");
-    std::process::exit(2);
+#[derive(Debug)]
+pub struct HookBlocked(pub String);
+
+impl std::fmt::Display for HookBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HookBlocked {}
+
+fn block(message: String) -> anyhow::Error {
+    HookBlocked(message).into()
+}
+
+#[must_use]
+pub fn blocked_message(err: &anyhow::Error) -> Option<&str> {
+    err.downcast_ref::<HookBlocked>().map(|b| b.0.as_str())
 }
 
 // ── BashGuard ─────────────────────────────────────────────────────────────────
@@ -111,14 +245,14 @@ fn bash_guard() -> Result<()> {
     }
 
     for pattern in DESTRUCTIVE_PATTERNS {
-        let re = regex::Regex::new(pattern).expect("valid pattern");
+        let re = regex::Regex::new(pattern)?;
         if re.is_match(&command) {
-            block(&format!(
+            return Err(block(format!(
                 "BLOCKED: Destructive command detected (pattern: `{pattern}`)\n\
                  Command: {command}\n\n\
                  This command requires explicit user confirmation before running.\n\
                  State what you intend to do and why, then ask the user to approve."
-            ));
+            )));
         }
     }
     Ok(())
@@ -151,7 +285,7 @@ fn opnsense_patterns_with(ip: Option<&str>) -> Vec<String> {
 /// Active guard patterns, sourcing the optional router IP from
 /// `ORCA_ROUTER_GUARD_IP` so the real address never ships in source.
 fn opnsense_patterns() -> Vec<String> {
-    opnsense_patterns_with(std::env::var("ORCA_ROUTER_GUARD_IP").ok().as_deref())
+    opnsense_patterns_with(utils::env::var("ORCA_ROUTER_GUARD_IP").as_deref())
 }
 
 fn opnsense_guard() -> Result<()> {
@@ -162,9 +296,9 @@ fn opnsense_guard() -> Result<()> {
     }
 
     for pattern in opnsense_patterns() {
-        let re = regex::Regex::new(&pattern).expect("valid pattern");
+        let re = regex::Regex::new(&pattern)?;
         if re.is_match(&command) {
-            block(&format!(
+            return Err(block(format!(
                 "OPNSENSE GUARD: Command targets the OPNsense network router.\n\
                  Command: {command}\n\n\
                  OPNsense protocol requires:\n\
@@ -172,7 +306,7 @@ fn opnsense_guard() -> Result<()> {
                  2. Get explicit user confirmation before running\n\
                  3. Make one change at a time, verify before the next step\n\n\
                  Do not proceed until the user has confirmed this specific command."
-            ));
+            )));
         }
     }
     Ok(())
@@ -182,58 +316,38 @@ fn opnsense_guard() -> Result<()> {
 
 fn session_start() -> Result<()> {
     let input = read_stdin();
-    let session_id = input
-        .get("session_id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let cwd = input.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
+    let session_id = input.session_id.as_deref().unwrap_or("");
+    let cwd = input.cwd.as_deref().unwrap_or("");
+    let prompt = input.prompt.as_deref().unwrap_or("");
 
     if session_id.is_empty() {
         return Ok(());
     }
 
-    let session_short = &session_id[..session_id.len().min(8)];
+    let session_short = prefix(session_id, 8);
     let project = PathBuf::from(cwd)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("unknown")
         .to_owned();
-    let prompt_trimmed = &prompt[..prompt.len().min(800)];
+    let prompt_trimmed = prefix(prompt, 800);
 
-    let record = json!({
-        "id": utils::id::new(),
-        "session": session_short,
-        "timestamp": utils::time::now_rfc3339(),
-        "project": project,
-        "role": "user",
-        "agent": null,
-        "content": prompt_trimmed,
-        "important": false,
-        "tags": [],
-        "note": ""
-    });
+    let record = SessionRecord::new(session_short, project.clone(), "user", None, prompt_trimmed);
 
     append_jsonl(&session_file(session_short, &project), &record)
 }
 
 fn session_stop() -> Result<()> {
     let input = read_stdin();
-    let session_id = input
-        .get("session_id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let transcript_path = input
-        .get("transcript_path")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let cwd = input.get("cwd").and_then(Value::as_str).unwrap_or("");
+    let session_id = input.session_id.as_deref().unwrap_or("");
+    let transcript_path = input.transcript_path.as_deref().unwrap_or("");
+    let cwd = input.cwd.as_deref().unwrap_or("");
 
     if session_id.is_empty() || transcript_path.is_empty() {
         return Ok(());
     }
 
-    let session_short = &session_id[..session_id.len().min(8)];
+    let session_short = prefix(session_id, 8);
     let project = PathBuf::from(cwd)
         .file_name()
         .and_then(|n| n.to_str())
@@ -245,18 +359,13 @@ fn session_stop() -> Result<()> {
         return Ok(());
     }
 
-    let record = json!({
-        "id": utils::id::new(),
-        "session": session_short,
-        "timestamp": utils::time::now_rfc3339(),
-        "project": project,
-        "role": "assistant",
-        "agent": "orca",
-        "content": &content[..content.len().min(1200)],
-        "important": false,
-        "tags": [],
-        "note": ""
-    });
+    let record = SessionRecord::new(
+        session_short,
+        project.clone(),
+        "assistant",
+        Some("orca"),
+        prefix(&content, 1200),
+    );
 
     append_jsonl(&session_file(session_short, &project), &record)
 }
@@ -267,22 +376,24 @@ fn extract_last_assistant_text(transcript_path: &str) -> String {
     };
     let mut last_texts: Vec<String> = Vec::new();
     for line in raw.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+        let Ok(entry) = serde_json::from_str::<TranscriptEntry>(line) else {
             continue;
         };
-        if entry.get("type").and_then(Value::as_str) != Some("assistant") {
+        if entry.kind.as_deref() != Some("assistant") {
             continue;
         }
-        if entry.pointer("/message/role").and_then(Value::as_str) != Some("assistant") {
+        let Some(message) = entry.message else {
+            continue;
+        };
+        if message.role.as_deref() != Some("assistant") {
             continue;
         }
-        let texts: Vec<String> = entry
-            .pointer("/message/content")
-            .and_then(Value::as_array)
-            .unwrap_or(&vec![])
-            .iter()
-            .filter(|b| b["type"].as_str() == Some("text"))
-            .filter_map(|b| b["text"].as_str().map(str::to_owned))
+        let texts: Vec<String> = message
+            .content
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|b| b.kind.as_deref() == Some("text"))
+            .filter_map(|b| b.text)
             .collect();
         if !texts.is_empty() {
             last_texts = texts;
@@ -311,12 +422,9 @@ const PII_SCAN_EXCLUDES: &[&str] = &[];
 
 fn pii_scan() -> Result<()> {
     let input = read_stdin();
-    let file_path = input
-        .pointer("/tool_input/file_path")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let file_path = input.tool_input.file_path.as_deref().unwrap_or("");
 
-    if file_path.is_empty() || !std::path::Path::new(file_path).exists() {
+    if file_path.is_empty() || !Path::new(file_path).exists() {
         return Ok(());
     }
 
@@ -331,7 +439,7 @@ fn pii_scan() -> Result<()> {
 
     let mut findings: Vec<String> = Vec::new();
     for (pattern, label) in PII_PATTERNS {
-        let re = regex::Regex::new(pattern).expect("valid pattern");
+        let re = regex::Regex::new(pattern)?;
         let matches: Vec<&str> = re.find_iter(&content).take(3).map(|m| m.as_str()).collect();
         if !matches.is_empty() {
             findings.push(format!("  [{label}]: {}", matches.join(", ")));
@@ -350,7 +458,7 @@ fn pii_scan() -> Result<()> {
             bar = "━".repeat(62),
             details = findings.join("\n"),
         );
-        block(&msg);
+        return Err(block(msg));
     }
     Ok(())
 }
@@ -380,7 +488,7 @@ fn secrets_scan() -> Result<()> {
     }
 
     // Prefer gitleaks if available
-    let gitleaks = std::process::Command::new("gitleaks")
+    let gitleaks = utils::command::new("gitleaks")
         .args(["protect", "--staged", "-v"])
         .output();
 
@@ -398,18 +506,20 @@ fn secrets_scan() -> Result<()> {
                 .take(10)
                 .collect::<Vec<_>>()
                 .join(" — ");
-            let decision = json!({
-                "continue": false,
-                "stopReason": format!("Secrets scan blocked this commit. {findings} Remove credentials before committing.")
-            });
-            println!("{}", serde_json::to_string(&decision)?);
+            let decision = StopDecision {
+                proceed: false,
+                stop_reason: format!(
+                    "Secrets scan blocked this commit. {findings} Remove credentials before committing."
+                ),
+            };
+            crate::console::say!("{}", serde_json::to_string(&decision)?);
             return Ok(());
         }
         return Ok(());
     }
 
     // Fallback: grep staged diff
-    let diff_output = std::process::Command::new("git")
+    let diff_output = utils::command::new("git")
         .args(["diff", "--cached"])
         .output();
 
@@ -443,7 +553,7 @@ fn secrets_scan() -> Result<()> {
 
     let mut detected: Vec<&str> = Vec::new();
     for (pattern, label) in secret_patterns {
-        let re = regex::Regex::new(&format!(r"^\+.*({pattern})")).expect("valid pattern");
+        let re = regex::Regex::new(&format!(r"^\+.*({pattern})"))?;
         for line in diff.lines() {
             if re.is_match(line) {
                 detected.push(label);
@@ -454,15 +564,15 @@ fn secrets_scan() -> Result<()> {
 
     if !detected.is_empty() {
         let detail = detected.join(", ");
-        let decision = json!({
-            "continue": false,
-            "stopReason": format!(
+        let decision = StopDecision {
+            proceed: false,
+            stop_reason: format!(
                 "Secrets scan blocked this commit. Detected: {detail}. \
                  Remove credentials before committing. \
                  Install gitleaks for comprehensive scanning: brew install gitleaks"
-            )
-        });
-        println!("{}", serde_json::to_string(&decision)?);
+            ),
+        };
+        crate::console::say!("{}", serde_json::to_string(&decision)?);
     }
     Ok(())
 }
@@ -647,7 +757,10 @@ mod tests {
     #[test]
     fn pii_patterns_all_compile() {
         for (pattern, _label) in PII_PATTERNS {
-            regex::Regex::new(pattern).expect("PII pattern should compile: {pattern}");
+            assert!(
+                regex::Regex::new(pattern).is_ok(),
+                "PII pattern should compile: {pattern}"
+            );
         }
     }
 
@@ -658,19 +771,50 @@ mod tests {
         let input = serde_json::json!({
             "tool_input": {"command": "ls -la"}
         });
-        assert_eq!(get_command(&input), "ls -la");
+        assert_eq!(get_command(&parse_hook_input(&input.to_string())), "ls -la");
     }
 
     #[test]
     fn get_command_missing_returns_empty() {
-        assert_eq!(get_command(&Value::Null), "");
-        assert_eq!(get_command(&serde_json::json!({})), "");
-        assert_eq!(get_command(&serde_json::json!({"tool_input": {}})), "");
-        // Wrong type (number, not string) also yields empty.
+        assert_eq!(get_command(&HookInput::default()), "");
         assert_eq!(
-            get_command(&serde_json::json!({"tool_input": {"command": 42}})),
+            get_command(&parse_hook_input(&serde_json::json!({}).to_string())),
             ""
         );
+        assert_eq!(
+            get_command(&parse_hook_input(
+                &serde_json::json!({"tool_input": {}}).to_string()
+            )),
+            ""
+        );
+        // Wrong type (number, not string) also yields empty.
+        assert_eq!(
+            get_command(&parse_hook_input(
+                &serde_json::json!({"tool_input": {"command": 42}}).to_string()
+            )),
+            ""
+        );
+    }
+
+    #[test]
+    fn non_object_tool_input_keeps_the_other_fields() {
+        for tool_input in [
+            serde_json::Value::Null,
+            serde_json::json!("ls"),
+            serde_json::json!([1, 2]),
+        ] {
+            let input = parse_hook_input(
+                &serde_json::json!({
+                    "session_id": "s1",
+                    "prompt": "hello",
+                    "tool_input": tool_input,
+                })
+                .to_string(),
+            );
+            assert_eq!(input.session_id.as_deref(), Some("s1"));
+            assert_eq!(input.prompt.as_deref(), Some("hello"));
+            assert_eq!(get_command(&input), "");
+        }
     }
 
     // ── opnsense_patterns_with ────────────────────────────────────────────────
@@ -837,7 +981,11 @@ mod tests {
 
     #[test]
     fn pii_detects_staging_domain_and_hex_secret() {
-        let staging = regex::Regex::new(r"staging\.example\.com").unwrap();
+        let (staging_pattern, _) = PII_PATTERNS
+            .iter()
+            .find(|(_, label)| *label == "staging domain")
+            .unwrap();
+        let staging = regex::Regex::new(staging_pattern).unwrap();
         assert!(staging.is_match("https://staging.example.com/api"));
         let hex = regex::Regex::new(r"0x[A-Fa-f0-9]{32,}").unwrap();
         assert!(hex.is_match(&["0x", &"a1b2c3d4".repeat(4)].concat()));
@@ -1005,14 +1153,17 @@ mod tests {
             "tool_name": "Bash",
             "tool_input": {"command": "git status", "description": "check"}
         });
-        assert_eq!(get_command(&input), "git status");
+        assert_eq!(
+            get_command(&parse_hook_input(&input.to_string())),
+            "git status"
+        );
     }
 
     #[test]
     fn get_command_array_command_is_empty() {
         // A command supplied as an array (not a string) yields empty.
         let input = serde_json::json!({"tool_input": {"command": ["ls", "-la"]}});
-        assert_eq!(get_command(&input), "");
+        assert_eq!(get_command(&parse_hook_input(&input.to_string())), "");
     }
 
     // ── session_file / log_dir details ────────────────────────────────────────
@@ -1022,7 +1173,11 @@ mod tests {
         let path = session_file("deadbeef", "orca");
         let name = path.file_name().unwrap().to_str().unwrap();
         // Format: YYYY-MM-DD_session_project.jsonl
-        assert!(name.ends_with(".jsonl"));
+        assert!(
+            Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+        );
         let parts: Vec<&str> = name.trim_end_matches(".jsonl").split('_').collect();
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[1], "deadbeef");
@@ -1222,9 +1377,7 @@ mod tests {
 
     #[test]
     fn get_command_from_empty_object_input_is_empty() {
-        // Mirrors the read_stdin -> Value::Null path (invalid/empty stdin) which
-        // then yields an empty command downstream.
-        assert_eq!(get_command(&Value::Null), "");
+        assert_eq!(get_command(&HookInput::default()), "");
     }
 
     // ── PII scanner label coverage (remaining pairs) ──────────────────────────
@@ -1248,43 +1401,38 @@ mod tests {
     }
 
     // ── Full-body coverage via a re-exec'd child with redirected stdin ─────────
-    // The hook fns read process stdin and env directly, and several terminate the
-    // process through block() -> std::process::exit(2). Each test re-runs the
-    // test binary filtered to itself with stdin pointed at the hook JSON, then
-    // checks the exit status. A re-exec rather than fork(): forking libtest's
-    // multithreaded process can deadlock the child on locks (env, malloc) held by
-    // other test threads.
     const HOOK_CHILD_ENV: &str = "ORCA_HOOK_TEST_CHILD";
-    // Exit code the child uses when body() returns. libtest never exits 42, so a
-    // filter that matches no test (exit 0) can't pass as "body returned".
-    const BODY_RETURNED: i32 = 42;
-    const BLOCKED: i32 = 2;
 
-    // Takes the test fn's own ident so the child filter is derived from it and
-    // can't drift from the test's real name.
     macro_rules! run_hook {
-        ($test:ident, $stdin:expr, $setup:expr, $body:expr, $expect:expr $(,)?) => {{
+        ($test:ident, $stdin:expr, $setup:expr, $body:expr $(,)?) => {{
             let _: fn() = $test;
-            run_hook(stringify!($test), $stdin, $setup, $body, $expect)
+            if is_hook_child(stringify!($test)) {
+                let body: fn() = $body;
+                body();
+                return;
+            }
+            run_hook_child(stringify!($test), $stdin, $setup);
         }};
     }
 
-    fn run_hook(
+    fn is_hook_child(test: &str) -> bool {
+        utils::env::var(HOOK_CHILD_ENV).as_deref() == Some(test)
+    }
+
+    fn is_blocked(result: &Result<()>) -> bool {
+        result.as_ref().err().and_then(blocked_message).is_some()
+    }
+
+    fn run_hook_child(
         test: &str,
         stdin_json: &str,
         setup: impl FnOnce(&mut std::process::Command),
-        body: fn(),
-        expect: i32,
     ) {
-        if std::env::var(HOOK_CHILD_ENV).as_deref() == Ok(test) {
-            body();
-            std::process::exit(BODY_RETURNED);
-        }
         let mut tf = tempfile::NamedTempFile::new().unwrap();
         tf.write_all(stdin_json.as_bytes()).unwrap();
         tf.flush().unwrap();
         let orca_home = tempfile::tempdir().unwrap();
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut cmd = utils::command::new(std::env::current_exe().unwrap());
         cmd.args([
             &format!("hook::tests::{test}"),
             "--exact",
@@ -1298,89 +1446,59 @@ mod tests {
         .stderr(std::process::Stdio::piped());
         setup(&mut cmd);
         let out = cmd.output().unwrap();
-        let code = out.status.code().expect("hook child killed by signal");
-        assert_eq!(
-            code,
-            expect,
-            "hook child {test} exited {code}, expected {expect}; stdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&out.stdout),
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "hook child {test} exited {:?}; stdout:\n{stdout}\nstderr:\n{}",
+            out.status.code(),
             String::from_utf8_lossy(&out.stderr)
         );
     }
 
-    // ── top-level hook fns: empty-stdin early-return paths ────────────────────
-    // Each runs in a re-exec'd child fed empty stdin (never the test process's
-    // own stdin, which may be an open terminal), so read_stdin() yields
-    // Value::Null and the guards take their early-return branches.
-
     #[test]
     fn bash_guard_empty_stdin_is_ok() {
-        run_hook!(
-            bash_guard_empty_stdin_is_ok,
-            "",
-            |_| {},
-            || assert!(bash_guard().is_ok()),
-            BODY_RETURNED,
-        );
+        run_hook!(bash_guard_empty_stdin_is_ok, "", |_| {}, || assert!(
+            bash_guard().is_ok()
+        ),);
     }
 
     #[test]
     fn opnsense_guard_empty_stdin_is_ok() {
-        run_hook!(
-            opnsense_guard_empty_stdin_is_ok,
-            "",
-            |_| {},
-            || assert!(opnsense_guard().is_ok()),
-            BODY_RETURNED,
-        );
+        run_hook!(opnsense_guard_empty_stdin_is_ok, "", |_| {}, || assert!(
+            opnsense_guard().is_ok()
+        ),);
     }
 
     #[test]
     fn session_start_empty_stdin_is_ok() {
         // Empty session_id -> early return before any file is written.
-        run_hook!(
-            session_start_empty_stdin_is_ok,
-            "",
-            |_| {},
-            || assert!(session_start().is_ok()),
-            BODY_RETURNED,
-        );
+        run_hook!(session_start_empty_stdin_is_ok, "", |_| {}, || assert!(
+            session_start().is_ok()
+        ),);
     }
 
     #[test]
     fn session_stop_empty_stdin_is_ok() {
         // Empty session_id/transcript_path -> early return.
-        run_hook!(
-            session_stop_empty_stdin_is_ok,
-            "",
-            |_| {},
-            || assert!(session_stop().is_ok()),
-            BODY_RETURNED,
-        );
+        run_hook!(session_stop_empty_stdin_is_ok, "", |_| {}, || assert!(
+            session_stop().is_ok()
+        ),);
     }
 
     #[test]
     fn pii_scan_empty_stdin_is_ok() {
         // Empty file_path -> early return before any read.
-        run_hook!(
-            pii_scan_empty_stdin_is_ok,
-            "",
-            |_| {},
-            || assert!(pii_scan().is_ok()),
-            BODY_RETURNED,
-        );
+        run_hook!(pii_scan_empty_stdin_is_ok, "", |_| {}, || assert!(
+            pii_scan().is_ok()
+        ),);
     }
 
     #[test]
     fn secrets_scan_empty_stdin_is_ok() {
         // Command lacks "git"/"commit" -> early return, no scanner invoked.
-        run_hook!(
-            secrets_scan_empty_stdin_is_ok,
-            "",
-            |_| {},
-            || assert!(secrets_scan().is_ok()),
-            BODY_RETURNED,
-        );
+        run_hook!(secrets_scan_empty_stdin_is_ok, "", |_| {}, || assert!(
+            secrets_scan().is_ok()
+        ),);
     }
 
     #[test]
@@ -1390,7 +1508,6 @@ mod tests {
             "",
             |_| {},
             || assert!(cmd_hook(HookAction::BashGuard).is_ok()),
-            BODY_RETURNED,
         );
     }
 
@@ -1401,7 +1518,6 @@ mod tests {
             "",
             |_| {},
             || assert!(cmd_hook(HookAction::OpnsenseGuard).is_ok()),
-            BODY_RETURNED,
         );
     }
 
@@ -1412,7 +1528,6 @@ mod tests {
             "",
             |_| {},
             || assert!(cmd_hook(HookAction::SessionStart).is_ok()),
-            BODY_RETURNED,
         );
     }
 
@@ -1423,7 +1538,6 @@ mod tests {
             "",
             |_| {},
             || assert!(cmd_hook(HookAction::SessionStop).is_ok()),
-            BODY_RETURNED,
         );
     }
 
@@ -1434,7 +1548,6 @@ mod tests {
             "",
             |_| {},
             || assert!(cmd_hook(HookAction::PiiScan).is_ok()),
-            BODY_RETURNED,
         );
     }
 
@@ -1445,7 +1558,6 @@ mod tests {
             "",
             |_| {},
             || assert!(cmd_hook(HookAction::SecretsScan).is_ok()),
-            BODY_RETURNED,
         );
     }
 
@@ -1468,7 +1580,6 @@ mod tests {
             || {
                 session_start().ok();
             },
-            BODY_RETURNED,
         );
         let dir = home.path().join(".orca/logs/sessions");
         let entries: Vec<_> = std::fs::read_dir(&dir)
@@ -1482,12 +1593,12 @@ mod tests {
             "unexpected file name: {name}"
         );
         let body = std::fs::read_to_string(entries[0].path()).unwrap();
-        let rec: Value = serde_json::from_str(body.lines().next().unwrap()).unwrap();
-        assert_eq!(rec["role"], "user");
-        assert_eq!(rec["content"], "hello world prompt");
-        assert_eq!(rec["project"], "myproj");
-        assert_eq!(rec["session"], "abcd1234");
-        assert_eq!(rec["important"], false);
+        let rec: SessionRecord = serde_json::from_str(body.lines().next().unwrap()).unwrap();
+        assert_eq!(rec.role, "user");
+        assert_eq!(rec.content, "hello world prompt");
+        assert_eq!(rec.project, "myproj");
+        assert_eq!(rec.session, "abcd1234");
+        assert!(!rec.important);
     }
 
     #[test]
@@ -1510,13 +1621,16 @@ mod tests {
             || {
                 session_start().ok();
             },
-            BODY_RETURNED,
         );
-        let dir = home.path().join(".orca/logs/sessions");
+        let rec = first_session_record(home.path());
+        assert_eq!(rec.content.len(), 800);
+    }
+
+    fn first_session_record(home: &Path) -> SessionRecord {
+        let dir = home.join(".orca/logs/sessions");
         let entry = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
         let body = std::fs::read_to_string(entry.path()).unwrap();
-        let rec: Value = serde_json::from_str(body.lines().next().unwrap()).unwrap();
-        assert_eq!(rec["content"].as_str().unwrap().len(), 800);
+        serde_json::from_str(body.lines().next().unwrap()).unwrap()
     }
 
     #[test]
@@ -1545,16 +1659,12 @@ mod tests {
             || {
                 session_stop().ok();
             },
-            BODY_RETURNED,
         );
-        let dir = home.path().join(".orca/logs/sessions");
-        let entry = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
-        let body = std::fs::read_to_string(entry.path()).unwrap();
-        let rec: Value = serde_json::from_str(body.lines().next().unwrap()).unwrap();
-        assert_eq!(rec["role"], "assistant");
-        assert_eq!(rec["agent"], "orca");
-        assert_eq!(rec["content"], "final answer");
-        assert_eq!(rec["project"], "coolproj");
+        let rec = first_session_record(home.path());
+        assert_eq!(rec.role, "assistant");
+        assert_eq!(rec.agent.as_deref(), Some("orca"));
+        assert_eq!(rec.content, "final answer");
+        assert_eq!(rec.project, "coolproj");
     }
 
     #[test]
@@ -1584,7 +1694,6 @@ mod tests {
             || {
                 session_stop().ok();
             },
-            BODY_RETURNED,
         );
         let dir = home.path().join(".orca/logs/sessions");
         assert!(!dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none());
@@ -1603,32 +1712,22 @@ mod tests {
             pii_scan_clean_file_is_ok_no_block,
             &input,
             |_| {},
-            || {
-                pii_scan().ok();
-            },
-            BODY_RETURNED,
+            || assert!(!is_blocked(&pii_scan())),
         );
     }
 
     #[test]
     fn pii_scan_blocks_on_detected_pii() {
         let mut tf = tempfile::NamedTempFile::new().unwrap();
-        // An SSN-shaped token trips a finding -> block() -> exit(2).
         writeln!(tf, "employee ssn 123-45-6789 on file").unwrap();
         tf.flush().unwrap();
         let input = serde_json::json!({
             "tool_input": {"file_path": tf.path().to_str().unwrap()}
         })
         .to_string();
-        run_hook!(
-            pii_scan_blocks_on_detected_pii,
-            &input,
-            |_| {},
-            || {
-                pii_scan().ok();
-            },
-            BLOCKED,
-        );
+        run_hook!(pii_scan_blocks_on_detected_pii, &input, |_| {}, || assert!(
+            is_blocked(&pii_scan())
+        ),);
     }
 
     #[test]
@@ -1637,15 +1736,9 @@ mod tests {
             "tool_input": {"file_path": "/no/such/file/xyz123.txt"}
         })
         .to_string();
-        run_hook!(
-            pii_scan_nonexistent_file_is_ok,
-            &input,
-            |_| {},
-            || {
-                pii_scan().ok();
-            },
-            BODY_RETURNED,
-        );
+        run_hook!(pii_scan_nonexistent_file_is_ok, &input, |_| {}, || assert!(
+            !is_blocked(&pii_scan())
+        ),);
     }
 
     #[test]
@@ -1658,10 +1751,7 @@ mod tests {
             bash_guard_blocks_destructive_command,
             &input,
             |_| {},
-            || {
-                bash_guard().ok();
-            },
-            BLOCKED,
+            || assert!(is_blocked(&bash_guard())),
         );
     }
 
@@ -1671,15 +1761,9 @@ mod tests {
             "tool_input": {"command": "ls -la /tmp"}
         })
         .to_string();
-        run_hook!(
-            bash_guard_allows_safe_command,
-            &input,
-            |_| {},
-            || {
-                bash_guard().ok();
-            },
-            BODY_RETURNED,
-        );
+        run_hook!(bash_guard_allows_safe_command, &input, |_| {}, || assert!(
+            !is_blocked(&bash_guard())
+        ),);
     }
 
     #[test]
@@ -1694,10 +1778,7 @@ mod tests {
             |c| {
                 c.env_remove("ORCA_ROUTER_GUARD_IP");
             },
-            || {
-                opnsense_guard().ok();
-            },
-            BLOCKED,
+            || assert!(is_blocked(&opnsense_guard())),
         );
     }
 
@@ -1713,10 +1794,7 @@ mod tests {
             |c| {
                 c.env_remove("ORCA_ROUTER_GUARD_IP");
             },
-            || {
-                opnsense_guard().ok();
-            },
-            BODY_RETURNED,
+            || assert!(!is_blocked(&opnsense_guard())),
         );
     }
 
@@ -1737,10 +1815,7 @@ mod tests {
             |c| {
                 c.current_dir(&dp);
             },
-            || {
-                secrets_scan().ok();
-            },
-            BODY_RETURNED,
+            || assert!(!is_blocked(&secrets_scan())),
         );
     }
 }

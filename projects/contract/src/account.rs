@@ -3,7 +3,7 @@
     reason = "untyped JSON at the plugin invoke boundary"
 )]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -38,12 +38,10 @@ pub struct AccountDecl {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq, Copy)]
 pub struct KindCapabilities {
     pub kind: AccountKind,
-    #[serde(default)]
-    pub set_secret: bool,
+    #[serde(flatten)]
+    pub secret_write: SecretWriteCaps,
     #[serde(default)]
     pub regenerate: bool,
-    #[serde(default)]
-    pub rollback_secret: bool,
     #[serde(default)]
     pub verify: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,7 +106,7 @@ impl AccountDecl {
 
     pub fn validate(&self) -> std::result::Result<(), String> {
         for (i, k) in self.account_kinds.iter().enumerate() {
-            if *k != AccountKind::Unknown && self.account_kinds[..i].contains(k) {
+            if *k != AccountKind::Unknown && self.account_kinds.iter().take(i).any(|p| p == k) {
                 return Err(format!("account kind {k:?} declared twice"));
             }
         }
@@ -116,7 +114,7 @@ impl AccountDecl {
             if c.kind == AccountKind::Unknown {
                 continue;
             }
-            if self.capabilities[..i].iter().any(|p| p.kind == c.kind) {
+            if self.capabilities.iter().take(i).any(|p| p.kind == c.kind) {
                 return Err(format!("capabilities for {:?} declared twice", c.kind));
             }
             if let Some(policy) = c.secret_policy
@@ -138,14 +136,24 @@ impl AccountDecl {
     }
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct SecretWriteCaps {
+    #[serde(default)]
+    pub set_secret: bool,
+    #[serde(default)]
+    pub rollback_secret: bool,
+}
+
 impl KindCapabilities {
     #[must_use]
     pub const fn none(kind: AccountKind) -> Self {
         Self {
             kind,
-            set_secret: false,
+            secret_write: SecretWriteCaps {
+                set_secret: false,
+                rollback_secret: false,
+            },
             regenerate: false,
-            rollback_secret: false,
             verify: false,
             secret_policy: None,
         }
@@ -285,7 +293,7 @@ pub struct CreateRequest {
     pub roles: Vec<String>,
     #[serde(
         default,
-        serialize_with = "serialize_opt_secret",
+        serialize_with = "utils::secret::serialize_exposed",
         skip_serializing_if = "Option::is_none"
     )]
     #[schemars(with = "Option<String>")]
@@ -317,7 +325,7 @@ pub struct SetSecretRequest {
     pub account: AccountRef,
     #[serde(
         default,
-        serialize_with = "serialize_opt_secret",
+        serialize_with = "utils::secret::serialize_exposed",
         skip_serializing_if = "Option::is_none"
     )]
     #[schemars(with = "Option<String>")]
@@ -347,10 +355,16 @@ pub struct ConsumerDecl {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ConsumerCapabilities {
-    #[serde(default)]
-    pub apply: bool,
+    #[serde(flatten)]
+    pub write: ConsumerWriteCaps,
     #[serde(default)]
     pub verify: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ConsumerWriteCaps {
+    #[serde(default)]
+    pub apply: bool,
     #[serde(default)]
     pub rollback: bool,
 }
@@ -359,7 +373,7 @@ impl ConsumerDecl {
     #[must_use]
     pub const fn supports_rotation(&self) -> bool {
         let c = self.capabilities;
-        c.apply && c.verify && c.rollback
+        c.write.apply && c.verify && c.write.rollback
     }
 }
 
@@ -374,7 +388,7 @@ pub struct ConsumerApplyRequest {
     pub holding: ConsumerDecl,
     #[serde(
         default,
-        serialize_with = "serialize_opt_secret",
+        serialize_with = "utils::secret::serialize_exposed",
         skip_serializing_if = "Option::is_none"
     )]
     #[schemars(with = "Option<String>")]
@@ -432,7 +446,7 @@ pub struct AccountOutcome {
     pub detail: serde_json::Value,
     #[serde(
         default,
-        serialize_with = "serialize_opt_secret",
+        serialize_with = "utils::secret::serialize_exposed",
         skip_serializing_if = "Option::is_none"
     )]
     #[schemars(with = "Option<String>")]
@@ -446,16 +460,6 @@ pub struct VerifyOutcome {
     pub matches: bool,
     #[serde(default)]
     pub detail: serde_json::Value,
-}
-
-fn serialize_opt_secret<S: serde::Serializer>(
-    v: &Option<Secret<String>>,
-    s: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    match v {
-        Some(secret) => Secret::serialize_exposed(secret, s),
-        None => s.serialize_none(),
-    }
 }
 
 pub trait AccountProvider: Send + Sync {
@@ -516,7 +520,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn AccountProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn AccountProvider>) {
-    let mut g = GLOBAL.write().expect("account registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -526,11 +530,14 @@ pub fn register_provider(provider: Arc<dyn AccountProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn AccountProvider>> {
-    GLOBAL.read().expect("account registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("account registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -655,7 +662,7 @@ fn gate_dry_run_secret(op: &str, args: &mut serde_json::Value) -> std::result::R
             .and_then(serde_json::Value::as_str)
             .is_some_and(|v| !scrubbable(v))
     {
-        return Err(SHORT_SECRET.replace("{op}", op));
+        return Err(short_secret(op));
     }
     if op == REGENERATE_OP {
         let min_len = requested_min_len(args);
@@ -666,13 +673,17 @@ fn gate_dry_run_secret(op: &str, args: &mut serde_json::Value) -> std::result::R
     Ok(())
 }
 
-const SHORT_SECRET: &str = "secret is shorter than the 4-character minimum ({op})";
+fn short_secret(op: &str) -> String {
+    format!("secret is shorter than the 4-character minimum ({op})")
+}
 const ROTATED_KEY: &str = "rotated_but_rejected";
 
 fn requested_min_len(args: &serde_json::Value) -> usize {
     args.get("min_len")
         .and_then(serde_json::Value::as_u64)
-        .map_or(MIN_SECRET_LEN, |n| (n as usize).max(MIN_SECRET_LEN))
+        .map_or(MIN_SECRET_LEN, |n| {
+            usize::try_from(n).unwrap_or(usize::MAX).max(MIN_SECRET_LEN)
+        })
 }
 
 fn generated_too_short(out: &serde_json::Value, min_len: usize) -> bool {
@@ -758,17 +769,17 @@ fn redact_whole_words(text: &str, v: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut prev: Option<char> = None;
-    while let Some(i) = rest.find(v) {
-        let before = rest[..i].chars().next_back().or(prev);
-        let after = rest[i + v.len()..].chars().next();
-        out.push_str(&rest[..i]);
+    while let Some((head, tail)) = rest.split_once(v) {
+        let before = head.chars().next_back().or(prev);
+        let after = tail.chars().next();
+        out.push_str(head);
         if before.is_none_or(|c| !is_word(c)) && after.is_none_or(|c| !is_word(c)) {
             out.push_str(utils::scrub::REDACTED);
         } else {
             out.push_str(v);
         }
         prev = v.chars().next_back();
-        rest = &rest[i + v.len()..];
+        rest = tail;
     }
     out.push_str(rest);
     out
@@ -783,9 +794,9 @@ fn mentions(s: &str, values: &[String]) -> bool {
 const UNSUPPORTED_KEY: &str = "unsupported";
 const ROLLBACK_UNREPORTED: &str = "rollback outcome must report `restored`";
 
-fn is_rollback(op: &str, flag: &Option<serde_json::Value>) -> bool {
+fn is_rollback(op: &str, flag: Option<&serde_json::Value>) -> bool {
     matches!(op, SET_SECRET_OP | APPLY_CONSUMER_OP)
-        && flag.as_ref().and_then(serde_json::Value::as_bool) == Some(true)
+        && flag.and_then(serde_json::Value::as_bool) == Some(true)
 }
 
 #[cfg(feature = "in-process")]
@@ -807,11 +818,77 @@ impl From<String> for Fail {
     }
 }
 
-fn fail(e: anyhow::Error) -> Fail {
+fn fail(e: &anyhow::Error) -> Fail {
     e.downcast_ref::<Unsupported>().map_or_else(
         || Fail::Msg(format!("{e:#}")),
         |u| Fail::Unsupported(u.op.clone()),
     )
+}
+
+fn dec<T: serde::de::DeserializeOwned>(
+    op: &str,
+    args: serde_json::Value,
+) -> std::result::Result<T, String> {
+    serde_json::from_value(args).map_err(|e| format!("decode {op} args: {e}"))
+}
+fn enc<T: Serialize>(out: &T) -> std::result::Result<serde_json::Value, Fail> {
+    serde_json::to_value(out).map_err(|e| Fail::Msg(e.to_string()))
+}
+
+async fn route_op(
+    provider: &dyn AccountProvider,
+    op: &str,
+    args: serde_json::Value,
+) -> std::result::Result<serde_json::Value, Fail> {
+    match op {
+        DECL_OP => {
+            let decl = provider.decl().await.map_err(|e| fail(&e))?;
+            decl.validate()?;
+            enc(&decl)
+        }
+        LIST_OP => enc(&provider.list(dec(op, args)?).await.map_err(|e| fail(&e))?),
+        DETAIL_OP => enc(&provider
+            .detail(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        CREATE_OP => enc(&provider
+            .create(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        UPDATE_OP => enc(&provider
+            .update(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        DELETE_OP => enc(&provider
+            .delete(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        SET_SECRET_OP => enc(&provider
+            .set_secret(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        VERIFY_OP => enc(&provider
+            .verify(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        REGENERATE_OP => enc(&provider
+            .regenerate(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        CONSUMERS_OP => enc(&provider
+            .consumers(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        APPLY_CONSUMER_OP => enc(&provider
+            .apply_consumer(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        VERIFY_CONSUMER_OP => enc(&provider
+            .verify_consumer(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        other => Err(Fail::Msg(format!("unknown account op: {other}"))),
+    }
 }
 
 pub async fn dispatch_op(
@@ -831,43 +908,7 @@ pub async fn dispatch_op(
     let min_len = requested_min_len(&args);
     let account_arg = args.get("account").cloned();
     let rollback = args.get("rollback").cloned();
-    fn dec<T: serde::de::DeserializeOwned>(
-        op: &str,
-        args: serde_json::Value,
-    ) -> std::result::Result<T, String> {
-        serde_json::from_value(args).map_err(|e| format!("decode {op} args: {e}"))
-    }
-    fn enc<T: Serialize>(out: &T) -> std::result::Result<serde_json::Value, Fail> {
-        serde_json::to_value(out).map_err(|e| Fail::Msg(e.to_string()))
-    }
-    let out = async {
-        match op {
-            DECL_OP => {
-                let decl = provider.decl().await.map_err(fail)?;
-                decl.validate()?;
-                enc(&decl)
-            }
-            LIST_OP => enc(&provider.list(dec(op, args)?).await.map_err(fail)?),
-            DETAIL_OP => enc(&provider.detail(dec(op, args)?).await.map_err(fail)?),
-            CREATE_OP => enc(&provider.create(dec(op, args)?).await.map_err(fail)?),
-            UPDATE_OP => enc(&provider.update(dec(op, args)?).await.map_err(fail)?),
-            DELETE_OP => enc(&provider.delete(dec(op, args)?).await.map_err(fail)?),
-            SET_SECRET_OP => enc(&provider.set_secret(dec(op, args)?).await.map_err(fail)?),
-            VERIFY_OP => enc(&provider.verify(dec(op, args)?).await.map_err(fail)?),
-            REGENERATE_OP => enc(&provider.regenerate(dec(op, args)?).await.map_err(fail)?),
-            CONSUMERS_OP => enc(&provider.consumers(dec(op, args)?).await.map_err(fail)?),
-            APPLY_CONSUMER_OP => enc(&provider
-                .apply_consumer(dec(op, args)?)
-                .await
-                .map_err(fail)?),
-            VERIFY_CONSUMER_OP => enc(&provider
-                .verify_consumer(dec(op, args)?)
-                .await
-                .map_err(fail)?),
-            other => Err(Fail::Msg(format!("unknown account op: {other}"))),
-        }
-    }
-    .await;
+    let out = route_op(provider, op, args).await;
     let mut out = out.map_err(err)?;
     if op == REGENERATE_OP && generated_too_short(&out, min_len) {
         return Err(serde_json::json!({ ROTATED_KEY: {
@@ -875,7 +916,9 @@ pub async fn dispatch_op(
             "generated": out.get("generated"),
         }}));
     }
-    if is_rollback(op, &rollback) && out.get("restored").is_none_or(serde_json::Value::is_null) {
+    if is_rollback(op, rollback.as_ref())
+        && out.get("restored").is_none_or(serde_json::Value::is_null)
+    {
         return Err(err(Fail::Msg(ROLLBACK_UNREPORTED.to_owned())));
     }
     let mut known = secret.clone();
@@ -947,8 +990,10 @@ impl AccountProxy {
                     Some(returned) if returned == op => {
                         anyhow::Error::new(Unsupported { op: op.to_owned() })
                     }
-                    _ if op == REGENERATE_OP && e.get(ROTATED_KEY).is_some() => {
-                        rotated_but_rejected(&e[ROTATED_KEY]).map_or_else(
+                    _ if op == REGENERATE_OP && e.get(ROTATED_KEY).is_some() => e
+                        .get(ROTATED_KEY)
+                        .and_then(rotated_but_rejected)
+                        .map_or_else(
                             || {
                                 anyhow::anyhow!(
                                     "account '{name}' regenerate rotated the unit but returned a \
@@ -956,8 +1001,7 @@ impl AccountProxy {
                                 )
                             },
                             |r| r.context(format!("account '{name}' regenerate")),
-                        )
-                    }
+                        ),
                     _ => {
                         let mut known = secret.clone();
                         known.extend(secret_values(&e, "generated"));
@@ -1042,16 +1086,14 @@ impl AccountProvider for AccountProxy {
         let fut = self.call(REGENERATE_OP, serde_json::to_value(&req));
         Box::pin(async move {
             let mut out = redact_outcome(fut.await?);
-            if out
+            if let Some(generated) = out
                 .generated
-                .as_ref()
-                .is_some_and(|g| g.expose_secret().chars().count() < min_len)
+                .take_if(|g| g.expose_secret().chars().count() < min_len)
             {
-                return Err(anyhow::Error::new(RotatedButRejected {
-                    account,
-                    generated: out.generated.take().expect("checked above"),
-                })
-                .context(format!("account '{name}' regenerate")));
+                return Err(
+                    anyhow::Error::new(RotatedButRejected { account, generated })
+                        .context(format!("account '{name}' regenerate")),
+                );
             }
             Ok(out)
         })
@@ -1102,9 +1144,11 @@ mod tests {
             consumer_unit_id: id(CONSUMER),
             setting: nm("prowlarr_api_key"),
             capabilities: ConsumerCapabilities {
-                apply: true,
+                write: ConsumerWriteCaps {
+                    apply: true,
+                    rollback: true,
+                },
                 verify: true,
-                rollback: true,
             },
         }
     }
@@ -1526,10 +1570,11 @@ mod tests {
     }
 
     #[cfg(feature = "in-process")]
-    #[tokio::test]
-    async fn account_proxy_sends_every_op_and_scrubs() {
-        let calls: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
+    type CallLog = Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>;
+
+    #[cfg(feature = "in-process")]
+    fn recording_proxy() -> (AccountProxy, CallLog) {
+        let calls = CallLog::default();
         let rec = Arc::clone(&calls);
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| {
             rec.lock().unwrap().push((op.to_owned(), args.clone()));
@@ -1550,7 +1595,11 @@ mod tests {
             name: "account-proxy".into(),
             invoke,
         };
+        (proxy, calls)
+    }
 
+    #[cfg(feature = "in-process")]
+    async fn exercise_unit_ops(proxy: &AccountProxy) {
         proxy.decl().await.unwrap();
         assert!(
             proxy
@@ -1596,6 +1645,10 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[cfg(feature = "in-process")]
+    async fn exercise_secret_ops(proxy: &AccountProxy) {
         let e = proxy
             .set_secret(SetSecretRequest {
                 account: acct(),
@@ -1649,7 +1702,14 @@ mod tests {
             })
             .await
             .unwrap();
+    }
 
+    #[cfg(feature = "in-process")]
+    #[tokio::test]
+    async fn account_proxy_sends_every_op_and_scrubs() {
+        let (proxy, calls) = recording_proxy();
+        exercise_unit_ops(&proxy).await;
+        exercise_secret_ops(&proxy).await;
         let calls = calls.lock().unwrap();
         let ops: Vec<&str> = calls.iter().map(|(op, _)| op.as_str()).collect();
         assert_eq!(
@@ -1958,26 +2018,26 @@ mod tests {
             })
         }
         fn create(&self, req: CreateRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-            Box::pin(async move { seen(req.secret.is_some()) })
+            Box::pin(async move { Ok(seen(req.secret.is_some())) })
         }
         fn set_secret(&self, req: SetSecretRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-            Box::pin(async move { seen(req.secret.is_some()) })
+            Box::pin(async move { Ok(seen(req.secret.is_some())) })
         }
         fn apply_consumer(
             &self,
             req: ConsumerApplyRequest,
         ) -> BoxFuture<'_, Result<AccountOutcome>> {
-            Box::pin(async move { seen(req.secret.is_some()) })
+            Box::pin(async move { Ok(seen(req.secret.is_some())) })
         }
     }
 
-    fn seen(has_secret: bool) -> Result<AccountOutcome> {
-        Ok(AccountOutcome {
+    fn seen(has_secret: bool) -> AccountOutcome {
+        AccountOutcome {
             executed: false,
             detail: serde_json::json!({"has_secret": has_secret}),
             generated: None,
             restored: None,
-        })
+        }
     }
 
     #[tokio::test]
@@ -2381,12 +2441,12 @@ mod tests {
         .unwrap();
         let key = decl.capabilities_for(AccountKind::ApiKey);
         assert!(key.regenerate && key.verify);
-        assert!(!key.set_secret && !key.rollback_secret);
+        assert!(!key.secret_write.set_secret && !key.secret_write.rollback_secret);
         let user = decl.capabilities_for(AccountKind::OsUser);
         assert_eq!(user.kind, AccountKind::OsUser);
-        assert!(user.set_secret && user.rollback_secret && !user.verify);
+        assert!(user.secret_write.set_secret && user.secret_write.rollback_secret && !user.verify);
         let none = decl.capabilities_for(AccountKind::SshKey);
-        assert!(!none.set_secret && !none.rollback_secret);
+        assert!(!none.secret_write.set_secret && !none.secret_write.rollback_secret);
     }
 
     #[test]
@@ -2817,7 +2877,7 @@ mod tests {
         let allow: ConsumerAuthorizer = Arc::new(|_: &str, _: &Id| true);
 
         let mut richer = held.clone();
-        richer.capabilities.rollback = true;
+        richer.capabilities.write.rollback = true;
         let p = claimer("account-claim-caps", vec![held.clone(), richer]);
         let err = consumers_in(&[p], Some(&allow), &unit)
             .await

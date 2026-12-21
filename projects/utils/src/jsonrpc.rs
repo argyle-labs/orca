@@ -1,8 +1,9 @@
 //! JSON-RPC 2.0 wire types shared between the SDK (plugin side) and the server
 //! plugin host.
-// JSON-RPC 2.0 protocol envelopes (id/params/result/error.data) are inherently
-// opaque — the spec mandates Value at the boundary.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "JSON-RPC 2.0 envelopes are opaque by spec"
+)]
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

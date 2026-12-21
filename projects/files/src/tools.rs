@@ -275,10 +275,10 @@ pub struct FsDeleteOutput {
     remote_admin = true,
     description = "List filesystem resources. No args → registered roots + global ignore patterns. With `path` (and optional `root`) → directory contents at that path."
 )]
-async fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsListOutput> {
+fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsListOutput> {
     let mut out = FsListOutput::default();
     if args.root.is_none() && args.path.is_empty() {
-        out.roots = crate::roots_list(&ctx.config).await?;
+        out.roots = crate::roots_list(&ctx.config)?;
         let conn = db::open_default()?;
         out.ignore_patterns = crate::docs::list_ignore_patterns(&conn)?;
     } else {
@@ -303,15 +303,10 @@ async fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Fs
     remote_admin = true,
     description = "Recursive directory tree. Compacted by default; pass `raw=true` for the unmodified filesystem layout."
 )]
-async fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsTreeOutput> {
+fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsTreeOutput> {
+    let FsTreeArgs { root, path, raw } = args;
     Ok(FsTreeOutput {
-        nodes: crate::tree(
-            &ctx.config,
-            args.root.as_deref(),
-            &args.path,
-            args.raw.unwrap_or(false),
-        )
-        .await?,
+        nodes: crate::tree(&ctx.config, root.as_deref(), &path, raw.unwrap_or(false))?,
     })
 }
 
@@ -321,9 +316,9 @@ async fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Fs
     role = "read",
     description = "Read a text file. `format=\"llm\"` strips decorative markdown; binary/multi-format reads are deferred to v2."
 )]
-async fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsReadOutput> {
+fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsReadOutput> {
     let llm = args.format.as_deref() == Some("llm");
-    let content = crate::read(&ctx.config, args.root.as_deref(), &args.path, llm).await?;
+    let content = crate::read(&ctx.config, args.root.as_deref(), &args.path, llm)?;
     Ok(FsReadOutput {
         root: args.root,
         path: args.path,
@@ -337,9 +332,9 @@ async fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Fs
     role = "read",
     description = "Case-insensitive line search across one or all registered roots. Returns hits only — LLM summarisation surface dropped 2026-05-29; callers can format hits themselves."
 )]
-async fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsSearchOutput> {
+fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsSearchOutput> {
     let filter = args.root.as_deref().unwrap_or("all");
-    let hits = crate::search(&ctx.config, &args.query, filter).await?;
+    let hits = crate::search(&ctx.config, &args.query, filter)?;
     Ok(FsSearchOutput {
         query: args.query,
         hits,
@@ -353,8 +348,9 @@ async fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Resul
     remote_admin = true,
     description = "Metadata for a single path — kind (file/dir), byte size, existence flag."
 )]
-async fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsStatOutput> {
-    crate::stat(&ctx.config, args.root.as_deref(), &args.path).await
+fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsStatOutput> {
+    let FsStatArgs { root, path } = args;
+    crate::stat(&ctx.config, root.as_deref(), &path)
 }
 
 #[orca_tool(
@@ -362,7 +358,7 @@ async fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Fs
     verb = "update",
     description = "[MUTATES STATE] Combine any of: write a file (`path` + `content`), register/update a root (`register_root_*`), add a global ignore pattern (`add_ignore_pattern`)."
 )]
-async fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsUpdateOutput> {
+fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsUpdateOutput> {
     let mut out = FsUpdateOutput::default();
 
     match (args.path.as_deref(), args.content.as_deref()) {
@@ -395,9 +391,9 @@ async fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
         out.applied.push(format!("root-upserted:{name}"));
     }
 
-    if let Some(pattern) = &args.add_ignore_pattern {
+    if let Some(pattern) = args.add_ignore_pattern {
         let conn = db::open_default()?;
-        let changed = crate::docs::add_ignore_pattern(&conn, pattern)?;
+        let changed = crate::docs::add_ignore_pattern(&conn, &pattern)?;
         out.applied.push(format!(
             "pattern-added:{pattern}:{}",
             if changed { "yes" } else { "absent" }
@@ -415,7 +411,7 @@ async fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
     verb = "delete",
     description = "[MUTATES STATE] Combine any of: delete a file (`path`), unregister a root (`unregister_root`), remove a global ignore pattern (`remove_ignore_pattern`)."
 )]
-async fn fs_delete(args: FsDeleteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsDeleteOutput> {
+fn fs_delete(args: FsDeleteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsDeleteOutput> {
     let mut out = FsDeleteOutput::default();
 
     if let Some(p) = &args.path {
@@ -434,9 +430,9 @@ async fn fs_delete(args: FsDeleteArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
         ));
     }
 
-    if let Some(pattern) = &args.remove_ignore_pattern {
+    if let Some(pattern) = args.remove_ignore_pattern {
         let conn = db::open_default()?;
-        let changed = crate::docs::remove_ignore_pattern(&conn, pattern)?;
+        let changed = crate::docs::remove_ignore_pattern(&conn, &pattern)?;
         out.applied.push(format!(
             "pattern-removed:{pattern}:{}",
             if changed { "yes" } else { "absent" }
@@ -524,8 +520,8 @@ mod tests {
 
     // ── fs_list ──────────────────────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn fs_list_directory_paginates_and_sorts() {
+    #[test]
+    fn fs_list_directory_paginates_and_sorts() {
         let dir = scratch("list");
         for n in ["b.txt", "a.txt", "c.txt"] {
             std::fs::write(dir.join(n), "x").unwrap();
@@ -536,7 +532,7 @@ mod tests {
             limit: Some(2),
             cursor: None,
         };
-        let out = fs_list(args, &ctx()).await.unwrap();
+        let out = fs_list(args, &ctx()).unwrap();
         // Roots are only populated with no path; directory listing skips them.
         assert!(out.roots.is_empty());
         // Limit clamps the page to 2 sorted-by-path entries; total spans all 3.
@@ -547,15 +543,15 @@ mod tests {
         assert!(out.next_cursor.is_some());
     }
 
-    #[tokio::test]
-    async fn fs_list_rejects_relative_path() {
+    #[test]
+    fn fs_list_rejects_relative_path() {
         let args = FsListArgs {
             root: None,
             path: "not/absolute".into(),
             limit: None,
             cursor: None,
         };
-        let Err(err) = fs_list(args, &ctx()).await else {
+        let Err(err) = fs_list(args, &ctx()) else {
             panic!("expected error")
         };
         assert!(err.to_string().contains("must be absolute"), "got: {err}");
@@ -563,8 +559,8 @@ mod tests {
 
     // ── fs_tree ──────────────────────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn fs_tree_returns_nodes_for_directory() {
+    #[test]
+    fn fs_tree_returns_nodes_for_directory() {
         let dir = scratch("tree");
         std::fs::write(dir.join("only.md"), "# hi").unwrap();
         let args = FsTreeArgs {
@@ -572,7 +568,7 @@ mod tests {
             path: dir.to_string_lossy().into_owned(),
             raw: Some(true),
         };
-        let out = fs_tree(args, &ctx()).await.unwrap();
+        let out = fs_tree(args, &ctx()).unwrap();
         // Path is the root-relative filename; the display name derives from the
         // markdown title ("# hi" → "hi"), so match on path.
         assert!(
@@ -584,8 +580,8 @@ mod tests {
 
     // ── fs_read ──────────────────────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn fs_read_plain_returns_verbatim_content() {
+    #[test]
+    fn fs_read_plain_returns_verbatim_content() {
         let dir = scratch("read");
         let file = dir.join("doc.md");
         std::fs::write(&file, "# Title\n\nbody").unwrap();
@@ -594,20 +590,20 @@ mod tests {
             path: file.to_string_lossy().into_owned(),
             format: None,
         };
-        let out = fs_read(args, &ctx()).await.unwrap();
+        let out = fs_read(args, &ctx()).unwrap();
         assert_eq!(out.content, "# Title\n\nbody");
         assert!(out.root.is_none());
         assert_eq!(out.path, file.to_string_lossy());
     }
 
-    #[tokio::test]
-    async fn fs_read_missing_file_errors() {
+    #[test]
+    fn fs_read_missing_file_errors() {
         let args = FsReadArgs {
             root: None,
             path: "/tmp/orca-files-tools-nope-xyz-999.md".into(),
             format: Some("llm".into()),
         };
-        assert!(fs_read(args, &ctx()).await.is_err());
+        assert!(fs_read(args, &ctx()).is_err());
     }
 
     fn state_key() -> PathBuf {
@@ -627,8 +623,8 @@ mod tests {
         assert_eq!(oe.kind, contract::ErrorKind::Forbidden, "{oe}");
     }
 
-    #[tokio::test]
-    async fn every_files_verb_refuses_the_db_key() {
+    #[test]
+    fn every_files_verb_refuses_the_db_key() {
         let key = state_key();
         let path = key.to_string_lossy().into_owned();
         let read = fs_read(
@@ -638,8 +634,7 @@ mod tests {
                 format: None,
             },
             &ctx(),
-        )
-        .await;
+        );
         assert_forbidden(&read.expect_err("read"));
         let stat = fs_stat(
             FsStatArgs {
@@ -647,8 +642,7 @@ mod tests {
                 path: path.clone(),
             },
             &ctx(),
-        )
-        .await;
+        );
         assert_forbidden(&stat.expect_err("stat"));
         let dir = key.parent().unwrap().to_string_lossy().into_owned();
         let list = fs_list(
@@ -659,8 +653,7 @@ mod tests {
                 cursor: None,
             },
             &ctx(),
-        )
-        .await;
+        );
         assert_forbidden(&list.expect_err("list"));
         let tree = fs_tree(
             FsTreeArgs {
@@ -669,8 +662,7 @@ mod tests {
                 raw: None,
             },
             &ctx(),
-        )
-        .await;
+        );
         assert_forbidden(&tree.expect_err("tree"));
         let update = fs_update(
             FsUpdateArgs {
@@ -679,8 +671,7 @@ mod tests {
                 ..Default::default()
             },
             &ctx(),
-        )
-        .await;
+        );
         assert_forbidden(&update.expect_err("update"));
         let delete = fs_delete(
             FsDeleteArgs {
@@ -688,15 +679,14 @@ mod tests {
                 ..Default::default()
             },
             &ctx(),
-        )
-        .await;
+        );
         assert_forbidden(&delete.expect_err("delete"));
         assert_ne!(std::fs::read_to_string(&key).unwrap(), "overwritten");
     }
 
-    #[tokio::test]
-    async fn fs_update_writes_the_tilde_path_it_checked() {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    #[test]
+    fn fs_update_writes_the_tilde_path_it_checked() {
+        let home = PathBuf::from(utils::env::var_os("HOME").unwrap());
         let name = format!(
             "orca-files-tilde-{}.txt",
             std::time::SystemTime::now()
@@ -711,8 +701,7 @@ mod tests {
                 ..Default::default()
             },
             &ctx(),
-        )
-        .await;
+        );
         let landed = std::fs::read_to_string(home.join(&name));
         std::fs::remove_file(home.join(&name)).ok();
         res.unwrap();
@@ -726,14 +715,13 @@ mod tests {
                 ..Default::default()
             },
             &ctx(),
-        )
-        .await;
+        );
         assert_forbidden(&refused.expect_err("~/.ssh write"));
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn fs_read_refuses_a_symlink_or_dot_dot_into_the_state_dir() {
+    #[test]
+    fn fs_read_refuses_a_symlink_or_dot_dot_into_the_state_dir() {
         let key = state_key();
         let state = key.parent().unwrap();
         let dir = scratch("read-guard");
@@ -747,8 +735,7 @@ mod tests {
                     format: None,
                 },
                 &ctx(),
-            )
-            .await;
+            );
             assert_forbidden(&res.err().unwrap_or_else(|| panic!("{}", path.display())));
         }
         std::fs::remove_dir_all(&dir).ok();
@@ -756,22 +743,22 @@ mod tests {
 
     // ── fs_search ────────────────────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn fs_search_echoes_query_and_empty_on_unknown_root() {
+    #[test]
+    fn fs_search_echoes_query_and_empty_on_unknown_root() {
         // A filter matching no registered root and not "docs" yields no hits.
         let args = FsSearchArgs {
             query: "zzz_unlikely_term_qwxyz".into(),
             root: Some("no_such_root_filter".into()),
         };
-        let out = fs_search(args, &ctx()).await.unwrap();
+        let out = fs_search(args, &ctx()).unwrap();
         assert_eq!(out.query, "zzz_unlikely_term_qwxyz");
         assert!(out.hits.is_empty());
     }
 
     // ── fs_stat ──────────────────────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn fs_stat_reports_file_size_and_existence() {
+    #[test]
+    fn fs_stat_reports_file_size_and_existence() {
         let dir = scratch("stat");
         let file = dir.join("sized.txt");
         std::fs::write(&file, "12345").unwrap();
@@ -779,30 +766,30 @@ mod tests {
             root: None,
             path: file.to_string_lossy().into_owned(),
         };
-        let out = fs_stat(args, &ctx()).await.unwrap();
+        let out = fs_stat(args, &ctx()).unwrap();
         assert!(out.exists);
         assert_eq!(out.size, 5);
         assert!(matches!(out.kind, FsNodeKind::File));
         assert_eq!(out.name, "sized.txt");
     }
 
-    #[tokio::test]
-    async fn fs_stat_missing_marks_not_exists() {
+    #[test]
+    fn fs_stat_missing_marks_not_exists() {
         let dir = scratch("stat-missing");
         let file = dir.join("ghost.txt");
         let args = FsStatArgs {
             root: None,
             path: file.to_string_lossy().into_owned(),
         };
-        let out = fs_stat(args, &ctx()).await.unwrap();
+        let out = fs_stat(args, &ctx()).unwrap();
         assert!(!out.exists);
         assert_eq!(out.size, 0);
     }
 
     // ── fs_update ────────────────────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn fs_update_writes_file() {
+    #[test]
+    fn fs_update_writes_file() {
         let dir = scratch("update");
         let file = dir.join("out.txt");
         let args = FsUpdateArgs {
@@ -810,28 +797,28 @@ mod tests {
             content: Some("hello".into()),
             ..Default::default()
         };
-        let out = fs_update(args, &ctx()).await.unwrap();
+        let out = fs_update(args, &ctx()).unwrap();
         assert_eq!(out.applied.len(), 1);
         assert!(out.applied[0].starts_with("wrote:"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello");
     }
 
-    #[tokio::test]
-    async fn fs_update_partial_file_args_error() {
+    #[test]
+    fn fs_update_partial_file_args_error() {
         let args = FsUpdateArgs {
             path: Some("/tmp/whatever.txt".into()),
             content: None,
             ..Default::default()
         };
-        let Err(err) = fs_update(args, &ctx()).await else {
+        let Err(err) = fs_update(args, &ctx()) else {
             panic!("expected error")
         };
         assert!(err.to_string().contains("needs both"), "got: {err}");
     }
 
-    #[tokio::test]
-    async fn fs_update_no_op_errors() {
-        let Err(err) = fs_update(FsUpdateArgs::default(), &ctx()).await else {
+    #[test]
+    fn fs_update_no_op_errors() {
+        let Err(err) = fs_update(FsUpdateArgs::default(), &ctx()) else {
             panic!("expected error")
         };
         assert!(
@@ -842,8 +829,8 @@ mod tests {
 
     // ── fs_delete ────────────────────────────────────────────────────────────
 
-    #[tokio::test]
-    async fn fs_delete_removes_file() {
+    #[test]
+    fn fs_delete_removes_file() {
         let dir = scratch("delete");
         let file = dir.join("gone.txt");
         std::fs::write(&file, "bye").unwrap();
@@ -851,15 +838,15 @@ mod tests {
             path: Some(file.to_string_lossy().into_owned()),
             ..Default::default()
         };
-        let out = fs_delete(args, &ctx()).await.unwrap();
+        let out = fs_delete(args, &ctx()).unwrap();
         assert_eq!(out.applied.len(), 1);
         assert!(out.applied[0].starts_with("file-deleted:"));
         assert!(!file.exists());
     }
 
-    #[tokio::test]
-    async fn fs_delete_no_op_errors() {
-        let Err(err) = fs_delete(FsDeleteArgs::default(), &ctx()).await else {
+    #[test]
+    fn fs_delete_no_op_errors() {
+        let Err(err) = fs_delete(FsDeleteArgs::default(), &ctx()) else {
             panic!("expected error")
         };
         assert!(

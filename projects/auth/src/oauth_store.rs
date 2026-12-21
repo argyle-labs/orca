@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(get(&conn, "github").unwrap().is_none());
 
         let row = TokenRow {

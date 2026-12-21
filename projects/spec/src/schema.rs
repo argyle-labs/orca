@@ -18,8 +18,9 @@ async fn list_schemas(
     args: ListSchemasArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ListSchemasOutput> {
-    let conn = db::open_default()?;
-    let mut schemas: Vec<SchemaDbEntry> = db::schema_databases::list(&conn)?
+    let mut schemas: Vec<SchemaDbEntry> = db::pool::Db::process()
+        .read_async(db::schema_databases::list)
+        .await?
         .into_iter()
         .map(|d| SchemaDbEntry {
             name: d.name,
@@ -67,8 +68,9 @@ async fn add_schema(
         domains_file: args.domains_file,
         enabled: true,
     };
-    let conn = db::open_default()?;
-    db::schema_databases::upsert(&conn, &row)?;
+    db::pool::Db::process()
+        .write_async(move |conn| db::schema_databases::upsert(conn, &row))
+        .await?;
     Ok(SchemaMutationResult {
         name: args.name,
         changed: true,
@@ -84,8 +86,10 @@ async fn remove_schema(
     args: RemoveSchemaArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SchemaMutationResult> {
-    let conn = db::open_default()?;
-    let changed = db::schema_databases::remove(&conn, &args.name)?;
+    let name = args.name.clone();
+    let changed = db::pool::Db::process()
+        .write_async(move |conn| db::schema_databases::remove(conn, &name))
+        .await?;
     Ok(SchemaMutationResult {
         name: args.name,
         changed,

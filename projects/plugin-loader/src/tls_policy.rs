@@ -101,7 +101,7 @@ mod tests {
     use super::*;
 
     fn conn_with(provider: &str, routes: &str, insecure: i64, enabled: i64) -> Connection {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         conn.execute(
             "INSERT INTO endpoints (id, provider, name, routes, enabled, insecure) VALUES ('e1', ?1, 'n', ?2, ?3, ?4)",
             rusqlite::params![provider, routes, enabled, insecure],

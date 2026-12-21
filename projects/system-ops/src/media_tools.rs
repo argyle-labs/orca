@@ -1,34 +1,3 @@
-//! Generic media tool surface.
-//!
-//! Media is a capability domain, not a plugin: every media app registers, per
-//! media *type* (movies/tv/music/podcasts/audiobooks/ebooks/comics), as an
-//! acquirer (`downloaded_by`) and/or a server (`served_by`). These verbs iterate
-//! the process-global `media` registry ([`plugin_toolkit::media`]) rather than
-//! naming any app by name:
-//!
-//! served_by/downloaded_by is one RELATION at TWO levels, and each level gets
-//! exactly one verb:
-//!
-//! * `media.list`         — every registered (app × media-type × role) provider
-//! * `media.detail`       — LEVEL 1, the media type as an entity: what *can*
-//!   acquire and *can* serve it. Both halves of the relation on one object, with
-//!   reachable URL and (with `--user`) the per-user credentials for device setup
-//! * `media.unit.list`    — LEVEL 2, the CONVERGENCE view: canonical media units
-//!   merged across every backend (variants/resolutions, subtitle tracks, file
-//!   locations, every source — app stream and/or raw file over SMB/NFS) each
-//!   carrying who actually got it and who actually holds it
-//! * `media.unit.detail`  — LEVEL 2 for one unit, addressed by external id
-//! * `media.unit.rescan`  — LEVEL 2 as an EVENT: an acquirer mutated one item's
-//!   path, so every server of that type re-reads that item. Rides the same
-//!   `served_by` graph instead of per-app webhook wiring
-//!
-//! Level 2 is NOT derivable from level 1 (jellyfin *can* serve tv ≠ jellyfin
-//! *has* this episode), so the unit fan-out tags each partial with the backend
-//! that produced it and [`media::merge_units`] unions those contributors.
-//!
-//! N media plugins add 0 tools. Dispatched through the single daemon handler so
-//! CLI / REST / MCP / UI share one path.
-
 use derive_tool::orca_tool;
 use plugin_toolkit::media::{
     self, MediaCapability, MediaCredentials, MediaProvider, MediaRole, MediaType, MediaUnit,
@@ -37,9 +6,6 @@ use plugin_toolkit::media::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Parse the `--media-type` arg string into the domain enum (wire strings match
-/// `MediaType`'s snake_case serde rename). Kept local to the tool surface so the
-/// media crate's registration-side parser stays `in-process`-gated.
 fn parse_media_type(s: &str) -> anyhow::Result<MediaType> {
     match s {
         "movies" => Ok(MediaType::Movies),
@@ -59,6 +25,7 @@ fn parse_media_type(s: &str) -> anyhow::Result<MediaType> {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct MediaListArgs {
     #[arg(long)]
     #[orca(
@@ -93,10 +60,7 @@ pub struct MediaListOutput {
     verb = "list",
     description = "Every registered media provider (app × media-type × role) and its capabilities. Empty before any media plugin has bootstrapped."
 )]
-async fn media_list(
-    args: MediaListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaListOutput> {
+fn media_list(args: MediaListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<MediaListOutput> {
     let want_type = match args.media_type.as_deref() {
         Some(s) => Some(parse_media_type(s)?),
         None => None,
@@ -138,6 +102,7 @@ async fn media_list(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct MediaDetailArgs {
     #[arg(long)]
     #[orca(description = "Media type to resolve the relation for.")]
@@ -242,6 +207,7 @@ async fn media_detail(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct MediaUnitListArgs {
     #[arg(long)]
     #[orca(description = "Filter to one media type.")]
@@ -357,6 +323,7 @@ async fn media_unit_list(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct MediaUnitDetailArgs {
     #[arg(long)]
     #[orca(
@@ -447,6 +414,7 @@ async fn media_unit_detail(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct MediaUnitRescanArgs {
     #[arg(long)]
     #[orca(description = "Media type of the affected item — selects which servers get told.")]

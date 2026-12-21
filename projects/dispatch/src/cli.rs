@@ -9,6 +9,10 @@
 //! `commands/<domain>_cmd.rs` shim duplicating arg parsing + dispatch that
 //! already lives on the tool. With `register_op!`, that file goes away —
 //! Args/Output flow end-to-end across MCP/REST/WASM/CLI from one source.
+#![expect(
+    clippy::disallowed_types,
+    reason = "the CLI forwards raw MCP/JSON-RPC args and results for dynamically registered tools"
+)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -57,6 +61,20 @@ pub fn alias_target(name: &str) -> Option<(&'static str, &'static str)> {
 
 #[must_use]
 pub fn build_root(mut root: Command) -> Command {
+    fn materialize(name: &'static str, mut node: Node) -> Command {
+        let mut cmd = Command::new(name)
+            .about(format!("Manage {name}"))
+            .subcommand_required(true)
+            .arg_required_else_help(true);
+        node.ops.sort_by_key(|o| o.verb);
+        for op in node.ops {
+            cmd = cmd.subcommand((op.build)());
+        }
+        for (child_name, child) in node.children {
+            cmd = cmd.subcommand(materialize(child_name, child));
+        }
+        cmd
+    }
     use std::collections::BTreeMap;
 
     #[derive(Default)]
@@ -81,21 +99,6 @@ pub fn build_root(mut root: Command) -> Command {
             cur = cur.children.entry(seg).or_default();
         }
         cur.ops.push(op);
-    }
-
-    fn materialize(name: &'static str, mut node: Node) -> Command {
-        let mut cmd = Command::new(name)
-            .about(format!("Manage {name}"))
-            .subcommand_required(true)
-            .arg_required_else_help(true);
-        node.ops.sort_by_key(|o| o.verb);
-        for op in node.ops {
-            cmd = cmd.subcommand((op.build)());
-        }
-        for (child_name, child) in node.children {
-            cmd = cmd.subcommand(materialize(child_name, child));
-        }
-        cmd
     }
 
     // Empty-domain ops would become bare top-level commands, rendered by their
@@ -200,7 +203,6 @@ const SEVERING_RUN_RECORDS: &[(&str, &str)] = &[("system.update", "fleet-update-
 ///    status was alive to answer, so its error is real and must stand;
 /// 3. the record was written at or after this call started, so it belongs to
 ///    this run and not a previous one.
-#[allow(clippy::disallowed_types)]
 fn recover_severed_output(
     name: &str,
     err: &anyhow::Error,
@@ -212,11 +214,11 @@ fn recover_severed_output(
     }
     let path = newest_run_record(prefix, started)?;
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-    eprintln!(
+    say_err(&format!(
         "[orca] the local daemon restarted as the last step of this operation, as designed — \
          recovered the result from {}",
         path.display()
-    );
+    ));
     Some(value)
 }
 
@@ -227,11 +229,11 @@ fn recover_severed_output(
 /// A plain OS thread, not a task: `dispatch` deliberately carries no tokio, and
 /// a one-off 2-second poll is not worth handing a runtime to every crate that
 /// depends on the dispatcher.
-struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
+struct StopOnDrop(std::sync::mpsc::Sender<()>);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.0.send(()).ok();
     }
 }
 
@@ -268,6 +270,16 @@ fn newest_run_record(prefix: &str, started: std::time::SystemTime) -> Option<std
     newest.map(|(_, p)| p)
 }
 
+fn say_err(line: &str) {
+    use std::io::Write as _;
+    writeln!(std::io::stderr().lock(), "{line}").ok();
+}
+
+fn say_out(line: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    writeln!(std::io::stdout().lock(), "{line}")
+}
+
 /// How often the progress tail re-reads the run record.
 const PROGRESS_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -280,19 +292,18 @@ struct ProgressSeen {
 
 /// Print whatever is new in `value` since the last call. Pure w.r.t. the
 /// filesystem so the incremental logic is testable without a running roll.
-#[allow(clippy::disallowed_types)]
 fn emit_new_progress(value: &serde_json::Value, seen: &mut ProgressSeen) {
     // Notes carry the narration the fan-out already writes ("applied X,
     // health-gating…", "healthy on X"); systems carry the per-host outcome.
     if let Some(notes) = value.get("notes").and_then(|n| n.as_array()) {
         for n in notes.iter().skip(seen.notes).filter_map(|n| n.as_str()) {
-            eprintln!("[orca] {n}");
+            say_err(&format!("[orca] {n}"));
         }
         seen.notes = seen.notes.max(notes.len());
     }
     if let Some(systems) = value.get("systems").and_then(|s| s.as_array()) {
         for row in systems.iter().skip(seen.systems) {
-            eprintln!("[orca] {}", system_progress_line(row));
+            say_err(&format!("[orca] {}", system_progress_line(row)));
         }
         seen.systems = seen.systems.max(systems.len());
     }
@@ -300,7 +311,6 @@ fn emit_new_progress(value: &serde_json::Value, seen: &mut ProgressSeen) {
 
 /// One narration line for a fleet-update system row, from its `status` and
 /// `reason`. A row with no `status` reads as `unknown`.
-#[allow(clippy::disallowed_types)]
 fn system_progress_line(row: &serde_json::Value) -> String {
     let field = |k: &str| row.get(k).and_then(|v| v.as_str());
     let host = field("host").unwrap_or("?");
@@ -342,14 +352,13 @@ fn spawn_progress_tail(name: &str, started: std::time::SystemTime) -> Option<Sto
         return None;
     }
     let prefix = prefix.to_string();
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut seen = ProgressSeen::default();
-        while !flag.load(std::sync::atomic::Ordering::Relaxed) {
-            std::thread::sleep(PROGRESS_POLL);
-            if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                return;
+        loop {
+            match stopped.recv_timeout(PROGRESS_POLL) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             }
             let Some(path) = newest_run_record(&prefix, started) else {
                 continue;
@@ -357,10 +366,7 @@ fn spawn_progress_tail(name: &str, started: std::time::SystemTime) -> Option<Sto
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
-            #[allow(clippy::disallowed_types)]
             let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                // A half-written record is normal: the writer is not atomic and
-                // we are reading it mid-roll. Try again on the next tick.
                 continue;
             };
             emit_new_progress(&value, &mut seen);
@@ -463,12 +469,11 @@ pub async fn fetch_unit_ops() -> Vec<crate::unit_surface::UnitOp> {
     )
 }
 
-#[allow(clippy::disallowed_types)]
-pub async fn dispatch_unit(
+pub async fn dispatch_unit<S: std::hash::BuildHasher + Sync>(
     matches: &ArgMatches,
     ctx: Arc<ToolCtx>,
     routes: &[String],
-    input_schemas: &HashMap<String, serde_json::Value>,
+    input_schemas: &HashMap<String, serde_json::Value, S>,
 ) -> Option<Result<()>> {
     let (kind, kind_sub) = matches.subcommand()?;
     let (op, op_sub) = kind_sub.subcommand()?;
@@ -483,7 +488,6 @@ pub async fn dispatch_unit(
     Some(run_unit(&name, args, &ctx).await)
 }
 
-#[allow(clippy::disallowed_types)]
 pub async fn dispatch_diagnostics(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
     use serde_json::{Map, Value};
     let (top, sub) = matches.subcommand()?;
@@ -530,7 +534,6 @@ pub async fn dispatch_diagnostics(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Op
 /// Dispatch an `orca ups <state|config|configure> [flags]` invocation. Static
 /// top-level command mirroring [`dispatch_diagnostics`]. Returns `None` if the
 /// top subcommand isn't `ups`.
-#[allow(clippy::disallowed_types)]
 pub async fn dispatch_ups(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
     use serde_json::{Map, Value};
     let (top, sub) = matches.subcommand()?;
@@ -579,7 +582,6 @@ pub async fn dispatch_ups(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Res
 /// Dispatch `orca tunnel <list|apply|port-alias-set>` and
 /// `orca vpn <session|port-forward>`. Mutating ops take their typed
 /// body as `--args JSON`. Returns `None` for any other top subcommand.
-#[allow(clippy::disallowed_types)]
 pub async fn dispatch_tunnel(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
     use serde_json::{Map, Value};
     let (top, sub) = matches.subcommand()?;
@@ -636,13 +638,11 @@ pub struct PluginVerbOp {
     /// One-line help sourced from the tool's description.
     pub description: String,
     /// The tool's declared input schema (shown in `--help`).
-    #[allow(clippy::disallowed_types)]
     pub input_schema: serde_json::Value,
     /// Mutating verb: the CLI offers `--dry-run` to preview it.
     pub execute_gated: bool,
 }
 
-#[allow(clippy::disallowed_types)]
 pub async fn fetch_plugin_verb_ops() -> Vec<PluginVerbOp> {
     if !local_daemon_reachable() {
         return Vec::new();
@@ -725,32 +725,6 @@ pub fn plugin_verb_domains_from(ops: &[PluginVerbOp]) -> Vec<String> {
 
 #[must_use]
 pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<Command> {
-    use std::collections::BTreeMap;
-
-    // clap interns command names as `&'static str`. The CLI tree is built once per
-    // short-lived `orca` invocation, so leaking the handful of dynamic domain/verb
-    // names is bounded — the same accepted pattern as `unit_cli_commands_from`.
-    fn leak(s: String) -> &'static str {
-        Box::leak(s.into_boxed_str())
-    }
-
-    // A node in the dotted-domain trie: intermediate domain segments become
-    // nested subcommands; `ops` are the verb leaves that terminate at this node.
-    #[derive(Default)]
-    struct Node {
-        children: BTreeMap<String, Self>,
-        ops: Vec<PluginVerbOp>,
-    }
-
-    let mut tree = Node::default();
-    for op in ops {
-        let mut cur = &mut tree;
-        for seg in op.domain.split('.') {
-            cur = cur.children.entry(seg.to_owned()).or_default();
-        }
-        cur.ops.push(op);
-    }
-
     fn verb_leaf(op: &PluginVerbOp) -> Command {
         let help = format!(
             "{}\n\nInput schema:\n{}",
@@ -791,9 +765,8 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<Command> {
         )
         .arg(system_id_flag())
     }
-
-    fn materialize(name: String, mut node: Node) -> Command {
-        let mut cmd = Command::new(leak(name.clone()))
+    fn materialize(name: &str, mut node: Node) -> Command {
+        let mut cmd = Command::new(leak(name.to_owned()))
             .about(format!("{name} plugin verbs (live, plugin-driven)"))
             .subcommand_required(true)
             .arg_required_else_help(true);
@@ -802,18 +775,37 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<Command> {
             cmd = cmd.subcommand(verb_leaf(op));
         }
         for (child_name, child) in node.children {
-            cmd = cmd.subcommand(materialize(child_name, child));
+            cmd = cmd.subcommand(materialize(&child_name, child));
         }
         cmd
+    }
+    use std::collections::BTreeMap;
+
+    fn leak(s: String) -> &'static str {
+        Box::leak(s.into_boxed_str())
+    }
+
+    #[derive(Default)]
+    struct Node {
+        children: BTreeMap<String, Self>,
+        ops: Vec<PluginVerbOp>,
+    }
+
+    let mut tree = Node::default();
+    for op in ops {
+        let mut cur = &mut tree;
+        for seg in op.domain.split('.') {
+            cur = cur.children.entry(seg.to_owned()).or_default();
+        }
+        cur.ops.push(op);
     }
 
     tree.children
         .into_iter()
-        .map(|(name, node)| materialize(name, node))
+        .map(|(name, node)| materialize(&name, node))
         .collect()
 }
 
-#[allow(clippy::disallowed_types)]
 fn plugin_verb_args(
     verb_sub: &ArgMatches,
     schema: Option<&serde_json::Value>,
@@ -834,12 +826,11 @@ fn plugin_verb_args(
     Ok(args)
 }
 
-#[allow(clippy::disallowed_types)]
-pub async fn dispatch_plugin_verb(
+pub async fn dispatch_plugin_verb<S: std::hash::BuildHasher + Sync>(
     matches: &ArgMatches,
     ctx: Arc<ToolCtx>,
     domains: &[String],
-    input_schemas: &HashMap<String, serde_json::Value>,
+    input_schemas: &HashMap<String, serde_json::Value, S>,
 ) -> Option<Result<()>> {
     // Gate on the top-level segment: a dotted domain nests beneath its first
     // segment (`orca systems …`), so that is the token `domains` carries.
@@ -864,7 +855,6 @@ pub async fn dispatch_plugin_verb(
 
 // Diagnostics op payload/response across the daemon boundary — same opaque seam
 // as unit ops (typed at the contract layer; forwarded as JSON here).
-#[allow(clippy::disallowed_types)]
 async fn run_diag(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<()> {
     let out = if let Some(peer) = ctx.peer() {
         ctx.service::<Arc<dyn RemoteExec>>()?
@@ -872,8 +862,10 @@ async fn run_diag(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
                 peer,
                 name,
                 args,
-                ctx.relay_caller(),
-                ctx.correlation_id().map(str::to_owned),
+                contract::RemoteCallOrigin {
+                    caller: ctx.relay_caller(),
+                    correlation_id: ctx.correlation_id().map(str::to_owned),
+                },
             )
             .await?
     } else if local_daemon_reachable() {
@@ -884,7 +876,7 @@ async fn run_diag(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
             None => anyhow::bail!("unknown op: {name}"),
         }
     };
-    println!("{}", crate::value_to_text(&out));
+    say_out(&crate::value_to_text(&out))?;
     Ok(())
 }
 
@@ -901,7 +893,6 @@ pub(crate) fn system_id_flag() -> clap::Arg {
 /// is typed per-plugin (declared in its schema), but at this generic dispatch
 /// layer the CLI only forwards the free-form object to the daemon's REST
 /// surface — the designated opaque seam, like plugin-loader's file-level allow.
-#[allow(clippy::disallowed_types)]
 fn build_unit_args(
     m: &ArgMatches,
     schema: Option<&serde_json::Value>,
@@ -924,7 +915,6 @@ fn build_unit_args(
     Ok(args)
 }
 
-#[allow(clippy::disallowed_types)]
 fn build_unit_payload(
     m: &ArgMatches,
     schema: Option<&serde_json::Value>,
@@ -946,7 +936,6 @@ fn build_unit_payload(
 }
 
 // Opaque unit-op payload forwarded to the daemon — see [`build_unit_args`].
-#[allow(clippy::disallowed_types)]
 async fn run_unit(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<()> {
     let routed = args.get(crate::registry::SYSTEM_ID_KEY).is_some()
         && !crate::registry::declares_system(name);
@@ -963,7 +952,7 @@ async fn run_unit(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
             None => anyhow::bail!("unknown unit op: {name}"),
         }
     };
-    println!("{}", crate::value_to_text(&out));
+    say_out(&crate::value_to_text(&out))?;
     Ok(())
 }
 
@@ -973,7 +962,6 @@ async fn run_unit(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
 ///
 /// Opaque unit-op payload/response across the daemon boundary — see
 /// [`build_unit_args`].
-#[allow(clippy::disallowed_types)]
 async fn post_daemon_raw(
     name: &str,
     body: &serde_json::Value,
@@ -1188,7 +1176,7 @@ mod tests {
 
     #[tokio::test]
     async fn exec_remote_propagates_through_registered_remote_exec_service() {
-        use contract::{CallerIdentity, OrcaToolDef, RemoteExec};
+        use contract::{OrcaToolDef, RemoteExec};
         use schemars::JsonSchema;
         use serde::{Deserialize, Serialize};
         use std::sync::Arc;
@@ -1213,18 +1201,16 @@ mod tests {
         struct DoubleExec;
         #[async_trait::async_trait]
         impl RemoteExec for DoubleExec {
-            #[allow(clippy::disallowed_types)]
             async fn exec(
                 &self,
                 peer: &str,
                 tool: &str,
                 args: serde_json::Value,
-                _caller: Option<CallerIdentity>,
-                _correlation_id: Option<String>,
+                _origin: contract::RemoteCallOrigin,
             ) -> Result<serde_json::Value> {
                 assert_eq!(peer, "host-x");
                 assert_eq!(tool, "example.echo");
-                let x = args["x"].as_u64().unwrap() as u32;
+                let x = u32::try_from(args["x"].as_u64().unwrap()).unwrap();
                 Ok(serde_json::json!({ "y": x * 2 }))
             }
         }
@@ -1241,7 +1227,7 @@ mod tests {
 
     #[tokio::test]
     async fn exec_gated_to_a_peer_sends_execute_or_a_neutralized_dry_run() {
-        use contract::{CallerIdentity, OrcaToolDef, RemoteExec};
+        use contract::{OrcaToolDef, RemoteExec};
         use schemars::JsonSchema;
         use serde::{Deserialize, Serialize};
         use std::sync::{Arc, Mutex};
@@ -1262,18 +1248,15 @@ mod tests {
             }
         }
 
-        #[allow(clippy::disallowed_types)]
         struct Spy(Mutex<Vec<serde_json::Value>>);
         #[async_trait::async_trait]
         impl RemoteExec for Spy {
-            #[allow(clippy::disallowed_types)]
             async fn exec(
                 &self,
                 _peer: &str,
                 _tool: &str,
                 args: serde_json::Value,
-                _caller: Option<CallerIdentity>,
-                _correlation_id: Option<String>,
+                _origin: contract::RemoteCallOrigin,
             ) -> Result<serde_json::Value> {
                 self.0.lock().unwrap().push(args);
                 Ok(serde_json::Value::Null)
@@ -1283,7 +1266,7 @@ mod tests {
         let cfg = Arc::new(contract::config::Config::load().unwrap());
         let mut ctx = ToolCtx::new(cfg);
         let spy = Arc::new(Spy(Mutex::new(Vec::new())));
-        ctx.register_service::<Arc<dyn RemoteExec>>(spy.clone());
+        ctx.register_service::<Arc<dyn RemoteExec>>(Arc::<Spy>::clone(&spy));
 
         let d = &crate::DISPATCHER;
         exec_gated::<Gated>(d, Args { apply: true }, false, Some("host-x"), &ctx)
@@ -1461,7 +1444,7 @@ mod tests {
     #[test]
     fn run_unit_system_id_without_daemon_errors() {
         with_env_lock(|| {
-            let saved = std::env::var("ORCA_DAEMON_URL").ok();
+            let saved = utils::env::var("ORCA_DAEMON_URL");
             unsafe {
                 std::env::set_var("ORCA_DAEMON_URL", "http://127.0.0.1:1");
             }
@@ -1507,7 +1490,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved: Vec<(&str, Option<String>)> = ["ORCA_DAEMON_URL", "ORCA_HTTP_PORT", "ORCA_HOME"]
             .iter()
-            .map(|k| (*k, std::env::var(k).ok()))
+            .map(|k| (*k, utils::env::var(k)))
             .collect();
         let restore = || {
             for (k, v) in &saved {
@@ -1750,7 +1733,7 @@ mod tests {
     fn local_daemon_reachable_false_for_closed_port() {
         // Port 1 on loopback is not bound in test → the probe fails fast.
         with_env_lock(|| {
-            let saved = std::env::var("ORCA_DAEMON_URL").ok();
+            let saved = utils::env::var("ORCA_DAEMON_URL");
             unsafe {
                 std::env::set_var("ORCA_DAEMON_URL", "http://127.0.0.1:1");
             }
@@ -1798,7 +1781,6 @@ mod tests {
 
     struct MockDaemon;
     impl DaemonClient for MockDaemon {
-        #[allow(clippy::disallowed_types)]
         fn post_tool<'a>(
             &'a self,
             name: &'a str,
@@ -1819,7 +1801,6 @@ mod tests {
             })
         }
 
-        #[allow(clippy::disallowed_types)]
         fn get_json<'a>(
             &'a self,
             _path: &'a str,
@@ -1931,7 +1912,7 @@ mod tests {
         Fut: Future,
     {
         with_env_lock(|| {
-            let saved = std::env::var("ORCA_DAEMON_URL").ok();
+            let saved = utils::env::var("ORCA_DAEMON_URL");
             // SAFETY: serialized behind ENV_LOCK and restored below.
             unsafe { std::env::set_var("ORCA_DAEMON_URL", url) };
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -2103,14 +2084,12 @@ mod tests {
     struct RecordingExec(std::sync::Mutex<Vec<(String, String)>>);
     #[async_trait::async_trait]
     impl RemoteExec for RecordingExec {
-        #[allow(clippy::disallowed_types)]
         async fn exec(
             &self,
             peer: &str,
             tool: &str,
             _args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::RemoteCallOrigin,
         ) -> Result<serde_json::Value> {
             self.0
                 .lock()
@@ -2130,9 +2109,12 @@ mod tests {
             peer: &str,
             tool: &str,
             args: serde_json::Value,
-            caller: Option<contract::CallerIdentity>,
-            correlation_id: Option<String>,
+            origin: contract::RemoteCallOrigin,
         ) -> Result<serde_json::Value> {
+            let contract::RemoteCallOrigin {
+                caller,
+                correlation_id,
+            } = origin;
             self.0
                 .lock()
                 .unwrap()

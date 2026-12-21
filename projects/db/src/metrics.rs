@@ -71,16 +71,20 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
     .context("failed to init metrics.db schema")
 }
 
+fn open_metrics() -> Result<Connection> {
+    let conn = crate::open_encrypted(&metrics_path()?)?;
+    init_schema(&conn)?;
+    Ok(conn)
+}
+
 pub fn with_conn<T>(f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     let mut guard = CONN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if guard.is_none() {
-        let conn = crate::open_encrypted(&metrics_path()?)?;
-        init_schema(&conn)?;
-        *guard = Some(conn);
-    }
-    f(guard.as_ref().expect("metrics conn initialized above"))
+    let conn = guard.take().map_or_else(open_metrics, Ok)?;
+    let result = f(&conn);
+    *guard = Some(conn);
+    result
 }
 
 // ── core operations (take &Connection so tests can drive a throwaway DB) ──────
@@ -112,7 +116,7 @@ pub fn query_on(
          LIMIT ?4",
     )?;
     // Fetch one extra row to derive the next cursor without a second query.
-    let fetch = (limit + 1) as i64;
+    let fetch = i64::try_from(limit + 1)?;
     let rows = stmt
         .query_map(rusqlite::params![series, start_ms, end_ms, fetch], |r| {
             Ok(Sample {
@@ -123,15 +127,8 @@ pub fn query_on(
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     let mut samples = rows;
-    let next_cursor = if samples.len() > limit {
-        // The extra row belongs to the next page; its predecessor's ts − 1 is
-        // the inclusive upper bound for the following window.
-        let boundary = samples[limit].ts_ms;
-        samples.truncate(limit);
-        Some(boundary)
-    } else {
-        None
-    };
+    let next_cursor = samples.get(limit).map(|boundary| boundary.ts_ms);
+    samples.truncate(limit);
     Ok(Page {
         samples,
         next_cursor,

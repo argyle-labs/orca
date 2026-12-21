@@ -38,8 +38,10 @@ async fn a_relay_transport_refuses_any_caller_it_did_not_authenticate() -> anyho
             NEXT_HOP,
             "config.list",
             serde_json::json!({}),
-            Some(identity("forged", "super-admin")),
-            None,
+            contract::RemoteCallOrigin {
+                caller: Some(identity("forged", "super-admin")),
+                correlation_id: None,
+            },
         )
         .await
     else {
@@ -91,12 +93,27 @@ impl RemoteExec for CallerSpy {
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        caller: Option<CallerIdentity>,
-        cid: Option<String>,
+        origin: contract::RemoteCallOrigin,
     ) -> anyhow::Result<serde_json::Value> {
+        let contract::RemoteCallOrigin {
+            caller,
+            correlation_id: cid,
+        } = origin;
         self.seen.lock().await.push(caller.clone());
         match &self.relay {
-            Some(relay) => relay.exec(peer, tool, args, caller, cid).await,
+            Some(relay) => {
+                relay
+                    .exec(
+                        peer,
+                        tool,
+                        args,
+                        contract::RemoteCallOrigin {
+                            caller,
+                            correlation_id: cid,
+                        },
+                    )
+                    .await
+            }
             None => Ok(serde_json::json!({ "loopbackUpstreams": [] })),
         }
     }
@@ -175,13 +192,16 @@ async fn a_relayed_ctx_cannot_sign_a_caller_through_a_direct_exec() -> anyhow::R
     let mut ctx = relayed_ctx(CallerSpy::answering())?;
     ctx.set_verified_caller(Some(identity("admin", "admin")));
 
+    let route = mesh::ExecRoute {
+        origin: mesh::CallOrigin::of(&ctx),
+        correlation_id: None,
+        attach_ca_proof: true,
+    };
     let Err(err) = mesh::exec::exec_with(
         "not-a-member",
         "system.mesh.update",
         serde_json::json!({}),
-        mesh::CallOrigin::of(&ctx),
-        None,
-        true,
+        route,
     )
     .await
     else {

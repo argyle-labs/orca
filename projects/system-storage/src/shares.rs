@@ -72,10 +72,12 @@ pub struct Share {
 }
 
 /// Malformed/legacy data yields an empty list rather than failing the read.
+#[must_use]
 pub fn parse_sync_targets(raw: &str) -> Vec<SyncTargetSpec> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
+#[must_use]
 pub fn encode_sync_targets(targets: &[SyncTargetSpec]) -> String {
     serde_json::to_string(targets).unwrap_or_else(|_| "[]".to_owned())
 }

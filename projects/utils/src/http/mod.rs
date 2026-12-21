@@ -26,7 +26,10 @@
 //! `serde_json::Value` is used in `ResponseBody::Json` and `Body::Json`
 //! because HTTP response bodies are upstream-controlled — their shape is not
 //! known at this layer. Callers downcast via `Response::json::<T>()`.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "HTTP JSON bodies are upstream-controlled"
+)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -100,9 +103,10 @@ pub enum HttpError {
 // callers put API keys in query params, so the URL is stripped at conversion.
 impl From<reqwest::Error> for HttpError {
     fn from(e: reqwest::Error) -> Self {
-        if let Some(m) = crate::tls_pin::PinMismatch::find(&e) {
-            Self::PinMismatch(m.to_string())
-        } else if e.is_timeout() {
+        if let Some(pin) = crate::tls_pin::PinMismatch::find(&e).map(ToString::to_string) {
+            return Self::PinMismatch(pin);
+        }
+        if e.is_timeout() {
             Self::Timeout {
                 connect: e.is_connect(),
                 after_ms: None,
@@ -432,82 +436,107 @@ impl Client {
         if let Some(client) = pool.client.get() {
             return Ok(client.clone());
         }
-        let mut rx = {
-            let mut building = pool
-                .building
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(client) = pool.client.get() {
-                return Ok(client.clone());
-            }
-            if let Some(rx) = &*building {
-                rx.clone()
-            } else {
-                let (tx, rx) = tokio::sync::watch::channel(None);
-                let inner = Arc::clone(&self.inner);
-                let pool = Arc::clone(&pool);
-                std::thread::Builder::new()
-                    .name("http-client-build".into())
-                    .spawn(move || {
-                        let mut guard = BuildGuard {
-                            inner,
-                            pool,
-                            tx,
-                            built: None,
-                        };
-                        guard.built = Some(guard.inner.build_pool(&guard.pool, tls));
-                    })
-                    .map_err(|e| HttpError::Build(format!("spawn build thread: {e}")))?;
-                *building = Some(rx.clone());
-                rx
-            }
+        let rx = match self.join_or_start_build(&pool, tls)? {
+            PoolBuild::Ready(client) => return Ok(client),
+            PoolBuild::Pending(rx) => rx,
         };
         let wait = timeout.map_or(self.inner.config.build_wait, |t| {
             t.min(self.inner.config.build_wait)
         });
-        let mut _cancel = None;
-        // A runtime built without `enable_time` panics on `sleep`, and tokio
-        // exposes no check for that, so a panic means "use the thread timer".
-        let sleep = tokio::runtime::Handle::try_current().ok().and_then(|_| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tokio::time::sleep(wait))).ok()
-        });
-        let fired: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> = if let Some(sleep) = sleep {
-            Box::pin(sleep)
-        } else {
-            let (cancel, cancel_rx) = std::sync::mpsc::channel::<()>();
-            let (fire, fired) = tokio::sync::oneshot::channel::<()>();
-            std::thread::Builder::new()
-                .name("http-client-build-wait".into())
-                .spawn(move || {
-                    if cancel_rx.recv_timeout(wait)
-                        == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                    {
-                        _ = fire.send(());
-                    }
-                })
-                .map_err(|e| HttpError::Build(format!("spawn build wait timer: {e}")))?;
-            _cancel = Some(cancel);
-            Box::pin(async move {
-                _ = fired.await;
-            })
-        };
-        let ready = std::pin::pin!(rx.wait_for(Option::is_some));
-        let built = match futures_util::future::select(ready, fired).await {
-            futures_util::future::Either::Left((ready, _)) => ready
-                .map_err(|_| HttpError::Build("build thread exited".into()))?
-                .clone(),
-            futures_util::future::Either::Right(_) => {
-                return Err(HttpError::Build(format!(
-                    "client build stalled after {wait:?}"
-                )));
-            }
-        };
-        match built {
-            Some(Built::Client(client)) => Ok(client),
-            Some(Built::Failed(e)) => Err(HttpError::Build(e)),
-            Some(Built::Panicked(msg)) => panic!("reqwest client build panicked: {msg}"),
-            None => unreachable!("wait_for returned an unset value"),
+        await_build(rx, wait).await
+    }
+
+    fn join_or_start_build(&self, pool: &Arc<Pool>, tls: Tls) -> Result<PoolBuild, HttpError> {
+        let mut building = pool
+            .building
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(client) = pool.client.get() {
+            return Ok(PoolBuild::Ready(client.clone()));
         }
+        if let Some(rx) = &*building {
+            return Ok(PoolBuild::Pending(rx.clone()));
+        }
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let inner = Arc::clone(&self.inner);
+        let pool = Arc::clone(pool);
+        std::thread::Builder::new()
+            .name("http-client-build".into())
+            .spawn(move || {
+                let mut guard = BuildGuard {
+                    inner,
+                    pool,
+                    tx,
+                    built: None,
+                };
+                guard.built = Some(guard.build(tls));
+            })
+            .map_err(|e| HttpError::Build(format!("spawn build thread: {e}")))?;
+        *building = Some(rx.clone());
+        drop(building);
+        Ok(PoolBuild::Pending(rx))
+    }
+}
+
+enum PoolBuild {
+    Ready(reqwest::Client),
+    Pending(tokio::sync::watch::Receiver<Option<Built>>),
+}
+
+type BuildTimer = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
+fn build_timer(
+    wait: Duration,
+) -> Result<(BuildTimer, Option<std::sync::mpsc::Sender<()>>), HttpError> {
+    let sleep = tokio::runtime::Handle::try_current().ok().and_then(|_| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tokio::time::sleep(wait))).ok()
+    });
+    if let Some(sleep) = sleep {
+        return Ok((Box::pin(sleep), None));
+    }
+    let (cancel, cancel_rx) = std::sync::mpsc::channel::<()>();
+    let (fire, fired) = tokio::sync::oneshot::channel::<()>();
+    std::thread::Builder::new()
+        .name("http-client-build-wait".into())
+        .spawn(move || {
+            if cancel_rx.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                _ = fire.send(());
+            }
+        })
+        .map_err(|e| HttpError::Build(format!("spawn build wait timer: {e}")))?;
+    Ok((
+        Box::pin(async move {
+            _ = fired.await;
+        }),
+        Some(cancel),
+    ))
+}
+
+async fn await_build(
+    mut rx: tokio::sync::watch::Receiver<Option<Built>>,
+    wait: Duration,
+) -> Result<reqwest::Client, HttpError> {
+    let (fired, cancel_timer) = build_timer(wait)?;
+    let ready = std::pin::pin!(rx.wait_for(Option::is_some));
+    let outcome = futures_util::future::select(ready, fired).await;
+    drop(cancel_timer);
+    let built = match outcome {
+        futures_util::future::Either::Left((ready, _)) => ready
+            .map_err(|_| HttpError::Build("build thread exited".into()))?
+            .clone(),
+        futures_util::future::Either::Right(_) => {
+            return Err(HttpError::Build(format!(
+                "client build stalled after {wait:?}"
+            )));
+        }
+    };
+    match built {
+        Some(Built::Client(client)) => Ok(client),
+        Some(Built::Failed(e)) => Err(HttpError::Build(e)),
+        Some(Built::Panicked(msg)) => Err(HttpError::Build(format!(
+            "reqwest client build panicked: {msg}"
+        ))),
+        None => Err(HttpError::Build("build thread published no outcome".into())),
     }
 }
 
@@ -519,6 +548,14 @@ struct BuildGuard {
     pool: Arc<Pool>,
     tx: tokio::sync::watch::Sender<Option<Built>>,
     built: Option<Built>,
+}
+
+impl BuildGuard {
+    fn build(&self, tls: Tls) -> Built {
+        #[cfg(test)]
+        self.inner.run_build_hooks(&self.pool);
+        self.inner.build_pool(tls)
+    }
 }
 
 impl Drop for BuildGuard {
@@ -543,18 +580,21 @@ impl Drop for BuildGuard {
     }
 }
 
-impl Inner {
-    fn now(&self) -> std::time::Instant {
-        let now = std::time::Instant::now();
-        #[cfg(test)]
-        let now = now
-            + *self
-                .skew
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        now
-    }
+#[cfg(not(test))]
+fn clock_now(_inner: &Inner) -> std::time::Instant {
+    std::time::Instant::now()
+}
 
+#[cfg(test)]
+fn clock_now(inner: &Inner) -> std::time::Instant {
+    std::time::Instant::now()
+        + *inner
+            .skew
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Inner {
     fn pool(&self, tls: Tls, scope: &str) -> Arc<Pool> {
         match tls {
             Tls::Verify => Arc::clone(&self.secure),
@@ -581,30 +621,30 @@ impl Inner {
         }
     }
 
-    #[cfg_attr(not(test), expect(unused_variables))]
-    fn build_pool(&self, pool: &Pool, tls: Tls) -> Built {
-        #[cfg(test)]
-        {
-            pool.builds
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if let Some(gate) = &self.config.build_gate {
-                _ = gate
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .recv();
-            }
-            let dies = &pool.dies;
-            if dies
-                .fetch_update(
-                    std::sync::atomic::Ordering::SeqCst,
-                    std::sync::atomic::Ordering::SeqCst,
-                    |n| n.checked_sub(1),
-                )
-                .is_ok()
-            {
-                panic!("build thread killed outside catch_unwind");
-            }
+    #[cfg(test)]
+    fn run_build_hooks(&self, pool: &Pool) {
+        pool.builds
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(gate) = &self.config.build_gate {
+            _ = gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv();
         }
+        let dies = &pool.dies;
+        if dies
+            .fetch_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |n| n.checked_sub(1),
+            )
+            .is_ok()
+        {
+            panic!("build thread killed outside catch_unwind");
+        }
+    }
+
+    fn build_pool(&self, tls: Tls) -> Built {
         let cfg = &self.config;
         let built = std::panic::catch_unwind(|| {
             // reqwest (rustls + ring, no aws-lc) panics `No provider set`
@@ -649,6 +689,47 @@ impl Inner {
     }
 }
 
+struct RedirectHop {
+    method: reqwest::Method,
+    url: url::Url,
+    headers: HashMap<String, String>,
+    raw_headers: Vec<(String, Vec<u8>)>,
+    with_body: bool,
+}
+
+impl RedirectHop {
+    fn apply_redirect_method(&mut self, status: u16) {
+        if status == 303 && self.method != reqwest::Method::HEAD
+            || matches!(status, 301 | 302) && self.method == reqwest::Method::POST
+        {
+            self.method = reqwest::Method::GET;
+            self.with_body = false;
+        }
+        if !self.with_body {
+            self.drop_headers(BODY_HEADERS);
+        }
+    }
+
+    fn drop_headers(&mut self, names: &[&str]) {
+        let listed = |k: &str| names.iter().any(|h| k.eq_ignore_ascii_case(h));
+        self.headers.retain(|k, _| !listed(k));
+        self.raw_headers.retain(|(k, _)| !listed(k));
+    }
+
+    fn keep_only(&mut self, names: &[&str]) {
+        let listed = |k: &str| names.iter().any(|h| k.eq_ignore_ascii_case(h));
+        self.headers.retain(|k, _| listed(k));
+        self.raw_headers.retain(|(k, _)| listed(k));
+    }
+}
+
+fn redirect_target(resp: &reqwest::Response, from: &url::Url) -> Option<url::Url> {
+    resp.headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|l| l.to_str().ok())
+        .and_then(|l| from.join(l).ok())
+}
+
 pub struct RequestBuilder {
     client: Client,
     method: reqwest::Method,
@@ -686,14 +767,17 @@ impl std::fmt::Debug for RequestBuilder {
 }
 
 impl RequestBuilder {
+    #[must_use]
     pub fn append_header_bytes(mut self, k: impl Into<String>, v: impl Into<Vec<u8>>) -> Self {
         self.raw_headers.push((k.into(), v.into()));
         self
     }
+    #[must_use]
     pub fn header(mut self, k: impl Into<String>, v: impl Into<String>) -> Self {
         self.headers.insert(k.into(), v.into());
         self
     }
+    #[must_use]
     pub fn headers<I, K, V>(mut self, headers: I) -> Self
     where
         I: IntoIterator<Item = (K, V)>,
@@ -704,13 +788,16 @@ impl RequestBuilder {
             .extend(headers.into_iter().map(|(k, v)| (k.into(), v.into())));
         self
     }
+    #[must_use]
     pub fn bearer(self, token: impl AsRef<str>) -> Self {
         self.header("Authorization", format!("Bearer {}", token.as_ref()))
     }
+    #[must_use]
     pub fn query(mut self, k: impl Into<String>, v: impl Into<String>) -> Self {
         self.query.push((k.into(), v.into()));
         self
     }
+    #[must_use]
     pub fn json(mut self, body: impl Serialize) -> Self {
         self.body = Some(Body::Json(
             serde_json::to_value(body).unwrap_or(Value::Null),
@@ -749,6 +836,7 @@ impl RequestBuilder {
     }
     /// Owner of the pinned pool this request uses (e.g. the calling plugin);
     /// pool eviction stays within one scope.
+    #[must_use]
     pub fn pool_scope(mut self, scope: impl Into<String>) -> Self {
         self.pool_scope = Some(scope.into());
         self
@@ -811,7 +899,7 @@ impl RequestBuilder {
         };
         HttpError::Timeout {
             connect,
-            after_ms: limit.map(|d| d.as_millis() as u64),
+            after_ms: limit.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
         }
     }
 
@@ -821,7 +909,7 @@ impl RequestBuilder {
         apply_timeout: bool,
     ) -> Result<reqwest::Response, HttpError> {
         let deadline = apply_timeout
-            .then(|| self.client.inner.now().checked_add(self.timeout))
+            .then(|| clock_now(&self.client.inner).checked_add(self.timeout))
             .flatten();
         let attempts = if self.retry_enabled() {
             self.max_attempts
@@ -852,7 +940,7 @@ impl RequestBuilder {
                 Err(_) => return result,
             };
             if let Some(d) = deadline {
-                let left = d.saturating_duration_since(self.client.inner.now());
+                let left = d.saturating_duration_since(clock_now(&self.client.inner));
                 if delay >= left {
                     return result;
                 }
@@ -872,18 +960,18 @@ impl RequestBuilder {
         }
     }
 
-    /// Assemble one hop's `reqwest` request: pooled client, headers, body.
-    /// `timeout` is the hop's share of the total deadline; `None` for the
-    /// streaming terminal, which must not abort a long-lived token stream.
     async fn build_request(
         &self,
-        method: &reqwest::Method,
-        url: &url::Url,
-        headers: &HashMap<String, String>,
-        raw_headers: &[(String, Vec<u8>)],
-        with_body: bool,
+        hop: &RedirectHop,
         timeout: Option<Duration>,
     ) -> Result<reqwest::RequestBuilder, HttpError> {
+        let RedirectHop {
+            method,
+            url,
+            headers,
+            raw_headers,
+            with_body,
+        } = hop;
         let tls = match (self.pin, self.insecure) {
             (Some(_), true) => {
                 return Err(HttpError::Build(
@@ -914,7 +1002,7 @@ impl RequestBuilder {
         if !raw.is_empty() {
             req = req.headers(raw);
         }
-        match self.body.as_ref().filter(|_| with_body) {
+        match self.body.as_ref().filter(|_| *with_body) {
             Some(Body::Json(v)) => {
                 req = req.header("Content-Type", "application/json").json(v);
             }
@@ -935,60 +1023,21 @@ impl RequestBuilder {
         Ok(req)
     }
 
-    /// Send, following redirects here rather than in reqwest: reqwest strips
-    /// only Authorization/Cookie cross-host, so custom credential headers
-    /// (`x-api-key`, `x-csrf-token`, ...) would leak to whatever host a 30x
-    /// names (orca#738). Cross-origin hops keep only [`CROSS_ORIGIN_SAFE_HEADERS`];
-    /// https→http hops are refused.
     async fn dispatch_once(
         &self,
         extra_headers: &[(&str, &str)],
         deadline: Option<std::time::Instant>,
     ) -> Result<reqwest::Response, HttpError> {
-        let mut url =
-            url::Url::parse(&self.url).map_err(|e| HttpError::InvalidUrl(e.to_string()))?;
-        if !self.query.is_empty() {
-            url.query_pairs_mut().extend_pairs(&self.query);
-        }
-        let mut headers = self.headers.clone();
-        let mut raw_headers = self.raw_headers.clone();
-        for (k, v) in extra_headers {
-            headers.insert((*k).to_owned(), (*v).to_owned());
-        }
-        let mut method = self.method.clone();
-        let mut with_body = true;
+        let mut hop = self.first_hop(extra_headers)?;
         for _ in 0..=MAX_REDIRECTS {
-            let hop_timeout = match deadline {
-                Some(d) => {
-                    let left = d.saturating_duration_since(self.client.inner.now());
-                    if left.is_zero() {
-                        return Err(HttpError::Redirect(format!(
-                            "timeout of {:?} exhausted while following redirects",
-                            self.timeout
-                        )));
-                    }
-                    Some(left)
-                }
-                None => None,
-            };
+            let hop_timeout = self.hop_timeout(deadline)?;
             #[cfg(test)]
             if let Some(t) = &self.client.inner.hop_timeouts {
                 t.lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(hop_timeout);
             }
-            let resp = self
-                .build_request(
-                    &method,
-                    &url,
-                    &headers,
-                    &raw_headers,
-                    with_body,
-                    hop_timeout,
-                )
-                .await?
-                .send()
-                .await?;
+            let resp = self.build_request(&hop, hop_timeout).await?.send().await?;
             #[cfg(test)]
             if let Some(cost) = self.client.inner.hop_cost {
                 *self
@@ -1002,52 +1051,62 @@ impl RequestBuilder {
             if !self.follow_redirects || !matches!(status, 301 | 302 | 303 | 307 | 308) {
                 return Ok(resp);
             }
-            let Some(next) = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|l| l.to_str().ok())
-                .and_then(|l| url.join(l).ok())
-            else {
+            let Some(next) = redirect_target(&resp, &hop.url) else {
                 return Ok(resp);
             };
-            check_redirect_scheme(&url, &next)?;
-            // 307/308 replay method and body; 303 (and 301/302 after a POST,
-            // per browser practice) become a bodyless GET.
-            if status == 303 && method != reqwest::Method::HEAD
-                || matches!(status, 301 | 302) && method == reqwest::Method::POST
-            {
-                method = reqwest::Method::GET;
-                with_body = false;
-            }
-            if !with_body {
-                headers.retain(|k, _| !BODY_HEADERS.iter().any(|h| k.eq_ignore_ascii_case(h)));
-                raw_headers
-                    .retain(|(k, _)| !BODY_HEADERS.iter().any(|h| k.eq_ignore_ascii_case(h)));
-            }
-            let cross_origin = !same_origin(&url, &next);
-            if cross_origin && with_body && self.body.is_some() {
+            check_redirect_scheme(&hop.url, &next)?;
+            hop.apply_redirect_method(status);
+            let cross_origin = !same_origin(&hop.url, &next);
+            if cross_origin && hop.with_body && self.body.is_some() {
                 return Err(HttpError::Redirect(format!(
                     "refused {status} redirect to {}: would replay the request body cross-origin",
                     next.origin().ascii_serialization()
                 )));
             }
             if cross_origin {
-                headers.retain(|k, _| {
-                    CROSS_ORIGIN_SAFE_HEADERS
-                        .iter()
-                        .any(|s| k.eq_ignore_ascii_case(s))
-                });
-                raw_headers.retain(|(k, _)| {
-                    CROSS_ORIGIN_SAFE_HEADERS
-                        .iter()
-                        .any(|s| k.eq_ignore_ascii_case(s))
-                });
+                hop.keep_only(CROSS_ORIGIN_SAFE_HEADERS);
             }
-            url = next;
+            hop.url = next;
         }
         Err(HttpError::Redirect(format!(
             "more than {MAX_REDIRECTS} redirects"
         )))
+    }
+
+    fn first_hop(&self, extra_headers: &[(&str, &str)]) -> Result<RedirectHop, HttpError> {
+        let mut url =
+            url::Url::parse(&self.url).map_err(|e| HttpError::InvalidUrl(e.to_string()))?;
+        if !self.query.is_empty() {
+            url.query_pairs_mut().extend_pairs(&self.query);
+        }
+        let mut headers = self.headers.clone();
+        for (k, v) in extra_headers {
+            headers.insert((*k).to_owned(), (*v).to_owned());
+        }
+        Ok(RedirectHop {
+            method: self.method.clone(),
+            url,
+            headers,
+            raw_headers: self.raw_headers.clone(),
+            with_body: true,
+        })
+    }
+
+    fn hop_timeout(
+        &self,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Option<Duration>, HttpError> {
+        let Some(d) = deadline else {
+            return Ok(None);
+        };
+        let left = d.saturating_duration_since(clock_now(&self.client.inner));
+        if left.is_zero() {
+            return Err(HttpError::Redirect(format!(
+                "timeout of {:?} exhausted while following redirects",
+                self.timeout
+            )));
+        }
+        Ok(Some(left))
     }
 
     /// Stream the response body unbuffered. Unlike [`send`](Self::send) /
@@ -1076,7 +1135,8 @@ impl RequestBuilder {
         let header_pairs = header_pairs(resp.headers());
         let bytes = read_capped(resp, self.max_body.unwrap_or(MAX_RESPONSE_BYTES)).await?;
         if !(200..300).contains(&status) {
-            let summary = error_summary(&String::from_utf8_lossy(&bytes[..bytes.len().min(256)]));
+            let summary =
+                error_summary(&String::from_utf8_lossy(bytes.get(..256).unwrap_or(&bytes)));
             return Err(HttpError::Status {
                 status,
                 summary: summary.clone(),
@@ -1267,7 +1327,7 @@ impl Response {
 
 fn error_summary(body: &str) -> String {
     let cut = body.floor_char_boundary(256);
-    let scrubbed = crate::scrub::scrub_line(&body[..cut]).into_owned();
+    let scrubbed = crate::scrub::scrub_line(body.get(..cut).unwrap_or(body)).into_owned();
     if cut < body.len() {
         format!("{scrubbed}…")
     } else {
@@ -1309,7 +1369,7 @@ fn with_connect_timeout(ms: u64) -> Client {
 fn backoff(attempt: u32) -> Duration {
     let exp = RETRY_BASE_DELAY.saturating_mul(1 << attempt.saturating_sub(1).min(16));
     let capped = exp.min(RETRY_MAX_DELAY);
-    let ms = capped.as_millis() as u64;
+    let ms = u64::try_from(capped.as_millis()).unwrap_or(u64::MAX);
     Duration::from_millis(ms / 2 + rand::random_range(0..=ms / 2))
 }
 
@@ -1349,10 +1409,17 @@ fn check_redirect_scheme(from: &url::Url, to: &url::Url) -> Result<(), HttpError
 }
 
 async fn read_capped(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, HttpError> {
-    if resp.content_length().is_some_and(|n| n > limit as u64) {
+    if resp
+        .content_length()
+        .is_some_and(|n| u64::try_from(limit).is_ok_and(|limit| n > limit))
+    {
         return Err(HttpError::ResponseTooLarge { limit });
     }
-    let mut out = Vec::with_capacity(resp.content_length().map_or(0, |n| n as usize));
+    let mut out = Vec::with_capacity(
+        resp.content_length()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0),
+    );
     while let Some(chunk) = resp.chunk().await? {
         if out.len() + chunk.len() > limit {
             return Err(HttpError::ResponseTooLarge { limit });
@@ -1741,16 +1808,15 @@ mod tests {
             .send()
             .await
             .unwrap_err();
-        match err {
-            HttpError::Status {
-                status, response, ..
-            } => {
-                assert_eq!(status, 404);
-                assert_eq!(response.status, 404);
-                assert!(matches!(response.body, ResponseBody::Text { .. }));
-            }
-            other => panic!("expected Status, got {other:?}"),
-        }
+        let HttpError::Status {
+            status, response, ..
+        } = err
+        else {
+            panic!("expected Status");
+        };
+        assert_eq!(status, 404);
+        assert_eq!(response.status, 404);
+        assert!(matches!(response.body, ResponseBody::Text { .. }));
     }
 
     #[tokio::test]
@@ -1976,10 +2042,10 @@ mod tests {
             .send_bytes()
             .await
             .unwrap_err();
-        match err {
-            HttpError::Status { status, .. } => assert_eq!(status, 500),
-            other => panic!("expected Status, got {other:?}"),
-        }
+        let HttpError::Status { status, .. } = err else {
+            panic!("expected Status");
+        };
+        assert_eq!(status, 500);
     }
 
     #[tokio::test]
@@ -1999,25 +2065,31 @@ mod tests {
         assert!(matches!(err, HttpError::ResponseTooLarge { .. }));
     }
 
+    fn reply_once(listener: &std::net::TcpListener, reply: &str) {
+        use std::io::{Read, Write};
+        let Ok((mut sock, _)) = listener.accept() else {
+            return;
+        };
+        let mut buf = [0u8; 1024];
+        if sock.read(&mut buf).is_ok() && sock.write_all(reply.as_bytes()).is_ok() {
+            sock.flush().ok();
+        }
+    }
+
+    fn chunked_reply(chunks: usize) -> String {
+        let mut reply = String::from("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+        for _ in 0..chunks {
+            _ = write!(reply, "40\r\n{}\r\n", "y".repeat(64));
+        }
+        reply.push_str("0\r\n\r\n");
+        reply
+    }
+
     #[tokio::test]
     async fn send_raw_caps_chunked_body_without_content_length() {
-        use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            if let Ok((mut sock, _)) = listener.accept() {
-                let mut buf = [0u8; 1024];
-                let mut reply =
-                    String::from("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
-                for _ in 0..4 {
-                    _ = write!(reply, "40\r\n{}\r\n", "y".repeat(64));
-                }
-                reply.push_str("0\r\n\r\n");
-                if sock.read(&mut buf).is_ok() && sock.write_all(reply.as_bytes()).is_ok() {
-                    sock.flush().ok();
-                }
-            }
-        });
+        std::thread::spawn(move || reply_once(&listener, &chunked_reply(4)));
         let err = Client::new()
             .get(format!("http://{addr}/"))
             .max_body(100)
@@ -2427,6 +2499,19 @@ mod pin_tests {
     use crate::tls_pin::Fingerprint;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    async fn answer_ok(acceptor: tokio_rustls::TlsAcceptor, tcp: tokio::net::TcpStream) {
+        let Ok(mut tls) = acceptor.accept(tcp).await else {
+            return;
+        };
+        let mut buf = [0u8; 4096];
+        drop(tls.read(&mut buf).await);
+        drop(
+            tls.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await,
+        );
+        drop(tls.shutdown().await);
+    }
+
     async fn tls_server() -> (String, Fingerprint) {
         let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let der = ck.cert.der().clone();
@@ -2447,21 +2532,7 @@ mod pin_tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
-                let acceptor = acceptor.clone();
-                tokio::spawn(async move {
-                    let Ok(mut tls) = acceptor.accept(tcp).await else {
-                        return;
-                    };
-                    let mut buf = [0u8; 4096];
-                    drop(tls.read(&mut buf).await);
-                    drop(
-                        tls.write_all(
-                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
-                        )
-                        .await,
-                    );
-                    drop(tls.shutdown().await);
-                });
+                tokio::spawn(answer_ok(acceptor.clone(), tcp));
             }
         });
         (format!("https://localhost:{}/", addr.port()), fp)

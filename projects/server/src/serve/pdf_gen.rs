@@ -1,4 +1,4 @@
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::path::PathBuf;
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime};
@@ -131,7 +131,7 @@ fn markdown_to_typst(md: &str) -> String {
             // Headings
             Event::Start(Tag::Heading { level, .. }) => {
                 out.push('\n');
-                out.push_str(&"=".repeat(level as usize));
+                out.push_str(&"=".repeat(heading_depth(level)));
                 out.push(' ');
             }
             Event::End(TagEnd::Heading(_)) => out.push('\n'),
@@ -196,23 +196,21 @@ fn markdown_to_typst(md: &str) -> String {
             Event::End(TagEnd::TableCell) => out.push_str("],\n"),
 
             // Inline code
-            Event::Code(text) => {
-                out.extend(["`", &*text, "`"]);
-            }
-
-            // Text
-            Event::Text(text) => {
-                if in_code {
-                    out.push_str(&text);
-                } else {
-                    typst_escape(&text, &mut out);
-                }
-            }
+            Event::Code(text) => out.extend(["`", &*text, "`"]),
+            Event::Text(text) if in_code => out.push_str(&text),
+            Event::Text(text) => typst_escape(&text, &mut out),
 
             Event::SoftBreak => out.push(' '),
             Event::HardBreak => out.push_str("\\\n"),
             Event::Rule => out.push_str("\n#line(length: 100%)\n\n"),
-            _ => {}
+            Event::Start(_)
+            | Event::End(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_)
+            | Event::Html(_)
+            | Event::InlineHtml(_)
+            | Event::FootnoteReference(_)
+            | Event::TaskListMarker(_) => {}
         }
     }
 
@@ -228,5 +226,16 @@ fn typst_escape(text: &str, out: &mut String) {
             }
             _ => out.push(ch),
         }
+    }
+}
+
+const fn heading_depth(level: HeadingLevel) -> usize {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
     }
 }

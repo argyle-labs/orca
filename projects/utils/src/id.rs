@@ -8,7 +8,7 @@ pub fn new() -> String {
 
 #[must_use]
 pub fn new_short() -> String {
-    new()[..8].to_string()
+    new().chars().take(8).collect()
 }
 
 /// True if `s` is a syntactically valid orca ID (parses as a UUID). Use to
@@ -23,16 +23,6 @@ pub fn is_uuidv7(s: &str) -> bool {
     uuid::Uuid::parse_str(s).is_ok_and(|u| u.get_version_num() == 7)
 }
 
-/// An externally-supplied identifier that is known to be a UUID — the type for
-/// every id-named tool argument. Parsing rejects anything else (a hostname, a
-/// display name, an address), so a name can never be silently resolved where an
-/// id was asked for.
-///
-/// Stored ids are compared as text, so only the forms orca writes are
-/// accepted: hyphenated (any case, stored lowercase) and lowercase bare 32-hex,
-/// the legacy machine-id form, kept verbatim so it still matches its own row.
-/// Braced, urn and uppercase bare forms are rejected, as are the nil and max
-/// UUIDs, which are placeholders and never name a row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 #[serde(transparent)]
 pub struct Id(String);

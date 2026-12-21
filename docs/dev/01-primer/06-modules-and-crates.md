@@ -131,25 +131,23 @@ modules (and tests) need to share.
 
 ---
 
-## How `build.rs` generates code
+## How `build.rs` feeds the compiler
 
 Cargo runs a crate's `build.rs` (if present) before compiling it. The script can
-generate Rust source that is then `include!`d into the crate.
-[`projects/agents/build.rs`](../../../projects/agents/build.rs) does this: it
-writes lookup-table functions to `OUT_DIR`, and
-[`projects/agents/src/embedded.rs`](../../../projects/agents/src/embedded.rs)
-pulls them in with
+print `cargo:` directives that change how the crate compiles.
+[`projects/server/build.rs`](../../../projects/server/build.rs) resolves the
+release version and prints `cargo:rustc-env=ORCA_VERSION=<version>`; the crate
+reads it at compile time with
 
 ```rust
-include!(concat!(env!("OUT_DIR"), "/embedded_agents.rs"));
+utils::build_info::set_version(env!("ORCA_VERSION"));
 ```
 
-`include!` pastes the generated file inline; `env!("OUT_DIR")` expands to the
-build directory at compile time. The generated tables are empty by design: the
-roster (wolf/otter/… `.md`) lives in the external
-[`argyle-labs/agents`](https://github.com/argyle-labs) plugin and registers at
-runtime through the plugin seam. The build script keeps the `include!` targets
-and machinery types compiling while the roster arrives over that seam.
+`env!` expands to the value the build script set, so the version is baked into
+the binary. `cargo:rerun-if-changed` and `cargo:rerun-if-env-changed` lines tell
+Cargo when the script must run again.
+[`projects/system/build.rs`](../../../projects/system/build.rs) does the same for
+the target triple (`ORCA_BUILD_TARGET`).
 
 ---
 

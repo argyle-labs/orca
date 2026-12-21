@@ -26,7 +26,7 @@ pub fn hook_hash(hook: &HookDef) -> String {
     let event = serde_json::to_string(&hook.event).unwrap_or_default();
     let mut h = Sha256::new();
     for part in [event.as_str(), &hook.matcher, &hook.command] {
-        h.update((part.len() as u64).to_le_bytes());
+        h.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
         h.update(part.as_bytes());
     }
     hex::encode(h.finalize())
@@ -139,7 +139,7 @@ pub struct ApproveHookOutput {
     verb = "list",
     description = "List every plugin-contributed hook with its hash and approval state. Unapproved hooks are never materialized into Claude settings."
 )]
-async fn list_hooks(
+pub fn list_hooks(
     _args: ListHooksArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ListHooksOutput> {
@@ -165,7 +165,7 @@ async fn list_hooks(
     execute_gated = true,
     description = "[MUTATES STATE] Approve a plugin hook so it is materialized into Claude settings. Must name a currently registered `(origin, hash)` pair."
 )]
-async fn approve_hook(
+fn approve_hook(
     args: ApproveHookArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ApproveHookOutput> {
@@ -196,7 +196,13 @@ mod tests {
         let hooks = format!(
             r#"[{{"event":"PreToolUse","matcher":"","command":"{command}","origin":"x"}}]"#
         );
-        crate::register_from_json(name.to_owned(), "[]", &hooks, "[]", "[]", "[]");
+        crate::register_from_json(
+            name.to_owned(),
+            &crate::ProviderPayloads {
+                hooks: &hooks,
+                ..crate::ProviderPayloads::EMPTY
+            },
+        );
     }
 
     fn hook(matcher: &str, command: &str) -> HookDef {
@@ -218,7 +224,13 @@ mod tests {
         let hooks = r#"[{"event":"Stop","matcher":"a\u0000b","command":"c","origin":"x"},
             {"event":"Stop","matcher":"","command":"echo\u001b[2Jx","origin":"x"},
             {"event":"Stop","matcher":"","command":"echo\tok","origin":"x"}]"#;
-        crate::register_from_json("hook-ctrl-xyz".to_owned(), "[]", hooks, "[]", "[]", "[]");
+        crate::register_from_json(
+            "hook-ctrl-xyz".to_owned(),
+            &crate::ProviderPayloads {
+                hooks,
+                ..crate::ProviderPayloads::EMPTY
+            },
+        );
         let got: Vec<_> = compose_unapproved_hooks()
             .into_iter()
             .filter(|h| h.origin == "hook-ctrl-xyz")
@@ -233,7 +245,13 @@ mod tests {
         let hooks = r#"[{"event":"Stop","matcher":"","command":"echo \u202Egnp.exe","origin":"x"},
             {"event":"Stop","matcher":"Wr\u200Bite","command":"c","origin":"x"},
             {"event":"Stop","matcher":"","command":"echo plain","origin":"x"}]"#;
-        crate::register_from_json("hook-cf-xyz".to_owned(), "[]", hooks, "[]", "[]", "[]");
+        crate::register_from_json(
+            "hook-cf-xyz".to_owned(),
+            &crate::ProviderPayloads {
+                hooks,
+                ..crate::ProviderPayloads::EMPTY
+            },
+        );
         let got: Vec<_> = crate::registry::all_hooks()
             .into_iter()
             .filter(|h| h.origin == "hook-cf-xyz")

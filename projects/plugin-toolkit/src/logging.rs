@@ -56,14 +56,9 @@ pub trait Zeroize {
 
 impl Zeroize for String {
     fn zeroize(&mut self) {
-        // Writing zero bytes over an owned String's allocation is valid
-        // UTF-8 (NULs are legal) and reaches the same bytes the secret
-        // was stored in.
-        let bytes = unsafe { self.as_bytes_mut() };
-        for b in bytes.iter_mut() {
-            *b = 0;
-        }
-        self.clear();
+        let mut bytes = std::mem::take(self).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
     }
 }
 
@@ -124,7 +119,7 @@ impl<W: Write> Write for ScrubWriter<W> {
 
 impl<W: Write> Drop for ScrubWriter<W> {
     fn drop(&mut self) {
-        _ = self.flush();
+        self.flush().ok();
     }
 }
 
@@ -262,10 +257,10 @@ pub fn oldest_generation(path: &std::path::Path, keep: u8) -> Option<std::path::
 /// cannot complete must not take logging down with it.
 fn rotate(path: &std::path::Path, keep: u8) -> io::Result<std::fs::File> {
     if let Some(oldest) = oldest_generation(path, keep) {
-        _ = std::fs::remove_file(&oldest);
+        std::fs::remove_file(&oldest).ok();
     }
     for (from, to) in rotation_plan(path, keep) {
-        _ = std::fs::rename(&from, &to);
+        std::fs::rename(&from, &to).ok();
     }
     std::fs::OpenOptions::new()
         .create(true)
@@ -284,11 +279,28 @@ fn rotate(path: &std::path::Path, keep: u8) -> io::Result<std::fs::File> {
 ///
 /// Pure in its input so the rule is testable without a tty.
 #[must_use]
-pub const fn stderr_wanted(tee_active: bool, stderr_is_terminal: bool) -> bool {
-    !tee_active || stderr_is_terminal
+pub const fn stderr_wanted(tee_active: bool, stderr: StderrKind) -> bool {
+    !tee_active || matches!(stderr, StderrKind::Terminal)
 }
 
-pub fn init(opts: LogInit<'_>) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StderrKind {
+    Terminal,
+    Redirected,
+}
+
+impl StderrKind {
+    fn of_process() -> Self {
+        use std::io::IsTerminal as _;
+        if io::stderr().is_terminal() {
+            Self::Terminal
+        } else {
+            Self::Redirected
+        }
+    }
+}
+
+pub fn init(opts: &LogInit<'_>) -> Result<()> {
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_env(opts.env_var)
@@ -308,10 +320,7 @@ pub fn init(opts: LogInit<'_>) -> Result<()> {
             .map(|f| Arc::new(Mutex::new(f)))
     });
     // Decided ONCE, not per event: whether stderr also gets the stream.
-    let want_stderr = {
-        use std::io::IsTerminal as _;
-        stderr_wanted(tee_file.is_some(), io::stderr().is_terminal())
-    };
+    let want_stderr = stderr_wanted(tee_file.is_some(), StderrKind::of_process());
     let make_writer = move || -> ScrubWriter<Box<dyn Write + Send>> {
         let writer: Box<dyn Write + Send> = match (&tee_file, want_stderr) {
             // Supervised with a tee: the tee is the only structured sink, and
@@ -338,7 +347,7 @@ pub fn init(opts: LogInit<'_>) -> Result<()> {
 
     // try_init returns Err if a subscriber is already set — that's the
     // idempotent path, not a real failure.
-    _ = result;
+    result.ok();
     Ok(())
 }
 
@@ -390,7 +399,9 @@ impl Write for RotatingFile {
             self.written = 0;
         }
         let n = self.file.write(b)?;
-        self.written += n as u64;
+        self.written = self
+            .written
+            .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -428,11 +439,11 @@ impl<A: Write, B: Write> Write for Tee<A, B> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         // Best-effort on the tee side: a failed file write doesn't
         // sink the primary stderr write.
-        _ = self.1.write_all(b);
+        self.1.write_all(b).ok();
         self.0.write(b)
     }
     fn flush(&mut self) -> io::Result<()> {
-        _ = self.1.flush();
+        self.1.flush().ok();
         self.0.flush()
     }
 }
@@ -441,13 +452,9 @@ impl<A: Write, B: Write> Write for Tee<A, B> {
 /// control than [`init`] (e.g. custom layer stacks). Returns the
 /// `EnvFilter` so callers can compose their own layer set.
 pub fn env_filter(env_var: &str, default_filter: &str) -> Result<tracing_subscriber::EnvFilter> {
-    Ok(
-        tracing_subscriber::EnvFilter::try_from_env(env_var).unwrap_or_else(|_| {
-            tracing_subscriber::EnvFilter::try_new(default_filter)
-                .context("invalid default log filter")
-                .unwrap()
-        }),
-    )
+    tracing_subscriber::EnvFilter::try_from_env(env_var).or_else(|_| {
+        tracing_subscriber::EnvFilter::try_new(default_filter).context("invalid default log filter")
+    })
 }
 
 #[cfg(test)]
@@ -458,20 +465,20 @@ mod tests {
     fn a_supervised_daemon_does_not_also_write_to_stderr() {
         // The duplication itself: supervisor captures stderr to a file AND
         // the tee writes the same JSON. 123 MB + 36 MB of identical content.
-        assert!(!stderr_wanted(true, false));
+        assert!(!stderr_wanted(true, StderrKind::Redirected));
     }
 
     #[test]
     fn someone_watching_in_a_terminal_still_sees_the_log() {
         // Silencing an operator running `orca daemon` in a shell would be a
         // worse bug than the duplication this fixes.
-        assert!(stderr_wanted(true, true));
+        assert!(stderr_wanted(true, StderrKind::Terminal));
     }
 
     #[test]
     fn with_no_tee_stderr_is_the_only_sink_so_it_always_gets_the_stream() {
-        assert!(stderr_wanted(false, false));
-        assert!(stderr_wanted(false, true));
+        assert!(stderr_wanted(false, StderrKind::Redirected));
+        assert!(stderr_wanted(false, StderrKind::Terminal));
     }
 
     #[test]

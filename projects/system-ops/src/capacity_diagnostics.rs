@@ -19,6 +19,8 @@
 
 use std::sync::Arc;
 
+use num_traits::ToPrimitive;
+
 use anyhow::{Result, anyhow};
 use contract::BoxFuture;
 use contract::diagnostics::{
@@ -59,9 +61,6 @@ const HIGH_WATER: f64 = 0.90;
 fn finding_for(p: &Projection) -> Option<Finding> {
     let pct = p.used_fraction * 100.0;
     match p.trend {
-        // No series yet (fresh install, retention 0). Silence is right: an
-        // Info finding on every new host trains operators to ignore the report.
-        Trend::Unknown => None,
         Trend::Stable if p.used_fraction >= HIGH_WATER => Some(Finding {
             id: "fs-high-water".to_owned(),
             provider: PROVIDER_NAME.to_owned(),
@@ -77,7 +76,7 @@ fn finding_for(p: &Projection) -> Option<Finding> {
             ),
             repair: None,
         }),
-        Trend::Stable => None,
+        Trend::Stable | Trend::Unknown => None,
         Trend::Filling => {
             // Growing but beyond the horizon. Worth recording, not worth waking
             // anyone — Info is the honest severity.
@@ -132,11 +131,11 @@ fn samples_from(points: &[system::system_info_types::SystemHistoryPoint]) -> (Ve
         .filter_map(|p| {
             let (used, total, step) = match (p.fs_used_mb, p.fs_total_mb) {
                 (Some(u), Some(t)) => (
-                    u as f64 / MIB_PER_GIB,
-                    t as f64 / MIB_PER_GIB,
+                    u.to_f64()? / MIB_PER_GIB,
+                    t.to_f64()? / MIB_PER_GIB,
                     1.0 / MIB_PER_GIB,
                 ),
-                _ => (p.fs_used_gb? as f64, p.fs_total_gb? as f64, 1.0),
+                _ => (p.fs_used_gb?.to_f64()?, p.fs_total_gb?.to_f64()?, 1.0),
             };
             quantum = quantum.max(step);
             Some(Sample {
@@ -150,7 +149,8 @@ fn samples_from(points: &[system::system_info_types::SystemHistoryPoint]) -> (Ve
 }
 
 fn downsample(samples: &[Sample]) -> Vec<Sample> {
-    let mut buckets: std::collections::BTreeMap<i64, (i64, f64, f64, i64)> = Default::default();
+    let mut buckets: std::collections::BTreeMap<i64, (i64, f64, f64, i64)> =
+        std::collections::BTreeMap::new();
     for s in samples {
         let b = buckets.entry(s.ts.div_euclid(BUCKET_SECS)).or_default();
         b.0 += s.ts;
@@ -160,10 +160,13 @@ fn downsample(samples: &[Sample]) -> Vec<Sample> {
     }
     buckets
         .into_values()
-        .map(|(ts, used, total, n)| Sample {
-            ts: ts / n,
-            used: used / n as f64,
-            total: total / n as f64,
+        .map(|(ts, used, total, n)| {
+            let count = n.to_f64().unwrap_or(1.0);
+            Sample {
+                ts: ts / n,
+                used: used / count,
+                total: total / count,
+            }
         })
         .collect()
 }
@@ -197,6 +200,7 @@ fn assess(samples: &[Sample], quantum: f64) -> Projection {
 }
 
 /// Reports filesystems trending toward full. See the module docs for scope.
+#[derive(Clone, Copy, Debug)]
 pub struct CapacityDiagnostics;
 
 impl DiagnosticsProvider for CapacityDiagnostics {
@@ -242,7 +246,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, &u)| Sample {
-                ts: i as i64 * DAY,
+                ts: i64::try_from(i).unwrap() * DAY,
                 used: u,
                 total,
             })
@@ -376,7 +380,7 @@ mod tests {
             .map(|i| SystemHistoryPoint {
                 ts: i * 300,
                 fs_total_mb: Some(500 * 1024),
-                fs_used_mb: Some(400 * 1024 + (i as u64) * 1024 * 10 / 288),
+                fs_used_mb: Some(400 * 1024 + u64::try_from(i).unwrap() * 1024 * 10 / 288),
                 ..Default::default()
             })
             .collect();

@@ -18,7 +18,7 @@ plugin-loader = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 
 utils = { workspace = true, default-features = true }
 files = { workspace = true }
@@ -37,6 +37,7 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 system = { workspace = true, features = ["test-util"] }

@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "the action sink rewrites a dispatched tool's raw JSON output"
+)]
 //! Where a call's manual steps go to become pending action items. Core installs
 //! one sink at startup; until then calls pass through untouched.
 

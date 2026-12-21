@@ -1,21 +1,3 @@
-//! Multi-channel dial-target selection (Slice 5 of host_addressing_plan).
-//!
-//! Given the local host's addressing channels and a peer's known addresses,
-//! produce an ordered list of dial targets to try. Pure function — no I/O,
-//! no DB. Callers (`crate::mesh::ping`, `mesh-scheduler`, `mesh-bootstrap`) handle the
-//! actual socket attempts with their own timeout / fallback policy.
-//!
-//! Preference order (per the plan):
-//!   1. `lan_v4`        if peer has one AND we share a /24 (cheap subnet match)
-//!   2. `tailscale_v4`  if both sides have Tailscale
-//!   3. `fqdn`          if peer has one (DNS does its own routing)
-//!   4. `lan_v6`        if peer has one and we have any v6
-//!   5. `tailscale_v6`  if both sides have Tailscale v6
-//!   6. legacy single `peer_addr` from `mesh_peers` (rc.≤24 fallback)
-//!
-//! Returning `Vec<String>` rather than a single pick keeps the policy simple
-//! while letting callers retry the rest of the list on connect failure.
-
 /// Channel-kind constants — match the `host_addressing.kind` / `mesh_peer_addresses.kind`
 /// vocabulary used in the DB.
 pub const LAN_V4: &str = "lan_v4";
@@ -41,13 +23,6 @@ impl DialChannel {
     }
 }
 
-/// Produce an ordered list of dial targets for the peer, given the local
-/// host's channels and the peer's channels. `legacy_peer_addr` is the
-/// single-address fallback from `mesh_peers.peer_addr` (used for rc.≤24 peers
-/// that don't propagate a snapshot yet); if non-empty it's appended last.
-///
-/// Duplicates are filtered: if the legacy address already appears as a
-/// channel value, it's not re-added.
 #[must_use]
 pub fn select_dial_targets(
     local: &[DialChannel],
@@ -133,15 +108,6 @@ fn same_v4_slash_24(a: &str, b: &str) -> bool {
     matches!((prefix(a), prefix(b)), (Some(x), Some(y)) if x == y)
 }
 
-/// Try `f(target)` for each `target` in order. Return the first `Ok` value, or
-/// stop at the first error the peer answered with (marked
-/// [`crate::mesh::PeerAnswered`]): another address would get the same answer.
-/// If every attempt fails to reach the peer, return the last error.
-/// `Err("no dial targets")` when the slice is empty.
-///
-/// Generic over the future + return so this combinator is testable without
-/// touching the TLS stack. Callers compose this with `call_typed` (or any
-/// per-target dial function) to get full multi-channel retry semantics.
 pub async fn try_targets<R, F, Fut>(targets: &[String], f: F) -> anyhow::Result<R>
 where
     F: FnMut(String) -> Fut,
@@ -152,11 +118,6 @@ where
     try_targets_tracked(None, targets, f).await
 }
 
-/// Like [`try_targets`], but attributes each per-address dial outcome to the
-/// named peer in the [`crate::mesh::route_health`] cache. On success the winning
-/// address is marked good (and sorts first next time); on failure the address's
-/// failing streak advances (and it sinks to last). Pass `None` for `peer_id` to
-/// skip recording — then this is exactly `try_targets`.
 pub async fn try_targets_tracked<R, F, Fut>(
     peer_id: Option<&str>,
     targets: &[String],
@@ -204,10 +165,6 @@ where
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no dial targets")))
 }
 
-/// DB-backed convenience wrapper: load this host's `host_addressing` rows
-/// and the named peer's `mesh_peer_addresses` rows, then return the dial-target
-/// list. `legacy_peer_addr` is the single-address fallback from
-/// `mesh_peers.peer_addr` for rc.≤24 compat.
 pub fn dial_targets_for_peer(
     conn: &rusqlite::Connection,
     peer_id: &str,
@@ -332,11 +289,9 @@ mod tests {
         let out = try_targets(&targets, |t| {
             tried.push(t.clone());
             async move {
-                if t == "b" {
-                    Ok::<_, anyhow::Error>(42)
-                } else {
-                    Err(anyhow::anyhow!("nope: {t}"))
-                }
+                (t == "b")
+                    .then_some(42)
+                    .ok_or_else(|| anyhow::anyhow!("nope: {t}"))
             }
         })
         .await
@@ -388,7 +343,7 @@ mod tests {
             async move {
                 Err::<(), _>(crate::peer_error(
                     &t,
-                    utils::jsonrpc::ErrorObject::internal("boom"),
+                    &utils::jsonrpc::ErrorObject::internal("boom"),
                 ))
             }
         })

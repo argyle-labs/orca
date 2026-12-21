@@ -108,14 +108,18 @@ mod platform {
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut pids: Vec<libc::pid_t> = vec![0; n as usize + 64];
-        let bytes = (pids.len() * size_of::<libc::pid_t>()) as c_int;
+        let mut pids: Vec<libc::pid_t> = vec![0; usize::try_from(n).unwrap_or(0) + 64];
+        let bytes = c_int::try_from(pids.len() * size_of::<libc::pid_t>())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "pid table too large"))?;
         let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-        if n < 0 {
+        let Ok(n) = usize::try_from(n) else {
             return Err(io::Error::last_os_error());
-        }
-        pids.truncate(n as usize);
-        Ok(pids.into_iter().map(|p| p as u32).collect())
+        };
+        pids.truncate(n);
+        Ok(pids
+            .into_iter()
+            .filter_map(|p| u32::try_from(p).ok())
+            .collect())
     }
 
     /// Everything but `args` and `cpu_time`.
@@ -147,7 +151,9 @@ mod platform {
     }
 
     pub(super) fn fill(p: &mut Process, scratch: &mut Scratch) {
-        let pid = p.pid as c_int;
+        let Ok(pid) = c_int::try_from(p.pid) else {
+            return;
+        };
         let mut task: libc::proc_taskinfo = unsafe { zeroed() };
         p.cpu_time = pidinfo(pid, libc::PROC_PIDTASKINFO, &mut task)
             .ok()
@@ -156,7 +162,9 @@ mod platform {
     }
 
     fn pidinfo<T>(pid: c_int, flavor: c_int, out: &mut T) -> io::Result<()> {
-        let size = size_of::<T>() as c_int;
+        let size = c_int::try_from(size_of::<T>()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "proc_pidinfo buffer too large")
+        })?;
         let got = unsafe {
             libc::proc_pidinfo(
                 pid,
@@ -189,7 +197,8 @@ mod platform {
             }
         });
         Duration::from_nanos(
-            (u128::from(ticks) * u128::from(numerator) / u128::from(denominator)) as u64,
+            u64::try_from(u128::from(ticks) * u128::from(numerator) / u128::from(denominator))
+                .unwrap_or(u64::MAX),
         )
     }
 
@@ -197,7 +206,7 @@ mod platform {
         let bytes: Vec<u8> = raw
             .iter()
             .take_while(|&&c| c != 0)
-            .map(|&c| c as u8)
+            .map(|&c| u8::from_ne_bytes(c.to_ne_bytes()))
             .collect();
         String::from_utf8_lossy(&bytes).into_owned()
     }
@@ -218,7 +227,7 @@ mod platform {
                     0,
                 )
             };
-            (rc == 0 && argmax > 0).then_some(argmax as usize)
+            usize::try_from(argmax).ok().filter(|&n| rc == 0 && n > 0)
         })
     }
 
@@ -239,23 +248,23 @@ mod platform {
         if rc != 0 || len < size_of::<c_int>() {
             return None;
         }
-        parse_procargs2(&buf[..len])
+        parse_procargs2(buf.get(..len)?)
     }
 
     pub(super) fn parse_procargs2(buf: &[u8]) -> Option<Vec<String>> {
         let (argc, rest) = buf.split_at_checked(size_of::<c_int>())?;
         let argc = c_int::from_ne_bytes(argc.try_into().ok()?);
         let exec_end = rest.iter().position(|&b| b == 0)?;
-        let mut rest = &rest[exec_end..];
+        let mut rest = rest.get(exec_end..)?;
         let start = rest.iter().position(|&b| b != 0).unwrap_or(rest.len());
-        rest = &rest[start..];
+        rest = rest.get(start..)?;
         let mut out = Vec::new();
         for _ in 0..argc.max(0) {
             let Ok(arg) = CStr::from_bytes_until_nul(rest) else {
                 break;
             };
             out.push(arg.to_string_lossy().into_owned());
-            rest = &rest[arg.to_bytes().len() + 1..];
+            rest = rest.get(arg.to_bytes().len() + 1..).unwrap_or_default();
         }
         Some(out)
     }
@@ -350,9 +359,9 @@ mod platform {
 
     fn ticks_to_duration(ticks: u64) -> Duration {
         static HZ: OnceLock<u64> = OnceLock::new();
-        let hz = *HZ.get_or_init(|| match unsafe { libc::sysconf(libc::_SC_CLK_TCK) } {
-            n if n > 0 => n as u64,
-            _ => 100,
+        let hz = *HZ.get_or_init(|| match rustix::param::clock_ticks_per_second() {
+            0 => 100,
+            n => n,
         });
         Duration::from_nanos(ticks.saturating_mul(1_000_000_000) / hz)
     }
@@ -361,7 +370,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     fn me() -> Process {
         get(std::process::id())
@@ -373,7 +382,9 @@ mod tests {
     fn inspects_own_process() {
         let p = me();
         assert_eq!(p.pid, std::process::id());
-        let (ppid, uid) = unsafe { (libc::getppid() as u32, libc::getuid()) };
+        let ppid =
+            rustix::process::getppid().map_or(0, |p| p.as_raw_nonzero().get().unsigned_abs());
+        let uid = rustix::process::getuid().as_raw();
         assert_eq!(p.ppid, ppid);
         assert_eq!(p.uid, uid);
         assert!(!p.name.is_empty());
@@ -383,7 +394,7 @@ mod tests {
 
     #[test]
     fn filters_spawned_child_by_ancestor_and_user() {
-        let mut child = Command::new("sleep")
+        let mut child = crate::command::new("sleep")
             .arg("123456")
             .stdin(Stdio::null())
             .spawn()
@@ -436,7 +447,7 @@ mod tests {
     }
 
     fn me_uid() -> u32 {
-        unsafe { libc::getuid() }
+        rustix::process::getuid().as_raw()
     }
 
     #[cfg(target_os = "macos")]

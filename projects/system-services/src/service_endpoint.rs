@@ -147,6 +147,7 @@ pub fn list(conn: &Connection, instance_id: Option<&str>) -> Result<Vec<Endpoint
         .collect())
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct NewEndpoint<'a> {
     pub instance: &'a str,
     pub url: &'a str,
@@ -188,7 +189,7 @@ pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
     Ok(ep)
 }
 
-#[derive(Default, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct EndpointPatch<'a> {
     pub url: Option<&'a str>,
     pub protocol: Option<&'a str>,
@@ -242,7 +243,7 @@ async fn on_origin<T: serde::de::DeserializeOwned>(
     ctx: &contract::ToolCtx,
     origin: &str,
     verb: &str,
-    args: &impl Serialize,
+    args: &(impl Serialize + Sync),
 ) -> Result<T> {
     let out = dispatch::run_on_system(origin, verb, serde_json::to_value(args)?, ctx)
         .await
@@ -486,13 +487,14 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct EndpointListArgs {
     #[arg(long)]
     #[orca(description = "Only endpoints of this instance (id or `<provider>/<instance>`).")]
     pub instance: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointListOutput {
     pub endpoints: Vec<Endpoint>,
@@ -504,13 +506,13 @@ pub struct EndpointListOutput {
     role = "read",
     description = "List typed endpoints on service instances."
 )]
-async fn service_instance_endpoint_list(
+fn service_instance_endpoint_list(
     args: EndpointListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<EndpointListOutput> {
+    let EndpointListArgs { instance } = args;
     let conn = db::open_default()?;
-    let instance_id = args
-        .instance
+    let instance_id = instance
         .as_deref()
         .map(|k| resolve_instance(k).map(|i| i.id))
         .transpose()?;
@@ -519,7 +521,7 @@ async fn service_instance_endpoint_list(
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointCreateArgs {
     #[arg(long)]
@@ -548,7 +550,7 @@ pub struct EndpointCreateArgs {
     pub label: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointOutput {
     pub endpoint: Endpoint,
@@ -559,25 +561,32 @@ pub struct EndpointOutput {
     verb = "create",
     description = "Add a typed endpoint to a service instance."
 )]
-async fn service_instance_endpoint_create(
+fn service_instance_endpoint_create(
     args: EndpointCreateArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<EndpointOutput> {
+    let EndpointCreateArgs {
+        instance,
+        url,
+        protocol,
+        tags,
+        label,
+    } = args;
     let conn = db::open_default()?;
     let endpoint = create(
         &conn,
         NewEndpoint {
-            instance: &args.instance,
-            url: &args.url,
-            protocol: &args.protocol,
-            tags: &args.tags,
-            label: args.label.as_deref(),
+            instance: &instance,
+            url: &url,
+            protocol: &protocol,
+            tags: &tags,
+            label: label.as_deref(),
         },
     )?;
     Ok(EndpointOutput { endpoint })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointUpdateArgs {
     #[arg(long)]
@@ -602,7 +611,7 @@ pub struct EndpointUpdateArgs {
     pub label: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointUpdateOutput {
     pub endpoint: Endpoint,
@@ -639,7 +648,7 @@ pub struct EndpointDeleteArgs {
     pub id: Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointDeleteOutput {
     pub id: String,
@@ -674,7 +683,7 @@ mod tests {
             host: host.into(),
             runtime: String::new(),
             method: String::new(),
-            routes: Default::default(),
+            routes: plugin_toolkit::route::Routes::default(),
             enabled,
         }
     }
@@ -702,7 +711,7 @@ mod tests {
             app_dir: dir.to_path_buf(),
             memory_root: dir.to_path_buf(),
             db_path: dir.join("t.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
@@ -712,7 +721,6 @@ mod tests {
 
     /// Stands in for the mesh: records each forwarded call and answers as the
     /// origin would, or fails at once as an unreachable origin does.
-    // RemoteExec speaks wire JSON.
     #[allow(clippy::disallowed_types)]
     #[derive(Default)]
     struct FakeOrigin {
@@ -731,8 +739,7 @@ mod tests {
             peer: &str,
             tool: &str,
             args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::RemoteCallOrigin,
         ) -> Result<serde_json::Value> {
             if self.unreachable || self.down == Some(peer) {
                 bail!("no route to {peer}");
@@ -895,7 +902,7 @@ mod tests {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             let ep = foreign_endpoint(conn, "ollama/main");
             let origin = std::sync::Arc::new(FakeOrigin::default());
-            let ctx = ctx_reaching(origin.clone());
+            let ctx = ctx_reaching(std::sync::Arc::clone(&origin));
 
             let (out, _) = run(update(
                 &ctx,
@@ -971,7 +978,7 @@ mod tests {
 
             assert!(
                 run(crate::service_instance::remove(
-                    &ctx_reaching(origin.clone()),
+                    &ctx_reaching(std::sync::Arc::clone(&origin)),
                     "ollama/main"
                 ))
                 .unwrap()
@@ -1013,7 +1020,7 @@ mod tests {
             });
 
             let err = run(crate::service_instance::remove(
-                &ctx_reaching(origin.clone()),
+                &ctx_reaching(std::sync::Arc::clone(&origin)),
                 "ollama/main",
             ))
             .unwrap_err();
@@ -1087,7 +1094,7 @@ mod tests {
             let ep = foreign_endpoint(conn, "ollama/main");
             let origin = std::sync::Arc::new(FakeOrigin::default());
             let err = run(update(
-                &ctx_reaching(origin.clone()),
+                &ctx_reaching(std::sync::Arc::clone(&origin)),
                 &ep.id,
                 EndpointPatch::default(),
             ))
@@ -1114,82 +1121,88 @@ mod tests {
         });
     }
 
+    fn seed_llm_endpoints(conn: &Connection) -> (String, Endpoint, Endpoint, Endpoint) {
+        let node_12 = utils::id::new();
+        db::mesh::peerdb::upsert_peer(
+            conn,
+            db::mesh::peerdb::PeerEndpoint {
+                peer_id: &node_12,
+                hostname: "node-12",
+                addr: "node-12.example",
+                port: 8099,
+            },
+            None,
+            "",
+        )
+        .unwrap();
+        endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
+        endpoint_db::insert(&instance("vllm/off", "node-11", false)).unwrap();
+        endpoint_db::insert(&instance("unknown/main", "no-such-host", true)).unwrap();
+        assert_eq!(
+            system::system_id::resolve(conn, &node_12),
+            Some(node_12.parse().unwrap())
+        );
+        assert_eq!(system::system_id::resolve(conn, &utils::id::new()), None);
+        endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
+        let llm = vec!["llm".to_owned()];
+        let tagged = create(
+            conn,
+            new("ollama/main", "http://127.0.0.1:11434", "ollama", &llm),
+        )
+        .unwrap();
+        let compat = create(
+            conn,
+            new(
+                "syncthing/main",
+                "https://openai.example.com/v1",
+                OPENAI_COMPATIBLE,
+                &[],
+            ),
+        )
+        .unwrap();
+        create(
+            conn,
+            new("syncthing/main", "https://sync.example.com", "http", &[]),
+        )
+        .unwrap();
+        create(
+            conn,
+            new(
+                "vllm/off",
+                "https://vllm.example.com/v1",
+                OPENAI_COMPATIBLE,
+                &[],
+            ),
+        )
+        .unwrap();
+        let unresolved = create(
+            conn,
+            new(
+                "unknown/main",
+                "https://unknown.example.com/v1",
+                OPENAI_COMPATIBLE,
+                &[],
+            ),
+        )
+        .unwrap();
+
+        create(
+            conn,
+            new(
+                "unknown/main",
+                "http://localhost:1234",
+                OPENAI_COMPATIBLE,
+                &[],
+            ),
+        )
+        .unwrap_err();
+        (node_12, tagged, compat, unresolved)
+    }
+
     #[test]
     fn llm_providers_are_llm_tagged_or_openai_compatible_on_live_instances() {
         with_db(|conn| {
-            let node_12 = utils::id::new();
-            db::mesh::peerdb::upsert_peer(
-                conn,
-                &node_12,
-                "node-12",
-                "node-12.example",
-                8099,
-                None,
-                "",
-            )
-            .unwrap();
-            endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
-            endpoint_db::insert(&instance("vllm/off", "node-11", false)).unwrap();
-            endpoint_db::insert(&instance("unknown/main", "no-such-host", true)).unwrap();
-            assert_eq!(
-                system::system_id::resolve(conn, &node_12),
-                Some(node_12.parse().unwrap())
-            );
-            assert_eq!(system::system_id::resolve(conn, &utils::id::new()), None);
-            endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
-            let llm = vec!["llm".to_owned()];
-            let tagged = create(
-                conn,
-                new("ollama/main", "http://127.0.0.1:11434", "ollama", &llm),
-            )
-            .unwrap();
-            let compat = create(
-                conn,
-                new(
-                    "syncthing/main",
-                    "https://openai.example.com/v1",
-                    OPENAI_COMPATIBLE,
-                    &[],
-                ),
-            )
-            .unwrap();
-            create(
-                conn,
-                new("syncthing/main", "https://sync.example.com", "http", &[]),
-            )
-            .unwrap();
-            create(
-                conn,
-                new(
-                    "vllm/off",
-                    "https://vllm.example.com/v1",
-                    OPENAI_COMPATIBLE,
-                    &[],
-                ),
-            )
-            .unwrap();
-            let unresolved = create(
-                conn,
-                new(
-                    "unknown/main",
-                    "https://unknown.example.com/v1",
-                    OPENAI_COMPATIBLE,
-                    &[],
-                ),
-            )
-            .unwrap();
-
-            create(
-                conn,
-                new(
-                    "unknown/main",
-                    "http://localhost:1234",
-                    OPENAI_COMPATIBLE,
-                    &[],
-                ),
-            )
-            .unwrap_err();
-
+            let (node_12, tagged, compat, unresolved) = seed_llm_endpoints(conn);
             let mut got = llm_providers(conn).unwrap();
             got.sort_by(|a, b| a.base_url.cmp(&b.base_url));
             let ollama = resolve_instance("ollama/main").unwrap();

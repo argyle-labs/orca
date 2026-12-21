@@ -1,22 +1,3 @@
-//! Managed-mount declarative store — orca-native source of truth for the
-//! network / disk / object mounts orca owns.
-//!
-//! Each row is a full mount spec: which registered storage backend mounts it,
-//! where it comes from, where it lands, and (Slice 3) its remount policy. The
-//! `storage.mount` execution path resolves a row here, fetches its credential
-//! via the secrets domain, and drives the backend's mount.
-//!
-//! Rides `#[endpoint_resource]` so the registry layer — a SQLite table plus the
-//! typed `endpoint_db` CRUD helpers — is generated identically to every other
-//! managed resource ([[feedback-plugin-toolkit-max-power-min-boilerplate]]) over
-//! the `managed_mounts` table. The `credential` field is `#[secret]`: persisted
-//! but never surfaced.
-//!
-//! The `storage_mount.*` TOOL surface is retired (`skip` withholds all five
-//! verbs) — the go-forward authoring surface is `storage.mount.*` over the
-//! replicated `mounts` table. The table, its `endpoint_db` helpers, and the
-//! autofs self-heal runtime that reads them stay intact so existing live mounts
-//! are unaffected during the migration.
 // TODO(phase-3b): retire this table + `endpoint_db` with the autofs runtime
 // teardown, once the `mounts` convergence loop fully owns materialization.
 

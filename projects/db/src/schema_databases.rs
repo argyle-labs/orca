@@ -27,7 +27,9 @@ pub fn list(conn: &Connection) -> Result<Vec<SchemaDbRow>> {
         Ok(SchemaDbRow {
             name: row.get(0)?,
             host: row.get(1)?,
-            port: row.get::<_, Option<i64>>(2)?.map(|p| p as u16),
+            port: row
+                .get::<_, Option<i64>>(2)?
+                .and_then(|p| u16::try_from(p).ok()),
             user: row.get(3)?,
             password: row.get(4)?,
             database: row.get(5)?,
@@ -86,7 +88,7 @@ mod tests {
 
     #[test]
     fn crud() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(list(&conn).unwrap().is_empty());
 
         let db = SchemaDbRow {

@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_types)]
-
 use std::sync::Mutex;
 
 use anyhow::Result;
@@ -278,7 +276,7 @@ pub fn take_core_follow_up(tool: &str, steps: &ManualSteps) -> bool {
     })
 }
 
-pub fn follow_up(tool: &str, result: Value, steps: ManualSteps) -> Result<Value> {
+pub fn follow_up(tool: &str, result: &Value, steps: ManualSteps) -> Result<Value> {
     let steps = without_retry(steps);
     if let Ok(mut marks) = CORE_FOLLOW_UPS.lock() {
         marks.push((tool.to_owned(), follow_up_key(&steps)));
@@ -295,7 +293,7 @@ mod tests {
 
     use super::*;
 
-    fn reply(extra: Value) -> Value {
+    fn reply(extra: &Value) -> Value {
         let mut action = json!({
             "code": "proxmox.permission",
             "detail": "token lacks SDN.Use",
@@ -318,21 +316,21 @@ mod tests {
     #[test]
     fn rerun_strips_or_replaces_allowed_keys_only() -> Result<()> {
         let args = json!({ "endpoint": "node-14", "node": "node-14", "body": { "vmid": 9, "features": "nesting=1,keyctl=1" } });
-        let strip = parse_reply(&reply(json!({ "stripArgs": ["body.features"] })))
+        let strip = parse_reply(&reply(&json!({ "stripArgs": ["body.features"] })))
             .context("strip reply parses")?;
         assert_eq!(
             rerun_args(&args, &strip),
             Some(json!({ "endpoint": "node-14", "node": "node-14", "body": { "vmid": 9 } }))
         );
         let replace = parse_reply(&reply(
-            json!({ "replaceArgs": { "body.features": "nesting=1" } }),
+            &json!({ "replaceArgs": { "body.features": "nesting=1" } }),
         ))
         .context("replace reply parses")?;
         assert_eq!(
             rerun_args(&args, &replace).and_then(|v| v.pointer("/body/features").cloned()),
             Some(json!("nesting=1"))
         );
-        let absent = parse_reply(&reply(json!({ "stripArgs": ["body.dev0"] })))
+        let absent = parse_reply(&reply(&json!({ "stripArgs": ["body.dev0"] })))
             .context("absent reply parses")?;
         assert_eq!(rerun_args(&args, &absent), None);
         Ok(())
@@ -340,11 +338,11 @@ mod tests {
 
     #[test]
     fn rerun_refused_for_started_guests_and_identity_keys() {
-        let strip = parse_reply(&reply(json!({ "stripArgs": ["body.features"] }))).unwrap();
+        let strip = parse_reply(&reply(&json!({ "stripArgs": ["body.features"] }))).unwrap();
         let started = json!({ "body": { "features": "keyctl=1", "start": 1 } });
         assert_eq!(rerun_args(&started, &strip), None);
         for key in NEVER_STRIPPED.iter().chain(ROUTING_KEYS) {
-            let a = parse_reply(&reply(json!({ "stripArgs": [format!("body.{key}")] }))).unwrap();
+            let a = parse_reply(&reply(&json!({ "stripArgs": [format!("body.{key}")] }))).unwrap();
             let args = json!({ "body": { *key: 1 } });
             assert_eq!(rerun_args(&args, &a), None, "{key}");
         }
@@ -352,7 +350,7 @@ mod tests {
 
     #[test]
     fn core_retry_wins_and_nested_secrets_become_inputs() {
-        let a = parse_reply(&reply(json!({}))).unwrap();
+        let a = parse_reply(&reply(&json!({}))).unwrap();
         let args = json!({
             "endpoint": "node-14",
             "execute": true,
@@ -383,7 +381,7 @@ mod tests {
 
     #[test]
     fn no_retry_drops_the_hooks_completion() {
-        let a = parse_reply(&reply(json!({ "retry": false }))).unwrap();
+        let a = parse_reply(&reply(&json!({ "retry": false }))).unwrap();
         assert!(!a.retry);
         let e = blocked(a, "proxmox.put_x", &json!({}));
         let Some(Remediation::Manual(m)) = e
@@ -399,8 +397,8 @@ mod tests {
 
     #[test]
     fn only_core_built_follow_ups_are_marked() {
-        let a = parse_reply(&reply(json!({}))).unwrap();
-        let v = follow_up("p.create", json!("UPID:node-14:1"), a.steps).unwrap();
+        let a = parse_reply(&reply(&json!({}))).unwrap();
+        let v = follow_up("p.create", &json!("UPID:node-14:1"), a.steps).unwrap();
         assert_eq!(v.get("result"), Some(&json!("UPID:node-14:1")));
         let Remediation::Manual(steps) =
             serde_json::from_value(v.get(ACTION_REQUIRED_FIELD).cloned().unwrap_or_default())
@@ -430,14 +428,14 @@ mod tests {
             json!({ "stripArgs": ["node.features"] }),
             json!({ "replaceArgs": { "body.features": "keyctl=1", "body.start": 1 } }),
         ] {
-            let a = parse_reply(&reply(extra.clone())).unwrap();
+            let a = parse_reply(&reply(&extra)).unwrap();
             assert_eq!(rerun_args(&args, &a), None, "{extra}");
         }
     }
 
     #[test]
     fn secret_inside_an_array_drops_the_retry() {
-        let a = parse_reply(&reply(json!({}))).unwrap();
+        let a = parse_reply(&reply(&json!({}))).unwrap();
         let args = json!({ "body": { "users": [{ "password": "pw" }] } });
         let e = blocked(a, "proxmox.x", &args);
         let Some(Remediation::Manual(m)) = e
@@ -453,7 +451,7 @@ mod tests {
 
     #[test]
     fn the_hooks_check_is_dropped() {
-        let mut r = reply(json!({}));
+        let mut r = reply(&json!({}));
         r["action"]["steps"]["completion"]["check"] =
             json!({ "tool": "proxmox.post_vm_stop_nodes_node_lxc_vmid_status_stop", "args": {} });
         let e = blocked(parse_reply(&r).unwrap(), "proxmox.x", &json!({}));
@@ -466,7 +464,7 @@ mod tests {
             panic!("expected manual steps")
         };
         assert!(m.completion.as_ref().unwrap().check.is_none());
-        let f = follow_up("proxmox.x", json!(1), parse_reply(&r).unwrap().steps).unwrap();
+        let f = follow_up("proxmox.x", &json!(1), parse_reply(&r).unwrap().steps).unwrap();
         assert!(
             f.get(ACTION_REQUIRED_FIELD)
                 .and_then(|a| a.get("completion"))
@@ -486,13 +484,10 @@ mod tests {
             json!("x"),
             json!(null),
         ] {
-            assert!(
-                starts_guest(&json!({ "body": { "start": v.clone() } })),
-                "{v}"
-            );
+            assert!(starts_guest(&json!({ "body": { "start": v } })), "{v}");
         }
         for v in [json!(false), json!(0), json!(0.0)] {
-            assert!(!starts_guest(&json!({ "start": v.clone() })), "{v}");
+            assert!(!starts_guest(&json!({ "start": v })), "{v}");
         }
         assert!(!starts_guest(&json!({ "body": {} })));
     }

@@ -184,7 +184,7 @@ pub(crate) async fn sleep_with_wake_target(
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerWakeArgs {
     #[arg(long)]
@@ -237,7 +237,7 @@ async fn system_power_wake(
     Ok(PowerWakeOutput { id, sent })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerForgetAsleepArgs {
     #[arg(long)]
@@ -272,6 +272,7 @@ async fn system_power_forget_asleep(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct PowerArmArgs {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -338,6 +339,7 @@ async fn system_power_sleep(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Copy)]
 pub struct PowerStatusArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -456,7 +458,7 @@ pub(crate) mod fake {
             self.inhibitors.lock().unwrap().push(why.to_owned());
             Ok(Inhibitor::new(Release(
                 why.to_owned(),
-                self.inhibitors.clone(),
+                std::sync::Arc::clone(&self.inhibitors),
             )))
         }
         async fn idle_since(&self) -> anyhow::Result<Option<SystemTime>> {

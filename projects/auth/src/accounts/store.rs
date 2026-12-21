@@ -354,14 +354,24 @@ pub fn begin_rotation(conn: &Connection, account: &Account, now: i64) -> Result<
     Ok(rotation)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RotationJournalEntry<'a> {
+    pub step: JournalStep,
+    pub status: JournalStatus,
+    pub error: Option<&'a str>,
+}
+
 pub fn record_rotation(
     conn: &Connection,
     id: &Id,
-    step: JournalStep,
-    status: JournalStatus,
-    error: Option<&str>,
+    entry: RotationJournalEntry<'_>,
     now: i64,
 ) -> Result<()> {
+    let RotationJournalEntry {
+        step,
+        status,
+        error,
+    } = entry;
     conn.execute(
         "UPDATE account_rotations SET step = ?2, status = ?3, error = COALESCE(?4, error), updated_at = ?5 WHERE id = ?1",
         params![id.as_str(), enum_text(step)?, enum_text(status)?, error, now],

@@ -1,15 +1,3 @@
-//! Crash-safe file primitives — the one audited home for the safe-write and
-//! verified-read patterns previously copied across plugin repos. Contents land
-//! in an exclusively-created sibling temp file that is fsynced, then `rename`d
-//! into place and the directory fsynced, so a concurrent reader sees either the
-//! old contents or the new contents, never a half-written file, and a crash
-//! never loses the rename.
-//!
-//! Lives in `utils` (the leaf crate) on purpose: even `utils::state` needs it,
-//! and `utils` cannot depend on the `files` crate (which depends on `utils`).
-//! Async writers (e.g. `system::autofs`, on `tokio::fs`) keep their own
-//! variant; this is the synchronous primitive. Std-only.
-
 use anyhow::{Context, Result, anyhow, bail};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -170,7 +158,7 @@ pub fn read_regular_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
     f.take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
         .with_context(|| format!("read {}", path.display()))?;
-    if bytes.len() as u64 > cap {
+    if u64::try_from(bytes.len()).is_ok_and(|len| len > cap) {
         bail!("{} is over {cap} bytes", path.display());
     }
     Ok(bytes)
@@ -491,7 +479,7 @@ mod tests {
         assert!(read_regular_capped(&link, 5).is_err());
         assert!(read_regular_capped(dir.path(), 5).is_err());
         let fifo = dir.path().join("fifo");
-        if std::process::Command::new("mkfifo")
+        if crate::command::new("mkfifo")
             .arg(&fifo)
             .status()
             .is_ok_and(|s| s.success())

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -26,19 +27,19 @@ pub enum NodeType {
 
 #[must_use]
 pub fn get_roots() -> HashMap<String, PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = utils::env::var("HOME").unwrap_or_default();
     let mut roots = HashMap::new();
     roots.insert(
         "orca".to_owned(),
         PathBuf::from(
-            std::env::var("ORCA_CODE_ROOT")
-                .unwrap_or_else(|_| format!("{home}/code/argyle-labs/orca")),
+            utils::env::var("ORCA_CODE_ROOT")
+                .unwrap_or_else(|| format!("{home}/code/argyle-labs/orca")),
         ),
     );
     roots.insert(
         "dotfiles".to_owned(),
         PathBuf::from(
-            std::env::var("DOTFILES_ROOT").unwrap_or_else(|_| format!("{home}/dotfiles")),
+            utils::env::var("DOTFILES_ROOT").unwrap_or_else(|| format!("{home}/dotfiles")),
         ),
     );
     roots
@@ -94,7 +95,7 @@ fn extract_title(path: &Path) -> Option<String> {
     if let Some(rest) = content.strip_prefix("---")
         && let Some(end) = rest.find("\n---")
     {
-        for line in rest[..end].lines() {
+        for line in rest.get(..end).unwrap_or_default().lines() {
             if let Some(val) = line.strip_prefix("name:") {
                 let name = val.trim().to_owned();
                 if !name.is_empty() {
@@ -106,8 +107,8 @@ fn extract_title(path: &Path) -> Option<String> {
     // Fall back to first H1 heading
     content
         .lines()
-        .find(|l| l.starts_with("# "))
-        .map(|l| strip_app_prefix(l[2..].trim()))
+        .find_map(|l| l.strip_prefix("# "))
+        .map(|title| strip_app_prefix(title.trim()))
 }
 
 fn is_dir(full: &Path) -> bool {
@@ -119,7 +120,11 @@ fn is_dir(full: &Path) -> bool {
 }
 
 #[must_use]
-pub fn build_tree_raw(dir: &Path, root_dir: &Path, ignored: &HashSet<String>) -> Vec<TreeNode> {
+pub fn build_tree_raw<S: BuildHasher>(
+    dir: &Path,
+    root_dir: &Path,
+    ignored: &HashSet<String, S>,
+) -> Vec<TreeNode> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return vec![];
     };
@@ -217,15 +222,19 @@ fn compact_tree(nodes: Vec<TreeNode>) -> Vec<TreeNode> {
             result.push(node);
             continue;
         }
-        let children = compact_tree(node.children.unwrap_or_default());
+        let mut children = compact_tree(node.children.unwrap_or_default());
         if count_files(&children) == 1
             && let Some(f) = find_single_file(&children)
         {
             result.push(f);
             continue;
         }
-        if children.len() == 1 && children[0].node_type == NodeType::Dir {
-            let child = children.into_iter().next().expect("checked len == 1");
+        if children.len() == 1
+            && children
+                .first()
+                .is_some_and(|c| c.node_type == NodeType::Dir)
+            && let Some(child) = children.pop()
+        {
             result.push(TreeNode {
                 name: format!("{}/{}", node.name, child.name),
                 ..child

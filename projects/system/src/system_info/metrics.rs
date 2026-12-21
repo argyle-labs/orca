@@ -17,6 +17,7 @@
 //! doesn't break a 0–100 chart axis.
 
 use crate::system_info_types::SystemInfoReport;
+use num_traits::ToPrimitive;
 
 /// Memory usage 0–100 %. See module docs for edge-case semantics.
 #[must_use]
@@ -26,7 +27,7 @@ pub fn mem_percent(sys: &SystemInfoReport) -> Option<f32> {
     if total == 0 {
         return None;
     }
-    let pct = (used as f32 / total as f32) * 100.0;
+    let pct = (used.to_f32()? / total.to_f32()?) * 100.0;
     Some(pct.min(100.0))
 }
 
@@ -39,7 +40,7 @@ pub fn load_percent(sys: &SystemInfoReport) -> Option<f32> {
     if cpus == 0 {
         return None;
     }
-    let pct = (load as f32 / cpus as f32) * 100.0;
+    let pct = (load.to_f32()? / cpus.to_f32()?) * 100.0;
     Some(pct.min(100.0))
 }
 

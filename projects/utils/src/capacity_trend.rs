@@ -68,6 +68,10 @@ impl Projection {
 /// paged for that, and sampling jitter alone clears a tighter bound.
 const NOISE_FLOOR_FRACTION_PER_DAY: f64 = 0.001;
 
+fn secs_f64(secs: i64) -> f64 {
+    f64::from(i32::try_from(secs).unwrap_or(if secs < 0 { i32::MIN } else { i32::MAX }))
+}
+
 /// Fit a trend and project time-to-full.
 ///
 /// `horizon_days` is what separates [`Trend::Filling`] from
@@ -90,12 +94,10 @@ pub fn project(samples: &[Sample], horizon_days: f64) -> Projection {
         .copied()
         .filter(|s| s.total > 0.0 && s.used.is_finite() && s.total.is_finite())
         .collect();
-    if pts.is_empty() {
-        return unknown(0.0);
-    }
     pts.sort_by_key(|s| s.ts);
-
-    let last = *pts.last().expect("non-empty");
+    let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else {
+        return unknown(0.0);
+    };
     let used_fraction = last.used / last.total;
 
     // One sample is a level, not a trend. Saying `Unknown` here is the whole
@@ -103,7 +105,7 @@ pub fn project(samples: &[Sample], horizon_days: f64) -> Projection {
     if pts.len() < 2 {
         return unknown(used_fraction);
     }
-    let span = (last.ts - pts[0].ts) as f64;
+    let span = secs_f64(last.ts - first.ts);
     if span <= 0.0 {
         // Every sample at one instant — a duplicated tick, not a time series.
         return unknown(used_fraction);
@@ -112,9 +114,8 @@ pub fn project(samples: &[Sample], horizon_days: f64) -> Projection {
     // OLS slope of `used` against seconds, with time re-based to the first
     // sample so the sums stay small (unix seconds squared overflows f64
     // precision long before it overflows range).
-    let n = pts.len() as f64;
-    let t0 = pts[0].ts;
-    let xs: Vec<f64> = pts.iter().map(|s| (s.ts - t0) as f64).collect();
+    let n = f64::from(u32::try_from(pts.len()).unwrap_or(u32::MAX));
+    let xs: Vec<f64> = pts.iter().map(|s| secs_f64(s.ts - first.ts)).collect();
     let mean_x = xs.iter().sum::<f64>() / n;
     let mean_y = pts.iter().map(|s| s.used).sum::<f64>() / n;
     let mut sxy = 0.0;
@@ -166,7 +167,7 @@ mod tests {
         used.iter()
             .enumerate()
             .map(|(i, &u)| Sample {
-                ts: i as i64 * DAY,
+                ts: i64::try_from(i).unwrap() * DAY,
                 used: u,
                 total,
             })

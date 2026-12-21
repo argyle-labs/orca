@@ -1,8 +1,7 @@
-// The tool-schema layer is inherently dynamic JSON: we assemble plugin-declared
-// `schemars::Schema`s (themselves fully typed at their source) into MCP/OpenAPI/
-// CLI wire formats. This mirrors `registry.rs` and `openapi.rs`, which carry the
-// same allow for the same reason.
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "MCP/OpenAPI/CLI wire JSON assembled from plugin-declared schemas and dispatched by tool name"
+)]
 
 use anyhow::Result;
 use serde_json::{Map, Value, json};
@@ -12,10 +11,6 @@ use contract::unit::{
     Verb, VerbArgs,
 };
 
-/// The canonical intermediate: one operator-facing operation, with the typed
-/// schemas the three surfaces project from. Rebuilt from the live catalog.
-/// Serializable so the CLI (a separate process) can fetch the daemon's live
-/// catalog and build its command tree + `--help` from what's actually loaded.
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct UnitOp {
     /// Canonical dotted name: `<kind>.<verb-or-action>` (e.g. `vm.list`,
@@ -27,7 +22,6 @@ pub struct UnitOp {
     pub verb: Verb,
     /// The create/update action (`exec`, `start`, …); `None` for list/detail/delete.
     pub action: Option<String>,
-    /// Human description for tools/list, OpenAPI summary, and CLI help.
     pub description: String,
     /// Providers exposing this (kind, verb, action). >1 ⇒ create needs `provider`.
     pub providers: Vec<String>,
@@ -148,108 +142,98 @@ pub fn unit_dry_run_ok(name: &str) -> bool {
 
 // ── Full ops (with schemas) ─────────────────────────────────────────────────────
 
+#[must_use]
 pub fn unit_ops() -> Vec<UnitOp> {
-    // Re-walk the catalog so we keep each op's declared payload/response schemas
-    // and query schema; op_specs() alone drops them.
     let mut ops: Vec<UnitOp> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-
     for entry in unit::catalog() {
-        let kind = &entry.kind;
         for vd in &entry.verbs {
-            match vd.verb {
-                Verb::List => {
-                    let name = format!("{kind}.list");
-                    if seen.insert(name.clone()) {
-                        ops.push(UnitOp {
-                            name,
-                            kind: kind.clone(),
-                            verb: Verb::List,
-                            action: None,
-                            description: format!("List {kind} units (search/filter via query)"),
-                            providers: providers_for(kind, Verb::List, None),
-                            mutates: false,
-                            input_schema: list_input_schema(vd.query_schema.as_ref()),
-                            output_schema: schema_value::<unit::ItemsOutcome>(),
-                        });
-                    }
-                }
-                Verb::Detail => {
-                    let name = format!("{kind}.detail");
-                    if seen.insert(name.clone()) {
-                        ops.push(UnitOp {
-                            name,
-                            kind: kind.clone(),
-                            verb: Verb::Detail,
-                            action: None,
-                            description: format!("Inspect one {kind} unit"),
-                            providers: providers_for(kind, Verb::Detail, None),
-                            mutates: false,
-                            input_schema: detail_input_schema(vd.query_schema.as_ref()),
-                            output_schema: schema_value::<unit::ItemOutcome>(),
-                        });
-                    }
-                }
-                Verb::Delete => {
-                    let name = format!("{kind}.delete");
-                    if seen.insert(name.clone()) {
-                        ops.push(UnitOp {
-                            name,
-                            kind: kind.clone(),
-                            verb: Verb::Delete,
-                            action: None,
-                            description: format!("Delete a {kind} unit"),
-                            providers: providers_for(kind, Verb::Delete, None),
-                            mutates: true,
-                            input_schema: delete_input_schema(),
-                            output_schema: schema_value::<unit::ActionOutcome>(),
-                        });
-                    }
-                }
-                Verb::Create | Verb::Update | Verb::Upsert => {
-                    for act in &vd.actions {
-                        let name = format!("{kind}.{}", act.action);
-                        if !seen.insert(name.clone()) {
-                            continue;
-                        }
-                        let providers = providers_for(kind, vd.verb, Some(&act.action));
-                        let payload = act.payload_schema.as_ref().map(schema_to_value);
-                        let response = act.response_schema.as_ref().map(schema_to_value);
-                        let (input_schema, output_schema, desc) = match vd.verb {
-                            Verb::Create => (
-                                create_input_schema(payload.as_ref(), providers.len() > 1),
-                                response.unwrap_or_else(schema_value::<unit::VerbOutcome>),
-                                format!("Create ({}) on a {kind}", act.action),
-                            ),
-                            Verb::Upsert => (
-                                update_input_schema(payload.as_ref()),
-                                response.unwrap_or_else(schema_value::<unit::VerbOutcome>),
-                                format!("Upsert ({}) a {kind} unit by key", act.action),
-                            ),
-                            Verb::List | Verb::Detail | Verb::Update | Verb::Delete => (
-                                update_input_schema(payload.as_ref()),
-                                response.unwrap_or_else(schema_value::<unit::ActionOutcome>),
-                                format!("Update ({}) a {kind} unit", act.action),
-                            ),
-                        };
-                        ops.push(UnitOp {
-                            name,
-                            kind: kind.clone(),
-                            verb: vd.verb,
-                            action: Some(act.action.clone()),
-                            description: desc,
-                            providers,
-                            mutates: true,
-                            input_schema,
-                            output_schema,
-                        });
-                    }
+            for op in ops_for_verb(&entry.kind, vd) {
+                if seen.insert(op.name.clone()) {
+                    ops.push(op);
                 }
             }
         }
     }
     ops.retain(|op| !shadowed(&op.name));
     ops
+}
+
+fn ops_for_verb(kind: &str, vd: &unit::VerbDecl) -> Vec<UnitOp> {
+    match vd.verb {
+        Verb::List => vec![UnitOp {
+            name: format!("{kind}.list"),
+            kind: kind.to_owned(),
+            verb: Verb::List,
+            action: None,
+            description: format!("List {kind} units (search/filter via query)"),
+            providers: providers_for(kind, Verb::List, None),
+            mutates: false,
+            input_schema: list_input_schema(vd.query_schema.as_ref()),
+            output_schema: schema_value::<unit::ItemsOutcome>(),
+        }],
+        Verb::Detail => vec![UnitOp {
+            name: format!("{kind}.detail"),
+            kind: kind.to_owned(),
+            verb: Verb::Detail,
+            action: None,
+            description: format!("Inspect one {kind} unit"),
+            providers: providers_for(kind, Verb::Detail, None),
+            mutates: false,
+            input_schema: detail_input_schema(vd.query_schema.as_ref()),
+            output_schema: schema_value::<unit::ItemOutcome>(),
+        }],
+        Verb::Delete => vec![UnitOp {
+            name: format!("{kind}.delete"),
+            kind: kind.to_owned(),
+            verb: Verb::Delete,
+            action: None,
+            description: format!("Delete a {kind} unit"),
+            providers: providers_for(kind, Verb::Delete, None),
+            mutates: true,
+            input_schema: delete_input_schema(),
+            output_schema: schema_value::<unit::ActionOutcome>(),
+        }],
+        Verb::Create | Verb::Update | Verb::Upsert => vd
+            .actions
+            .iter()
+            .map(|act| action_op(kind, vd.verb, act))
+            .collect(),
+    }
+}
+
+fn action_op(kind: &str, verb: Verb, act: &unit::ActionDecl) -> UnitOp {
+    let providers = providers_for(kind, verb, Some(&act.action));
+    let payload = act.payload_schema.as_ref().map(schema_to_value);
+    let response = act.response_schema.as_ref().map(schema_to_value);
+    let (input_schema, output_schema, description) = match verb {
+        Verb::Create => (
+            create_input_schema(payload.as_ref(), providers.len() > 1),
+            response.unwrap_or_else(schema_value::<unit::VerbOutcome>),
+            format!("Create ({}) on a {kind}", act.action),
+        ),
+        Verb::Upsert => (
+            update_input_schema(payload.as_ref()),
+            response.unwrap_or_else(schema_value::<unit::VerbOutcome>),
+            format!("Upsert ({}) a {kind} unit by key", act.action),
+        ),
+        Verb::List | Verb::Detail | Verb::Update | Verb::Delete => (
+            update_input_schema(payload.as_ref()),
+            response.unwrap_or_else(schema_value::<unit::ActionOutcome>),
+            format!("Update ({}) a {kind} unit", act.action),
+        ),
+    };
+    UnitOp {
+        name: format!("{kind}.{}", act.action),
+        kind: kind.to_owned(),
+        verb,
+        action: Some(act.action.clone()),
+        description,
+        providers,
+        mutates: true,
+        input_schema,
+        output_schema,
+    }
 }
 
 fn providers_for(kind: &str, verb: Verb, action: Option<&str>) -> Vec<String> {
@@ -553,7 +537,7 @@ pub fn unit_cli_commands_from(ops: Vec<UnitOp>) -> Vec<clap::Command> {
                 serde_json::to_string_pretty(&op.input_schema).unwrap_or_default()
             );
             let leaf_cmd = clap::Command::new(leak(leaf))
-                .about(op.description.clone())
+                .about(op.description)
                 .long_about(help)
                 .arg(
                     clap::Arg::new("json")
@@ -593,26 +577,13 @@ async fn run(
 ) -> Result<Value> {
     let outcome = match spec.verb {
         Verb::List => {
-            let mut query: QueryArgs = args
-                .get("query")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|e| anyhow::anyhow!("invalid query: {e}"))?
-                .unwrap_or_default();
-            // Scope the broad list to this op's kind.
+            let mut query = query_arg(args)?;
             query.kind.get_or_insert_with(|| spec.kind.clone());
             unit::dispatch(VerbArgs::List(ListArgs { query })).await?
         }
         Verb::Detail => {
             let id = target_id(&spec, args).await?.id;
-            let query: QueryArgs = args
-                .get("query")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|e| anyhow::anyhow!("invalid query: {e}"))?
-                .unwrap_or_default();
+            let query = query_arg(args)?;
             unit::dispatch(VerbArgs::Detail(DetailArgs { id, query })).await?
         }
         Verb::Delete => {
@@ -625,76 +596,80 @@ async fn run(
         }
         Verb::Update => {
             let id = target_id(&spec, args).await?.id;
-            let payload = args.get("payload").map(ToString::to_string);
-            let action = spec
-                .action
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("update op missing action"))?;
             unit::dispatch(VerbArgs::Update(UpdateArgs {
                 id,
-                action,
-                payload,
+                action: spec_action(&spec, "update")?,
+                payload: payload_arg(args),
                 caller,
             }))
             .await?
         }
         Verb::Upsert => {
             let id = target_id(&spec, args).await?.id;
-            let payload = args.get("payload").map(ToString::to_string);
-            let action = spec
-                .action
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("upsert op missing action"))?;
             unit::dispatch(VerbArgs::Upsert(UpsertArgs {
                 id,
-                action,
-                payload,
+                action: spec_action(&spec, "upsert")?,
+                payload: payload_arg(args),
                 caller,
             }))
             .await?
         }
         Verb::Create => {
-            let payload = args.get("payload").map(ToString::to_string);
-            let action = spec
-                .action
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("create op missing action"))?;
             let call = CreateArgs {
-                action,
-                payload,
+                action: spec_action(&spec, "create")?,
+                payload: payload_arg(args),
                 caller,
             };
-            // Pick the provider: explicit `provider`, else the sole declarer.
-            let provider = args
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .map(str::to_owned)
-                .or_else(|| {
-                    if spec.providers.len() == 1 {
-                        spec.providers.first().cloned()
-                    } else {
-                        None
-                    }
-                })
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "'{}' is exposed by multiple providers {:?}; set \"provider\"",
-                        spec.name,
-                        spec.providers
-                    )
-                })?;
+            let provider = pick_provider(&spec, args)?;
             unit::dispatch_to(&provider, VerbArgs::Create(call)).await?
         }
     };
-    // Unwrap the VerbOutcome envelope to its inner value so the response matches
-    // the op's declared output schema (ItemsOutcome / ItemOutcome / ActionOutcome)
-    // rather than the internal `{outcome, value}` tagged form.
     let value = match outcome {
         unit::VerbOutcome::Items(i) => serde_json::to_value(i),
         unit::VerbOutcome::Item(i) => serde_json::to_value(i),
         unit::VerbOutcome::Action(a) => serde_json::to_value(a),
     };
     value.map_err(|e| anyhow::anyhow!("encode outcome: {e}"))
+}
+
+fn query_arg(args: &Value) -> Result<QueryArgs> {
+    Ok(args
+        .get("query")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("invalid query: {e}"))?
+        .unwrap_or_default())
+}
+
+fn payload_arg(args: &Value) -> Option<String> {
+    args.get("payload").map(ToString::to_string)
+}
+
+fn spec_action(spec: &OpSpec, verb: &str) -> Result<String> {
+    spec.action
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("{verb} op missing action"))
+}
+
+fn pick_provider(spec: &OpSpec, args: &Value) -> Result<String> {
+    args.get("provider")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            if spec.providers.len() == 1 {
+                spec.providers.first().cloned()
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "'{}' is exposed by multiple providers {:?}; set \"provider\"",
+                spec.name,
+                spec.providers
+            )
+        })
 }
 
 struct Target {
@@ -1062,7 +1037,10 @@ pub(crate) mod tests {
             assert!(crate::tool_roles::is_data_mutation(&tool), "{tool}");
             for role in ["member", "read", "viewer", ""] {
                 assert!(
-                    !crate::tool_roles::authorize(role, false, "admin", true),
+                    !crate::tool_roles::authorize(
+                        crate::tool_roles::CallerGrant::new(role, false),
+                        crate::tool_roles::ToolRequirement::new("admin", true),
+                    ),
                     "{role} must be refused {tool}"
                 );
             }
@@ -1538,7 +1516,7 @@ pub(crate) mod tests {
                     VerbArgs::List(_) if fail => anyhow::bail!("secret backend detail"),
                     VerbArgs::List(l) => {
                         let total = units.len();
-                        let from = l.query.offset.unwrap_or(0) as usize;
+                        let from = usize::try_from(l.query.offset.unwrap_or(0)).unwrap();
                         let take = page.unwrap_or(total);
                         VerbOutcome::Items(ItemsOutcome {
                             items: units
@@ -1547,7 +1525,7 @@ pub(crate) mod tests {
                                 .take(take)
                                 .map(|id| ItemOutcome::new(id, "{}".into()))
                                 .collect(),
-                            total: page.map(|_| total as u64),
+                            total: page.map(|_| u64::try_from(total).unwrap()),
                         })
                     }
                     VerbArgs::Detail(d) => VerbOutcome::Item(ItemOutcome::new(d.id, "{}".into())),

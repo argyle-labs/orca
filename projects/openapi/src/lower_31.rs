@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use serde_json::value::Value;
+use std::io::Write;
 
 #[derive(Debug, Default, Clone)]
 pub struct Lowering {
@@ -24,33 +25,44 @@ pub struct Lowering {
 }
 
 impl Lowering {
-    /// Emit `cargo:warning=` lines so each lowering appears in the build log.
-    /// Intended for use from a consumer's build.rs.
-    pub fn emit_cargo_warnings(&self, tag: &str) {
+    pub fn emit_cargo_warnings(&self, tag: &str, out: &mut impl Write) -> std::io::Result<()> {
         for ptr in &self.nullable_type_arrays {
-            println!(
+            writeln!(
+                out,
                 "cargo:warning={tag}: lowered nullable type array at {ptr} -> type + nullable"
-            );
+            )?;
         }
         for (ptr, dropped) in &self.examples_to_example {
-            println!(
+            writeln!(
+                out,
                 "cargo:warning={tag}: lowered schema examples[] at {ptr} -> example (dropped {dropped} extra value(s))"
-            );
+            )?;
         }
         for (ptr, kw) in &self.numeric_exclusive {
-            println!(
+            writeln!(
+                out,
                 "cargo:warning={tag}: lowered numeric {kw} at {ptr} -> minimum/maximum + boolean form"
-            );
+            )?;
         }
         for ptr in &self.const_to_enum {
-            println!("cargo:warning={tag}: lowered const at {ptr} -> single-value enum");
+            writeln!(
+                out,
+                "cargo:warning={tag}: lowered const at {ptr} -> single-value enum"
+            )?;
         }
         for ptr in &self.dropped_schema_keyword {
-            println!("cargo:warning={tag}: dropped $schema keyword at {ptr} (forbidden in 3.0)");
+            writeln!(
+                out,
+                "cargo:warning={tag}: dropped $schema keyword at {ptr} (forbidden in 3.0)"
+            )?;
         }
         for (ptr, kw) in &self.dropped_content_keywords {
-            println!("cargo:warning={tag}: dropped {kw} at {ptr} (progenitor ignores it)");
+            writeln!(
+                out,
+                "cargo:warning={tag}: dropped {kw} at {ptr} (progenitor ignores it)"
+            )?;
         }
+        Ok(())
     }
 }
 
@@ -111,15 +123,25 @@ fn walk(value: &mut Value, pointer: &str, report: &mut Lowering) -> Result<()> {
     Ok(())
 }
 
-/// Apply the schema-level lowering rules to a single object node. Only
-/// schema-specific keywords are touched; the same object's non-schema
-/// children are handled by [`walk`]. Errors on unsupported 3.1 constructs.
+type JsonMap = serde_json::Map<String, Value>;
+
 fn lower_schema_object(value: &mut Value, pointer: &str, report: &mut Lowering) -> Result<()> {
     let Some(map) = value.as_object_mut() else {
         return Ok(());
     };
+    reject_unlowerable(map, pointer)?;
+    drop_unsupported_keywords(map, pointer, report);
+    lower_type_array(map, pointer, report)?;
+    lower_exclusive_bounds(map, pointer, report);
+    if let Some(c) = map.remove("const") {
+        map.insert("enum".into(), Value::Array(vec![c]));
+        report.const_to_enum.push(ptr_or_root(pointer));
+    }
+    lower_examples_array(map, pointer, report);
+    Ok(())
+}
 
-    // --- error constructs: no faithful 3.0 lowering exists ---
+fn reject_unlowerable(map: &JsonMap, pointer: &str) -> Result<()> {
     for kw in [
         "prefixItems",
         "if",
@@ -134,13 +156,13 @@ fn lower_schema_object(value: &mut Value, pointer: &str, report: &mut Lowering) 
             );
         }
     }
+    Ok(())
+}
 
-    // --- $schema: forbidden in 3.0, drop it ---
+fn drop_unsupported_keywords(map: &mut JsonMap, pointer: &str, report: &mut Lowering) {
     if map.remove("$schema").is_some() {
         report.dropped_schema_keyword.push(ptr_or_root(pointer));
     }
-
-    // --- contentMediaType / contentEncoding: progenitor ignores, drop ---
     for kw in ["contentMediaType", "contentEncoding"] {
         if map.remove(kw).is_some() {
             report
@@ -148,37 +170,41 @@ fn lower_schema_object(value: &mut Value, pointer: &str, report: &mut Lowering) 
                 .push((ptr_or_root(pointer), kw.to_owned()));
         }
     }
+}
 
-    // --- nullable type array: ["string","null"] -> "string" + nullable ---
-    if let Some(Value::Array(types)) = map.get("type") {
-        let has_null = types.iter().any(|t| t.as_str() == Some("null"));
-        let non_null: Vec<&Value> = types
-            .iter()
-            .filter(|t| t.as_str() != Some("null"))
-            .collect();
-        if has_null && non_null.len() == 1 {
-            let kept = non_null[0].clone();
+fn lower_type_array(map: &mut JsonMap, pointer: &str, report: &mut Lowering) -> Result<()> {
+    let Some(Value::Array(types)) = map.get("type") else {
+        return Ok(());
+    };
+    let has_null = types.iter().any(|t| t.as_str() == Some("null"));
+    let non_null: Vec<&Value> = types
+        .iter()
+        .filter(|t| t.as_str() != Some("null"))
+        .collect();
+    match (non_null.as_slice(), has_null) {
+        ([only], true) => {
+            let kept = (*only).clone();
             map.insert("type".into(), kept);
             map.insert("nullable".into(), Value::Bool(true));
             report.nullable_type_arrays.push(ptr_or_root(pointer));
-        } else if has_null {
-            bail!(
-                "openapi: cannot lower 3.1 -> 3.0: multi-type union `type` array at {pointer} (3.0 cannot express a union of {} non-null types)",
-                non_null.len()
-            );
-        } else if types.len() > 1 {
-            bail!(
-                "openapi: cannot lower 3.1 -> 3.0: multi-type `type` array at {pointer} (3.0 allows only a single type)"
-            );
-        } else if types.len() == 1 {
-            // A single-element array without "null" is unusual but harmless;
-            // collapse it so openapiv3 accepts it.
-            let kept = types[0].clone();
+        }
+        (_, true) => bail!(
+            "openapi: cannot lower 3.1 -> 3.0: multi-type union `type` array at {pointer} (3.0 cannot express a union of {} non-null types)",
+            non_null.len()
+        ),
+        ([only], false) => {
+            let kept = (*only).clone();
             map.insert("type".into(), kept);
         }
+        ([], false) => {}
+        (_, false) => bail!(
+            "openapi: cannot lower 3.1 -> 3.0: multi-type `type` array at {pointer} (3.0 allows only a single type)"
+        ),
     }
+    Ok(())
+}
 
-    // --- numeric exclusiveMinimum/Maximum -> minimum/maximum + boolean ---
+fn lower_exclusive_bounds(map: &mut JsonMap, pointer: &str, report: &mut Lowering) {
     for (excl, bound) in [
         ("exclusiveMinimum", "minimum"),
         ("exclusiveMaximum", "maximum"),
@@ -194,32 +220,24 @@ fn lower_schema_object(value: &mut Value, pointer: &str, report: &mut Lowering) 
                 .push((ptr_or_root(pointer), excl.to_owned()));
         }
     }
+}
 
-    // --- const X -> enum [X] ---
-    if let Some(c) = map.remove("const") {
-        map.insert("enum".into(), Value::Array(vec![c]));
-        report.const_to_enum.push(ptr_or_root(pointer));
-    }
-
-    // --- schema-level examples ARRAY (3.1) -> example (3.0) ---
-    // The map form (`examples: { name: {...} }`) on media-type/parameter
-    // objects is valid 3.0 — leave it. Only the array form is 3.1-only.
-    if let Some(Value::Array(arr)) = map.get("examples") {
-        if let Some(first) = arr.first().cloned() {
-            let dropped = arr.len().saturating_sub(1);
-            map.remove("examples");
+fn lower_examples_array(map: &mut JsonMap, pointer: &str, report: &mut Lowering) {
+    let Some(Value::Array(arr)) = map.get("examples") else {
+        return;
+    };
+    let first = arr.first().cloned();
+    let dropped = arr.len().saturating_sub(1);
+    map.remove("examples");
+    match first {
+        Some(first) => {
             map.insert("example".into(), first);
             report
                 .examples_to_example
                 .push((ptr_or_root(pointer), dropped));
-        } else {
-            // Empty examples array — just drop it.
-            map.remove("examples");
-            report.examples_to_example.push((ptr_or_root(pointer), 0));
         }
+        None => report.examples_to_example.push((ptr_or_root(pointer), 0)),
     }
-
-    Ok(())
 }
 
 fn ptr_or_root(pointer: &str) -> String {
@@ -240,7 +258,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn base(schemas: Value) -> Value {
+    fn base(schemas: &Value) -> Value {
         json!({
             "openapi": "3.1.0",
             "info": { "title": "t", "version": "0" },
@@ -260,14 +278,14 @@ mod tests {
 
     #[test]
     fn lower_sets_openapi_version() {
-        let mut v = base(json!({}));
+        let mut v = base(&json!({}));
         lower_to_30(&mut v).unwrap();
         assert_eq!(v["openapi"], json!("3.0.3"));
     }
 
     #[test]
     fn nullable_type_array_two_types() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": ["string", "null"] }
         }));
         let r = lower_to_30(&mut v).unwrap();
@@ -279,7 +297,7 @@ mod tests {
 
     #[test]
     fn nullable_type_array_null_first() {
-        let mut v = base(json!({ "A": { "type": ["null", "integer"] } }));
+        let mut v = base(&json!({ "A": { "type": ["null", "integer"] } }));
         lower_to_30(&mut v).unwrap();
         assert_eq!(v["components"]["schemas"]["A"]["type"], json!("integer"));
         assert_eq!(v["components"]["schemas"]["A"]["nullable"], json!(true));
@@ -287,7 +305,7 @@ mod tests {
 
     #[test]
     fn nullable_type_array_error_on_three_types() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": ["string", "integer", "null"] }
         }));
         let err = lower_to_30(&mut v).unwrap_err().to_string();
@@ -297,7 +315,7 @@ mod tests {
 
     #[test]
     fn type_array_error_on_multiple_without_null() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": ["string", "integer"] }
         }));
         let err = lower_to_30(&mut v).unwrap_err().to_string();
@@ -306,14 +324,14 @@ mod tests {
 
     #[test]
     fn single_element_type_array_collapses() {
-        let mut v = base(json!({ "A": { "type": ["string"] } }));
+        let mut v = base(&json!({ "A": { "type": ["string"] } }));
         lower_to_30(&mut v).unwrap();
         assert_eq!(v["components"]["schemas"]["A"]["type"], json!("string"));
     }
 
     #[test]
     fn examples_array_to_example() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": "string", "examples": ["a", "b", "c"] }
         }));
         let r = lower_to_30(&mut v).unwrap();
@@ -359,7 +377,7 @@ mod tests {
 
     #[test]
     fn numeric_exclusive_minimum_to_minimum_plus_bool() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": "integer", "exclusiveMinimum": 0, "exclusiveMaximum": 10 }
         }));
         let r = lower_to_30(&mut v).unwrap();
@@ -373,7 +391,7 @@ mod tests {
 
     #[test]
     fn boolean_exclusive_minimum_left_alone() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": "integer", "minimum": 0, "exclusiveMinimum": true }
         }));
         let r = lower_to_30(&mut v).unwrap();
@@ -385,7 +403,7 @@ mod tests {
 
     #[test]
     fn const_to_enum() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "const": "fixed" }
         }));
         let r = lower_to_30(&mut v).unwrap();
@@ -396,7 +414,7 @@ mod tests {
 
     #[test]
     fn schema_keyword_dropped() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string" }
         }));
         let r = lower_to_30(&mut v).unwrap();
@@ -406,7 +424,7 @@ mod tests {
 
     #[test]
     fn content_keywords_dropped() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": "string", "contentMediaType": "image/png", "contentEncoding": "base64" }
         }));
         let r = lower_to_30(&mut v).unwrap();
@@ -418,7 +436,7 @@ mod tests {
 
     #[test]
     fn prefix_items_errors() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": "array", "prefixItems": [{ "type": "string" }] }
         }));
         let err = lower_to_30(&mut v).unwrap_err().to_string();
@@ -428,7 +446,7 @@ mod tests {
 
     #[test]
     fn if_then_else_errors() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "if": { "type": "string" }, "then": { "minLength": 1 } }
         }));
         let err = lower_to_30(&mut v).unwrap_err().to_string();
@@ -438,7 +456,7 @@ mod tests {
 
     #[test]
     fn unevaluated_properties_errors() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": "object", "unevaluatedProperties": false }
         }));
         let err = lower_to_30(&mut v).unwrap_err().to_string();
@@ -460,7 +478,7 @@ mod tests {
     #[test]
     fn lowers_nested_schemas_recursively() {
         // Exercise items, properties, additionalProperties, allOf/anyOf.
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": {
                 "type": "object",
                 "properties": {
@@ -494,7 +512,7 @@ mod tests {
     fn idempotent_after_lowering() {
         // After one lowering, the result is 3.0-shaped; running again finds
         // nothing to change (and the version gate would skip it in practice).
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "A": { "type": ["string", "null"], "examples": ["x"] }
         }));
         lower_to_30(&mut v).unwrap();
@@ -508,7 +526,7 @@ mod tests {
 
     #[test]
     fn lowered_spec_deserializes_into_openapiv3() {
-        let mut v = base(json!({
+        let mut v = base(&json!({
             "Thing": {
                 "type": "object",
                 "properties": {
@@ -537,6 +555,8 @@ mod tests {
                 "contentEncoding".into(),
             )],
         };
-        r.emit_cargo_warnings("test");
+        let mut out = Vec::new();
+        r.emit_cargo_warnings("test", &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 6);
     }
 }

@@ -63,10 +63,6 @@ impl ErrorKind {
     }
 }
 
-/// Universal orca error. Constructors auto-emit `tracing::error!` so every
-/// failure is captured at first construction. Re-throwing via `?` does NOT
-/// re-log — From<anyhow::Error> logs once on conversion, then subsequent
-/// propagation is silent.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OrcaError {
     pub kind: ErrorKind,
@@ -113,6 +109,7 @@ impl OrcaError {
             .with_remediation(remediation)
     }
 
+    #[must_use]
     pub fn with_remediation(
         mut self,
         remediation: impl Into<crate::remediation::Remediation>,
@@ -124,11 +121,13 @@ impl OrcaError {
     /// Attach a stable machine-readable code. Use for cross-language
     /// clients that need to branch on specific failures (e.g. show a
     /// "set up 1Password" button when `secrets.backend_missing` returns).
+    #[must_use]
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
         self
     }
 
+    #[must_use]
     pub fn with_context(mut self, context: impl Into<String>) -> Self {
         self.context = Some(context.into());
         self
@@ -181,23 +180,35 @@ impl From<anyhow::Error> for OrcaError {
     }
 }
 
+const IO_ERROR_KINDS: &[(std::io::ErrorKind, ErrorKind)] = &[
+    (std::io::ErrorKind::NotFound, ErrorKind::NotFound),
+    (std::io::ErrorKind::PermissionDenied, ErrorKind::Forbidden),
+    (std::io::ErrorKind::TimedOut, ErrorKind::Timeout),
+    (
+        std::io::ErrorKind::ConnectionRefused,
+        ErrorKind::Unavailable,
+    ),
+    (std::io::ErrorKind::ConnectionReset, ErrorKind::Unavailable),
+    (
+        std::io::ErrorKind::ConnectionAborted,
+        ErrorKind::Unavailable,
+    ),
+    (std::io::ErrorKind::HostUnreachable, ErrorKind::Unavailable),
+    (
+        std::io::ErrorKind::NetworkUnreachable,
+        ErrorKind::Unavailable,
+    ),
+    (std::io::ErrorKind::InvalidInput, ErrorKind::Invalid),
+    (std::io::ErrorKind::InvalidData, ErrorKind::Invalid),
+    (std::io::ErrorKind::AlreadyExists, ErrorKind::Conflict),
+];
+
 impl From<std::io::Error> for OrcaError {
     fn from(e: std::io::Error) -> Self {
-        let kind = match e.kind() {
-            std::io::ErrorKind::NotFound => ErrorKind::NotFound,
-            std::io::ErrorKind::PermissionDenied => ErrorKind::Forbidden,
-            std::io::ErrorKind::TimedOut => ErrorKind::Timeout,
-            std::io::ErrorKind::ConnectionRefused
-            | std::io::ErrorKind::ConnectionReset
-            | std::io::ErrorKind::ConnectionAborted
-            | std::io::ErrorKind::HostUnreachable
-            | std::io::ErrorKind::NetworkUnreachable => ErrorKind::Unavailable,
-            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData => {
-                ErrorKind::Invalid
-            }
-            std::io::ErrorKind::AlreadyExists => ErrorKind::Conflict,
-            _ => ErrorKind::Internal,
-        };
+        let kind = IO_ERROR_KINDS
+            .iter()
+            .find(|(io, _)| *io == e.kind())
+            .map_or(ErrorKind::Internal, |&(_, kind)| kind);
         Self::new(kind, e.to_string())
     }
 }
@@ -301,30 +312,8 @@ mod tests {
 
     #[test]
     fn io_error_kind_mapping_covers_each_branch() {
-        let cases: &[(std::io::ErrorKind, ErrorKind)] = &[
-            (std::io::ErrorKind::NotFound, ErrorKind::NotFound),
-            (std::io::ErrorKind::PermissionDenied, ErrorKind::Forbidden),
-            (std::io::ErrorKind::TimedOut, ErrorKind::Timeout),
-            (
-                std::io::ErrorKind::ConnectionRefused,
-                ErrorKind::Unavailable,
-            ),
-            (std::io::ErrorKind::ConnectionReset, ErrorKind::Unavailable),
-            (
-                std::io::ErrorKind::ConnectionAborted,
-                ErrorKind::Unavailable,
-            ),
-            (std::io::ErrorKind::HostUnreachable, ErrorKind::Unavailable),
-            (
-                std::io::ErrorKind::NetworkUnreachable,
-                ErrorKind::Unavailable,
-            ),
-            (std::io::ErrorKind::InvalidInput, ErrorKind::Invalid),
-            (std::io::ErrorKind::InvalidData, ErrorKind::Invalid),
-            (std::io::ErrorKind::AlreadyExists, ErrorKind::Conflict),
-            (std::io::ErrorKind::WriteZero, ErrorKind::Internal),
-        ];
-        for (io_kind, expected) in cases {
+        let unmapped = [(std::io::ErrorKind::WriteZero, ErrorKind::Internal)];
+        for (io_kind, expected) in IO_ERROR_KINDS.iter().chain(&unmapped) {
             let io = std::io::Error::new(*io_kind, "x");
             let e: OrcaError = io.into();
             assert_eq!(e.kind, *expected, "{io_kind:?}");

@@ -9,10 +9,6 @@ use utoipa_axum::routes;
 use super::auth_routes;
 use ::mcp::client::McpPool;
 
-/// Static OpenAPI doc skeleton — info + tags. Paths are injected at
-/// `orca_spec_json()` time from every `#[orca_tool]` registration.
-/// Auth routes are still hand-written (sessions/cookies) so they
-/// remain on the static router via `routes!()`.
 #[derive(Debug, Clone, Copy, OpenApi)]
 #[openapi(
     info(
@@ -75,11 +71,16 @@ fn orca_spec_json_with(plugin_tool_defs: &[serde_json::Value]) -> serde_json::Va
     dispatch::openapi::inject_unit_paths(&mut value);
     dispatch::openapi::inject_plugin_tool_paths(&mut value, plugin_tool_defs);
     dispatch::openapi::replace_boolean_schemas(&mut value);
-    value["x-orca"] = serde_json::json!({
-        "repo": "orca",
-        "project": "orca",
-        "source": "live"
-    });
+    if let Some(doc) = value.as_object_mut() {
+        doc.insert(
+            "x-orca".to_owned(),
+            serde_json::json!({
+                "repo": "orca",
+                "project": "orca",
+                "source": "live"
+            }),
+        );
+    }
     value
 }
 
@@ -256,11 +257,11 @@ mod tests {
         dispatch::tool_roles::install_plugin_tools([
             (
                 "filtgizmo.read.get".to_owned(),
-                PluginToolPolicy::from_manifest(ToolRole::Read, false, false),
+                PluginToolPolicy::from_manifest(ToolRole::Read),
             ),
             (
                 "filtsecret.vault.get".to_owned(),
-                PluginToolPolicy::from_manifest(ToolRole::Admin, false, false),
+                PluginToolPolicy::from_manifest(ToolRole::Admin),
             ),
         ]);
         spec

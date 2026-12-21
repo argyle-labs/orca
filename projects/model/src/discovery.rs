@@ -261,7 +261,7 @@ pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
     {
         for p in providers.into_iter().filter(|p| p.enabled) {
             if !endpoints.iter().any(|(_, u)| u == &p.url) {
-                endpoints.push((p.kind.clone(), p.url.clone()));
+                endpoints.push((p.kind, p.url));
             }
         }
     }

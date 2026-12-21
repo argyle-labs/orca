@@ -1,10 +1,9 @@
 //! Every UUID-typed id argument refuses a non-id at dispatch (#783).
-//!
-//! The schema walk in `id_args.rs` is only a promise; this proves the parse
-//! behind it. Kept as the only test in its binary because it points the
-//! process env at a throwaway home.
 
-#![allow(clippy::disallowed_types)] // walks the registry's own dynamic JSON schemas
+#![expect(
+    clippy::disallowed_types,
+    reason = "walks the registry's own dynamic JSON schemas"
+)]
 
 use inventory_tests::{is_id_name, is_uuid_typed};
 use serde_json::Value;
@@ -41,8 +40,15 @@ use system_storage as _;
 fn uuid_id_props() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for tool in dispatch::mcp_definitions() {
-        let name = tool["name"].as_str().unwrap_or_default().to_owned();
-        if let Some(Value::Object(props)) = tool["inputSchema"].get("properties") {
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if let Some(Value::Object(props)) = tool
+            .get("inputSchema")
+            .and_then(|schema| schema.get("properties"))
+        {
             for (prop, schema) in props {
                 if is_id_name(prop) && is_uuid_typed(schema) {
                     out.push((name.clone(), prop.clone()));
@@ -58,16 +64,10 @@ fn uuid_id_props() -> Vec<(String, String)> {
 /// same dispatch path REST and MCP take, with the error naming the argument.
 #[tokio::test]
 async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
-    // Config::load reads the home dir; it must be a throwaway, never the
-    // operator's.
     let home = tempfile::tempdir().expect("tempdir");
-    // SAFETY: the only test in this binary, and set before any thread reads
-    // the env.
-    unsafe {
-        std::env::set_var("ORCA_HOME", home.path());
-        std::env::set_var("HOME", home.path());
-        std::env::set_var("ORCA_DB_PATH", home.path().join("orca.db"));
-    }
+    utils::env::testing::set("ORCA_HOME", home.path());
+    utils::env::testing::set("HOME", home.path());
+    utils::env::testing::set("ORCA_DB_PATH", home.path().join("orca.db"));
     let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
     let mut ctx = contract::ToolCtx::new(cfg);
     ctx.set_second_factor(true);

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Window in which failures accumulate. Older entries are pruned on each call.
@@ -32,15 +32,15 @@ impl Bucket {
 
 #[derive(Default)]
 struct State {
-    by_ip_user: HashMap<(String, String), Bucket>,
-    by_ip: HashMap<String, Bucket>,
-    by_user: HashMap<String, Bucket>,
+    ip_user: HashMap<(String, String), Bucket>,
+    ip: HashMap<String, Bucket>,
+    user: HashMap<String, Bucket>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    let mut guard = STATE.lock().expect("auth_throttle mutex poisoned");
+    let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let out = f(guard.get_or_insert_with(State::default));
     drop(guard);
     out
@@ -59,18 +59,18 @@ pub(crate) fn check_at(ip: &str, username: &str, now: Instant) -> CheckOutcome {
     let user_key = username.to_lowercase();
     with_state(|s| {
         let ip_user = s
-            .by_ip_user
+            .ip_user
             .entry((ip.to_owned(), user_key.clone()))
             .or_default()
             .count(now);
-        let ip_only = s.by_ip.entry(ip.to_owned()).or_default().count(now);
-        let user_only = s.by_user.entry(user_key.clone()).or_default().count(now);
+        let ip_only = s.ip.entry(ip.to_owned()).or_default().count(now);
+        let user_only = s.user.entry(user_key.clone()).or_default().count(now);
         // Pruning during count() drains expired entries but leaves empty
         // buckets in the map. Scanners that hit many (ip, username) pairs
         // would otherwise accumulate permanent empty entries.
-        s.by_ip_user.retain(|_, b| !b.failures.is_empty());
-        s.by_ip.retain(|_, b| !b.failures.is_empty());
-        s.by_user.retain(|_, b| !b.failures.is_empty());
+        s.ip_user.retain(|_, b| !b.failures.is_empty());
+        s.ip.retain(|_, b| !b.failures.is_empty());
+        s.user.retain(|_, b| !b.failures.is_empty());
         let worst = ip_user.max(ip_only).max(user_only);
         if worst >= MAX_FAILURES {
             CheckOutcome::Throttled {
@@ -90,15 +90,12 @@ pub fn check(ip: &str, username: &str) -> CheckOutcome {
 pub(crate) fn record_failure_at(ip: &str, username: &str, now: Instant) {
     let user_key = username.to_lowercase();
     with_state(|s| {
-        s.by_ip_user
+        s.ip_user
             .entry((ip.to_owned(), user_key.clone()))
             .or_default()
             .record_failure(now);
-        s.by_ip
-            .entry(ip.to_owned())
-            .or_default()
-            .record_failure(now);
-        s.by_user.entry(user_key).or_default().record_failure(now);
+        s.ip.entry(ip.to_owned()).or_default().record_failure(now);
+        s.user.entry(user_key).or_default().record_failure(now);
     });
 }
 
@@ -109,18 +106,18 @@ pub fn record_failure(ip: &str, username: &str) {
 pub fn record_success(ip: &str, username: &str) {
     let user_key = username.to_lowercase();
     with_state(|s| {
-        s.by_ip_user.remove(&(ip.to_owned(), user_key.clone()));
-        s.by_ip.remove(ip);
-        s.by_user.remove(&user_key);
+        s.ip_user.remove(&(ip.to_owned(), user_key.clone()));
+        s.ip.remove(ip);
+        s.user.remove(&user_key);
     });
 }
 
 #[cfg(test)]
 pub(crate) fn reset_for_tests() {
     with_state(|s| {
-        s.by_ip_user.clear();
-        s.by_ip.clear();
-        s.by_user.clear();
+        s.ip_user.clear();
+        s.ip.clear();
+        s.user.clear();
     });
 }
 
@@ -164,9 +161,7 @@ impl InviteState {
 static INVITES: Mutex<Option<InviteState>> = Mutex::new(None);
 
 fn with_invites<R>(f: impl FnOnce(&mut InviteState) -> R) -> R {
-    let mut guard = INVITES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = INVITES.lock().unwrap_or_else(PoisonError::into_inner);
     f(guard.get_or_insert_with(InviteState::default))
 }
 

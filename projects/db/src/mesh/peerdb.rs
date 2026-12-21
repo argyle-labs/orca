@@ -26,17 +26,27 @@ pub struct DiscoveryRow {
     pub last_seen_at: i64,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn upsert_discovery(
-    conn: &Connection,
-    pubkey_fp: &str,
-    peer_id: Option<&str>,
-    hostname: &str,
-    addr: &str,
-    port: u16,
-    state: &str,
-    can_invite: bool,
-) -> Result<()> {
+#[derive(Debug, Clone, Copy)]
+pub struct DiscoveredPeer<'a> {
+    pub pubkey_fp: &'a str,
+    pub peer_id: Option<&'a str>,
+    pub hostname: &'a str,
+    pub addr: &'a str,
+    pub port: u16,
+    pub state: &'a str,
+    pub can_invite: bool,
+}
+
+pub fn upsert_discovery(conn: &Connection, peer: DiscoveredPeer<'_>) -> Result<()> {
+    let DiscoveredPeer {
+        pubkey_fp,
+        peer_id,
+        hostname,
+        addr,
+        port,
+        state,
+        can_invite,
+    } = peer;
     let now = now_secs();
     // Evict stale rows for the same hostname carrying a different fp. A peer
     // that regenerates its bootstrap key (daemon reinstall, key rotation,
@@ -102,7 +112,7 @@ pub fn list_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
             peer_id: r.get(1)?,
             hostname: r.get(2)?,
             addr: r.get(3)?,
-            port: r.get::<_, i64>(4)? as u16,
+            port: u16::try_from(r.get::<_, i64>(4)?).unwrap_or_default(),
             state: r.get(5)?,
             can_invite: r.get::<_, i64>(6)? != 0,
             first_seen_at: r.get(7)?,
@@ -159,23 +169,57 @@ fn split_addrs(csv: &str) -> Vec<String> {
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn insert_pending_offer(
-    conn: &Connection,
-    offer_id: &str,
-    direction: &str,
-    peer_pubkey_fp: &str,
-    peer_hostname: &str,
-    peer_addr: &str,
-    peer_port: u16,
-    code_hash: &str,
-    mesh_ca_cert_pem: Option<&str>,
-    inviter_peer_id: Option<&str>,
-    mesh_id: Option<&str>,
-    ttl_secs: i64,
-    code_plain: Option<&str>,
-    candidate_addrs: &[String],
-) -> Result<()> {
+#[derive(Clone, Copy)]
+pub struct NewPendingOffer<'a> {
+    pub offer_id: &'a str,
+    pub direction: &'a str,
+    pub peer_pubkey_fp: &'a str,
+    pub peer_hostname: &'a str,
+    pub peer_addr: &'a str,
+    pub peer_port: u16,
+    pub code_hash: &'a str,
+    pub mesh_ca_cert_pem: Option<&'a str>,
+    pub inviter_peer_id: Option<&'a str>,
+    pub mesh_id: Option<&'a str>,
+    pub ttl_secs: i64,
+    pub code_plain: Option<&'a str>,
+    pub candidate_addrs: &'a [String],
+}
+
+impl std::fmt::Debug for NewPendingOffer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewPendingOffer")
+            .field("offer_id", &self.offer_id)
+            .field("direction", &self.direction)
+            .field("peer_pubkey_fp", &self.peer_pubkey_fp)
+            .field("peer_hostname", &self.peer_hostname)
+            .field("peer_addr", &self.peer_addr)
+            .field("peer_port", &self.peer_port)
+            .field("inviter_peer_id", &self.inviter_peer_id)
+            .field("mesh_id", &self.mesh_id)
+            .field("ttl_secs", &self.ttl_secs)
+            .field("code_plain", &self.code_plain.map(|_| "<redacted>"))
+            .field("candidate_addrs", &self.candidate_addrs)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn insert_pending_offer(conn: &Connection, offer: NewPendingOffer<'_>) -> Result<()> {
+    let NewPendingOffer {
+        offer_id,
+        direction,
+        peer_pubkey_fp,
+        peer_hostname,
+        peer_addr,
+        peer_port,
+        code_hash,
+        mesh_ca_cert_pem,
+        inviter_peer_id,
+        mesh_id,
+        ttl_secs,
+        code_plain,
+        candidate_addrs,
+    } = offer;
     let now = now_secs();
     conn.execute(
         "INSERT INTO mesh_pending_offers
@@ -203,6 +247,30 @@ pub fn insert_pending_offer(
     Ok(())
 }
 
+impl PendingOffer {
+    fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            offer_id: r.get(0)?,
+            direction: r.get(1)?,
+            peer_pubkey_fp: r.get(2)?,
+            peer_hostname: r.get(3)?,
+            peer_addr: r.get(4)?,
+            peer_port: u16::try_from(r.get::<_, i64>(5)?).unwrap_or_default(),
+            code_hash: r.get(6)?,
+            mesh_ca_cert_pem: r.get(7)?,
+            inviter_peer_id: r.get(8)?,
+            mesh_id: r.get(9)?,
+            expires_at: r.get(10)?,
+            created_at: r.get(11)?,
+            code_plain: r.get(12).unwrap_or(None),
+            candidate_addrs: r
+                .get::<_, String>(13)
+                .map(|s| split_addrs(&s))
+                .unwrap_or_default(),
+        })
+    }
+}
+
 pub fn list_pending_offers(conn: &Connection, direction: &str) -> Result<Vec<PendingOffer>> {
     let now = now_secs();
     let mut stmt = conn.prepare(
@@ -213,24 +281,7 @@ pub fn list_pending_offers(conn: &Connection, direction: &str) -> Result<Vec<Pen
          WHERE direction = ? AND expires_at >= ?
          ORDER BY created_at DESC",
     )?;
-    let rows = stmt.query_map(params![direction, now], |r| {
-        Ok(PendingOffer {
-            offer_id: r.get(0)?,
-            direction: r.get(1)?,
-            peer_pubkey_fp: r.get(2)?,
-            peer_hostname: r.get(3)?,
-            peer_addr: r.get(4)?,
-            peer_port: r.get::<_, i64>(5)? as u16,
-            code_hash: r.get(6)?,
-            mesh_ca_cert_pem: r.get(7)?,
-            inviter_peer_id: r.get(8)?,
-            mesh_id: r.get(9)?,
-            expires_at: r.get(10)?,
-            created_at: r.get(11)?,
-            code_plain: r.get(12)?,
-            candidate_addrs: split_addrs(&r.get::<_, String>(13)?),
-        })
-    })?;
+    let rows = stmt.query_map(params![direction, now], PendingOffer::from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
 }
@@ -248,24 +299,7 @@ pub fn find_pending_offer_by_code_any_expiry(
              FROM mesh_pending_offers
              WHERE direction = 'in' AND code_hash = ?",
             params![code_hash],
-            |r| {
-                Ok(PendingOffer {
-                    offer_id: r.get(0)?,
-                    direction: r.get(1)?,
-                    peer_pubkey_fp: r.get(2)?,
-                    peer_hostname: r.get(3)?,
-                    peer_addr: r.get(4)?,
-                    peer_port: r.get::<_, i64>(5)? as u16,
-                    code_hash: r.get(6)?,
-                    mesh_ca_cert_pem: r.get(7)?,
-                    inviter_peer_id: r.get(8)?,
-                    mesh_id: r.get(9)?,
-                    expires_at: r.get(10)?,
-                    created_at: r.get(11)?,
-                    code_plain: r.get(12)?,
-                    candidate_addrs: split_addrs(&r.get::<_, String>(13)?),
-                })
-            },
+            PendingOffer::from_row,
         )
         .optional()?;
     Ok(row)
@@ -282,27 +316,7 @@ pub fn find_pending_offer_by_code(conn: &Connection, code: &str) -> Result<Optio
              FROM mesh_pending_offers
              WHERE direction = 'in' AND code_hash = ? AND expires_at >= ?",
             params![code_hash, now],
-            |r| {
-                Ok(PendingOffer {
-                    offer_id: r.get(0)?,
-                    direction: r.get(1)?,
-                    peer_pubkey_fp: r.get(2)?,
-                    peer_hostname: r.get(3)?,
-                    peer_addr: r.get(4)?,
-                    peer_port: r.get::<_, i64>(5)? as u16,
-                    code_hash: r.get(6)?,
-                    mesh_ca_cert_pem: r.get(7)?,
-                    inviter_peer_id: r.get(8)?,
-                    mesh_id: r.get(9)?,
-                    expires_at: r.get(10)?,
-                    created_at: r.get(11)?,
-                    code_plain: r.get(12).unwrap_or(None),
-                    candidate_addrs: r
-                        .get::<_, String>(13)
-                        .map(|s| split_addrs(&s))
-                        .unwrap_or_default(),
-                })
-            },
+            PendingOffer::from_row,
         )
         .optional()?;
     Ok(row)
@@ -328,27 +342,7 @@ pub fn find_outbound_offer_by_code_and_fp(
                AND peer_pubkey_fp = ?
                AND expires_at >= ?",
             params![code_hash, peer_pubkey_fp, now],
-            |r| {
-                Ok(PendingOffer {
-                    offer_id: r.get(0)?,
-                    direction: r.get(1)?,
-                    peer_pubkey_fp: r.get(2)?,
-                    peer_hostname: r.get(3)?,
-                    peer_addr: r.get(4)?,
-                    peer_port: r.get::<_, i64>(5)? as u16,
-                    code_hash: r.get(6)?,
-                    mesh_ca_cert_pem: r.get(7)?,
-                    inviter_peer_id: r.get(8)?,
-                    mesh_id: r.get(9)?,
-                    expires_at: r.get(10)?,
-                    created_at: r.get(11)?,
-                    code_plain: r.get(12).unwrap_or(None),
-                    candidate_addrs: r
-                        .get::<_, String>(13)
-                        .map(|s| split_addrs(&s))
-                        .unwrap_or_default(),
-                })
-            },
+            PendingOffer::from_row,
         )
         .optional()?;
     Ok(row)
@@ -367,7 +361,7 @@ pub fn delete_outbound_offers_by_addr(conn: &Connection, addr: &str) -> Result<u
         "DELETE FROM mesh_pending_offers WHERE direction = 'out' AND peer_addr = ?",
         params![addr],
     )?;
-    Ok(n as u32)
+    Ok(u32::try_from(n)?)
 }
 
 pub fn delete_outbound_offers_by_fp(conn: &Connection, peer_pubkey_fp: &str) -> Result<u32> {
@@ -375,7 +369,7 @@ pub fn delete_outbound_offers_by_fp(conn: &Connection, peer_pubkey_fp: &str) -> 
         "DELETE FROM mesh_pending_offers WHERE direction = 'out' AND peer_pubkey_fp = ?",
         params![peer_pubkey_fp],
     )?;
-    Ok(n as u32)
+    Ok(u32::try_from(n)?)
 }
 
 /// True if we already have an open outbound offer to this peer fp. Used by
@@ -442,16 +436,26 @@ pub struct PeerRow {
     pub departed_at: Option<i64>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Clone, Copy)]
+pub struct PeerEndpoint<'a> {
+    pub peer_id: &'a str,
+    pub hostname: &'a str,
+    pub addr: &'a str,
+    pub port: u16,
+}
+
 pub fn upsert_peer(
     conn: &Connection,
-    peer_id: &str,
-    peer_hostname: &str,
-    peer_addr: &str,
-    peer_port: u16,
+    peer: PeerEndpoint<'_>,
     pubkey_fp: Option<&str>,
     ca_cert_pem: &str,
 ) -> Result<()> {
+    let PeerEndpoint {
+        peer_id,
+        hostname: peer_hostname,
+        addr: peer_addr,
+        port: peer_port,
+    } = peer;
     if !utils::id::is_uuidv7(peer_id) {
         anyhow::bail!(
             "refusing to persist peer identity {peer_id:?}: not a canonical uuidv7 (all ids must be uuidv7)"
@@ -558,6 +562,10 @@ pub fn converge_peer_identity(conn: &Connection, peer_id: &str, peer_addr: &str)
     // them by address alone fuses them into one Frankenstein identity (one
     // host's uuid carrying another's hostname/addresses/key). Locality is a
     // flag, never an identity: same address ≠ same host, but same key does.
+    struct R {
+        id: String,
+        last_seen: i64,
+    }
     let self_fp: Option<String> = conn
         .query_row(
             "SELECT pubkey_fp FROM mesh_peers WHERE peer_id = ?",
@@ -566,10 +574,6 @@ pub fn converge_peer_identity(conn: &Connection, peer_id: &str, peer_addr: &str)
         )
         .optional()?
         .flatten();
-    struct R {
-        id: String,
-        last_seen: i64,
-    }
     let mut cands: Vec<R> = Vec::new();
     {
         // `has_addr` = the peer carries `peer_addr` as one of its
@@ -614,9 +618,12 @@ pub fn converge_peer_identity(conn: &Connection, peer_id: &str, peer_addr: &str)
         return Ok(0);
     }
     cands.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.id.cmp(&b.id)));
-    let canonical = cands[0].id.clone();
-    let stale: Vec<String> = cands[1..].iter().map(|r| r.id.clone()).collect();
-    let n = stale.len() as u32;
+    let Some((newest, rest)) = cands.split_first() else {
+        return Ok(0);
+    };
+    let canonical = newest.id.clone();
+    let stale: Vec<String> = rest.iter().map(|r| r.id.clone()).collect();
+    let n = u32::try_from(stale.len())?;
     merge_peer_rows(conn, &canonical, &stale)?;
     Ok(n)
 }
@@ -658,9 +665,12 @@ pub fn dedup_same_identity_rows(conn: &Connection) -> Result<u32> {
             continue;
         }
         group.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.id.cmp(&b.id)));
-        let canonical = group[0].id.clone();
-        let stale: Vec<String> = group[1..].iter().map(|r| r.id.clone()).collect();
-        retired += stale.len() as u32;
+        let Some((newest, rest)) = group.split_first() else {
+            continue;
+        };
+        let canonical = newest.id.clone();
+        let stale: Vec<String> = rest.iter().map(|r| r.id.clone()).collect();
+        retired = retired.saturating_add(u32::try_from(stale.len())?);
         merge_peer_rows(conn, &canonical, &stale)?;
     }
     Ok(retired)
@@ -753,7 +763,7 @@ pub fn list_peers(conn: &Connection) -> Result<Vec<PeerRow>> {
             peer_id: r.get(0)?,
             peer_hostname: r.get(1)?,
             peer_addr: r.get(2)?,
-            peer_port: r.get::<_, i64>(3)? as u16,
+            peer_port: u16::try_from(r.get::<_, i64>(3)?).unwrap_or_default(),
             pubkey_fp: r.get(4)?,
             first_seen_at: r.get(5)?,
             last_seen_at: r.get(6)?,
@@ -859,16 +869,17 @@ pub const MESH_PROMOTE_NONCE_METHOD: &str = "mesh/promote";
 /// counters cap the store at [`MESH_NONCE_CAP`] overall,
 /// [`MESH_NONCE_SENDER_CAP`] per sender and [`MESH_NONCE_EXEC_CAP`] for
 /// `mesh/exec`, leaving headroom for credential methods.
-pub fn record_mesh_nonce(
-    conn: &Connection,
-    method: &str,
-    sender: &str,
-    nonce: &str,
-    expires_at: i64,
-    now: i64,
-) -> Result<bool> {
+#[derive(Debug, Clone, Copy)]
+pub struct MeshNonce<'a> {
+    pub method: &'a str,
+    pub sender: &'a str,
+    pub nonce: &'a str,
+    pub expires_at: i64,
+}
+
+pub fn record_mesh_nonce(conn: &Connection, record: MeshNonce<'_>, now: i64) -> Result<bool> {
     let tx = conn.unchecked_transaction()?;
-    let inserted = record_nonce_in(&tx, method, sender, nonce, expires_at, now)?;
+    let inserted = record_nonce_in(&tx, record, now)?;
     tx.commit()?;
     Ok(inserted)
 }
@@ -923,14 +934,13 @@ fn prune_nonces(conn: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn record_nonce_in(
-    conn: &Connection,
-    method: &str,
-    sender: &str,
-    nonce: &str,
-    expires_at: i64,
-    now: i64,
-) -> Result<bool> {
+fn record_nonce_in(conn: &Connection, record: MeshNonce<'_>, now: i64) -> Result<bool> {
+    let MeshNonce {
+        method,
+        sender,
+        nonce,
+        expires_at,
+    } = record;
     anyhow::ensure!(utils::id::is_valid(nonce), "mesh nonce is not a UUID");
     anyhow::ensure!(
         expires_at > now - MESH_NONCE_PRUNE_MARGIN_SECS
@@ -1032,14 +1042,25 @@ pub fn set_secure(conn: &Connection, secure: bool) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct NewPromotionGrant<'a> {
+    pub issuer: &'a str,
+    pub nonce: &'a str,
+    pub issued_at: i64,
+    pub expires_at: i64,
+}
+
 pub fn consume_promotion_grant(
     conn: &Connection,
-    issuer: &str,
-    nonce: &str,
-    issued_at: i64,
-    expires_at: i64,
+    grant: NewPromotionGrant<'_>,
     now: i64,
 ) -> Result<()> {
+    let NewPromotionGrant {
+        issuer,
+        nonce,
+        issued_at,
+        expires_at,
+    } = grant;
     let tx = conn.unchecked_transaction()?;
     let demoted_at: Option<i64> = tx
         .query_row(
@@ -1056,10 +1077,12 @@ pub fn consume_promotion_grant(
     }
     if !record_nonce_in(
         &tx,
-        MESH_PROMOTE_NONCE_METHOD,
-        issuer,
-        nonce,
-        expires_at,
+        MeshNonce {
+            method: MESH_PROMOTE_NONCE_METHOD,
+            sender: issuer,
+            nonce,
+            expires_at,
+        },
         now,
     )? {
         return Err(contract::OrcaError::forbidden(utils::refusal::deny(
@@ -1165,7 +1188,18 @@ mod tests {
     fn every_roster_write_advances_the_roster_generation() {
         let (_d, c) = test_conn();
         let before = crate::mesh::roster_generation();
-        upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: NAS_1,
+                hostname: "node-1",
+                addr: "192.0.2.10",
+                port: 12002,
+            },
+            None,
+            "",
+        )
+        .unwrap();
         let joined = crate::mesh::roster_generation();
         assert!(joined > before);
         mark_peer_departed(&c, NAS_1).unwrap();
@@ -1181,7 +1215,18 @@ mod tests {
     #[test]
     fn a_committed_write_outside_the_seam_advances_the_generation() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: NAS_1,
+                hostname: "node-1",
+                addr: "192.0.2.10",
+                port: 12002,
+            },
+            None,
+            "",
+        )
+        .unwrap();
         let before = crate::mesh::roster_generation();
         let tx = c.unchecked_transaction().unwrap();
         tx.execute(
@@ -1197,7 +1242,18 @@ mod tests {
     #[test]
     fn a_recover_that_changes_nothing_leaves_the_generation_alone() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: NAS_1,
+                hostname: "node-1",
+                addr: "192.0.2.10",
+                port: 12002,
+            },
+            None,
+            "",
+        )
+        .unwrap();
         let before = crate::mesh::roster_generation();
         assert!(!unmark_peer_departed(&c, NAS_1).unwrap());
         assert_eq!(crate::mesh::roster_generation(), before);
@@ -1210,7 +1266,18 @@ mod tests {
     #[test]
     fn a_rolled_back_write_leaves_the_generation_alone() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: NAS_1,
+                hostname: "node-1",
+                addr: "192.0.2.10",
+                port: 12002,
+            },
+            None,
+            "",
+        )
+        .unwrap();
         let before = crate::mesh::roster_generation();
         let tx = c.unchecked_transaction().unwrap();
         tx.execute("DELETE FROM mesh_peers WHERE peer_id = ?1", params![NAS_1])
@@ -1299,24 +1366,28 @@ mod tests {
         let (_d, c) = test_conn();
         upsert_discovery(
             &c,
-            "fp1",
-            Some("host-g"),
-            "host-g",
-            "192.0.2.5",
-            12002,
-            "unclaimed",
-            false,
+            DiscoveredPeer {
+                pubkey_fp: "fp1",
+                peer_id: Some("host-g"),
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+                state: "unclaimed",
+                can_invite: false,
+            },
         )
         .unwrap();
         upsert_discovery(
             &c,
-            "fp1",
-            Some("host-g"),
-            "host-g",
-            "192.0.2.6",
-            12002,
-            "mesh:abc",
-            true,
+            DiscoveredPeer {
+                pubkey_fp: "fp1",
+                peer_id: Some("host-g"),
+                hostname: "host-g",
+                addr: "192.0.2.6",
+                port: 12002,
+                state: "mesh:abc",
+                can_invite: true,
+            },
         )
         .unwrap();
         let rows = list_discovery(&c).unwrap();
@@ -1342,20 +1413,24 @@ mod tests {
         let nas_2 = "019f9cab-a9c9-7352-a9e8-2d05d0545340";
         upsert_peer(
             &c,
-            node_2,
-            "node-2",
-            "192.0.2.6",
-            12002,
+            PeerEndpoint {
+                peer_id: node_2,
+                hostname: "node-2",
+                addr: "192.0.2.6",
+                port: 12002,
+            },
             Some("fp-node-2"),
             "ca",
         )
         .unwrap();
         upsert_peer(
             &c,
-            nas_2,
-            "nas-2",
-            "192.0.2.6",
-            12002,
+            PeerEndpoint {
+                peer_id: nas_2,
+                hostname: "nas-2",
+                addr: "192.0.2.6",
+                port: 12002,
+            },
             Some("fp-nas-2"),
             "ca",
         )
@@ -1375,10 +1450,12 @@ mod tests {
         let dup = "019e7105-aaaa-7bbb-8ccc-000000000001";
         upsert_peer(
             &c,
-            dup,
-            "node-2",
-            "192.0.2.6",
-            12002,
+            PeerEndpoint {
+                peer_id: dup,
+                hostname: "node-2",
+                addr: "192.0.2.6",
+                port: 12002,
+            },
             Some("fp-node-2"),
             "ca",
         )
@@ -1392,26 +1469,52 @@ mod tests {
     #[test]
     fn dedup_same_identity_collapses_only_same_addr_and_fp() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, NODE_1, "node-1", "192.0.2.15", 12002, Some("fpF"), "ca").unwrap();
         upsert_peer(
             &c,
-            NODE_1_DUP,
-            "node-1",
-            "192.0.2.15",
-            12002,
+            PeerEndpoint {
+                peer_id: NODE_1,
+                hostname: "node-1",
+                addr: "192.0.2.15",
+                port: 12002,
+            },
+            Some("fpF"),
+            "ca",
+        )
+        .unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: NODE_1_DUP,
+                hostname: "node-1",
+                addr: "192.0.2.15",
+                port: 12002,
+            },
             Some("fpF"),
             "ca",
         )
         .unwrap();
         bump_last_seen(&c, NODE_1_DUP);
         // handshake path.
-        upsert_peer(&c, NAS_1, "nas-1", "192.0.2.11", 12002, Some("fpA"), "ca").unwrap();
         upsert_peer(
             &c,
-            NAS_1_DUP,
-            "nas-1",
-            "192.0.2.11",
-            12002,
+            PeerEndpoint {
+                peer_id: NAS_1,
+                hostname: "nas-1",
+                addr: "192.0.2.11",
+                port: 12002,
+            },
+            Some("fpA"),
+            "ca",
+        )
+        .unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: NAS_1_DUP,
+                hostname: "nas-1",
+                addr: "192.0.2.11",
+                port: 12002,
+            },
             Some("fpB"),
             "ca",
         )
@@ -1434,13 +1537,26 @@ mod tests {
     #[test]
     fn converge_folds_duplicate_row_onto_freshest_row() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, NODE_1, "node-1", "192.0.2.15", 12002, Some("fp"), "ca").unwrap();
         upsert_peer(
             &c,
-            NODE_1_DUP,
-            "node-1",
-            "192.0.2.15",
-            12002,
+            PeerEndpoint {
+                peer_id: NODE_1,
+                hostname: "node-1",
+                addr: "192.0.2.15",
+                port: 12002,
+            },
+            Some("fp"),
+            "ca",
+        )
+        .unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: NODE_1_DUP,
+                hostname: "node-1",
+                addr: "192.0.2.15",
+                port: 12002,
+            },
             Some("fp"),
             "ca",
         )
@@ -1465,8 +1581,30 @@ mod tests {
     #[test]
     fn converge_leaves_distinct_hosts_alone() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTX, "hostx", "10.0.0.1", 12002, Some("f1"), "ca").unwrap();
-        upsert_peer(&c, HOSTY, "hosty", "10.0.0.2", 12002, Some("f2"), "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTX,
+                hostname: "hostx",
+                addr: "10.0.0.1",
+                port: 12002,
+            },
+            Some("f1"),
+            "ca",
+        )
+        .unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTY,
+                hostname: "hosty",
+                addr: "10.0.0.2",
+                port: 12002,
+            },
+            Some("f2"),
+            "ca",
+        )
+        .unwrap();
         // Different key AND different addr = different hosts: no merge.
         assert_eq!(converge_peer_identity(&c, HOSTX, "10.0.0.1").unwrap(), 0);
         assert_eq!(active_ids(&c).len(), 2);
@@ -1478,19 +1616,21 @@ mod tests {
         let code = "4F2X9K";
         insert_pending_offer(
             &c,
-            "off1",
-            "in",
-            "fpA",
-            "host-i",
-            "10.0.0.1",
-            12002,
-            &hash_code(code),
-            Some("CA-PEM"),
-            Some("host-i"),
-            Some("mesh-1"),
-            300,
-            None,
-            &["10.0.0.1".to_owned(), "100.64.0.1".to_owned()],
+            NewPendingOffer {
+                offer_id: "off1",
+                direction: "in",
+                peer_pubkey_fp: "fpA",
+                peer_hostname: "host-i",
+                peer_addr: "10.0.0.1",
+                peer_port: 12002,
+                code_hash: &hash_code(code),
+                mesh_ca_cert_pem: Some("CA-PEM"),
+                inviter_peer_id: Some("host-i"),
+                mesh_id: Some("mesh-1"),
+                ttl_secs: 300,
+                code_plain: None,
+                candidate_addrs: &["10.0.0.1".to_owned(), "100.64.0.1".to_owned()],
+            },
         )
         .unwrap();
         let found = find_pending_offer_by_code(&c, code).unwrap().unwrap();
@@ -1506,19 +1646,21 @@ mod tests {
         let (_d, c) = test_conn();
         insert_pending_offer(
             &c,
-            "off2",
-            "in",
-            "fpA",
-            "host-i",
-            "10.0.0.1",
-            12002,
-            &hash_code("X"),
-            None,
-            None,
-            None,
-            -1,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "off2",
+                direction: "in",
+                peer_pubkey_fp: "fpA",
+                peer_hostname: "host-i",
+                peer_addr: "10.0.0.1",
+                peer_port: 12002,
+                code_hash: &hash_code("X"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: -1,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         assert!(find_pending_offer_by_code(&c, "X").unwrap().is_none());
@@ -1529,10 +1671,12 @@ mod tests {
         let (_d, c) = test_conn();
         upsert_peer(
             &c,
-            HOSTG,
-            "host-g",
-            "192.0.2.5",
-            12002,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
             Some("fp1"),
             "ca-pem",
         )
@@ -1548,10 +1692,32 @@ mod tests {
     #[test]
     fn rejoining_clears_departed() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, None, "ca-pem").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            None,
+            "ca-pem",
+        )
+        .unwrap();
         mark_peer_departed(&c, HOSTG).unwrap();
         assert!(is_peer_departed(&c, HOSTG).unwrap());
-        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, None, "ca-pem").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            None,
+            "ca-pem",
+        )
+        .unwrap();
         assert!(!is_peer_departed(&c, HOSTG).unwrap());
     }
 
@@ -1559,7 +1725,18 @@ mod tests {
     fn cleanup_unknown_stub_removes_matching_row() {
         let (_d, c) = test_conn();
         insert_legacy_unknown_stub(&c, "10.0.0.1");
-        upsert_peer(&c, REAL, "host-i", "10.0.0.1", 12002, Some("fp"), "ca-pem").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: REAL,
+                hostname: "host-i",
+                addr: "10.0.0.1",
+                port: 12002,
+            },
+            Some("fp"),
+            "ca-pem",
+        )
+        .unwrap();
         cleanup_unknown_stub_at(&c, "10.0.0.1").unwrap();
         let ids = active_ids(&c);
         assert_eq!(ids.len(), 1);
@@ -1581,7 +1758,18 @@ mod tests {
     #[test]
     fn cleanup_unknown_stub_when_no_stub_present_is_noop() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, REAL, "host-i", "10.0.0.1", 12002, Some("fp"), "ca-pem").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: REAL,
+                hostname: "host-i",
+                addr: "10.0.0.1",
+                port: 12002,
+            },
+            Some("fp"),
+            "ca-pem",
+        )
+        .unwrap();
         cleanup_unknown_stub_at(&c, "10.0.0.1").unwrap();
         let peers = list_peers(&c).unwrap();
         assert_eq!(peers.len(), 1);
@@ -1599,28 +1787,107 @@ mod tests {
     #[test]
     fn a_mesh_nonce_is_single_use_across_reopen() {
         let (d, c) = test_conn();
-        assert!(record_mesh_nonce(&c, "m", "s", &n(1), 160, 100).unwrap());
-        assert!(!record_mesh_nonce(&c, "m", "s", &n(1), 160, 100).unwrap());
+        assert!(
+            record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "m",
+                    sender: "s",
+                    nonce: &n(1),
+                    expires_at: 160
+                },
+                100
+            )
+            .unwrap()
+        );
+        assert!(
+            !record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "m",
+                    sender: "s",
+                    nonce: &n(1),
+                    expires_at: 160
+                },
+                100
+            )
+            .unwrap()
+        );
         drop(c);
         let c = crate::open_unencrypted(&d.path().join("orca.db")).unwrap();
-        assert!(!record_mesh_nonce(&c, "m", "s", &n(1), 160, 110).unwrap());
+        assert!(
+            !record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "m",
+                    sender: "s",
+                    nonce: &n(1),
+                    expires_at: 160
+                },
+                110
+            )
+            .unwrap()
+        );
     }
 
     #[test]
     fn a_non_uuid_mesh_nonce_is_refused() {
         let (_d, c) = test_conn();
-        let err = record_mesh_nonce(&c, "m", "s", "not-a-uuid", 160, 100).unwrap_err();
+        let err = record_mesh_nonce(
+            &c,
+            MeshNonce {
+                method: "m",
+                sender: "s",
+                nonce: "not-a-uuid",
+                expires_at: 160,
+            },
+            100,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("UUID"), "{err}");
     }
 
     #[test]
     fn mesh_nonces_are_pruned_only_after_a_skew_margin() {
         let (_d, c) = test_conn();
-        assert!(record_mesh_nonce(&c, "m", "s", &n(1), 150, 100).unwrap());
-        assert!(!record_mesh_nonce(&c, "m", "s", &n(1), 150, 151).unwrap());
         assert!(
-            record_mesh_nonce(&c, "m", "s", &n(2), 600, 150 + MESH_NONCE_PRUNE_MARGIN_SECS)
-                .unwrap()
+            record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "m",
+                    sender: "s",
+                    nonce: &n(1),
+                    expires_at: 150
+                },
+                100
+            )
+            .unwrap()
+        );
+        assert!(
+            !record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "m",
+                    sender: "s",
+                    nonce: &n(1),
+                    expires_at: 150
+                },
+                151
+            )
+            .unwrap()
+        );
+        assert!(
+            record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "m",
+                    sender: "s",
+                    nonce: &n(2),
+                    expires_at: 600
+                },
+                150 + MESH_NONCE_PRUNE_MARGIN_SECS
+            )
+            .unwrap()
         );
         assert_eq!(held(&c, "all"), 1);
         assert_eq!(held(&c, "sender:s"), 1);
@@ -1630,9 +1897,31 @@ mod tests {
     fn a_mesh_nonce_outside_the_window_is_refused() {
         let (_d, c) = test_conn();
         let stale = 100 - MESH_NONCE_PRUNE_MARGIN_SECS;
-        assert!(record_mesh_nonce(&c, "m", "s", &n(1), stale, 100).is_err());
         assert!(
-            record_mesh_nonce(&c, "m", "s", &n(2), 100 + MESH_NONCE_HORIZON_SECS + 1, 100).is_err()
+            record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "m",
+                    sender: "s",
+                    nonce: &n(1),
+                    expires_at: stale
+                },
+                100
+            )
+            .is_err()
+        );
+        assert!(
+            record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "m",
+                    sender: "s",
+                    nonce: &n(2),
+                    expires_at: 100 + MESH_NONCE_HORIZON_SECS + 1
+                },
+                100
+            )
+            .is_err()
         );
     }
 
@@ -1649,25 +1938,79 @@ mod tests {
     fn one_sender_cannot_fill_the_nonce_store() {
         let (_d, c) = test_conn();
         fill(&c, "sender:noisy", MESH_NONCE_SENDER_CAP);
-        let err = record_mesh_nonce(&c, "m", "noisy", &n(1), 160, 100).unwrap_err();
+        let err = record_mesh_nonce(
+            &c,
+            MeshNonce {
+                method: "m",
+                sender: "noisy",
+                nonce: &n(1),
+                expires_at: 160,
+            },
+            100,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("sender noisy"), "{err}");
-        assert!(record_mesh_nonce(&c, "m", "quiet", &n(2), 160, 100).unwrap());
+        assert!(
+            record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "m",
+                    sender: "quiet",
+                    nonce: &n(2),
+                    expires_at: 160
+                },
+                100
+            )
+            .unwrap()
+        );
     }
 
     #[test]
     fn exec_nonces_leave_headroom_for_credential_methods() {
         let (_d, c) = test_conn();
         fill(&c, "exec", MESH_NONCE_EXEC_CAP);
-        let err = record_mesh_nonce(&c, MESH_EXEC_NONCE_METHOD, "s", &n(1), 160, 100).unwrap_err();
+        let err = record_mesh_nonce(
+            &c,
+            MeshNonce {
+                method: MESH_EXEC_NONCE_METHOD,
+                sender: "s",
+                nonce: &n(1),
+                expires_at: 160,
+            },
+            100,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("mesh/exec"), "{err}");
-        assert!(record_mesh_nonce(&c, "mesh/push-ca-state", "s", &n(2), 160, 100).unwrap());
+        assert!(
+            record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: "mesh/push-ca-state",
+                    sender: "s",
+                    nonce: &n(2),
+                    expires_at: 160
+                },
+                100
+            )
+            .unwrap()
+        );
     }
 
     #[test]
     fn a_full_mesh_nonce_store_refuses_new_nonces() {
         let (_d, c) = test_conn();
         fill(&c, "all", MESH_NONCE_CAP);
-        let err = record_mesh_nonce(&c, "m", "s", &n(1), 160, 100).unwrap_err();
+        let err = record_mesh_nonce(
+            &c,
+            MeshNonce {
+                method: "m",
+                sender: "s",
+                nonce: &n(1),
+                expires_at: 160,
+            },
+            100,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("full"), "{err}");
     }
 
@@ -1675,13 +2018,33 @@ mod tests {
     fn nonce_counters_track_inserts_and_prunes() {
         let (_d, c) = test_conn();
         for i in 0..3 {
-            record_mesh_nonce(&c, MESH_EXEC_NONCE_METHOD, "s", &n(i), 150, 100).unwrap();
+            record_mesh_nonce(
+                &c,
+                MeshNonce {
+                    method: MESH_EXEC_NONCE_METHOD,
+                    sender: "s",
+                    nonce: &n(i),
+                    expires_at: 150,
+                },
+                100,
+            )
+            .unwrap();
         }
         assert_eq!(
             (held(&c, "all"), held(&c, "exec"), held(&c, "sender:s")),
             (3, 3, 3)
         );
-        record_mesh_nonce(&c, "m", "t", &n(9), 1_000, 900).unwrap();
+        record_mesh_nonce(
+            &c,
+            MeshNonce {
+                method: "m",
+                sender: "t",
+                nonce: &n(9),
+                expires_at: 1_000,
+            },
+            900,
+        )
+        .unwrap();
         assert_eq!(
             (held(&c, "all"), held(&c, "exec"), held(&c, "sender:s")),
             (1, 0, 0)
@@ -1691,10 +2054,30 @@ mod tests {
     #[test]
     fn a_promotion_grant_is_recorded_against_its_issuer() {
         let (_d, c) = test_conn();
-        consume_promotion_grant(&c, "issuer", &n(1), 100, 700, 110).unwrap();
+        consume_promotion_grant(
+            &c,
+            NewPromotionGrant {
+                issuer: "issuer",
+                nonce: &n(1),
+                issued_at: 100,
+                expires_at: 700,
+            },
+            110,
+        )
+        .unwrap();
         assert!(consumed_promotion_from(&c, "issuer", &n(1)).unwrap());
         assert!(!consumed_promotion_from(&c, "other", &n(1)).unwrap());
-        let err = consume_promotion_grant(&c, "issuer", &n(1), 100, 700, 120).unwrap_err();
+        let err = consume_promotion_grant(
+            &c,
+            NewPromotionGrant {
+                issuer: "issuer",
+                nonce: &n(1),
+                issued_at: 100,
+                expires_at: 700,
+            },
+            120,
+        )
+        .unwrap_err();
         let oe = err
             .downcast_ref::<contract::OrcaError>()
             .expect("typed refusal");
@@ -1716,16 +2099,29 @@ mod tests {
     #[test]
     fn wipe_clears_state() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, None, "ca-pem").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            None,
+            "ca-pem",
+        )
+        .unwrap();
         upsert_discovery(
             &c,
-            "fp1",
-            None,
-            "host-g",
-            "192.0.2.5",
-            12002,
-            "unclaimed",
-            false,
+            DiscoveredPeer {
+                pubkey_fp: "fp1",
+                peer_id: None,
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+                state: "unclaimed",
+                can_invite: false,
+            },
         )
         .unwrap();
         set_secure(&c, true).unwrap();
@@ -1783,13 +2179,15 @@ mod tests {
         let (_d, c) = test_conn();
         upsert_discovery(
             &c,
-            "fpZ",
-            Some("pid1"),
-            "host-g",
-            "192.0.2.5",
-            12002,
-            "unclaimed",
-            true,
+            DiscoveredPeer {
+                pubkey_fp: "fpZ",
+                peer_id: Some("pid1"),
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+                state: "unclaimed",
+                can_invite: true,
+            },
         )
         .unwrap();
         let row = &list_discovery(&c).unwrap()[0];
@@ -1805,19 +2203,21 @@ mod tests {
         let (_d, c) = test_conn();
         insert_pending_offer(
             &c,
-            "off-s",
-            "in",
-            "fpA",
-            "host-i",
-            "10.0.0.1",
-            12002,
-            &hash_code("ZZ"),
-            None,
-            None,
-            None,
-            300,
-            Some("ZZ"),
-            &["10.0.0.1".to_owned()],
+            NewPendingOffer {
+                offer_id: "off-s",
+                direction: "in",
+                peer_pubkey_fp: "fpA",
+                peer_hostname: "host-i",
+                peer_addr: "10.0.0.1",
+                peer_port: 12002,
+                code_hash: &hash_code("ZZ"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: 300,
+                code_plain: Some("ZZ"),
+                candidate_addrs: &["10.0.0.1".to_owned()],
+            },
         )
         .unwrap();
         let row = &list_pending_offers(&c, "in").unwrap()[0];
@@ -1834,7 +2234,18 @@ mod tests {
     #[test]
     fn peer_row_serialize_shape() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, Some("fp1"), "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            Some("fp1"),
+            "ca",
+        )
+        .unwrap();
         let peer_json = serde_json::to_string(&list_peers(&c).unwrap()[0]).unwrap();
         assert!(
             peer_json.contains("\"peer_addr\":\"192.0.2.5\""),
@@ -1851,24 +2262,28 @@ mod tests {
         // A stale self identity (old key) plus an unrelated host's row.
         upsert_discovery(
             &c,
-            "old-fp",
-            None,
-            "me",
-            "192.0.2.5",
-            12002,
-            "unclaimed",
-            false,
+            DiscoveredPeer {
+                pubkey_fp: "old-fp",
+                peer_id: None,
+                hostname: "me",
+                addr: "192.0.2.5",
+                port: 12002,
+                state: "unclaimed",
+                can_invite: false,
+            },
         )
         .unwrap();
         upsert_discovery(
             &c,
-            "keep-fp",
-            None,
-            "other",
-            "10.0.0.7",
-            12002,
-            "unclaimed",
-            false,
+            DiscoveredPeer {
+                pubkey_fp: "keep-fp",
+                peer_id: None,
+                hostname: "other",
+                addr: "10.0.0.7",
+                port: 12002,
+                state: "unclaimed",
+                can_invite: false,
+            },
         )
         .unwrap();
         // Our current identity is "new-fp": evict any "me" row not matching it.
@@ -1883,13 +2298,15 @@ mod tests {
         // A row that DOES match the current fp survives.
         upsert_discovery(
             &c,
-            "new-fp",
-            None,
-            "me",
-            "192.0.2.5",
-            12002,
-            "unclaimed",
-            false,
+            DiscoveredPeer {
+                pubkey_fp: "new-fp",
+                peer_id: None,
+                hostname: "me",
+                addr: "192.0.2.5",
+                port: 12002,
+                state: "unclaimed",
+                can_invite: false,
+            },
         )
         .unwrap();
         evict_stale_self(&c, "me", "new-fp").unwrap();
@@ -1905,8 +2322,32 @@ mod tests {
     #[test]
     fn list_unclaimed_discovery_filters_by_state() {
         let (_d, c) = test_conn();
-        upsert_discovery(&c, "fp-u", None, "a", "10.0.0.1", 12002, "unclaimed", false).unwrap();
-        upsert_discovery(&c, "fp-c", None, "b", "10.0.0.2", 12002, "mesh:abc", true).unwrap();
+        upsert_discovery(
+            &c,
+            DiscoveredPeer {
+                pubkey_fp: "fp-u",
+                peer_id: None,
+                hostname: "a",
+                addr: "10.0.0.1",
+                port: 12002,
+                state: "unclaimed",
+                can_invite: false,
+            },
+        )
+        .unwrap();
+        upsert_discovery(
+            &c,
+            DiscoveredPeer {
+                pubkey_fp: "fp-c",
+                peer_id: None,
+                hostname: "b",
+                addr: "10.0.0.2",
+                port: 12002,
+                state: "mesh:abc",
+                can_invite: true,
+            },
+        )
+        .unwrap();
         let unclaimed = list_unclaimed_discovery(&c).unwrap();
         assert_eq!(unclaimed.len(), 1);
         assert_eq!(unclaimed[0].pubkey_fp, "fp-u");
@@ -1919,19 +2360,21 @@ mod tests {
         let (_d, c) = test_conn();
         insert_pending_offer(
             &c,
-            "off-e",
-            "in",
-            "fpA",
-            "host-i",
-            "10.0.0.1",
-            12002,
-            &hash_code("EXP"),
-            None,
-            None,
-            None,
-            -100,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "off-e",
+                direction: "in",
+                peer_pubkey_fp: "fpA",
+                peer_hostname: "host-i",
+                peer_addr: "10.0.0.1",
+                peer_port: 12002,
+                code_hash: &hash_code("EXP"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: -100,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         // Non-expiry variant hides it; any-expiry surfaces it (wrong-code vs
@@ -1954,19 +2397,21 @@ mod tests {
         let (_d, c) = test_conn();
         insert_pending_offer(
             &c,
-            "off-o",
-            "out",
-            "fp-target",
-            "peerh",
-            "10.0.0.9",
-            12002,
-            &hash_code("OUT"),
-            None,
-            None,
-            None,
-            300,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "off-o",
+                direction: "out",
+                peer_pubkey_fp: "fp-target",
+                peer_hostname: "peerh",
+                peer_addr: "10.0.0.9",
+                peer_port: 12002,
+                code_hash: &hash_code("OUT"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: 300,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         // Correct code + fp matches.
@@ -2016,38 +2461,42 @@ mod tests {
         assert!(!has_open_outbound_offer(&c, "fp-x").unwrap());
         insert_pending_offer(
             &c,
-            "off-live",
-            "out",
-            "fp-x",
-            "peerh",
-            "10.0.0.9",
-            12002,
-            &hash_code("A"),
-            None,
-            None,
-            None,
-            300,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "off-live",
+                direction: "out",
+                peer_pubkey_fp: "fp-x",
+                peer_hostname: "peerh",
+                peer_addr: "10.0.0.9",
+                peer_port: 12002,
+                code_hash: &hash_code("A"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: 300,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         assert!(has_open_outbound_offer(&c, "fp-x").unwrap());
         // An expired outbound offer does not count as open.
         insert_pending_offer(
             &c,
-            "off-dead",
-            "out",
-            "fp-y",
-            "peerh",
-            "10.0.0.10",
-            12002,
-            &hash_code("B"),
-            None,
-            None,
-            None,
-            -1,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "off-dead",
+                direction: "out",
+                peer_pubkey_fp: "fp-y",
+                peer_hostname: "peerh",
+                peer_addr: "10.0.0.10",
+                peer_port: 12002,
+                code_hash: &hash_code("B"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: -1,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         assert!(!has_open_outbound_offer(&c, "fp-y").unwrap());
@@ -2058,19 +2507,21 @@ mod tests {
         let (_d, c) = test_conn();
         insert_pending_offer(
             &c,
-            "off-d",
-            "in",
-            "fpA",
-            "host-i",
-            "10.0.0.1",
-            12002,
-            &hash_code("D"),
-            None,
-            None,
-            None,
-            300,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "off-d",
+                direction: "in",
+                peer_pubkey_fp: "fpA",
+                peer_hostname: "host-i",
+                peer_addr: "10.0.0.1",
+                peer_port: 12002,
+                code_hash: &hash_code("D"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: 300,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         assert_eq!(list_pending_offers(&c, "in").unwrap().len(), 1);
@@ -2085,53 +2536,59 @@ mod tests {
         let (_d, c) = test_conn();
         insert_pending_offer(
             &c,
-            "o1",
-            "out",
-            "fp1",
-            "h1",
-            "10.0.0.1",
-            12002,
-            &hash_code("1"),
-            None,
-            None,
-            None,
-            300,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "o1",
+                direction: "out",
+                peer_pubkey_fp: "fp1",
+                peer_hostname: "h1",
+                peer_addr: "10.0.0.1",
+                peer_port: 12002,
+                code_hash: &hash_code("1"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: 300,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         insert_pending_offer(
             &c,
-            "o2",
-            "out",
-            "fp2",
-            "h1",
-            "10.0.0.1",
-            12002,
-            &hash_code("2"),
-            None,
-            None,
-            None,
-            -5,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "o2",
+                direction: "out",
+                peer_pubkey_fp: "fp2",
+                peer_hostname: "h1",
+                peer_addr: "10.0.0.1",
+                peer_port: 12002,
+                code_hash: &hash_code("2"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: -5,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         insert_pending_offer(
             &c,
-            "o3",
-            "out",
-            "fp3",
-            "h2",
-            "10.0.0.2",
-            12002,
-            &hash_code("3"),
-            None,
-            None,
-            None,
-            300,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "o3",
+                direction: "out",
+                peer_pubkey_fp: "fp3",
+                peer_hostname: "h2",
+                peer_addr: "10.0.0.2",
+                peer_port: 12002,
+                code_hash: &hash_code("3"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: 300,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         // Both offers at the addr (incl. the expired one) are removed.
@@ -2147,19 +2604,21 @@ mod tests {
         for (id, fp) in [("o1", "fp1"), ("o2", "fp2")] {
             insert_pending_offer(
                 &c,
-                id,
-                "out",
-                fp,
-                "h1",
-                "10.0.0.1",
-                12002,
-                &hash_code(id),
-                None,
-                None,
-                None,
-                300,
-                None,
-                &[],
+                NewPendingOffer {
+                    offer_id: id,
+                    direction: "out",
+                    peer_pubkey_fp: fp,
+                    peer_hostname: "h1",
+                    peer_addr: "10.0.0.1",
+                    peer_port: 12002,
+                    code_hash: &hash_code(id),
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: None,
+                    mesh_id: None,
+                    ttl_secs: 300,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
             )
             .unwrap();
         }
@@ -2175,36 +2634,40 @@ mod tests {
         let (_d, c) = test_conn();
         insert_pending_offer(
             &c,
-            "in1",
-            "in",
-            "fpA",
-            "h",
-            "10.0.0.1",
-            12002,
-            &hash_code("i1"),
-            None,
-            None,
-            None,
-            300,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "in1",
+                direction: "in",
+                peer_pubkey_fp: "fpA",
+                peer_hostname: "h",
+                peer_addr: "10.0.0.1",
+                peer_port: 12002,
+                code_hash: &hash_code("i1"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: 300,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         insert_pending_offer(
             &c,
-            "out1",
-            "out",
-            "fpB",
-            "h",
-            "10.0.0.2",
-            12002,
-            &hash_code("o1"),
-            None,
-            None,
-            None,
-            300,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "out1",
+                direction: "out",
+                peer_pubkey_fp: "fpB",
+                peer_hostname: "h",
+                peer_addr: "10.0.0.2",
+                peer_port: 12002,
+                code_hash: &hash_code("o1"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: 300,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         let ins = list_pending_offers(&c, "in").unwrap();
@@ -2219,7 +2682,18 @@ mod tests {
     fn upsert_peer_rejects_non_uuidv7() {
         let (_d, c) = test_conn();
         for bad in ["peer.abc", "unknown", "not-a-uuid", ""] {
-            let err = upsert_peer(&c, bad, "h", "10.0.0.1", 12002, Some("fp"), "ca").unwrap_err();
+            let err = upsert_peer(
+                &c,
+                PeerEndpoint {
+                    peer_id: bad,
+                    hostname: "h",
+                    addr: "10.0.0.1",
+                    port: 12002,
+                },
+                Some("fp"),
+                "ca",
+            )
+            .unwrap_err();
             assert!(
                 err.to_string().contains("uuidv7"),
                 "expected refusal for {bad:?}: {err}"
@@ -2231,7 +2705,18 @@ mod tests {
     #[test]
     fn upsert_peer_empty_addr_seeds_no_route() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "host-g", "", 12002, Some("fp"), "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "host-g",
+                addr: "",
+                port: 12002,
+            },
+            Some("fp"),
+            "ca",
+        )
+        .unwrap();
         // No route seeded → derived peer_addr is empty.
         assert_eq!(list_peers(&c).unwrap()[0].peer_addr, "");
     }
@@ -2239,9 +2724,31 @@ mod tests {
     #[test]
     fn upsert_peer_preserves_pubkey_fp_on_null_update() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, Some("fp1"), "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            Some("fp1"),
+            "ca",
+        )
+        .unwrap();
         // A later upsert with None fp must COALESCE-preserve the pinned key.
-        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, None, "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "host-g",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            None,
+            "ca",
+        )
+        .unwrap();
         assert_eq!(pinned_pubkey_fp(&c, HOSTG).unwrap().as_deref(), Some("fp1"));
     }
 
@@ -2254,12 +2761,34 @@ mod tests {
             pinned_pubkey_fp(&c, HOSTG).unwrap().is_none(),
             "unknown peer"
         );
-        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, None, "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "h",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            None,
+            "ca",
+        )
+        .unwrap();
         assert!(
             pinned_pubkey_fp(&c, HOSTG).unwrap().is_none(),
             "no pinned fp"
         );
-        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, Some("fp1"), "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "h",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            Some("fp1"),
+            "ca",
+        )
+        .unwrap();
         assert_eq!(pinned_pubkey_fp(&c, HOSTG).unwrap().as_deref(), Some("fp1"));
         mark_peer_departed(&c, HOSTG).unwrap();
         assert!(
@@ -2272,11 +2801,33 @@ mod tests {
     fn pin_peer_identity_sticks() {
         let (_d, conn) = test_conn();
         let id = utils::id::new();
-        upsert_peer(&conn, &id, "h", "10.0.0.2", 12002, None, "").unwrap();
+        upsert_peer(
+            &conn,
+            PeerEndpoint {
+                peer_id: &id,
+                hostname: "h",
+                addr: "10.0.0.2",
+                port: 12002,
+            },
+            None,
+            "",
+        )
+        .unwrap();
         assert!(!is_peer_identity_pinned(&conn, &id).unwrap());
         pin_peer_identity(&conn, &id).unwrap();
         assert!(is_peer_identity_pinned(&conn, &id).unwrap());
-        upsert_peer(&conn, &id, "h", "10.0.0.2", 12002, None, "").unwrap();
+        upsert_peer(
+            &conn,
+            PeerEndpoint {
+                peer_id: &id,
+                hostname: "h",
+                addr: "10.0.0.2",
+                port: 12002,
+            },
+            None,
+            "",
+        )
+        .unwrap();
         assert!(is_peer_identity_pinned(&conn, &id).unwrap());
     }
 
@@ -2284,7 +2835,18 @@ mod tests {
     fn unpin_peer_identity_clears_only_a_set_pin() {
         let (_d, conn) = test_conn();
         let id = utils::id::new();
-        upsert_peer(&conn, &id, "h", "10.0.0.2", 12002, None, "").unwrap();
+        upsert_peer(
+            &conn,
+            PeerEndpoint {
+                peer_id: &id,
+                hostname: "h",
+                addr: "10.0.0.2",
+                port: 12002,
+            },
+            None,
+            "",
+        )
+        .unwrap();
         assert!(!unpin_peer_identity(&conn, &id).unwrap());
         pin_peer_identity(&conn, &id).unwrap();
         assert!(unpin_peer_identity(&conn, &id).unwrap());
@@ -2295,7 +2857,18 @@ mod tests {
     fn peer_exists_reflects_row_presence() {
         let (_d, c) = test_conn();
         assert!(!peer_exists(&c, HOSTG).unwrap());
-        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, None, "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "h",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            None,
+            "ca",
+        )
+        .unwrap();
         assert!(peer_exists(&c, HOSTG).unwrap());
     }
 
@@ -2305,10 +2878,32 @@ mod tests {
         // No row → None.
         assert!(peer_pubkey_fp_raw(&c, HOSTG).unwrap().is_none());
         // Row without pinned fp → Some(None).
-        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, None, "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "h",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            None,
+            "ca",
+        )
+        .unwrap();
         assert_eq!(peer_pubkey_fp_raw(&c, HOSTG).unwrap(), Some(None));
         // Row with pinned fp → Some(Some(fp)).
-        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, Some("fpX"), "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "h",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            Some("fpX"),
+            "ca",
+        )
+        .unwrap();
         assert_eq!(
             peer_pubkey_fp_raw(&c, HOSTG).unwrap(),
             Some(Some("fpX".to_owned()))
@@ -2320,7 +2915,18 @@ mod tests {
     #[test]
     fn unmark_peer_departed_only_when_departed() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, None, "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "h",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            None,
+            "ca",
+        )
+        .unwrap();
         // Not departed → returns false, no change.
         assert!(!unmark_peer_departed(&c, HOSTG).unwrap());
         mark_peer_departed(&c, HOSTG).unwrap();
@@ -2337,33 +2943,48 @@ mod tests {
     #[test]
     fn forget_peer_purges_all_tables_and_counts() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, NAS_1, "nas-1", "192.0.2.5", 12002, Some("fp"), "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: NAS_1,
+                hostname: "nas-1",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            Some("fp"),
+            "ca",
+        )
+        .unwrap();
         upsert_discovery(
             &c,
-            "fp",
-            Some(NAS_1),
-            "nas-1",
-            "192.0.2.5",
-            12002,
-            "unclaimed",
-            false,
+            DiscoveredPeer {
+                pubkey_fp: "fp",
+                peer_id: Some(NAS_1),
+                hostname: "nas-1",
+                addr: "192.0.2.5",
+                port: 12002,
+                state: "unclaimed",
+                can_invite: false,
+            },
         )
         .unwrap();
         insert_pending_offer(
             &c,
-            "o",
-            "out",
-            "fp",
-            "nas-1",
-            "192.0.2.5",
-            12002,
-            &hash_code("c"),
-            None,
-            Some(NAS_1),
-            None,
-            300,
-            None,
-            &[],
+            NewPendingOffer {
+                offer_id: "o",
+                direction: "out",
+                peer_pubkey_fp: "fp",
+                peer_hostname: "nas-1",
+                peer_addr: "192.0.2.5",
+                peer_port: 12002,
+                code_hash: &hash_code("c"),
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: Some(NAS_1),
+                mesh_id: None,
+                ttl_secs: 300,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
         )
         .unwrap();
         let removed = forget_peer(&c, NAS_1).unwrap();
@@ -2390,7 +3011,18 @@ mod tests {
     #[test]
     fn converge_noop_for_single_row() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, Some("fp"), "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTG,
+                hostname: "h",
+                addr: "192.0.2.5",
+                port: 12002,
+            },
+            Some("fp"),
+            "ca",
+        )
+        .unwrap();
         assert_eq!(converge_peer_identity(&c, HOSTG, "192.0.2.5").unwrap(), 0);
     }
 
@@ -2398,8 +3030,30 @@ mod tests {
     fn dedup_ignores_peers_without_routes() {
         let (_d, c) = test_conn();
         // Rows with no seeded route are excluded from the grouping entirely.
-        upsert_peer(&c, HOSTX, "h", "", 12002, Some("fp"), "ca").unwrap();
-        upsert_peer(&c, HOSTY, "h", "", 12002, Some("fp"), "ca").unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTX,
+                hostname: "h",
+                addr: "",
+                port: 12002,
+            },
+            Some("fp"),
+            "ca",
+        )
+        .unwrap();
+        upsert_peer(
+            &c,
+            PeerEndpoint {
+                peer_id: HOSTY,
+                hostname: "h",
+                addr: "",
+                port: 12002,
+            },
+            Some("fp"),
+            "ca",
+        )
+        .unwrap();
         assert_eq!(dedup_same_identity_rows(&c).unwrap(), 0);
         assert_eq!(active_ids(&c).len(), 2);
     }

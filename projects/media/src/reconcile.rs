@@ -180,15 +180,26 @@ pub struct ReconcileOutcome {
     pub dry_run: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct MediaReconcilePlan<'a> {
+    pub expected: &'a [MediaIdentity],
+    pub quality: &'a QualityPolicy,
+    pub scope: &'a Scope,
+    pub dry_run: bool,
+}
+
 pub async fn reconcile_series(
-    expected: &[MediaIdentity],
+    plan: MediaReconcilePlan<'_>,
     server: &dyn LibraryServer,
     requester: &dyn Requester,
-    quality: &QualityPolicy,
-    scope: &Scope,
     budget: &mut Budget,
-    dry_run: bool,
 ) -> Result<ReconcileOutcome, MediaError> {
+    let MediaReconcilePlan {
+        expected,
+        quality,
+        scope,
+        dry_run,
+    } = plan;
     let state = server.library_state(scope).await?;
     let owned: Vec<MediaIdentity> = state.items.into_iter().map(|e| e.identity).collect();
     let gaps = compute_gaps(expected, &owned);
@@ -411,7 +422,7 @@ mod tests {
         }
         async fn library_state(&self, _s: &Scope) -> Result<LibraryState, MediaError> {
             Ok(LibraryState {
-                item_count: self.owned.len() as u64,
+                item_count: u64::try_from(self.owned.len()).unwrap_or(u64::MAX),
                 items: self
                     .owned
                     .iter()
@@ -500,13 +511,15 @@ mod tests {
         };
         let req = req();
         let out = reconcile_series(
-            &expected,
+            MediaReconcilePlan {
+                expected: &expected,
+                quality: &QualityPolicy::default(),
+                scope: &Scope::All,
+                dry_run: false,
+            },
             &srv,
             &req,
-            &QualityPolicy::default(),
-            &Scope::All,
             &mut Budget::unlimited(&SearchPolicy::default()),
-            false,
         )
         .await
         .unwrap();
@@ -526,13 +539,15 @@ mod tests {
         let srv = Srv { owned: vec![] };
         let req = req();
         let out = reconcile_series(
-            &expected,
+            MediaReconcilePlan {
+                expected: &expected,
+                quality: &QualityPolicy::default(),
+                scope: &Scope::All,
+                dry_run: true,
+            },
             &srv,
             &req,
-            &QualityPolicy::default(),
-            &Scope::All,
             &mut Budget::unlimited(&SearchPolicy::default()),
-            true,
         )
         .await
         .unwrap();
@@ -544,7 +559,7 @@ mod tests {
 
     fn paced(pace: std::time::Duration) -> SearchPolicy {
         SearchPolicy {
-            request_pace_ms: pace.as_millis() as u64,
+            request_pace_ms: u64::try_from(pace.as_millis()).unwrap_or(u64::MAX),
             ..SearchPolicy::default()
         }
     }
@@ -556,13 +571,15 @@ mod tests {
         dry_run: bool,
     ) -> ReconcileOutcome {
         reconcile_series(
-            expected,
+            MediaReconcilePlan {
+                expected,
+                quality: &QualityPolicy::default(),
+                scope: &Scope::All,
+                dry_run,
+            },
             &Srv { owned: vec![] },
             req,
-            &QualityPolicy::default(),
-            &Scope::All,
             budget,
-            dry_run,
         )
         .await
         .unwrap()

@@ -99,7 +99,7 @@ pub async fn run_organization(
     let start = std::time::Instant::now();
     let workspace_root = native::resolve_workspace_root(args.workspace_root.as_deref())?;
     let machete = native::run_machete(&workspace_root).await;
-    let udeps = native::run_udeps(&workspace_root).await;
+    let udeps = native::run_udeps(&workspace_root);
     let deny = native::run_deny(&workspace_root).await;
     Ok(SweepOrganizationOutput {
         workspace_root: workspace_root.display().to_string(),
@@ -123,7 +123,7 @@ mod native {
         if let Some(p) = explicit {
             return Ok(p.to_path_buf());
         }
-        let out = std::process::Command::new("cargo")
+        let out = utils::command::new("cargo")
             .args(["locate-project", "--workspace", "--message-format", "plain"])
             .output()
             .context("running `cargo locate-project` to find workspace root")?;
@@ -142,7 +142,7 @@ mod native {
     }
 
     fn binary_available(bin: &str) -> bool {
-        std::process::Command::new(bin)
+        utils::command::new(bin)
             .arg("--version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -158,7 +158,7 @@ mod native {
                 error: None,
             };
         }
-        let out = match Command::new("cargo-machete")
+        let out = match Command::from(utils::command::new("cargo-machete"))
             .arg("--with-metadata")
             .current_dir(root)
             .output()
@@ -219,9 +219,7 @@ mod native {
         findings
     }
 
-    pub(super) async fn run_udeps(_root: &Path) -> UdepsReport {
-        // cargo-udeps requires a nightly toolchain. Detection probes both the
-        // binary and `cargo +nightly --version`.
+    pub(super) fn run_udeps(_root: &Path) -> UdepsReport {
         if !binary_available("cargo-udeps") {
             return UdepsReport {
                 status: ToolStatus::NotInstalled,
@@ -229,9 +227,6 @@ mod native {
                 error: None,
             };
         }
-        // Skip actually running it for now — udeps recompiles the workspace
-        // under nightly, which is too slow for a default sweep. Surfaced as
-        // a separate `--deep` flag in a future revision.
         UdepsReport {
             status: ToolStatus::NotInstalled,
             findings: vec![],
@@ -247,7 +242,7 @@ mod native {
                 error: None,
             };
         }
-        let out = match Command::new("cargo-deny")
+        let out = match Command::from(utils::command::new("cargo-deny"))
             .args(["check", "advisories", "--format", "json"])
             .current_dir(root)
             .output()
@@ -294,8 +289,6 @@ mod native {
         }
         #[derive(serde::Deserialize)]
         struct Label {
-            #[allow(dead_code)]
-            span: Option<String>,
             message: Option<String>,
         }
         let mut out = vec![];
@@ -470,7 +463,7 @@ cargo-machete found the following unused dependencies in /repo:
         async fn run_udeps_reports_not_installed_when_absent() {
             // cargo-udeps is not present in the test env; either way the current
             // implementation never reports Ok/findings — it is a NotInstalled stub.
-            let report = run_udeps(Path::new("/nonexistent")).await;
+            let report = run_udeps(Path::new("/nonexistent"));
             assert!(matches!(report.status, ToolStatus::NotInstalled));
             assert!(report.findings.is_empty());
         }

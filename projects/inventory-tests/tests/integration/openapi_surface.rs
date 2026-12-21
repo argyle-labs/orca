@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)] // walks the emitter's own dynamic JSON output
+#![expect(
+    clippy::disallowed_types,
+    reason = "walks the emitter's own dynamic JSON output"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -227,38 +230,39 @@ fn no_duplicate_schema_names_in_the_spec() {
 #[test]
 fn the_spec_has_no_boolean_schemas() {
     use dispatch::openapi::{SCHEMA_KEYS, SCHEMA_LIST_KEYS, SCHEMA_MAP_KEYS, is_data_key};
-    fn schema(v: &Value, at: String, found: &mut Vec<String>) {
+    fn schema(v: &Value, at: &str, found: &mut Vec<String>) {
         if v.is_boolean() {
-            found.push(at.clone());
+            found.push(at.to_owned());
         }
-        walk(v, &at, found);
+        walk(v, at, found);
+    }
+    fn walk_entry(key: &str, child: &Value, at: &str, found: &mut Vec<String>) {
+        if is_data_key(key) {
+            return;
+        }
+        if SCHEMA_KEYS.contains(&key) {
+            schema(child, at, found);
+        } else if SCHEMA_LIST_KEYS.contains(&key) && child.is_array() {
+            for (i, s) in child.as_array().into_iter().flatten().enumerate() {
+                schema(s, &format!("{at}/{i}"), found);
+            }
+        } else if SCHEMA_MAP_KEYS.contains(&key) && child.is_object() {
+            for (k, s) in child.as_object().into_iter().flatten() {
+                schema(s, &format!("{at}/{k}"), found);
+            }
+        } else if key == "responses" && child.is_object() {
+            for (k, r) in child.as_object().into_iter().flatten() {
+                walk(r, &format!("{at}/{k}"), found);
+            }
+        } else {
+            walk(child, at, found);
+        }
     }
     fn walk(v: &Value, path: &str, found: &mut Vec<String>) {
         match v {
             Value::Object(map) => {
                 for (key, child) in map {
-                    let at = format!("{path}/{key}");
-                    let key = key.as_str();
-                    if is_data_key(key) {
-                        continue;
-                    }
-                    if SCHEMA_KEYS.contains(&key) {
-                        schema(child, at, found);
-                    } else if SCHEMA_LIST_KEYS.contains(&key) && child.is_array() {
-                        for (i, s) in child.as_array().into_iter().flatten().enumerate() {
-                            schema(s, format!("{at}/{i}"), found);
-                        }
-                    } else if SCHEMA_MAP_KEYS.contains(&key) && child.is_object() {
-                        for (k, s) in child.as_object().into_iter().flatten() {
-                            schema(s, format!("{at}/{k}"), found);
-                        }
-                    } else if key == "responses" && child.is_object() {
-                        for (k, r) in child.as_object().into_iter().flatten() {
-                            walk(r, &format!("{at}/{k}"), found);
-                        }
-                    } else {
-                        walk(child, &at, found);
-                    }
+                    walk_entry(key, child, &format!("{path}/{key}"), found);
                 }
             }
             Value::Array(arr) => {
@@ -308,11 +312,10 @@ fn snake_case(name: &str) -> String {
     out
 }
 
-fn rc11_properties(side: &str) -> BTreeMap<String, BTreeSet<String>> {
+fn rc11_properties(side: &str) -> serde_json::Result<BTreeMap<String, BTreeSet<String>>> {
     let all: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> =
-        serde_json::from_str(include_str!("../fixtures/rc11_properties.json"))
-            .expect("parse rc.11 fixture");
-    all.get(side).cloned().unwrap_or_default()
+        serde_json::from_str(include_str!("../fixtures/rc11_properties.json"))?;
+    Ok(all.get(side).cloned().unwrap_or_default())
 }
 
 fn camel_case(name: &str) -> String {
@@ -334,8 +337,8 @@ fn camel_case(name: &str) -> String {
 fn renamed_since_rc11(
     side: &str,
     schema: fn(&OpenApiToolRegistration) -> Value,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let rc11 = rc11_properties(side);
+) -> serde_json::Result<BTreeMap<String, BTreeSet<String>>> {
+    let rc11 = rc11_properties(side)?;
     let mut renamed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for entry in inventory::iter::<OpenApiToolRegistration> {
         let Some(old) = rc11.get(entry.name) else {
@@ -354,7 +357,7 @@ fn renamed_since_rc11(
             }
         });
     }
-    renamed
+    Ok(renamed)
 }
 
 /// `wire_compat::RENAMED_ARGS` gates forwarding to peers that predate the
@@ -363,7 +366,7 @@ fn renamed_since_rc11(
 /// calls that were already camelCase there.
 #[test]
 fn wire_compat_renamed_args_match_the_rc11_schema() {
-    let expected = renamed_since_rc11("args", |e| (e.args_schema)());
+    let expected = renamed_since_rc11("args", |e| (e.args_schema)()).unwrap();
     let actual: BTreeMap<String, BTreeSet<String>> = mesh::wire_compat::RENAMED_ARGS
         .iter()
         .map(|(tool, keys)| {
@@ -467,7 +470,7 @@ const RC11_CONTROLLER_LIMITS: &[&str] = &[
 
 #[test]
 fn rc11_decoded_outputs_keep_their_rc11_names() {
-    let renamed = renamed_since_rc11("outputs", |e| (e.output_schema)());
+    let renamed = renamed_since_rc11("outputs", |e| (e.output_schema)()).unwrap();
     let broken: Vec<String> = RC11_DECODED_OUTPUTS
         .iter()
         .filter_map(|(tool, why)| {
@@ -485,7 +488,7 @@ fn rc11_decoded_outputs_keep_their_rc11_names() {
 
 #[test]
 fn every_output_renamed_since_rc11_is_an_accepted_controller_limit() {
-    let renamed = renamed_since_rc11("outputs", |e| (e.output_schema)());
+    let renamed = renamed_since_rc11("outputs", |e| (e.output_schema)()).unwrap();
     let unlisted: Vec<&String> = renamed
         .keys()
         .filter(|tool| !RC11_CONTROLLER_LIMITS.contains(&tool.as_str()))

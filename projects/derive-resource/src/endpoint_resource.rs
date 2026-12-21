@@ -124,11 +124,7 @@ impl Parse for EndpointResource {
         let fields = fields
             .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `fields: { ... }`"))?;
         let shared = table.is_none();
-        let table = if shared {
-            "endpoints".to_owned()
-        } else {
-            table.expect("explicit table set when !shared")
-        };
+        let table = table.unwrap_or_else(|| "endpoints".to_owned());
         Ok(Self {
             plugin,
             table,
@@ -184,285 +180,290 @@ fn sql_type_for(ty: &Type) -> syn::Result<&'static str> {
     })
 }
 
-pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
-    let plugin_str = input.plugin.value();
-    let plugin_pascal = pascal(&plugin_str);
-    let table = &input.table;
-    let shared = input.shared;
-    let has_token_id = input.fields.iter().any(|f| f.name == "token_id");
-    let has_insecure = input.fields.iter().any(|f| f.name == "insecure");
-    let shared_secrets: Vec<&EndpointField> = if shared {
-        input.fields.iter().filter(|f| f.secret).collect()
-    } else {
-        Vec::new()
-    };
-    let has_shared_secrets = !shared_secrets.is_empty();
-    if shared {
-        for f in input.fields.iter().filter(|f| !f.secret) {
-            let n = f.name.to_string();
-            if [
-                "password",
-                "passwd",
-                "secret",
-                "api_key",
-                "apikey",
-                "private_key",
-                "credential",
-            ]
-            .iter()
-            .any(|k| n.contains(k))
-            {
-                return Err(syn::Error::new(
-                    f.name.span(),
-                    "shared-mode field name looks like a secret; mark it #[secret] so it is not persisted in the replicated config column",
-                ));
-            }
+const SECRET_LOOKING_NAMES: [&str; 7] = [
+    "password",
+    "passwd",
+    "secret",
+    "api_key",
+    "apikey",
+    "private_key",
+    "credential",
+];
+
+struct CrudTool {
+    args: Ident,
+    output: Ident,
+    fn_ident: Ident,
+    id: LitStr,
+    doc: LitStr,
+}
+
+struct SecretHooks {
+    create_validate: TokenStream2,
+    create_store: TokenStream2,
+    update_store: TokenStream2,
+}
+
+struct Generator<'a> {
+    input: &'a EndpointResource,
+    crate_path: &'a syn::Path,
+    plugin_str: String,
+    plugin_lit: LitStr,
+    entry_ident: Ident,
+    row_ident: Ident,
+    serde_path_str: String,
+    schemars_path_str: String,
+}
+
+fn shared_field_is_marked(f: &EndpointField) -> syn::Result<()> {
+    let n = f.name.to_string();
+    if SECRET_LOOKING_NAMES.iter().any(|k| n.contains(k)) {
+        return Err(syn::Error::new(
+            f.name.span(),
+            "shared-mode field name looks like a secret; mark it #[secret] so it is not persisted in the replicated config column",
+        ));
+    }
+    Ok(())
+}
+
+impl<'a> Generator<'a> {
+    fn new(input: &'a EndpointResource) -> Self {
+        let plugin_str = input.plugin.value();
+        let crate_path_str = input
+            .crate_path
+            .to_token_stream()
+            .to_string()
+            .replace(' ', "");
+        Self {
+            input,
+            crate_path: &input.crate_path,
+            plugin_lit: LitStr::new(&plugin_str, Span::call_site()),
+            plugin_str,
+            entry_ident: format_ident!("EndpointEntry"),
+            row_ident: format_ident!("EndpointRow"),
+            serde_path_str: format!("{crate_path_str}::serde"),
+            schemars_path_str: format!("{crate_path_str}::schemars"),
         }
     }
 
-    let entry_ident = format_ident!("EndpointEntry");
-    let row_ident = format_ident!("EndpointRow");
-    let entry_schema_name = format!("{plugin_pascal}Entry");
+    fn reject_unmarked_shared_secrets(&self) -> syn::Result<()> {
+        if !self.input.shared {
+            return Ok(());
+        }
+        self.input
+            .fields
+            .iter()
+            .filter(|f| !f.secret)
+            .try_for_each(shared_field_is_marked)
+    }
 
-    let list_args = format_ident!("{plugin_pascal}ListArgs");
-    let list_output = format_ident!("{plugin_pascal}ListOutput");
-    let detail_args = format_ident!("{plugin_pascal}DetailArgs");
-    let detail_output = format_ident!("{plugin_pascal}DetailOutput");
-    let create_args = format_ident!("{plugin_pascal}CreateArgs");
-    let create_output = format_ident!("{plugin_pascal}CreateOutput");
-    let update_args = format_ident!("{plugin_pascal}UpdateArgs");
-    let update_output = format_ident!("{plugin_pascal}UpdateOutput");
-    let delete_args = format_ident!("{plugin_pascal}DeleteArgs");
-    let delete_output = format_ident!("{plugin_pascal}DeleteOutput");
+    fn shared_secrets(&self) -> Vec<&'a EndpointField> {
+        if self.input.shared {
+            self.input.fields.iter().filter(|f| f.secret).collect()
+        } else {
+            Vec::new()
+        }
+    }
 
-    let plugin_ident_str = plugin_str.replace(['-', '.'], "_");
-    let list_fn = format_ident!("{}_list", plugin_ident_str);
-    let detail_fn = format_ident!("{}_detail", plugin_ident_str);
-    let create_fn = format_ident!("{}_create", plugin_ident_str);
-    let update_fn = format_ident!("{}_update", plugin_ident_str);
-    let delete_fn = format_ident!("{}_delete", plugin_ident_str);
+    fn has_shared_secrets(&self) -> bool {
+        self.input.shared && self.input.fields.iter().any(|f| f.secret)
+    }
 
-    let field_idents: Vec<&Ident> = input.fields.iter().map(|f| &f.name).collect();
-    let field_names: Vec<String> = input.fields.iter().map(|f| f.name.to_string()).collect();
+    fn crud_tool(&self, verb: &str, doc: &str) -> CrudTool {
+        let pascal_plugin = pascal(&self.plugin_str);
+        let pascal_verb = pascal(verb);
+        let plugin_ident_str = self.plugin_str.replace(['-', '.'], "_");
+        CrudTool {
+            args: format_ident!("{pascal_plugin}{pascal_verb}Args"),
+            output: format_ident!("{pascal_plugin}{pascal_verb}Output"),
+            fn_ident: format_ident!("{}_{}", plugin_ident_str, verb),
+            id: LitStr::new(
+                &derive_support::derived_tool_id(&format!("{}.{verb}", self.plugin_str)),
+                Span::call_site(),
+            ),
+            doc: LitStr::new(doc, Span::call_site()),
+        }
+    }
 
-    let row_field_decls: Vec<TokenStream2> = input
-        .fields
-        .iter()
-        .map(|f| {
-            let n = &f.name;
-            let ty = &f.ty;
-            if f.optional {
-                quote! { pub #n: Option<#ty>, }
-            } else {
-                quote! { pub #n: #ty, }
-            }
-        })
-        .collect();
+    fn row_field_decls(&self) -> Vec<TokenStream2> {
+        self.input
+            .fields
+            .iter()
+            .map(|f| {
+                let n = &f.name;
+                let ty = &f.ty;
+                if f.optional {
+                    quote! { pub #n: Option<#ty>, }
+                } else {
+                    quote! { pub #n: #ty, }
+                }
+            })
+            .collect()
+    }
 
-    let entry_field_decls: Vec<TokenStream2> = input
-        .fields
-        .iter()
-        .filter_map(|f| {
-            let n = &f.name;
-            let ty = &f.ty;
-            if f.secret && !f.optional {
-                None
-            } else if f.secret && f.optional {
-                let has = format_ident!("has_{}", n);
-                Some(quote! { pub #has: bool, })
-            } else if f.optional {
-                Some(quote! { pub #n: Option<#ty>, })
-            } else {
-                Some(quote! { pub #n: #ty, })
-            }
-        })
-        .collect();
+    fn entry_field_decls(&self) -> Vec<TokenStream2> {
+        self.input
+            .fields
+            .iter()
+            .filter_map(|f| {
+                let n = &f.name;
+                let ty = &f.ty;
+                if f.secret && !f.optional {
+                    None
+                } else if f.secret && f.optional {
+                    let has = format_ident!("has_{}", n);
+                    Some(quote! { pub #has: bool, })
+                } else if f.optional {
+                    Some(quote! { pub #n: Option<#ty>, })
+                } else {
+                    Some(quote! { pub #n: #ty, })
+                }
+            })
+            .collect()
+    }
 
-    let plugin_lit = LitStr::new(&plugin_str, Span::call_site());
-    let entry_from_row: Vec<TokenStream2> = input
-        .fields
-        .iter()
-        .filter_map(|f| {
-            let n = &f.name;
-            if f.secret && !f.optional {
-                None
-            } else if f.secret && f.optional && shared {
-                let has = format_ident!("has_{}", n);
-                let ns = LitStr::new(&n.to_string(), Span::call_site());
-                let crate_path = &input.crate_path;
-                Some(quote! {
-                    #has: #crate_path::secrets::exists(#crate_path::secrets::scoped_name(
-                        #plugin_lit, &row.name, #ns,
-                    )?.as_str())?,
-                })
-            } else if f.secret && f.optional {
-                let has = format_ident!("has_{}", n);
-                Some(quote! { #has: row.#n.is_some(), })
-            } else {
-                Some(quote! { #n: row.#n.clone(), })
-            }
-        })
-        .chain(std::iter::once(quote! { routes: row.routes.clone(), }))
-        .collect();
+    fn entry_from_row_field(&self, f: &EndpointField) -> Option<TokenStream2> {
+        let n = &f.name;
+        let crate_path = self.crate_path;
+        let plugin_lit = &self.plugin_lit;
+        if f.secret && !f.optional {
+            None
+        } else if f.secret && f.optional && self.input.shared {
+            let has = format_ident!("has_{}", n);
+            let ns = LitStr::new(&n.to_string(), Span::call_site());
+            Some(quote! {
+                #has: #crate_path::secrets::exists(#crate_path::secrets::scoped_name(
+                    #plugin_lit, &row.name, #ns,
+                )?.as_str())?,
+            })
+        } else if f.secret && f.optional {
+            let has = format_ident!("has_{}", n);
+            Some(quote! { #has: row.#n.is_some(), })
+        } else {
+            Some(quote! { #n: row.#n.clone(), })
+        }
+    }
 
-    let is_uuid_id = |f: &EndpointField| f.name == "id";
-    let arg_ty = |f: &EndpointField| -> TokenStream2 {
+    fn entry_from_row(&self) -> Vec<TokenStream2> {
+        self.input
+            .fields
+            .iter()
+            .filter_map(|f| self.entry_from_row_field(f))
+            .chain(std::iter::once(quote! { routes: row.routes.clone(), }))
+            .collect()
+    }
+
+    fn arg_ty(&self, f: &EndpointField) -> TokenStream2 {
         if is_uuid_id(f) {
-            let crate_path = &input.crate_path;
+            let crate_path = self.crate_path;
             quote! { #crate_path::id::Id }
         } else {
             f.ty.to_token_stream()
         }
-    };
+    }
 
-    let create_field_decls: Vec<TokenStream2> = input
-        .fields
-        .iter()
-        .map(|f| {
-            let n = &f.name;
-            let ty = arg_ty(f);
-            let alias = derive_support::snake_aliases::alias_attr(n);
-            if f.optional {
+    fn create_field_decls(&self) -> Vec<TokenStream2> {
+        self.input
+            .fields
+            .iter()
+            .map(|f| {
+                let n = &f.name;
+                let ty = self.arg_ty(f);
+                let alias = derive_support::snake_aliases::alias_attr(n);
+                if f.optional {
+                    quote! { #[arg(long)] #alias pub #n: Option<#ty>, }
+                } else {
+                    quote! { #[arg(long)] #alias pub #n: #ty, }
+                }
+            })
+            .collect()
+    }
+
+    fn create_row_fields(&self) -> Vec<TokenStream2> {
+        self.input
+            .fields
+            .iter()
+            .map(|f| {
+                let n = &f.name;
+                match (is_uuid_id(f), f.optional) {
+                    (false, _) => quote! { #n: args.#n, },
+                    (true, false) => quote! { #n: ::std::string::String::from(args.#n), },
+                    (true, true) => {
+                        quote! { #n: args.#n.map(::std::string::String::from), }
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn update_field_decls(&self) -> Vec<TokenStream2> {
+        self.input
+            .fields
+            .iter()
+            .map(|f| {
+                let n = &f.name;
+                let ty = self.arg_ty(f);
+                let alias = derive_support::snake_aliases::alias_attr(n);
                 quote! { #[arg(long)] #alias pub #n: Option<#ty>, }
+            })
+            .collect()
+    }
+
+    fn update_patch_stanzas(&self) -> Vec<TokenStream2> {
+        self.input.fields.iter().map(update_patch_stanza).collect()
+    }
+
+    fn create_table_sql(&self) -> syn::Result<String> {
+        let input = self.input;
+        let mut create_columns = String::from("name TEXT PRIMARY KEY,\n");
+        for f in &input.fields {
+            let base = sql_type_for(&f.ty)?;
+            let col_type = if f.optional {
+                base.split(' ').next().unwrap_or(base)
             } else {
-                quote! { #[arg(long)] #alias pub #n: #ty, }
-            }
-        })
-        .collect();
-
-    let create_row_fields: Vec<TokenStream2> = input
-        .fields
-        .iter()
-        .map(|f| {
-            let n = &f.name;
-            match (is_uuid_id(f), f.optional) {
-                (false, _) => quote! { #n: args.#n, },
-                (true, false) => quote! { #n: ::std::string::String::from(args.#n), },
-                (true, true) => {
-                    quote! { #n: args.#n.map(::std::string::String::from), }
-                }
-            }
-        })
-        .collect();
-
-    let update_field_decls: Vec<TokenStream2> = input
-        .fields
-        .iter()
-        .map(|f| {
-            let n = &f.name;
-            let ty = arg_ty(f);
-            let alias = derive_support::snake_aliases::alias_attr(n);
-            quote! { #[arg(long)] #alias pub #n: Option<#ty>, }
-        })
-        .collect();
-
-    let update_patch_stanzas: Vec<TokenStream2> = input
-        .fields
-        .iter()
-        .map(|f| {
-            let n = &f.name;
-            let ns = n.to_string();
-            let v = if is_uuid_id(f) {
-                quote! { ::std::string::String::from(v) }
-            } else {
-                quote! { v }
+                base
             };
-            if f.optional {
-                quote! {
-                    if let ::std::option::Option::Some(v) = args.#n {
-                        row.#n = ::std::option::Option::Some(#v);
-                        applied.push(#ns.to_string());
-                    }
-                }
-            } else {
-                quote! {
-                    if let ::std::option::Option::Some(v) = args.#n {
-                        row.#n = #v;
-                        applied.push(#ns.to_string());
-                    }
-                }
-            }
-        })
-        .collect();
-
-    let mut create_columns = String::from("name TEXT PRIMARY KEY,\n");
-    for f in &input.fields {
-        let base = sql_type_for(&f.ty)?;
-        let col_type = if f.optional {
-            base.split(' ').next().unwrap_or(base)
-        } else {
-            base
-        };
-        _ = writeln!(create_columns, "    {} {},", f.name, col_type);
+            _ = writeln!(create_columns, "    {} {},", f.name, col_type);
+        }
+        create_columns.push_str("    routes TEXT NOT NULL DEFAULT '[]',\n");
+        create_columns.push_str("    enabled INTEGER NOT NULL DEFAULT 1,\n");
+        let created_at_tail = if input.lww.is_some() { ",\n" } else { "\n" };
+        _ = write!(
+            create_columns,
+            "    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')){created_at_tail}"
+        );
+        if let Some(lww) = &input.lww {
+            _ = writeln!(create_columns, "    {lww} INTEGER NOT NULL DEFAULT 0");
+        }
+        Ok(format!(
+            "CREATE TABLE IF NOT EXISTS {} (\n    {create_columns});",
+            input.table
+        ))
     }
-    create_columns.push_str("    routes TEXT NOT NULL DEFAULT '[]',\n");
-    create_columns.push_str("    enabled INTEGER NOT NULL DEFAULT 1,\n");
-    let created_at_tail = if input.lww.is_some() { ",\n" } else { "\n" };
-    _ = write!(
-        create_columns,
-        "    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')){created_at_tail}"
-    );
-    if let Some(lww) = &input.lww {
-        _ = writeln!(create_columns, "    {lww} INTEGER NOT NULL DEFAULT 0");
-    }
-    let create_table_sql = format!("CREATE TABLE IF NOT EXISTS {table} (\n    {create_columns});");
 
-    let plugin_str_lit = LitStr::new(&plugin_str, Span::call_site());
-    let tool_id = |verb: &str| {
-        LitStr::new(
-            &derive_support::derived_tool_id(&format!("{plugin_str}.{verb}")),
-            Span::call_site(),
+    fn lww_stamp(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        self.input.lww.as_ref().map_or_else(
+            || quote! {},
+            |lww| {
+                let lww_lit = LitStr::new(lww, Span::call_site());
+                quote! {
+                    m.insert(
+                        ::std::string::String::from(#lww_lit),
+                        #crate_path::abi::DbValue::Int(#crate_path::now_millis_since_epoch()),
+                    );
+                }
+            },
         )
-    };
-    let (list_id, detail_id, create_id, update_id, delete_id) = (
-        tool_id("list"),
-        tool_id("detail"),
-        tool_id("create"),
-        tool_id("update"),
-        tool_id("delete"),
-    );
-    let list_doc = LitStr::new(
-        &format!("List registered {plugin_str} endpoints."),
-        Span::call_site(),
-    );
-    let detail_doc = LitStr::new(
-        &format!("Detail for a single {plugin_str} endpoint."),
-        Span::call_site(),
-    );
-    let create_doc = LitStr::new(
-        &format!(
-            "[MUTATES STATE] Register a new {plugin_str} endpoint. Errors if `name` is already taken."
-        ),
-        Span::call_site(),
-    );
-    let update_doc = LitStr::new(
-        &format!(
-            "[MUTATES STATE] Modify an existing {plugin_str} endpoint. PATCH semantics — must already exist."
-        ),
-        Span::call_site(),
-    );
-    let delete_doc = LitStr::new(
-        &format!("[MUTATES STATE] Remove a registered {plugin_str} endpoint. Idempotent."),
-        Span::call_site(),
-    );
+    }
 
-    let crate_path = &input.crate_path;
-
-    let now_millis = quote! { #crate_path::now_millis_since_epoch() };
-    let lww_stamp = input.lww.as_ref().map_or_else(
-        || quote! {},
-        |lww| {
-            let lww_lit = LitStr::new(lww, Span::call_site());
-            quote! {
-                m.insert(
-                    ::std::string::String::from(#lww_lit),
-                    #crate_path::abi::DbValue::Int(#now_millis),
-                );
-            }
-        },
-    );
-
-    let replication = if let (false, Some(lww)) = (shared, &input.lww) {
+    fn replication(&self) -> TokenStream2 {
+        let input = self.input;
+        let (false, Some(lww)) = (input.shared, &input.lww) else {
+            return quote! {};
+        };
+        let crate_path = self.crate_path;
+        let table = &input.table;
         let mut cols: Vec<String> = vec!["name".to_owned()];
         cols.extend(input.fields.iter().map(|f| f.name.to_string()));
         cols.push("routes".to_owned());
@@ -499,7 +500,15 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 rows: #crate_path::serde_json::Value,
             ) -> #crate_path::anyhow::Result<usize> {
                 #crate_path::replicate_table::merge_table(
-                    conn, #table, &[#(#col_literals),*], "name", #lww_lit, &[#(#writable_literals),*], rows,
+                    conn,
+                    #crate_path::replicate_table::TableShape {
+                        table: #table,
+                        columns: &[#(#col_literals),*],
+                        pk: "name",
+                        lww: #lww_lit,
+                        peer_writable: &[#(#writable_literals),*],
+                    },
+                    rows,
                 )
             }
             #crate_path::inventory::submit! {
@@ -512,149 +521,388 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 }
             }
         }
-    } else {
-        quote! {}
-    };
+    }
 
-    let schema_fragment = if shared {
-        quote! {
-            #crate_path::inventory::submit! {
-                #crate_path::SharedEndpointProvider { plugin: #plugin_str_lit }
-            }
+    fn schema_fragment(&self) -> syn::Result<TokenStream2> {
+        let crate_path = self.crate_path;
+        let plugin_lit = &self.plugin_lit;
+        if self.input.shared {
+            return Ok(quote! {
+                #crate_path::inventory::submit! {
+                    #crate_path::SharedEndpointProvider { plugin: #plugin_lit }
+                }
+            });
         }
-    } else {
-        quote! {
+        let table = &self.input.table;
+        let create_table_sql = self.create_table_sql()?;
+        Ok(quote! {
             #crate_path::inventory::submit! {
                 #crate_path::SchemaFragment { name: #table, sql: #create_table_sql }
             }
-        }
-    };
+        })
+    }
 
-    let require_fn = quote! {
-        /// Resolve a registered, enabled endpoint by name — the standard
-        /// preamble every tool/client helper repeats. Errors if the endpoint
-        /// is not registered or is disabled, so callers get the row directly.
-        pub fn require(name: &str) -> Result<#row_ident> {
-            use #crate_path::anyhow::{anyhow, bail};
-            let row = get(name)?
-                .ok_or_else(|| anyhow!(concat!(#plugin_str_lit, " endpoint '{}' not registered"), name))?;
-            if !row.enabled {
-                bail!(concat!(#plugin_str_lit, " endpoint '{}' is disabled"), name);
+    fn require_fn(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let row_ident = &self.row_ident;
+        let plugin_lit = &self.plugin_lit;
+        quote! {
+            pub fn require(name: &str) -> Result<#row_ident> {
+                use #crate_path::anyhow::{anyhow, bail};
+                let row = get(name)?
+                    .ok_or_else(|| anyhow!(concat!(#plugin_lit, " endpoint '{}' not registered"), name))?;
+                if !row.enabled {
+                    bail!(concat!(#plugin_lit, " endpoint '{}' is disabled"), name);
+                }
+                Ok(row)
             }
-            Ok(row)
         }
-    };
+    }
 
-    let endpoint_db_mod = if shared {
-        let auth_principal_write = if has_token_id {
+    fn shared_from_row_field(&self, f: &EndpointField) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let n = &f.name;
+        if n == "token_id" {
+            return quote! { #n: field_from_row(m, "auth_principal")?, };
+        }
+        if n == "insecure" {
+            return quote! { #n: field_from_row(m, "insecure")?, };
+        }
+        if f.secret {
+            return quote! { #n: ::std::default::Default::default(), };
+        }
+        let ns = n.to_string();
+        quote! {
+            #n: match __cfg
+                .get(#ns)
+                .map(|v| #crate_path::serde_json::from_value(v.clone()))
+                .transpose()
+            {
+                ::std::result::Result::Ok(v) => v.unwrap_or_default(),
+                ::std::result::Result::Err(e) => {
+                    #crate_path::tracing::warn!(
+                        target: "audit",
+                        provider = PROVIDER,
+                        field = #ns,
+                        "row config field does not decode, using the default: {e}"
+                    );
+                    ::std::default::Default::default()
+                }
+            },
+        }
+    }
+
+    fn shared_dbrow_codec(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let row_ident = &self.row_ident;
+        let fields = &self.input.fields;
+        let field_named = |name: &str| fields.iter().any(|f| f.name == name);
+        let auth_principal_write = if field_named("token_id") {
             quote! { ToDbValue::to_dbvalue(&ep.token_id) }
         } else {
             quote! { DbValue::Null }
         };
-        let insecure_write = if has_insecure {
+        let insecure_write = if field_named("insecure") {
             quote! { ToDbValue::to_dbvalue(&ep.insecure) }
         } else {
             quote! { DbValue::Null }
         };
-        let from_row_fields: Vec<TokenStream2> = input
-            .fields
+        let from_row_fields: Vec<TokenStream2> = fields
             .iter()
-            .map(|f| {
-                let n = &f.name;
-                if n == "token_id" {
-                    quote! { #n: field_from_row(m, "auth_principal")?, }
-                } else if n == "insecure" {
-                    quote! { #n: field_from_row(m, "insecure")?, }
-                } else if f.secret {
-                    quote! { #n: ::std::default::Default::default(), }
-                } else {
-                    let ns = n.to_string();
-                    quote! {
-                        #n: match __cfg
-                            .get(#ns)
-                            .map(|v| #crate_path::serde_json::from_value(v.clone()))
-                            .transpose()
-                        {
-                            ::std::result::Result::Ok(v) => v.unwrap_or_default(),
-                            ::std::result::Result::Err(e) => {
-                                #crate_path::tracing::warn!(
-                                    target: "audit",
-                                    provider = PROVIDER,
-                                    field = #ns,
-                                    "row config field does not decode, using the default: {e}"
-                                );
-                                ::std::default::Default::default()
-                            }
-                        },
-                    }
-                }
-            })
+            .map(|f| self.shared_from_row_field(f))
             .collect();
-        let config_fields: Vec<&EndpointField> = input
-            .fields
+        let config_fields: Vec<&EndpointField> = fields
             .iter()
             .filter(|f| !f.secret && f.name != "token_id" && f.name != "insecure")
             .collect();
         let config_idents: Vec<&Ident> = config_fields.iter().map(|f| &f.name).collect();
         let config_names: Vec<String> = config_fields.iter().map(|f| f.name.to_string()).collect();
-        let store_stmts: Vec<TokenStream2> = shared_secrets
-            .iter()
-            .map(|f| {
-                let n = &f.name;
-                let ns = n.to_string();
-                let set = quote! {
-                    let v = v.to_string();
-                    if !v.is_empty() {
-                        #crate_path::secrets::set(
-                            #crate_path::secrets::scoped_name(PROVIDER, &ep.name, #ns)?.as_str(),
-                            &v,
-                            ::std::option::Option::None,
-                        )?;
-                    }
-                };
-                if f.optional {
-                    quote! { if let ::std::option::Option::Some(v) = &ep.#n { #set } }
-                } else {
-                    quote! { { let v = &ep.#n; #set } }
-                }
-            })
-            .collect();
-        let secret_names: Vec<String> = shared_secrets.iter().map(|f| f.name.to_string()).collect();
-        let secret_fns = if has_shared_secrets {
-            quote! {
-                pub fn store_secrets(ep: &#row_ident) -> Result<()> {
-                    #crate_path::runtime::validate_endpoint_name(&ep.name)?;
-                    #( #store_stmts )*
-                    Ok(())
-                }
+        quote! {
+            #[allow(clippy::disallowed_types)]
+            fn to_dbrow(ep: &#row_ident, id: &str) -> DbRow {
+                let mut m = DbRow::new();
+                m.insert(::std::string::String::from("id"), DbValue::Text(::std::string::String::from(id)));
+                m.insert(::std::string::String::from("provider"), DbValue::Text(::std::string::String::from(PROVIDER)));
+                m.insert(::std::string::String::from("name"), DbValue::Text(ep.name.clone()));
+                m.insert(
+                    ::std::string::String::from("routes"),
+                    DbValue::Text(
+                        #crate_path::serde_json::to_string(&ep.routes)
+                            .unwrap_or_else(|_| ::std::string::String::from("[]")),
+                    ),
+                );
+                m.insert(::std::string::String::from("enabled"), DbValue::Bool(ep.enabled));
+                m.insert(::std::string::String::from("auth_principal"), #auth_principal_write);
+                m.insert(::std::string::String::from("insecure"), #insecure_write);
+                let mut __cfg = #crate_path::serde_json::Map::new();
+                #( __cfg.insert(
+                    ::std::string::String::from(#config_names),
+                    #crate_path::serde_json::to_value(&ep.#config_idents).unwrap_or_default(),
+                ); )*
+                m.insert(
+                    ::std::string::String::from("config"),
+                    DbValue::Text(#crate_path::serde_json::Value::Object(__cfg).to_string()),
+                );
+                m.insert(
+                    ::std::string::String::from("updated_at"),
+                    DbValue::Int(#crate_path::now_millis_since_epoch()),
+                );
+                m
+            }
 
-                fn remove_secrets(name: &str) -> Result<()> {
-                    if #crate_path::runtime::validate_endpoint_name(name).is_err() {
-                        return Ok(());
+            #[allow(clippy::disallowed_types)]
+            fn from_dbrow(m: &DbRow) -> Result<#row_ident> {
+                let __cfg: #crate_path::serde_json::Value = match field_from_row::<::std::option::Option<::std::string::String>>(m, "config")? {
+                    ::std::option::Option::Some(raw) => #crate_path::serde_json::from_str(&raw)
+                        .map_err(|e| #crate_path::anyhow::anyhow!("{PROVIDER} row has malformed config: {e}"))?,
+                    ::std::option::Option::None => #crate_path::serde_json::Value::Null,
+                };
+                Ok(#row_ident {
+                    name: field_from_row(m, "name")?,
+                    #( #from_row_fields )*
+                    routes: {
+                        let __json: ::std::string::String = field_from_row(m, "routes")?;
+                        #crate_path::serde_json::from_str(&__json).unwrap_or_default()
+                    },
+                    enabled: field_from_row::<bool>(m, "enabled")?,
+                })
+            }
+        }
+    }
+
+    fn shared_row_lookup(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        quote! {
+            fn is_ours(r: &DbRow) -> bool {
+                field_from_row::<::std::string::String>(r, "provider")
+                    .map(|p| p == PROVIDER)
+                    .unwrap_or(false)
+            }
+
+            fn resolve_id(name: &str) -> Result<::std::option::Option<::std::string::String>> {
+                let rows = list_rows()?;
+                for r in &rows {
+                    if is_ours(r)
+                        && field_from_row::<::std::string::String>(r, "name")? == name
+                    {
+                        return Ok(::std::option::Option::Some(field_from_row(r, "id")?));
                     }
-                    let mut first: ::std::option::Option<#crate_path::anyhow::Error> = ::std::option::Option::None;
-                    #(
-                        if let ::std::result::Result::Err(e) =
-                            #crate_path::secrets::scoped_name(PROVIDER, name, #secret_names)
-                                .and_then(|r| #crate_path::secrets::delete(r.as_str()))
-                        {
-                            first.get_or_insert(e);
-                        }
-                    )*
-                    match first {
-                        ::std::option::Option::Some(e) => ::std::result::Result::Err(e),
-                        ::std::option::Option::None => Ok(()),
+                }
+                Ok(::std::option::Option::None)
+            }
+
+            pub fn find_key(
+                key: &str,
+            ) -> Result<::std::option::Option<(::std::string::String, ::std::string::String)>> {
+                let rows = list_rows()?;
+                for r in rows.iter().filter(|r| is_ours(r)) {
+                    let id: ::std::string::String = field_from_row(r, "id")?;
+                    let name: ::std::string::String = field_from_row(r, "name")?;
+                    if id == key || name == key {
+                        return Ok(::std::option::Option::Some((id, name)));
+                    }
+                }
+                Ok(::std::option::Option::None)
+            }
+
+            fn skip_undecodable<T>(r: &DbRow, decoded: Result<T>) -> ::std::option::Option<T> {
+                match decoded {
+                    ::std::result::Result::Ok(v) => ::std::option::Option::Some(v),
+                    ::std::result::Result::Err(e) => {
+                        #crate_path::tracing::warn!(
+                            target: "audit",
+                            provider = PROVIDER,
+                            id = ?field_from_row::<::std::string::String>(r, "id").ok(),
+                            "skipping a row that does not decode: {e}"
+                        );
+                        ::std::option::Option::None
                     }
                 }
             }
-        } else {
-            quote! {}
-        };
-        let remove_secrets_call = if has_shared_secrets {
+        }
+    }
+
+    fn shared_reads(&self) -> TokenStream2 {
+        let row_ident = &self.row_ident;
+        let require_fn = self.require_fn();
+        quote! {
+            pub fn list() -> Result<::std::vec::Vec<#row_ident>> {
+                let rows = list_rows()?;
+                Ok(rows
+                    .iter()
+                    .filter(|r| is_ours(r))
+                    .filter_map(|r| skip_undecodable(r, from_dbrow(r)))
+                    .collect())
+            }
+
+            pub fn get(name: &str) -> Result<::std::option::Option<#row_ident>> {
+                let rows = list_rows()?;
+                for r in &rows {
+                    if is_ours(r)
+                        && field_from_row::<::std::string::String>(r, "name")? == name
+                    {
+                        return Ok(::std::option::Option::Some(from_dbrow(r)?));
+                    }
+                }
+                Ok(::std::option::Option::None)
+            }
+
+            pub fn list_with_ids() -> Result<::std::vec::Vec<(::std::string::String, #row_ident)>> {
+                let rows = list_rows()?;
+                Ok(rows
+                    .iter()
+                    .filter(|r| is_ours(r))
+                    .filter_map(|r| {
+                        let decoded = field_from_row::<::std::string::String>(r, "id")
+                            .and_then(|id| Ok((id, from_dbrow(r)?)));
+                        skip_undecodable(r, decoded)
+                    })
+                    .collect())
+            }
+
+            pub fn get_by_id(id: &str) -> Result<::std::option::Option<#row_ident>> {
+                let reply = db_op(&DbOp::Get {
+                    namespace: ::std::string::String::new(),
+                    table: ::std::string::String::from(TABLE),
+                    key_col: ::std::string::String::from("id"),
+                    key: ::std::string::String::from(id),
+                })?;
+                reply.rows.iter().find(|r| is_ours(r)).map(from_dbrow).transpose()
+            }
+
+            #require_fn
+        }
+    }
+
+    fn shared_writes(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let row_ident = &self.row_ident;
+        let remove_secrets_call = if self.has_shared_secrets() {
             quote! { if reply.affected > 0 { remove_secrets(name)?; } }
         } else {
             quote! {}
         };
+        quote! {
+            pub fn insert(ep: &#row_ident) -> Result<()> {
+                let id = #crate_path::mint_uuidv7();
+                db_op(&DbOp::Insert {
+                    namespace: ::std::string::String::new(),
+                    table: ::std::string::String::from(TABLE),
+                    row: to_dbrow(ep, &id),
+                })?;
+                Ok(())
+            }
+
+            pub fn update(ep: &#row_ident) -> Result<bool> {
+                let id = match resolve_id(&ep.name)? {
+                    ::std::option::Option::Some(id) => id,
+                    ::std::option::Option::None => return Ok(false),
+                };
+                let reply = db_op(&DbOp::Update {
+                    namespace: ::std::string::String::new(),
+                    table: ::std::string::String::from(TABLE),
+                    key_col: ::std::string::String::from("id"),
+                    row: to_dbrow(ep, &id),
+                })?;
+                Ok(reply.affected > 0)
+            }
+
+            pub fn upsert(ep: &#row_ident) -> Result<()> {
+                if get(&ep.name)?.is_some() {
+                    update(ep)?;
+                } else {
+                    insert(ep)?;
+                }
+                Ok(())
+            }
+
+            pub fn remove(name: &str) -> Result<bool> {
+                let id = match resolve_id(name)? {
+                    ::std::option::Option::Some(id) => id,
+                    ::std::option::Option::None => return Ok(false),
+                };
+                let reply = db_op(&DbOp::Delete {
+                    namespace: ::std::string::String::new(),
+                    table: ::std::string::String::from(TABLE),
+                    key_col: ::std::string::String::from("id"),
+                    key: id,
+                })?;
+                #remove_secrets_call
+                Ok(reply.affected > 0)
+            }
+        }
+    }
+
+    fn shared_secret_store_stmt(&self, f: &EndpointField) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let n = &f.name;
+        let ns = n.to_string();
+        let set = quote! {
+            let v = v.to_string();
+            if !v.is_empty() {
+                #crate_path::secrets::set(
+                    #crate_path::secrets::scoped_name(PROVIDER, &ep.name, #ns)?.as_str(),
+                    &v,
+                    ::std::option::Option::None,
+                )?;
+            }
+        };
+        if f.optional {
+            quote! { if let ::std::option::Option::Some(v) = &ep.#n { #set } }
+        } else {
+            quote! { { let v = &ep.#n; #set } }
+        }
+    }
+
+    fn shared_secret_fns(&self) -> TokenStream2 {
+        if !self.has_shared_secrets() {
+            return quote! {};
+        }
+        let crate_path = self.crate_path;
+        let row_ident = &self.row_ident;
+        let shared_secrets = self.shared_secrets();
+        let store_stmts: Vec<TokenStream2> = shared_secrets
+            .iter()
+            .map(|f| self.shared_secret_store_stmt(f))
+            .collect();
+        let secret_names: Vec<String> = shared_secrets.iter().map(|f| f.name.to_string()).collect();
+        quote! {
+            pub fn store_secrets(ep: &#row_ident) -> Result<()> {
+                #crate_path::runtime::validate_endpoint_name(&ep.name)?;
+                #( #store_stmts )*
+                Ok(())
+            }
+
+            fn remove_secrets(name: &str) -> Result<()> {
+                if #crate_path::runtime::validate_endpoint_name(name).is_err() {
+                    return Ok(());
+                }
+                let mut first: ::std::option::Option<#crate_path::anyhow::Error> = ::std::option::Option::None;
+                #(
+                    if let ::std::result::Result::Err(e) =
+                        #crate_path::secrets::scoped_name(PROVIDER, name, #secret_names)
+                            .and_then(|r| #crate_path::secrets::delete(r.as_str()))
+                    {
+                        first.get_or_insert(e);
+                    }
+                )*
+                match first {
+                    ::std::option::Option::Some(e) => ::std::result::Result::Err(e),
+                    ::std::option::Option::None => Ok(()),
+                }
+            }
+        }
+    }
+
+    fn shared_endpoint_db(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let row_ident = &self.row_ident;
+        let plugin_lit = &self.plugin_lit;
+        let codec = self.shared_dbrow_codec();
+        let lookup = self.shared_row_lookup();
+        let reads = self.shared_reads();
+        let writes = self.shared_writes();
+        let secret_fns = self.shared_secret_fns();
         quote! {
             pub mod endpoint_db {
                 use super::#row_ident;
@@ -663,223 +911,140 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 use #crate_path::runtime::{db_op, field_from_row, ToDbValue};
 
                 const TABLE: &str = "endpoints";
-                const PROVIDER: &str = #plugin_str_lit;
+                const PROVIDER: &str = #plugin_lit;
 
-                #[allow(clippy::disallowed_types)]
-                fn to_dbrow(ep: &#row_ident, id: &str) -> DbRow {
-                    let mut m = DbRow::new();
-                    m.insert(::std::string::String::from("id"), DbValue::Text(::std::string::String::from(id)));
-                    m.insert(::std::string::String::from("provider"), DbValue::Text(::std::string::String::from(PROVIDER)));
-                    m.insert(::std::string::String::from("name"), DbValue::Text(ep.name.clone()));
-                    m.insert(
-                        ::std::string::String::from("routes"),
-                        DbValue::Text(
-                            #crate_path::serde_json::to_string(&ep.routes)
-                                .unwrap_or_else(|_| ::std::string::String::from("[]")),
-                        ),
-                    );
-                    m.insert(::std::string::String::from("enabled"), DbValue::Bool(ep.enabled));
-                    m.insert(::std::string::String::from("auth_principal"), #auth_principal_write);
-                    m.insert(::std::string::String::from("insecure"), #insecure_write);
-                    let mut __cfg = #crate_path::serde_json::Map::new();
-                    #( __cfg.insert(
-                        ::std::string::String::from(#config_names),
-                        #crate_path::serde_json::to_value(&ep.#config_idents).unwrap_or_default(),
-                    ); )*
-                    m.insert(
-                        ::std::string::String::from("config"),
-                        DbValue::Text(#crate_path::serde_json::Value::Object(__cfg).to_string()),
-                    );
-                    m.insert(
-                        ::std::string::String::from("updated_at"),
-                        DbValue::Int(#crate_path::now_millis_since_epoch()),
-                    );
-                    m
-                }
-
-                #[allow(clippy::disallowed_types)]
-                fn from_dbrow(m: &DbRow) -> Result<#row_ident> {
-                    let __cfg: #crate_path::serde_json::Value = match field_from_row::<::std::option::Option<::std::string::String>>(m, "config")? {
-                        ::std::option::Option::Some(raw) => #crate_path::serde_json::from_str(&raw)
-                            .map_err(|e| #crate_path::anyhow::anyhow!("{PROVIDER} row has malformed config: {e}"))?,
-                        ::std::option::Option::None => #crate_path::serde_json::Value::Null,
-                    };
-                    Ok(#row_ident {
-                        name: field_from_row(m, "name")?,
-                        #( #from_row_fields )*
-                        routes: {
-                            let __json: ::std::string::String = field_from_row(m, "routes")?;
-                            #crate_path::serde_json::from_str(&__json).unwrap_or_default()
-                        },
-                        enabled: field_from_row::<bool>(m, "enabled")?,
-                    })
-                }
-
-                fn is_ours(r: &DbRow) -> bool {
-                    field_from_row::<::std::string::String>(r, "provider")
-                        .map(|p| p == PROVIDER)
-                        .unwrap_or(false)
-                }
-
-                fn resolve_id(name: &str) -> Result<::std::option::Option<::std::string::String>> {
-                    let reply = db_op(&DbOp::List {
+                fn list_rows() -> Result<::std::vec::Vec<DbRow>> {
+                    Ok(db_op(&DbOp::List {
                         namespace: ::std::string::String::new(),
                         table: ::std::string::String::from(TABLE),
-                    })?;
-                    for r in &reply.rows {
-                        if is_ours(r)
-                            && field_from_row::<::std::string::String>(r, "name")? == name
-                        {
-                            return Ok(::std::option::Option::Some(field_from_row(r, "id")?));
-                        }
-                    }
-                    Ok(::std::option::Option::None)
+                    })?
+                    .rows)
                 }
 
-                /// The `(id, name)` of the row whose id or name is `key`, found
-                /// without decoding its config so a corrupt row stays removable.
-                pub fn find_key(
-                    key: &str,
-                ) -> Result<::std::option::Option<(::std::string::String, ::std::string::String)>> {
-                    let reply = db_op(&DbOp::List {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                    })?;
-                    for r in reply.rows.iter().filter(|r| is_ours(r)) {
-                        let id: ::std::string::String = field_from_row(r, "id")?;
-                        let name: ::std::string::String = field_from_row(r, "name")?;
-                        if id == key || name == key {
-                            return Ok(::std::option::Option::Some((id, name)));
-                        }
-                    }
-                    Ok(::std::option::Option::None)
-                }
-
-                fn skip_undecodable<T>(r: &DbRow, decoded: Result<T>) -> ::std::option::Option<T> {
-                    match decoded {
-                        ::std::result::Result::Ok(v) => ::std::option::Option::Some(v),
-                        ::std::result::Result::Err(e) => {
-                            #crate_path::tracing::warn!(
-                                target: "audit",
-                                provider = PROVIDER,
-                                id = ?field_from_row::<::std::string::String>(r, "id").ok(),
-                                "skipping a row that does not decode: {e}"
-                            );
-                            ::std::option::Option::None
-                        }
-                    }
-                }
-
-                pub fn list() -> Result<::std::vec::Vec<#row_ident>> {
-                    let reply = db_op(&DbOp::List {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                    })?;
-                    Ok(reply
-                        .rows
-                        .iter()
-                        .filter(|r| is_ours(r))
-                        .filter_map(|r| skip_undecodable(r, from_dbrow(r)))
-                        .collect())
-                }
-
-                pub fn get(name: &str) -> Result<::std::option::Option<#row_ident>> {
-                    let reply = db_op(&DbOp::List {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                    })?;
-                    for r in &reply.rows {
-                        if is_ours(r)
-                            && field_from_row::<::std::string::String>(r, "name")? == name
-                        {
-                            return Ok(::std::option::Option::Some(from_dbrow(r)?));
-                        }
-                    }
-                    Ok(::std::option::Option::None)
-                }
-
-                /// Every row paired with its minted `id`.
-                pub fn list_with_ids() -> Result<::std::vec::Vec<(::std::string::String, #row_ident)>> {
-                    let reply = db_op(&DbOp::List {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                    })?;
-                    Ok(reply
-                        .rows
-                        .iter()
-                        .filter(|r| is_ours(r))
-                        .filter_map(|r| {
-                            let decoded = field_from_row::<::std::string::String>(r, "id")
-                                .and_then(|id| Ok((id, from_dbrow(r)?)));
-                            skip_undecodable(r, decoded)
-                        })
-                        .collect())
-                }
-
-                pub fn get_by_id(id: &str) -> Result<::std::option::Option<#row_ident>> {
-                    let reply = db_op(&DbOp::Get {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        key_col: ::std::string::String::from("id"),
-                        key: ::std::string::String::from(id),
-                    })?;
-                    reply.rows.iter().find(|r| is_ours(r)).map(from_dbrow).transpose()
-                }
-
-                #require_fn
-
-                pub fn insert(ep: &#row_ident) -> Result<()> {
-                    let id = #crate_path::mint_uuidv7();
-                    db_op(&DbOp::Insert {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        row: to_dbrow(ep, &id),
-                    })?;
-                    Ok(())
-                }
-
-                pub fn update(ep: &#row_ident) -> Result<bool> {
-                    let id = match resolve_id(&ep.name)? {
-                        ::std::option::Option::Some(id) => id,
-                        ::std::option::Option::None => return Ok(false),
-                    };
-                    let reply = db_op(&DbOp::Update {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        key_col: ::std::string::String::from("id"),
-                        row: to_dbrow(ep, &id),
-                    })?;
-                    Ok(reply.affected > 0)
-                }
-
-                pub fn upsert(ep: &#row_ident) -> Result<()> {
-                    if get(&ep.name)?.is_some() {
-                        update(ep)?;
-                    } else {
-                        insert(ep)?;
-                    }
-                    Ok(())
-                }
-
-                pub fn remove(name: &str) -> Result<bool> {
-                    let id = match resolve_id(name)? {
-                        ::std::option::Option::Some(id) => id,
-                        ::std::option::Option::None => return Ok(false),
-                    };
-                    let reply = db_op(&DbOp::Delete {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        key_col: ::std::string::String::from("id"),
-                        key: id,
-                    })?;
-                    #remove_secrets_call
-                    Ok(reply.affected > 0)
-                }
-
+                #codec
+                #lookup
+                #reads
+                #writes
                 #secret_fns
             }
         }
-    } else {
+    }
+
+    fn table_dbrow_codec(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let row_ident = &self.row_ident;
+        let field_idents: Vec<&Ident> = self.input.fields.iter().map(|f| &f.name).collect();
+        let field_names: Vec<String> = self
+            .input
+            .fields
+            .iter()
+            .map(|f| f.name.to_string())
+            .collect();
+        let lww_stamp = self.lww_stamp();
+        quote! {
+            fn to_dbrow(ep: &#row_ident) -> DbRow {
+                let mut m = DbRow::new();
+                m.insert(::std::string::String::from("name"), DbValue::Text(ep.name.clone()));
+                #( m.insert(
+                    ::std::string::String::from(#field_names),
+                    ToDbValue::to_dbvalue(&ep.#field_idents),
+                ); )*
+                m.insert(
+                    ::std::string::String::from("routes"),
+                    DbValue::Text(
+                        #crate_path::serde_json::to_string(&ep.routes)
+                            .unwrap_or_else(|_| ::std::string::String::from("[]")),
+                    ),
+                );
+                m.insert(::std::string::String::from("enabled"), DbValue::Bool(ep.enabled));
+                #lww_stamp
+                m
+            }
+
+            fn from_dbrow(m: &DbRow) -> Result<#row_ident> {
+                Ok(#row_ident {
+                    name: field_from_row(m, "name")?,
+                    #( #field_idents: field_from_row(m, #field_names)?, )*
+                    routes: {
+                        let __json: ::std::string::String = field_from_row(m, "routes")?;
+                        #crate_path::serde_json::from_str(&__json).unwrap_or_default()
+                    },
+                    enabled: field_from_row::<bool>(m, "enabled")?,
+                })
+            }
+        }
+    }
+
+    fn table_crud(&self) -> TokenStream2 {
+        let row_ident = &self.row_ident;
+        let require_fn = self.require_fn();
+        quote! {
+            pub fn list() -> Result<::std::vec::Vec<#row_ident>> {
+                let rows = list_rows()?;
+                rows.iter().map(from_dbrow).collect()
+            }
+
+            pub fn get(name: &str) -> Result<::std::option::Option<#row_ident>> {
+                let reply = db_op(&DbOp::Get {
+                    namespace: ::std::string::String::new(),
+                    table: ::std::string::String::from(TABLE),
+                    key_col: ::std::string::String::from("name"),
+                    key: ::std::string::String::from(name),
+                })?;
+                match reply.rows.first() {
+                    ::std::option::Option::Some(r) => Ok(::std::option::Option::Some(from_dbrow(r)?)),
+                    ::std::option::Option::None => Ok(::std::option::Option::None),
+                }
+            }
+
+            #require_fn
+
+            pub fn insert(ep: &#row_ident) -> Result<()> {
+                db_op(&DbOp::Insert {
+                    namespace: ::std::string::String::new(),
+                    table: ::std::string::String::from(TABLE),
+                    row: to_dbrow(ep),
+                })?;
+                Ok(())
+            }
+
+            pub fn update(ep: &#row_ident) -> Result<bool> {
+                let reply = db_op(&DbOp::Update {
+                    namespace: ::std::string::String::new(),
+                    table: ::std::string::String::from(TABLE),
+                    key_col: ::std::string::String::from("name"),
+                    row: to_dbrow(ep),
+                })?;
+                Ok(reply.affected > 0)
+            }
+
+            pub fn upsert(ep: &#row_ident) -> Result<()> {
+                db_op(&DbOp::Upsert {
+                    namespace: ::std::string::String::new(),
+                    table: ::std::string::String::from(TABLE),
+                    row: to_dbrow(ep),
+                })?;
+                Ok(())
+            }
+
+            pub fn remove(name: &str) -> Result<bool> {
+                let reply = db_op(&DbOp::Delete {
+                    namespace: ::std::string::String::new(),
+                    table: ::std::string::String::from(TABLE),
+                    key_col: ::std::string::String::from("name"),
+                    key: ::std::string::String::from(name),
+                })?;
+                Ok(reply.affected > 0)
+            }
+        }
+    }
+
+    fn table_endpoint_db(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let row_ident = &self.row_ident;
+        let table = &self.input.table;
+        let codec = self.table_dbrow_codec();
+        let crud = self.table_crud();
         quote! {
             pub mod endpoint_db {
                 use super::#row_ident;
@@ -889,130 +1054,107 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
 
                 const TABLE: &str = #table;
 
-                fn to_dbrow(ep: &#row_ident) -> DbRow {
-                    let mut m = DbRow::new();
-                    m.insert(::std::string::String::from("name"), DbValue::Text(ep.name.clone()));
-                    #( m.insert(
-                        ::std::string::String::from(#field_names),
-                        ToDbValue::to_dbvalue(&ep.#field_idents),
-                    ); )*
-                    m.insert(
-                        ::std::string::String::from("routes"),
-                        DbValue::Text(
-                            #crate_path::serde_json::to_string(&ep.routes)
-                                .unwrap_or_else(|_| ::std::string::String::from("[]")),
-                        ),
-                    );
-                    m.insert(::std::string::String::from("enabled"), DbValue::Bool(ep.enabled));
-                    #lww_stamp
-                    m
-                }
-
-                fn from_dbrow(m: &DbRow) -> Result<#row_ident> {
-                    Ok(#row_ident {
-                        name: field_from_row(m, "name")?,
-                        #( #field_idents: field_from_row(m, #field_names)?, )*
-                        routes: {
-                            let __json: ::std::string::String = field_from_row(m, "routes")?;
-                            #crate_path::serde_json::from_str(&__json).unwrap_or_default()
-                        },
-                        enabled: field_from_row::<bool>(m, "enabled")?,
-                    })
-                }
-
-                pub fn list() -> Result<::std::vec::Vec<#row_ident>> {
-                    let reply = db_op(&DbOp::List {
+                fn list_rows() -> Result<::std::vec::Vec<DbRow>> {
+                    Ok(db_op(&DbOp::List {
                         namespace: ::std::string::String::new(),
                         table: ::std::string::String::from(TABLE),
-                    })?;
-                    reply.rows.iter().map(from_dbrow).collect()
+                    })?
+                    .rows)
                 }
 
-                pub fn get(name: &str) -> Result<::std::option::Option<#row_ident>> {
-                    let reply = db_op(&DbOp::Get {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        key_col: ::std::string::String::from("name"),
-                        key: ::std::string::String::from(name),
-                    })?;
-                    match reply.rows.first() {
-                        ::std::option::Option::Some(r) => Ok(::std::option::Option::Some(from_dbrow(r)?)),
-                        ::std::option::Option::None => Ok(::std::option::Option::None),
-                    }
-                }
-
-                #require_fn
-
-                pub fn insert(ep: &#row_ident) -> Result<()> {
-                    db_op(&DbOp::Insert {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        row: to_dbrow(ep),
-                    })?;
-                    Ok(())
-                }
-
-                pub fn update(ep: &#row_ident) -> Result<bool> {
-                    let reply = db_op(&DbOp::Update {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        key_col: ::std::string::String::from("name"),
-                        row: to_dbrow(ep),
-                    })?;
-                    Ok(reply.affected > 0)
-                }
-
-                pub fn upsert(ep: &#row_ident) -> Result<()> {
-                    db_op(&DbOp::Upsert {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        row: to_dbrow(ep),
-                    })?;
-                    Ok(())
-                }
-
-                pub fn remove(name: &str) -> Result<bool> {
-                    let reply = db_op(&DbOp::Delete {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        key_col: ::std::string::String::from("name"),
-                        key: ::std::string::String::from(name),
-                    })?;
-                    Ok(reply.affected > 0)
-                }
+                #codec
+                #crud
             }
         }
-    };
+    }
 
-    let crate_path_str = crate_path.to_token_stream().to_string().replace(' ', "");
-    let serde_path_str = format!("{crate_path_str}::serde");
-    let schemars_path_str = format!("{crate_path_str}::schemars");
+    fn endpoint_db_mod(&self) -> TokenStream2 {
+        if self.input.shared {
+            self.shared_endpoint_db()
+        } else {
+            self.table_endpoint_db()
+        }
+    }
 
-    let skip = &input.skip;
-    let (create_validate, create_store, update_store) = if has_shared_secrets {
-        (
-            quote! { #crate_path::runtime::validate_endpoint_name(&args.name)?; },
-            quote! {
+    fn secret_hooks(&self) -> SecretHooks {
+        if !self.has_shared_secrets() {
+            return SecretHooks {
+                create_validate: quote! {},
+                create_store: quote! {},
+                update_store: quote! {},
+            };
+        }
+        let crate_path = self.crate_path;
+        SecretHooks {
+            create_validate: quote! { #crate_path::runtime::validate_endpoint_name(&args.name)?; },
+            create_store: quote! {
                 if let ::std::result::Result::Err(e) = endpoint_db::store_secrets(&row) {
                     let _ = endpoint_db::remove(&row.name);
                     return ::std::result::Result::Err(e);
                 }
             },
-            quote! { endpoint_db::store_secrets(&row)?; },
-        )
-    } else {
-        (quote! {}, quote! {}, quote! {})
-    };
+            update_store: quote! { endpoint_db::store_secrets(&row)?; },
+        }
+    }
 
-    let list_tool = if skip.contains("list") {
-        quote! {}
-    } else {
+    fn name_args_struct(&self, args: &Ident) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let serde_attrs = self.serde_attrs();
         quote! {
-            #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema, Default)]
+            #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
+            #serde_attrs
+            #[serde(rename_all = "camelCase")]
+            pub struct #args { #[arg(long)] pub name: ::std::string::String }
+        }
+    }
+
+    fn output_attrs(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let serde_attrs = self.serde_attrs();
+        quote! {
+            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
+            #serde_attrs
+            #[serde(rename_all = "camelCase")]
+        }
+    }
+
+    fn serde_attrs(&self) -> TokenStream2 {
+        let serde_path_str = &self.serde_path_str;
+        let schemars_path_str = &self.schemars_path_str;
+        quote! {
             #[serde(crate = #serde_path_str)]
             #[schemars(crate = #schemars_path_str)]
+        }
+    }
+
+    fn skips(&self, verb: &str) -> bool {
+        self.input.skip.contains(verb)
+    }
+
+    fn list_tool(&self) -> TokenStream2 {
+        if self.skips("list") {
+            return quote! {};
+        }
+        let crate_path = self.crate_path;
+        let entry_ident = &self.entry_ident;
+        let plugin_lit = &self.plugin_lit;
+        let serde_attrs = self.serde_attrs();
+        let entry_from_row = self.entry_from_row();
+        let CrudTool {
+            args,
+            output,
+            fn_ident,
+            id,
+            doc,
+        } = self.crud_tool(
+            "list",
+            &format!("List registered {} endpoints.", self.plugin_str),
+        );
+        quote! {
+            #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema, Default)]
+            #serde_attrs
             #[serde(rename_all = "camelCase", default)]
-            pub struct #list_args {
+            pub struct #args {
                 #[arg(long)]
                 #[schemars(description = "Max endpoints to return this page (clamped to [1, 200]; default 50).")]
                 #[arg(help = "Max endpoints to return this page (clamped to [1, 200]; default 50)")]
@@ -1024,10 +1166,9 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             }
 
             #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema, Default)]
-            #[serde(crate = #serde_path_str)]
-            #[schemars(crate = #schemars_path_str)]
+            #serde_attrs
             #[serde(rename_all = "camelCase", default)]
-            pub struct #list_output {
+            pub struct #output {
                 pub endpoints: ::std::vec::Vec<#entry_ident>,
                 #[serde(skip_serializing_if = "::std::option::Option::is_none")]
                 #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
@@ -1037,8 +1178,8 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 pub total: ::std::option::Option<u64>,
             }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "list", id = #list_id, description = #list_doc)]
-            async fn #list_fn(args: #list_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#list_output> {
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "list", id = #id, description = #doc)]
+            async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 let mut endpoints: ::std::vec::Vec<#entry_ident> = endpoint_db::list()?
                     .into_iter()
                     .map(|row| -> #crate_path::anyhow::Result<#entry_ident> { Ok(#entry_ident {
@@ -1050,53 +1191,90 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 endpoints.sort_by(|a, b| a.name.cmp(&b.name));
                 let params = #crate_path::contract::paging::PageParams { limit: args.limit, cursor: args.cursor };
                 let page = #crate_path::contract::paging::Page::from_slice(endpoints, &params);
-                Ok(#list_output {
+                Ok(#output {
                     endpoints: page.items,
                     next_cursor: page.next_cursor,
                     total: page.total,
                 })
             }
         }
-    };
+    }
 
-    let detail_tool = if skip.contains("detail") {
-        quote! {}
-    } else {
+    fn detail_tool(&self) -> TokenStream2 {
+        if self.skips("detail") {
+            return quote! {};
+        }
+        let crate_path = self.crate_path;
+        let entry_ident = &self.entry_ident;
+        let plugin_lit = &self.plugin_lit;
+        let entry_from_row = self.entry_from_row();
+        let CrudTool {
+            args,
+            output,
+            fn_ident,
+            id,
+            doc,
+        } = self.crud_tool(
+            "detail",
+            &format!("Detail for a single {} endpoint.", self.plugin_str),
+        );
+        let name_args = self.name_args_struct(&args);
+        let output_attrs = self.output_attrs();
         quote! {
-            #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #[serde(crate = #serde_path_str)]
-            #[schemars(crate = #schemars_path_str)]
-            #[serde(rename_all = "camelCase")]
-            pub struct #detail_args { #[arg(long)] pub name: ::std::string::String }
+            #name_args
 
-            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #[serde(crate = #serde_path_str)]
-            #[schemars(crate = #schemars_path_str)]
-            #[serde(rename_all = "camelCase")]
-            pub struct #detail_output { pub endpoint: #entry_ident }
+            #output_attrs
+            pub struct #output { pub endpoint: #entry_ident }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "detail", id = #detail_id, description = #detail_doc)]
-            async fn #detail_fn(args: #detail_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#detail_output> {
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "detail", id = #id, description = #doc)]
+            async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 let row = endpoint_db::get(&args.name)?
-                    .ok_or_else(|| #crate_path::runtime::missing_row_error(#plugin_str_lit, &args.name))?;
-                Ok(#detail_output { endpoint: #entry_ident {
+                    .ok_or_else(|| #crate_path::runtime::missing_row_error(#plugin_lit, &args.name))?;
+                Ok(#output { endpoint: #entry_ident {
                     name: row.name.clone(),
                     #( #entry_from_row )*
                     enabled: row.enabled,
                 }})
             }
         }
-    };
+    }
 
-    let create_tool = if skip.contains("create") {
-        quote! {}
-    } else {
+    fn create_tool(&self, hooks: &SecretHooks) -> TokenStream2 {
+        if self.skips("create") {
+            return quote! {};
+        }
+        let crate_path = self.crate_path;
+        let entry_ident = &self.entry_ident;
+        let row_ident = &self.row_ident;
+        let plugin_lit = &self.plugin_lit;
+        let serde_attrs = self.serde_attrs();
+        let entry_from_row = self.entry_from_row();
+        let create_field_decls = self.create_field_decls();
+        let create_row_fields = self.create_row_fields();
+        let SecretHooks {
+            create_validate,
+            create_store,
+            ..
+        } = hooks;
+        let CrudTool {
+            args,
+            output,
+            fn_ident,
+            id,
+            doc,
+        } = self.crud_tool(
+            "create",
+            &format!(
+                "[MUTATES STATE] Register a new {} endpoint. Errors if `name` is already taken.",
+                self.plugin_str
+            ),
+        );
+        let output_attrs = self.output_attrs();
         quote! {
             #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #[serde(crate = #serde_path_str)]
-            #[schemars(crate = #schemars_path_str)]
+            #serde_attrs
             #[serde(rename_all = "camelCase")]
-            pub struct #create_args {
+            pub struct #args {
                 #[arg(long)] pub name: ::std::string::String,
                 #( #create_field_decls )*
                 #[arg(
@@ -1110,14 +1288,11 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 pub routes: Vec<#crate_path::route::Route>,
             }
 
-            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #[serde(crate = #serde_path_str)]
-            #[schemars(crate = #schemars_path_str)]
-            #[serde(rename_all = "camelCase")]
-            pub struct #create_output { pub endpoint: #entry_ident }
+            #output_attrs
+            pub struct #output { pub endpoint: #entry_ident }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "create", id = #create_id, description = #create_doc)]
-            async fn #create_fn(args: #create_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#create_output> {
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "create", id = #id, description = #doc)]
+            async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 #create_validate
                 let row = #row_ident {
                     name: args.name.clone(),
@@ -1126,26 +1301,26 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                     enabled: true,
                 };
                 endpoint_db::insert(&row)
-                    .map_err(|e| #crate_path::runtime::map_insert_conflict(e, #plugin_str_lit, &row.name))?;
+                    .map_err(|e| #crate_path::runtime::map_insert_conflict(e, #plugin_lit, &row.name))?;
                 #create_store
-                Ok(#create_output { endpoint: #entry_ident {
+                Ok(#output { endpoint: #entry_ident {
                     name: row.name.clone(),
                     #( #entry_from_row )*
                     enabled: row.enabled,
                 }})
             }
         }
-    };
+    }
 
-    let update_tool = if skip.contains("update") {
-        quote! {}
-    } else {
+    fn update_args_struct(&self, args: &Ident) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let serde_attrs = self.serde_attrs();
+        let update_field_decls = self.update_field_decls();
         quote! {
             #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema, Default)]
-            #[serde(crate = #serde_path_str)]
-            #[schemars(crate = #schemars_path_str)]
+            #serde_attrs
             #[serde(rename_all = "camelCase", default)]
-            pub struct #update_args {
+            pub struct #args {
                 #[arg(long)] pub name: ::std::string::String,
                 #( #update_field_decls )*
                 #[arg(
@@ -1159,21 +1334,52 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 pub routes: Vec<#crate_path::route::Route>,
                 #[arg(long)] pub enabled: Option<bool>,
             }
+        }
+    }
 
-            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #[serde(crate = #serde_path_str)]
-            #[schemars(crate = #schemars_path_str)]
-            #[serde(rename_all = "camelCase")]
-            pub struct #update_output {
+    fn update_tool(&self, hooks: &SecretHooks) -> TokenStream2 {
+        if self.skips("update") {
+            return quote! {};
+        }
+        let crate_path = self.crate_path;
+        let entry_ident = &self.entry_ident;
+        let plugin_lit = &self.plugin_lit;
+        let entry_from_row = self.entry_from_row();
+        let update_patch_stanzas = self.update_patch_stanzas();
+        let SecretHooks {
+            create_validate,
+            update_store,
+            ..
+        } = hooks;
+        let CrudTool {
+            args,
+            output,
+            fn_ident,
+            id,
+            doc,
+        } = self.crud_tool(
+            "update",
+            &format!(
+                "[MUTATES STATE] Modify an existing {} endpoint. PATCH semantics — must already exist.",
+                self.plugin_str
+            ),
+        );
+        let args_struct = self.update_args_struct(&args);
+        let output_attrs = self.output_attrs();
+        quote! {
+            #args_struct
+
+            #output_attrs
+            pub struct #output {
                 pub endpoint: #entry_ident,
                 pub applied: ::std::vec::Vec<::std::string::String>,
             }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "update", id = #update_id, description = #update_doc)]
-            async fn #update_fn(args: #update_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#update_output> {
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "update", id = #id, description = #doc)]
+            async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 #create_validate
                 let mut row = endpoint_db::get(&args.name)?
-                    .ok_or_else(|| #crate_path::runtime::missing_row_error(#plugin_str_lit, &args.name))?;
+                    .ok_or_else(|| #crate_path::runtime::missing_row_error(#plugin_lit, &args.name))?;
                 let mut applied: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                 #( #update_patch_stanzas )*
                 if !args.routes.is_empty() {
@@ -1190,7 +1396,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 let changed = endpoint_db::update(&row)?;
                 if !changed { #crate_path::anyhow::bail!("update reported no row change for `{}`", row.name); }
                 #update_store
-                Ok(#update_output {
+                Ok(#output {
                     endpoint: #entry_ident {
                         name: row.name.clone(),
                         #( #entry_from_row )*
@@ -1200,33 +1406,94 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 })
             }
         }
-    };
+    }
 
-    let delete_tool = if skip.contains("delete") {
-        quote! {}
-    } else {
+    fn delete_tool(&self) -> TokenStream2 {
+        if self.skips("delete") {
+            return quote! {};
+        }
+        let crate_path = self.crate_path;
+        let plugin_lit = &self.plugin_lit;
+        let CrudTool {
+            args,
+            output,
+            fn_ident,
+            id,
+            doc,
+        } = self.crud_tool(
+            "delete",
+            &format!(
+                "[MUTATES STATE] Remove a registered {} endpoint. Idempotent.",
+                self.plugin_str
+            ),
+        );
+        let name_args = self.name_args_struct(&args);
+        let output_attrs = self.output_attrs();
         quote! {
-            #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #[serde(crate = #serde_path_str)]
-            #[schemars(crate = #schemars_path_str)]
-            #[serde(rename_all = "camelCase")]
-            pub struct #delete_args { #[arg(long)] pub name: ::std::string::String }
+            #name_args
 
-            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #[serde(crate = #serde_path_str)]
-            #[schemars(crate = #schemars_path_str)]
-            #[serde(rename_all = "camelCase")]
-            pub struct #delete_output { pub name: ::std::string::String, pub changed: bool }
+            #output_attrs
+            pub struct #output { pub name: ::std::string::String, pub changed: bool }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "delete", id = #delete_id, description = #delete_doc)]
-            async fn #delete_fn(args: #delete_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#delete_output> {
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "delete", id = #id, description = #doc)]
+            async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 let changed = endpoint_db::remove(&args.name)?;
-                Ok(#delete_output { name: args.name, changed })
+                Ok(#output { name: args.name, changed })
             }
         }
-    };
+    }
+}
 
-    let expanded = quote! {
+fn is_uuid_id(f: &EndpointField) -> bool {
+    f.name == "id"
+}
+
+fn update_patch_stanza(f: &EndpointField) -> TokenStream2 {
+    let n = &f.name;
+    let ns = n.to_string();
+    let v = if is_uuid_id(f) {
+        quote! { ::std::string::String::from(v) }
+    } else {
+        quote! { v }
+    };
+    if f.optional {
+        quote! {
+            if let ::std::option::Option::Some(v) = args.#n {
+                row.#n = ::std::option::Option::Some(#v);
+                applied.push(#ns.to_string());
+            }
+        }
+    } else {
+        quote! {
+            if let ::std::option::Option::Some(v) = args.#n {
+                row.#n = #v;
+                applied.push(#ns.to_string());
+            }
+        }
+    }
+}
+
+pub(crate) fn expand(input: &EndpointResource) -> syn::Result<TokenStream2> {
+    let generator = Generator::new(input);
+    generator.reject_unmarked_shared_secrets()?;
+    let crate_path = generator.crate_path;
+    let row_ident = &generator.row_ident;
+    let entry_ident = &generator.entry_ident;
+    let entry_schema_name = format!("{}Entry", pascal(&generator.plugin_str));
+    let serde_attrs = generator.serde_attrs();
+    let row_field_decls = generator.row_field_decls();
+    let entry_field_decls = generator.entry_field_decls();
+    let schema_fragment = generator.schema_fragment()?;
+    let replication = generator.replication();
+    let endpoint_db_mod = generator.endpoint_db_mod();
+    let hooks = generator.secret_hooks();
+    let list_tool = generator.list_tool();
+    let detail_tool = generator.detail_tool();
+    let create_tool = generator.create_tool(&hooks);
+    let update_tool = generator.update_tool(&hooks);
+    let delete_tool = generator.delete_tool();
+
+    Ok(quote! {
         #[derive(Debug, Clone)]
         pub struct #row_ident {
             pub name: ::std::string::String,
@@ -1242,8 +1509,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         #endpoint_db_mod
 
         #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema, Debug, Clone)]
-        #[serde(crate = #serde_path_str)]
-        #[schemars(crate = #schemars_path_str)]
+        #serde_attrs
         #[schemars(rename = #entry_schema_name)]
         #[serde(rename_all = "camelCase")]
         pub struct #entry_ident {
@@ -1258,7 +1524,5 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         #create_tool
         #update_tool
         #delete_tool
-    };
-
-    Ok(expanded)
+    })
 }

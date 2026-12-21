@@ -21,7 +21,7 @@ pub struct Lease {
 }
 
 impl Lease {
-    fn expired(&self, now: u64) -> bool {
+    const fn expired(&self, now: u64) -> bool {
         self.expires_unix <= now
     }
 
@@ -56,7 +56,7 @@ impl LeaseStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn at(dir: PathBuf) -> Self {
+    pub(crate) const fn at(dir: PathBuf) -> Self {
         Self { dir }
     }
 
@@ -295,6 +295,7 @@ pub(crate) fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow:
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct StorageLockArgs {
     #[arg(long)]
     pub path: String,
@@ -317,7 +318,9 @@ pub struct StorageLockArgs {
 )]
 async fn storage_lock(args: StorageLockArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<Lease> {
     let max = crate::storage_quota::max_lease_secs()?;
-    let ttl = args.ttl_secs.unwrap_or(DEFAULT_LEASE_TTL_SECS.min(max));
+    let ttl = args
+        .ttl_secs
+        .unwrap_or_else(|| DEFAULT_LEASE_TTL_SECS.min(max));
     tokio::task::spawn_blocking(move || {
         let path = Path::new(&args.path);
         refuse_covering(path, &crate::storage_quota::janitor_roots()?)?;
@@ -328,6 +331,7 @@ async fn storage_lock(args: StorageLockArgs, _ctx: &contract::ToolCtx) -> anyhow
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct StorageUnlockArgs {
     #[arg(long)]
     pub id: uuid::Uuid,
@@ -348,6 +352,7 @@ async fn storage_unlock(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct StorageLockResetArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -376,6 +381,7 @@ async fn storage_lock_reset(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct StorageLockListArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]

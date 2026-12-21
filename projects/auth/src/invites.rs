@@ -55,8 +55,8 @@ impl SendTo {
         }
     }
 
-    fn from_columns(kind: Option<String>, value: Option<String>) -> Option<Self> {
-        match (kind.as_deref(), value) {
+    fn from_columns(kind: Option<&str>, value: Option<String>) -> Option<Self> {
+        match (kind, value) {
             (Some("email"), Some(address)) => Some(Self::Email { address }),
             (Some("phone"), Some(number)) => Some(Self::Phone { number }),
             _ => None,
@@ -199,10 +199,12 @@ fn previews(grants: &[String]) -> Vec<GrantPreview> {
 /// `<n>h` or `<n>d`, at least one hour and at most 30 days.
 pub fn parse_expires_in(s: &str) -> Result<Duration> {
     let s = s.trim();
-    let (num, unit_secs) = match s.char_indices().last() {
-        Some((i, 'h')) => (&s[..i], 3_600),
-        Some((i, 'd')) => (&s[..i], 86_400),
-        _ => bail!("expires_in must look like 12h or 7d"),
+    let (num, unit_secs) = if let Some(hours) = s.strip_suffix('h') {
+        (hours, 3_600)
+    } else if let Some(days) = s.strip_suffix('d') {
+        (days, 86_400)
+    } else {
+        bail!("expires_in must look like 12h or 7d")
     };
     let n: u64 = num
         .parse()
@@ -330,7 +332,7 @@ pub fn list(conn: &Connection) -> Result<Vec<InviteRow>> {
                 created_by_name: r.get(1)?,
                 note: r.get(2)?,
                 grants: json_col(3, &grants)?,
-                send_to: SendTo::from_columns(r.get(4)?, r.get(5)?),
+                send_to: SendTo::from_columns(r.get::<_, Option<String>>(4)?.as_deref(), r.get(5)?),
                 device_access: device.as_deref().map(|d| json_col(6, d)).transpose()?,
                 max_uses: r.get(7)?,
                 uses: r.get(8)?,
@@ -493,11 +495,13 @@ pub fn redeem(
     }
     let user = identities::users::insert(
         &tx,
-        &utils::id::new(),
-        username,
-        identities::users::NO_LOCAL_PASSWORD,
-        role,
-        &rfc3339_from_millis(now_ms),
+        &identities::users::NewUser {
+            id: &utils::id::new(),
+            username,
+            password_hash: identities::users::NO_LOCAL_PASSWORD,
+            role,
+            now: &rfc3339_from_millis(now_ms),
+        },
     )?;
     tx.execute(
         "INSERT INTO invite_redemptions (invite_id, user_id, username, redeemed_at)
@@ -511,7 +515,7 @@ pub fn redeem(
         .map_err(anyhow::Error::from)?;
     tx.commit()?;
     tracing::info!(target: "audit", invite_id = %invite_id, user_id = %user.id, username = %user.username, role, "invite redeemed");
-    let email = match SendTo::from_columns(send_kind, send_to) {
+    let email = match SendTo::from_columns(send_kind.as_deref(), send_to) {
         Some(SendTo::Email { address }) => Some(address),
         _ => None,
     };
@@ -665,9 +669,12 @@ fn clean_note(raw: &str) -> Result<Option<String>> {
     Ok((!note.is_empty()).then(|| note.to_owned()))
 }
 
-fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
-    let Some(provider) = args.device_provider.as_deref().map(str::trim) else {
-        if !args.device_tags.is_empty() {
+fn device_access_from(
+    device_provider: Option<&str>,
+    device_tags: Vec<String>,
+) -> Result<Option<DeviceAccess>> {
+    let Some(provider) = device_provider.map(str::trim) else {
+        if !device_tags.is_empty() {
             bail!("device_tags need a device_provider");
         }
         return Ok(None);
@@ -675,14 +682,14 @@ fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
     if !valid_device_word(provider) {
         bail!("device_provider must be lowercase letters, digits, '-', '_', ':' or '.'");
     }
-    for tag in &args.device_tags {
+    for tag in &device_tags {
         if !valid_device_word(tag) {
             bail!("device tag '{tag}' must be lowercase letters, digits, '-', '_', ':' or '.'");
         }
     }
     Ok(Some(DeviceAccess {
         provider: provider.into(),
-        tags: args.device_tags.clone(),
+        tags: device_tags,
     }))
 }
 
@@ -693,7 +700,7 @@ fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
     data_mutation = false,
     description = "[MUTATES STATE] Create an invite link that signs up one person (or up to `max_uses`) holding exactly the listed grants. The link is returned once; only its hash is stored."
 )]
-async fn auth_invite_create(
+fn auth_invite_create(
     args: InviteCreateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<InviteCreateOutput> {
@@ -708,7 +715,7 @@ async fn auth_invite_create(
         bail!("max_uses must be between 1 and {MAX_USES}");
     }
     let send_to = args.send_to.as_deref().map(SendTo::parse).transpose()?;
-    let device_access = device_access_from(&args)?;
+    let device_access = device_access_from(args.device_provider.as_deref(), args.device_tags)?;
     let note = args.note.as_deref().map(clean_note).transpose()?.flatten();
 
     let mut raw = [0u8; 32];
@@ -761,10 +768,7 @@ async fn auth_invite_create(
     role = "admin",
     description = "List invites with their status, grants, and who redeemed them. Never returns a token or its hash."
 )]
-async fn auth_invite_list(
-    args: InviteListArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<InviteListOutput> {
+fn auth_invite_list(args: InviteListArgs, ctx: &contract::ToolCtx) -> Result<InviteListOutput> {
     let conn = db::open_default()?;
     let now_ms = utils::time::now_millis_since_epoch();
     let invites: Vec<InviteSummary> = list(&conn)?
@@ -808,14 +812,14 @@ async fn auth_invite_list(
     data_mutation = false,
     description = "[MUTATES STATE] Revoke an invite so its link signs no one up. Accounts it already created are untouched. `revoked=false` if the id is unknown or already revoked."
 )]
-async fn auth_invite_delete(
-    args: InviteDeleteArgs,
+fn auth_invite_delete(
+    InviteDeleteArgs { id }: InviteDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<InviteDeleteOutput> {
     let conn = db::open_default()?;
-    let revoked = revoke(&conn, &args.id, utils::time::now_millis_since_epoch())?;
+    let revoked = revoke(&conn, &id, utils::time::now_millis_since_epoch())?;
     let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
-    tracing::info!(target: "audit", caller = %caller, invite_id = %args.id, revoked, "invite revoke");
+    tracing::info!(target: "audit", caller = %caller, invite_id = %id, revoked, "invite revoke");
     Ok(InviteDeleteOutput { revoked })
 }
 
@@ -837,7 +841,17 @@ mod tests {
             .unwrap()
             .is_none()
         {
-            identities::users::insert(conn, "u_admin", "admin", "h", "admin", "t").unwrap();
+            identities::users::insert(
+                conn,
+                &identities::users::NewUser {
+                    id: "u_admin",
+                    username: "admin",
+                    password_hash: "h",
+                    role: "admin",
+                    now: "t",
+                },
+            )
+            .unwrap();
         }
         let mut raw = [0u8; 32];
         rand::rng().fill_bytes(&mut raw);
@@ -966,7 +980,17 @@ mod tests {
             for to in ROLES {
                 conn.execute("DELETE FROM invites", []).unwrap();
                 conn.execute("DELETE FROM users", []).unwrap();
-                identities::users::insert(&conn, "u_admin", "admin", "h", from, "t").unwrap();
+                identities::users::insert(
+                    &conn,
+                    &identities::users::NewUser {
+                        id: "u_admin",
+                        username: "admin",
+                        password_hash: "h",
+                        role: from,
+                        now: "t",
+                    },
+                )
+                .unwrap();
                 seed(&conn, &["role:read-only"], 1, now() + HOUR_MS);
                 conn.execute(
                     "UPDATE users SET role = ?1 WHERE id = 'u_admin'",
@@ -1099,7 +1123,17 @@ mod tests {
     fn taken_username_rolls_the_use_back() {
         let (_d, path) = file_db();
         let mut conn = db::open_unencrypted(&path).unwrap();
-        identities::users::insert(&conn, "u0", "erin", "h", "admin", "t").unwrap();
+        identities::users::insert(
+            &conn,
+            &identities::users::NewUser {
+                id: "u0",
+                username: "erin",
+                password_hash: "h",
+                role: "admin",
+                now: "t",
+            },
+        )
+        .unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert!(matches!(
             redeem(&mut conn, &token, "Erin", now()),

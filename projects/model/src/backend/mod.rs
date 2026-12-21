@@ -26,6 +26,7 @@ pub mod claude;
 pub mod lmstudio;
 pub mod member;
 pub mod ollama;
+mod openai_compat;
 pub mod serialize;
 
 pub use claude::ClaudeBackend;
@@ -67,17 +68,17 @@ impl Write for BufferWriter {
 /// Helper: write formatted output to a sink (replaces print!/println! for redirectable output).
 pub fn sink_write(sink: &OutputSink, data: &str) {
     if let Ok(mut w) = sink.lock() {
-        _ = w.write_all(data.as_bytes());
-        _ = w.flush();
+        drop(w.write_all(data.as_bytes()));
+        drop(w.flush());
     }
 }
 
 /// Helper: write formatted output to a sink with trailing newline.
 pub fn sink_writeln(sink: &OutputSink, data: &str) {
     if let Ok(mut w) = sink.lock() {
-        _ = w.write_all(data.as_bytes());
-        _ = w.write_all(b"\n");
-        _ = w.flush();
+        drop(w.write_all(data.as_bytes()));
+        drop(w.write_all(b"\n"));
+        drop(w.flush());
     }
 }
 

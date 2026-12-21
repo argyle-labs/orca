@@ -38,7 +38,7 @@ A plugin that also exposes an `#[orca_tool]` surface just adds `.tools([..])`
 (plus the force-link `use <crate> as _;`) alongside the facet.
 
 Contract + def builders:
-- `secrets_backend_def` / the generic `backends_json(Vec<BackendDef>)` serializer —
+- `secrets_backend_def` / the generic `backends_json(&[BackendDef])` serializer —
   [`../../projects/plugin-toolkit/src/backend_def.rs`](../../projects/plugin-toolkit/src/backend_def.rs)
 - `SecretsBackend` trait + `RESOLVE_OP` —
   [`../../projects/contract/src/secrets_backend.rs`](../../projects/contract/src/secrets_backend.rs)
@@ -68,6 +68,18 @@ plugin_runtime::serve(
         .storage(SmbBackend::new("smb"))
 )
 ```
+
+## `BackendDef` identity and capabilities
+
+- `kind` is domain-interpreted. Storage uses `network_share`, `disk_storage`, or
+  `object`. For `deploy_target` it is the kind axis: how orca manages the
+  workload on its runtime (`cli`, `dockge`, `compose`, `proxmox`, `quadlet`).
+- `runtime` is the `deploy_target` runtime axis: what executes the workload
+  (`docker`, `podman`, `lxc`, `vm`). With the host (`name`) and `kind` it forms
+  the `(host, runtime, kind)` identity. Domains that don't use it leave it empty.
+- `capabilities` is domain-interpreted. Storage: `list`, `mount`, `unmount`,
+  `usage`, `recover_stale`. `deploy_target`: `launch`, `stop`, `restart`, `logs`,
+  `shell`, `metrics`, `snapshot`, `migrate`.
 
 Backup-kind / backup-target backends have **no dedicated facet method yet** —
 they wire through the generic `.backend(def, dispatcher)` escape hatch on the

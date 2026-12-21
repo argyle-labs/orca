@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ServiceListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -63,10 +64,7 @@ pub struct ServiceListOutput {
     verb = "list",
     description = "Every service backend registered with this daemon, with the runtimes and lifecycle capabilities each advertises. Empty before any service plugin loads."
 )]
-async fn service_list(
-    args: ServiceListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ServiceListOutput> {
+fn service_list(args: ServiceListArgs, _ctx: &contract::ToolCtx) -> ServiceListOutput {
     let mut providers = service::providers();
     providers.sort_by(|a, b| a.name.cmp(&b.name));
     let params = contract::paging::PageParams {
@@ -74,11 +72,11 @@ async fn service_list(
         cursor: args.cursor,
     };
     let page = contract::paging::Page::from_slice(providers, &params);
-    Ok(ServiceListOutput {
+    ServiceListOutput {
         providers: page.items,
         next_cursor: page.next_cursor,
         total: page.total,
-    })
+    }
 }
 
 // ── shared endpoint args ─────────────────────────────────────────────
@@ -118,6 +116,20 @@ pub struct EndpointArgs {
     #[arg(long, default_value = "")]
     #[orca(description = "API token / credential.")]
     pub token: String,
+}
+
+impl std::fmt::Debug for EndpointArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EndpointArgs")
+            .field("service", &self.service)
+            .field("instance", &self.instance)
+            .field("routes", &self.routes)
+            .field("host", &self.host)
+            .field("runtime", &self.runtime)
+            .field("method", &self.method)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 impl EndpointArgs {
@@ -178,14 +190,10 @@ fn split_host_port(authority: &str) -> anyhow::Result<(String, Option<u16>)> {
         };
         return Ok((host.to_owned(), port));
     }
-    match authority.rsplit_once(':') {
-        Some((h, p)) => match p.parse::<u16>() {
-            Ok(port) => Ok((h.to_owned(), Some(port))),
-            // Not a port (e.g. a bare, unbracketed thing) — keep whole as host.
-            Err(_) => Ok((authority.to_owned(), None)),
-        },
-        None => Ok((authority.to_owned(), None)),
-    }
+    Ok(authority
+        .rsplit_once(':')
+        .and_then(|(h, p)| p.parse::<u16>().ok().map(|port| (h.to_owned(), Some(port))))
+        .unwrap_or_else(|| (authority.to_owned(), None)))
 }
 
 fn backend_for(name: &str) -> anyhow::Result<Arc<dyn service::ServiceBackend>> {
@@ -207,6 +215,7 @@ pub enum ServiceCreateAction {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ServiceCreateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which create action to run: `deploy` or `backup`.")]
@@ -259,13 +268,14 @@ fn host_addresses(host: &str) -> anyhow::Result<Option<Routes>> {
             });
             routes.push(rows);
         }
-        Ok(resolve_member(host, &names)?.map(|i| db::host_addressing::autodetected(&routes[i])))
+        Ok(resolve_member(host, &names)?
+            .and_then(|i| routes.get(i))
+            .map(db::host_addressing::autodetected))
     })
 }
 
-/// The index of the member `host` names. An exact normalised name (or a
-/// local-target spelling for this system) wins; a short name or alias counts
-/// only when exactly one member answers to it. Several matches is an error.
+type MemberMatcher<'a> = dyn Fn(&MemberNames) -> bool + 'a;
+
 fn resolve_member(host: &str, members: &[MemberNames]) -> anyhow::Result<Option<usize>> {
     let wanted = deploy_target::normalize_host(host);
     let local_spelling = matches!(
@@ -287,12 +297,16 @@ fn resolve_member(host: &str, members: &[MemberNames]) -> anyhow::Result<Option<
             .chain(&m.aliases)
             .any(|name| !name.trim().is_empty() && short(name) == short(&wanted))
     };
-    for matches in [&exact as &dyn Fn(&MemberNames) -> bool, &loose] {
-        let found: Vec<usize> = (0..members.len())
-            .filter(|&i| matches(&members[i]))
+    let matchers: [&MemberMatcher<'_>; 2] = [&exact, &loose];
+    for matches in matchers {
+        let found: Vec<usize> = members
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| matches(m))
+            .map(|(i, _)| i)
             .collect();
         match found.as_slice() {
-            [] => continue,
+            [] => {}
             [only] => return Ok(Some(*only)),
             _ => anyhow::bail!("host `{host}` names more than one mesh member; use its exact name"),
         }
@@ -306,10 +320,10 @@ fn same_host(a: &str, b: &str) -> bool {
 
 /// `detail` with `warning` appended.
 fn with_warning(detail: Option<String>, warning: &str) -> String {
-    match detail.filter(|d| !d.trim().is_empty()) {
-        Some(d) => format!("{d}; warning: {warning}"),
-        None => format!("warning: {warning}"),
-    }
+    detail.filter(|d| !d.trim().is_empty()).map_or_else(
+        || format!("warning: {warning}"),
+        |d| format!("{d}; warning: {warning}"),
+    )
 }
 
 fn select_deploy_target(
@@ -375,7 +389,7 @@ pub struct BackupOutput {
     pub artifact: BackupArtifact,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "Untagged so each variant serializes as its bare payload.")]
 pub enum ServiceCreateOutput {
@@ -469,6 +483,7 @@ async fn service_create(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct DeployListArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -497,10 +512,7 @@ pub struct DeployListOutput {
     remote_admin = true,
     description = "Every registered deploy target, addressed by its stable UUID."
 )]
-async fn deploy_list(
-    _args: DeployListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<DeployListOutput> {
+fn deploy_list(_args: DeployListArgs, _ctx: &contract::ToolCtx) -> DeployListOutput {
     let mut targets: Vec<DeployTargetRow> = deploy_target::descriptors()
         .into_iter()
         .map(|t| DeployTargetRow {
@@ -514,7 +526,7 @@ async fn deploy_list(
         })
         .collect();
     targets.sort_by(|a, b| a.host.cmp(&b.host).then(a.id.cmp(&b.id)));
-    Ok(DeployListOutput { targets })
+    DeployListOutput { targets }
 }
 
 // ── update{action=configure|restore} ─────────────────────────────────
@@ -532,6 +544,7 @@ pub enum ServiceUpdateAction {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ServiceUpdateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which update action to run: `configure` or `restore`.")]
@@ -549,7 +562,7 @@ pub struct ServiceUpdateArgs {
     pub from: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct OkOutput {
     pub ok: bool,
@@ -622,6 +635,7 @@ pub enum ServiceDetailView {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ServiceDetailArgs {
     #[arg(long, value_enum, default_value = "status")]
     #[serde(default)]
@@ -689,6 +703,19 @@ pub struct ServiceHealthArgs {
         description = "Per-backend probe timeout in milliseconds (clamped to [100, 5000]; default 1000). Bounds the aggregate so one slow backend can't stall it."
     )]
     pub timeout_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for ServiceHealthArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceHealthArgs")
+            .field("service", &self.service)
+            .field("instance", &self.instance)
+            .field("routes", &self.routes)
+            .field("host", &self.host)
+            .field("token", &"<redacted>")
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -769,43 +796,41 @@ async fn service_health(
             .clamp(100, 5000),
     );
 
-    // Single named provider: probe just that backend, with the caller's endpoint.
     if let Some(name) = args.service.as_deref().filter(|s| !s.is_empty()) {
-        let backend = backend_for(name)?;
-        let (health, detail, error) = probe(
-            backend,
-            args.instance.clone(),
-            build_routes(&args.routes)?,
-            timeout,
-        )
-        .await;
-        let mut errors = Vec::new();
-        if let Some(e) = error {
-            errors.push(format!("{name}: {e}"));
-        }
-        return Ok(ServiceHealthOutput {
-            services: vec![ServiceHealthRow {
-                provider: name.to_owned(),
-                instance: (!args.instance.is_empty()).then(|| args.instance.clone()),
-                health,
-                detail,
-            }],
-            errors,
-        });
+        return probe_named(name, &args, timeout).await;
     }
+    Ok(probe_registered_instances(timeout).await)
+}
 
-    // Fleet-wide: probe every REGISTERED INSTANCE, each bounded by `timeout`.
-    //
-    // This used to iterate providers and hand each an address-less `Endpoint`,
-    // then render whatever came back as a health verdict — so it could not work
-    // for any provider, however well its backend was written (#615). Instances
-    // are now registered on the replicated `endpoints` table, so there is
-    // something addressable to probe.
-    //
-    // A provider with NO registered instance still gets a row, because silence
-    // is the failure this issue is about: it reports `Unknown` and says the
-    // registry is empty. That is a statement about the registry, not about the
-    // software — a provider nobody registered is not a provider that is down.
+async fn probe_named(
+    name: &str,
+    args: &ServiceHealthArgs,
+    timeout: std::time::Duration,
+) -> anyhow::Result<ServiceHealthOutput> {
+    let backend = backend_for(name)?;
+    let (health, detail, error) = probe(
+        backend,
+        args.instance.clone(),
+        build_routes(&args.routes)?,
+        timeout,
+    )
+    .await;
+    let mut errors = Vec::new();
+    if let Some(e) = error {
+        errors.push(format!("{name}: {e}"));
+    }
+    Ok(ServiceHealthOutput {
+        services: vec![ServiceHealthRow {
+            provider: name.to_owned(),
+            instance: (!args.instance.is_empty()).then(|| args.instance.clone()),
+            health,
+            detail,
+        }],
+        errors,
+    })
+}
+
+async fn probe_registered_instances(timeout: std::time::Duration) -> ServiceHealthOutput {
     let mut handles = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut services: Vec<ServiceHealthRow> = Vec::new();
@@ -836,10 +861,7 @@ async fn service_health(
                 .map_or_else(|| row.name.clone(), |(_, i)| i.to_owned());
             let backend = Arc::clone(&backend);
             let provider = provider.clone();
-            // A status probe DIALS the instance, so it needs the address and
-            // nothing else. Runtime/method are backup inputs and a token is a
-            // secret — neither belongs on a reachability call.
-            let routes = row.routes.clone();
+            let routes = row.routes;
             let probed = instance.clone();
             handles.push(tokio::spawn(async move {
                 let (health, detail, error) = probe(backend, probed, routes, timeout).await;
@@ -865,8 +887,7 @@ async fn service_health(
         }
     }
     services.sort_by(|a, b| (&a.provider, &a.instance).cmp(&(&b.provider, &b.instance)));
-
-    Ok(ServiceHealthOutput { services, errors })
+    ServiceHealthOutput { services, errors }
 }
 
 #[cfg(test)]
@@ -917,10 +938,7 @@ mod tests {
     fn member(host: &str, aliases: &[&str], is_local: bool) -> MemberNames {
         MemberNames {
             host: host.into(),
-            aliases: aliases
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect(),
+            aliases: aliases.iter().map(ToString::to_string).collect(),
             is_local,
         }
     }
@@ -969,9 +987,7 @@ mod tests {
         });
         let uuid = t.id().uuid();
         deploy_target::register_target(t);
-        let out = rt()
-            .block_on(deploy_list(DeployListArgs {}, &test_ctx()))
-            .unwrap();
+        let out = deploy_list(DeployListArgs {}, &test_ctx());
         deploy_target::deregister_target(&deploy_target::target(&uuid).unwrap().id());
         let row = out.targets.iter().find(|r| r.id == uuid).expect("listed");
         assert_eq!(row.endpoint, "https://scrub-host:2376/api");
@@ -1134,9 +1150,8 @@ mod tests {
     fn backend_for_unknown_errors() {
         // No service plugin is loaded in a unit-test process, so any lookup
         // fails with a descriptive error.
-        let err = match backend_for("does-not-exist") {
-            Ok(_) => panic!("expected error for unknown backend"),
-            Err(e) => e,
+        let Err(err) = backend_for("does-not-exist") else {
+            panic!("expected error for unknown backend");
         };
         assert!(err.to_string().contains("does-not-exist"), "got: {err}");
     }
@@ -1368,7 +1383,7 @@ mod tests {
             app_dir: dir.clone(),
             memory_root: dir.clone(),
             db_path: dir.join("svc-test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
@@ -1384,9 +1399,7 @@ mod tests {
     fn service_list_empty_without_backends() {
         // No service plugin registers in a unit-test process, so the list is
         // empty and paging reports no cursor and a zero total.
-        let out = rt()
-            .block_on(service_list(ServiceListArgs::default(), &test_ctx()))
-            .unwrap();
+        let out = service_list(ServiceListArgs::default(), &test_ctx());
         assert!(out.providers.is_empty());
         assert!(out.next_cursor.is_none());
         assert_eq!(out.total, Some(0));
@@ -1401,9 +1414,8 @@ mod tests {
             loopback_publish: false,
         };
         // ServiceCreateOutput is not Debug, so unwrap the error via a match.
-        let err = match rt().block_on(service_create(args, &test_ctx())) {
-            Ok(_) => panic!("expected an error when action is absent"),
-            Err(e) => e,
+        let Err(err) = rt().block_on(service_create(args, &test_ctx())) else {
+            panic!("expected an error when action is absent");
         };
         assert!(
             err.to_string().contains("`action` is required"),
@@ -1421,9 +1433,8 @@ mod tests {
             target_id: None,
             loopback_publish: false,
         };
-        let err = match rt().block_on(service_create(args, &test_ctx())) {
-            Ok(_) => panic!("expected an error for an unregistered backend"),
-            Err(e) => e,
+        let Err(err) = rt().block_on(service_create(args, &test_ctx())) else {
+            panic!("expected an error for an unregistered backend");
         };
         assert!(
             err.to_string().contains("no service backend named"),
@@ -1582,7 +1593,7 @@ mod tests {
             _routes: &'a Routes,
             config: &'a str,
         ) -> service::BoxFuture<'a, Result<(), service::ServiceError>> {
-            let slot = self.got_config.clone();
+            let slot = Arc::clone(&self.got_config);
             let config = config.to_owned();
             Box::pin(async move {
                 *slot.lock().unwrap() = Some(config);
@@ -1619,7 +1630,7 @@ mod tests {
         let config = Arc::new(std::sync::Mutex::new(None));
         service::register_backend(Arc::new(LifecycleBackend {
             name: name.to_owned(),
-            got_config: config.clone(),
+            got_config: Arc::clone(&config),
         }));
         Registered {
             name: name.to_owned(),
@@ -1644,14 +1655,12 @@ mod tests {
             loopback_publish: false,
         };
         let out = rt().block_on(service_create(args, &test_ctx())).unwrap();
-        match out {
-            ServiceCreateOutput::Backup(b) => {
-                assert_eq!(b.artifact.service, "lc-backup");
-                assert_eq!(b.artifact.instance, "main");
-                assert_eq!(b.artifact.path, "/snap.tar");
-            }
-            _ => panic!("expected a Backup output"),
-        }
+        let ServiceCreateOutput::Backup(b) = out else {
+            panic!("expected a Backup output");
+        };
+        assert_eq!(b.artifact.service, "lc-backup");
+        assert_eq!(b.artifact.instance, "main");
+        assert_eq!(b.artifact.path, "/snap.tar");
     }
 
     #[serial_test::serial(service_registry)]
@@ -1666,9 +1675,8 @@ mod tests {
             target_id: None,
             loopback_publish: false,
         };
-        let err = match rt().block_on(service_create(args, &test_ctx())) {
-            Ok(_) => panic!("expected error when runtime is absent for deploy"),
-            Err(e) => e,
+        let Err(err) = rt().block_on(service_create(args, &test_ctx())) else {
+            panic!("expected error when runtime is absent for deploy");
         };
         assert!(
             err.to_string().contains("--runtime is required"),
@@ -1688,9 +1696,8 @@ mod tests {
             target_id: None,
             loopback_publish: false,
         };
-        let err = match rt().block_on(service_create(args, &test_ctx())) {
-            Ok(_) => panic!("expected error when no deploy target exists"),
-            Err(e) => e,
+        let Err(err) = rt().block_on(service_create(args, &test_ctx())) else {
+            panic!("expected error when no deploy target exists");
         };
         let msg = err.to_string();
         assert!(msg.contains("no deploy target on host"), "got: {msg}");

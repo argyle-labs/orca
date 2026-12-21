@@ -23,14 +23,14 @@ const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 /// skipped entirely, rather than compared against a placeholder that would
 /// never match any real host's actual resolver.
 fn expected_nameserver() -> Option<String> {
-    std::env::var("ORCA_DNS_EXPECTED_NAMESERVER").ok()
+    utils::env::var("ORCA_DNS_EXPECTED_NAMESERVER")
 }
 
 /// Internal search domain, sourced from `ORCA_DNS_EXPECTED_SEARCH_DOMAIN` so a
 /// deployment can override it without a rebuild.
 fn expected_search_domain() -> String {
-    std::env::var("ORCA_DNS_EXPECTED_SEARCH_DOMAIN")
-        .unwrap_or_else(|_| DEFAULT_SEARCH_DOMAIN.to_owned())
+    utils::env::var("ORCA_DNS_EXPECTED_SEARCH_DOMAIN")
+        .unwrap_or_else(|| DEFAULT_SEARCH_DOMAIN.to_owned())
 }
 
 /// What's wrong with a host's resolver configuration, or nothing.
@@ -69,10 +69,8 @@ fn parse(text: &str, expected_nameserver: Option<&str>, expected_search_domain: 
             search_domains = rest.split_whitespace().map(str::to_owned).collect();
         }
     }
-    let has_internal_nameserver = match expected_nameserver {
-        Some(ns) => nameservers.iter().any(|n| n == ns),
-        None => true,
-    };
+    let has_internal_nameserver =
+        expected_nameserver.is_none_or(|ns| nameservers.iter().any(|n| n == ns));
     let has_internal_search = search_domains.iter().any(|d| d == expected_search_domain);
     Drift {
         nameservers,
@@ -97,27 +95,31 @@ fn finding_for(
     } else {
         format!("nameserver(s) {}", drift.nameservers.join(", "))
     };
-    let detail = match expected_nameserver {
-        Some(ns) => format!(
-            "{RESOLV_CONF_PATH} has {seen} and {} the '{expected_search_domain}' search \
+    let detail = expected_nameserver.map_or_else(
+        || {
+            format!(
+                "{RESOLV_CONF_PATH} lacks the '{expected_search_domain}' search domain (no \
+                 'search {expected_search_domain}' or 'domain {expected_search_domain}' line). \
+                 This host cannot resolve internal-only *.{expected_search_domain} hostnames \
+                 (e.g. gitea.{expected_search_domain}) — the same drift that failed every \
+                 plugin-update check on falko."
+            )
+        },
+        |ns| {
+            format!(
+                "{RESOLV_CONF_PATH} has {seen} and {} the '{expected_search_domain}' search \
              domain, instead of 'nameserver {ns}' + 'search \
              {expected_search_domain}'. This host cannot resolve internal-only \
              *.{expected_search_domain} hostnames (e.g. gitea.{expected_search_domain}) — \
              the same drift that failed every plugin-update check on falko.",
-            if drift.has_internal_search {
-                "has"
-            } else {
-                "lacks"
-            }
-        ),
-        None => format!(
-            "{RESOLV_CONF_PATH} lacks the '{expected_search_domain}' search domain (no \
-             'search {expected_search_domain}' or 'domain {expected_search_domain}' line). \
-             This host cannot resolve internal-only *.{expected_search_domain} hostnames \
-             (e.g. gitea.{expected_search_domain}) — the same drift that failed every \
-             plugin-update check on falko."
-        ),
-    };
+                if drift.has_internal_search {
+                    "has"
+                } else {
+                    "lacks"
+                }
+            )
+        },
+    );
     let title = match expected_nameserver {
         Some(_) => format!("{hostname}: resolv.conf doesn't point at the internal resolver"),
         None => format!("{hostname}: resolv.conf doesn't have the internal search domain"),
@@ -134,6 +136,7 @@ fn finding_for(
 
 /// Reports hosts whose resolver config has drifted from the internal
 /// nameserver/search-domain convention. See the module docs for scope.
+#[derive(Clone, Copy, Debug)]
 pub struct DnsDiagnostics;
 
 impl DiagnosticsProvider for DnsDiagnostics {

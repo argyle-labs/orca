@@ -6,6 +6,7 @@ use crate::{
 use notifications::{Dispatcher, EmitOutcome, Event, EventClass, Severity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -201,10 +202,6 @@ pub struct StaleMountBlockedPayload {
     pub blocked_sources: Vec<PathBuf>,
 }
 
-/// `containers.held_pending_breaker` — warn severity. C4 turns this
-/// on; the breaker's classifier returns the trip reason, which is
-/// stamped into the payload so the operator sees *why* the start was
-/// held without having to re-run classification.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -216,11 +213,6 @@ pub struct HeldPendingBreakerPayload {
     pub exit_code: Option<i32>,
     /// Closed enum of trip reasons from the breaker classifier.
     pub hold_reason: HoldReason,
-    /// True when the container is currently running and the hold applies
-    /// to the *next* start — fired from the observe-only NoOp branch.
-    /// False when the hold blocked an in-flight start — fired from the
-    /// start-pipeline path. Drives the body text so operators don't read
-    /// "HELD start of X" for a container that's running fine right now.
     #[serde(default)]
     pub currently_running: bool,
 }
@@ -239,10 +231,6 @@ pub const ESTALE_RAW: i32 = 116;
 #[cfg(not(target_os = "linux"))]
 pub const ESTALE_RAW: i32 = 70;
 
-/// Pluggable bind-mount source probe. The default
-/// [`RealMountProbe`] hits the filesystem with
-/// `std::fs::metadata`; tests inject a [`FakeMountProbe`] that returns
-/// canned answers without touching the host filesystem.
 pub trait MountProbe: Send + Sync {
     /// Probe `source`. Returns
     /// [`MountProbeResult::Stale`] when the OS reports ESTALE,
@@ -307,49 +295,61 @@ pub struct ReconcileInput<'a> {
     pub dry_run: bool,
 }
 
+impl std::fmt::Debug for ReconcileInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReconcileInput")
+            .field("adapters", &self.adapters.len())
+            .field("dispatcher", &self.dispatcher.is_some())
+            .field("dry_run", &self.dry_run)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One reconcile pass. Walks every adapter, classifies every container
 /// per the decision table, executes the action (when not dry), and
 /// emits typed events through the dispatcher when one is supplied.
 pub async fn reconcile(input: ReconcileInput<'_>) -> ReconcileOutput {
-    let filter = ListFilter {
-        all: true,
-        labels: Vec::new(),
+    let mut pass = Pass {
+        input: &input,
+        rows: Vec::new(),
+        adapter_errors: Vec::new(),
+        start_errors: Vec::new(),
+        live_keys: HashSet::new(),
+        all_adapters_listed: true,
+        wedge_store: (!input.dry_run && input.dispatcher.is_some()).then(default_wedge_store),
     };
-    let mut rows: Vec<ReconcileRow> = Vec::new();
-    let mut adapter_errors: Vec<AdapterFailure> = Vec::new();
-    let mut start_errors: Vec<StartFailure> = Vec::new();
-    // Live `(host, runtime, container_id)` keys observed this pass. Drives
-    // the once-per-reconcile breaker/wedge store GC so persisted records for
-    // containers that no longer exist don't accumulate unbounded. An adapter
-    // that errors on `list()` contributes no keys and flips
-    // `all_adapters_listed` false — we then skip the store GC entirely so a
-    // transient list failure can never evict a live record.
-    let mut live_keys: std::collections::HashSet<(String, RuntimeKind, String)> =
-        std::collections::HashSet::new();
-    let mut all_adapters_listed = true;
-
-    // Wedge detection + auto-recovery is gated on a real dispatcher.
-    // Without one there is no operator-visible escalation path, so
-    // probing + persisting state would be silent (and tests that pass
-    // `dispatcher: None` would write into `~/.orca/containers/`).
-    let wedge_store: Option<Box<dyn crate::wedge::WedgeStore>> =
-        if !input.dry_run && input.dispatcher.is_some() {
-            Some(default_wedge_store())
-        } else {
-            None
-        };
-
     for adapter in &input.adapters {
-        let kind = adapter.kind();
+        pass.reconcile_adapter(adapter.as_ref()).await;
+    }
+    pass.collect_stale_records();
+    pass.finish()
+}
+
+struct Pass<'i, 'a> {
+    input: &'i ReconcileInput<'a>,
+    rows: Vec<ReconcileRow>,
+    adapter_errors: Vec<AdapterFailure>,
+    start_errors: Vec<StartFailure>,
+    live_keys: HashSet<(String, RuntimeKind, String)>,
+    all_adapters_listed: bool,
+    wedge_store: Option<Box<dyn crate::wedge::WedgeStore>>,
+}
+
+impl Pass<'_, '_> {
+    async fn reconcile_adapter(&mut self, adapter: &dyn RuntimeAdapter) {
+        let filter = ListFilter {
+            all: true,
+            labels: Vec::new(),
+        };
         let containers = match adapter.list(&filter).await {
             Ok(cs) => cs,
             Err(e) => {
-                adapter_errors.push(AdapterFailure {
-                    runtime: kind,
+                self.adapter_errors.push(AdapterFailure {
+                    runtime: adapter.kind(),
                     message: e.to_string(),
                 });
-                all_adapters_listed = false;
-                continue;
+                self.all_adapters_listed = false;
+                return;
             }
         };
         let superseded: Vec<(String, String)> = containers
@@ -359,127 +359,80 @@ pub async fn reconcile(input: ReconcileInput<'_>) -> ReconcileOutput {
             })
             .collect();
         for container in containers {
-            live_keys.insert((
+            self.live_keys.insert((
                 container.host.clone(),
                 container.runtime,
                 container.id.clone(),
             ));
-            if let Some((_, live_id)) = superseded.iter().find(|(id, _)| *id == container.id) {
-                rows.push(ReconcileRow {
-                    host: container.host.clone(),
-                    runtime: container.runtime,
-                    id: container.id.clone(),
-                    name: container.name.clone(),
-                    action: ReconcileAction::NoOp,
-                    reason: ReconcileReason::SupersededByCompose {
-                        live_id: live_id.clone(),
-                    },
-                });
-                continue;
+            let row = match superseded.iter().find(|(id, _)| *id == container.id) {
+                Some((_, live_id)) => superseded_row(&container, live_id),
+                None => self.reconcile_container(adapter, &container).await,
+            };
+            self.rows.push(row);
+        }
+    }
+
+    async fn reconcile_container(
+        &mut self,
+        adapter: &dyn RuntimeAdapter,
+        container: &Container,
+    ) -> ReconcileRow {
+        let row = classify(container);
+        let input = self.input;
+        match row.action {
+            ReconcileAction::SkippedLabel => {
+                emit_skipped_label(input.dispatcher, container, &row).await;
+                row
             }
-            let row = classify(&container);
-            // Some classifications need to actually do work (start +
-            // probe + breaker). Others just emit an event and move on.
-            match row.action {
-                ReconcileAction::SkippedLabel => {
-                    emit_skipped_label(input.dispatcher, &container, &row).await;
-                    rows.push(row);
-                }
-                ReconcileAction::SkippedPolicy => {
-                    emit_skipped_policy(input.dispatcher, &container).await;
-                    rows.push(row);
-                }
-                ReconcileAction::NoOp => {
-                    // LXC observe-only arm. A NoOp row means classify
-                    // decided no start is needed this tick (container
-                    // is running, or its policy isn't auto-start). For
-                    // LXC with an auto-restart policy we still arm the
-                    // breaker every tick — the journalctl tail +
-                    // cross-tick `last_observed_state` only update if
-                    // `arm()` runs, so without this the transition
-                    // counter and journal-failure classifier stay
-                    // dormant for healthy-looking-but-flapping
-                    // containers. `initiating_start: false` keeps the
-                    // start-intent counters untouched: this is pure
-                    // observation. If the breaker trips, the helper
-                    // notifies (with per-hold suppression) and
-                    // persists `Held`; the row stays `NoOp` because
-                    // the container *is* currently running — the hold
-                    // takes effect the next time we'd start it.
-                    if !input.dry_run
-                        && breaker::arm_on_every_start(container.runtime)
-                        && container.restart_policy.desires_running()
-                    {
-                        // Discard the returned HoldReason: the row stays
-                        // NoOp by design on the observe-only path — the
-                        // hold only blocks the *next* start, and the
-                        // helper has already notified internally.
-                        let _ = arm_and_dispatch_hold(
-                            adapter.as_ref(),
-                            &container,
-                            input.breaker_store,
-                            input.dispatcher,
-                            /* initiating_start */ false,
-                        )
-                        .await;
-                    }
-                    // Wedge probe runs on currently-running, auto-
-                    // restart containers. State machine + dispatch +
-                    // recovery is delegated to `handle_wedge_observation`.
-                    // TODO: gate on external healthcheck failure once
-                    // that domain lands — until then we probe every
-                    // tick, which is cheap (Live = single API/exec call).
-                    if let Some(store) = wedge_store.as_deref()
-                        && container.state == ContainerState::Running
-                        && container.restart_policy.desires_running()
-                    {
-                        handle_wedge_observation(
-                            adapter.as_ref(),
-                            &container,
-                            store,
-                            input.dispatcher,
-                        )
-                        .await;
-                    }
-                    rows.push(row);
-                }
-                ReconcileAction::Started
-                | ReconcileAction::BlockedStaleMount
-                | ReconcileAction::HeldPendingBreaker => {
-                    // The classifier optimistically stamps
-                    // `Started` for candidates; we still have to run
-                    // the stale-mount gate + breaker here, which may
-                    // downgrade the row.
-                    let resolved = run_start_pipeline(
-                        adapter.as_ref(),
-                        &container,
-                        input.probe,
-                        input.breaker_store,
-                        input.dispatcher,
-                        input.dry_run,
-                        &mut start_errors,
-                    )
-                    .await;
-                    rows.push(resolved);
-                }
+            ReconcileAction::SkippedPolicy => {
+                emit_skipped_policy(input.dispatcher, container).await;
+                row
+            }
+            ReconcileAction::NoOp => {
+                self.observe_running(adapter, container).await;
+                row
+            }
+            ReconcileAction::Started
+            | ReconcileAction::BlockedStaleMount
+            | ReconcileAction::HeldPendingBreaker => {
+                run_start_pipeline(adapter, container, input, &mut self.start_errors).await
             }
         }
     }
 
-    // Once-per-pass store GC. Skipped on dry runs (read-only contract) and
-    // when any adapter failed to list (a partial view of the fleet must not
-    // evict records for containers we simply couldn't see this tick).
-    // Storage errors here are non-fatal: GC is a safety-net, not a critical
-    // path — log and carry on rather than failing the whole reconcile.
-    if !input.dry_run && all_adapters_listed {
-        if let Err(e) = input.breaker_store.retain_active(&live_keys) {
+    async fn observe_running(&self, adapter: &dyn RuntimeAdapter, container: &Container) {
+        let input = self.input;
+        let auto_restarts = container.restart_policy.desires_running();
+        if !input.dry_run && breaker::arm_on_every_start(container.runtime) && auto_restarts {
+            let _ = arm_and_dispatch_hold(
+                adapter,
+                container,
+                input.breaker_store,
+                input.dispatcher,
+                false,
+            )
+            .await;
+        }
+        if let Some(store) = self.wedge_store.as_deref()
+            && container.state == ContainerState::Running
+            && auto_restarts
+        {
+            handle_wedge_observation(adapter, container, store, input.dispatcher).await;
+        }
+    }
+
+    fn collect_stale_records(&self) {
+        if self.input.dry_run || !self.all_adapters_listed {
+            return;
+        }
+        if let Err(e) = self.input.breaker_store.retain_active(&self.live_keys) {
             tracing::warn!(
                 target: "containers::breaker",
                 "breaker store retain_active failed: {e}",
             );
         }
-        if let Some(store) = wedge_store.as_deref()
-            && let Err(e) = store.retain_active(&live_keys)
+        if let Some(store) = self.wedge_store.as_deref()
+            && let Err(e) = store.retain_active(&self.live_keys)
         {
             tracing::warn!(
                 target: "containers::wedge",
@@ -488,18 +441,48 @@ pub async fn reconcile(input: ReconcileInput<'_>) -> ReconcileOutput {
         }
     }
 
-    rows.sort_by(|a, b| {
-        a.host
-            .cmp(&b.host)
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    fn finish(self) -> ReconcileOutput {
+        let mut rows = self.rows;
+        rows.sort_by(|a, b| {
+            a.host
+                .cmp(&b.host)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        ReconcileOutput {
+            dry_run: self.input.dry_run,
+            rows,
+            adapter_errors: self.adapter_errors,
+            start_errors: self.start_errors,
+        }
+    }
+}
 
-    ReconcileOutput {
-        dry_run: input.dry_run,
-        rows,
-        adapter_errors,
-        start_errors,
+fn container_row(
+    container: &Container,
+    action: ReconcileAction,
+    reason: ReconcileReason,
+) -> ReconcileRow {
+    ReconcileRow {
+        host: container.host.clone(),
+        runtime: container.runtime,
+        id: container.id.clone(),
+        name: container.name.clone(),
+        action,
+        reason,
+    }
+}
+
+fn superseded_row(container: &Container, live_id: &str) -> ReconcileRow {
+    ReconcileRow {
+        host: container.host.clone(),
+        runtime: container.runtime,
+        id: container.id.clone(),
+        name: container.name.clone(),
+        action: ReconcileAction::NoOp,
+        reason: ReconcileReason::SupersededByCompose {
+            live_id: live_id.to_owned(),
+        },
     }
 }
 
@@ -527,13 +510,7 @@ async fn handle_wedge_observation(
     let prior = match store.load(&container.host, container.runtime, &container.id) {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!(
-                target: "containers::wedge",
-                host = %container.host,
-                runtime = container.runtime.as_str(),
-                id = %container.id,
-                "wedge store load failed: {e}",
-            );
+            warn_wedge(container, "wedge store load failed", &e);
             return;
         }
     };
@@ -547,96 +524,73 @@ async fn handle_wedge_observation(
     }
 
     match result.next_action {
-        NextAction::Noop => {}
+        NextAction::AttemptRecovery(record) => {
+            attempt_recovery(adapter, container, store, dispatcher, record).await;
+        }
+        action @ (NextAction::Noop | NextAction::Delete | NextAction::Save(_)) => {
+            apply_wedge_action(store, container, action, "");
+        }
+    }
+}
+
+async fn attempt_recovery(
+    adapter: &dyn RuntimeAdapter,
+    container: &Container,
+    store: &dyn crate::wedge::WedgeStore,
+    dispatcher: Option<&Dispatcher>,
+    record: crate::wedge::WedgeRecord,
+) {
+    use crate::wedge;
+
+    if let Err(e) = store.save(&record) {
+        warn_wedge(container, "wedge store save (pre-attempt) failed", &e);
+        return;
+    }
+    let outcome = match wedge::attempt_unwedge(adapter, container).await {
+        Ok(o) => o,
+        Err(e) => {
+            warn_wedge(container, "attempt_unwedge refused", &e);
+            return;
+        }
+    };
+    let follow = wedge::process_recovery_outcome(record, &outcome, container, utils::time::now());
+    for ev in &follow.events {
+        emit_wedge_event(dispatcher, ev).await;
+    }
+    apply_wedge_action(store, container, follow.next_action, " (post-attempt)");
+}
+
+fn apply_wedge_action(
+    store: &dyn crate::wedge::WedgeStore,
+    container: &Container,
+    action: crate::wedge::NextAction,
+    phase: &str,
+) {
+    use crate::wedge::NextAction;
+
+    match action {
         NextAction::Delete => {
             if let Err(e) = store.delete(&container.host, container.runtime, &container.id) {
-                tracing::warn!(
-                    target: "containers::wedge",
-                    host = %container.host,
-                    runtime = container.runtime.as_str(),
-                    id = %container.id,
-                    "wedge store delete failed: {e}",
-                );
+                warn_wedge(container, &format!("wedge store delete{phase} failed"), &e);
             }
         }
         NextAction::Save(record) => {
             if let Err(e) = store.save(&record) {
-                tracing::warn!(
-                    target: "containers::wedge",
-                    host = %container.host,
-                    runtime = container.runtime.as_str(),
-                    id = %container.id,
-                    "wedge store save failed: {e}",
-                );
+                warn_wedge(container, &format!("wedge store save{phase} failed"), &e);
             }
         }
-        NextAction::AttemptRecovery(record) => {
-            // Persist intent first so a crash mid-attempt doesn't lose
-            // the recovery_attempts counter.
-            if let Err(e) = store.save(&record) {
-                tracing::warn!(
-                    target: "containers::wedge",
-                    host = %container.host,
-                    runtime = container.runtime.as_str(),
-                    id = %container.id,
-                    "wedge store save (pre-attempt) failed: {e}",
-                );
-                return;
-            }
-            let outcome = match wedge::attempt_unwedge(adapter, container).await {
-                Ok(o) => o,
-                Err(e) => {
-                    // Refused = no recoverer; defensively clear the
-                    // record so we don't loop forever on a runtime
-                    // that can't recover. `process_liveness_observation`
-                    // with `has_recoverer=false` already escalated.
-                    tracing::warn!(
-                        target: "containers::wedge",
-                        host = %container.host,
-                        runtime = container.runtime.as_str(),
-                        id = %container.id,
-                        "attempt_unwedge refused: {e}",
-                    );
-                    return;
-                }
-            };
-            let follow =
-                wedge::process_recovery_outcome(record, &outcome, container, utils::time::now());
-            for ev in &follow.events {
-                emit_wedge_event(dispatcher, ev).await;
-            }
-            match follow.next_action {
-                NextAction::Delete => {
-                    if let Err(e) = store.delete(&container.host, container.runtime, &container.id)
-                    {
-                        tracing::warn!(
-                            target: "containers::wedge",
-                            host = %container.host,
-                            runtime = container.runtime.as_str(),
-                            id = %container.id,
-                            "wedge store delete (post-attempt) failed: {e}",
-                        );
-                    }
-                }
-                NextAction::Save(r) => {
-                    if let Err(e) = store.save(&r) {
-                        tracing::warn!(
-                            target: "containers::wedge",
-                            host = %container.host,
-                            runtime = container.runtime.as_str(),
-                            id = %container.id,
-                            "wedge store save (post-attempt) failed: {e}",
-                        );
-                    }
-                }
-                // `process_recovery_outcome` only returns Save or
-                // Delete — but pattern-match exhaustively rather than
-                // unreachable!() so the build stays clean if the enum
-                // gains variants.
-                NextAction::Noop | NextAction::AttemptRecovery(_) => {}
-            }
-        }
+        NextAction::Noop | NextAction::AttemptRecovery(_) => {}
     }
+}
+
+fn warn_wedge(container: &Container, what: &str, error: &dyn std::fmt::Display) {
+    tracing::warn!(
+        target: "containers::wedge",
+        host = %container.host,
+        runtime = container.runtime.as_str(),
+        id = %container.id,
+        "{what}: {error}",
+    );
 }
 
 /// Map a `WedgeEvent` to a typed `notifications::Event` and emit it.
@@ -805,7 +759,7 @@ fn render_wedge_body(ev: &crate::wedge::WedgeEvent) -> String {
 /// process-local `MemoryStore`. Mirrors [`default_breaker_store`].
 fn default_wedge_store() -> Box<dyn crate::wedge::WedgeStore> {
     if let Some(dir) = crate::wedge::FileStore::default_path() {
-        Box::new(crate::wedge::FileStore::new(dir))
+        Box::new(crate::wedge::FileStore::new(&dir))
     } else {
         tracing::warn!(
             target: "containers::wedge",
@@ -926,12 +880,16 @@ fn classify(c: &Container) -> ReconcileRow {
 async fn run_start_pipeline(
     adapter: &dyn RuntimeAdapter,
     container: &Container,
-    probe: &dyn MountProbe,
-    breaker_store: &dyn BreakerStore,
-    dispatcher: Option<&Dispatcher>,
-    dry_run: bool,
+    input: &ReconcileInput<'_>,
     start_errors: &mut Vec<StartFailure>,
 ) -> ReconcileRow {
+    let ReconcileInput {
+        probe,
+        breaker_store,
+        dispatcher,
+        dry_run,
+        ..
+    } = *input;
     let mut blocked_sources: Vec<PathBuf> = Vec::new();
     for m in &container.mounts {
         if probe.probe(&m.source) == MountProbeResult::Stale {
@@ -940,14 +898,11 @@ async fn run_start_pipeline(
     }
     if !blocked_sources.is_empty() {
         emit_stale_mount_blocked(dispatcher, container, &blocked_sources).await;
-        return ReconcileRow {
-            host: container.host.clone(),
-            runtime: container.runtime,
-            id: container.id.clone(),
-            name: container.name.clone(),
-            action: ReconcileAction::BlockedStaleMount,
-            reason: ReconcileReason::StaleMount { blocked_sources },
-        };
+        return container_row(
+            container,
+            ReconcileAction::BlockedStaleMount,
+            ReconcileReason::StaleMount { blocked_sources },
+        );
     }
 
     let tentative = matches!(container.state, ContainerState::Exited)
@@ -965,16 +920,13 @@ async fn run_start_pipeline(
         .await
         .is_some()
     {
-        return ReconcileRow {
-            host: container.host.clone(),
-            runtime: container.runtime,
-            id: container.id.clone(),
-            name: container.name.clone(),
-            action: ReconcileAction::HeldPendingBreaker,
-            reason: ReconcileReason::BreakerHeld {
+        return container_row(
+            container,
+            ReconcileAction::HeldPendingBreaker,
+            ReconcileReason::BreakerHeld {
                 exit_code: container.exit_code,
             },
-        };
+        );
     }
 
     let mut start_failed = false;
@@ -1007,14 +959,7 @@ async fn run_start_pipeline(
     } else {
         ReconcileReason::StartedClean
     };
-    ReconcileRow {
-        host: container.host.clone(),
-        runtime: container.runtime,
-        id: container.id.clone(),
-        name: container.name.clone(),
-        action: ReconcileAction::Started,
-        reason,
-    }
+    container_row(container, ReconcileAction::Started, reason)
 }
 
 /// Arm the breaker + handle a `Hold` by emitting a notification with
@@ -1035,7 +980,7 @@ async fn arm_and_dispatch_hold(
     initiating_start: bool,
 ) -> Option<HoldReason> {
     let observation = adapter.observe(container).await;
-    let decision = match breaker::arm(ArmRequest {
+    let decision = match breaker::arm(&ArmRequest {
         container,
         observation: &observation,
         now: utils::time::now(),
@@ -1492,13 +1437,7 @@ pub(crate) async fn tell_owner_update(
     }
     let payload = serde_json::to_value(args)?;
     let value = svc
-        .exec(
-            peer,
-            <ContainerUpdate as contract::OrcaToolDef>::NAME,
-            payload,
-            ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_owned),
-        )
+        .exec(peer, <ContainerUpdate as contract::OrcaToolDef>::NAME, payload, contract::RemoteCallOrigin { caller: ctx.relay_caller(), correlation_id: ctx.correlation_id().map(str::to_owned) })
         .await
         .map_err(|e| {
             anyhow::anyhow!(
@@ -1586,7 +1525,7 @@ fn parse_runtime_kind(s: &str) -> anyhow::Result<RuntimeKind> {
 
 pub fn default_breaker_store() -> Box<dyn BreakerStore> {
     if let Some(dir) = breaker::FileStore::default_path() {
-        Box::new(breaker::FileStore::new(dir))
+        Box::new(breaker::FileStore::new(&dir))
     } else {
         tracing::warn!(
             target: "containers::breaker",
@@ -1684,7 +1623,8 @@ mod tests {
             self.kind
         }
         async fn list(&self, _f: &ListFilter) -> Result<Vec<Container>, AdapterError> {
-            if let Some(e) = self.list_err.lock().expect("mutex poisoned").take() {
+            let injected = self.list_err.lock().expect("mutex poisoned").take();
+            if let Some(e) = injected {
                 return Err(e);
             }
             Ok(self.containers.lock().expect("mutex poisoned").clone())
@@ -1693,7 +1633,8 @@ mod tests {
             Err(AdapterError::NotFound("inspect not used in tests".into()))
         }
         async fn start(&self, id: &str) -> Result<(), AdapterError> {
-            if let Some(e) = self.start_err.lock().expect("mutex poisoned").remove(id) {
+            let injected = self.start_err.lock().expect("mutex poisoned").remove(id);
+            if let Some(e) = injected {
                 return Err(e);
             }
             self.started
@@ -1746,8 +1687,7 @@ mod tests {
     fn mk(
         name: &str,
         policy: RestartPolicy,
-        state: ContainerState,
-        exit_code: Option<i32>,
+        (state, exit_code): (ContainerState, Option<i32>),
         labels: Vec<(&str, &str)>,
         mounts: Vec<&str>,
     ) -> Container {
@@ -1786,7 +1726,7 @@ mod tests {
         probe: &dyn MountProbe,
         dry_run: bool,
     ) -> ReconcileOutput {
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter as Arc<dyn RuntimeAdapter>];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter];
         let breaker_store = MemoryStore::new();
         reconcile(ReconcileInput {
             adapters,
@@ -1815,8 +1755,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::UnlessStopped,
-                ContainerState::Created,
-                None,
+                (ContainerState::Created, None),
                 vec![],
                 vec![],
             )],
@@ -1833,8 +1772,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::Always,
-                ContainerState::Dead,
-                None,
+                (ContainerState::Dead, None),
                 vec![],
                 vec![],
             )],
@@ -1873,8 +1811,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::UnlessStopped,
-                ContainerState::Exited,
-                Some(0),
+                (ContainerState::Exited, Some(0)),
                 vec![],
                 vec![],
             )],
@@ -1892,8 +1829,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::UnlessStopped,
-                ContainerState::Exited,
-                Some(137),
+                (ContainerState::Exited, Some(137)),
                 vec![],
                 vec![],
             )],
@@ -1920,8 +1856,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::Always,
-                ContainerState::Exited,
-                None,
+                (ContainerState::Exited, None),
                 vec![],
                 vec![],
             )],
@@ -1937,8 +1872,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::No,
-                ContainerState::Exited,
-                Some(0),
+                (ContainerState::Exited, Some(0)),
                 vec![],
                 vec![],
             )],
@@ -1962,8 +1896,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::OnFailure,
-                ContainerState::Dead,
-                Some(2),
+                (ContainerState::Dead, Some(2)),
                 vec![],
                 vec![],
             )],
@@ -1981,16 +1914,14 @@ mod tests {
                 mk(
                     "c1",
                     RestartPolicy::UnlessStopped,
-                    ContainerState::Running,
-                    None,
+                    (ContainerState::Running, None),
                     vec![],
                     vec![],
                 ),
                 mk(
                     "c2",
                     RestartPolicy::No,
-                    ContainerState::Running,
-                    None,
+                    (ContainerState::Running, None),
                     vec![],
                     vec![],
                 ),
@@ -2010,8 +1941,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::Always,
-                ContainerState::Unknown,
-                None,
+                (ContainerState::Unknown, None),
                 vec![],
                 vec![],
             )],
@@ -2029,24 +1959,21 @@ mod tests {
                 mk(
                     "c1",
                     RestartPolicy::Always,
-                    ContainerState::Paused,
-                    None,
+                    (ContainerState::Paused, None),
                     vec![],
                     vec![],
                 ),
                 mk(
                     "c2",
                     RestartPolicy::UnlessStopped,
-                    ContainerState::Stopping,
-                    None,
+                    (ContainerState::Stopping, None),
                     vec![],
                     vec![],
                 ),
                 mk(
                     "c3",
                     RestartPolicy::Always,
-                    ContainerState::Starting,
-                    None,
+                    (ContainerState::Starting, None),
                     vec![],
                     vec![],
                 ),
@@ -2075,8 +2002,7 @@ mod tests {
                 vec![mk(
                     "c1",
                     RestartPolicy::UnlessStopped,
-                    state,
-                    Some(0),
+                    (state, Some(0)),
                     vec![("orca.skip", "true")],
                     vec![],
                 )],
@@ -2101,8 +2027,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::Always,
-                ContainerState::Exited,
-                Some(0),
+                (ContainerState::Exited, Some(0)),
                 vec![("orca.heal", "manual")],
                 vec![],
             )],
@@ -2127,8 +2052,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::Always,
-                ContainerState::Dead,
-                None,
+                (ContainerState::Dead, None),
                 vec![("orca.skip", "true"), ("orca.heal", "manual")],
                 vec![],
             )],
@@ -2150,8 +2074,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::Always,
-                ContainerState::Dead,
-                None,
+                (ContainerState::Dead, None),
                 vec![("orca.skip", "false")],
                 vec![],
             )],
@@ -2171,8 +2094,7 @@ mod tests {
             vec![mk(
                 "sabnzbd",
                 RestartPolicy::UnlessStopped,
-                ContainerState::Exited,
-                Some(0),
+                (ContainerState::Exited, Some(0)),
                 vec![],
                 vec![bad.to_str().expect("path"), good.to_str().expect("path")],
             )],
@@ -2181,12 +2103,10 @@ mod tests {
         let out = run(Arc::clone(&a), &probe, false).await;
         let row = one_row(&out);
         assert_eq!(row.action, ReconcileAction::BlockedStaleMount);
-        match &row.reason {
-            ReconcileReason::StaleMount { blocked_sources } => {
-                assert_eq!(blocked_sources, &vec![bad]);
-            }
-            other => panic!("expected StaleMount, got {other:?}"),
-        }
+        let ReconcileReason::StaleMount { blocked_sources } = &row.reason else {
+            panic!("expected StaleMount, got {:?}", row.reason)
+        };
+        assert_eq!(blocked_sources, &vec![bad]);
         assert!(a.started_ids().is_empty());
     }
 
@@ -2199,8 +2119,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::Always,
-                ContainerState::Created,
-                None,
+                (ContainerState::Created, None),
                 vec![],
                 vec![bad1.to_str().expect("path"), bad2.to_str().expect("path")],
             )],
@@ -2210,14 +2129,13 @@ mod tests {
             (bad2.clone(), MountProbeResult::Stale),
         ]);
         let out = run(Arc::clone(&a), &probe, false).await;
-        match &one_row(&out).reason {
-            ReconcileReason::StaleMount { blocked_sources } => {
-                assert_eq!(blocked_sources.len(), 2);
-                assert!(blocked_sources.contains(&bad1));
-                assert!(blocked_sources.contains(&bad2));
-            }
-            other => panic!("expected StaleMount, got {other:?}"),
-        }
+        let reason = &one_row(&out).reason;
+        let ReconcileReason::StaleMount { blocked_sources } = reason else {
+            panic!("expected StaleMount, got {reason:?}")
+        };
+        assert_eq!(blocked_sources.len(), 2);
+        assert!(blocked_sources.contains(&bad1));
+        assert!(blocked_sources.contains(&bad2));
     }
 
     #[tokio::test]
@@ -2228,8 +2146,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::Always,
-                ContainerState::Created,
-                None,
+                (ContainerState::Created, None),
                 vec![],
                 vec![weird.to_str().expect("path")],
             )],
@@ -2245,25 +2162,22 @@ mod tests {
 
     #[tokio::test]
     async fn container_with_no_mounts_skips_probe() {
-        let a = Arc::new(FakeAdapter::new(
-            RuntimeKind::Docker,
-            vec![mk(
-                "c1",
-                RestartPolicy::Always,
-                ContainerState::Dead,
-                None,
-                vec![],
-                vec![],
-            )],
-        ));
-        // Probe that would Stale anything — proves we don't call it on
-        // the empty mount list.
         struct EverythingStale;
         impl MountProbe for EverythingStale {
             fn probe(&self, _: &Path) -> MountProbeResult {
                 MountProbeResult::Stale
             }
         }
+        let a = Arc::new(FakeAdapter::new(
+            RuntimeKind::Docker,
+            vec![mk(
+                "c1",
+                RestartPolicy::Always,
+                (ContainerState::Dead, None),
+                vec![],
+                vec![],
+            )],
+        ));
         let out = run(Arc::clone(&a), &EverythingStale, false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
     }
@@ -2297,8 +2211,7 @@ mod tests {
         let mut leftover = mk(
             "4b302fa44bc4_radarr",
             RestartPolicy::UnlessStopped,
-            ContainerState::Exited,
-            Some(137),
+            (ContainerState::Exited, Some(137)),
             labels.clone(),
             vec![],
         );
@@ -2306,8 +2219,7 @@ mod tests {
         let live = mk(
             "radarr",
             RestartPolicy::UnlessStopped,
-            ContainerState::Running,
-            None,
+            (ContainerState::Running, None),
             labels,
             vec![],
         );
@@ -2357,24 +2269,21 @@ mod tests {
                 mk(
                     "c1",
                     RestartPolicy::UnlessStopped,
-                    ContainerState::Created,
-                    None,
+                    (ContainerState::Created, None),
                     vec![],
                     vec![],
                 ),
                 mk(
                     "c2",
                     RestartPolicy::No,
-                    ContainerState::Exited,
-                    Some(0),
+                    (ContainerState::Exited, Some(0)),
                     vec![],
                     vec![],
                 ),
                 mk(
                     "c3",
                     RestartPolicy::Always,
-                    ContainerState::Exited,
-                    Some(137),
+                    (ContainerState::Exited, Some(137)),
                     vec![],
                     vec![],
                 ),
@@ -2404,8 +2313,7 @@ mod tests {
             vec![mk(
                 "c1",
                 RestartPolicy::Always,
-                ContainerState::Created,
-                None,
+                (ContainerState::Created, None),
                 vec![],
                 vec![bad.to_str().expect("path")],
             )],
@@ -2425,8 +2333,7 @@ mod tests {
             vec![mk(
                 "ok",
                 RestartPolicy::Always,
-                ContainerState::Created,
-                None,
+                (ContainerState::Created, None),
                 vec![],
                 vec![],
             )],
@@ -2434,8 +2341,10 @@ mod tests {
         let lxc = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![]));
         lxc.set_list_error(AdapterError::Unavailable("pct not on PATH".into()));
 
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> =
-            vec![Arc::clone(&docker) as _, Arc::clone(&lxc) as _];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![
+            Arc::<FakeAdapter>::clone(&docker),
+            Arc::<FakeAdapter>::clone(&lxc),
+        ];
         let breaker_store = MemoryStore::new();
         let out = reconcile(ReconcileInput {
             adapters,
@@ -2451,30 +2360,27 @@ mod tests {
         assert_eq!(out.adapter_errors[0].runtime, RuntimeKind::Lxc);
     }
 
-    #[tokio::test]
-    async fn start_failure_recorded_and_other_rows_continue() {
+    fn bad_start_beside_good() -> Arc<FakeAdapter> {
+        let created = |name| {
+            mk(
+                name,
+                RestartPolicy::Always,
+                (ContainerState::Created, None),
+                vec![],
+                vec![],
+            )
+        };
         let a = Arc::new(FakeAdapter::new(
             RuntimeKind::Docker,
-            vec![
-                mk(
-                    "bad",
-                    RestartPolicy::Always,
-                    ContainerState::Created,
-                    None,
-                    vec![],
-                    vec![],
-                ),
-                mk(
-                    "good",
-                    RestartPolicy::Always,
-                    ContainerState::Created,
-                    None,
-                    vec![],
-                    vec![],
-                ),
-            ],
+            vec![created("bad"), created("good")],
         ));
         a.set_start_error("id-bad", AdapterError::Refused("locked".into()));
+        a
+    }
+
+    #[tokio::test]
+    async fn start_failure_recorded_and_other_rows_continue() {
+        let a = bad_start_beside_good();
         let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(out.rows.len(), 2);
         assert_eq!(out.start_errors.len(), 1);
@@ -2508,32 +2414,6 @@ mod tests {
         // A failed `adapter.start()` must be recorded in `start_errors`
         // without firing the `containers.started` success notification —
         // otherwise operators are told a container started when it didn't.
-        let a = Arc::new(FakeAdapter::new(
-            RuntimeKind::Docker,
-            vec![
-                mk(
-                    "bad",
-                    RestartPolicy::Always,
-                    ContainerState::Created,
-                    None,
-                    vec![],
-                    vec![],
-                ),
-                mk(
-                    "good",
-                    RestartPolicy::Always,
-                    ContainerState::Created,
-                    None,
-                    vec![],
-                    vec![],
-                ),
-            ],
-        ));
-        a.set_start_error("id-bad", AdapterError::Refused("locked".into()));
-
-        let backend = Arc::new(RecordingBackend {
-            captured: Mutex::new(Vec::new()),
-        });
         struct Forward(Arc<RecordingBackend>);
         #[orca_async]
         impl Backend for Forward {
@@ -2544,9 +2424,13 @@ mod tests {
                 self.0.emit(e).await
             }
         }
+        let a = bad_start_beside_good();
+
+        let backend = Arc::new(RecordingBackend {
+            captured: Mutex::new(Vec::new()),
+        });
         let dispatcher = Dispatcher::new().with_backend(Box::new(Forward(Arc::clone(&backend))));
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> =
-            vec![Arc::clone(&a) as Arc<dyn RuntimeAdapter>];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(&a)];
         let breaker_store = MemoryStore::new();
         let out = reconcile(ReconcileInput {
             adapters,
@@ -2583,8 +2467,7 @@ mod tests {
         let mut bravo = mk(
             "bravo",
             RestartPolicy::Always,
-            ContainerState::Created,
-            None,
+            (ContainerState::Created, None),
             vec![],
             vec![],
         );
@@ -2592,8 +2475,7 @@ mod tests {
         let mut alpha = mk(
             "alpha",
             RestartPolicy::Always,
-            ContainerState::Created,
-            None,
+            (ContainerState::Created, None),
             vec![],
             vec![],
         );
@@ -2601,8 +2483,7 @@ mod tests {
         let mut zulu = mk(
             "zulu",
             RestartPolicy::Always,
-            ContainerState::Created,
-            None,
+            (ContainerState::Created, None),
             vec![],
             vec![],
         );
@@ -2674,8 +2555,7 @@ mod tests {
         let container = mk(
             "looper",
             RestartPolicy::UnlessStopped,
-            ContainerState::Exited,
-            Some(137),
+            (ContainerState::Exited, Some(137)),
             vec![],
             vec![],
         );
@@ -2694,7 +2574,7 @@ mod tests {
             },
         );
 
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(&adapter) as _];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(&adapter)];
         let out = reconcile(ReconcileInput {
             adapters,
             probe: &probe,
@@ -2724,8 +2604,7 @@ mod tests {
         let container = mk(
             "stormy",
             RestartPolicy::UnlessStopped,
-            ContainerState::Exited,
-            Some(1),
+            (ContainerState::Exited, Some(1)),
             vec![],
             vec![],
         );
@@ -2750,7 +2629,7 @@ mod tests {
             captured: Arc::clone(&captured),
         }));
 
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter as _];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter];
         let _out = reconcile(ReconcileInput {
             adapters,
             probe: &probe,
@@ -2804,8 +2683,7 @@ mod tests {
         let container = mk(
             name,
             RestartPolicy::UnlessStopped,
-            ContainerState::Exited,
-            Some(1),
+            (ContainerState::Exited, Some(1)),
             vec![],
             vec![],
         );
@@ -2831,8 +2709,8 @@ mod tests {
         dispatcher: Option<&Dispatcher>,
     ) {
         let probe = FakeMountProbe::all_ok();
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(adapter) as _];
-        _ = reconcile(ReconcileInput {
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(adapter)];
+        let _output = reconcile(ReconcileInput {
             adapters,
             probe: &probe,
             dispatcher,
@@ -3014,7 +2892,7 @@ mod tests {
         store: &MemoryStore,
         probe: &dyn MountProbe,
     ) -> ReconcileOutput {
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(adapter) as _];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(adapter)];
         reconcile(ReconcileInput {
             adapters,
             probe,
@@ -3058,8 +2936,7 @@ mod tests {
         let c = mk(
             "dk1",
             RestartPolicy::Always,
-            ContainerState::Running,
-            None,
+            (ContainerState::Running, None),
             vec![],
             vec![],
         );
@@ -3086,8 +2963,8 @@ mod tests {
         let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(&adapter) as _];
-        _ = reconcile(ReconcileInput {
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(&adapter)];
+        let _output = reconcile(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
             dispatcher: None,
@@ -3129,8 +3006,8 @@ mod tests {
         }));
 
         // Tick 1: emit + stamp.
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(&adapter) as _];
-        _ = reconcile(ReconcileInput {
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(&adapter)];
+        let _output = reconcile(ReconcileInput {
             adapters: adapters.clone(),
             probe: &FakeMountProbe::all_ok(),
             dispatcher: Some(&dispatcher),
@@ -3139,7 +3016,7 @@ mod tests {
         })
         .await;
         // Tick 2: suppress.
-        _ = reconcile(ReconcileInput {
+        let _output = reconcile(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
             dispatcher: Some(&dispatcher),
@@ -3175,7 +3052,7 @@ mod tests {
         let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
-        _ = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
+        let _output = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
         let r1 = store
             .load(&c.host, c.runtime, &c.id)
             .expect("load")
@@ -3188,7 +3065,7 @@ mod tests {
         assert_eq!(r1.last_observed_state, Some(ContainerState::Exited));
 
         adapter.set_state(&c.id, ContainerState::Running);
-        _ = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
+        let _output = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
         let r2 = store
             .load(&c.host, c.runtime, &c.id)
             .expect("load")
@@ -3217,7 +3094,7 @@ mod tests {
         seed.last_orca_start_at = Some(anchor);
         store.save(&seed).expect("seed");
 
-        _ = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
+        let _output = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
         let r = store
             .load(&c.host, c.runtime, &c.id)
             .expect("load")
@@ -3304,8 +3181,10 @@ mod tests {
     use container_runtime::WedgeRecoverer;
 
     /// In-memory `WedgeStore` with fault-injection toggles.
+    type WedgeKey = (String, RuntimeKind, String);
+
     struct FakeWedgeStore {
-        records: Mutex<HashMap<(String, RuntimeKind, String), WedgeRecord>>,
+        records: Mutex<HashMap<WedgeKey, WedgeRecord>>,
         load_err: bool,
         save_err: bool,
     }
@@ -3384,7 +3263,7 @@ mod tests {
         }
         fn retain_active(
             &self,
-            _live_keys: &std::collections::HashSet<(String, RuntimeKind, String)>,
+            _live_keys: &HashSet<(String, RuntimeKind, String)>,
         ) -> Result<(), WedgeError> {
             Ok(())
         }
@@ -3393,6 +3272,10 @@ mod tests {
     /// Recoverer whose `attempt_unwedge` succeeds or fails on demand.
     struct FakeRecoverer {
         fail: bool,
+    }
+
+    fn as_recoverer(recoverer: &FakeRecoverer) -> &dyn WedgeRecoverer {
+        recoverer
     }
 
     #[orca_async]
@@ -3451,7 +3334,7 @@ mod tests {
             if g.len() > 1 { g.remove(0) } else { g[0] }
         }
         fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
-            self.recoverer.as_ref().map(|r| r as &dyn WedgeRecoverer)
+            self.recoverer.as_ref().map(as_recoverer)
         }
     }
 
@@ -3459,8 +3342,7 @@ mod tests {
         mk(
             name,
             RestartPolicy::Always,
-            ContainerState::Running,
-            None,
+            (ContainerState::Running, None),
             vec![],
             vec![],
         )
@@ -3944,8 +3826,7 @@ mod tests {
         let c = mk(
             "emitc",
             RestartPolicy::UnlessStopped,
-            ContainerState::Exited,
-            Some(0),
+            (ContainerState::Exited, Some(0)),
             vec![],
             vec![],
         );
@@ -3989,8 +3870,7 @@ mod tests {
         let c = mk(
             "wrongreason",
             RestartPolicy::UnlessStopped,
-            ContainerState::Exited,
-            Some(0),
+            (ContainerState::Exited, Some(0)),
             vec![],
             vec![],
         );
@@ -4014,8 +3894,7 @@ mod tests {
         let c = mk(
             "noemit",
             RestartPolicy::UnlessStopped,
-            ContainerState::Exited,
-            Some(0),
+            (ContainerState::Exited, Some(0)),
             vec![],
             vec![],
         );
@@ -4430,36 +4309,6 @@ mod tests {
         );
     }
 
-    /// A mesh transport that records dispatches and never answers, so a test
-    /// can prove a call LEFT this host without scripting a reply.
-    struct RoutingSpy {
-        peers: Vec<contract::PeerRef>,
-        calls: Arc<Mutex<Vec<String>>>,
-    }
-
-    #[macro_runtime::async_trait::async_trait]
-    impl contract::RemoteExec for RoutingSpy {
-        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
-            Ok(self.peers.clone())
-        }
-
-        #[allow(clippy::disallowed_types)]
-        async fn exec(
-            &self,
-            peer: &str,
-            tool: &str,
-            _args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
-        ) -> anyhow::Result<serde_json::Value> {
-            self.calls
-                .lock()
-                .expect("spy calls poisoned")
-                .push(format!("{peer}:{tool}"));
-            anyhow::bail!("peer refused")
-        }
-    }
-
     #[tokio::test]
     async fn unwedging_another_systems_container_runs_at_that_system() {
         // The bug this closes: `--host` named the record, but recovery drove
@@ -4467,7 +4316,7 @@ mod tests {
         // named host — a claim about a machine we never touched.
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut ctx = test_ctx();
-        ctx.register_service(Arc::new(RoutingSpy {
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(crate::tests::SpyMesh {
             peers: vec![
                 contract::PeerRef {
                     id: String::new(),
@@ -4481,7 +4330,8 @@ mod tests {
                 },
             ],
             calls: Arc::clone(&calls),
-        }) as Arc<dyn contract::RemoteExec>);
+            ..Default::default()
+        }));
 
         let err = container_update(
             ContainerUpdateArgs {
@@ -4497,7 +4347,7 @@ mod tests {
 
         assert_eq!(
             *calls.lock().expect("mutex"),
-            vec!["mid-node-12:container.update".to_owned()],
+            vec![("mid-node-12".to_owned(), "container.update".to_owned())],
             "unwedge must be dispatched to the owning system"
         );
         // A failed mutation must never read as "nothing happened" — a lost

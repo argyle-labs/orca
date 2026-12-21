@@ -14,7 +14,6 @@ use rcgen::{
     Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_ED25519, SanType,
 };
 use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
@@ -208,7 +207,7 @@ fn record_retired_mesh_ca(pki_dir: &Path, cert_pem: &str) -> Result<()> {
     fps.retain(|f| f != &fp);
     fps.push(fp);
     let skip = fps.len().saturating_sub(MAX_RETIRED_MESH_CAS);
-    let mut body = fps[skip..].join("\n");
+    let mut body = fps.get(skip..).unwrap_or_default().join("\n");
     body.push('\n');
     atomic_write(
         &mesh_ca_retired_path(pki_dir),
@@ -344,8 +343,8 @@ pub fn init_mesh_ca(pki_dir: &Path, host_cn: &str) -> Result<()> {
         ca_params.distinguished_name = dn;
     }
     let ca_cert = ca_params.self_signed(&ca_key)?;
-    write_pem(mesh_ca_cert_path(pki_dir), &ca_cert.pem())?;
-    write_pem(mesh_ca_key_path(pki_dir), &ca_key.serialize_pem())?;
+    write_pem(&mesh_ca_cert_path(pki_dir), &ca_cert.pem())?;
+    write_pem(&mesh_ca_key_path(pki_dir), &ca_key.serialize_pem())?;
 
     let issuer = Issuer::new(ca_params, ca_key);
     issue_mesh_server_cert(pki_dir, &issuer, host_cn)?;
@@ -375,8 +374,8 @@ fn issue_mesh_server_cert(
     let cert = params.signed_by(&key, issuer)?;
     let server_dir = mesh_dir(pki_dir).join("server");
     std::fs::create_dir_all(&server_dir)?;
-    write_pem(mesh_server_cert_path(pki_dir), &cert.pem())?;
-    write_pem(mesh_server_key_path(pki_dir), &key.serialize_pem())?;
+    write_pem(&mesh_server_cert_path(pki_dir), &cert.pem())?;
+    write_pem(&mesh_server_key_path(pki_dir), &key.serialize_pem())?;
     Ok(())
 }
 
@@ -402,8 +401,8 @@ fn issue_mesh_client_cert(
     let cert = params.signed_by(&key, issuer)?;
     let client_dir = mesh_dir(pki_dir).join("client");
     std::fs::create_dir_all(&client_dir)?;
-    write_pem(mesh_client_cert_path(pki_dir), &cert.pem())?;
-    write_pem(mesh_client_key_path(pki_dir), &key.serialize_pem())?;
+    write_pem(&mesh_client_cert_path(pki_dir), &cert.pem())?;
+    write_pem(&mesh_client_key_path(pki_dir), &key.serialize_pem())?;
     Ok(())
 }
 
@@ -727,8 +726,8 @@ pub struct CertInfo {
     description = "Mesh cert + trust status for a host: founder/member flags, each mesh cert's days-remaining, and the running orca version."
 )]
 pub struct MeshCertStatus {
-    pub founder: bool,
-    pub member: bool,
+    #[serde(flatten)]
+    pub membership: MeshMembership,
     #[serde(default)]
     #[schemars(
         description = "Running orca version of the host this status describes. For a peer-dispatched (`--peer`) call this is the *remote* host's version, since the handler executes on that host."
@@ -751,6 +750,14 @@ pub struct MeshCertStatus {
     pub bootstrap: Option<CertInfo>,
 }
 
+#[derive(
+    serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Copy, Debug, Default,
+)]
+pub struct MeshMembership {
+    pub founder: bool,
+    pub member: bool,
+}
+
 #[must_use]
 pub fn mesh_cert_status(pki_dir: &Path, version: &str) -> MeshCertStatus {
     let parse = |path: PathBuf| -> Option<CertInfo> {
@@ -762,8 +769,10 @@ pub fn mesh_cert_status(pki_dir: &Path, version: &str) -> MeshCertStatus {
         })
     };
     MeshCertStatus {
-        founder: has_mesh_ca_key(pki_dir),
-        member: mesh_ca_cert_path(pki_dir).exists(),
+        membership: MeshMembership {
+            founder: has_mesh_ca_key(pki_dir),
+            member: mesh_ca_cert_path(pki_dir).exists(),
+        },
         version: version.to_owned(),
         secure: false,
         mesh_ca: parse(mesh_ca_cert_path(pki_dir)),
@@ -985,36 +994,44 @@ pub fn build_refresh_csrs(host_cn: &str) -> Result<(String, String, String, Stri
     Ok((csr_client, key_client, csr_server, key_server))
 }
 
+#[derive(Clone, Copy)]
+pub struct PeerPems<'a> {
+    pub cert: &'a str,
+    pub key: &'a str,
+}
+
+impl std::fmt::Debug for PeerPems<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerPems")
+            .field("cert", &self.cert)
+            .field("key", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RefreshedPeerCerts<'a> {
+    pub client: PeerPems<'a>,
+    pub server: PeerPems<'a>,
+}
+
 pub fn install_refreshed_peer_certs(
     pki_dir: &Path,
     host_cn: &str,
-    client_cert_pem: &str,
-    client_key_pem: &str,
-    server_cert_pem: &str,
-    server_key_pem: &str,
+    certs: &RefreshedPeerCerts<'_>,
 ) -> Result<()> {
-    verify_refreshed_peer_certs(
-        pki_dir,
-        host_cn,
-        client_cert_pem,
-        client_key_pem,
-        server_cert_pem,
-        server_key_pem,
-    )?;
-    atomic_write_pem(&mesh_client_cert_path(pki_dir), client_cert_pem)?;
-    atomic_write_pem(&mesh_client_key_path(pki_dir), client_key_pem)?;
-    atomic_write_pem(&mesh_server_cert_path(pki_dir), server_cert_pem)?;
-    atomic_write_pem(&mesh_server_key_path(pki_dir), server_key_pem)?;
+    verify_refreshed_peer_certs(pki_dir, host_cn, certs)?;
+    atomic_write_pem(&mesh_client_cert_path(pki_dir), certs.client.cert)?;
+    atomic_write_pem(&mesh_client_key_path(pki_dir), certs.client.key)?;
+    atomic_write_pem(&mesh_server_cert_path(pki_dir), certs.server.cert)?;
+    atomic_write_pem(&mesh_server_key_path(pki_dir), certs.server.key)?;
     Ok(())
 }
 
 pub fn verify_refreshed_peer_certs(
     pki_dir: &Path,
     host_cn: &str,
-    client_cert_pem: &str,
-    client_key_pem: &str,
-    server_cert_pem: &str,
-    server_key_pem: &str,
+    certs: &RefreshedPeerCerts<'_>,
 ) -> Result<()> {
     use rustls::client::danger::ServerCertVerifier;
     use rustls::pki_types::{ServerName, UnixTime};
@@ -1028,8 +1045,8 @@ pub fn verify_refreshed_peer_certs(
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let now = UnixTime::now();
 
-    let client_der = first_cert_der(client_cert_pem).context("refreshed client cert")?;
-    let server_der = first_cert_der(server_cert_pem).context("refreshed server cert")?;
+    let client_der = first_cert_der(certs.client.cert).context("refreshed client cert")?;
+    let server_der = first_cert_der(certs.server.cert).context("refreshed server cert")?;
 
     rustls::server::WebPkiClientVerifier::builder_with_provider(
         Arc::clone(&roots),
@@ -1053,17 +1070,15 @@ pub fn verify_refreshed_peer_certs(
 
     check_refreshed_leaf(
         "client",
-        client_cert_pem,
+        certs.client,
         &client_der,
-        client_key_pem,
         host_cn,
         mesh_client_sans(host_cn),
     )?;
     check_refreshed_leaf(
         "server",
-        server_cert_pem,
+        certs.server,
         &server_der,
-        server_key_pem,
         "orca-mesh-server",
         mesh_server_sans(host_cn),
     )
@@ -1095,9 +1110,8 @@ pub fn verify_refreshed_peer_certs(
         }
         check_refreshed_leaf(
             "server",
-            server_cert_pem,
+            certs.server,
             &server_der,
-            server_key_pem,
             "orca-mesh-server",
             mesh_shared_server_sans(),
         )
@@ -1114,15 +1128,14 @@ fn first_cert_der(cert_pem: &str) -> Result<rustls::pki_types::CertificateDer<'s
 
 fn check_refreshed_leaf(
     role: &str,
-    cert_pem: &str,
+    pems: PeerPems<'_>,
     cert_der: &[u8],
-    key_pem: &str,
     expected_cn: &str,
     mut expected_sans: Vec<String>,
 ) -> Result<()> {
     let (_, parsed) =
         x509_parser::parse_x509_certificate(cert_der).context("parse refreshed cert")?;
-    let key = KeyPair::from_pem(key_pem).context("parse refresh CSR key")?;
+    let key = KeyPair::from_pem(pems.key).context("parse refresh CSR key")?;
     anyhow::ensure!(
         parsed.public_key().subject_public_key.data.as_ref() == key.public_key_raw(),
         "refreshed {role} cert does not carry the key from our CSR"
@@ -1132,7 +1145,7 @@ fn check_refreshed_leaf(
         cn == expected_cn,
         "refreshed {role} cert CN is {cn:?}, expected {expected_cn:?}"
     );
-    let mut sans = cert_dns_names(cert_pem).context("refreshed cert has no readable SANs")?;
+    let mut sans = cert_dns_names(pems.cert).context("refreshed cert has no readable SANs")?;
     sans.sort();
     expected_sans.sort();
     anyhow::ensure!(
@@ -1185,13 +1198,13 @@ pub fn cli_client_key_path(pki_dir: &Path) -> PathBuf {
 /// SANs for the REST server cert. Includes `localhost` and loopback IPs so that
 /// browsers accessing `https://localhost:<port>` get a valid hostname match —
 /// required for browsers to store cookies on connections with self-signed CAs.
-fn rest_server_sans() -> Vec<SanType> {
-    vec![
-        SanType::DnsName("core.orca.local".try_into().expect("valid IA5")),
-        SanType::DnsName("localhost".try_into().expect("valid IA5")),
+fn rest_server_sans() -> Result<Vec<SanType>> {
+    Ok(vec![
+        SanType::DnsName("core.orca.local".try_into()?),
+        SanType::DnsName("localhost".try_into()?),
         SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         SanType::IpAddress(IpAddr::V6(Ipv6Addr::LOCALHOST)),
-    ]
+    ])
 }
 
 /// True if the REST server cert already has `localhost` as a DNS SAN.
@@ -1253,7 +1266,7 @@ pub fn refresh_rest_server_cert(pki_dir: &Path) -> Result<()> {
 fn issue_rest_server_cert(pki_dir: &Path, issuer: &Issuer<'_, KeyPair>) -> Result<()> {
     let server_key = gen_keypair_browser_tls()?;
     let mut server_params = CertificateParams::default();
-    server_params.subject_alt_names = rest_server_sans();
+    server_params.subject_alt_names = rest_server_sans()?;
     server_params.is_ca = IsCa::NoCa;
     server_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     set_validity_days(&mut server_params, PEER_VALIDITY_DAYS);
@@ -1300,8 +1313,8 @@ pub fn init(pki_dir: &Path) -> Result<()> {
     }
     let ca_cert = ca_params.self_signed(&ca_key)?;
 
-    write_pem(ca_cert_path(pki_dir), &ca_cert.pem())?;
-    write_pem(ca_key_path(pki_dir), &ca_key_pem)?;
+    write_pem(&ca_cert_path(pki_dir), &ca_cert.pem())?;
+    write_pem(&ca_key_path(pki_dir), &ca_key_pem)?;
 
     // rcgen 0.14 split signing into a separate Issuer that owns the key.
     let issuer = Issuer::new(ca_params, ca_key);
@@ -1342,9 +1355,9 @@ pub fn issue(pki_dir: &Path, plugin_id: &str, capability: Capability) -> Result<
     // Persist
     let plugin_dir = pki_dir.join(format!("plugins/{plugin_id}"));
     std::fs::create_dir_all(&plugin_dir)?;
-    write_pem(plugin_cert_path(pki_dir, plugin_id), &plugin_cert.pem())?;
+    write_pem(&plugin_cert_path(pki_dir, plugin_id), &plugin_cert.pem())?;
     write_pem(
-        plugin_key_path(pki_dir, plugin_id),
+        &plugin_key_path(pki_dir, plugin_id),
         &plugin_key.serialize_pem(),
     )?;
 
@@ -1389,8 +1402,8 @@ pub fn issue_cli_client_cert(pki_dir: &Path, host_cn: &str) -> Result<NodeBundle
     }
     let cert = params.signed_by(&key, &issuer)?;
 
-    write_pem(cli_client_cert_path(pki_dir), &cert.pem())?;
-    write_pem(cli_client_key_path(pki_dir), &key.serialize_pem())?;
+    write_pem(&cli_client_cert_path(pki_dir), &cert.pem())?;
+    write_pem(&cli_client_key_path(pki_dir), &key.serialize_pem())?;
 
     Ok(NodeBundle {
         cert_pem: cert.pem(),
@@ -1537,7 +1550,9 @@ pub fn bootstrap_pub_path(pki_dir: &Path) -> PathBuf {
 }
 
 /// Load the bootstrap signing key, generating it on first call. Idempotent.
-pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<ed25519_dalek::SigningKey> {
+pub type BootstrapKey = ed25519_dalek::SigningKey;
+
+pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<BootstrapKey> {
     use ed25519_dalek::SigningKey;
     use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
     use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
@@ -1553,21 +1568,20 @@ pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<ed25519_dalek::Signi
         .with_context(|| format!("create pki dir {}", pki_dir.display()))?;
 
     let mut seed = [0u8; 32];
-    use rand::Rng;
-    rand::rng().fill_bytes(&mut seed);
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut seed);
     let signing = SigningKey::from_bytes(&seed);
 
     let key_pem = signing
         .to_pkcs8_pem(LineEnding::LF)
         .map_err(|e| anyhow::anyhow!("encode bootstrap key: {e}"))?
         .to_string();
-    write_pem(key_path, &key_pem)?;
+    write_pem(&key_path, &key_pem)?;
 
     let pub_pem = signing
         .verifying_key()
         .to_public_key_pem(LineEnding::LF)
         .map_err(|e| anyhow::anyhow!("encode bootstrap pub: {e}"))?;
-    write_pem(bootstrap_pub_path(pki_dir), &pub_pem)?;
+    write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
 
     Ok(signing)
 }
@@ -1576,12 +1590,11 @@ pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<ed25519_dalek::Signi
 pub fn bootstrap_pubkey_fingerprint(verifying: &ed25519_dalek::VerifyingKey) -> String {
     let mut h = Sha256::new();
     h.update(verifying.as_bytes());
-    let d = h.finalize();
-    let mut s = String::with_capacity(32);
-    for b in &d[..16] {
-        write!(s, "{b:02x}").unwrap();
-    }
-    s
+    hex_prefix(&h.finalize())
+}
+
+fn hex_prefix(digest: &[u8]) -> String {
+    crate::hash::hex_encode(digest.get(..16).unwrap_or(digest))
 }
 
 // ── Bootstrap TLS cert (self-signed, backed by the bootstrap key) ────────────
@@ -1622,7 +1635,7 @@ pub fn load_or_init_bootstrap_cert(pki_dir: &Path) -> Result<(String, String)> {
         .self_signed(&kp)
         .context("self-sign bootstrap cert")?;
     let cert_pem = cert.pem();
-    write_pem(cert_path, &cert_pem)?;
+    write_pem(&cert_path, &cert_pem)?;
     Ok((cert_pem, key_pem))
 }
 
@@ -1849,12 +1862,7 @@ pub fn spki_fingerprint_der(cert_der: &[u8]) -> Result<String> {
     let pk_bytes = parsed.public_key().subject_public_key.data.as_ref();
     let mut h = Sha256::new();
     h.update(pk_bytes);
-    let d = h.finalize();
-    let mut s = String::with_capacity(32);
-    for b in &d[..16] {
-        write!(s, "{b:02x}").unwrap();
-    }
-    Ok(s)
+    Ok(hex_prefix(&h.finalize()))
 }
 
 // ── Signed envelope (application-layer authentication for bootstrap wire) ────
@@ -1887,9 +1895,6 @@ pub struct SignedEnvelope {
 pub const BOUND_ENVELOPE_MAX_TTL_SECS: i64 = 300;
 pub const BOUND_ENVELOPE_SKEW_SECS: i64 = 30;
 
-/// Binds a signed payload to one method, sender, receiver and nonce until
-/// `expires_at`, so it cannot be tampered with, redirected or replayed. The
-/// signature covers a length-prefixed encoding of every field.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BoundEnvelope {
     pub method: String,
@@ -1901,22 +1906,27 @@ pub struct BoundEnvelope {
     pub signature_b64: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct EnvelopeRoute<'a> {
+    pub method: &'a str,
+    pub sender: &'a str,
+    pub receiver: &'a str,
+}
+
 impl BoundEnvelope {
     #[must_use]
     pub fn sign(
         signing: &ed25519_dalek::SigningKey,
-        method: &str,
-        sender: &str,
-        receiver: &str,
+        route: EnvelopeRoute<'_>,
         nonce: &str,
         expires_at: i64,
         payload: &[u8],
     ) -> Self {
         use ed25519_dalek::Signer;
         let mut b = Self {
-            method: method.to_owned(),
-            sender: sender.to_owned(),
-            receiver: receiver.to_owned(),
+            method: route.method.to_owned(),
+            sender: route.sender.to_owned(),
+            receiver: route.receiver.to_owned(),
             nonce: nonce.to_owned(),
             expires_at,
             payload_sha256: crate::hash::sha256_hex(payload),
@@ -1926,27 +1936,24 @@ impl BoundEnvelope {
         b
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn verify(
         &self,
         verifying: &ed25519_dalek::VerifyingKey,
-        method: &str,
-        sender: &str,
-        receiver: &str,
+        route: EnvelopeRoute<'_>,
         payload: &[u8],
         now: i64,
     ) -> Result<()> {
         use ed25519_dalek::Verifier;
         anyhow::ensure!(
-            self.method == method,
+            self.method == route.method,
             "bound envelope is for another method"
         );
         anyhow::ensure!(
-            self.sender == sender,
+            self.sender == route.sender,
             "bound envelope is from another sender"
         );
         anyhow::ensure!(
-            self.receiver == receiver,
+            self.receiver == route.receiver,
             "bound envelope is for another receiver"
         );
         anyhow::ensure!(
@@ -1995,7 +2002,7 @@ impl BoundEnvelope {
 pub fn canonical_fields(fields: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
     for field in fields {
-        out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        out.extend_from_slice(&u32::try_from(field.len()).unwrap_or(u32::MAX).to_be_bytes());
         out.extend_from_slice(field.as_bytes());
     }
     out
@@ -2022,32 +2029,23 @@ pub fn with_receiver_time(message: &str, now: i64) -> String {
 #[must_use]
 pub fn receiver_time_in(message: &str) -> Option<i64> {
     let start = message.rfind(RECEIVER_TIME_TAG)? + RECEIVER_TIME_TAG.len();
-    let rest = &message[start..];
-    rest[..rest.find(']')?].parse().ok()
+    let (value, _) = message.get(start..)?.split_once(']')?;
+    value.parse().ok()
 }
 
-/// Sign `body` with `signing` and bind it to `method`/`sender`/`receiver`/
-/// `nonce` for `ttl_secs`. The plain signature over the payload is kept so
-/// daemons that predate bindings can still verify it.
-#[allow(clippy::too_many_arguments)]
 pub fn sign_bound_envelope<T: serde::Serialize>(
     signing: &ed25519_dalek::SigningKey,
     body: &T,
-    method: &str,
-    sender: &str,
-    receiver: &str,
+    route: EnvelopeRoute<'_>,
     nonce: &str,
-    now: i64,
-    ttl_secs: i64,
+    expires_at: i64,
 ) -> Result<SignedEnvelope> {
     let mut env = sign_envelope(signing, body)?;
     env.binding = Some(BoundEnvelope::sign(
         signing,
-        method,
-        sender,
-        receiver,
+        route,
         nonce,
-        now + ttl_secs,
+        expires_at,
         env.payload.as_bytes(),
     ));
     Ok(env)
@@ -2067,9 +2065,11 @@ pub fn verify_bound_envelope<'a, T: serde::de::DeserializeOwned>(
         .context("envelope is not bound to a receiver and nonce")?;
     binding.verify(
         &verifying,
-        method,
-        sender,
-        receiver,
+        EnvelopeRoute {
+            method,
+            sender,
+            receiver,
+        },
         env.payload.as_bytes(),
         now,
     )?;
@@ -2143,15 +2143,11 @@ pub fn cert_fingerprint(cert_pem: &str) -> Result<String> {
         .context("parse cert DER")?;
     let mut h = Sha256::new();
     h.update(&der);
-    let d = h.finalize();
-    let mut s = String::with_capacity(95);
-    for (i, b) in d.iter().enumerate() {
-        if i > 0 {
-            s.push(':');
-        }
-        write!(s, "{b:02X}").unwrap();
-    }
-    Ok(s)
+    Ok(h.finalize()
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":"))
 }
 
 /// Structured snapshot of one PEM-encoded cert. CN comes from the subject's
@@ -2207,12 +2203,10 @@ pub fn parse_peer_addr(s: &str, default_port: u16) -> Result<(String, u16)> {
     anyhow::ensure!(!s.is_empty(), "empty peer address");
 
     if let Some(rest) = s.strip_prefix('[') {
-        let close = rest
-            .find(']')
+        let (host, after) = rest
+            .split_once(']')
             .context("malformed IPv6 literal — missing ']'")?;
-        let host = &rest[..close];
         anyhow::ensure!(!host.is_empty(), "empty IPv6 host");
-        let after = &rest[close + 1..];
         let port = if after.is_empty() {
             default_port
         } else if let Some(p) = after.strip_prefix(':') {
@@ -2224,26 +2218,23 @@ pub fn parse_peer_addr(s: &str, default_port: u16) -> Result<(String, u16)> {
     }
 
     let colon_count = s.chars().filter(|c| *c == ':').count();
-    match colon_count {
-        1 => {
-            let (h, p) = s.rsplit_once(':').unwrap();
+    match s.rsplit_once(':').filter(|_| colon_count == 1) {
+        Some((h, p)) => {
             anyhow::ensure!(!h.is_empty(), "empty host");
             Ok((h.to_owned(), p.parse::<u16>().context("invalid port")?))
         }
-        // Bare IPv6 with no brackets and no port: e.g. `::1` or `fe80::1`.
-        _ => Ok((s.to_owned(), default_port)),
+        None => Ok((s.to_owned(), default_port)),
     }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-fn write_pem(path: PathBuf, pem: &str) -> Result<()> {
-    atomic_write_pem(&path, pem)
+fn write_pem(path: &Path, pem: &str) -> Result<()> {
+    atomic_write_pem(path, pem)
 }
 
 /// Reads a PKI file, refusing to follow a symlink at `path`.
 pub fn read_pki_file(path: impl AsRef<Path>) -> std::io::Result<String> {
-    use std::io::Read;
     let path = path.as_ref();
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
@@ -2252,8 +2243,7 @@ pub fn read_pki_file(path: impl AsRef<Path>) -> std::io::Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut s = String::new();
-    let mut f = opts.open(path).map_err(|e| {
+    let f = opts.open(path).map_err(|e| {
         #[cfg(unix)]
         if e.raw_os_error() == Some(libc::ELOOP) {
             return std::io::Error::new(
@@ -2263,8 +2253,7 @@ pub fn read_pki_file(path: impl AsRef<Path>) -> std::io::Result<String> {
         }
         e
     })?;
-    f.read_to_string(&mut s)?;
-    Ok(s)
+    std::io::read_to_string(f)
 }
 
 #[cfg(test)]
@@ -2319,12 +2308,13 @@ mod tests {
         sign_bound_envelope(
             &bound_key(),
             &body,
-            "m/x",
-            "alice",
-            "bob",
+            EnvelopeRoute {
+                method: "m/x",
+                sender: "alice",
+                receiver: "bob",
+            },
             BOUND_NONCE,
-            BOUND_NOW,
-            60,
+            BOUND_NOW + 60,
         )
         .unwrap()
     }
@@ -2356,12 +2346,13 @@ mod tests {
         let far = sign_bound_envelope(
             &bound_key(),
             &"hi",
-            "m/x",
-            "alice",
-            "bob",
+            EnvelopeRoute {
+                method: "m/x",
+                sender: "alice",
+                receiver: "bob",
+            },
             BOUND_NONCE,
-            BOUND_NOW,
-            BOUND_ENVELOPE_MAX_TTL_SECS * 2,
+            BOUND_NOW + BOUND_ENVELOPE_MAX_TTL_SECS * 2,
         )
         .unwrap();
         assert!(check(&far, "m/x", "bob", BOUND_NOW).is_err());
@@ -2409,8 +2400,28 @@ mod tests {
 
     #[test]
     fn bound_encoding_is_unambiguous_across_field_boundaries() {
-        let a = BoundEnvelope::sign(&bound_key(), "a:b", "c", "d", BOUND_NONCE, 1, b"p");
-        let b = BoundEnvelope::sign(&bound_key(), "a", "b:c", "d", BOUND_NONCE, 1, b"p");
+        let a = BoundEnvelope::sign(
+            &bound_key(),
+            EnvelopeRoute {
+                method: "a:b",
+                sender: "c",
+                receiver: "d",
+            },
+            BOUND_NONCE,
+            1,
+            b"p",
+        );
+        let b = BoundEnvelope::sign(
+            &bound_key(),
+            EnvelopeRoute {
+                method: "a",
+                sender: "b:c",
+                receiver: "d",
+            },
+            BOUND_NONCE,
+            1,
+            b"p",
+        );
         assert_ne!(a.canonical(), b.canonical());
     }
 
@@ -2421,7 +2432,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for name in ["ca.cert.pem", "ca.key.pem"] {
             let path = dir.path().join(name);
-            write_pem(path.clone(), "x").unwrap();
+            write_pem(&path, "x").unwrap();
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "{name}");
         }
@@ -2627,10 +2638,10 @@ mod tests {
         let signing = load_or_init_bootstrap_key(pki).unwrap();
         let expected_fp = bootstrap_pubkey_fingerprint(&signing.verifying_key());
 
-        let (cert_pem, _key_pem) = load_or_init_bootstrap_cert(pki).unwrap();
+        let (cert_pem, key_pem) = load_or_init_bootstrap_cert(pki).unwrap();
         assert!(bootstrap_cert_path(pki).exists());
 
-        let (chain, _) = parse_cert_and_key(&cert_pem, &_key_pem).unwrap();
+        let (chain, _) = parse_cert_and_key(&cert_pem, &key_pem).unwrap();
         let fp_from_cert = spki_fingerprint_der(&chain[0]).unwrap();
         assert_eq!(
             fp_from_cert, expected_fp,
@@ -2650,13 +2661,13 @@ mod tests {
 
     #[test]
     fn signed_envelope_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let k = load_or_init_bootstrap_key(dir.path()).unwrap();
         #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
         struct Body {
             code_hash: String,
             ttl: u32,
         }
+        let dir = tempfile::tempdir().unwrap();
+        let k = load_or_init_bootstrap_key(dir.path()).unwrap();
         let body = Body {
             code_hash: "abc".into(),
             ttl: 300,
@@ -2725,8 +2736,6 @@ mod tests {
         let pki = dir.path();
         init_mesh_ca(pki, "host-g").unwrap();
         let before = std::fs::read_to_string(mesh_server_cert_path(pki)).unwrap();
-        // Wait long enough that not_before differs (clock resolution).
-        std::thread::sleep(std::time::Duration::from_secs(1));
         reissue_mesh_server_cert(pki, "host-g").unwrap();
         let after = std::fs::read_to_string(mesh_server_cert_path(pki)).unwrap();
         assert_ne!(before, after, "reissue must produce a different cert");
@@ -3000,7 +3009,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         init_mesh_ca(dir.path(), "host-cli").unwrap();
         let before = std::fs::read_to_string(mesh_client_cert_path(dir.path())).unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
         reissue_mesh_client_cert(dir.path(), "host-cli").unwrap();
         let after = std::fs::read_to_string(mesh_client_cert_path(dir.path())).unwrap();
         assert_ne!(before, after);
@@ -3013,6 +3021,24 @@ mod tests {
         assert!(reissue_mesh_client_cert(dir.path(), "x").is_err());
     }
 
+    fn pems<'a>(
+        client_cert: &'a str,
+        client_key: &'a str,
+        server_cert: &'a str,
+        server_key: &'a str,
+    ) -> RefreshedPeerCerts<'a> {
+        RefreshedPeerCerts {
+            client: PeerPems {
+                cert: client_cert,
+                key: client_key,
+            },
+            server: PeerPems {
+                cert: server_cert,
+                key: server_key,
+            },
+        }
+    }
+
     #[test]
     fn build_refresh_csrs_then_install_refreshed_peer_certs() {
         let dir = tempfile::tempdir().unwrap();
@@ -3020,8 +3046,12 @@ mod tests {
         let (csr_c, key_c, csr_s, key_s) = build_refresh_csrs("host-r").unwrap();
         let (cert_c, _) = sign_peer_csr(dir.path(), &csr_c, "host-r", PeerRole::Client).unwrap();
         let (cert_s, _) = sign_peer_csr(dir.path(), &csr_s, "host-r", PeerRole::Server).unwrap();
-        install_refreshed_peer_certs(dir.path(), "host-r", &cert_c, &key_c, &cert_s, &key_s)
-            .unwrap();
+        install_refreshed_peer_certs(
+            dir.path(),
+            "host-r",
+            &pems(&cert_c, &key_c, &cert_s, &key_s),
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(mesh_client_cert_path(dir.path())).unwrap(),
             cert_c
@@ -3060,10 +3090,7 @@ mod tests {
         let err = install_refreshed_peer_certs(
             f.dir.path(),
             "host-r",
-            cert_c,
-            &f.key_c,
-            cert_s,
-            &f.key_s,
+            &pems(cert_c, &f.key_c, cert_s, &f.key_s),
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains(needle), "got: {err:#}");
@@ -3166,8 +3193,12 @@ mod tests {
         let f = refresh_fixture("host-r");
         let bare = server_cert_without_identity(&f);
         std::fs::write(mesh_server_cert_path(f.dir.path()), &bare).unwrap();
-        install_refreshed_peer_certs(f.dir.path(), "host-r", &f.cert_c, &f.key_c, &bare, &f.key_s)
-            .unwrap();
+        install_refreshed_peer_certs(
+            f.dir.path(),
+            "host-r",
+            &pems(&f.cert_c, &f.key_c, &bare, &f.key_s),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -3177,10 +3208,7 @@ mod tests {
         install_refreshed_peer_certs(
             f.dir.path(),
             "host-r",
-            &f.cert_c,
-            &f.key_c,
-            &f.cert_s,
-            &f.key_s,
+            &pems(&f.cert_c, &f.key_c, &f.cert_s, &f.key_s),
         )
         .unwrap();
     }
@@ -3347,7 +3375,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         init(dir.path()).unwrap();
         let before = std::fs::read_to_string(server_cert_path(dir.path())).unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
         refresh_rest_server_cert(dir.path()).unwrap();
         let after = std::fs::read_to_string(server_cert_path(dir.path())).unwrap();
         assert_ne!(before, after);

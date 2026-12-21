@@ -52,22 +52,20 @@ fn finding_key(f: &Finding) -> String {
 /// target unit + action; an in-place repair records the diagnosing provider +
 /// repair id so the user can invoke `diagnostics.repair`.
 fn fix_from_repair(provider: &str, repair: &RepairSpec) -> Fix {
-    match &repair.delegate {
-        Some(d) => Fix {
-            // A readable coordinate for the delegated unit (not an identity —
-            // the deep link resolves it through the unit registry).
+    repair.delegate.as_ref().map_or_else(
+        || Fix {
+            provider: Some(provider.to_owned()),
+            repair_id: Some(repair.id.clone()),
+            ..Default::default()
+        },
+        |d| Fix {
             unit: Some(format!("{}/{}/{}", d.unit.manager, d.unit.kind, d.unit.id)),
             action: Some(d.action.clone()),
             provider: Some(provider.to_owned()),
             repair_id: Some(repair.id.clone()),
             url: None,
         },
-        None => Fix {
-            provider: Some(provider.to_owned()),
-            repair_id: Some(repair.id.clone()),
-            ..Default::default()
-        },
-    }
+    )
 }
 
 /// Turn one finding into a `RaiseInput`, or `None` if it should not raise
@@ -103,20 +101,20 @@ pub struct BridgeReport {
 /// or on demand. See the module docs for the reconcile rules.
 pub async fn reconcile_diagnostics() -> Result<BridgeReport> {
     let findings = diagnostics::diagnose(diagnostics::DiagnoseArgs::default()).await;
-    reconcile_with(findings)
+    reconcile_with(&findings)
 }
 
 /// The pure reconcile step over an already-collected finding set — split out so
 /// tests can drive it without the process-global provider registry.
-fn reconcile_with(findings: Vec<Finding>) -> Result<BridgeReport> {
+fn reconcile_with(findings: &[Finding]) -> Result<BridgeReport> {
     let mut report = BridgeReport::default();
     let mut current: HashSet<String> = HashSet::new();
 
-    for f in &findings {
+    for f in findings {
         if let Some(input) = raise_input_for(f) {
             current.insert(input.key.clone());
             let key = input.key.clone();
-            store::raise(input.clone())?;
+            store::raise(&input)?;
             report.raised.push(key);
         }
     }
@@ -124,7 +122,7 @@ fn reconcile_with(findings: Vec<Finding>) -> Result<BridgeReport> {
     // Auto-dismiss diagnostics notifications whose finding cleared. Only touch
     // still-active rows owned by this bridge — a user-dismissed or suppressed
     // row must stay as the user left it.
-    let active = store::list(&store::ListFilter {
+    let active = store::list(store::ListFilter {
         state: Some(State::Active),
         audience: None,
     })?;
@@ -253,7 +251,7 @@ mod tests {
     #[test]
     fn reconcile_raises_warn_plus_and_skips_healthy() {
         with_db(|| {
-            let report = reconcile_with(vec![
+            let report = reconcile_with(&[
                 finding("healthy", "p", DiagSeverity::Ok, None),
                 finding("advisory", "p", DiagSeverity::Info, None),
                 finding("degraded", "p", DiagSeverity::Warn, None),
@@ -269,14 +267,14 @@ mod tests {
     fn reconcile_auto_dismisses_cleared_findings() {
         with_db(|| {
             // First pass: two findings raise.
-            reconcile_with(vec![
+            reconcile_with(&[
                 finding("a", "p", DiagSeverity::Crit, None),
                 finding("b", "p", DiagSeverity::Warn, None),
             ])
             .unwrap();
 
             // Second pass: only `a` still fires. `b` cleared → auto-dismissed.
-            let report = reconcile_with(vec![finding("a", "p", DiagSeverity::Crit, None)]).unwrap();
+            let report = reconcile_with(&[finding("a", "p", DiagSeverity::Crit, None)]).unwrap();
             assert_eq!(report.raised, vec!["diag:p:a"]);
             assert_eq!(report.cleared, vec!["diag:p:b"]);
 
@@ -288,18 +286,18 @@ mod tests {
     #[test]
     fn reconcile_leaves_suppressed_rows_alone_when_cleared() {
         with_db(|| {
-            reconcile_with(vec![finding("s", "p", DiagSeverity::Warn, None)]).unwrap();
+            reconcile_with(&[finding("s", "p", DiagSeverity::Warn, None)]).unwrap();
             // User says "ignore permanently".
             store::suppress("diag:p:s").unwrap();
 
             // Finding clears; the suppressed row must NOT be auto-dismissed.
-            let report = reconcile_with(vec![]).unwrap();
+            let report = reconcile_with(&[]).unwrap();
             assert!(report.cleared.is_empty(), "suppressed row is not swept");
             let s = store::get("diag:p:s").unwrap().unwrap();
             assert_eq!(s.state, State::Suppressed);
 
             // And a later re-raise stays a no-op (suppressed wins).
-            let report = reconcile_with(vec![finding("s", "p", DiagSeverity::Warn, None)]).unwrap();
+            let report = reconcile_with(&[finding("s", "p", DiagSeverity::Warn, None)]).unwrap();
             assert_eq!(report.raised, vec!["diag:p:s"]);
             let s = store::get("diag:p:s").unwrap().unwrap();
             assert_eq!(s.state, State::Suppressed);

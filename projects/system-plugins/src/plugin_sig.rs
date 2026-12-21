@@ -149,14 +149,11 @@ mod tests {
         assert!(check(DEMO, "", "demo", "test.pub").is_err());
     }
 
-    /// Proves the CI comment format against a real release asset. Set
-    /// `ORCA_SIG_ASSET` to a downloaded binary with `<asset>.minisig` beside it
-    /// and `ORCA_SIG_PLUGIN` to its plugin name.
     #[test]
-    #[ignore]
+    #[ignore = "set ORCA_SIG_ASSET to a release binary with its .minisig beside it, and ORCA_SIG_PLUGIN to its plugin name"]
     fn a_real_release_asset_verifies() {
-        let asset = std::env::var("ORCA_SIG_ASSET").unwrap();
-        let name = std::env::var("ORCA_SIG_PLUGIN").unwrap();
+        let asset = utils::env::var("ORCA_SIG_ASSET").unwrap();
+        let name = utils::env::var("ORCA_SIG_PLUGIN").unwrap();
         let bytes = std::fs::read(&asset).unwrap();
         let sig = std::fs::read_to_string(format!("{asset}.minisig")).unwrap();
         verify(&bytes, &sig, &name, trusted_keys()).unwrap();

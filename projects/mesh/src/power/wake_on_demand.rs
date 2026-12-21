@@ -1,7 +1,3 @@
-//! Work bound to a sleeping member wakes it when the member opted in to that
-//! kind of work (`wakeFor`), and keeps it awake with a lease on it until the
-//! work ends. Concurrent work for one member shares one wake.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -168,6 +164,15 @@ pub struct RemoteKeepAwake {
     renew: tokio::task::JoinHandle<()>,
 }
 
+impl std::fmt::Debug for RemoteKeepAwake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteKeepAwake")
+            .field("peer_id", &self.peer_id)
+            .field("lease", &self.lease)
+            .finish_non_exhaustive()
+    }
+}
+
 impl RemoteKeepAwake {
     pub async fn take(link: Arc<dyn MemberLink>, peer_id: &str, what: &str) -> Self {
         let params = LeaseParams {
@@ -177,7 +182,7 @@ impl RemoteKeepAwake {
         };
         send_lease(link.as_ref(), peer_id, params.clone()).await;
         let renew = tokio::spawn({
-            let link = link.clone();
+            let link = Arc::clone(&link);
             let peer_id = peer_id.to_owned();
             let params = params.clone();
             async move {
@@ -202,7 +207,7 @@ impl Drop for RemoteKeepAwake {
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let link = self.link.clone();
+        let link = Arc::clone(&self.link);
         let peer_id = std::mem::take(&mut self.peer_id);
         let params = LeaseParams {
             lease: std::mem::take(&mut self.lease),
@@ -224,24 +229,34 @@ async fn send_lease(link: &dyn MemberLink, peer_id: &str, params: LeaseParams) {
 }
 
 /// An endpoint on a member, awake and held awake while this value lives.
+#[derive(Debug)]
 pub struct MemberWork {
     pub base_url: String,
     _lease: RemoteKeepAwake,
 }
 
-pub async fn open(
-    link: Arc<dyn MemberLink>,
-    peer_id: &str,
-    port: u16,
-    path: &str,
-    action: &str,
-    wait: Duration,
-) -> Result<MemberWork> {
+#[derive(Debug, Clone, Copy)]
+pub struct WorkRequest<'a> {
+    pub peer_id: &'a str,
+    pub port: u16,
+    pub path: &'a str,
+    pub action: &'a str,
+    pub wait: Duration,
+}
+
+pub async fn open(link: Arc<dyn MemberLink>, request: WorkRequest<'_>) -> Result<MemberWork> {
+    let WorkRequest {
+        peer_id,
+        port,
+        path,
+        action,
+        wait,
+    } = request;
     anyhow::ensure!(
         power_state::model_ports(peer_id)?.contains(&port),
         "system {peer_id} does not serve models on port {port}; it lists its ports with system.power.config.upsert --model-ports"
     );
-    ensure_awake(link.clone(), peer_id, action, wait).await?;
+    ensure_awake(Arc::clone(&link), peer_id, action, wait).await?;
     power_state::refuse_if_asleep(peer_id)?;
     let host = link.address(peer_id)?;
     let lease = RemoteKeepAwake::take(link, peer_id, action).await;
@@ -264,6 +279,7 @@ fn base_url(host: &str, port: u16, path: &str) -> String {
 }
 
 /// Reaches members over this host's LAN and the mesh listener.
+#[derive(Debug, Clone, Copy)]
 pub struct MeshLink;
 
 impl MeshLink {
@@ -289,8 +305,6 @@ impl MemberLink for MeshLink {
         .map(drop)
     }
 
-    // `call_mesh_method_pub` takes the JSON-RPC params opaque at the wire boundary.
-    #[allow(clippy::disallowed_types)]
     fn keep_awake<'a>(
         &'a self,
         peer_id: &'a str,
@@ -336,15 +350,14 @@ fn is_private(addr: &str) -> bool {
 /// work, for as long as the result lives.
 pub async fn open_model_server(peer_id: &str, port: u16, path: &str) -> Result<MemberWork> {
     let wait = super::policy::resolve()?.config.wake_wait();
-    open(
-        Arc::new(MeshLink),
+    let request = WorkRequest {
         peer_id,
         port,
         path,
-        super::policy::WAKE_FOR_MODEL,
+        action: super::policy::WAKE_FOR_MODEL,
         wait,
-    )
-    .await
+    };
+    open(Arc::new(MeshLink), request).await
 }
 
 #[cfg(test)]
@@ -410,7 +423,7 @@ mod tests {
         let peer = peer.to_owned();
         tokio::spawn(async move {
             tokio::time::sleep(after).await;
-            utils::reachability::mark_awake(&peer, Instant::now());
+            let _was_asleep = utils::reachability::mark_awake(&peer, Instant::now());
         });
     }
 
@@ -427,9 +440,22 @@ mod tests {
     }
 
     fn open_model(link: &Arc<FakeLink>, peer: &str) -> BoxFuture<'static, Result<MemberWork>> {
-        let link: Arc<dyn MemberLink> = link.clone();
+        let link: Arc<dyn MemberLink> = Arc::<FakeLink>::clone(link);
         let peer = peer.to_owned();
-        async move { open(link, &peer, 11434, "/", "model", WAIT).await }.boxed()
+        async move {
+            open(
+                link,
+                WorkRequest {
+                    peer_id: &peer,
+                    port: 11434,
+                    path: "/",
+                    action: "model",
+                    wait: WAIT,
+                },
+            )
+            .await
+        }
+        .boxed()
     }
 
     #[test]
@@ -546,11 +572,20 @@ mod tests {
         run(async {
             let link = link();
             let peer = asleep_member(&["model"]);
-            let link_dyn: Arc<dyn MemberLink> = link.clone();
-            let err = open(link_dyn, &peer, 22, "", "model", WAIT)
-                .await
-                .err()
-                .unwrap();
+            let link_dyn: Arc<dyn MemberLink> = Arc::<FakeLink>::clone(&link);
+            let err = open(
+                link_dyn,
+                WorkRequest {
+                    peer_id: &peer,
+                    port: 22,
+                    path: "",
+                    action: "model",
+                    wait: WAIT,
+                },
+            )
+            .await
+            .err()
+            .unwrap();
             assert!(err.to_string().contains("port 22"), "{err:#}");
             assert_eq!(*link.wakes.lock().unwrap(), 0);
         });

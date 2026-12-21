@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_types)]
-
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -264,7 +262,38 @@ pub struct Policy {
     pub role: ToolRole,
     pub execute_gated: bool,
     pub data_mutation: bool,
-    pub local_only: bool,
+    pub local_only: Reach,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum Reach {
+    #[default]
+    Mesh,
+    LocalOnly,
+}
+
+impl Reach {
+    #[must_use]
+    pub const fn is_local_only(self) -> bool {
+        matches!(self, Self::LocalOnly)
+    }
+}
+
+impl From<bool> for Reach {
+    fn from(local_only: bool) -> Self {
+        if local_only {
+            Self::LocalOnly
+        } else {
+            Self::Mesh
+        }
+    }
+}
+
+impl From<Reach> for bool {
+    fn from(reach: Reach) -> Self {
+        reach.is_local_only()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -406,12 +435,12 @@ impl ApiSurface {
         }
         let mut placeholders = Vec::new();
         let mut rest = op.path.as_str();
-        while let Some(open) = rest.find('{') {
-            let Some(len) = rest[open..].find('}') else {
+        while let Some((_, after_open)) = rest.split_once('{') {
+            let Some((name, after)) = after_open.split_once('}') else {
                 bail!("api-surface: {} has an unclosed path template", op.tool);
             };
-            placeholders.push(&rest[open + 1..open + len]);
-            rest = &rest[open + len + 1..];
+            placeholders.push(name);
+            rest = after;
         }
         let mut wires: Vec<&str> = op
             .params
@@ -464,7 +493,16 @@ impl ApiSurface {
         args: &Map<String, Value>,
         secret: Option<&str>,
     ) -> Result<BuiltRequest> {
-        self.build_request_with(op, base_url, args, secret, &BTreeMap::new())
+        let columns = BTreeMap::new();
+        self.build_request_with(
+            op,
+            base_url,
+            args,
+            RequestCredentials {
+                secret,
+                columns: &columns,
+            },
+        )
     }
 
     pub fn build_request_with(
@@ -472,135 +510,94 @@ impl ApiSurface {
         op: &ApiOp,
         base_url: &str,
         args: &Map<String, Value>,
-        secret: Option<&str>,
-        columns: &BTreeMap<String, String>,
+        credentials: RequestCredentials<'_>,
     ) -> Result<BuiltRequest> {
         let root = if self.base.api_root.is_empty() {
             base_url.trim_end_matches('/').to_owned()
         } else {
             utils::url::join(base_url, &self.base.api_root)
         };
-        let mut query: Vec<(String, String)> = Vec::new();
-        let mut headers: Vec<(String, String)> = Vec::new();
-        let mut fields = Map::new();
-        let mut whole: Option<Value> = None;
-        let whole_body_param = op.body.as_ref().and_then(|b| b.param.as_deref());
-
+        let mut parts = RequestParts::default();
         let (method, path) = match self.kind {
-            SurfaceKind::Openapi => {
-                let mut path = op.path.clone();
-                for p in &op.params {
-                    let Some(v) = args.get(&p.name).filter(|v| !v.is_null()) else {
-                        if p.required || p.location == ParamIn::Path {
-                            bail!("{}: missing required `{}`", op.tool, p.name);
-                        }
-                        continue;
-                    };
-                    match p.location {
-                        ParamIn::Path => {
-                            let raw = wire_string(v);
-                            if raw.is_empty() || raw == "." || raw == ".." {
-                                bail!(
-                                    "{}: path parameter `{}` may not be `{raw}`",
-                                    op.tool,
-                                    p.name
-                                );
-                            }
-                            path = path.replace(
-                                &format!("{{{}}}", p.wire_name()),
-                                &utils::url::encode(&raw).replace('.', "%2E"),
-                            );
-                        }
-                        ParamIn::Query => push_query(&mut query, p.wire_name(), v),
-                        ParamIn::Header => {
-                            headers.push((p.wire_name().to_owned(), wire_string(v)));
-                        }
-                        ParamIn::Body if whole_body_param == Some(p.name.as_str()) => {
-                            whole = Some(v.clone());
-                        }
-                        ParamIn::Body => {
-                            fields.insert(p.wire_name().to_owned(), v.clone());
-                        }
-                    }
-                }
-                if let Some(open) = path.find('{')
-                    && path[open..].contains('}')
-                {
-                    bail!("{}: unfilled path template `{path}`", op.tool);
-                }
-                (op.method.to_ascii_uppercase(), path)
-            }
+            SurfaceKind::Openapi => (
+                op.method.to_ascii_uppercase(),
+                openapi_path(op, args, &mut parts)?,
+            ),
             SurfaceKind::Graphql => {
-                for p in &op.params {
-                    match args.get(&p.name).filter(|v| !v.is_null()) {
-                        Some(v) => {
-                            fields.insert(p.wire_name().to_owned(), v.clone());
-                        }
-                        None if p.required => {
-                            bail!("{}: missing required `{}`", op.tool, p.name)
-                        }
-                        None => {}
-                    }
-                }
+                graphql_variables(op, args, &mut parts)?;
                 let gql = self.base.graphql_path.as_deref().unwrap_or("/graphql");
                 ("POST".to_owned(), gql.to_owned())
             }
         };
-
         if let Some(auth) = &self.auth {
-            let secret = secret
-                .ok_or_else(|| anyhow!("{}: surface requires secret `{}`", op.tool, auth.secret))?;
-            if secret.chars().any(char::is_control) {
-                bail!("{}: secret contains a control character", op.tool);
-            }
-            self.auth_columns()?;
-            let mut value = String::new();
-            for piece in template_pieces(&auth.template)? {
-                match piece {
-                    TemplatePiece::Literal(text) => value.push_str(text),
-                    TemplatePiece::Secret => value.push_str(secret),
-                    TemplatePiece::Column(col) => {
-                        let v = columns.get(col).ok_or_else(|| {
-                            anyhow!("{}: endpoint column `{col}` is not set", op.tool)
-                        })?;
-                        if v.chars().any(char::is_control) {
-                            bail!(
-                                "{}: endpoint column `{col}` contains a control character",
-                                op.tool
-                            );
-                        }
-                        value.push_str(v);
-                    }
-                }
-            }
-            match auth.scheme {
-                AuthScheme::Header => headers.push((auth.header.clone(), value)),
-                AuthScheme::Query => query.push((auth.header.clone(), value)),
-            }
+            self.apply_auth(op, auth, credentials, &mut parts)?;
         }
 
         let mut url = utils::url::join(&root, &path);
-        if !query.is_empty() {
+        if !parts.query.is_empty() {
             url.push('?');
-            url.push_str(&utils::url::query_string(&query));
+            url.push_str(&utils::url::query_string(&parts.query));
         }
+        let body = self.encode_body(op, &mut parts)?;
+        Ok(BuiltRequest {
+            method,
+            url,
+            headers: parts.headers,
+            body,
+        })
+    }
 
-        let body = match self.kind {
+    fn apply_auth(
+        &self,
+        op: &ApiOp,
+        auth: &Auth,
+        credentials: RequestCredentials<'_>,
+        parts: &mut RequestParts,
+    ) -> Result<()> {
+        let secret = credentials
+            .secret
+            .ok_or_else(|| anyhow!("{}: surface requires secret `{}`", op.tool, auth.secret))?;
+        if secret.chars().any(char::is_control) {
+            bail!("{}: secret contains a control character", op.tool);
+        }
+        self.auth_columns()?;
+        let mut value = String::new();
+        for piece in template_pieces(&auth.template)? {
+            match piece {
+                TemplatePiece::Literal(text) => value.push_str(text),
+                TemplatePiece::Secret => value.push_str(secret),
+                TemplatePiece::Column(col) => value.push_str(column_value(op, credentials, col)?),
+            }
+        }
+        match auth.scheme {
+            AuthScheme::Header => parts.headers.push((auth.header.clone(), value)),
+            AuthScheme::Query => parts.query.push((auth.header.clone(), value)),
+        }
+        Ok(())
+    }
+
+    fn encode_body(&self, op: &ApiOp, parts: &mut RequestParts) -> Result<Vec<u8>> {
+        let fields = std::mem::take(&mut parts.fields);
+        match self.kind {
             SurfaceKind::Graphql => {
-                headers.push(("content-type".into(), "application/json".into()));
-                serde_json::to_vec(&serde_json::json!({
+                parts
+                    .headers
+                    .push(("content-type".into(), "application/json".into()));
+                Ok(serde_json::to_vec(&serde_json::json!({
                     "query": op.path,
                     "variables": Value::Object(fields),
-                }))?
+                }))?)
             }
-            SurfaceKind::Openapi if fields.is_empty() && whole.is_none() => Vec::new(),
+            SurfaceKind::Openapi if fields.is_empty() && parts.whole.is_none() => Ok(Vec::new()),
             SurfaceKind::Openapi => {
                 let content_type = op
                     .body
                     .as_ref()
                     .map_or("application/json", |b| b.content_type.as_str());
-                headers.push(("content-type".into(), content_type.to_owned()));
-                let payload = match whole {
+                parts
+                    .headers
+                    .push(("content-type".into(), content_type.to_owned()));
+                let payload = match parts.whole.take() {
                     Some(Value::Object(mut map)) => {
                         map.extend(fields);
                         Value::Object(map)
@@ -608,27 +605,9 @@ impl ApiSurface {
                     Some(other) => other,
                     None => Value::Object(fields),
                 };
-                match (content_type, payload) {
-                    ("application/x-www-form-urlencoded", Value::Object(map)) => {
-                        let mut pairs = Vec::new();
-                        for (k, v) in &map {
-                            push_query(&mut pairs, k, v);
-                        }
-                        utils::url::query_string(&pairs).into_bytes()
-                    }
-                    (ct, Value::String(text)) if ct.starts_with("text/") => text.into_bytes(),
-                    (ct, payload) if ct.contains("json") => serde_json::to_vec(&payload)?,
-                    (ct, _) => bail!("{}: body does not fit content type `{ct}`", op.tool),
-                }
+                encode_payload(op, content_type, payload)
             }
-        };
-
-        Ok(BuiltRequest {
-            method,
-            url,
-            headers,
-            body,
-        })
+        }
     }
 
     pub fn decode_response(&self, op: &ApiOp, body: &[u8]) -> Result<Value> {
@@ -656,6 +635,125 @@ impl ApiSurface {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct RequestCredentials<'a> {
+    pub secret: Option<&'a str>,
+    pub columns: &'a BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for RequestCredentials<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("secret", &self.secret.map(|_| "<redacted>"))
+            .field("columns", &self.columns.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+#[derive(Debug, Default)]
+struct RequestParts {
+    query: Vec<(String, String)>,
+    headers: Vec<(String, String)>,
+    fields: Map<String, Value>,
+    whole: Option<Value>,
+}
+
+fn openapi_path(op: &ApiOp, args: &Map<String, Value>, parts: &mut RequestParts) -> Result<String> {
+    let whole_body_param = op.body.as_ref().and_then(|b| b.param.as_deref());
+    let mut path = op.path.clone();
+    for p in &op.params {
+        let Some(v) = args.get(&p.name).filter(|v| !v.is_null()) else {
+            if p.required || p.location == ParamIn::Path {
+                bail!("{}: missing required `{}`", op.tool, p.name);
+            }
+            continue;
+        };
+        match p.location {
+            ParamIn::Path => path = fill_path_param(op, p, v, &path)?,
+            ParamIn::Query => push_query(&mut parts.query, p.wire_name(), v),
+            ParamIn::Header => {
+                parts
+                    .headers
+                    .push((p.wire_name().to_owned(), wire_string(v)));
+            }
+            ParamIn::Body if whole_body_param == Some(p.name.as_str()) => {
+                parts.whole = Some(v.clone());
+            }
+            ParamIn::Body => {
+                parts.fields.insert(p.wire_name().to_owned(), v.clone());
+            }
+        }
+    }
+    if path
+        .split_once('{')
+        .is_some_and(|(_, after)| after.contains('}'))
+    {
+        bail!("{}: unfilled path template `{path}`", op.tool);
+    }
+    Ok(path)
+}
+
+fn fill_path_param(op: &ApiOp, p: &Param, v: &Value, path: &str) -> Result<String> {
+    let raw = wire_string(v);
+    if raw.is_empty() || raw == "." || raw == ".." {
+        bail!(
+            "{}: path parameter `{}` may not be `{raw}`",
+            op.tool,
+            p.name
+        );
+    }
+    Ok(path.replace(
+        &format!("{{{}}}", p.wire_name()),
+        &utils::url::encode(&raw).replace('.', "%2E"),
+    ))
+}
+
+fn graphql_variables(
+    op: &ApiOp,
+    args: &Map<String, Value>,
+    parts: &mut RequestParts,
+) -> Result<()> {
+    for p in &op.params {
+        match args.get(&p.name).filter(|v| !v.is_null()) {
+            Some(v) => {
+                parts.fields.insert(p.wire_name().to_owned(), v.clone());
+            }
+            None if p.required => bail!("{}: missing required `{}`", op.tool, p.name),
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+fn column_value<'a>(op: &ApiOp, credentials: RequestCredentials<'a>, col: &str) -> Result<&'a str> {
+    let v = credentials
+        .columns
+        .get(col)
+        .ok_or_else(|| anyhow!("{}: endpoint column `{col}` is not set", op.tool))?;
+    if v.chars().any(char::is_control) {
+        bail!(
+            "{}: endpoint column `{col}` contains a control character",
+            op.tool
+        );
+    }
+    Ok(v)
+}
+
+fn encode_payload(op: &ApiOp, content_type: &str, payload: Value) -> Result<Vec<u8>> {
+    match (content_type, payload) {
+        ("application/x-www-form-urlencoded", Value::Object(map)) => {
+            let mut pairs = Vec::new();
+            for (k, v) in &map {
+                push_query(&mut pairs, k, v);
+            }
+            Ok(utils::url::query_string(&pairs).into_bytes())
+        }
+        (ct, Value::String(text)) if ct.starts_with("text/") => Ok(text.into_bytes()),
+        (ct, payload) if ct.contains("json") => Ok(serde_json::to_vec(&payload)?),
+        (ct, _) => bail!("{}: body does not fit content type `{ct}`", op.tool),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TemplatePiece<'a> {
     Literal(&'a str),
@@ -666,20 +764,19 @@ enum TemplatePiece<'a> {
 fn template_pieces(template: &str) -> Result<Vec<TemplatePiece<'_>>> {
     let mut pieces = Vec::new();
     let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        if open > 0 {
-            pieces.push(TemplatePiece::Literal(&rest[..open]));
+    while let Some((literal, after_open)) = rest.split_once('{') {
+        if !literal.is_empty() {
+            pieces.push(TemplatePiece::Literal(literal));
         }
-        let Some(len) = rest[open..].find('}') else {
+        let Some((name, after)) = after_open.split_once('}') else {
             bail!("api-surface: auth template has an unclosed placeholder");
         };
-        let name = &rest[open + 1..open + len];
         pieces.push(match name.strip_prefix("endpoint.") {
             _ if name == "secret" => TemplatePiece::Secret,
             Some(col) if !col.is_empty() => TemplatePiece::Column(col),
             _ => bail!("api-surface: auth template placeholder `{{{name}}}` is not supported"),
         });
-        rest = &rest[open + len + 1..];
+        rest = after;
     }
     if !rest.is_empty() {
         pieces.push(TemplatePiece::Literal(rest));
@@ -872,7 +969,7 @@ mod tests {
         .unwrap()
     }
 
-    fn args(v: Value) -> Map<String, Value> {
+    fn args(v: &Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
     }
 
@@ -912,7 +1009,11 @@ mod tests {
         let s = proxmox();
         let op = s.find("proxmox.create_role").unwrap();
         assert_eq!(op.policy.role, ToolRole::Admin);
-        assert!(op.policy.execute_gated && op.policy.data_mutation && !op.policy.local_only);
+        assert!(
+            op.policy.execute_gated
+                && op.policy.data_mutation
+                && !op.policy.local_only.is_local_only()
+        );
         assert!(!s.find("proxmox.list_vms").unwrap().params[0].required);
         assert!(s.find("missing").is_none());
     }
@@ -925,7 +1026,7 @@ mod tests {
             .build_request(
                 op,
                 "https://pve:8006/",
-                &args(json!({"node": "pve 1", "vmid": 100, "full": true})),
+                &args(&json!({"node": "pve 1", "vmid": 100, "full": true})),
                 Some("root@pam!t=uuid"),
             )
             .unwrap();
@@ -941,7 +1042,7 @@ mod tests {
         assert!(req.body.is_empty());
     }
 
-    fn column_surface(template: &str, columns: Value) -> Result<ApiSurface> {
+    fn column_surface(template: &str, columns: &Value) -> Result<ApiSurface> {
         ApiSurface::parse(
             &json!({
                 "format": FORMAT, "surface": "s", "kind": "openapi",
@@ -953,25 +1054,33 @@ mod tests {
         )
     }
 
+    fn build_with(
+        s: &ApiSurface,
+        secret: &str,
+        columns: &BTreeMap<String, String>,
+    ) -> Result<BuiltRequest> {
+        let op = s.find("s.get").unwrap();
+        s.build_request_with(
+            op,
+            "https://h",
+            &Map::new(),
+            RequestCredentials {
+                secret: Some(secret),
+                columns,
+            },
+        )
+    }
+
     #[test]
     fn auth_template_substitutes_declared_endpoint_columns() {
         let s = column_surface(
             "PVEAPIToken={endpoint.token_id}={secret}",
-            json!(["token_id"]),
+            &json!(["token_id"]),
         )
         .unwrap();
         assert_eq!(s.auth_columns().unwrap(), vec!["token_id"]);
-        let op = s.find("s.get").unwrap();
         let cols = BTreeMap::from([("token_id".to_owned(), "root@pam!t".to_owned())]);
-        let req = s
-            .build_request_with(
-                op,
-                "https://h",
-                &Map::new(),
-                Some("{endpoint.token_id}"),
-                &cols,
-            )
-            .unwrap();
+        let req = build_with(&s, "{endpoint.token_id}", &cols).unwrap();
         assert_eq!(
             req.headers,
             vec![(
@@ -979,31 +1088,16 @@ mod tests {
                 "PVEAPIToken=root@pam!t={endpoint.token_id}".into()
             )]
         );
-        assert!(
-            s.build_request_with(op, "https://h", &Map::new(), Some("k"), &BTreeMap::new())
-                .is_err()
-        );
+        assert!(build_with(&s, "k", &BTreeMap::new()).is_err());
         for bad in ["a\r\nX-Evil: 1", "a\tb", "a\u{0}b", "a\u{7f}b"] {
             let cols = BTreeMap::from([("token_id".to_owned(), bad.to_owned())]);
-            assert!(
-                s.build_request_with(op, "https://h", &Map::new(), Some("k"), &cols)
-                    .is_err(),
-                "{bad:?}"
-            );
-            assert!(
-                s.build_request_with(op, "https://h", &Map::new(), Some(bad), &cols_ok())
-                    .is_err(),
-                "{bad:?}"
-            );
+            assert!(build_with(&s, "k", &cols).is_err(), "{bad:?}");
+            assert!(build_with(&s, bad, &cols_ok()).is_err(), "{bad:?}");
         }
-        let mut bypass = s.clone();
+        let mut bypass = s;
         bypass.endpoint.columns.clear();
         assert!(bypass.auth_columns().is_err());
-        assert!(
-            bypass
-                .build_request_with(op, "https://h", &Map::new(), Some("k"), &cols_ok())
-                .is_err()
-        );
+        assert!(build_with(&bypass, "k", &cols_ok()).is_err());
     }
 
     fn cols_ok() -> BTreeMap<String, String> {
@@ -1013,14 +1107,14 @@ mod tests {
     #[test]
     fn secret_bearing_endpoint_columns_refused() {
         for col in ["password", "api_key", "secret", "auth_token"] {
-            let err = column_surface("{secret}", json!([col]))
+            let err = column_surface("{secret}", &json!([col]))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains(&format!("`{col}`")), "{col}: {err}");
         }
-        assert!(column_surface("{endpoint.token_id}={secret}", json!(["token_id"])).is_ok());
+        assert!(column_surface("{endpoint.token_id}={secret}", &json!(["token_id"])).is_ok());
         for col in ["tokenId", "token-id", "TOKEN_ID"] {
-            assert!(column_surface("{secret}", json!([col])).is_ok(), "{col}");
+            assert!(column_surface("{secret}", &json!([col])).is_ok(), "{col}");
         }
     }
 
@@ -1033,25 +1127,33 @@ mod tests {
 
     #[test]
     fn auth_template_columns_match_declared_spelling_exactly() {
-        let s = column_surface("{endpoint.tokenId}={secret}", json!(["tokenId"])).unwrap();
+        let s = column_surface("{endpoint.tokenId}={secret}", &json!(["tokenId"])).unwrap();
         assert_eq!(s.auth_columns().unwrap(), vec!["tokenId"]);
         let op = s.find("s.get").unwrap();
         let cols = BTreeMap::from([("tokenId".to_owned(), "root@pam!t".to_owned())]);
         let req = s
-            .build_request_with(op, "https://h", &Map::new(), Some("k"), &cols)
+            .build_request_with(
+                op,
+                "https://h",
+                &Map::new(),
+                RequestCredentials {
+                    secret: Some("k"),
+                    columns: &cols,
+                },
+            )
             .unwrap();
         assert_eq!(
             req.headers,
             vec![("Authorization".into(), "root@pam!t=k".into())]
         );
-        let err = column_surface("{endpoint.tokenId}={secret}", json!(["token_id"]))
+        let err = column_surface("{endpoint.tokenId}={secret}", &json!(["token_id"]))
             .unwrap_err()
             .to_string();
         assert!(
             err.contains("undeclared endpoint column `tokenId`"),
             "{err}"
         );
-        let err = column_surface("{endpoint.token_id}={secret}", json!(["tokenId"]))
+        let err = column_surface("{endpoint.token_id}={secret}", &json!(["tokenId"]))
             .unwrap_err()
             .to_string();
         assert!(
@@ -1078,12 +1180,12 @@ mod tests {
 
     #[test]
     fn auth_template_rejects_undeclared_or_unknown_placeholders() {
-        assert!(column_surface("{endpoint.token_id}={secret}", json!([])).is_err());
-        assert!(column_surface("{endpoint.token_id}={secret}", json!(["other"])).is_err());
-        assert!(column_surface("{endpoint.}={secret}", json!([])).is_err());
-        assert!(column_surface("{env.HOME}={secret}", json!([])).is_err());
-        assert!(column_surface("{secret", json!([])).is_err());
-        assert!(column_surface("Bearer {secret}", json!([])).is_ok());
+        assert!(column_surface("{endpoint.token_id}={secret}", &json!([])).is_err());
+        assert!(column_surface("{endpoint.token_id}={secret}", &json!(["other"])).is_err());
+        assert!(column_surface("{endpoint.}={secret}", &json!([])).is_err());
+        assert!(column_surface("{env.HOME}={secret}", &json!([])).is_err());
+        assert!(column_surface("{secret", &json!([])).is_err());
+        assert!(column_surface("Bearer {secret}", &json!([])).is_ok());
     }
 
     #[test]
@@ -1091,14 +1193,14 @@ mod tests {
         let s = proxmox();
         let op = s.find("proxmox.vm_status").unwrap();
         assert!(
-            s.build_request(op, "https://h", &args(json!({"node": "n"})), Some("x"))
+            s.build_request(op, "https://h", &args(&json!({"node": "n"})), Some("x"))
                 .is_err()
         );
         assert!(
             s.build_request(
                 op,
                 "https://h",
-                &args(json!({"node": "n", "vmid": 1})),
+                &args(&json!({"node": "n", "vmid": 1})),
                 None
             )
             .is_err()
@@ -1120,7 +1222,7 @@ mod tests {
                 s.build_request(
                     op,
                     "https://h",
-                    &args(json!({"node": node, "vmid": vmid})),
+                    &args(&json!({"node": node, "vmid": vmid})),
                     Some("x")
                 )
                 .is_err()
@@ -1130,7 +1232,7 @@ mod tests {
             .build_request(
                 op,
                 "https://h",
-                &args(json!({"node": "../..", "vmid": "a.b"})),
+                &args(&json!({"node": "../..", "vmid": "a.b"})),
                 Some("x"),
             )
             .unwrap();
@@ -1148,7 +1250,7 @@ mod tests {
             .build_request(
                 op,
                 "https://h",
-                &args(json!({"roleid": "ops", "privs": "VM.Audit,VM.Monitor"})),
+                &args(&json!({"roleid": "ops", "privs": "VM.Audit,VM.Monitor"})),
                 Some("x"),
             )
             .unwrap();
@@ -1171,7 +1273,7 @@ mod tests {
         let mut op = s.find("proxmox.create_role").unwrap().clone();
         op.body = None;
         let req = s
-            .build_request(&op, "https://h", &args(json!({"roleid": "ops"})), None)
+            .build_request(&op, "https://h", &args(&json!({"roleid": "ops"})), None)
             .unwrap();
         assert!(
             req.headers
@@ -1218,7 +1320,7 @@ mod tests {
             .build_request(
                 s.find("g.edit").unwrap(),
                 "https://h",
-                &args(json!({
+                &args(&json!({
                     "owner": "o",
                     "pre_release": "r",
                     "type_": "x",
@@ -1236,7 +1338,7 @@ mod tests {
             .build_request(
                 s.find("g.render").unwrap(),
                 "https://h",
-                &args(json!({"body": "# hi"})),
+                &args(&json!({"body": "# hi"})),
                 None,
             )
             .unwrap();
@@ -1247,7 +1349,7 @@ mod tests {
         );
     }
 
-    fn one_op(op: Value) -> Result<ApiSurface> {
+    fn one_op(op: &Value) -> Result<ApiSurface> {
         ApiSurface::parse(
             &json!({
                 "format": FORMAT, "surface": "s", "kind": "openapi",
@@ -1261,7 +1363,7 @@ mod tests {
     #[test]
     fn parse_rejects_bad_header_wires_and_mismatched_path_params() {
         let header = |wire: &str| {
-            one_op(json!({
+            one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": "/",
                 "params": [{"name": "h", "wire": wire, "in": "header"}],
                 "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
@@ -1284,7 +1386,7 @@ mod tests {
                 .iter()
                 .map(|n| json!({"name": n, "in": "path"}))
                 .collect();
-            one_op(json!({
+            one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": path,
                 "params": params, "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
             }))
@@ -1297,7 +1399,7 @@ mod tests {
 
     #[test]
     fn body_shape_must_fit_content_type() {
-        let s = one_op(json!({
+        let s = one_op(&json!({
             "tool": "s.t", "method": "POST", "path": "/",
             "params": [{"name": "body", "in": "body"}],
             "body": {"content_type": "application/x-www-form-urlencoded", "param": "body"},
@@ -1306,12 +1408,17 @@ mod tests {
         .unwrap();
         let op = s.find("s.t").unwrap();
         assert!(
-            s.build_request(op, "https://h", &args(json!({"body": "x"})), Some("k"))
+            s.build_request(op, "https://h", &args(&json!({"body": "x"})), Some("k"))
                 .is_err()
         );
         assert!(
-            s.build_request(op, "https://h", &args(json!({"body": {"a": 1}})), Some("k"))
-                .is_ok()
+            s.build_request(
+                op,
+                "https://h",
+                &args(&json!({"body": {"a": 1}})),
+                Some("k")
+            )
+            .is_ok()
         );
         let mut text = op.clone();
         text.body.as_mut().unwrap().content_type = "text/plain".into();
@@ -1319,7 +1426,7 @@ mod tests {
             s.build_request(
                 &text,
                 "https://h",
-                &args(json!({"body": {"a": 1}})),
+                &args(&json!({"body": {"a": 1}})),
                 Some("k")
             )
             .is_err()
@@ -1327,7 +1434,7 @@ mod tests {
         let mut octet = op.clone();
         octet.body.as_mut().unwrap().content_type = "application/octet-stream".into();
         assert!(
-            s.build_request(&octet, "https://h", &args(json!({"body": "x"})), Some("k"))
+            s.build_request(&octet, "https://h", &args(&json!({"body": "x"})), Some("k"))
                 .is_err()
         );
     }
@@ -1339,7 +1446,7 @@ mod tests {
             ("wizard", "unknown role \"wizard\""),
             ("any", "role `any`"),
         ] {
-            let err = one_op(json!({
+            let err = one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": "/",
                 "policy": {"role": role, "execute_gated": false, "data_mutation": false, "local_only": false}
             }))
@@ -1354,7 +1461,7 @@ mod tests {
 
     #[test]
     fn writes_and_mutations_are_always_execute_gated() {
-        let s = one_op(json!({
+        let s = one_op(&json!({
             "tool": "s.t", "method": "DELETE", "path": "/", "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
         }))
         .unwrap();
@@ -1397,7 +1504,7 @@ mod tests {
             .build_request(
                 op,
                 "http://tower",
-                &args(json!({"id": "a1", "disk_id": "d1"})),
+                &args(&json!({"id": "a1", "disk_id": "d1"})),
                 None,
             )
             .unwrap();

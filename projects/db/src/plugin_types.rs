@@ -41,15 +41,29 @@ pub fn is_namespace_collision(err: &anyhow::Error) -> Option<(String, String)> {
         .map(|c| (c.fq_type_id.clone(), c.owner_plugin_id.clone()))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TypeDecl<'a> {
+    pub type_name: &'a str,
+    pub schema_version: &'a str,
+    pub schema_json: &'a str,
+    pub sensitivity: &'a str,
+}
+
 pub fn upsert(
     conn: &Connection,
-    plugin_id: &str,
-    plugin_namespace: &str,
-    type_name: &str,
-    schema_version: &str,
-    schema_json: &str,
-    sensitivity: &str,
+    plugin: crate::plugin_tools::PluginScope<'_>,
+    decl: TypeDecl<'_>,
 ) -> Result<()> {
+    let crate::plugin_tools::PluginScope {
+        plugin_id,
+        namespace: plugin_namespace,
+    } = plugin;
+    let TypeDecl {
+        type_name,
+        schema_version,
+        schema_json,
+        sensitivity,
+    } = decl;
     if !matches!(sensitivity, "general" | "sensitive") {
         anyhow::bail!("sensitivity must be 'general' or 'sensitive', got '{sensitivity}'");
     }
@@ -132,8 +146,21 @@ mod tests {
 
     #[test]
     fn fq_type_id_uses_namespace() {
-        let conn = test_conn();
-        upsert(&conn, "sonarr-alpha", "arr", "Show", "1", "{}", "general").unwrap();
+        let conn = test_conn().unwrap();
+        upsert(
+            &conn,
+            crate::plugin_tools::PluginScope {
+                plugin_id: "sonarr-alpha",
+                namespace: "arr",
+            },
+            TypeDecl {
+                type_name: "Show",
+                schema_version: "1",
+                schema_json: "{}",
+                sensitivity: "general",
+            },
+        )
+        .unwrap();
         let row = get(&conn, "arr.Show").unwrap().expect("found");
         assert_eq!(row.plugin_namespace, "arr");
         assert_eq!(row.fq_type_id, "arr.Show");
@@ -141,10 +168,35 @@ mod tests {
 
     #[test]
     fn collision_across_plugins_is_rejected() {
-        let conn = test_conn();
-        upsert(&conn, "sonarr-alpha", "arr", "Show", "1", "{}", "general").unwrap();
-        let err = upsert(&conn, "sonarr-echo", "arr", "Show", "1", "{}", "general")
-            .expect_err("collision must reject");
+        let conn = test_conn().unwrap();
+        upsert(
+            &conn,
+            crate::plugin_tools::PluginScope {
+                plugin_id: "sonarr-alpha",
+                namespace: "arr",
+            },
+            TypeDecl {
+                type_name: "Show",
+                schema_version: "1",
+                schema_json: "{}",
+                sensitivity: "general",
+            },
+        )
+        .unwrap();
+        let err = upsert(
+            &conn,
+            crate::plugin_tools::PluginScope {
+                plugin_id: "sonarr-echo",
+                namespace: "arr",
+            },
+            TypeDecl {
+                type_name: "Show",
+                schema_version: "1",
+                schema_json: "{}",
+                sensitivity: "general",
+            },
+        )
+        .expect_err("collision must reject");
         let (fq, owner) = is_namespace_collision(&err).expect("typed collision");
         assert_eq!(fq, "arr.Show");
         assert_eq!(owner, "sonarr-alpha");

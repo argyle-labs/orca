@@ -15,9 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
-/// Address book entry for replication. Transport-agnostic — the engine never
-/// cares whether `addr` is `host:port`, a peer_id, or something else; that's
-/// the transport's contract.
 #[derive(Debug, Clone)]
 pub struct TransportPeer {
     pub peer_id: String,
@@ -27,9 +24,6 @@ pub struct TransportPeer {
     pub pinned_fp: Option<String>,
 }
 
-/// Transport contract that the mesh crate (or any future transport) implements
-/// and registers with the engine via [`register`]. Push and fetch return
-/// already-verified entity bundles — the transport hides signing.
 #[async_trait]
 pub trait ReplicationTransport: Send + Sync + 'static {
     /// All paired non-departed peers (excluding self).
@@ -105,7 +99,10 @@ fn peer_backoff() -> &'static std::sync::Mutex<std::collections::HashMap<String,
 
 /// Clear a peer's divergence backoff — it converged, so resume normal cadence.
 fn clear_backoff(peer_id: &str) {
-    peer_backoff().lock().unwrap().remove(peer_id);
+    peer_backoff()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(peer_id);
 }
 
 /// Record a failed convergence attempt and return `(delay applied,
@@ -113,7 +110,9 @@ fn clear_backoff(peer_id: &str) {
 /// transition once (warn) and stay quiet (debug) for the repeats, instead of one
 /// warn per tick.
 fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
-    let mut map = peer_backoff().lock().unwrap();
+    let mut map = peer_backoff()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let entry = map.entry(peer_id.to_owned()).or_insert(BackoffState {
         until: now,
         streak: 0,
@@ -130,7 +129,9 @@ fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
 
 /// Remaining divergence backoff for a peer, if a window is still in effect.
 fn backoff_remaining(peer_id: &str, now: Instant) -> Option<Duration> {
-    let map = peer_backoff().lock().unwrap();
+    let map = peer_backoff()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     map.get(peer_id)
         .filter(|s| s.until > now)
         .map(|s| s.until - now)
@@ -139,11 +140,14 @@ fn backoff_remaining(peer_id: &str, now: Instant) -> Option<Duration> {
 /// Spawn background tasks: push-on-write listener, periodic pull tick, and a
 /// one-shot boot push (anti-entropy — peer state propagates as soon as we
 /// come back online). No-op if no transport is registered.
-pub fn spawn() -> Option<(
-    tokio::task::JoinHandle<()>,
-    tokio::task::JoinHandle<()>,
-    tokio::task::JoinHandle<()>,
-)> {
+#[derive(Debug)]
+pub struct EngineTasks {
+    pub pull: tokio::task::JoinHandle<()>,
+    pub push: tokio::task::JoinHandle<()>,
+    pub boot: tokio::task::JoinHandle<()>,
+}
+
+pub fn spawn() -> Option<EngineTasks> {
     let _t = transport()?;
     let pull = tokio::spawn(pull_loop());
     let push = tokio::spawn(push_loop());
@@ -152,7 +156,7 @@ pub fn spawn() -> Option<(
         "[replicate] engine armed — push-on-write + {}s pull backstop + boot anti-entropy",
         PULL_INTERVAL.as_secs()
     );
-    Some((pull, push, boot))
+    Some(EngineTasks { pull, push, boot })
 }
 
 /// Send our current state to every paired peer once at boot. Covers the
@@ -242,12 +246,7 @@ pub async fn sync_now(peer_filter: Option<&str>) -> Result<Vec<PeerSyncReport>> 
     };
     let peers = t.list_peers().await?;
     let mut reports = Vec::with_capacity(peers.len());
-    // An explicit `orca system mesh update --action sync --peer <peer>` is a force-refresh: bypass backoff so an
-    // operator can always poke a stuck peer on demand.
     let forced = peer_filter.is_some();
-    // Roots are memoized (`replicate::roots`), so recomputing after a merge is
-    // cheap — only entities that actually changed rehash. We refresh this after
-    // any peer merge so the next peer compares against our post-merge state.
     let mut local_roots = crate::pool::with_pooled_or_open(crate::replicate::roots)?;
     for p in peers {
         if let Some(f) = peer_filter
@@ -258,219 +257,154 @@ pub async fn sync_now(peer_filter: Option<&str>) -> Result<Vec<PeerSyncReport>> 
             continue;
         }
         let started = Instant::now();
-        let elapsed = || started.elapsed().as_millis() as u64;
-        if p.pinned_fp.is_none() {
-            reports.push(PeerSyncReport {
-                peer_id: p.peer_id,
-                hostname: p.hostname,
-                status: "skipped".into(),
-                merged: 0,
-                error: None,
-                skip_reason: Some("no pinned bootstrap pubkey_fp".into()),
-                duration_ms: elapsed(),
-            });
-            continue;
-        }
-        // Reachability gate (shared source of truth). A peer that's unreachable,
-        // backed off, or dormant is skipped on the fast path — this is the single
-        // authority the liveness refresher and roster-sync also honour, so a dead
-        // peer is dialed at most once per its shared backoff window instead of
-        // every 30s tick. Force-refresh (`orca system mesh update --action sync --peer <peer>`) ignores it.
-        if !forced && !utils::reachability::should_dial(&p.peer_id, started) {
-            let retry = utils::reachability::reachability(&p.peer_id).map_or("unreachable", |s| {
-                if s.dormant() {
-                    "dormant"
-                } else {
-                    "unreachable"
-                }
-            });
-            reports.push(PeerSyncReport {
-                peer_id: p.peer_id,
-                hostname: p.hostname,
-                status: "skipped".into(),
-                merged: 0,
-                error: None,
-                skip_reason: Some(format!("{retry} (reachability backoff)")),
-                duration_ms: elapsed(),
-            });
-            continue;
-        }
-        // Divergence gate (local, reachability-independent): a peer we CAN reach
-        // but keep failing to converge with is backed off so a poison row can't
-        // drive whole-bundle fetches every tick. Force-refresh ignores it.
-        if !forced && let Some(rem) = backoff_remaining(&p.peer_id, started) {
-            reports.push(PeerSyncReport {
-                peer_id: p.peer_id,
-                hostname: p.hostname,
-                status: "skipped".into(),
-                merged: 0,
-                error: None,
-                skip_reason: Some(format!("diverging, retry in {}s", rem.as_secs())),
-                duration_ms: elapsed(),
-            });
-            continue;
-        }
-        let remote_roots = match t.fetch_roots(&p).await {
-            Ok(r) => r,
-            Err(e) => {
-                // Can't reach the peer. For an operator force-refresh, surface the
-                // error verbatim. For the background tick, record the failure into
-                // the shared reachability source of truth (arming/widening its
-                // backoff, and eventually Dormant) and stop re-dialing every 30s:
-                // log the down transition once (warn), stay quiet (debug) for the
-                // repeats, and report it as a skip so the pull loop doesn't re-warn
-                // each tick. When the peer returns, the first post-window fetch
-                // succeeds, clears the reachability state, and the liveness
-                // refresher fires the catch-up hook.
-                if forced {
-                    reports.push(PeerSyncReport {
-                        peer_id: p.peer_id,
-                        hostname: p.hostname,
-                        status: "error".into(),
-                        merged: 0,
-                        error: Some(format!("fetch_roots: {e:#}")),
-                        skip_reason: None,
-                        duration_ms: elapsed(),
-                    });
-                    continue;
-                }
-                let _outcome = utils::reachability::record_probe(&p.peer_id, false, started);
-                let fails = utils::reachability::reachability(&p.peer_id)
-                    .map_or(1, |s| s.consecutive_failures);
-                if fails <= 1 {
-                    warn!(
-                        "[replicate.pull] {} unreachable ({e:#}) — backing off",
-                        p.hostname
-                    );
-                } else {
-                    debug!(
-                        "[replicate.pull] {} still unreachable — {fails} consecutive failures",
-                        p.hostname
-                    );
-                }
-                reports.push(PeerSyncReport {
-                    peer_id: p.peer_id,
-                    hostname: p.hostname,
-                    status: "skipped".into(),
-                    merged: 0,
-                    error: None,
-                    skip_reason: Some("unreachable (reachability backoff)".into()),
-                    duration_ms: elapsed(),
-                });
-                continue;
-            }
-        };
-        // fetch_roots succeeded → the peer is reachable. Record it in the shared
-        // source of truth so all loops agree and any backoff clears. If THIS loop
-        // is the one that observed the down→up transition, fire the catch-up hook
-        // — whichever loop sees the transition first "consumes" it, so each must
-        // fire. The hook runs the catch-up on a detached task, so this is not a
-        // re-entrant `sync_now` within the current tick.
-        if utils::reachability::record_probe(&p.peer_id, true, started).became_reachable {
-            utils::reachability::notify_reachable(&p.peer_id);
-        }
-        if local_roots == remote_roots {
-            clear_backoff(&p.peer_id);
-            reports.push(PeerSyncReport {
-                peer_id: p.peer_id,
-                hostname: p.hostname,
-                status: "in_sync".into(),
-                merged: 0,
-                error: None,
-                skip_reason: None,
-                duration_ms: elapsed(),
-            });
-            continue;
-        }
-        let report = match t.fetch(&p).await {
-            Ok(bundle) => {
-                match crate::pool::with_pooled_or_open(|conn| {
-                    ::replicate::replicate_table::with_merge_peer(&p.peer_id, || {
-                        crate::replicate::merge_bundle(conn, bundle)
-                    })
-                }) {
-                    Ok(0) => PeerSyncReport {
-                        peer_id: p.peer_id.clone(),
-                        hostname: p.hostname.clone(),
-                        status: "in_sync".into(),
-                        merged: 0,
-                        error: None,
-                        skip_reason: None,
-                        duration_ms: elapsed(),
-                    },
-                    Ok(n) => PeerSyncReport {
-                        peer_id: p.peer_id.clone(),
-                        hostname: p.hostname.clone(),
-                        status: "merged".into(),
-                        merged: n,
-                        error: None,
-                        skip_reason: None,
-                        duration_ms: elapsed(),
-                    },
-                    Err(e) => PeerSyncReport {
-                        peer_id: p.peer_id.clone(),
-                        hostname: p.hostname.clone(),
-                        status: "error".into(),
-                        merged: 0,
-                        error: Some(format!("merge: {e:#}")),
-                        skip_reason: None,
-                        duration_ms: elapsed(),
-                    },
-                }
-            }
-            Err(e) => PeerSyncReport {
-                peer_id: p.peer_id.clone(),
-                hostname: p.hostname.clone(),
-                status: "error".into(),
-                merged: 0,
-                error: Some(format!("fetch: {e:#}")),
-                skip_reason: None,
-                duration_ms: elapsed(),
-            },
-        };
-        let fetch_errored = report.status == "error";
-        reports.push(report);
-
-        // Divergence detected (remote≠local roots): we just pulled from them
-        // to repair our side; also push to them so theirs converges too. This
-        // is the row-level "loser overwrites" anti-entropy from the design.
-        // LWW inside merge_bundle decides the actual winner on each side.
-        if !fetch_errored {
-            let bundle = crate::pool::with_pooled_or_open(crate::replicate::export_all)?;
-            if let Err(e) = t.push(&p, &bundle).await {
-                debug!(
-                    "[replicate.repair] mutual-push to {} failed: {e:#}",
-                    p.hostname
-                );
-            }
-        }
-
-        // Recompute our roots (cheap — merge_bundle invalidated only what it
-        // changed) and decide whether this peer converged. If it STILL diverges,
-        // a row is failing to reconcile (poison merge, or LWW where our side is
-        // simply newer and awaits their next pull) — back the peer off so we
-        // don't re-fetch its whole bundle every tick. Convergence clears it.
-        local_roots = crate::pool::with_pooled_or_open(crate::replicate::roots)?;
-        if local_roots == remote_roots {
-            clear_backoff(&p.peer_id);
-        } else {
-            let (delay, first) = bump_backoff(&p.peer_id, started);
-            if first {
-                warn!(
-                    "[replicate] still diverging from {} after merge — backing off {}s (poison row or unconverged LWW?)",
-                    p.hostname,
-                    delay.as_secs()
-                );
-            } else {
-                debug!(
-                    "[replicate] {} still diverging — backoff now {}s",
-                    p.hostname,
-                    delay.as_secs()
-                );
-            }
-        }
+        let outcome = sync_peer(t.as_ref(), &p, forced, &mut local_roots, started).await?;
+        reports.push(peer_report(p, started, outcome));
     }
     Ok(reports)
+}
+
+enum SyncOutcome {
+    Skipped(String),
+    InSync,
+    Merged(usize),
+    Failed(String),
+}
+
+fn peer_report(p: TransportPeer, started: Instant, outcome: SyncOutcome) -> PeerSyncReport {
+    let (status, merged, error, skip_reason) = match outcome {
+        SyncOutcome::Skipped(reason) => ("skipped", 0, None, Some(reason)),
+        SyncOutcome::InSync => ("in_sync", 0, None, None),
+        SyncOutcome::Merged(n) => ("merged", n, None, None),
+        SyncOutcome::Failed(e) => ("error", 0, Some(e), None),
+    };
+    PeerSyncReport {
+        peer_id: p.peer_id,
+        hostname: p.hostname,
+        status: status.into(),
+        merged,
+        error,
+        skip_reason,
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    }
+}
+
+fn gate_skip_reason(p: &TransportPeer, forced: bool, started: Instant) -> Option<String> {
+    if p.pinned_fp.is_none() {
+        return Some("no pinned bootstrap pubkey_fp".into());
+    }
+    if !forced && !utils::reachability::should_dial(&p.peer_id, started) {
+        let retry = utils::reachability::reachability(&p.peer_id).map_or("unreachable", |s| {
+            if s.dormant() {
+                "dormant"
+            } else {
+                "unreachable"
+            }
+        });
+        return Some(format!("{retry} (reachability backoff)"));
+    }
+    if !forced && let Some(rem) = backoff_remaining(&p.peer_id, started) {
+        return Some(format!("diverging, retry in {}s", rem.as_secs()));
+    }
+    None
+}
+
+fn unreachable_outcome(
+    p: &TransportPeer,
+    forced: bool,
+    started: Instant,
+    e: &anyhow::Error,
+) -> SyncOutcome {
+    if forced {
+        return SyncOutcome::Failed(format!("fetch_roots: {e:#}"));
+    }
+    let _outcome = utils::reachability::record_probe(&p.peer_id, false, started);
+    let fails = utils::reachability::reachability(&p.peer_id).map_or(1, |s| s.consecutive_failures);
+    if fails <= 1 {
+        warn!(
+            "[replicate.pull] {} unreachable ({e:#}) — backing off",
+            p.hostname
+        );
+    } else {
+        debug!(
+            "[replicate.pull] {} still unreachable — {fails} consecutive failures",
+            p.hostname
+        );
+    }
+    SyncOutcome::Skipped("unreachable (reachability backoff)".into())
+}
+
+async fn pull_and_merge(t: &dyn ReplicationTransport, p: &TransportPeer) -> SyncOutcome {
+    let bundle = match t.fetch(p).await {
+        Ok(bundle) => bundle,
+        Err(e) => return SyncOutcome::Failed(format!("fetch: {e:#}")),
+    };
+    let merged = crate::pool::with_pooled_or_open(|conn| {
+        ::replicate::replicate_table::with_merge_peer(&p.peer_id, || {
+            crate::replicate::merge_bundle(conn, bundle)
+        })
+    });
+    match merged {
+        Ok(0) => SyncOutcome::InSync,
+        Ok(n) => SyncOutcome::Merged(n),
+        Err(e) => SyncOutcome::Failed(format!("merge: {e:#}")),
+    }
+}
+
+async fn sync_peer(
+    t: &dyn ReplicationTransport,
+    p: &TransportPeer,
+    forced: bool,
+    local_roots: &mut BTreeMap<String, String>,
+    started: Instant,
+) -> Result<SyncOutcome> {
+    if let Some(reason) = gate_skip_reason(p, forced, started) {
+        return Ok(SyncOutcome::Skipped(reason));
+    }
+    let remote_roots = match t.fetch_roots(p).await {
+        Ok(r) => r,
+        Err(e) => return Ok(unreachable_outcome(p, forced, started, &e)),
+    };
+    if utils::reachability::record_probe(&p.peer_id, true, started).became_reachable {
+        utils::reachability::notify_reachable(&p.peer_id);
+    }
+    if *local_roots == remote_roots {
+        clear_backoff(&p.peer_id);
+        return Ok(SyncOutcome::InSync);
+    }
+    let outcome = pull_and_merge(t, p).await;
+    if !matches!(outcome, SyncOutcome::Failed(_)) {
+        let bundle = crate::pool::with_pooled_or_open(crate::replicate::export_all)?;
+        if let Err(e) = t.push(p, &bundle).await {
+            debug!(
+                "[replicate.repair] mutual-push to {} failed: {e:#}",
+                p.hostname
+            );
+        }
+    }
+    *local_roots = crate::pool::with_pooled_or_open(crate::replicate::roots)?;
+    if *local_roots == remote_roots {
+        clear_backoff(&p.peer_id);
+    } else {
+        note_divergence(p, started);
+    }
+    Ok(outcome)
+}
+
+fn note_divergence(p: &TransportPeer, started: Instant) {
+    let (delay, first) = bump_backoff(&p.peer_id, started);
+    if first {
+        warn!(
+            "[replicate] still diverging from {} after merge — backing off {}s (poison row or unconverged LWW?)",
+            p.hostname,
+            delay.as_secs()
+        );
+    } else {
+        debug!(
+            "[replicate] {} still diverging — backoff now {}s",
+            p.hostname,
+            delay.as_secs()
+        );
+    }
 }
 
 /// Push the current local bundle to every paired peer in parallel.
@@ -537,14 +471,19 @@ mod tests {
 
     /// In-memory transport stand-in. Mutable inner state so each test can
     /// reconfigure between calls without re-installing the global slot.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum FakeOp {
+        FetchRoots,
+        Fetch,
+        Push,
+    }
+
     #[derive(Default)]
     struct FakeInner {
         peers: Vec<TransportPeer>,
         remote_roots: BTreeMap<String, String>,
         remote_bundle: BTreeMap<String, Value>,
-        fetch_roots_err: bool,
-        fetch_err: bool,
-        push_err: bool,
+        failing: Vec<FakeOp>,
         push_log: Vec<String>,
         fetch_roots_calls: usize,
         fetch_calls: usize,
@@ -577,7 +516,7 @@ mod tests {
         ) -> Result<usize> {
             let mut g = self.0.lock().unwrap();
             g.push_log.push(peer.hostname.clone());
-            let push_err = g.push_err;
+            let push_err = g.failing.contains(&FakeOp::Push);
             drop(g);
             if push_err {
                 anyhow::bail!("push failed");
@@ -587,7 +526,7 @@ mod tests {
         async fn fetch(&self, _peer: &TransportPeer) -> Result<BTreeMap<String, Value>> {
             let mut g = self.0.lock().unwrap();
             g.fetch_calls += 1;
-            if g.fetch_err {
+            if g.failing.contains(&FakeOp::Fetch) {
                 anyhow::bail!("fetch failed");
             }
             Ok(g.remote_bundle.clone())
@@ -595,7 +534,7 @@ mod tests {
         async fn fetch_roots(&self, _peer: &TransportPeer) -> Result<BTreeMap<String, String>> {
             let mut g = self.0.lock().unwrap();
             g.fetch_roots_calls += 1;
-            if g.fetch_roots_err {
+            if g.failing.contains(&FakeOp::FetchRoots) {
                 anyhow::bail!("fetch_roots failed");
             }
             Ok(g.remote_roots.clone())
@@ -699,7 +638,10 @@ mod tests {
         // Backoff state is process-global and keyed by peer_id, which tests
         // reuse ("alpha", …). Clear it so each test starts from a clean slate:
         // the local divergence backoff and the shared reachability table both.
-        peer_backoff().lock().unwrap().clear();
+        peer_backoff()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         utils::reachability::retain_only(&std::collections::HashSet::new());
         // Recover from any prior-test panic that left the slot Mutex poisoned.
         let slot = current_slot();
@@ -769,7 +711,7 @@ mod tests {
     async fn sync_now_merges_and_mutual_pushes_on_divergence() {
         // Remote has a row our local doesn't — roots differ, we fetch, merge,
         // then push back.
-        let donor = crate::testing::test_conn();
+        let donor = crate::testing::test_conn().unwrap();
         crate::testing::fx_insert(&donor, "u1", "scott", "h", "2026-01-01T00:00:00Z");
         let remote_bundle = crate::replicate::export_all(&donor).unwrap();
         let remote_roots = crate::replicate::roots(&donor).unwrap();
@@ -816,7 +758,7 @@ mod tests {
     async fn sync_now_forced_surfaces_fetch_roots_error_but_background_backs_off() {
         let fake = FakeTransport::with(FakeInner {
             peers: vec![peer("alpha", Some("fp"))],
-            fetch_roots_err: true,
+            failing: vec![FakeOp::FetchRoots],
             ..Default::default()
         });
         with_engine(fake, |f| async move {
@@ -866,14 +808,14 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn sync_now_returns_error_when_bundle_fetch_fails() {
-        let donor = crate::testing::test_conn();
+        let donor = crate::testing::test_conn().unwrap();
         crate::testing::fx_insert(&donor, "u1", "x", "h", "2026-01-01T00:00:00Z");
         let diverging_roots = crate::replicate::roots(&donor).unwrap();
 
         let fake = FakeTransport::with(FakeInner {
             peers: vec![peer("alpha", Some("fp"))],
             remote_roots: diverging_roots,
-            fetch_err: true,
+            failing: vec![FakeOp::Fetch],
             ..Default::default()
         });
         with_engine(fake, |_f| async move {
@@ -950,7 +892,7 @@ mod tests {
         // assert the recorded transition — the load-bearing invariant.)
         let fake = FakeTransport::with(FakeInner {
             peers: vec![peer("edge", Some("fp"))],
-            push_err: true,
+            failing: vec![FakeOp::Push],
             ..Default::default()
         });
         with_engine(fake, |f| async move {
@@ -987,7 +929,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn merge_into_local_persists_a_bundle() {
-        let donor = crate::testing::test_conn();
+        let donor = crate::testing::test_conn().unwrap();
         crate::testing::fx_insert(&donor, "u1", "bob", "h", "2026-01-01T00:00:00Z");
         let bundle = crate::replicate::export_all(&donor).unwrap();
 
@@ -1005,7 +947,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn merge_into_local_audits_rejections_with_the_peer_id() {
-        let donor = crate::testing::test_conn();
+        let donor = crate::testing::test_conn().unwrap();
         crate::testing::fx_insert(&donor, "u9", "eve", "h", "9999-01-01T00:00:00Z");
         let bundle = crate::replicate::export_all(&donor).unwrap();
         let tmp = tempfile::tempdir().unwrap();

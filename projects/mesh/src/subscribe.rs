@@ -19,7 +19,6 @@ const CAPACITY: usize = 128;
 
 #[derive(Debug, Clone)]
 pub struct HostStatusEvent {
-    /// Owner peer_id — the host that produced this snapshot.
     pub peer_id: String,
     pub snapshot_at_unix: i64,
     /// JSON-serialized `SystemInfoReport`. Kept as a string so the bus
@@ -38,8 +37,8 @@ fn host_status_bus() -> &'static broadcast::Sender<HostStatusEvent> {
 /// Publish a host-status snapshot to all active subscribers. Returns the
 /// number of subscribers that received the event (0 is fine — the bus is
 /// fire-and-forget).
-pub fn publish_host_status(event: HostStatusEvent) -> usize {
-    publish_to(host_status_bus(), event)
+pub fn publish_host_status(event: HostStatusEvent) {
+    publish_to(host_status_bus(), event);
 }
 
 /// Send `event` on `sender`, normalizing the "no subscribers" Err into 0.
@@ -56,10 +55,6 @@ pub fn subscribe_host_status() -> broadcast::Receiver<HostStatusEvent> {
     host_status_bus().subscribe()
 }
 
-/// Live subscriber count on the host-status bus. Producers use this to skip
-/// building an expensive full-snapshot payload when nobody is listening —
-/// late subscribers backfill from the DB, so a payload skipped while the
-/// count is 0 is never missed.
 #[must_use]
 pub fn host_status_subscriber_count() -> usize {
     host_status_bus().receiver_count()
@@ -84,8 +79,8 @@ fn fleet_update_bus() -> &'static broadcast::Sender<FleetUpdateEvent> {
 
 /// Publish one fleet-update increment to all active subscribers. Returns the
 /// number of subscribers that received the event (0 is fine — fire-and-forget).
-pub fn publish_fleet_update(event: FleetUpdateEvent) -> usize {
-    publish_to(fleet_update_bus(), event)
+pub fn publish_fleet_update(event: FleetUpdateEvent) {
+    publish_to(fleet_update_bus(), event);
 }
 
 /// Subscribe to fleet-update events. The returned receiver only sees events
@@ -119,7 +114,7 @@ mod tests {
     async fn publish_never_panics_regardless_of_subscriber_count() {
         // The bus is a global, so other concurrent tests may hold subscribers.
         // We only guarantee fire-and-forget: any non-panicking return is fine.
-        let _ = publish_host_status(HostStatusEvent {
+        publish_host_status(HostStatusEvent {
             peer_id: "test-no-subs-peer".into(),
             snapshot_at_unix: 1,
             payload: "{}".into(),
@@ -147,11 +142,14 @@ mod tests {
         let mut rx1 = subscribe_host_status();
         let mut rx2 = subscribe_host_status();
 
-        let n = publish_host_status(HostStatusEvent {
-            peer_id: "test-roundtrip-peer".into(),
-            snapshot_at_unix: 100,
-            payload: "snap".into(),
-        });
+        let n = publish_to(
+            host_status_bus(),
+            HostStatusEvent {
+                peer_id: "test-roundtrip-peer".into(),
+                snapshot_at_unix: 100,
+                payload: "snap".into(),
+            },
+        );
         assert!(n >= 2, "expected at least the two subscribers, got {n}");
 
         let e1 = recv_for(&mut rx1, "test-roundtrip-peer").await;
@@ -183,9 +181,21 @@ mod tests {
 
     #[tokio::test]
     async fn fleet_update_publish_never_panics_regardless_of_subscriber_count() {
-        let _ = publish_fleet_update(FleetUpdateEvent {
+        publish_fleet_update(FleetUpdateEvent {
             payload: "{}".into(),
         });
+    }
+
+    async fn recv_fleet_for(rx: &mut broadcast::Receiver<FleetUpdateEvent>, want: &str) {
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .expect("timed out waiting for event")
+                .expect("recv ok");
+            if ev.payload == want {
+                return;
+            }
+        }
     }
 
     #[tokio::test]
@@ -193,24 +203,16 @@ mod tests {
         let mut rx1 = subscribe_fleet_update();
         let mut rx2 = subscribe_fleet_update();
 
-        let n = publish_fleet_update(FleetUpdateEvent {
-            payload: "test-fleet-roundtrip".into(),
-        });
+        let n = publish_to(
+            fleet_update_bus(),
+            FleetUpdateEvent {
+                payload: "test-fleet-roundtrip".into(),
+            },
+        );
         assert!(n >= 2, "expected at least the two subscribers, got {n}");
 
-        async fn recv_for(rx: &mut broadcast::Receiver<FleetUpdateEvent>, want: &str) {
-            loop {
-                let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
-                    .await
-                    .expect("timed out waiting for event")
-                    .expect("recv ok");
-                if ev.payload == want {
-                    return;
-                }
-            }
-        }
-        recv_for(&mut rx1, "test-fleet-roundtrip").await;
-        recv_for(&mut rx2, "test-fleet-roundtrip").await;
+        recv_fleet_for(&mut rx1, "test-fleet-roundtrip").await;
+        recv_fleet_for(&mut rx2, "test-fleet-roundtrip").await;
     }
 
     #[tokio::test]

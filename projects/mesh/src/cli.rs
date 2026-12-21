@@ -1,23 +1,19 @@
-// JSON-RPC envelopes are inherently opaque at the wire boundary; mirroring
-// the allow in projects/sdk/rust/src/jsonrpc.rs.
-#![allow(clippy::disallowed_types)]
-
-//! CLI handlers for `orca mesh {discover,pending,accept,connect,offer,list,
-//! leave}`. Init lives in main.rs. Host liveness is no longer
-//! a mesh verb — it moved to the first-class `system.health` tool; the internal
-//! `crate::mesh::ping` wire probe (route-health/dialer/fanout transport) stays.
+#![expect(
+    clippy::disallowed_types,
+    reason = "the mesh CLI dials raw JSON-RPC envelopes whose params and results are untyped"
+)]
 
 use anyhow::{Context, Result, bail};
 use db::ports::mesh_port;
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use utils::framing::{read_frame, write_frame};
-use utils::jsonrpc::{Message, Request, Response};
-use utils::pki::PeerRole;
+use utils::jsonrpc::{Message, Request};
 
 use crate::pki_dir;
 use db::mesh as pdb;
@@ -28,22 +24,30 @@ pub fn cmd_mesh_discover() -> Result<()> {
     let conn = db::open_default()?;
     let rows = pdb::list_discovery(&conn)?;
     if rows.is_empty() {
-        println!("(no peers discovered yet — mDNS browse runs in the daemon; ensure it's up)");
+        writeln!(
+            std::io::stdout().lock(),
+            "(no peers discovered yet — mDNS browse runs in the daemon; ensure it's up)"
+        )?;
         return Ok(());
     }
-    println!(
+    writeln!(
+        std::io::stdout().lock(),
         "{:<32} {:<16} {:<22} {:<10} can_invite",
-        "pubkey_fp", "hostname", "addr:port", "state"
-    );
+        "pubkey_fp",
+        "hostname",
+        "addr:port",
+        "state"
+    )?;
     for r in rows {
-        println!(
+        writeln!(
+            std::io::stdout().lock(),
             "{:<32} {:<16} {:<22} {:<10} {}",
             r.pubkey_fp,
             r.hostname,
             format!("{}:{}", r.addr, r.port),
             r.state,
             r.can_invite
-        );
+        )?;
     }
     Ok(())
 }
@@ -54,33 +58,35 @@ pub fn cmd_mesh_pending() -> Result<()> {
     let conn = db::open_default()?;
     let rows = pdb::list_pending_offers(&conn, "in")?;
     if rows.is_empty() {
-        println!(
+        writeln!(
+            std::io::stdout().lock(),
             "(no pending offers — secure peers on the network will push offers automatically)"
-        );
+        )?;
         return Ok(());
     }
-    println!("Pending mesh-membership offers:");
+    writeln!(std::io::stdout().lock(), "Pending mesh-membership offers:")?;
     for r in rows {
         let id = r.inviter_peer_id.as_deref().unwrap_or("?");
         let mesh = r.mesh_id.as_deref().unwrap_or("?");
-        println!(
+        writeln!(
+            std::io::stdout().lock(),
             "  • from {} ({id}, mesh {mesh}) at {}:{} (fp {})",
-            r.peer_hostname, r.peer_addr, r.peer_port, r.peer_pubkey_fp
-        );
-        println!(
+            r.peer_hostname,
+            r.peer_addr,
+            r.peer_port,
+            r.peer_pubkey_fp
+        )?;
+        writeln!(
+            std::io::stdout().lock(),
             "    expires in {}s — run `orca mesh accept <code>` once you have the 6-char pairing code from the inviter",
             (r.expires_at - now_secs()).max(0)
-        );
+        )?;
     }
     Ok(())
 }
 
 // ── mesh accept ───────────────────────────────────────────────────────────────
 
-/// Result of looking up an inbound pending offer by pairing code. Lets the
-/// CLI tell the user *why* an accept failed instead of dumping the same
-/// "no offer matches that code" line for every failure mode (the symptom
-/// flagged during the join-UX review).
 #[derive(Debug)]
 pub enum AcceptLookup {
     /// Live offer, ready to dial. Boxed to keep the enum lean — `PendingOffer`
@@ -104,164 +110,43 @@ pub fn classify_accept_lookup(maybe_offer: Option<pdb::PendingOffer>, now: i64) 
     }
 }
 
-pub async fn cmd_mesh_accept(code: &str) -> Result<()> {
+fn active_offer(code: &str) -> Result<pdb::PendingOffer> {
     let conn = db::open_default()?;
     let maybe = pdb::find_pending_offer_by_code_any_expiry(&conn, code)?;
-    let offer = match classify_accept_lookup(maybe, now_secs()) {
-        AcceptLookup::Active(o) => *o,
+    drop(conn);
+    match classify_accept_lookup(maybe, now_secs()) {
+        AcceptLookup::Active(o) => Ok(*o),
         AcceptLookup::NotFound => bail!(
             "pairing code not recognized — double-check the 6 chars the inviter showed (no matching offer on this host)"
         ),
         AcceptLookup::Expired { expired_secs_ago } => bail!(
             "this offer expired {expired_secs_ago}s ago — ask the inviter to push a fresh one (offer TTL is 600s)"
         ),
-    };
-    drop(conn);
-
-    let pki_d = pki_dir();
-    std::fs::create_dir_all(utils::pki::mesh_dir(&pki_d))?;
-    let ca_pem = offer
-        .mesh_ca_cert_pem
-        .as_deref()
-        .context("offer has no mesh CA cert")?;
-    utils::pki::install_joined_mesh_ca(&pki_d, ca_pem)?;
-
-    // Cert CN = stable machine_id (not the display hostname, which on macOS
-    // mutates on mDNS conflicts and would force a re-issue on every flap).
-    // `peer_cn` is the CN material that goes into the CSR + wire
-    // `joiner_hostname`; `display_name` is the human label that lands in
-    // `mesh_peers.peer_hostname` on the inviter side via the new
-    // `joiner_display_name` wire field.
-    let peer_cn = system::host_identity::machine_id().to_owned();
-    let display_name = system::host_identity::display_hostname().to_owned();
-    let (csr_client_pem, client_key_pem) = utils::pki::build_peer_csr(&peer_cn, PeerRole::Client)?;
-    let (csr_server_pem, server_key_pem) = utils::pki::build_peer_csr(&peer_cn, PeerRole::Server)?;
-
-    // Dial inviter's bootstrap SNI, pinned to the fp stored on the offer row.
-    let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
-    #[derive(serde::Serialize)]
-    struct ConfirmBody<'a> {
-        code: &'a str,
-        joiner_hostname: &'a str,
-        csr_client_pem: &'a str,
-        csr_server_pem: &'a str,
-        joiner_display_name: &'a str,
     }
-    let body = ConfirmBody {
-        code,
-        joiner_hostname: &peer_cn,
-        csr_client_pem: &csr_client_pem,
-        csr_server_pem: &csr_server_pem,
-        joiner_display_name: &display_name,
-    };
-    let env = utils::pki::sign_envelope(&signing, &body)?;
+}
 
-    // Try each candidate address the inviter advertised (falling back to the
-    // single stored addr for pre-candidate-addr offers), pinned to the
-    // inviter's bootstrap fp. The pin is the security anchor: a candidate that
-    // points at the wrong host fails the handshake and we move on, so re-pair
-    // succeeds as long as ANY advertised address reaches the real inviter —
-    // robust to the offer-push source IP being a tunnel address.
-    let params = serde_json::to_value(&env)?;
-    let candidates: Vec<String> = if offer.candidate_addrs.is_empty() {
-        vec![offer.peer_addr.clone()]
-    } else {
-        offer.candidate_addrs.clone()
-    };
-    let mut resp_value = None;
-    let mut dialed_addr = offer.peer_addr.clone();
-    let mut last_err: Option<anyhow::Error> = None;
-    for addr in &candidates {
-        match dial_bootstrap(
-            addr,
-            offer.peer_port,
-            &offer.peer_pubkey_fp,
-            "mesh/join-confirm",
-            params.clone(),
-        )
-        .await
-        {
-            Ok(v) => {
-                dialed_addr = addr.clone();
-                resp_value = Some(v);
-                break;
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    let resp_value = resp_value.ok_or_else(|| {
-        last_err
-            .unwrap_or_else(|| anyhow::anyhow!("no candidate addresses to dial"))
-            .context(format!(
-                "mesh/join-confirm over bootstrap channel failed (tried {} address(es): {})",
-                candidates.len(),
-                candidates.join(", ")
-            ))
-    })?;
+pub async fn cmd_mesh_accept(code: &str) -> Result<()> {
+    let offer = active_offer(code)?;
+    let (r, _dialed_addr) = crate::exec::join_offer(&offer, code).await?;
 
-    #[derive(serde::Deserialize)]
-    struct Result_ {
-        client_cert_pem: String,
-        server_cert_pem: String,
-        ca_cert_pem: String,
-        inviter_peer_id: String,
-        mesh_id: String,
-    }
-    let r: Result_ = serde_json::from_value(resp_value)?;
-
-    // Persist signed certs alongside the locally-generated keys.
-    let server_dir = utils::pki::mesh_dir(&pki_d).join("server");
-    let client_dir = utils::pki::mesh_dir(&pki_d).join("client");
-    std::fs::create_dir_all(&server_dir)?;
-    std::fs::create_dir_all(&client_dir)?;
-    std::fs::write(
-        utils::pki::mesh_server_cert_path(&pki_d),
-        &r.server_cert_pem,
-    )?;
-    std::fs::write(utils::pki::mesh_server_key_path(&pki_d), &server_key_pem)?;
-    std::fs::write(
-        utils::pki::mesh_client_cert_path(&pki_d),
-        &r.client_cert_pem,
-    )?;
-    std::fs::write(utils::pki::mesh_client_key_path(&pki_d), &client_key_pem)?;
-
-    let conn = db::open_default()?;
-    pdb::set_secure(&conn, false)?;
-    utils::pki::remove_mesh_ca_keys(&pki_d)?;
-    pdb::set_mesh_id(&conn, &r.mesh_id)?;
-    pdb::upsert_peer(
-        &conn,
-        &r.inviter_peer_id,
-        &offer.peer_hostname,
-        &dialed_addr,
-        offer.peer_port,
-        Some(&offer.peer_pubkey_fp),
-        &r.ca_cert_pem,
-    )?;
-    // Same legacy `"unknown"` stub cleanup as the inviter side: drop the
-    // pre-rc.25 row at this peer's addr so the host_status puller stops
-    // chasing a peer_id that means nothing.
-    pdb::cleanup_unknown_stub_at(&conn, &offer.peer_addr)?;
-    pdb::delete_pending_offer(&conn, &offer.offer_id)?;
-    drop(conn);
-
-    println!(
+    writeln!(
+        std::io::stdout().lock(),
         "✓ joined mesh {} via {} ({}, {}:{})",
-        r.mesh_id, offer.peer_hostname, r.inviter_peer_id, offer.peer_addr, offer.peer_port
-    );
-    println!(
+        r.mesh_id,
+        offer.peer_hostname,
+        r.inviter_peer_id,
+        offer.peer_addr,
+        offer.peer_port
+    )?;
+    writeln!(
+        std::io::stdout().lock(),
         "  tier: insecure — holds only its own plugins' secrets until a secure member promotes it."
-    );
+    )?;
     Ok(())
 }
 
 // ── mesh connect (manual fallback when mDNS is blocked) ───────────────────────
 
-/// Joiner-initiated bootstrap (`orca mesh connect` / `orca mesh join`). Dials the inviter's
-/// bootstrap SNI with a TOFU verifier, sends a signed `mesh/request-offer`,
-/// validates the inviter's pubkey echo against the captured TLS fp, and lands
-/// the resulting offer as an inbound pending row so `orca mesh accept <code>` can
-/// finish the handshake.
 pub async fn cmd_mesh_connect(addr: &str, token: &str) -> Result<()> {
     cmd_mesh_join(addr, token).await
 }
@@ -271,17 +156,18 @@ pub async fn cmd_mesh_connect(addr: &str, token: &str) -> Result<()> {
 /// Prints a human summary.
 pub async fn cmd_mesh_join(addr: &str, token: &str) -> Result<()> {
     let out = mesh_join_core(addr, None, None, token).await?;
-    println!(
+    writeln!(
+        std::io::stdout().lock(),
         "✓ joined mesh {} via {} ({}, {}:{})",
-        out.mesh_id, out.inviter_hostname, out.inviter_peer_id, out.inviter_addr, out.inviter_port
-    );
+        out.mesh_id,
+        out.inviter_hostname,
+        out.inviter_peer_id,
+        out.inviter_addr,
+        out.inviter_port
+    )?;
     Ok(())
 }
 
-/// Recover this member when the mesh refuses it (lost bootstrap key, binding
-/// lockout): drop its local membership, then re-join through `addr` with a
-/// join token from a CA holder. Joining clears any forget-tombstone the holder
-/// wrote for this member.
 pub async fn rejoin(
     addr: &str,
     port_override: Option<u16>,
@@ -292,14 +178,98 @@ pub async fn rejoin(
     mesh_join_core(addr, port_override, None, token).await
 }
 
-/// Core joiner-initiated pairing. Dials the inviter's bootstrap SNI requiring the
-/// mesh CA pinned by the join token, verifies the CA's attestation of the
-/// inviter's bootstrap key, then sends a signed `mesh/request-offer` carrying the
-/// token secret over a dial pinned to that key, lands the resulting offer as an inbound
-/// pending row, and accepts via the offer-embedded code — returning the
-/// established membership. Shared by the CLI wrapper and the `system.join` tool so
-/// every surface pairs the same way. `port_override` wins over any port parsed
-/// from `addr` and the mesh-port default.
+#[derive(serde::Serialize)]
+struct RequestOfferBody<'a> {
+    joiner_peer_id: String,
+    joiner_hostname: String,
+    joiner_pubkey_fp: String,
+    joiner_display_name: String,
+    joiner_mesh_port: u16,
+    join_token: &'a str,
+}
+
+impl<'a> RequestOfferBody<'a> {
+    fn for_this_host(joiner_pubkey_fp: String, join_token: &'a str) -> Self {
+        let machine_id = system::host_identity::machine_id().to_owned();
+        Self {
+            joiner_peer_id: machine_id.clone(),
+            joiner_hostname: machine_id,
+            joiner_pubkey_fp,
+            joiner_display_name: system::host_identity::display_hostname().to_owned(),
+            joiner_mesh_port: mesh_port(),
+            join_token,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RequestOfferReply {
+    inviter_pubkey_fp: String,
+    inviter_peer_id: String,
+    inviter_hostname: String,
+    inviter_port: u16,
+    mesh_ca_cert_pem: String,
+    mesh_id: String,
+    code_hash: String,
+    expires_at: i64,
+    #[serde(default)]
+    inviter_display_name: Option<String>,
+    #[serde(default)]
+    code_hint: Option<String>,
+    #[serde(default)]
+    code_plain: Option<String>,
+    #[serde(default)]
+    inviter_addrs: Vec<String>,
+}
+
+async fn request_offer(
+    host: &str,
+    port: u16,
+    inviter_fp: &str,
+    env: &utils::pki::SignedEnvelope,
+) -> Result<RequestOfferReply> {
+    let resp_value = dial_bootstrap(
+        host,
+        port,
+        inviter_fp,
+        "mesh/request-offer",
+        serde_json::to_value(env)?,
+    )
+    .await
+    .context("mesh/request-offer")?;
+    Ok(serde_json::from_value(resp_value)?)
+}
+
+fn record_inbound_offer(host: &str, r: &RequestOfferReply, label: &str, ttl: i64) -> Result<()> {
+    let mut candidate_addrs: Vec<String> = Vec::new();
+    for a in r.inviter_addrs.iter().map(String::as_str).chain([host]) {
+        let a = a.trim();
+        if !a.is_empty() && !candidate_addrs.iter().any(|c| c == a) {
+            candidate_addrs.push(a.to_owned());
+        }
+    }
+    let conn = db::open_default()?;
+    pdb::insert_pending_offer(
+        &conn,
+        pdb::NewPendingOffer {
+            offer_id: &utils::id::new(),
+            direction: "in",
+            peer_pubkey_fp: &r.inviter_pubkey_fp,
+            peer_hostname: label,
+            peer_addr: host,
+            peer_port: r.inviter_port,
+            code_hash: &r.code_hash,
+            mesh_ca_cert_pem: Some(&r.mesh_ca_cert_pem),
+            inviter_peer_id: Some(&r.inviter_peer_id),
+            mesh_id: Some(&r.mesh_id),
+            ttl_secs: ttl,
+            code_plain: r.code_plain.as_deref(),
+            candidate_addrs: &candidate_addrs,
+        },
+    )?;
+    Ok(())
+}
+
 pub async fn mesh_join_core(
     addr: &str,
     port_override: Option<u16>,
@@ -312,10 +282,6 @@ pub async fn mesh_join_core(
 
     let pki_d = pki_dir();
     let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
-    let joiner_fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
-    let joiner_peer_id = system::host_identity::machine_id().to_owned();
-    let joiner_hostname = system::host_identity::machine_id().to_owned();
-    let joiner_display_name = system::host_identity::display_hostname().to_owned();
 
     let attest_env = utils::pki::sign_envelope(&signing, &serde_json::json!({}))?;
     let inviter_fp = attested_inviter_fp(&host, port, attest_env, ca_pin).await?;
@@ -325,59 +291,10 @@ pub async fn mesh_join_core(
         bail!("inviter at {host}:{port} presented fp {inviter_fp}, expected {expected}");
     }
 
-    #[derive(serde::Serialize)]
-    struct RequestBody<'a> {
-        joiner_peer_id: &'a str,
-        joiner_hostname: &'a str,
-        joiner_pubkey_fp: &'a str,
-        joiner_display_name: &'a str,
-        /// The joiner's mesh LISTEN port. The inviter can't learn it from the
-        /// socket — `peer.port()` there is our ephemeral TCP source port — so
-        /// reporting it is what makes us dialable afterwards.
-        joiner_mesh_port: u16,
-        join_token: &'a str,
-    }
-    let body = RequestBody {
-        joiner_peer_id: &joiner_peer_id,
-        joiner_hostname: &joiner_hostname,
-        joiner_pubkey_fp: &joiner_fp,
-        joiner_display_name: &joiner_display_name,
-        joiner_mesh_port: mesh_port(),
-        join_token: secret,
-    };
+    let joiner_fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
+    let body = RequestOfferBody::for_this_host(joiner_fp, secret);
     let env = utils::pki::sign_envelope(&signing, &body)?;
-
-    let resp_value = dial_bootstrap(
-        &host,
-        port,
-        &inviter_fp,
-        "mesh/request-offer",
-        serde_json::to_value(&env)?,
-    )
-    .await
-    .context("mesh/request-offer")?;
-
-    #[derive(serde::Deserialize)]
-    struct Resp {
-        inviter_pubkey_fp: String,
-        inviter_peer_id: String,
-        inviter_hostname: String,
-        inviter_port: u16,
-        mesh_ca_cert_pem: String,
-        mesh_id: String,
-        code_hash: String,
-        expires_at: i64,
-        #[serde(default)]
-        inviter_display_name: Option<String>,
-        #[serde(default)]
-        code_hint: Option<String>,
-        #[serde(default)]
-        code_plain: Option<String>,
-        #[serde(default)]
-        inviter_addrs: Vec<String>,
-    }
-    let r: Resp = serde_json::from_value(resp_value)?;
-
+    let r = request_offer(&host, port, &inviter_fp, &env).await?;
     if inviter_fp != r.inviter_pubkey_fp {
         bail!(
             "inviter fp mismatch: TLS cert fp {inviter_fp} != signed response fp {} (possible MITM)",
@@ -394,59 +311,27 @@ pub async fn mesh_join_core(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| r.inviter_hostname.clone());
 
-    let conn = db::open_default()?;
-    let offer_id = utils::id::new();
     let ttl = r.expires_at - now_secs();
     if ttl <= 0 {
         bail!("inviter returned an already-expired offer (clock skew between hosts?)");
     }
-    // Candidates for join-confirm: the inviter's self-advertised addresses,
-    // then `host` — the address we just dialed to reach it (by definition
-    // reachable). Deduped, order-preserving; each is tried pinned to the fp.
-    let mut candidate_addrs: Vec<String> = Vec::new();
-    for a in r
-        .inviter_addrs
-        .iter()
-        .map(String::as_str)
-        .chain([host.as_str()])
-    {
-        let a = a.trim();
-        if !a.is_empty() && !candidate_addrs.iter().any(|c| c == a) {
-            candidate_addrs.push(a.to_owned());
-        }
-    }
-    pdb::insert_pending_offer(
-        &conn,
-        &offer_id,
-        "in",
-        &r.inviter_pubkey_fp,
-        &label,
-        &host,
-        r.inviter_port,
-        &r.code_hash,
-        Some(&r.mesh_ca_cert_pem),
-        Some(&r.inviter_peer_id),
-        Some(&r.mesh_id),
-        ttl,
-        r.code_plain.as_deref(),
-        &candidate_addrs,
+    record_inbound_offer(&host, &r, &label, ttl)?;
+
+    writeln!(
+        std::io::stdout().lock(),
+        "✓ requested offer from {label} ({}, fp {})",
+        r.inviter_peer_id,
+        r.inviter_pubkey_fp
     )?;
 
-    println!(
-        "✓ requested offer from {label} ({}, fp {})",
-        r.inviter_peer_id, r.inviter_pubkey_fp
-    );
-
-    // The inviter only embeds `code_plain` after consuming our join token.
     if let Some(code) = r.code_plain.as_deref() {
-        println!("  accepting via offer-embedded code…");
+        writeln!(
+            std::io::stdout().lock(),
+            "  accepting via offer-embedded code…"
+        )?;
         return crate::exec::accept(code).await;
     }
 
-    // No embedded code (legacy/out-of-band inviter). We can't complete the
-    // join in one call — the operator must run `orca mesh accept <code>` with
-    // the code printed on the inviter. Surface that as an error so callers
-    // (CLI + tool) don't mistake a half-finished handshake for success.
     let hint = r
         .code_hint
         .as_deref()
@@ -460,10 +345,6 @@ pub async fn mesh_join_core(
 
 // ── mesh offer (manual: push to a specific address) ───────────────────────────
 
-/// Outcome of resolving a user-typed `host[:port]` to a known discovery row.
-/// Manual offers need the joiner's pubkey fp for the pinned bootstrap dial;
-/// we read it from the mDNS-populated discovery table rather than asking the
-/// user to copy-paste a fp.
 #[derive(Debug)]
 pub enum OfferTargetResolution {
     Match(Box<pdb::DiscoveryRow>),
@@ -473,11 +354,6 @@ pub enum OfferTargetResolution {
     Ambiguous(Vec<pdb::DiscoveryRow>),
 }
 
-/// Pure resolver: given the typed `host[:port]` (already parsed via
-/// `utils::pki::parse_peer_addr`) and the current discovery rows, find the
-/// single row that matches by `addr` or `hostname`. Port narrows when
-/// the user supplied an explicit one — without an explicit port the
-/// `default_port_used` flag tells us to ignore port mismatches.
 #[must_use]
 pub fn resolve_offer_target(
     rows: &[pdb::DiscoveryRow],
@@ -487,22 +363,19 @@ pub fn resolve_offer_target(
 ) -> OfferTargetResolution {
     let host_matches = |r: &pdb::DiscoveryRow| r.addr == host || r.hostname == host;
     let port_matches = |r: &pdb::DiscoveryRow| default_port_used || r.port == port;
-    let hits: Vec<pdb::DiscoveryRow> = rows
+    let mut hits: Vec<pdb::DiscoveryRow> = rows
         .iter()
         .filter(|r| host_matches(r) && port_matches(r))
         .cloned()
         .collect();
-    match hits.len() {
-        0 => OfferTargetResolution::NoMatch,
-        1 => OfferTargetResolution::Match(Box::new(hits.into_iter().next().unwrap())),
-        _ => OfferTargetResolution::Ambiguous(hits),
+    if hits.len() > 1 {
+        return OfferTargetResolution::Ambiguous(hits);
     }
+    hits.pop().map_or(OfferTargetResolution::NoMatch, |hit| {
+        OfferTargetResolution::Match(Box::new(hit))
+    })
 }
 
-/// Pure I/O side of pairing-as-inviter: discovery lookup → mint code → insert
-/// outbound offer → push to joiner. Returns the resolved target + code so
-/// callers (`cmd_mesh_offer`, `cmd_mesh_pair`) can choose to print and exit or
-/// poll for completion.
 pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String)> {
     let default_port_used = !addr.contains(':');
     let (host, port) = utils::pki::parse_peer_addr(addr, mesh_port())?;
@@ -551,24 +424,25 @@ pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String
     let offer_id = utils::id::new();
     pdb::insert_pending_offer(
         &conn,
-        &offer_id,
-        "out",
-        &target.pubkey_fp,
-        &target.hostname,
-        &target.addr,
-        target.port,
-        &code_hash,
-        None,
-        None,
-        None,
-        crate::scheduler::OFFER_TTL_SECS,
-        None,
-        &[], // outbound offer: the joiner dials us, not the reverse
+        pdb::NewPendingOffer {
+            offer_id: &offer_id,
+            direction: "out",
+            peer_pubkey_fp: &target.pubkey_fp,
+            peer_hostname: &target.hostname,
+            peer_addr: &target.addr,
+            peer_port: target.port,
+            code_hash: &code_hash,
+            mesh_ca_cert_pem: None,
+            inviter_peer_id: None,
+            mesh_id: None,
+            ttl_secs: crate::scheduler::OFFER_TTL_SECS,
+            code_plain: None,
+            candidate_addrs: &[],
+        },
     )?;
     drop(conn);
 
     crate::scheduler::push_offer(
-        &target.hostname,
         &target.addr,
         target.port,
         &target.pubkey_fp,
@@ -581,39 +455,39 @@ pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String
     Ok((target, code))
 }
 
-pub async fn cmd_mesh_offer(addr: &str) -> Result<()> {
-    let (target, code) = push_pairing_offer(addr).await?;
-    println!(
+fn say_offered(target: &pdb::DiscoveryRow, code: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
         "✓ offered mesh membership to {} ({}:{})",
         target.hostname, target.addr, target.port
-    );
-    println!("  pairing code: {code}");
-    println!(
+    )?;
+    writeln!(out, "  pairing code: {code}")
+}
+
+pub async fn cmd_mesh_offer(addr: &str) -> Result<()> {
+    let (target, code) = push_pairing_offer(addr).await?;
+    say_offered(&target, &code)?;
+    writeln!(
+        std::io::stdout().lock(),
         "  the joiner has {}s to run `orca mesh accept {code}`",
         crate::scheduler::OFFER_TTL_SECS
-    );
+    )?;
     Ok(())
 }
 
-/// One-shot pairing flow for the inviter: push the offer, print the code, then
-/// poll `mesh_peers` for the joiner's row to appear (which only happens after
-/// the joiner runs `orca mesh accept <code>` or the orca web UI accepts it).
-/// Exits as soon as the peer lands or the offer's TTL elapses.
 pub async fn cmd_mesh_pair(addr: &str) -> Result<()> {
     let (target, code) = push_pairing_offer(addr).await?;
-    println!(
-        "✓ offered mesh membership to {} ({}:{})",
-        target.hostname, target.addr, target.port
-    );
-    println!("  pairing code: {code}");
-    println!(
+    say_offered(&target, &code)?;
+    writeln!(
+        std::io::stdout().lock(),
         "  waiting up to {}s for the joiner to accept (`orca mesh accept {code}` on the other host, \
          or paste the code into the Orca UI)…",
         crate::scheduler::OFFER_TTL_SECS
-    );
+    )?;
 
-    let deadline =
-        std::time::Instant::now() + Duration::from_secs(crate::scheduler::OFFER_TTL_SECS as u64);
+    let deadline = std::time::Instant::now()
+        + Duration::from_secs(crate::scheduler::OFFER_TTL_SECS.unsigned_abs());
     loop {
         if std::time::Instant::now() >= deadline {
             bail!(
@@ -634,10 +508,14 @@ pub async fn cmd_mesh_pair(addr: &str) -> Result<()> {
             .iter()
             .find(|p| p.pubkey_fp.as_deref() == Some(target.pubkey_fp.as_str()))
         {
-            println!(
+            writeln!(
+                std::io::stdout().lock(),
                 "✓ paired with {} ({}, {}:{})",
-                p.peer_hostname, p.peer_id, p.peer_addr, p.peer_port
-            );
+                p.peer_hostname,
+                p.peer_id,
+                p.peer_addr,
+                p.peer_port
+            )?;
             return Ok(());
         }
     }
@@ -649,26 +527,33 @@ pub fn cmd_mesh_list() -> Result<()> {
     let conn = db::open_default()?;
     let peers = pdb::list_peers(&conn)?;
     if peers.is_empty() {
-        println!("(no mesh peers — run `orca mesh discover` to see what's on the LAN)");
+        writeln!(
+            std::io::stdout().lock(),
+            "(no mesh peers — run `orca mesh discover` to see what's on the LAN)"
+        )?;
         return Ok(());
     }
-    println!(
+    writeln!(
+        std::io::stdout().lock(),
         "{:<28} {:<16} {:<22} status",
-        "peer_id", "hostname", "addr:port"
-    );
+        "peer_id",
+        "hostname",
+        "addr:port"
+    )?;
     for p in peers {
         let status = if p.departed_at.is_some() {
             "DEPARTED"
         } else {
             "active"
         };
-        println!(
+        writeln!(
+            std::io::stdout().lock(),
             "{:<28} {:<16} {:<22} {}",
             p.peer_id,
             p.peer_hostname,
             format!("{}:{}", p.peer_addr, p.peer_port),
             status
-        );
+        )?;
     }
     Ok(())
 }
@@ -708,7 +593,10 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
         return Ok(());
     }
     if !db::pool::with_pooled_or_open(db::mesh::get_secure)? {
-        println!("  not pushing the CA key: this member is insecure");
+        writeln!(
+            std::io::stdout().lock(),
+            "  not pushing the CA key: this member is insecure"
+        )?;
         return Ok(());
     }
     anyhow::ensure!(
@@ -735,10 +623,12 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
     crate::clock_skew::with_clock_retry(&peer.peer_id, |now| {
         let params = crate::exec::ca_push_auth(
             &payload.key_pem,
-            "mesh/push-ca-key",
-            &peer.peer_id,
-            system::host_identity::machine_id(),
-            &payload,
+            &crate::exec::CaPush {
+                method: "mesh/push-ca-key",
+                receiver: &peer.peer_id,
+                sender: system::host_identity::machine_id(),
+                payload: &payload,
+            },
             now,
         )
         .and_then(|auth| {
@@ -759,7 +649,11 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
         }
     })
     .await?;
-    println!("✓ pushed CA key to {}", peer.peer_id);
+    writeln!(
+        std::io::stdout().lock(),
+        "✓ pushed CA key to {}",
+        peer.peer_id
+    )?;
     Ok(())
 }
 
@@ -768,7 +662,10 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
 pub fn cmd_mesh_cert_status() -> Result<()> {
     let pki_d = pki_dir();
     if !utils::pki::mesh_ca_cert_path(&pki_d).exists() {
-        println!("(not a mesh member — no mesh certs to report)");
+        writeln!(
+            std::io::stdout().lock(),
+            "(not a mesh member — no mesh certs to report)"
+        )?;
         return Ok(());
     }
     let ca_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?;
@@ -776,30 +673,36 @@ pub fn cmd_mesh_cert_status() -> Result<()> {
     let client_pem = std::fs::read_to_string(utils::pki::mesh_client_cert_path(&pki_d)).ok();
     let bootstrap_pem = std::fs::read_to_string(utils::pki::bootstrap_cert_path(&pki_d)).ok();
 
-    println!("{:<22} {:>14}  rotation", "cert", "days remaining");
+    writeln!(
+        std::io::stdout().lock(),
+        "{:<22} {:>14}  rotation",
+        "cert",
+        "days remaining"
+    )?;
     print_cert_row(
         "mesh CA",
         &ca_pem,
         utils::pki::PEER_REFRESH_THRESHOLD_DAYS * 6,
-    );
+    )?;
     if let Some(p) = server_pem {
-        print_cert_row("mesh server", &p, utils::pki::PEER_REFRESH_THRESHOLD_DAYS);
+        print_cert_row("mesh server", &p, utils::pki::PEER_REFRESH_THRESHOLD_DAYS)?;
     }
     if let Some(p) = client_pem {
-        print_cert_row("mesh client", &p, utils::pki::PEER_REFRESH_THRESHOLD_DAYS);
+        print_cert_row("mesh client", &p, utils::pki::PEER_REFRESH_THRESHOLD_DAYS)?;
     }
     if let Some(p) = bootstrap_pem {
         // Bootstrap is long-lived; no auto-rotation. Show ample threshold.
-        print_cert_row("bootstrap TLS", &p, 30);
+        print_cert_row("bootstrap TLS", &p, 30)?;
     }
-    println!(
+    writeln!(
+        std::io::stdout().lock(),
         "\nLeaf certs auto-rotate when days remaining ≤ {} (daily check).",
         utils::pki::PEER_REFRESH_THRESHOLD_DAYS
-    );
+    )?;
     Ok(())
 }
 
-fn print_cert_row(label: &str, pem: &str, threshold_days: i64) {
+fn print_cert_row(label: &str, pem: &str, threshold_days: i64) -> Result<()> {
     match utils::pki::cert_days_remaining(pem) {
         Ok(days) => {
             let status = if days <= 0 {
@@ -809,10 +712,15 @@ fn print_cert_row(label: &str, pem: &str, threshold_days: i64) {
             } else {
                 "ok"
             };
-            println!("{label:<22} {days:>14}  {status}");
+            writeln!(std::io::stdout().lock(), "{label:<22} {days:>14}  {status}")?;
         }
-        Err(e) => println!("{label:<22} {:>14}  parse-error: {e}", "?"),
+        Err(e) => writeln!(
+            std::io::stdout().lock(),
+            "{label:<22} {:>14}  parse-error: {e}",
+            "?"
+        )?,
     }
+    Ok(())
 }
 
 // ── mesh ca-rotate ────────────────────────────────────────────────────────────
@@ -828,91 +736,117 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
         "this host does not have the mesh CA key — cannot rotate"
     );
 
-    let conn = db::open_default()?;
-    crate::trust_registry::ensure_self_registered(
-        &conn,
-        &pki_d,
-        system::host_identity::machine_id(),
-    )?;
-    let candidates: Vec<pdb::PeerRow> = pdb::list_peers(&conn)?
-        .into_iter()
-        .filter(|p| p.departed_at.is_none())
-        .collect();
+    let candidates = db::pool::with_pooled_or_open(|conn| {
+        crate::trust_registry::ensure_self_registered(
+            conn,
+            &pki_d,
+            system::host_identity::machine_id(),
+        )?;
+        let live: Vec<pdb::PeerRow> = pdb::list_peers(conn)?
+            .into_iter()
+            .filter(|p| p.departed_at.is_none())
+            .collect();
+        Ok(ca_rotation_candidates(conn, &pki_d, live))
+    })?;
     let old_cert = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?;
-    let recipients = ca_state_recipients(&conn, &pki_d, candidates, |p| {
-        let (p, cert) = (p.clone(), old_cert.clone());
-        async move { peer_holds_ca(&p, &cert).await.unwrap_or(false) }
-    })
-    .await;
+    let mut proofs = Vec::with_capacity(candidates.len());
+    for p in candidates {
+        let proved = peer_holds_ca(&p, &old_cert).await.unwrap_or(false);
+        proofs.push((p, proved));
+    }
 
-    utils::pki::rotate_mesh_ca(&pki_d)?;
-    crate::trust_registry::resign_all(&conn, &pki_d)?;
     let expires_at = now_secs() + overlap_days * 86_400;
+    let recipients = db::pool::with_pooled_or_open(|conn| {
+        let recipients = ca_state_recipients(conn, &pki_d, proofs);
+        utils::pki::rotate_mesh_ca(&pki_d)?;
+        crate::trust_registry::resign_all(conn, &pki_d)?;
+        pdb::set_ca_previous_expires_at(conn, Some(expires_at))?;
+        Ok(recipients)
+    })?;
 
-    pdb::set_ca_previous_expires_at(&conn, Some(expires_at))?;
-
-    // Reissue our own peer certs immediately under the new CA so we present
-    // current-CA-signed material to peers as soon as possible.
-    // CN is the stable machine_id (see mesh accept).
     let host = system::host_identity::machine_id().to_owned();
     utils::pki::reissue_mesh_server_cert(&pki_d, &host)?;
     utils::pki::reissue_mesh_client_cert(&pki_d, &host)?;
 
-    println!("✓ rotated mesh CA");
-    println!(
+    writeln!(std::io::stdout().lock(), "✓ rotated mesh CA")?;
+    writeln!(
+        std::io::stdout().lock(),
         "  previous CA stays trusted until {} ({}d overlap)",
         utils::time::Timestamp::from_unix_seconds(expires_at)
             .map_or_else(|| expires_at.to_string(), |d| d.to_rfc3339()),
         overlap_days
-    );
+    )?;
 
-    if !db::mesh::get_secure(&conn)? {
-        println!("  not replicating CA state: this member is insecure");
+    if !db::pool::with_pooled_or_open(db::mesh::get_secure)? {
+        writeln!(
+            std::io::stdout().lock(),
+            "  not replicating CA state: this member is insecure"
+        )?;
         return Ok(());
     }
-    let prev_key = std::fs::read_to_string(utils::pki::mesh_ca_previous_key_path(&pki_d))?;
+    replicate_ca_state(&pki_d, recipients, expires_at).await?;
+    writeln!(
+        std::io::stdout().lock(),
+        "Peer leaf certs auto-refresh on their next rotation tick (≤7d threshold)."
+    )?;
+    Ok(())
+}
+
+async fn replicate_ca_state(
+    pki_d: &std::path::Path,
+    recipients: Vec<pdb::PeerRow>,
+    expires_at: i64,
+) -> Result<()> {
+    let prev_key = std::fs::read_to_string(utils::pki::mesh_ca_previous_key_path(pki_d))?;
     let payload = crate::listener::CaStatePayload {
-        current_cert_pem: std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?,
-        current_key_pem: std::fs::read_to_string(utils::pki::mesh_ca_key_path(&pki_d))?,
+        current_cert_pem: std::fs::read_to_string(utils::pki::mesh_ca_cert_path(pki_d))?,
+        current_key_pem: std::fs::read_to_string(utils::pki::mesh_ca_key_path(pki_d))?,
         previous_cert_pem: Some(std::fs::read_to_string(
-            utils::pki::mesh_ca_previous_cert_path(&pki_d),
+            utils::pki::mesh_ca_previous_cert_path(pki_d),
         )?),
         previous_key_pem: Some(prev_key.clone()),
         previous_expires_at: Some(expires_at),
     };
     for p in recipients {
         match push_ca_state(&p, &payload, &prev_key).await {
-            Ok(()) => println!("  ✓ replicated CA state to {}", p.peer_id),
-            Err(e) => println!("  ! could not replicate to {} ({e})", p.peer_id),
+            Ok(()) => writeln!(
+                std::io::stdout().lock(),
+                "  ✓ replicated CA state to {}",
+                p.peer_id
+            )?,
+            Err(e) => writeln!(
+                std::io::stdout().lock(),
+                "  ! could not replicate to {} ({e})",
+                p.peer_id
+            )?,
         }
     }
-    println!("Peer leaf certs auto-refresh on their next rotation tick (≤7d threshold).");
     Ok(())
 }
 
-/// Members that receive rotated CA state: on the secure registry, not
-/// revoked, and proving now that they hold the outgoing CA key.
-async fn ca_state_recipients<F, Fut>(
+fn ca_rotation_candidates(
     conn: &rusqlite::Connection,
     pki: &std::path::Path,
     peers: Vec<pdb::PeerRow>,
-    mut proves_holder: F,
-) -> Vec<pdb::PeerRow>
-where
-    F: FnMut(&pdb::PeerRow) -> Fut,
-    Fut: Future<Output = bool>,
-{
-    let mut out = Vec::new();
-    for p in peers {
-        if !crate::trust_registry::is_registered_secure(conn, pki, &p.peer_id) {
-            continue;
-        }
-        let proved = proves_holder(&p).await;
-        if crate::trust_registry::may_receive_ca_material(conn, pki, &p.peer_id, proved) {
-            out.push(p);
-        }
-    }
-    out
+) -> Vec<pdb::PeerRow> {
+    peers
+        .into_iter()
+        .filter(|p| crate::trust_registry::is_registered_secure(conn, pki, &p.peer_id))
+        .collect()
+}
+
+fn ca_state_recipients(
+    conn: &rusqlite::Connection,
+    pki: &std::path::Path,
+    proofs: Vec<(pdb::PeerRow, bool)>,
+) -> Vec<pdb::PeerRow> {
+    proofs
+        .into_iter()
+        .filter(|(p, proved)| {
+            crate::trust_registry::may_receive_ca_material(conn, pki, &p.peer_id, *proved)
+        })
+        .map(|(p, _)| p)
+        .collect()
 }
 
 async fn push_ca_state(
@@ -923,10 +857,12 @@ async fn push_ca_state(
     crate::clock_skew::with_clock_retry(&peer.peer_id, |now| {
         let params = crate::exec::ca_push_auth(
             signer_key_pem,
-            "mesh/push-ca-state",
-            &peer.peer_id,
-            system::host_identity::machine_id(),
-            payload,
+            &crate::exec::CaPush {
+                method: "mesh/push-ca-state",
+                receiver: &peer.peer_id,
+                sender: system::host_identity::machine_id(),
+                payload,
+            },
             now,
         )
         .and_then(|auth| {
@@ -952,7 +888,14 @@ async fn push_ca_state(
 
 // ── mesh leave ────────────────────────────────────────────────────────────────
 
-pub async fn cmd_mesh_leave(wipe_secrets: bool, wipe_all: bool) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaveWipe {
+    Membership,
+    Secrets,
+    All,
+}
+
+pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
     let conn = db::open_default()?;
     let peers = pdb::list_peers(&conn)?;
 
@@ -970,7 +913,11 @@ pub async fn cmd_mesh_leave(wipe_secrets: bool, wipe_all: bool) -> Result<()> {
         )
         .await
         {
-            println!("  warning: could not notify {} ({e})", p.peer_id);
+            writeln!(
+                std::io::stdout().lock(),
+                "  warning: could not notify {} ({e})",
+                p.peer_id
+            )?;
         }
     }
 
@@ -978,20 +925,23 @@ pub async fn cmd_mesh_leave(wipe_secrets: bool, wipe_all: bool) -> Result<()> {
     pdb::wipe_mesh_membership(&conn)?;
 
     // Optional secret/data wipes.
-    if wipe_secrets || wipe_all {
+    if wipe != LeaveWipe::Membership {
         conn.execute("DELETE FROM secrets", [])?;
-        println!("✓ wiped secrets table");
+        writeln!(std::io::stdout().lock(), "✓ wiped secrets table")?;
     }
-    if wipe_all {
+    if wipe == LeaveWipe::All {
         for tbl in [
             "plugin_data",
             "plugin_credentials",
             "oauth_tokens",
             "profile_credentials",
         ] {
-            _ = conn.execute(&format!("DELETE FROM {tbl}"), []);
+            drop(conn.execute(&format!("DELETE FROM {tbl}"), []));
         }
-        println!("✓ wiped plugin_data, plugin_credentials, oauth_tokens, profile_credentials");
+        writeln!(
+            std::io::stdout().lock(),
+            "✓ wiped plugin_data, plugin_credentials, oauth_tokens, profile_credentials"
+        )?;
     }
 
     // Remove mesh PKI material. Bootstrap key stays (host identity persists
@@ -999,11 +949,18 @@ pub async fn cmd_mesh_leave(wipe_secrets: bool, wipe_all: bool) -> Result<()> {
     let pki_d = pki_dir();
     let mesh = utils::pki::mesh_dir(&pki_d);
     if mesh.exists() {
-        _ = std::fs::remove_dir_all(&mesh);
-        println!("✓ removed mesh PKI material at {}", mesh.display());
+        drop(std::fs::remove_dir_all(&mesh));
+        writeln!(
+            std::io::stdout().lock(),
+            "✓ removed mesh PKI material at {}",
+            mesh.display()
+        )?;
     }
 
-    println!("✓ left the mesh. This host can re-join via auto-discovery.");
+    writeln!(
+        std::io::stdout().lock(),
+        "✓ left the mesh. This host can re-join via auto-discovery."
+    )?;
     Ok(())
 }
 
@@ -1167,8 +1124,10 @@ async fn attested_inviter_fp(
     ca_pin: &str,
 ) -> Result<String> {
     let captured: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
-    let verifier =
-        utils::pki::ca_pinned_capturing_bootstrap_verifier(captured.clone(), ca_pin.to_owned());
+    let verifier = utils::pki::ca_pinned_capturing_bootstrap_verifier(
+        Arc::clone(&captured),
+        ca_pin.to_owned(),
+    );
     let value = dial_bootstrap_with(
         host,
         port,
@@ -1247,9 +1206,8 @@ async fn dial_bootstrap_with(
 
 fn parse_resp(raw: &[u8]) -> Result<serde_json::Value> {
     let msg: Message = serde_json::from_slice(raw)?;
-    let resp: Response = match msg {
-        Message::Response(r) => r,
-        _ => bail!("unexpected message type"),
+    let Message::Response(resp) = msg else {
+        bail!("unexpected message type");
     };
     if let Some(err) = resp.error {
         bail!("peer returned error: {}", err.message);
@@ -1260,6 +1218,7 @@ fn parse_resp(raw: &[u8]) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utils::jsonrpc::Response;
 
     fn mk_offer(expires_at: i64) -> pdb::PendingOffer {
         pdb::PendingOffer {
@@ -1321,11 +1280,11 @@ mod tests {
             mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
             mk_disc("10.0.0.5", "host-g", 12003, "fp2"),
         ];
-        let got = resolve_offer_target(&rows, "host-g", 12002, /* default */ true);
-        match got {
-            OfferTargetResolution::Ambiguous(hits) => assert_eq!(hits.len(), 2),
-            other => panic!("expected Ambiguous, got {other:?}"),
-        }
+        let resolved = resolve_offer_target(&rows, "host-g", 12002, true);
+        let OfferTargetResolution::Ambiguous(hits) = &resolved else {
+            panic!("expected Ambiguous, got {resolved:?}");
+        };
+        assert_eq!(hits.len(), 2);
     }
 
     #[test]
@@ -1391,14 +1350,13 @@ mod tests {
         // The boxed offer must round-trip untouched so `cmd_mesh_accept` can
         // dial the peer it names.
         let o = mk_offer(5_000);
-        match classify_accept_lookup(Some(o), 1_000) {
-            AcceptLookup::Active(p) => {
-                assert_eq!(p.peer_addr, "10.0.0.1");
-                assert_eq!(p.peer_port, 12002);
-                assert_eq!(p.peer_hostname, "host-g");
-            }
-            other => panic!("expected Active, got {other:?}"),
-        }
+        let resolved = classify_accept_lookup(Some(o), 1_000);
+        let AcceptLookup::Active(p) = &resolved else {
+            panic!("expected Active, got {resolved:?}");
+        };
+        assert_eq!(p.peer_addr, "10.0.0.1");
+        assert_eq!(p.peer_port, 12002);
+        assert_eq!(p.peer_hostname, "host-g");
     }
 
     // ── resolve_offer_target additional cases ────────────────────────────────
@@ -1593,10 +1551,11 @@ mod tests {
             mk_disc("10.0.0.5", "host-g", 12003, "fp2"),
             mk_disc("10.0.0.5", "host-g", 12004, "fp3"),
         ];
-        match resolve_offer_target(&rows, "host-g", 0, true) {
-            OfferTargetResolution::Ambiguous(hits) => assert_eq!(hits.len(), 3),
-            other => panic!("expected Ambiguous, got {other:?}"),
-        }
+        let resolved = resolve_offer_target(&rows, "host-g", 0, true);
+        let OfferTargetResolution::Ambiguous(hits) = &resolved else {
+            panic!("expected Ambiguous, got {resolved:?}");
+        };
+        assert_eq!(hits.len(), 3);
     }
 
     #[test]
@@ -1619,10 +1578,11 @@ mod tests {
             mk_disc("shared", "host-g", 12002, "fp1"),
             mk_disc("10.0.0.9", "shared", 12002, "fp2"),
         ];
-        match resolve_offer_target(&rows, "shared", 0, true) {
-            OfferTargetResolution::Ambiguous(hits) => assert_eq!(hits.len(), 2),
-            other => panic!("expected Ambiguous, got {other:?}"),
-        }
+        let resolved = resolve_offer_target(&rows, "shared", 0, true);
+        let OfferTargetResolution::Ambiguous(hits) = &resolved else {
+            panic!("expected Ambiguous, got {resolved:?}");
+        };
+        assert_eq!(hits.len(), 2);
     }
 
     #[test]
@@ -1652,10 +1612,11 @@ mod tests {
     #[test]
     fn classify_active_far_in_future_preserves_ttl_fields() {
         let o = mk_offer(i64::MAX);
-        match classify_accept_lookup(Some(o), 1_000) {
-            AcceptLookup::Active(p) => assert_eq!(p.expires_at, i64::MAX),
-            other => panic!("expected Active, got {other:?}"),
-        }
+        let resolved = classify_accept_lookup(Some(o), 1_000);
+        let AcceptLookup::Active(p) = &resolved else {
+            panic!("expected Active, got {resolved:?}");
+        };
+        assert_eq!(p.expires_at, i64::MAX);
     }
 
     #[test]
@@ -1675,14 +1636,13 @@ mod tests {
 
     #[test]
     fn print_cert_row_handles_unparseable_pem_without_panicking() {
-        // The `Err` arm of `cert_days_remaining` must be handled gracefully:
-        // the row is printed as a parse-error rather than propagating/panicking.
         print_cert_row(
             "junk",
             "-----BEGIN CERTIFICATE-----\nnotbase64\n-----END CERTIFICATE-----",
             7,
-        );
-        print_cert_row("empty", "", utils::pki::PEER_REFRESH_THRESHOLD_DAYS);
+        )
+        .unwrap();
+        print_cert_row("empty", "", utils::pki::PEER_REFRESH_THRESHOLD_DAYS).unwrap();
     }
 
     // ── DB-backed CLI command handlers ────────────────────────────────────────
@@ -1705,13 +1665,15 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::upsert_discovery(
                 &conn,
-                "fp-1",
-                None,
-                "host-x",
-                "10.0.0.7",
-                12002,
-                "unclaimed",
-                true,
+                pdb::DiscoveredPeer {
+                    pubkey_fp: "fp-1",
+                    peer_id: None,
+                    hostname: "host-x",
+                    addr: "10.0.0.7",
+                    port: 12002,
+                    state: "unclaimed",
+                    can_invite: true,
+                },
             )
             .unwrap();
             drop(conn);
@@ -1733,19 +1695,21 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::insert_pending_offer(
                 &conn,
-                "offer-in",
-                "in",
-                "fp-in",
-                "host-in",
-                "10.0.0.8",
-                12002,
-                "hash-in",
-                None,
-                Some("inviter-1"),
-                Some("mesh-1"),
-                3600,
-                None,
-                &[],
+                pdb::NewPendingOffer {
+                    offer_id: "offer-in",
+                    direction: "in",
+                    peer_pubkey_fp: "fp-in",
+                    peer_hostname: "host-in",
+                    peer_addr: "10.0.0.8",
+                    peer_port: 12002,
+                    code_hash: "hash-in",
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: Some("inviter-1"),
+                    mesh_id: Some("mesh-1"),
+                    ttl_secs: 3600,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
             )
             .unwrap();
             drop(conn);
@@ -1768,15 +1732,28 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
                 &conn,
-                &active,
-                "host-a",
-                "10.0.0.1",
-                12002,
+                pdb::PeerEndpoint {
+                    peer_id: &active,
+                    hostname: "host-a",
+                    addr: "10.0.0.1",
+                    port: 12002,
+                },
                 Some("fp"),
                 "ca",
             )
             .unwrap();
-            pdb::upsert_peer(&conn, &gone, "host-b", "10.0.0.2", 12002, Some("fp2"), "ca").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &gone,
+                    hostname: "host-b",
+                    addr: "10.0.0.2",
+                    port: 12002,
+                },
+                Some("fp2"),
+                "ca",
+            )
+            .unwrap();
             pdb::mark_peer_departed(&conn, &gone).unwrap();
             drop(conn);
             // Populated branch, exercising both the "active" and "DEPARTED"
@@ -1815,19 +1792,21 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::insert_pending_offer(
                 &conn,
-                "offer-expired",
-                "in",
-                "fp-in",
-                "host-in",
-                "10.0.0.8",
-                12002,
-                &pdb::hash_code(code),
-                None,
-                Some("inviter-1"),
-                Some("mesh-1"),
-                -100, // ttl: expires_at = now - 100 → already expired
-                None,
-                &[],
+                pdb::NewPendingOffer {
+                    offer_id: "offer-expired",
+                    direction: "in",
+                    peer_pubkey_fp: "fp-in",
+                    peer_hostname: "host-in",
+                    peer_addr: "10.0.0.8",
+                    peer_port: 12002,
+                    code_hash: &pdb::hash_code(code),
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: Some("inviter-1"),
+                    mesh_id: Some("mesh-1"),
+                    ttl_secs: -100,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
             )
             .unwrap();
             drop(conn);
@@ -1862,7 +1841,18 @@ mod tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let conn = db::open_default().unwrap();
             let pid = utils::id::new();
-            pdb::upsert_peer(&conn, &pid, "host-a", "10.0.0.1", 12002, Some("fp"), "ca").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &pid,
+                    hostname: "host-a",
+                    addr: "10.0.0.1",
+                    port: 12002,
+                },
+                Some("fp"),
+                "ca",
+            )
+            .unwrap();
             pdb::mark_peer_departed(&conn, &pid).unwrap();
             pdb::set_mesh_id(&conn, "mesh-xyz").unwrap();
             // Insert a secret that must survive when no wipe flag is passed.
@@ -1873,7 +1863,7 @@ mod tests {
             .unwrap();
             drop(conn);
 
-            cmd_mesh_leave(false, false).await.unwrap();
+            cmd_mesh_leave(LeaveWipe::Membership).await.unwrap();
 
             let conn = db::open_default().unwrap();
             // Membership state is gone…
@@ -1905,7 +1895,7 @@ mod tests {
             drop(conn);
 
             // No peers → the best-effort notify loop is skipped entirely.
-            cmd_mesh_leave(false, true).await.unwrap();
+            cmd_mesh_leave(LeaveWipe::All).await.unwrap();
 
             let conn = db::open_default().unwrap();
             let n: i64 = conn
@@ -1965,19 +1955,21 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::insert_pending_offer(
                 &conn,
-                "offer-live",
-                "in",
-                "fp-in",
-                "host-in",
-                "10.0.0.8",
-                12002,
-                &pdb::hash_code(code),
-                None, // mesh_ca_cert_pem: absent → the error path under test
-                Some("inviter-1"),
-                Some("mesh-1"),
-                3600, // positive ttl → classifies Active
-                None,
-                &[],
+                pdb::NewPendingOffer {
+                    offer_id: "offer-live",
+                    direction: "in",
+                    peer_pubkey_fp: "fp-in",
+                    peer_hostname: "host-in",
+                    peer_addr: "10.0.0.8",
+                    peer_port: 12002,
+                    code_hash: &pdb::hash_code(code),
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: Some("inviter-1"),
+                    mesh_id: Some("mesh-1"),
+                    ttl_secs: 3600,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
             )
             .unwrap();
             drop(conn);
@@ -2052,7 +2044,7 @@ mod tests {
             drop(conn);
 
             // wipe_secrets=true, wipe_all=false → secrets cleared, plugin_data kept.
-            cmd_mesh_leave(true, false).await.unwrap();
+            cmd_mesh_leave(LeaveWipe::Secrets).await.unwrap();
 
             let conn = db::open_default().unwrap();
             let secrets: i64 = conn
@@ -2150,7 +2142,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = frames.clone();
+        let seen = Arc::clone(&frames);
         tokio::spawn(async move {
             loop {
                 let Ok((tcp, _)) = listener.accept().await else {
@@ -2396,8 +2388,8 @@ mod tests {
         drop(frames);
     }
 
-    #[tokio::test]
-    async fn a_demoted_holder_that_kept_its_key_is_excluded_from_rotation() {
+    #[test]
+    fn a_demoted_holder_that_kept_its_key_is_excluded_from_rotation() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path().join("pki");
         utils::pki::init_mesh_ca(&pki, "holder").unwrap();
@@ -2416,17 +2408,11 @@ mod tests {
         crate::trust_registry::grant(&conn, &pki, &kept).unwrap();
         crate::trust_registry::grant(&conn, &pki, &demoted).unwrap();
         crate::trust_registry::revoke(&conn, &pki, &demoted).unwrap();
-        let mut asked = Vec::new();
-        let recipients = ca_state_recipients(
-            &conn,
-            &pki,
-            vec![row(&kept), row(&demoted), row(&never)],
-            |p| {
-                asked.push(p.peer_id.clone());
-                async { true }
-            },
-        )
-        .await;
+        let candidates =
+            ca_rotation_candidates(&conn, &pki, vec![row(&kept), row(&demoted), row(&never)]);
+        let asked: Vec<String> = candidates.iter().map(|p| p.peer_id.clone()).collect();
+        let proofs = candidates.into_iter().map(|p| (p, true)).collect();
+        let recipients = ca_state_recipients(&conn, &pki, proofs);
         let ids: Vec<String> = recipients.into_iter().map(|p| p.peer_id).collect();
         assert_eq!(ids, vec![kept.clone()]);
         assert_eq!(asked, vec![kept]);
@@ -2445,10 +2431,12 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
                 &conn,
-                &utils::id::new(),
-                "old",
-                "10.0.0.9",
-                1,
+                pdb::PeerEndpoint {
+                    peer_id: &utils::id::new(),
+                    hostname: "old",
+                    addr: "10.0.0.9",
+                    port: 1,
+                },
                 Some("fp"),
                 "",
             )

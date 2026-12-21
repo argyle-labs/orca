@@ -1,25 +1,7 @@
-//! Process-global handle for in-process tool dispatch from the mesh relay.
-//!
-//! Was: mesh/exec POSTed back to `https://127.0.0.1:12000/api/v1/<name>`
-//! using the loopback admin token. That impersonated `role=admin` for every
-//! peer-relayed call (M4 in the v1 hardening punch list). Now: the daemon
-//! installs the shared `ToolCtx` here at startup, and `handle_exec`
-//! dispatches directly via the free-fn `dispatch::dispatch` — no HTTP
-//! hop, no token impersonation. The dispatchers walk the `inventory` slice
-//! directly, so there's no registry to ship through this handle.
-//!
-//! Authorization flows through `crate::mesh::listener::authorize_exec`. It enforces
-//! the `REMOTE_OK` allowlist and (until per-user identity is wired over
-//! mesh/exec) refuses any tool with a non-`"any"` required role. The target
-//! model is per-user role checks against a mesh-replicated identity registry,
-//! not per-peer trust: mTLS proves who is on the wire, but admin delegation
-//! is a property of the invoking user, not the relaying peer.
-//!
-//! `serde_json::Value` is unavoidable here: `dispatch::dispatch` is the
-//! heterogeneous-tool entry point and takes/returns opaque JSON by contract.
-//! Callers serialize the typed Args before this hop and deserialize the typed
-//! Output immediately after, so opaque JSON never escapes the wire boundary.
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "relayed mesh/exec calls enter the type-erased tool dispatcher as raw JSON"
+)]
 
 use anyhow::Result;
 use contract::ToolCtx;
@@ -32,19 +14,14 @@ static CTX: Mutex<Option<Arc<ToolCtx>>> = Mutex::new(None);
 /// dispatch directly. Same `Arc` the axum router uses, so all surfaces
 /// share one set of service handles. Idempotent.
 pub fn install(ctx: Arc<ToolCtx>) {
-    let mut guard = CTX.lock().expect("mesh dispatcher mutex poisoned");
+    let mut guard = CTX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.is_none() {
         *guard = Some(ctx);
     }
 }
 
-/// Dispatch a tool through the shared inventory, returning its structured
-/// JSON output. Returns `Err` when the dispatcher has not been installed yet
-/// (daemon not fully started) or when the tool itself errors.
-///
-/// `caller` is the user `listener::authorize_role_gated` re-resolved from a
-/// verified caller token, or `None`. It is the only identity a plugin sees:
-/// the shared ctx carries the host operator, which a peer must never act as.
 pub async fn dispatch(
     name: &str,
     args: Value,
@@ -52,29 +29,43 @@ pub async fn dispatch(
     caller: Option<contract::CallerIdentity>,
     relaying_peer: &str,
 ) -> Result<Value> {
-    dispatch_proven(name, args, correlation_id, caller, relaying_peer, false).await
+    let relay = Relay {
+        correlation_id,
+        caller,
+        relaying_peer,
+        ca_proven: false,
+    };
+    dispatch_proven(name, args, relay).await
 }
 
-pub async fn dispatch_proven(
-    name: &str,
-    args: Value,
-    correlation_id: Option<String>,
-    caller: Option<contract::CallerIdentity>,
-    relaying_peer: &str,
-    ca_proven: bool,
-) -> Result<Value> {
+#[derive(Debug)]
+pub struct Relay<'a> {
+    pub correlation_id: Option<String>,
+    pub caller: Option<contract::CallerIdentity>,
+    pub relaying_peer: &'a str,
+    pub ca_proven: bool,
+}
+
+pub async fn dispatch_proven(name: &str, args: Value, relay: Relay<'_>) -> Result<Value> {
+    let Relay {
+        correlation_id,
+        caller,
+        relaying_peer,
+        ca_proven,
+    } = relay;
     let ctx = {
-        let guard = CTX.lock().expect("mesh dispatcher mutex poisoned");
-        guard
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("mesh dispatcher not installed yet"))?
-            .clone()
+        let guard = CTX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            guard
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("mesh dispatcher not installed yet"))?,
+        )
     };
     let mut local = (*ctx).clone();
     local.set_local_transport(false);
     local.set_second_factor(false);
-    // Inherit the originator's correlation_id so this peer's logs join the
-    // same trace as the host that initiated the request.
     if correlation_id.is_some() {
         local.set_correlation_id(correlation_id);
     }
@@ -90,7 +81,8 @@ pub async fn dispatch_proven(
 
 #[cfg(test)]
 pub(crate) fn reset_for_tests() {
-    *CTX.lock().expect("mesh dispatcher mutex poisoned") = None;
+    *CTX.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// Serializes tests that install/reset the process-global ctx.
@@ -107,21 +99,8 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn make_ctx() -> Arc<ToolCtx> {
-        use contract::config::{Config, Model};
-        use std::path::PathBuf;
-        let cfg = Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://localhost:1234".into(),
-            ollama_url: "http://localhost:11434".into(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/test.db"),
-            ports: Default::default(),
-        });
+        use contract::config::Config;
+        let cfg = Arc::new(Config::under(std::path::Path::new("/tmp")));
         Arc::new(ToolCtx::new(cfg))
     }
 

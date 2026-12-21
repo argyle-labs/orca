@@ -62,6 +62,7 @@ pub enum Decision {
     Stay(String),
 }
 
+#[derive(Debug)]
 pub struct Inputs<'a> {
     pub sleep_after_idle: Option<Duration>,
     pub work: &'a [String],
@@ -74,7 +75,7 @@ pub struct Inputs<'a> {
 
 fn unix(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 #[must_use]
@@ -91,7 +92,7 @@ pub fn decide(i: &Inputs<'_>) -> Decision {
     let idle_since = unix(user_idle_since)
         .max(i.orca_active_unix)
         .max(i.awake_since_unix);
-    let idle_for = unix(i.now).saturating_sub(idle_since).max(0) as u64;
+    let idle_for = u64::try_from(unix(i.now).saturating_sub(idle_since)).unwrap_or(0);
     if idle_for < threshold.as_secs() {
         return Decision::Stay(format!("idle {idle_for}s of {}s", threshold.as_secs()));
     }
@@ -272,9 +273,9 @@ pub fn spawn() {
     let Some(provider) = super::provider::provider() else {
         return;
     };
-    tokio::spawn(keep_awake::hold_while_busy(provider.clone()));
+    tokio::spawn(keep_awake::hold_while_busy(Arc::clone(&provider)));
     tokio::spawn(supervise_announcer(
-        provider.clone(),
+        Arc::clone(&provider),
         ANNOUNCER_RESTART,
         None,
     ));
@@ -287,7 +288,7 @@ pub fn spawn() {
         },
         {
             let gate = Arc::new(tokio::sync::Mutex::new(WakePathGate::default()));
-            periodic::boxed(move || tick(provider.clone(), Arc::clone(&gate)))
+            periodic::boxed(move || tick(Arc::clone(&provider), Arc::clone(&gate)))
         },
     ));
 }
@@ -537,7 +538,11 @@ mod tests {
                 sleep_events: vec![true],
                 ..FakePower::default()
             });
-            rt.block_on(supervise_announcer(power.clone(), Duration::ZERO, Some(2)));
+            rt.block_on(supervise_announcer(
+                Arc::<FakePower>::clone(&power),
+                Duration::ZERO,
+                Some(2),
+            ));
             assert_eq!(*power.sleep_event_calls.lock().unwrap(), 2);
             assert!(!crate::power_state::self_fenced());
             assert!(!announcer_alive());

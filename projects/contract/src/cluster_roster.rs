@@ -17,12 +17,12 @@
 //! plugins contribute. This mirrors the `storage`/`notifications` domain
 //! registries the plugin-loader already drives.
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 
@@ -63,7 +63,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ClusterRoster>>>> =
 /// Re-registering the same `name()` replaces the existing entry so a dev
 /// rebuild / plugin reload doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn ClusterRoster>) {
-    let mut g = GLOBAL.write().expect("cluster_roster registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
@@ -76,12 +76,12 @@ pub fn register_backend(backend: Arc<dyn ClusterRoster>) {
 pub fn backends() -> Vec<Arc<dyn ClusterRoster>> {
     GLOBAL
         .read()
-        .expect("cluster_roster registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("cluster_roster registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|b| b.name() != name);
     before != g.len()
@@ -149,11 +149,6 @@ impl ClusterRoster for ClusterRosterProxy {
     }
 }
 
-/// The single [`ClusterRoster`] the host installs as the `ToolCtx` service.
-/// Fans `list_clusters()` out across every registered provider and
-/// concatenates, so a consumer (`system.list --snapshot`, inventory) sees one roster
-/// regardless of how many plugins contribute. A provider that errors is logged
-/// and skipped — one broken plugin must not blank out the whole roster.
 #[derive(Debug, Clone, Copy)]
 pub struct AggregateClusterRoster;
 

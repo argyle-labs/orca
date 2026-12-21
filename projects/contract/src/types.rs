@@ -4,7 +4,10 @@
 //! because these are LLM protocol-level opaque blobs — their shapes are
 //! dictated by each tool's own JSON Schema and cannot be typed statically
 //! at this layer. Callers deserialize to concrete types immediately after receipt.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "tool-call input and input schema are LLM protocol blobs shaped by each tool schema"
+)]
 
 use serde::{Deserialize, Serialize};
 

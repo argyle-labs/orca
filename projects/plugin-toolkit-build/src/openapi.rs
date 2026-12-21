@@ -1,6 +1,3 @@
-// `Value` models the raw upstream OpenAPI tree (possibly 3.1 pre-lowering);
-// there is no fixed struct to deserialize into at this stage. Same stance as
-// `openapi::lower_31` and `crate::prune`.
 #![allow(clippy::disallowed_types)]
 
 use std::{fs, path::Path};
@@ -45,7 +42,7 @@ pub fn generate_all(specs_dir: impl AsRef<Path>, plugin_tag: &str) -> Result<()>
 
 /// Opt-in adaptations for APIs whose wire representation diverges from the
 /// vendored spec. Both default off, so [`generate_all`] is the zero-quirk path.
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CodegenOptions<'a> {
     /// Fully-qualified path to a plugin `fn(serde_json::Value) -> Option<serde_json::Value>`
     /// that peels each response body before the typed types deserialize it (e.g.
@@ -103,12 +100,18 @@ pub fn generate_one(
     plugin_tag: &str,
     keep_paths: &[&str],
 ) -> Result<()> {
-    let spec_path = spec_path.as_ref();
-    let out_dir = std::env::var_os("OUT_DIR")
-        .map(std::path::PathBuf::from)
-        .context("OUT_DIR not set — generate_one must be called from build.rs")?;
-    println!("cargo:rerun-if-changed={}", spec_path.display());
+    let out_dir = crate::cargo_out::out_dir("generate_one")?;
+    write_one(spec_path.as_ref(), &out_dir, flavor, plugin_tag, keep_paths)
+}
 
+pub(crate) fn write_one(
+    spec_path: &Path,
+    out_dir: &Path,
+    flavor: &str,
+    plugin_tag: &str,
+    keep_paths: &[&str],
+) -> Result<()> {
+    crate::cargo_out::rerun_if_changed(spec_path)?;
     let raw =
         fs::read_to_string(spec_path).with_context(|| format!("read {}", spec_path.display()))?;
     let keep = (!keep_paths.is_empty()).then_some(keep_paths);
@@ -124,11 +127,18 @@ fn generate_inner(
     keep: &[(&str, &[&str])],
     options: CodegenOptions<'_>,
 ) -> Result<()> {
-    let out_dir = std::env::var_os("OUT_DIR")
-        .map(std::path::PathBuf::from)
-        .context("OUT_DIR not set — generate_* must be called from build.rs")?;
+    let out_dir = crate::cargo_out::out_dir("generate_*")?;
+    generate_into(specs_dir, &out_dir, plugin_tag, keep, options)
+}
 
-    println!("cargo:rerun-if-changed={}", specs_dir.display());
+fn generate_into(
+    specs_dir: &Path,
+    out_dir: &Path,
+    plugin_tag: &str,
+    keep: &[(&str, &[&str])],
+    options: CodegenOptions<'_>,
+) -> Result<()> {
+    crate::cargo_out::rerun_if_changed(specs_dir)?;
 
     let mut entries: Vec<_> = fs::read_dir(specs_dir)
         .with_context(|| format!("read {}", specs_dir.display()))?
@@ -144,7 +154,7 @@ fn generate_inner(
 
     for entry in entries {
         let spec_path = entry.path();
-        println!("cargo:rerun-if-changed={}", spec_path.display());
+        crate::cargo_out::rerun_if_changed(&spec_path)?;
 
         let flavor = spec_path
             .file_name()
@@ -194,33 +204,39 @@ pub(crate) fn codegen_one(
     if openapi::lower_31::is_31(&value) {
         let lowering = openapi::lower_31::lower_to_30(&mut value)
             .with_context(|| format!("lower 3.1 -> 3.0 for {flavor}"))?;
-        lowering.emit_cargo_warnings(&format!("{plugin_tag}::{flavor}"));
+        lowering.emit_cargo_warnings(
+            &format!("{plugin_tag}::{flavor}"),
+            &mut std::io::stdout().lock(),
+        )?;
     }
 
     if let Some(paths) = keep_paths {
         let kept = crate::prune::to_paths(&mut value, paths)
             .with_context(|| format!("prune {flavor} to keep-list"))?;
-        println!(
-            "cargo:warning={plugin_tag}::{flavor}: pruned to {} path(s), {} schema(s) retained",
+        crate::cargo_out::warning(format_args!(
+            "{plugin_tag}::{flavor}: pruned to {} path(s), {} schema(s) retained",
             paths.len(),
             kept.len()
-        );
+        ))?;
     }
 
     let mut spec: openapiv3::OpenAPI = serde_json::value::from_value(value)
         .with_context(|| format!("parse {flavor} as openapiv3"))?;
 
     let report = openapi::normalize::for_progenitor(&mut spec);
-    report.emit_cargo_warnings(&format!("{plugin_tag}::{flavor}"));
+    report.emit_cargo_warnings(
+        &format!("{plugin_tag}::{flavor}"),
+        &mut std::io::stdout().lock(),
+    )?;
 
     let tokens = progenitor::Generator::default()
         .generate_tokens(&spec)
         .with_context(|| format!("progenitor codegen for {flavor}"))?;
     let mut ast = syn2::parse2(tokens).context("parse generated tokens")?;
     for (st, old, new) in dedupe_struct_fields(&mut ast) {
-        println!(
-            "cargo:warning={plugin_tag}::{flavor}: renamed duplicate field {st}.{old} -> {new} (wire key preserved)"
-        );
+        crate::cargo_out::warning(format_args!(
+            "{plugin_tag}::{flavor}: renamed duplicate field {st}.{old} -> {new} (wire key preserved)"
+        ))?;
     }
     // Anchor serde derives to the toolkit's serde *before* unparsing: progenitor
     // emits `#[derive(::serde::Serialize, …)]` with no `#[serde(crate = …)]`, so
@@ -233,28 +249,28 @@ pub(crate) fn codegen_one(
     // rendered by prettyplease alongside the field.
     if options.lenient_booleans {
         let n = anchor_lenient_bools(&mut ast.items);
-        println!(
-            "cargo:warning={plugin_tag}::{flavor}: anchored lenient bool deserializer on {n} field(s)"
-        );
+        crate::cargo_out::warning(format_args!(
+            "{plugin_tag}::{flavor}: anchored lenient bool deserializer on {n} field(s)"
+        ))?;
     }
     if options.lenient_numbers {
         let n = anchor_lenient_numbers(&mut ast.items);
-        println!(
-            "cargo:warning={plugin_tag}::{flavor}: anchored lenient number deserializer on {n} field(s)"
-        );
+        crate::cargo_out::warning(format_args!(
+            "{plugin_tag}::{flavor}: anchored lenient number deserializer on {n} field(s)"
+        ))?;
     }
     // Map progenitor's external time/id types onto orca-owned surfaces so the
     // generated client carries neither chrono nor uuid (plugins stay thin —
     // proxmox carries neither). Runs on the AST before unparse.
     let n_time = rewrite_time_types(&mut ast);
     if n_time > 0 {
-        println!(
-            "cargo:warning={plugin_tag}::{flavor}: mapped {n_time} chrono/uuid type(s) to ::plugin_toolkit::time::Timestamp / String"
-        );
+        crate::cargo_out::warning(format_args!(
+            "{plugin_tag}::{flavor}: mapped {n_time} chrono/uuid type(s) to ::plugin_toolkit::time::Timestamp / String"
+        ))?;
     }
     let src = rewrite_codegen_paths(&prettyplease::unparse(&ast));
     Ok(match options.unwrapper {
-        Some(path) => inject_exec_unwrapper(src, path, plugin_tag, flavor),
+        Some(path) => inject_exec_unwrapper(src, path, plugin_tag, flavor)?,
         None => src,
     })
 }
@@ -284,17 +300,18 @@ fn rewrite_time_types(file: &mut syn2::File) -> usize {
             {
                 let head = p.path.segments.first().map(|s| s.ident.to_string());
                 let last = p.path.segments.last().map(|s| s.ident.to_string());
-                match (head.as_deref(), last.as_deref()) {
-                    (Some("chrono"), Some("DateTime")) => {
-                        *ty = syn2::parse_quote!(::plugin_toolkit::time::Timestamp);
-                        self.count += 1;
-                    }
-                    (Some("chrono"), Some("NaiveDate" | "NaiveDateTime" | "NaiveTime"))
-                    | (Some("uuid"), Some("Uuid")) => {
-                        *ty = syn2::parse_quote!(String);
-                        self.count += 1;
-                    }
-                    _ => {}
+                let is = |crate_name: &str, leaves: &[&str]| {
+                    head.as_deref() == Some(crate_name)
+                        && last.as_deref().is_some_and(|l| leaves.contains(&l))
+                };
+                if is("chrono", &["DateTime"]) {
+                    *ty = syn2::parse_quote!(::plugin_toolkit::time::Timestamp);
+                    self.count += 1;
+                } else if is("chrono", &["NaiveDate", "NaiveDateTime", "NaiveTime"])
+                    || is("uuid", &["Uuid"])
+                {
+                    *ty = syn2::parse_quote!(String);
+                    self.count += 1;
                 }
             }
         }
@@ -310,35 +327,41 @@ fn rewrite_time_types(file: &mut syn2::File) -> usize {
 /// [`anchor_serde_derives`]. A field that already carries `deserialize_with` is
 /// left alone, so this is idempotent and never fights a hand-authored override.
 fn anchor_lenient_bools(items: &mut [syn2::Item]) -> usize {
+    anchor_lenient(items, lenient_bool_fn)
+}
+
+fn anchor_lenient(
+    items: &mut [syn2::Item],
+    pick: fn(&syn2::Type) -> Option<&'static str>,
+) -> usize {
     let mut count = 0;
+    visit_items(items, &mut |item| {
+        let syn2::Item::Struct(s) = item else { return };
+        for field in &mut s.fields {
+            if let Some(with) = pick(&field.ty)
+                && !has_deserialize_with(&field.attrs)
+            {
+                let attr: syn2::Attribute = syn2::parse_quote!(
+                    #[serde(deserialize_with = #with)]
+                );
+                field.attrs.push(attr);
+                count += 1;
+            }
+        }
+    });
+    count
+}
+
+fn visit_items(items: &mut [syn2::Item], visit: &mut impl FnMut(&mut syn2::Item)) {
     for item in items.iter_mut() {
-        match item {
-            syn2::Item::Mod(m) => {
-                if let Some((_, inner)) = m.content.as_mut() {
-                    count += anchor_lenient_bools(inner);
-                }
+        if let syn2::Item::Mod(m) = item {
+            if let Some((_, inner)) = m.content.as_mut() {
+                visit_items(inner, visit);
             }
-            syn2::Item::Struct(s) => {
-                for field in &mut s.fields {
-                    if let Some(with) = lenient_bool_fn(&field.ty)
-                        && !has_deserialize_with(&field.attrs)
-                    {
-                        // Only `deserialize_with`: progenitor already emits
-                        // `#[serde(default, …)]` on optional fields, so adding
-                        // `default` here would duplicate it; a required `bool`
-                        // keeps its original "key must be present" contract.
-                        let attr: syn2::Attribute = syn2::parse_quote!(
-                            #[serde(deserialize_with = #with)]
-                        );
-                        field.attrs.push(attr);
-                        count += 1;
-                    }
-                }
-            }
-            _ => {}
+        } else {
+            visit(item);
         }
     }
-    count
 }
 
 /// The lenient-deserializer path for a field type, or `None` if it isn't a
@@ -360,31 +383,7 @@ fn lenient_bool_fn(ty: &syn2::Type) -> Option<&'static str> {
 /// Returns the number of fields touched. Mirrors [`anchor_lenient_bools`]; a
 /// field that already carries `deserialize_with` is left alone (idempotent).
 fn anchor_lenient_numbers(items: &mut [syn2::Item]) -> usize {
-    let mut count = 0;
-    for item in items.iter_mut() {
-        match item {
-            syn2::Item::Mod(m) => {
-                if let Some((_, inner)) = m.content.as_mut() {
-                    count += anchor_lenient_numbers(inner);
-                }
-            }
-            syn2::Item::Struct(s) => {
-                for field in &mut s.fields {
-                    if let Some(with) = lenient_number_fn(&field.ty)
-                        && !has_deserialize_with(&field.attrs)
-                    {
-                        let attr: syn2::Attribute = syn2::parse_quote!(
-                            #[serde(deserialize_with = #with)]
-                        );
-                        field.attrs.push(attr);
-                        count += 1;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    count
+    anchor_lenient(items, lenient_number_fn)
 }
 
 /// The lenient-deserializer path for a field type, or `None` if it isn't a
@@ -419,9 +418,12 @@ fn option_inner(ty: &syn2::Type) -> Option<&syn2::Type> {
     let syn2::PathArguments::AngleBracketed(args) = &seg.arguments else {
         return None;
     };
-    args.args.iter().find_map(|a| match a {
-        syn2::GenericArgument::Type(t) => Some(t),
-        _ => None,
+    args.args.iter().find_map(|a| {
+        if let syn2::GenericArgument::Type(t) = a {
+            Some(t)
+        } else {
+            None
+        }
     })
 }
 
@@ -453,7 +455,7 @@ fn inject_exec_unwrapper(
     unwrapper_path: &str,
     plugin_tag: &str,
     flavor: &str,
-) -> String {
+) -> Result<String> {
     const EMPTY_IMPL: &str = "impl ClientHooks<()> for &Client {}";
     let override_impl = format!(
         "impl ClientHooks<()> for &Client {{\n    \
@@ -464,19 +466,15 @@ fn inject_exec_unwrapper(
          ::plugin_toolkit::reqwest::Result<::plugin_toolkit::reqwest::Response> {{\n        \
          ::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, {unwrapper_path}).await\n    }}\n}}"
     );
-    if let Some(idx) = src.find(EMPTY_IMPL) {
-        let mut out = String::with_capacity(src.len() + override_impl.len());
-        out.push_str(&src[..idx]);
-        out.push_str(&override_impl);
-        out.push_str(&src[idx + EMPTY_IMPL.len()..]);
-        out
+    if let Some((before, after)) = src.split_once(EMPTY_IMPL) {
+        Ok(format!("{before}{override_impl}{after}"))
     } else {
-        println!(
-            "cargo:warning={plugin_tag}::{flavor}: unwrapper requested but the empty \
+        crate::cargo_out::warning(format_args!(
+            "{plugin_tag}::{flavor}: unwrapper requested but the empty \
              `impl ClientHooks<()> for &Client {{}}` was not found in generated output; \
              response bodies will NOT be unwrapped"
-        );
-        src
+        ))?;
+        Ok(src)
     }
 }
 
@@ -484,18 +482,13 @@ fn inject_exec_unwrapper(
 /// derives a serde trait and doesn't already set the crate, recursing into the
 /// generated module tree.
 fn anchor_serde_derives(items: &mut [syn2::Item]) {
-    for item in items.iter_mut() {
-        match item {
-            syn2::Item::Mod(m) => {
-                if let Some((_, inner)) = m.content.as_mut() {
-                    anchor_serde_derives(inner);
-                }
-            }
-            syn2::Item::Struct(s) => anchor_attrs(&mut s.attrs),
-            syn2::Item::Enum(e) => anchor_attrs(&mut e.attrs),
-            _ => {}
+    visit_items(items, &mut |item| {
+        if let syn2::Item::Struct(s) = item {
+            anchor_attrs(&mut s.attrs);
+        } else if let syn2::Item::Enum(e) = item {
+            anchor_attrs(&mut e.attrs);
         }
-    }
+    });
 }
 
 fn anchor_attrs(attrs: &mut Vec<syn2::Attribute>) {
@@ -553,17 +546,11 @@ fn dedupe_struct_fields(file: &mut syn2::File) -> Vec<(String, String, String)> 
 }
 
 fn dedupe_items(items: &mut [syn2::Item], renames: &mut Vec<(String, String, String)>) {
-    for item in items.iter_mut() {
-        match item {
-            syn2::Item::Mod(m) => {
-                if let Some((_, inner)) = m.content.as_mut() {
-                    dedupe_items(inner, renames);
-                }
-            }
-            syn2::Item::Struct(s) => dedupe_struct(s, renames),
-            _ => {}
+    visit_items(items, &mut |item| {
+        if let syn2::Item::Struct(s) = item {
+            dedupe_struct(s, renames);
         }
-    }
+    });
 }
 
 fn dedupe_struct(s: &mut syn2::ItemStruct, renames: &mut Vec<(String, String, String)>) {
@@ -607,12 +594,6 @@ fn make_serde_rename(wire: &str) -> syn2::Attribute {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Serializes every test that reads or mutates the process-global `OUT_DIR`
-    /// env var. Under the threaded test harness (`cargo test`, one process) these
-    /// would otherwise race — one test removing `OUT_DIR` while another expects
-    /// the value it just set. (nextest isolates per process and does not need it.)
-    static OUT_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn rewrite_time_types_maps_chrono_and_uuid() {
@@ -1011,7 +992,7 @@ mod tests {
     #[test]
     fn inject_exec_unwrapper_replaces_the_empty_impl() {
         let src = "before\nimpl ClientHooks<()> for &Client {}\nafter".to_owned();
-        let out = inject_exec_unwrapper(src, "my::unwrap", "tag", "flav");
+        let out = inject_exec_unwrapper(src, "my::unwrap", "tag", "flav").unwrap();
         assert!(out.contains("before\n"));
         assert!(out.contains("after"));
         // The empty impl body is gone, replaced by the override wired to the path.
@@ -1126,11 +1107,6 @@ mod tests {
         );
     }
 
-    // --- generate_one / generate_inner (OUT_DIR-driven) -------------------
-    //
-    // Nextest runs each test in its own process, so mutating `OUT_DIR` here is
-    // isolated and cannot race sibling tests.
-
     fn unique_tmp_dir(tag: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1142,16 +1118,8 @@ mod tests {
     }
 
     #[test]
-    fn generate_one_missing_out_dir_errors() {
-        let _env = OUT_DIR_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: single-threaded per-process under nextest.
-        unsafe { std::env::remove_var("OUT_DIR") };
-        let dir = unique_tmp_dir("one_noout");
-        let spec = dir.join("svc.openapi.json");
-        fs::write(&spec, MINIMAL_30).unwrap();
-        let err = generate_one(&spec, "svc", "tag", &[]).unwrap_err();
+    fn missing_out_dir_errors() {
+        let err = crate::cargo_out::out_dir_from(None, "generate_one").unwrap_err();
         assert!(
             format!("{err:#}").contains("OUT_DIR not set"),
             "expected OUT_DIR error: {err:#}"
@@ -1160,16 +1128,11 @@ mod tests {
 
     #[test]
     fn generate_one_writes_codegen_file() {
-        let _env = OUT_DIR_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let out_dir = unique_tmp_dir("one_out");
         let src_dir = unique_tmp_dir("one_src");
         let spec = src_dir.join("weird-name-1.2.3.json");
         fs::write(&spec, MINIMAL_30).unwrap();
-        // SAFETY: nextest isolates env per test process.
-        unsafe { std::env::set_var("OUT_DIR", &out_dir) };
-        generate_one(&spec, "svc", "tag", &["/ping"]).expect("generate_one");
+        write_one(&spec, &out_dir, "svc", "tag", &["/ping"]).expect("write_one");
         let emitted = out_dir.join("svc_codegen.rs");
         let body = fs::read_to_string(&emitted).expect("codegen file written");
         assert!(body.contains("ping"), "emitted client missing op: {body}");
@@ -1177,34 +1140,15 @@ mod tests {
     }
 
     #[test]
-    fn generate_inner_missing_out_dir_errors() {
-        let _env = OUT_DIR_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: nextest isolates env per test process.
-        unsafe { std::env::remove_var("OUT_DIR") };
-        let dir = unique_tmp_dir("inner_noout");
-        let err = generate_inner(&dir, "tag", &[], CodegenOptions::default()).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("OUT_DIR not set"),
-            "expected OUT_DIR error: {err:#}"
-        );
-    }
-
-    #[test]
     fn generate_all_scans_dir_and_skips_non_specs() {
-        let _env = OUT_DIR_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let specs_dir = unique_tmp_dir("all_specs");
         let out_dir = unique_tmp_dir("all_out");
         // Two recognized specs plus one file that is not a spec.
         fs::write(specs_dir.join("alpha.openapi.json"), MINIMAL_30).unwrap();
         fs::write(specs_dir.join("beta.openapi.json"), MINIMAL_30).unwrap();
         fs::write(specs_dir.join("README.md"), "not a spec").unwrap();
-        // SAFETY: nextest isolates env per test process.
-        unsafe { std::env::set_var("OUT_DIR", &out_dir) };
-        generate_all(&specs_dir, "tag").expect("generate_all");
+        generate_into(&specs_dir, &out_dir, "tag", &[], CodegenOptions::default())
+            .expect("generate_into");
         assert!(out_dir.join("alpha_codegen.rs").is_file());
         assert!(out_dir.join("beta_codegen.rs").is_file());
         // The non-spec file produced no codegen output.
@@ -1213,9 +1157,6 @@ mod tests {
 
     #[test]
     fn generate_selected_prunes_named_flavor_only() {
-        let _env = OUT_DIR_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let specs_dir = unique_tmp_dir("sel_specs");
         let out_dir = unique_tmp_dir("sel_out");
         let two_path = r#"{
@@ -1227,9 +1168,14 @@ mod tests {
             }
         }"#;
         fs::write(specs_dir.join("svc.openapi.json"), two_path).unwrap();
-        // SAFETY: nextest isolates env per test process.
-        unsafe { std::env::set_var("OUT_DIR", &out_dir) };
-        generate_selected(&specs_dir, "tag", &[("svc", &["/keep"])]).expect("generate_selected");
+        generate_into(
+            &specs_dir,
+            &out_dir,
+            "tag",
+            &[("svc", &["/keep"])],
+            CodegenOptions::default(),
+        )
+        .expect("generate_into");
         let body = fs::read_to_string(out_dir.join("svc_codegen.rs")).unwrap();
         assert!(body.contains("keep_op"), "kept op missing: {body}");
         assert!(!body.contains("drop_op"), "dropped op leaked: {body}");
@@ -1237,33 +1183,24 @@ mod tests {
 
     #[test]
     fn generate_all_with_options_lenient_flags_run() {
-        let _env = OUT_DIR_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let specs_dir = unique_tmp_dir("opt_specs");
         let out_dir = unique_tmp_dir("opt_out");
         fs::write(specs_dir.join("svc.openapi.json"), MINIMAL_30).unwrap();
-        // SAFETY: nextest isolates env per test process.
-        unsafe { std::env::set_var("OUT_DIR", &out_dir) };
         let opts = CodegenOptions {
             lenient_booleans: true,
             lenient_numbers: true,
             ..Default::default()
         };
-        generate_all_with_options(&specs_dir, "tag", opts).expect("generate_all_with_options");
+        generate_into(&specs_dir, &out_dir, "tag", &[], opts).expect("generate_into");
         assert!(out_dir.join("svc_codegen.rs").is_file());
     }
 
     #[test]
     fn generate_inner_reports_missing_specs_dir() {
-        let _env = OUT_DIR_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let out_dir = unique_tmp_dir("miss_out");
-        // SAFETY: nextest isolates env per test process.
-        unsafe { std::env::set_var("OUT_DIR", &out_dir) };
         let missing = out_dir.join("does_not_exist");
-        let err = generate_inner(&missing, "tag", &[], CodegenOptions::default()).unwrap_err();
+        let err =
+            generate_into(&missing, &out_dir, "tag", &[], CodegenOptions::default()).unwrap_err();
         assert!(
             format!("{err:#}").contains("read"),
             "expected read-dir error: {err:#}"
@@ -1273,7 +1210,7 @@ mod tests {
     #[test]
     fn inject_exec_unwrapper_returns_src_when_impl_absent() {
         let src = "no matching impl here".to_owned();
-        let out = inject_exec_unwrapper(src.clone(), "my::unwrap", "tag", "flav");
+        let out = inject_exec_unwrapper(src.clone(), "my::unwrap", "tag", "flav").unwrap();
         assert_eq!(out, src);
     }
 }

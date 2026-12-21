@@ -104,8 +104,8 @@ pub fn parse(file: &str) -> ComicFilename {
 }
 
 fn split_ext(file: &str) -> (&str, &str) {
-    match file.rfind('.') {
-        Some(i) if !file[..i].trim_start_matches('.').is_empty() => (&file[..i], &file[i + 1..]),
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.trim_start_matches('.').is_empty() => (stem, ext),
         _ => (file, ""),
     }
 }
@@ -115,6 +115,7 @@ fn strip_groups(s: &str) -> (String, Vec<String>) {
     let mut tags = Vec::new();
     let mut rest = s;
     while let Some(c) = rest.chars().next() {
+        let after = rest.get(c.len_utf8()..).unwrap_or_default();
         let close = match c {
             '(' => Some(')'),
             '[' => Some(']'),
@@ -122,15 +123,15 @@ fn strip_groups(s: &str) -> (String, Vec<String>) {
             _ => None,
         };
         if let Some(close) = close
-            && let Some(end) = rest[1..].find(close)
+            && let Some((inside, tail)) = after.split_once(close)
         {
-            tags.push(rest[1..=end].trim().to_owned());
+            tags.push(inside.trim().to_owned());
             out.push(' ');
-            rest = &rest[1 + end + 1..];
+            rest = tail;
             continue;
         }
         out.push(c);
-        rest = &rest[c.len_utf8()..];
+        rest = after;
     }
     (out, tags)
 }
@@ -139,33 +140,48 @@ fn word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+fn at(chars: &[char], i: usize) -> Option<char> {
+    chars.get(i).copied()
+}
+
+fn before(chars: &[char], i: usize) -> Option<char> {
+    i.checked_sub(1).and_then(|prev| at(chars, prev))
+}
+
+fn run_end(chars: &[char], from: usize, keep: impl Fn(char) -> bool) -> usize {
+    from + chars
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|&&c| keep(c))
+        .count()
+}
+
+fn slice_text(chars: &[char], from: usize, to: usize) -> String {
+    chars.get(from..to).unwrap_or_default().iter().collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NumberSpan {
+    start: usize,
+    end: usize,
+    fraction: bool,
+}
+
 fn read_number(chars: &[char], i: usize) -> Option<(usize, bool)> {
-    let mut j = i;
-    while j < chars.len() && chars[j].is_ascii_digit() {
-        j += 1;
-    }
+    let j = run_end(chars, i, |c| c.is_ascii_digit());
     if j == i {
         return None;
     }
-    if j + 1 < chars.len() && chars[j] == '.' && chars[j + 1].is_ascii_digit() {
-        let mut k = j + 1;
-        while k < chars.len() && chars[k].is_ascii_digit() {
-            k += 1;
-        }
-        return Some((k, true));
+    if at(chars, j) == Some('.') && at(chars, j + 1).is_some_and(|c| c.is_ascii_digit()) {
+        return Some((run_end(chars, j + 1, |c| c.is_ascii_digit()), true));
     }
     Some((j, false))
 }
 
 fn suffix_word(chars: &[char], end: usize) -> Option<usize> {
-    if end + 1 < chars.len() && chars[end] == '.' && chars[end + 1].is_alphabetic() {
-        let mut k = end + 1;
-        while k < chars.len() && chars[k].is_alphabetic() {
-            k += 1;
-        }
-        return Some(k);
-    }
-    None
+    (at(chars, end) == Some('.') && at(chars, end + 1).is_some_and(char::is_alphabetic))
+        .then(|| run_end(chars, end + 1, char::is_alphabetic))
 }
 
 fn text(chars: &[char]) -> String {
@@ -174,47 +190,47 @@ fn text(chars: &[char]) -> String {
 
 fn number_at(
     chars: &[char],
-    start: usize,
-    end: usize,
-    fraction: bool,
+    span: NumberSpan,
     kind: NumberKind,
     prefix_end: usize,
 ) -> Option<ParsedNumber> {
-    let number: f64 = text(&chars[start..end]).parse().ok()?;
+    let number: f64 = text(chars.get(span.start..span.end)?).parse().ok()?;
     Some(ParsedNumber {
         kind,
         number,
         label: canonical(number),
-        edge: fraction.then_some(NumberEdge::Decimal),
-        prefix: text(&chars[..prefix_end]),
+        edge: span.fraction.then_some(NumberEdge::Decimal),
+        prefix: text(chars.get(..prefix_end)?),
         sole_number: false,
-        pos: start,
+        pos: span.start,
     })
 }
 
 fn explicit_issue(chars: &[char]) -> Option<ParsedNumber> {
-    for i in 0..chars.len() {
-        let hash = chars[i] == '#';
+    for (i, &c) in chars.iter().enumerate() {
+        let hash = c == '#';
         let after = if hash {
             i + 1
-        } else if starts_with_ci(chars, i, "issue") && (i == 0 || !word_char(chars[i - 1])) {
+        } else if starts_with_ci(chars, i, "issue") && !before(chars, i).is_some_and(word_char) {
             i + 5
         } else {
             continue;
         };
-        let mut j = after;
-        while j < chars.len() && chars[j].is_whitespace() {
-            j += 1;
-        }
+        let j = run_end(chars, after, char::is_whitespace);
         let Some((end, fraction)) = read_number(chars, j) else {
             continue;
         };
-        let mut p = number_at(chars, j, end, fraction, NumberKind::Issue, i)?;
+        let span = NumberSpan {
+            start: j,
+            end,
+            fraction,
+        };
+        let mut p = number_at(chars, span, NumberKind::Issue, i)?;
         if let (false, Some(k)) = (fraction, suffix_word(chars, end)) {
-            let word: String = chars[end + 1..k].iter().collect();
+            let word = slice_text(chars, end + 1, k);
             p.label = format!("{}.{word}", p.label);
             p.edge = Some(NumberEdge::Suffixed);
-        } else if hash && standalone(chars).iter().any(|&(s, _, _)| s > end) {
+        } else if hash && standalone(chars).iter().any(|other| other.start > end) {
             p.edge = Some(NumberEdge::Ambiguous);
         }
         return Some(p);
@@ -222,16 +238,20 @@ fn explicit_issue(chars: &[char]) -> Option<ParsedNumber> {
     None
 }
 
-fn standalone(chars: &[char]) -> Vec<(usize, usize, bool)> {
+fn standalone(chars: &[char]) -> Vec<NumberSpan> {
     let mut out = Vec::new();
     let mut i = 0;
-    while i < chars.len() {
-        let digit_at = if chars[i] == '-' { i + 1 } else { i };
-        let free_before = i == 0 || !(word_char(chars[i - 1]) || chars[i - 1] == '.');
+    while let Some(c) = at(chars, i) {
+        let digit_at = if c == '-' { i + 1 } else { i };
+        let free_before = !before(chars, i).is_some_and(|p| word_char(p) || p == '.');
         if free_before && let Some((end, fraction)) = read_number(chars, digit_at) {
-            let free_after = end == chars.len() || !(word_char(chars[end]) || chars[end] == '.');
+            let free_after = !at(chars, end).is_some_and(|n| word_char(n) || n == '.');
             if free_after {
-                out.push((i, end, fraction));
+                out.push(NumberSpan {
+                    start: i,
+                    end,
+                    fraction,
+                });
                 i = end;
                 continue;
             }
@@ -247,35 +267,44 @@ pub fn name_numbers(name: &str) -> Vec<f64> {
     let chars: Vec<char> = body.chars().collect();
     standalone(&chars)
         .into_iter()
-        .filter_map(|(s, e, _)| text(&chars[s..e]).parse().ok())
+        .filter_map(|span| {
+            chars
+                .get(span.start..span.end)
+                .and_then(|digits| text(digits).parse().ok())
+        })
         .collect()
 }
 
 fn trailing_number(chars: &[char]) -> Option<ParsedNumber> {
     let nums = standalone(chars);
     let mut pick = nums.len().checked_sub(1)?;
-    if pick > 0 && word_before(chars, nums[pick].0).as_deref() == Some("of") {
+    if pick > 0 && word_before(chars, nums.get(pick)?.start).as_deref() == Some("of") {
         pick -= 1;
     }
-    let (start, end, fraction) = nums[pick];
-    let mut p = volume_keyword_before(chars, start).map_or_else(
-        || number_at(chars, start, end, fraction, NumberKind::Issue, start),
-        |kw| number_at(chars, start, end, fraction, NumberKind::Volume, kw),
+    let span = *nums.get(pick)?;
+    let mut p = volume_keyword_before(chars, span.start).map_or_else(
+        || number_at(chars, span, NumberKind::Issue, span.start),
+        |kw| number_at(chars, span, NumberKind::Volume, kw),
     )?;
     p.sole_number = nums.len() == 1;
     Some(p)
 }
 
-fn word_before(chars: &[char], at: usize) -> Option<String> {
+fn skip_back_separators(chars: &[char], at: usize) -> usize {
     let mut end = at;
-    while end > 0 && (chars[end - 1].is_whitespace() || chars[end - 1] == '.') {
+    while before(chars, end).is_some_and(|c| c.is_whitespace() || c == '.') {
         end -= 1;
     }
+    end
+}
+
+fn word_before(chars: &[char], at: usize) -> Option<String> {
+    let end = skip_back_separators(chars, at);
     let mut start = end;
-    while start > 0 && chars[start - 1].is_alphabetic() {
+    while before(chars, start).is_some_and(char::is_alphabetic) {
         start -= 1;
     }
-    (start < end).then(|| chars[start..end].iter().collect::<String>().to_lowercase())
+    (start < end).then(|| slice_text(chars, start, end).to_lowercase())
 }
 
 const VOLUME_WORDS: [&str; 4] = ["volume", "book", "vol", "v"];
@@ -285,33 +314,28 @@ fn volume_keyword_before(chars: &[char], at: usize) -> Option<usize> {
     if !VOLUME_WORDS.contains(&word.as_str()) {
         return None;
     }
-    let mut end = at;
-    while end > 0 && (chars[end - 1].is_whitespace() || chars[end - 1] == '.') {
-        end -= 1;
-    }
-    Some(end - word.chars().count())
+    Some(skip_back_separators(chars, at) - word.chars().count())
 }
 
 fn glued_volume(chars: &[char]) -> Option<ParsedNumber> {
     let mut found = None;
     for i in 0..chars.len() {
-        if i > 0 && chars[i - 1].is_alphanumeric() {
+        if before(chars, i).is_some_and(char::is_alphanumeric) {
             continue;
         }
-        for kw in VOLUME_WORDS {
-            if !starts_with_ci(chars, i, kw) {
-                continue;
-            }
-            let mut j = i + kw.len();
-            while j < chars.len() && (chars[j] == '.' || chars[j] == ' ') {
-                j += 1;
-            }
-            if let Some((end, fraction)) = read_number(chars, j)
-                && (end == chars.len() || !chars[end].is_alphanumeric())
-            {
-                found = number_at(chars, j, end, fraction, NumberKind::Volume, i);
-            }
-            break;
+        let Some(kw) = VOLUME_WORDS.iter().find(|kw| starts_with_ci(chars, i, kw)) else {
+            continue;
+        };
+        let j = run_end(chars, i + kw.len(), |c| c == '.' || c == ' ');
+        if let Some((end, fraction)) = read_number(chars, j)
+            && !at(chars, end).is_some_and(char::is_alphanumeric)
+        {
+            let span = NumberSpan {
+                start: j,
+                end,
+                fraction,
+            };
+            found = number_at(chars, span, NumberKind::Volume, i);
         }
     }
     found
@@ -320,15 +344,20 @@ fn glued_volume(chars: &[char]) -> Option<ParsedNumber> {
 fn suffixed(chars: &[char]) -> Option<ParsedNumber> {
     let mut found = None;
     for i in 0..chars.len() {
-        if i > 0 && (word_char(chars[i - 1]) || chars[i - 1] == '.') {
+        if before(chars, i).is_some_and(|c| word_char(c) || c == '.') {
             continue;
         }
         let Some((end, false)) = read_number(chars, i) else {
             continue;
         };
         if let Some(k) = suffix_word(chars, end) {
-            let mut p = number_at(chars, i, end, false, NumberKind::Issue, i)?;
-            let word: String = chars[end + 1..k].iter().collect();
+            let span = NumberSpan {
+                start: i,
+                end,
+                fraction: false,
+            };
+            let mut p = number_at(chars, span, NumberKind::Issue, i)?;
+            let word = slice_text(chars, end + 1, k);
             p.label = format!("{}.{word}", p.label);
             p.edge = Some(NumberEdge::Suffixed);
             found = Some(p);
@@ -339,17 +368,20 @@ fn suffixed(chars: &[char]) -> Option<ParsedNumber> {
 
 fn starts_with_ci(chars: &[char], at: usize, word: &str) -> bool {
     let n = word.chars().count();
-    at + n <= chars.len()
-        && chars[at..at + n]
+    chars.get(at..at + n).is_some_and(|window| {
+        window
             .iter()
             .zip(word.chars())
             .all(|(a, b)| a.to_ascii_lowercase() == b)
+    })
 }
 
 #[must_use]
 pub fn canonical(n: f64) -> String {
-    if n.fract() == 0.0 {
-        format!("{}", n as i64)
+    if n == 0.0 {
+        "0".to_owned()
+    } else if n.fract() == 0.0 {
+        format!("{n:.0}")
     } else {
         format!("{n}")
     }
@@ -419,42 +451,41 @@ pub fn is_generic(file: &str) -> bool {
 #[must_use]
 pub fn split_year(name: &str) -> (String, Option<i32>) {
     let t = name.trim_end();
-    if let Some(open) = t.rfind('(') {
-        let inner = &t[open + 1..];
-        if let Some(y) = inner.strip_suffix(')')
-            && y.len() == 4
-            && y.chars().all(|c| c.is_ascii_digit())
-        {
-            return (t[..open].trim_end().to_owned(), y.parse().ok());
-        }
+    if let Some((head, inner)) = t.rsplit_once('(')
+        && let Some(y) = inner.strip_suffix(')')
+        && y.len() == 4
+        && y.chars().all(|c| c.is_ascii_digit())
+    {
+        return (head.trim_end().to_owned(), y.parse().ok());
     }
     (t.to_owned(), None)
 }
 
+#[must_use]
 pub fn normalize_series(name: &str) -> String {
     let name = name.to_lowercase();
     let mut stripped = String::with_capacity(name.len());
     let chars: Vec<char> = name.chars().collect();
     let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '('
-            && i + 5 < chars.len()
-            && chars[i + 1..i + 5].iter().all(char::is_ascii_digit)
-            && chars[i + 5] == ')'
-        {
+    while let Some(c) = at(&chars, i) {
+        let year_group = c == '('
+            && chars
+                .get(i + 1..i + 5)
+                .is_some_and(|digits| digits.iter().all(char::is_ascii_digit))
+            && at(&chars, i + 5) == Some(')');
+        if year_group {
             stripped.push(' ');
             i += 6;
             continue;
         }
-        stripped.push(chars[i]);
+        stripped.push(c);
         i += 1;
     }
     let s = crate::matching::normalize(&stripped);
     let words: Vec<&str> = s.split_whitespace().collect();
     let mut out: Vec<&str> = Vec::with_capacity(words.len());
     let mut k = 0;
-    while k < words.len() {
-        let w = words[k];
+    while let Some(&w) = words.get(k) {
         let glued = ["volume", "vol"].iter().any(|kw| {
             w.strip_prefix(kw)
                 .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
@@ -480,10 +511,10 @@ pub fn normalize_series(name: &str) -> String {
 #[must_use]
 pub fn prefix_key(prefix: &str) -> String {
     let n = normalize_series(prefix);
-    match n.strip_prefix("the ") {
-        Some(rest) => rest.to_owned(),
-        None => n,
+    if let Some(rest) = n.strip_prefix("the ") {
+        return rest.to_owned();
     }
+    n
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -533,44 +564,70 @@ pub fn similarity(a: &str, b: &str) -> f64 {
         return 1.0;
     }
     let matched = matching_chars(&a, &b);
-    2.0 * matched as f64 / (a.len() + b.len()) as f64
+    2.0 * count_as_f64(matched) / count_as_f64(a.len() + b.len())
+}
+
+fn count_as_f64(n: usize) -> f64 {
+    f64::from(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Window {
+    a_lo: usize,
+    a_hi: usize,
+    b_lo: usize,
+    b_hi: usize,
 }
 
 fn matching_chars(a: &[char], b: &[char]) -> usize {
-    let mut queue = vec![(0, a.len(), 0, b.len())];
+    let mut queue = vec![Window {
+        a_lo: 0,
+        a_hi: a.len(),
+        b_lo: 0,
+        b_hi: b.len(),
+    }];
     let mut total = 0;
-    while let Some((a_lo, a_hi, b_lo, b_hi)) = queue.pop() {
-        let (i, j, k) = longest_match(a, b, a_lo, a_hi, b_lo, b_hi);
-        if k == 0 {
+    while let Some(window) = queue.pop() {
+        let (a_at, b_at, len) = longest_match(a, b, window);
+        if len == 0 {
             continue;
         }
-        total += k;
-        if a_lo < i && b_lo < j {
-            queue.push((a_lo, i, b_lo, j));
+        total += len;
+        if window.a_lo < a_at && window.b_lo < b_at {
+            queue.push(Window {
+                a_hi: a_at,
+                b_hi: b_at,
+                ..window
+            });
         }
-        if i + k < a_hi && j + k < b_hi {
-            queue.push((i + k, a_hi, j + k, b_hi));
+        if a_at + len < window.a_hi && b_at + len < window.b_hi {
+            queue.push(Window {
+                a_lo: a_at + len,
+                b_lo: b_at + len,
+                ..window
+            });
         }
     }
     total
 }
 
-fn longest_match(
-    a: &[char],
-    b: &[char],
-    a_lo: usize,
-    a_hi: usize,
-    b_lo: usize,
-    b_hi: usize,
-) -> (usize, usize, usize) {
+fn longest_match(a: &[char], b: &[char], window: Window) -> (usize, usize, usize) {
+    let Window {
+        a_lo,
+        a_hi,
+        b_lo,
+        b_hi,
+    } = window;
     let (mut bi, mut bj, mut bk) = (a_lo, b_lo, 0);
     let mut prev = vec![0usize; b_hi - b_lo + 1];
     for (i, ca) in a.iter().enumerate().take(a_hi).skip(a_lo) {
         let mut cur = vec![0usize; b_hi - b_lo + 1];
         for (j, cb) in b.iter().enumerate().take(b_hi).skip(b_lo) {
             if ca == cb {
-                let k = prev[j - b_lo] + 1;
-                cur[j - b_lo + 1] = k;
+                let k = prev.get(j - b_lo).copied().unwrap_or(0) + 1;
+                if let Some(slot) = cur.get_mut(j - b_lo + 1) {
+                    *slot = k;
+                }
                 if k > bk {
                     (bi, bj, bk) = (i + 1 - k, j + 1 - k, k);
                 }
@@ -581,12 +638,30 @@ fn longest_match(
     (bi, bj, bk)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SourceCut {
+    Mobile,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReleaseTagging {
+    Untagged,
+    Tagged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ArchiveContainer {
+    Loose,
+    Archive,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRank {
-    pub full: bool,
-    pub release: bool,
+    pub full: SourceCut,
+    pub release: ReleaseTagging,
     pub digital: u8,
-    pub archive: bool,
+    pub archive: ArchiveContainer,
     pub size: i64,
     pub file: String,
 }
@@ -595,10 +670,22 @@ impl SourceRank {
     #[must_use]
     pub fn of(name: &ComicFilename, file: &str, size: i64) -> Self {
         Self {
-            full: !is_mobile(&name.tags),
-            release: name.tags.iter().any(|t| is_release_tag(t)),
+            full: if is_mobile(&name.tags) {
+                SourceCut::Mobile
+            } else {
+                SourceCut::Full
+            },
+            release: if name.tags.iter().any(|t| is_release_tag(t)) {
+                ReleaseTagging::Tagged
+            } else {
+                ReleaseTagging::Untagged
+            },
             digital: digital_tier(&name.tags),
-            archive: matches!(name.ext.as_str(), "cbz" | "cbr"),
+            archive: if matches!(name.ext.as_str(), "cbz" | "cbr") {
+                ArchiveContainer::Archive
+            } else {
+                ArchiveContainer::Loose
+            },
             size,
             file: file.to_owned(),
         }

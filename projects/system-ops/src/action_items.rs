@@ -1,12 +1,4 @@
 #![allow(clippy::disallowed_types)]
-//! Pending operator actions: the manual steps a blocked call returned, kept
-//! until the operator finishes them. Completing one claims it, saves the values
-//! passed back, runs the check, then retries the blocked call once.
-//!
-//! An item is kept only when its completion stays inside the tool that raised
-//! it: the retry is that tool, the check and every saved value are in its
-//! plugin's namespace. An api-surface op's output is the upstream's reply, so
-//! its follow-up steps count only when core built them.
 
 use contract::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, CallerIdentity, ManualSteps, OrcaError,
@@ -28,7 +20,7 @@ fn dedup_key(tool: &str, code: Option<&str>, steps: &ManualSteps) -> String {
     h.update(code.unwrap_or_default().as_bytes());
     h.update([0]);
     h.update(serde_json::to_vec(&steps).unwrap_or_default());
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    utils::hash::hex_encode(&h.finalize())
 }
 
 fn namespace(tool: &str) -> &str {
@@ -120,6 +112,7 @@ fn keep(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct DbActionSink;
 
 impl dispatch::ActionSink for DbActionSink {
@@ -184,13 +177,14 @@ pub fn install_sink() {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ActionListArgs {
     #[arg(long)]
     #[orca(description = "`pending` (default) | `running` | `completed` | `dismissed` | `all`.")]
     pub state: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionListOutput {
     pub items: Vec<ActionItem>,
@@ -202,11 +196,9 @@ pub struct ActionListOutput {
     role = "admin",
     description = "List operator action items: steps orca needs a person to carry out before it retries a blocked call. Pending items by default, newest first."
 )]
-async fn action_list(
-    args: ActionListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ActionListOutput> {
-    let state = match args.state.as_deref() {
+fn action_list(args: ActionListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ActionListOutput> {
+    let ActionListArgs { state } = args;
+    let state = match state.as_deref() {
         None => Some(ActionState::Pending),
         Some("all") => None,
         Some(s) => Some(ActionState::parse(s).ok_or_else(|| {
@@ -242,7 +234,17 @@ pub struct ActionCompleteArgs {
     pub secret_values: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+impl std::fmt::Debug for ActionCompleteArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActionCompleteArgs")
+            .field("id", &self.id)
+            .field("values", &self.values)
+            .field("secret_values", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionCompleteOutput {
     pub item: ActionItem,
@@ -361,7 +363,7 @@ fn rfc3986(v: &str) -> String {
     v.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                (b as char).to_string()
+                char::from(b).to_string()
             }
             _ => format!("%{b:02X}"),
         })
@@ -378,12 +380,12 @@ fn replace_ci(text: &str, needle: &str) -> String {
     let mut last = 0;
     for (i, _) in hay.match_indices(&pat) {
         if i >= last {
-            out.push_str(&text[last..i]);
+            out.push_str(text.get(last..i).unwrap_or_default());
             out.push_str("***");
             last = i + pat.len();
         }
     }
-    out.push_str(&text[last..]);
+    out.push_str(text.get(last..).unwrap_or_default());
     out
 }
 
@@ -581,14 +583,14 @@ fn release(conn: &db::Conn, id: &str, outcome: &str) {
 
 // ── action.dismiss ───────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionDismissArgs {
     #[arg(long)]
     pub id: utils::id::Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionDismissOutput {
     pub dismissed: bool,
@@ -600,17 +602,18 @@ pub struct ActionDismissOutput {
     role = "admin",
     description = "[MUTATES STATE] Drop a pending action item, or one stuck in running, without retrying its call."
 )]
-async fn action_dismiss(
+fn action_dismiss(
     args: ActionDismissArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ActionDismissOutput> {
+    let ActionDismissArgs { id } = args;
     let conn = db::open_default()?;
     let mut dismissed = false;
     for from in [ActionState::Pending, ActionState::Running] {
         dismissed = dismissed
             || db::action_items::transition(
                 &conn,
-                &args.id,
+                &id,
                 from,
                 ActionState::Dismissed,
                 Some("dismissed"),
@@ -769,7 +772,7 @@ mod tests {
 
     #[test]
     fn only_the_originator_or_an_owner_completes() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let a = raised(&conn, &steps());
         let who = |name: &str, role: &str| CallerIdentity {
             user_id: "u".into(),
@@ -820,9 +823,9 @@ mod tests {
             gated.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
-                true,
-                true,
-            ),
+            )
+            .execute_gated(true)
+            .data_mutation(true),
         )]);
         assert!(!admissible(
             CREATE,
@@ -836,7 +839,7 @@ mod tests {
 
     #[test]
     fn bad_input_is_refused_before_the_claim() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let s = steps_with(vec![input("v", false, Some("node"))], CREATE, None);
         let a = raised(&conn, &s);
         let values = collect_values(&a.steps, &map(&[("v", "x")]), &Map::new()).unwrap();
@@ -849,7 +852,7 @@ mod tests {
 
     #[test]
     fn a_failed_completion_releases_and_a_stuck_claim_can_be_dismissed() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let a = raised(&conn, &steps());
         let claim = |id: &str| {
             db::action_items::transition(
@@ -881,7 +884,7 @@ mod tests {
 
     #[test]
     fn retry_needs_the_originating_role() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let a = raised(&conn, &steps());
         let who = |role: &str| CallerIdentity {
             user_id: "u".into(),
@@ -899,7 +902,7 @@ mod tests {
 
     #[test]
     fn claim_lets_exactly_one_completion_run() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let a = raised(&conn, &steps());
         let claim = || {
             db::action_items::transition(

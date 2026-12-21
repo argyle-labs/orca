@@ -47,10 +47,7 @@ pub enum SpecDetailOutput {
     verb = "detail",
     description = "Detail for a spec surface. `format=openapi` (default) dumps orca's own OpenAPI JSON document (used by build pipelines that don't want to spin up the HTTP server); `format=graphql` parses a registered `<repo>.graphql` SDL into a structured types/queries/mutations view."
 )]
-async fn spec_detail(
-    args: SpecDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SpecDetailOutput> {
+fn spec_detail(args: SpecDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SpecDetailOutput> {
     match args.format {
         SpecDetailFormat::Openapi => {
             let spec = crate::serve::openapi::orca_spec_json();
@@ -62,9 +59,7 @@ async fn spec_detail(
             let repo = args
                 .repo
                 .ok_or_else(|| anyhow::anyhow!("`repo` is required for format=graphql"))?;
-            Ok(SpecDetailOutput::Graphql(
-                spec::graphql_detail(&repo).await?,
-            ))
+            Ok(SpecDetailOutput::Graphql(spec::graphql_detail(&repo)?))
         }
     }
 }
@@ -73,6 +68,13 @@ async fn spec_detail(
 mod tests {
     use super::*;
     use contract::ToolCtx;
+
+    #[derive(serde::Deserialize)]
+    struct SpecShape {
+        openapi: String,
+        paths: std::collections::BTreeMap<String, Option<serde::de::IgnoredAny>>,
+    }
+
     use contract::config::Ports;
     use contract::config::{Config, Model};
     use std::path::PathBuf;
@@ -97,16 +99,11 @@ mod tests {
     #[tokio::test]
     async fn spec_detail_returns_valid_json_openapi_doc() {
         let ctx = empty_ctx();
-        let out = spec_detail(SpecDetailArgs::default(), &ctx).await.unwrap();
+        let out = spec_detail(SpecDetailArgs::default(), &ctx).unwrap();
         let SpecDetailOutput::Openapi(report) = out else {
             panic!("default format should be openapi");
         };
-        #[derive(serde::Deserialize)]
-        struct Shape {
-            openapi: String,
-            paths: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
-        }
-        let v: Shape = serde_json::from_str(&report.spec).unwrap();
+        let v: SpecShape = serde_json::from_str(&report.spec).unwrap();
         assert!(!v.openapi.is_empty(), "missing openapi field");
         assert!(!v.paths.is_empty(), "missing paths field");
     }

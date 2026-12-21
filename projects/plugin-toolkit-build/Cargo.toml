@@ -33,16 +33,14 @@ openapiv3 = { workspace = true }
 progenitor = { workspace = true }
 prettyplease = "0.2"
 syn2 = { workspace = true, features = ["extra-traits", "parsing", "printing", "visit-mut"] }
+syn = { workspace = true }
 graphql_client_codegen = { workspace = true }
 graphql-parser = { workspace = true }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
-regex = { workspace = true }
-syn1 = { package = "syn", version = "1", features = ["full"] }
 plugin-proto = { workspace = true }
 verb-shape = { workspace = true }
 heck = "0.5"
-heck04 = { package = "heck", version = "0.4" }
 unicode-ident = "1"
 typify-impl = "0.6"
 

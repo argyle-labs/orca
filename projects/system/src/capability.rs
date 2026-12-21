@@ -85,7 +85,7 @@ pub fn disable(provider: &str, reason: &str) -> Result<HostCapability> {
     let row = HostCapability {
         provider: provider.to_owned(),
         state: CapabilityState::Disabled,
-        last_probed: now_unix(),
+        last_probed: utils::time::now_secs_since_epoch(),
         reason: Some(reason.to_owned()),
         detail: None,
     };
@@ -103,10 +103,6 @@ pub async fn enable(provider: &str) -> Result<HostCapability> {
     recheck(provider).await
 }
 
-/// Fast synchronous read: is `provider` currently `Available`? Used by
-/// collector gates. Returns `false` on db error or unknown provider so
-/// "no info" defaults to "don't try", matching the spirit of "only
-/// surface what delta has".
 #[must_use]
 pub fn is_available(provider: &str) -> bool {
     let Ok(conn) = db::open_default() else {
@@ -130,13 +126,6 @@ fn is_known_provider(name: &str) -> bool {
     builtin_probes().iter().any(|p| p.name() == name)
 }
 
-fn now_unix() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
 async fn probe_and_store(probe: &dyn CapabilityProbe) -> Result<HostCapability> {
     let name = probe.name();
     let conn = db::open_default()?;
@@ -153,14 +142,14 @@ async fn probe_and_store(probe: &dyn CapabilityProbe) -> Result<HostCapability> 
         ProbeResult::Available { detail } => HostCapability {
             provider: name.to_owned(),
             state: CapabilityState::Available,
-            last_probed: now_unix(),
+            last_probed: utils::time::now_secs_since_epoch(),
             reason: None,
             detail,
         },
         ProbeResult::Absent { reason } => HostCapability {
             provider: name.to_owned(),
             state: CapabilityState::Absent,
-            last_probed: now_unix(),
+            last_probed: utils::time::now_secs_since_epoch(),
             reason: Some(reason),
             detail: None,
         },
@@ -188,16 +177,16 @@ impl CapabilityProbe for ProxmoxProbe {
         {
             if std::path::Path::new("/etc/pve").is_dir() {
                 return ProbeResult::Available {
-                    detail: Some("pmxcfs at /etc/pve".to_string()),
+                    detail: Some("pmxcfs at /etc/pve".to_owned()),
                 };
             }
             if std::path::Path::new("/usr/bin/pveversion").is_file() {
                 return ProbeResult::Available {
-                    detail: Some("pveversion present".to_string()),
+                    detail: Some("pveversion present".to_owned()),
                 };
             }
             ProbeResult::Absent {
-                reason: "neither /etc/pve nor /usr/bin/pveversion present".to_string(),
+                reason: "neither /etc/pve nor /usr/bin/pveversion present".to_owned(),
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -297,7 +286,7 @@ mod tests {
                     "{reason}"
                 );
             }
-            other => panic!("expected Absent, got {other:?}"),
+            other @ ProbeResult::Available { .. } => panic!("expected Absent, got {other:?}"),
         }
     }
 }

@@ -1,12 +1,3 @@
-//! Authorization refusals. A caller never learns which role, grant, or
-//! allowlist entry would have succeeded, nor its own role: unless this is a
-//! development build and an admin has turned on refusal detail, the returned
-//! text is a generic denial plus an opaque correlation id, and the specifics
-//! go only to the `audit` tracing target under that same id.
-//!
-//! The generic text keeps "permission denied" so `probe_error` still classifies
-//! it as permanent, distinct from transport errors.
-
 #[must_use]
 pub fn detail_enabled() -> bool {
     development_build() && persisted_detail()
@@ -153,7 +144,7 @@ pub fn is_audit_record(line: &str) -> bool {
         #[serde(borrow)]
         target: Option<std::borrow::Cow<'a, str>>,
     }
-    let Some(json) = line.find('{').map(|start| &line[start..]) else {
+    let Some(json) = line.find('{').and_then(|start| line.get(start..)) else {
         return false;
     };
     json.contains("audit")
@@ -177,11 +168,8 @@ mod tests {
     #[test]
     fn only_the_admin_flag_in_a_development_build_enables_detail() {
         let dir = tempfile::tempdir().unwrap();
-        // SAFETY: nextest runs each test in its own process.
-        unsafe {
-            std::env::set_var("ORCA_HOME", dir.path());
-            std::env::set_var("ORCA_DEV", "1");
-        }
+        crate::env::testing::set("ORCA_HOME", dir.path());
+        crate::env::testing::set("ORCA_DEV", "1");
         flag_cache::invalidate();
         assert!(!detail_enabled(), "no flag must mean no detail");
         std::fs::create_dir_all(detail_flag_path().parent().unwrap()).unwrap();
@@ -192,10 +180,8 @@ mod tests {
         assert_eq!(reason("t", DETAIL).contains(DETAIL), development_build());
         set_detail(false).unwrap();
         assert!(!detail_enabled());
-        unsafe {
-            std::env::remove_var("ORCA_DEV");
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::env::testing::unset("ORCA_DEV");
+        crate::env::testing::unset("ORCA_HOME");
     }
 
     #[test]

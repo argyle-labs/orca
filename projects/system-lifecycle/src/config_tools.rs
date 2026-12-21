@@ -18,7 +18,7 @@ use derive_tool::orca_tool;
 // ── Args / Output ────────────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigRowOut {
     pub id: String,
@@ -32,6 +32,7 @@ pub struct ConfigRowOut {
 }
 
 #[derive::orca_struct(args)]
+#[derive(Debug)]
 pub struct ConfigListArgs {
     #[arg(long)]
     #[orca(description = "Filter by noun (service, schedule, backup_job, nfs_watch, …).")]
@@ -50,7 +51,7 @@ pub struct ConfigListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigListOutput {
     pub rows: Vec<ConfigRowOut>,
@@ -62,7 +63,7 @@ pub struct ConfigListOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ConfigGetArgs {
     #[schemars(description = "Row noun (service, schedule, backup_job, …).")]
     #[arg(help = "Row noun (service, schedule, backup_job, …)")]
@@ -72,7 +73,7 @@ pub struct ConfigGetArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigGetOutput {
     pub row: Option<ConfigRowOut>,
@@ -82,7 +83,7 @@ pub struct ConfigGetOutput {
     pub csp_restart_pending: Option<bool>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ConfigSetArgs {
     pub noun: String,
     pub name: String,
@@ -99,13 +100,13 @@ pub struct ConfigSetArgs {
     pub host: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ConfigSetOutput {
     pub row: ConfigRowOut,
     pub created: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ConfigDeleteArgs {
     pub noun: String,
     pub name: String,
@@ -115,7 +116,7 @@ pub struct ConfigDeleteArgs {
     pub host: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct ConfigDeleteOutput {
     pub removed: bool,
 }
@@ -236,10 +237,7 @@ fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
     verb = "upsert",
     description = "[MUTATES STATE] Upsert a config row. Refuses to write rows owned by a different host — cross-host writes route via the mesh once peer-tool dispatch lands (§3.3)."
 )]
-async fn config_set(
-    args: ConfigSetArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ConfigSetOutput> {
+fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<ConfigSetOutput> {
     ensure_generic_writable(&args.noun)?;
     if is_csp_row(&args.noun, &args.name) {
         let caller = ctx.relay_caller();
@@ -266,16 +264,26 @@ async fn config_set(
         "config server/csp can only be set on the local host"
     );
     let created = db::config_store::set(
-        &conn, &local, &owner, &args.noun, &args.name, &args.json, updated_by,
+        &conn,
+        &local,
+        db::config_store::RowKey {
+            host_owner: &owner,
+            noun: &args.noun,
+            name: &args.name,
+        },
+        &args.json,
+        updated_by,
     )?;
     if args.noun == "schedule"
         && let Some(caller) = verified
     {
         crate::scheduler::record_owner(
             &conn,
-            &owner,
-            &args.name,
-            &args.json,
+            crate::scheduler::SavedSchedule {
+                host_owner: &owner,
+                name: &args.name,
+                json: &args.json,
+            },
             caller,
             mesh::custody_cleared(ctx),
         )?;
@@ -291,7 +299,7 @@ async fn config_set(
     verb = "delete",
     description = "[MUTATES STATE] Delete a config row owned by the local host."
 )]
-async fn config_delete(
+fn config_delete(
     args: ConfigDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ConfigDeleteOutput> {
@@ -300,8 +308,16 @@ async fn config_delete(
     let local = native_support::local_system(&conn);
     let owner = args.host.unwrap_or_else(|| local.clone());
     let deleted_by = ctx.verified_caller().map_or("cli", |c| c.user_id.as_str());
-    let removed =
-        db::config_store::delete(&conn, &local, &owner, &args.noun, &args.name, deleted_by)?;
+    let removed = db::config_store::delete(
+        &conn,
+        &local,
+        db::config_store::RowKey {
+            host_owner: &owner,
+            noun: &args.noun,
+            name: &args.name,
+        },
+        deleted_by,
+    )?;
     if removed && args.noun == "schedule" {
         db::schedule_owners::delete(&conn, &args.name)?;
     }
@@ -325,7 +341,7 @@ mod tests {
             app_dir: dir.to_path_buf(),
             memory_root: dir.to_path_buf(),
             db_path: dir.join("ctx.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
@@ -374,9 +390,11 @@ mod tests {
             db::config_store::set(
                 &conn,
                 "h",
-                "h",
-                "server",
-                "csp",
+                db::config_store::RowKey {
+                    host_owner: "h",
+                    noun: "server",
+                    name: "csp",
+                },
                 r#"{"img-src":["https://img.example"]}"#,
                 "test",
             )
@@ -388,7 +406,7 @@ mod tests {
     }
 
     fn upsert(json: &str, ctx: &contract::ToolCtx) -> anyhow::Result<ConfigSetOutput> {
-        run(config_set(
+        config_set(
             ConfigSetArgs {
                 noun: "server".into(),
                 name: "csp".into(),
@@ -396,7 +414,7 @@ mod tests {
                 host: None,
             },
             ctx,
-        ))
+        )
     }
 
     fn caller(role: &str) -> contract::CallerIdentity {
@@ -427,7 +445,7 @@ mod tests {
             let mut verified_admin = test_ctx(dir.path()).with_auth(caller("user"));
             verified_admin.set_verified_caller(Some(caller("admin")));
             assert!(upsert(ok, &verified_admin).is_ok());
-            let remote = run(config_set(
+            let remote = config_set(
                 ConfigSetArgs {
                     noun: "server".into(),
                     name: "csp".into(),
@@ -435,7 +453,7 @@ mod tests {
                     host: Some("other-host".into()),
                 },
                 &admin,
-            ));
+            );
             assert!(remote.is_err());
         });
     }
@@ -446,7 +464,7 @@ mod tests {
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             let write = |ctx: &contract::ToolCtx| {
-                run(config_set(
+                config_set(
                     ConfigSetArgs {
                         noun: "schedule".into(),
                         name: "nightly".into(),
@@ -454,7 +472,7 @@ mod tests {
                         host: None,
                     },
                     ctx,
-                ))
+                )
             };
             assert!(write(&test_ctx(dir.path())).is_err());
             assert!(write(&test_ctx(dir.path()).with_auth(caller("super-admin"))).is_err());
@@ -468,17 +486,29 @@ mod tests {
         });
     }
 
+    fn insert_admin_u() {
+        let conn = db::open_default().unwrap();
+        identities::users::insert(
+            &conn,
+            &identities::users::NewUser {
+                id: "u",
+                username: "u",
+                password_hash: "x",
+                role: "admin",
+                now: "2026-01-01T00:00:00Z",
+            },
+        )
+        .unwrap();
+    }
+
     #[test]
     fn a_custody_schedule_saved_over_the_mesh_without_a_ca_proof_never_runs() {
         let dir = tempfile::tempdir().unwrap();
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
-            let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u", "u", "x", "admin", "2026-01-01T00:00:00Z")
-                .unwrap();
-            drop(conn);
+            insert_admin_u();
             let save = |name: &str, ctx: &contract::ToolCtx| {
-                run(config_set(
+                config_set(
                     ConfigSetArgs {
                         noun: "schedule".into(),
                         name: name.into(),
@@ -486,7 +516,7 @@ mod tests {
                         host: None,
                     },
                     ctx,
-                ))
+                )
                 .unwrap();
                 let conn = db::open_default().unwrap();
                 db::config_store::get(&conn, "schedule", name)
@@ -515,12 +545,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
-            let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u", "u", "x", "admin", "2026-01-01T00:00:00Z")
-                .unwrap();
-            drop(conn);
+            insert_admin_u();
             let save = |json: &str, ctx: &contract::ToolCtx| {
-                run(config_set(
+                config_set(
                     ConfigSetArgs {
                         noun: "schedule".into(),
                         name: "nightly".into(),
@@ -528,7 +555,7 @@ mod tests {
                         host: None,
                     },
                     ctx,
-                ))
+                )
                 .unwrap();
                 let conn = db::open_default().unwrap();
                 db::config_store::get(&conn, "schedule", "nightly")
@@ -567,9 +594,11 @@ mod tests {
             db::config_store::set(
                 &conn,
                 "h",
-                "h",
-                "service",
-                "plex",
+                db::config_store::RowKey {
+                    host_owner: "h",
+                    noun: "service",
+                    name: "plex",
+                },
                 r#"{"url":"http://plex","apiKey":"hunter2","auth":{"password":"pw"}}"#,
                 "test",
             )
@@ -599,7 +628,7 @@ mod tests {
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             for role in ["user", "admin"] {
                 let ctx = test_ctx(dir.path()).with_auth(caller(role));
-                let set = run(config_set(
+                let set = config_set(
                     ConfigSetArgs {
                         noun: system_storage::storage_quota::CONFIG_NOUN.into(),
                         name: "fleet".into(),
@@ -607,16 +636,16 @@ mod tests {
                         host: None,
                     },
                     &ctx,
-                ));
+                );
                 assert!(set.is_err(), "{role}");
-                let del = run(config_delete(
+                let del = config_delete(
                     ConfigDeleteArgs {
                         noun: system_storage::storage_quota::CONFIG_NOUN.into(),
                         name: "fleet".into(),
                         host: None,
                     },
                     &ctx,
-                ));
+                );
                 assert!(del.is_err(), "{role}");
             }
             let conn = db::open_default().unwrap();

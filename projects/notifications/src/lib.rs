@@ -70,9 +70,6 @@ pub struct Field {
     pub inline: bool,
 }
 
-/// Interactive button. Backends that can't render buttons (ntfy, email, SMS)
-/// degrade gracefully — they render the action as a link or short reply code.
-/// `correlation` is the `ChangeId` that the action drives via `orca apply`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Action {
     pub id: String,
@@ -139,16 +136,19 @@ impl Event {
         }
     }
 
+    #[must_use]
     pub fn with_body(mut self, body: impl Into<String>) -> Self {
         self.body = body.into();
         self
     }
 
+    #[must_use]
     pub fn with_host(mut self, host: impl Into<String>) -> Self {
         self.host = Some(host.into());
         self
     }
 
+    #[must_use]
     pub fn with_click(mut self, click: impl Into<String>) -> Self {
         self.click = Some(click.into());
         self
@@ -191,9 +191,6 @@ impl EventClass {
 
 // ── Backend trait ──────────────────────────────────────────────────────────
 
-/// Opaque per-backend reference to a previously-emitted message (Slack `ts`,
-/// Discord `message_id`, ntfy `id`). Used by the future escalation logic to
-/// edit existing messages with re-trigger counters / "Acked" status updates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageRef {
     pub backend: String,
@@ -240,11 +237,6 @@ pub struct NotifyEndpoint {
     pub base_url: String,
 }
 
-/// A plugin that serves a **dynamic set** of notification endpoints (one per DB
-/// row): it enumerates them and resolves each to a typed [`Backend`]. The
-/// `Plugin` builder's `.notify()` facet advertises one def per endpoint and
-/// routes `notify.__backend.<endpoint>.emit` here — so the plugin hand-writes no
-/// op-string dispatch, and the `emit` contract stays typed end to end.
 pub trait NotifyProvider: Send + Sync {
     /// Endpoints this plugin currently serves (read from its store at startup).
     fn endpoints(&self) -> Vec<NotifyEndpoint>;
@@ -252,7 +244,10 @@ pub trait NotifyProvider: Send + Sync {
     fn backend(&self, endpoint: &str) -> Option<Box<dyn Backend>>;
 }
 
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
+#[expect(
+    clippy::disallowed_types,
+    reason = "erased-invoke dispatch seam carries Value in and out"
+)]
 pub async fn dispatch_op(
     provider: &dyn NotifyProvider,
     endpoint: &str,
@@ -308,13 +303,7 @@ impl std::str::FromStr for SeverityMatch {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
         let (op, rest) = s.strip_prefix(">=").map_or_else(
-            || {
-                if let Some(r) = s.strip_prefix("==") {
-                    (SeverityOp::Eq, r.trim())
-                } else {
-                    (SeverityOp::Eq, s)
-                }
-            },
+            || (SeverityOp::Eq, s.strip_prefix("==").map_or(s, str::trim)),
             |r| (SeverityOp::Gte, r.trim()),
         );
         let level = match rest.to_ascii_lowercase().as_str() {
@@ -425,13 +414,11 @@ impl RoutingConfig {
     pub fn targets(&self, event: &Event) -> Vec<String> {
         let mut hit = false;
         let mut out: Vec<String> = Vec::new();
-        for r in &self.route {
-            if r.matcher.matches(event) {
-                hit = true;
-                for name in &r.send {
-                    if !out.contains(name) {
-                        out.push(name.clone());
-                    }
+        for r in self.route.iter().filter(|r| r.matcher.matches(event)) {
+            hit = true;
+            for name in &r.send {
+                if !out.contains(name) {
+                    out.push(name.clone());
                 }
             }
         }
@@ -461,6 +448,16 @@ pub struct EmitOutcome {
 pub struct Dispatcher {
     backends: Vec<Box<dyn Backend>>,
     routing: Option<RoutingConfig>,
+}
+
+impl std::fmt::Debug for Dispatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.backends.iter().map(|b| b.name()).collect();
+        f.debug_struct("Dispatcher")
+            .field("backends", &names)
+            .field("routing", &self.routing)
+            .finish()
+    }
 }
 
 impl Dispatcher {
@@ -540,7 +537,9 @@ struct GlobalState {
 }
 
 pub fn register_backend(backend: Arc<dyn Backend>) {
-    let mut g = GLOBAL.write().expect("notifications global poisoned");
+    let mut g = GLOBAL
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let name = backend.name().to_owned();
     // Replace any existing entry with the same name. A backend plugin
     // reconnecting (or a dev rebuild that re-bootstraps) would otherwise
@@ -552,23 +551,25 @@ pub fn register_backend(backend: Arc<dyn Backend>) {
     }
 }
 
-/// Replace the routing config on the global dispatcher. `None` means
-/// fan-out-to-all (§9.2 behavior).
 pub fn set_routing(routing: Option<RoutingConfig>) {
-    let mut g = GLOBAL.write().expect("notifications global poisoned");
+    let mut g = GLOBAL
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     g.routing = routing;
 }
 
-/// Snapshot of currently-registered backend names. For observability /
-/// `notify.status` tools.
 pub fn registered_backend_names() -> Vec<String> {
-    let g = GLOBAL.read().expect("notifications global poisoned");
+    let g = GLOBAL
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     g.backends.iter().map(|b| b.name().to_owned()).collect()
 }
 
 pub async fn emit(event: &Event) -> Vec<EmitOutcome> {
     let selected = {
-        let g = GLOBAL.read().expect("notifications global poisoned");
+        let g = GLOBAL
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let chosen: Vec<Arc<dyn Backend>> = g.routing.as_ref().map_or_else(
             || g.backends.clone(),
             |cfg| {
@@ -593,7 +594,9 @@ pub async fn emit(event: &Event) -> Vec<EmitOutcome> {
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("notifications global poisoned");
+    let mut g = GLOBAL
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = g.backends.len();
     g.backends.retain(|b| b.name() != name);
     before != g.backends.len()
@@ -671,6 +674,17 @@ mod tests {
         }
     }
 
+    struct Forward(Arc<RecordingBackend>);
+    #[orca_async]
+    impl Backend for Forward {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        async fn emit(&self, e: &Event) -> Result<MessageRef, BackendError> {
+            self.0.emit(e).await
+        }
+    }
+
     struct FailBackend;
     #[orca_async]
     impl Backend for FailBackend {
@@ -692,16 +706,6 @@ mod tests {
             name: "b".into(),
             captured: Mutex::new(Vec::new()),
         });
-        struct Forward(Arc<RecordingBackend>);
-        #[orca_async]
-        impl Backend for Forward {
-            fn name(&self) -> &str {
-                self.0.name()
-            }
-            async fn emit(&self, e: &Event) -> Result<MessageRef, BackendError> {
-                self.0.emit(e).await
-            }
-        }
         let d = Dispatcher::new()
             .with_backend(Box::new(Forward(Arc::clone(&a))))
             .with_backend(Box::new(Forward(Arc::clone(&b))));
@@ -722,16 +726,6 @@ mod tests {
             name: "good".into(),
             captured: Mutex::new(Vec::new()),
         });
-        struct Forward(Arc<RecordingBackend>);
-        #[orca_async]
-        impl Backend for Forward {
-            fn name(&self) -> &str {
-                self.0.name()
-            }
-            async fn emit(&self, e: &Event) -> Result<MessageRef, BackendError> {
-                self.0.emit(e).await
-            }
-        }
         let d = Dispatcher::new()
             .with_backend(Box::new(FailBackend))
             .with_backend(Box::new(Forward(Arc::clone(&good))));
@@ -745,16 +739,6 @@ mod tests {
     }
 
     fn make_disp_with_recorders(names: &[&str]) -> (Dispatcher, Vec<Arc<RecordingBackend>>) {
-        struct Forward(Arc<RecordingBackend>);
-        #[orca_async]
-        impl Backend for Forward {
-            fn name(&self) -> &str {
-                self.0.name()
-            }
-            async fn emit(&self, e: &Event) -> Result<MessageRef, BackendError> {
-                self.0.emit(e).await
-            }
-        }
         let mut d = Dispatcher::new();
         let mut arcs = Vec::new();
         for n in names {

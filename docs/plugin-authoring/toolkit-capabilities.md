@@ -116,6 +116,23 @@ Authority: [`../../projects/plugin-toolkit/src/prelude.rs`](../../projects/plugi
 (the only import a plugin source file writes — if something isn't in the prelude,
 treat it as nonexistent from the plugin's perspective).
 
+### `#[orca_async]`
+
+Put it on a trait definition or an impl block and write plain `async fn`
+methods. Each `async fn` becomes a method returning
+`Pin<Box<dyn Future<Output = T> + Send + 'async_trait>>`, so the trait stays
+`dyn`-compatible (`Arc<dyn StorageBackend>`). Non-async items are left as
+written.
+
+- Receivers: `&self`, `&mut self`, and by-value `self`.
+- Elided references in parameters, including inside generic args
+  (`Option<&str>`), get a fresh lifetime so the future can borrow across awaits.
+  An explicit lifetime inside generic args (`Option<&'a str>`) is yours to
+  declare.
+- References in tuples, arrays, slices, `impl Trait<&T>`, or `dyn Trait<&T>`
+  are not rewritten and fail with a missing-lifetime error.
+- Method-level generics and `impl Trait` arguments are not supported.
+
 ### The serve loop (the `Plugin` builder, from the crate root)
 
 `fn main()` passes a short chain on `plugin_toolkit::plugin::Plugin` —
@@ -139,7 +156,7 @@ let mut bytes  = http.stream(Request::new("GET", url))?;   // ByteStream (no hos
 let mut events = http.events(Request::new("GET", sse_url))?; // EventStream (SSE)
 ```
 
-`ByteStream` / `EventStream` own their own `next()` — the orca equivalent of
+`ByteStream::next_chunk()` / `EventStream::next_event()` are the orca equivalent of
 draining reqwest's `bytes_stream()`, so a plugin never names `futures`'s
 `StreamExt`. Source:
 [`../../projects/plugin-toolkit/src/client.rs`](../../projects/plugin-toolkit/src/client.rs).

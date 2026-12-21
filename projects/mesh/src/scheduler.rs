@@ -1,6 +1,3 @@
-// Wire envelopes are opaque JSON; mirrors the allow in jsonrpc.rs.
-#![allow(clippy::disallowed_types)]
-
 //! Mesh scheduler.
 //!
 //! Periodically GCs the in-memory peer caches. Discovery never produces an
@@ -17,7 +14,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use utils::framing::{read_frame, write_frame};
-use utils::jsonrpc::{Message, Request, Response};
+use utils::jsonrpc::{Message, Request};
 
 use super::pki_dir;
 use db::mesh as pdb;
@@ -82,14 +79,12 @@ where
 pub fn mint_pairing_code() -> String {
     // Crockford base32 alphabet minus I/L/O/U to avoid visual confusion.
     const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTVWXYZ23456789";
-    let mut s = String::with_capacity(PAIRING_CODE_LEN);
     let mut buf = [0u8; PAIRING_CODE_LEN];
     rand::rng().fill_bytes(&mut buf);
-    for b in buf {
-        let i = (b as usize) % ALPHABET.len();
-        s.push(ALPHABET[i] as char);
-    }
-    s
+    buf.iter()
+        .filter_map(|&b| ALPHABET.get(usize::from(b) % ALPHABET.len()))
+        .map(|&c| char::from(c))
+        .collect()
 }
 
 /// Push a mesh-membership offer to a joiner over its bootstrap surface. Mints
@@ -119,8 +114,21 @@ pub(crate) fn self_advertised_addrs() -> Vec<String> {
         .collect()
 }
 
+#[derive(serde::Serialize)]
+struct OfferBody<'a> {
+    inviter_peer_id: &'a str,
+    inviter_hostname: &'a str,
+    inviter_addr: &'a str,
+    inviter_port: u16,
+    mesh_ca_cert_pem: &'a str,
+    mesh_id: &'a str,
+    code_hash: String,
+    expires_at: i64,
+    inviter_display_name: &'a str,
+    inviter_addrs: Vec<String>,
+}
+
 pub async fn push_offer(
-    _joiner_hostname: &str,
     joiner_addr: &str,
     joiner_port: u16,
     joiner_pubkey_fp: &str,
@@ -135,23 +143,6 @@ pub async fn push_offer(
     let inviter_hostname = system::host_identity::hostname().to_owned();
     let inviter_peer_id = system::host_identity::machine_id().to_owned();
 
-    #[derive(serde::Serialize)]
-    struct OfferBody<'a> {
-        inviter_peer_id: &'a str,
-        inviter_hostname: &'a str,
-        inviter_addr: &'a str,
-        inviter_port: u16,
-        mesh_ca_cert_pem: &'a str,
-        mesh_id: &'a str,
-        code_hash: String,
-        expires_at: i64,
-        inviter_display_name: &'a str,
-        /// The inviter's own reachable addresses (LAN v4/v6, tailscale). The
-        /// joiner tries each — pinned to our bootstrap fp — for join-confirm,
-        /// so re-pair works even when the offer-push TLS source IP is a tunnel
-        /// address rather than our bootstrap listener.
-        inviter_addrs: Vec<String>,
-    }
     let body = OfferBody {
         inviter_peer_id: &inviter_peer_id,
         inviter_hostname: &inviter_hostname,
@@ -193,9 +184,8 @@ pub async fn push_offer(
         .await
         .context("mesh/offer response timed out")??;
     let msg: Message = serde_json::from_slice(&raw)?;
-    let resp: Response = match msg {
-        Message::Response(r) => r,
-        _ => anyhow::bail!("non-response frame"),
+    let Message::Response(resp) = msg else {
+        anyhow::bail!("non-response frame");
     };
     if let Some(err) = resp.error {
         anyhow::bail!("joiner rejected offer: {}", err.message);
@@ -238,7 +228,7 @@ mod tests {
             let code = mint_pairing_code();
             for ch in code.chars() {
                 assert!(
-                    ALPHABET.contains(&(ch as u8)),
+                    ALPHABET.contains(&u8::try_from(ch).unwrap()),
                     "unexpected char '{ch}' in code"
                 );
             }
@@ -366,13 +356,15 @@ mod tests {
             db::pool::with_pooled_or_open(|conn| {
                 pdb::upsert_discovery(
                     conn,
-                    "fp-noca",
-                    None,
-                    "joiner-a",
-                    "127.0.0.1",
-                    1,
-                    "unclaimed",
-                    false,
+                    pdb::DiscoveredPeer {
+                        pubkey_fp: "fp-noca",
+                        peer_id: None,
+                        hostname: "joiner-a",
+                        addr: "127.0.0.1",
+                        port: 1,
+                        state: "unclaimed",
+                        can_invite: false,
+                    },
                 )
             })
             .unwrap();
@@ -396,13 +388,15 @@ mod tests {
             db::pool::with_pooled_or_open(|conn| {
                 pdb::upsert_discovery(
                     conn,
-                    "fp-insecure",
-                    None,
-                    "joiner-b",
-                    "127.0.0.1",
-                    1,
-                    "unclaimed",
-                    false,
+                    pdb::DiscoveredPeer {
+                        pubkey_fp: "fp-insecure",
+                        peer_id: None,
+                        hostname: "joiner-b",
+                        addr: "127.0.0.1",
+                        port: 1,
+                        state: "unclaimed",
+                        can_invite: false,
+                    },
                 )
             })
             .unwrap();
@@ -428,13 +422,15 @@ mod tests {
                 pdb::set_secure(conn, true)?;
                 pdb::upsert_discovery(
                     conn,
-                    "fp-claim-me",
-                    None,
-                    "joiner-c",
-                    "127.0.0.1",
-                    1,
-                    "unclaimed",
-                    false,
+                    pdb::DiscoveredPeer {
+                        pubkey_fp: "fp-claim-me",
+                        peer_id: None,
+                        hostname: "joiner-c",
+                        addr: "127.0.0.1",
+                        port: 1,
+                        state: "unclaimed",
+                        can_invite: false,
+                    },
                 )
             })
             .unwrap();

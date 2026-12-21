@@ -7,9 +7,15 @@
 //! prompts from the filesystem (set `ORCA_AGENTS_DIR` to override the lookup
 //! path); the embedded lookups below always resolve to nothing.
 
-// Generated at build time by build.rs — an empty embedded lookup table. Core
-// carries no embedded agent fallback; the external plugin supplies the roster.
-include!(concat!(env!("OUT_DIR"), "/embedded_agents.rs"));
+#[must_use]
+pub const fn embedded_agent(_name: &str) -> Option<&'static str> {
+    None
+}
+
+#[must_use]
+pub const fn embedded_agent_names() -> &'static [&'static str] {
+    &[]
+}
 
 use crate::registry::AgentDef;
 use std::path::{Path, PathBuf};
@@ -83,10 +89,16 @@ pub fn frontmatter_field_from_str(content: &str, field: &str) -> Option<String> 
 #[must_use]
 pub fn strip_frontmatter(content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
-    if lines.first().map(|l| l.trim()) == Some("---")
-        && let Some(end) = lines[1..].iter().position(|l| l.trim() == "---")
+    if let Some((first, rest)) = lines.split_first()
+        && first.trim() == "---"
+        && let Some(end) = rest.iter().position(|l| l.trim() == "---")
     {
-        return lines[end + 2..].join("\n").trim().to_owned();
+        return rest
+            .get(end + 1..)
+            .unwrap_or_default()
+            .join("\n")
+            .trim()
+            .to_owned();
     }
     content.trim().to_owned()
 }

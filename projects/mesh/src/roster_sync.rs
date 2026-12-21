@@ -1,26 +1,3 @@
-//! Auto-mesh: every paired peer periodically pulls the thin `system.list`
-//! membership from every other peer it knows about and merges joined entries
-//! into its own `mesh_peers`.
-//! The result is an eventually-consistent full mesh from any starting
-//! topology — once one peer in the mesh knows about a new joiner, the next
-//! tick propagates that fact to every other peer.
-//!
-//! **Why this works without a CA private-key signing roundtrip**: the mesh
-//! CA cert is already on every paired host (it was delivered with the
-//! initial pairing offer). Any peer with a CA-signed cert can mTLS-dial
-//! any other peer with a CA-signed cert. The only thing missing in a
-//! star-topology mesh is each peer's *knowledge* of the others' addresses —
-//! which is exactly what this task fills in.
-//!
-//! **What this task does NOT do**: re-pair, sign new certs, replicate
-//! secrets. Those are separate flows. This is read-only address/identity
-//! discovery on top of an already-trusted CA.
-//!
-//! Compose with the accept-side bugfix (separate slice): once `orca mesh accept`
-//! records the real `peer_id` (not `"unknown"`), this loop converges in
-//! seconds; before that fix, peers with `peer_id="unknown"` are skipped
-//! both as sources and as merge targets.
-
 use crate::{MeshListOutput, MeshMember, MeshPeerDto};
 use anyhow::Result;
 use std::time::{Duration, Instant};
@@ -44,11 +21,6 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
     )
 }
 
-/// One roster-sync pass: for every usable source peer the reachability gate
-/// allows, dial its address set, ingest the roster it returns, and surface any
-/// sustained-unreachable address to the operator. Runs on the 60s timer and is
-/// also invoked directly by the down→up catch-up hook so a returning peer's
-/// membership is refreshed at once.
 pub async fn resync() -> Result<()> {
     let pki_d = pki_dir();
     // Gate: we need a mesh client cert to dial any peer. Hosts that haven't
@@ -110,7 +82,7 @@ pub async fn resync() -> Result<()> {
                 {
                     utils::reachability::notify_reachable(&src.peer_id);
                 }
-                match ingest_roster(&own_peer_id, &src.peer_hostname, out).await {
+                match ingest_roster(&own_peer_id, &src.peer_hostname, out) {
                     Ok(added) if added > 0 => {
                         info!(
                             "[roster-sync] learned {added} peer(s) from {}",
@@ -125,7 +97,8 @@ pub async fn resync() -> Result<()> {
                 }
             }
             Err(e) => {
-                utils::reachability::record_probe(&src.peer_id, false, Instant::now());
+                let _outcome =
+                    utils::reachability::record_probe(&src.peer_id, false, Instant::now());
                 let fails = utils::reachability::reachability(&src.peer_id)
                     .map_or(1, |s| s.consecutive_failures);
                 if fails <= 1 {
@@ -180,9 +153,7 @@ async fn notify_stale_routes(own_peer_id: &str, src: &pdb::PeerRow) {
         )
         .with_body(body)
         .with_host(src.peer_hostname.clone());
-        // Fire-and-forget: emit returns per-backend outcomes; we don't gate the
-        // tick on delivery.
-        let _ = notifications::emit(&event).await;
+        drop(notifications::emit(&event).await);
         warn!(
             "[route-health] {} addr {} unreachable {}m — notified operator",
             src.peer_hostname, stale.addr, stale.minutes_down
@@ -190,12 +161,6 @@ async fn notify_stale_routes(own_peer_id: &str, src: &pdb::PeerRow) {
     }
 }
 
-/// True if this row is something we should poll for a roster. We skip:
-/// - departed peers (no point dialing)
-/// - the legacy `"unknown"` stub left over from rc.≤24 pairings — these
-///   have no usable peer_id and the dial would fail anyway
-/// - rows that point back at ourselves (e.g. self-discovered via mDNS) —
-///   we already know our own roster
 fn is_usable_source(p: &pdb::PeerRow, own_peer_id: &str) -> bool {
     if p.departed_at.is_some() {
         return false;
@@ -257,8 +222,7 @@ async fn fetch_roster(addr: &str) -> Result<Vec<MeshPeerDto>> {
     // so roster-sync reads it directly. On peers still in the rolling-upgrade
     // window `system.list` returns the older enriched shape — a superset that
     // deserializes fine here, since roster ingest only reads identity/address.
-    let empty = || serde_json::Value::Object(Default::default());
-    let result = super::exec(addr, "system.list", empty()).await?;
+    let result = super::exec(addr, "system.list", serde_json::json!({})).await?;
     let list: MeshListOutput = serde_json::from_value(result.result)?;
     // Auto-mesh only consumes paired members; handshaking + discovered rows
     // are surfaced for UI/operator use, not for address propagation.
@@ -267,16 +231,12 @@ async fn fetch_roster(addr: &str) -> Result<Vec<MeshPeerDto>> {
         .into_iter()
         .filter_map(|m| match m {
             MeshMember::Joined(p) => Some(*p),
-            _ => None,
+            MeshMember::Handshaking(_) | MeshMember::Discovered(_) => None,
         })
         .collect())
 }
 
-async fn ingest_roster(
-    own_peer_id: &str,
-    source_label: &str,
-    list: Vec<MeshPeerDto>,
-) -> Result<usize> {
+fn ingest_roster(own_peer_id: &str, source_label: &str, list: Vec<MeshPeerDto>) -> Result<usize> {
     let pki_d = pki_dir();
     let ca_cert_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?;
 
@@ -323,10 +283,12 @@ async fn ingest_roster(
             }
             pdb::upsert_peer(
                 conn,
-                &entry.peer_id,
-                &entry.hostname,
-                &addr,
-                entry.port,
+                pdb::PeerEndpoint {
+                    peer_id: &entry.peer_id,
+                    hostname: &entry.hostname,
+                    addr: &addr,
+                    port: entry.port,
+                },
                 entry.pubkey_fp.as_deref(),
                 &ca_cert_pem,
             )?;
@@ -396,9 +358,9 @@ mod tests {
             addr: "10.0.0.1".into(),
             port: 12002,
             last_seen_at: 0,
-            trust_wire: Default::default(),
+            trust_wire: None,
             status: status.into(),
-            routes: Default::default(),
+            routes: crate::Routes::new(),
             local,
             reachable: None,
             latency_ms: None,
@@ -576,7 +538,7 @@ mod tests {
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 let list = vec![uuid_entry(UUID_A, "alpha"), uuid_entry(UUID_B, "bravo")];
-                let added = ingest_roster("me", "src-host", list).await.unwrap();
+                let added = ingest_roster("me", "src-host", list).unwrap();
                 assert_eq!(added, 2, "both fresh peers are newly learned");
 
                 let conn = db::open_default().unwrap();
@@ -596,13 +558,9 @@ mod tests {
         with_prepared_home(home.path(), |rt| {
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
-                let first = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")])
-                    .await
-                    .unwrap();
+                let first = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")]).unwrap();
                 assert_eq!(first, 1);
-                let second = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")])
-                    .await
-                    .unwrap();
+                let second = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")]).unwrap();
                 assert_eq!(second, 0, "already-known peer is not re-counted");
             }));
         });
@@ -628,7 +586,7 @@ mod tests {
                     // Self — filtered by is_ingestable.
                     uuid_entry("me", "myself"),
                 ];
-                let added = ingest_roster("me", "src", list).await.unwrap();
+                let added = ingest_roster("me", "src", list).unwrap();
                 assert_eq!(added, 0, "no admissible peers in the batch");
 
                 let conn = db::open_default().unwrap();
@@ -655,9 +613,7 @@ mod tests {
                     let conn = db::open_default().unwrap();
                     pdb::forget_peer(&conn, UUID_A).unwrap();
                 }
-                let added = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")])
-                    .await
-                    .unwrap();
+                let added = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")]).unwrap();
                 assert_eq!(added, 0, "forgotten peer is not re-learned");
 
                 let conn = db::open_default().unwrap();
@@ -672,6 +628,21 @@ mod tests {
         });
     }
 
+    fn upsert_alpha(conn: &rusqlite::Connection, fp: Option<&str>) {
+        pdb::upsert_peer(
+            conn,
+            pdb::PeerEndpoint {
+                peer_id: UUID_A,
+                hostname: "alpha",
+                addr: "10.0.0.1",
+                port: 12002,
+            },
+            fp,
+            FAKE_CA_PEM,
+        )
+        .unwrap();
+    }
+
     #[test]
     #[serial_test::serial(env)]
     fn ingest_transitive_pin_skips_when_fp_absent() {
@@ -684,20 +655,11 @@ mod tests {
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 {
                     let conn = db::open_default().unwrap();
-                    pdb::upsert_peer(
-                        &conn,
-                        UUID_A,
-                        "alpha",
-                        "10.0.0.1",
-                        12002,
-                        Some("aa:bb"),
-                        FAKE_CA_PEM,
-                    )
-                    .unwrap();
+                    upsert_alpha(&conn, Some("aa:bb"));
                 }
                 let mut e = uuid_entry(UUID_A, "alpha");
                 e.pubkey_fp = None;
-                let added = ingest_roster("me", "src", vec![e]).await.unwrap();
+                let added = ingest_roster("me", "src", vec![e]).unwrap();
                 assert_eq!(added, 0, "already-pinned peer is not re-counted");
 
                 let conn = db::open_default().unwrap();
@@ -722,8 +684,7 @@ mod tests {
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 {
                     let conn = db::open_default().unwrap();
-                    pdb::upsert_peer(&conn, UUID_A, "alpha", "10.0.0.1", 12002, None, FAKE_CA_PEM)
-                        .unwrap();
+                    upsert_alpha(&conn, None);
                     assert_eq!(
                         pdb::peer_pubkey_fp_raw(&conn, UUID_A).unwrap(),
                         Some(None),
@@ -732,7 +693,7 @@ mod tests {
                 }
                 let mut e = uuid_entry(UUID_A, "alpha");
                 e.pubkey_fp = Some("cc:dd".into());
-                let added = ingest_roster("me", "src", vec![e]).await.unwrap();
+                let added = ingest_roster("me", "src", vec![e]).unwrap();
                 assert_eq!(added, 0, "backfill is not a new learn");
 
                 let conn = db::open_default().unwrap();

@@ -58,31 +58,31 @@ fn keys(id: &MediaIdentity) -> Keys {
 
 /// Index owned entries by every match key → the editions held (lowercased).
 struct OwnedEditions {
-    by_ext: HashMap<(String, String), Vec<String>>,
-    by_series: HashMap<(String, String), Vec<String>>,
-    by_title: HashMap<(String, Option<u16>), Vec<String>>,
+    ext_ids: HashMap<(String, String), Vec<String>>,
+    series: HashMap<(String, String), Vec<String>>,
+    titles: HashMap<(String, Option<u16>), Vec<String>>,
 }
 
 impl OwnedEditions {
     fn build(owned: &[LibraryEntry]) -> Self {
-        let mut by_ext: HashMap<(String, String), Vec<String>> = HashMap::new();
-        let mut by_series: HashMap<(String, String), Vec<String>> = HashMap::new();
-        let mut by_title: HashMap<(String, Option<u16>), Vec<String>> = HashMap::new();
+        let mut ext_ids: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut series: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut titles: HashMap<(String, Option<u16>), Vec<String>> = HashMap::new();
         for e in owned {
             let eds: Vec<String> = e.editions.iter().map(|x| norm(x)).collect();
             let k = keys(&e.identity);
             for key in k.ext {
-                by_ext.entry(key).or_default().extend(eds.clone());
+                ext_ids.entry(key).or_default().extend(eds.clone());
             }
             if let Some(s) = k.series {
-                by_series.entry(s).or_default().extend(eds.clone());
+                series.entry(s).or_default().extend(eds.clone());
             }
-            by_title.entry(k.title).or_default().extend(eds);
+            titles.entry(k.title).or_default().extend(eds);
         }
         Self {
-            by_ext,
-            by_series,
-            by_title,
+            ext_ids,
+            series,
+            titles,
         }
     }
 
@@ -93,18 +93,18 @@ impl OwnedEditions {
         let mut found = false;
         let mut eds: Vec<String> = Vec::new();
         for key in &k.ext {
-            if let Some(v) = self.by_ext.get(key) {
+            if let Some(v) = self.ext_ids.get(key) {
                 found = true;
                 eds.extend(v.iter().cloned());
             }
         }
         if let Some(s) = &k.series
-            && let Some(v) = self.by_series.get(s)
+            && let Some(v) = self.series.get(s)
         {
             found = true;
             eds.extend(v.iter().cloned());
         }
-        if let Some(v) = self.by_title.get(&k.title) {
+        if let Some(v) = self.titles.get(&k.title) {
             found = true;
             eds.extend(v.iter().cloned());
         }

@@ -1,12 +1,3 @@
-//! Install / uninstall reporter — relocated from
-//! `server::commands::install` (slice B1). Pure functions; no service
-//! indirection. Helpers (`home_dir`, `install_bin_path`, `is_symlink`,
-//! `local_hostname`) are duplicated privately
-//! per the no-indirection rule — this crate must not call back into
-//! server.
-
-// CLI install command passing through spec/config blobs; HashMap/Value are protocol-level passthrough.
-#![allow(clippy::disallowed_types)]
 use crate::mcp_client_config;
 use anyhow::{Context, Result};
 use contract::config::{
@@ -14,6 +5,7 @@ use contract::config::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 /// Global directive written to `~/.claude/CLAUDE.md` by `orca install`.
@@ -36,15 +28,6 @@ const COMMIT_MSG_GUARD: &str = include_str!("templates/commit_msg_block_coauthor
 /// before a push. No-op elsewhere; chains to a repo-local pre-push.
 const PRE_PUSH_GATE: &str = include_str!("templates/pre_push_ci_gate.sh");
 
-/// Claude PreToolUse attribution guard, materialized to
-/// `~/.claude/hooks/block-coauthor.sh` (the path the settings.json PreToolUse
-/// entry references). Blocks assistant self-attribution in ANY form — trailers,
-/// "Generated with"-style credit lines, the robot signature glyph, and
-/// attribution links — in tool payloads for commits, PR bodies (`gh pr
-/// create/edit`), and files alike. Git hooks cannot see `gh pr create`, so this
-/// Claude-layer guard is the primary line of defense; the commit-msg guard is
-/// the git-layer backstop. Owned by orca so it survives install/update and
-/// reaches every machine, rather than living as a clobberable hand-edit.
 const CLAUDE_ATTRIBUTION_GUARD: &str = include_str!("templates/claude_attribution_guard.sh");
 
 /// One project discovered on disk: a git repo somewhere under `~/code/` (or
@@ -55,15 +38,6 @@ const CLAUDE_ATTRIBUTION_GUARD: &str = include_str!("templates/claude_attributio
 /// discovered dynamically so orca contains no references to specific user
 /// repos.
 struct DiscoveredProject {
-    /// Absolute path to the project root (`$HOME` for the special `global`
-    /// entry, otherwise a directory under `~/code/`). Only read by tests now
-    /// that agent materialization (its former consumer) lives in the agents
-    /// plugin; retained for the discovery contract and test assertions.
-    #[allow(dead_code)]
-    root: PathBuf,
-    /// Stable label used as the per-project subdir under `~/.orca/memory/`.
-    /// Derived from the path so it's reproducible across machines that share
-    /// the same `~/code/` layout.
     vault_name: String,
     /// Claude Code's encoding of `root` — absolute path with separators
     /// replaced by `-`. Used as the subdir name under `~/.claude/projects/`.
@@ -79,7 +53,6 @@ struct DiscoveredProject {
 /// recursing into `node_modules` style trees.
 fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
     let mut out = vec![DiscoveredProject {
-        root: home.to_path_buf(),
         vault_name: "global".to_owned(),
         slug: path_to_slug(home),
     }];
@@ -104,7 +77,6 @@ fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
         }
         if p1.join(".git").exists() {
             out.push(DiscoveredProject {
-                root: p1.clone(),
                 vault_name: name1.clone(),
                 slug: path_to_slug(&p1),
             });
@@ -126,7 +98,6 @@ fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
                 }
                 if p2.join(".git").exists() {
                     out.push(DiscoveredProject {
-                        root: p2.clone(),
                         vault_name: format!("{name1}-{name2}"),
                         slug: path_to_slug(&p2),
                     });
@@ -144,7 +115,7 @@ fn path_to_slug(p: &Path) -> String {
     p.to_string_lossy().replace('/', "-")
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct InstallReport {
     pub done: Vec<String>,
     pub skipped: Vec<String>,
@@ -174,13 +145,13 @@ impl InstallReport {
 
     pub fn print(&self) {
         for s in &self.done {
-            println!("  ✓ {s}");
+            crate::console::say!("  ✓ {s}");
         }
         for s in &self.skipped {
-            println!("  - {s}");
+            crate::console::say!("  - {s}");
         }
         for s in &self.errors {
-            println!("  ✗ {s}");
+            crate::console::say!("  ✗ {s}");
         }
     }
 
@@ -267,10 +238,11 @@ fn step_install_binary(home: &Path, report: &mut InstallReport) {
         return;
     }
 
-    if let Err(e) = std::fs::create_dir_all(
-        dest.parent()
-            .expect("install_bin_path always has a parent dir"),
-    ) {
+    let Some(bin_dir) = dest.parent() else {
+        report.err(format!("binary: {} has no parent dir", dest.display()));
+        return;
+    };
+    if let Err(e) = std::fs::create_dir_all(bin_dir) {
         report.err(format!("binary: cannot create ~/.local/bin: {e}"));
         return;
     }
@@ -442,7 +414,7 @@ fn step_claude_md(home: &Path, report: &mut InstallReport) {
     if let Ok(meta) = std::fs::symlink_metadata(&legacy_vault_md)
         && meta.file_type().is_symlink()
     {
-        _ = std::fs::remove_file(&legacy_vault_md);
+        drop(std::fs::remove_file(&legacy_vault_md));
     }
 
     let dot_claude_md = claude_dir.join("CLAUDE.md");
@@ -451,7 +423,7 @@ fn step_claude_md(home: &Path, report: &mut InstallReport) {
     if let Ok(meta) = std::fs::symlink_metadata(&dot_claude_md)
         && meta.file_type().is_symlink()
     {
-        _ = std::fs::remove_file(&dot_claude_md);
+        drop(std::fs::remove_file(&dot_claude_md));
     }
 
     // Compose the base directive with any CLAUDE.md fragments contributed by
@@ -460,11 +432,12 @@ fn step_claude_md(home: &Path, report: &mut InstallReport) {
     let mut contents = GLOBAL_CLAUDE_MD.to_owned();
     let fragments = agents::compose_prompt_fragments();
     for fragment in &fragments {
-        contents.push_str(&format!(
+        _ = write!(
+            contents,
             "\n\n## {}\n\n{}\n",
             fragment.heading.trim(),
             fragment.body.trim()
-        ));
+        );
     }
 
     let fragment_note = if fragments.is_empty() {
@@ -485,15 +458,13 @@ fn step_memory_symlinks(home: &Path, report: &mut InstallReport) {
     let orca_memory = home.join(APP_STATE_DIR).join("memory");
 
     for project in discover_projects(home) {
-        let DiscoveredProject {
-            slug, vault_name, ..
-        } = &project;
+        let DiscoveredProject { slug, vault_name } = &project;
         let project_dir = claude_projects.join(slug);
         let memory_link = project_dir.join("memory");
         let vault_dir = orca_memory.join(vault_name);
 
-        _ = std::fs::create_dir_all(&project_dir);
-        _ = std::fs::create_dir_all(&vault_dir);
+        drop(std::fs::create_dir_all(&project_dir));
+        drop(std::fs::create_dir_all(&vault_dir));
 
         if memory_link.exists() && !is_symlink(&memory_link) {
             // Real dir exists — back it up then remove
@@ -538,7 +509,7 @@ fn step_git_hooks(report: &mut InstallReport) {
         return;
     }
 
-    let output = std::process::Command::new("git")
+    let output = utils::command::new("git")
         .args([
             "-C",
             root.to_str().unwrap_or("."),
@@ -562,13 +533,6 @@ fn step_git_hooks(report: &mut InstallReport) {
     }
 }
 
-/// Materialize the Claude PreToolUse attribution guard to
-/// `~/.claude/hooks/block-coauthor.sh` — the path the settings.json PreToolUse
-/// entry already references. Owned by orca so the script itself is
-/// version-controlled and fleet-wide, not a clobberable hand-edit. Idempotent;
-/// won't overwrite a foreign script the operator maintains (detected by the
-/// orca marker line). The binding in settings.json is left to the operator /
-/// existing config — orca only owns the guard body here.
 fn step_claude_attribution_guard(home: &Path, report: &mut InstallReport) {
     let hooks_dir = home.join(".claude/hooks");
     if let Err(e) = std::fs::create_dir_all(&hooks_dir) {
@@ -612,7 +576,7 @@ fn step_global_commit_guard(home: &Path, report: &mut InstallReport) {
     let default_dir = home.join(".config/git/hooks");
 
     // Honor an operator-set global core.hooksPath; otherwise use the default.
-    let existing = std::process::Command::new("git")
+    let existing = utils::command::new("git")
         .args(["config", "--global", "core.hooksPath"])
         .output()
         .ok()
@@ -665,7 +629,7 @@ fn step_global_commit_guard(home: &Path, report: &mut InstallReport) {
         return;
     }
 
-    let out = std::process::Command::new("git")
+    let out = utils::command::new("git")
         .args([
             "config",
             "--global",
@@ -724,17 +688,12 @@ fn resolve_hooks_dir(
     existing: Option<String>,
     default_dir: PathBuf,
 ) -> (PathBuf, bool) {
-    match existing {
-        Some(p) => {
-            let expanded = if let Some(rest) = p.strip_prefix("~/") {
-                home.join(rest)
-            } else {
-                PathBuf::from(p)
-            };
-            (expanded, false)
-        }
-        None => (default_dir, true),
-    }
+    existing.map_or((default_dir, true), |p| {
+        let expanded = p
+            .strip_prefix("~/")
+            .map_or_else(|| PathBuf::from(&p), |rest| home.join(rest));
+        (expanded, false)
+    })
 }
 
 fn find_git_root(start: &Path) -> Option<PathBuf> {
@@ -764,7 +723,7 @@ fn step_mcp_registration(home: &Path, report: &mut InstallReport) {
     // Absent config is normal (Claude Code not installed yet) — start from an
     // empty object so the entry is there when it does appear.
     let raw = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_owned());
-    let mut root: serde_json::Value = match serde_json::from_str(&raw) {
+    let mut root: contract::JsonAny = match serde_json::from_str(&raw) {
         Ok(v) => v,
         Err(e) => {
             // Never overwrite a config we failed to parse — that is someone
@@ -779,14 +738,14 @@ fn step_mcp_registration(home: &Path, report: &mut InstallReport) {
 
     // Reuse a token already in the config (either name) before falling back to
     // the env, so a working credential survives a reinstall.
-    let token = mcp_client_config::existing_token(&root["mcpServers"][APP_MCP_SERVER])
-        .or_else(|| mcp_client_config::existing_token(&root["mcpServers"][APP_MCP_SERVER_LEGACY]))
-        .or_else(|| std::env::var("ORCA_TOKEN").ok());
+    let token = mcp_client_config::existing_token(&root, APP_MCP_SERVER)
+        .or_else(|| mcp_client_config::existing_token(&root, APP_MCP_SERVER_LEGACY))
+        .or_else(|| utils::env::var("ORCA_TOKEN"));
 
     let desired =
         mcp_client_config::desired_entry(&dispatch::cli::local_daemon_url(), token.as_deref());
     let outcome =
-        mcp_client_config::reconcile(&mut root, APP_MCP_SERVER, APP_MCP_SERVER_LEGACY, desired);
+        mcp_client_config::reconcile(&mut root, APP_MCP_SERVER, APP_MCP_SERVER_LEGACY, &desired);
 
     if !outcome.changed() {
         report.skip(format!("MCP: {APP_MCP_SERVER} already correct"));
@@ -800,10 +759,11 @@ fn step_mcp_registration(home: &Path, report: &mut InstallReport) {
                 dispatch::cli::local_daemon_url()
             );
             if outcome.pruned_global > 0 || outcome.pruned_project > 0 {
-                note.push_str(&format!(
+                _ = write!(
+                    note,
                     " (pruned {} global, {} project-scoped duplicate(s))",
                     outcome.pruned_global, outcome.pruned_project
-                ));
+                );
             }
             if token.is_none() {
                 note.push_str(
@@ -819,12 +779,12 @@ fn step_mcp_registration(home: &Path, report: &mut InstallReport) {
 
 /// Write JSON via temp-file + rename so an interrupted install can't truncate
 /// the user's client config, keeping a one-shot `.bak` of the prior contents.
-fn write_json_atomic(path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
+fn write_json_atomic(path: &Path, value: &contract::JsonAny) -> std::io::Result<()> {
     let body = serde_json::to_string_pretty(value)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
     if path.exists() {
-        _ = std::fs::copy(path, path.with_extension("json.orca-bak"));
+        drop(std::fs::copy(path, path.with_extension("json.orca-bak")));
     }
 
     let tmp = path.with_extension("json.tmp");
@@ -845,7 +805,7 @@ fn step_remove_mcp(home: &Path, report: &mut InstallReport) {
         report.skip("MCP: no Claude client config to clean".to_owned());
         return;
     };
-    let mut root: serde_json::Value = match serde_json::from_str(&raw) {
+    let mut root: contract::JsonAny = match serde_json::from_str(&raw) {
         Ok(v) => v,
         Err(e) => {
             report.err(format!(
@@ -924,7 +884,7 @@ fn step_remove_binary(home: &Path, report: &mut InstallReport) {
 // `contract::config` resolver.
 
 pub(crate) fn home_dir() -> Result<PathBuf> {
-    std::env::var("HOME")
+    utils::env::var("HOME")
         .map(PathBuf::from)
         .context("cannot determine home directory")
 }
@@ -939,7 +899,7 @@ pub(crate) fn is_symlink(path: &Path) -> bool {
 }
 
 fn local_hostname() -> String {
-    std::process::Command::new("hostname")
+    utils::command::new("hostname")
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
@@ -951,7 +911,7 @@ fn local_hostname() -> String {
 fn force_symlink(src: &Path, dest: &Path, report: &mut InstallReport, label: &str) {
     // Remove existing symlink so we can replace it
     if is_symlink(dest) {
-        _ = std::fs::remove_file(dest);
+        drop(std::fs::remove_file(dest));
     }
 
     #[cfg(unix)]
@@ -974,7 +934,7 @@ fn set_executable(path: &Path) {
     if let Ok(meta) = std::fs::metadata(path) {
         let mut perms = meta.permissions();
         perms.set_mode(0o755);
-        _ = std::fs::set_permissions(path, perms);
+        drop(std::fs::set_permissions(path, perms));
     }
 }
 
@@ -984,6 +944,16 @@ fn set_executable(_path: &Path) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GIT_REPO_ENV: &[&str] = &[
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+    ];
     use std::collections::BTreeSet;
 
     // ── path_to_slug ──────────────────────────────────────────────────────
@@ -1030,7 +1000,7 @@ mod tests {
     #[serial_test::serial(env)]
     fn home_dir_reads_home_env() {
         let _env = system::test_env::snapshot();
-        unsafe { std::env::set_var("HOME", "/tmp/some-home") };
+        utils::env::testing::set("HOME", "/tmp/some-home");
         assert_eq!(home_dir().unwrap(), PathBuf::from("/tmp/some-home"));
     }
 
@@ -1206,7 +1176,7 @@ mod tests {
         let projects = discover_projects(tmp.path());
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].vault_name, "global");
-        assert_eq!(projects[0].root, tmp.path());
+        assert_eq!(projects[0].slug, path_to_slug(tmp.path()));
     }
 
     #[test]
@@ -1360,7 +1330,7 @@ mod tests {
             .into_iter()
             .find(|p| p.vault_name == "org-repo")
             .unwrap();
-        assert_eq!(proj.root, tmp.path().join("code/org/repo"));
+        assert_eq!(proj.slug, path_to_slug(&tmp.path().join("code/org/repo")));
         assert!(proj.slug.starts_with('-'));
     }
 
@@ -1957,53 +1927,61 @@ mod tests {
         assert!(report.done.iter().any(|m| m.contains("installed")));
     }
 
-    /// Runs the shipped hook in a throwaway repo whose origin path contains
-    /// `argyle-labs`, feeding it pre-push stdin lines directly.
     #[cfg(unix)]
-    #[test]
-    fn pre_push_gate_runs_freshness_against_real_repo() {
-        use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
-        use std::process::{Command, Stdio};
+    struct GateRepo {
+        tmp: tempfile::TempDir,
+        remote: PathBuf,
+        work: PathBuf,
+        hook: PathBuf,
+    }
 
-        let have = |bin: &str| Command::new(bin).arg("--version").output().is_ok();
-        if !have("bash") || !have("git") {
-            eprintln!("skipping: bash or git not available");
-            return;
+    #[cfg(unix)]
+    impl GateRepo {
+        fn new() -> Option<Self> {
+            use std::os::unix::fs::PermissionsExt;
+
+            let have = |bin: &str| utils::command::new(bin).arg("--version").output().is_ok();
+            if !have("bash") || !have("git") {
+                eprintln!("skipping: bash or git not available");
+                return None;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let remote = tmp.path().join("argyle-labs").join("remote.git");
+            let work = tmp.path().join("work");
+            let hook = tmp.path().join("pre-push");
+            std::fs::write(&hook, PRE_PUSH_GATE).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let repo = Self {
+                tmp,
+                remote,
+                work,
+                hook,
+            };
+            std::fs::create_dir_all(&repo.remote).unwrap();
+            Self::git(&repo.remote, &["init", "-q", "--bare", "-b", "main"]);
+            std::fs::create_dir_all(&repo.work).unwrap();
+            Self::git(&repo.work, &["init", "-q", "-b", "main"]);
+            Self::git(
+                &repo.work,
+                &["remote", "add", "origin", repo.remote.to_str().unwrap()],
+            );
+            Some(repo)
         }
 
-        let tmp = tempfile::tempdir().unwrap();
-        let remote = tmp.path().join("argyle-labs").join("remote.git");
-        let work = tmp.path().join("work");
-        let hook = tmp.path().join("pre-push");
-        std::fs::write(&hook, PRE_PUSH_GATE).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        // Run from a git hook, the parent exports GIT_DIR/GIT_WORK_TREE etc.,
-        // which would redirect these commands at the enclosing real repo.
-        const GIT_REPO_ENV: &[&str] = &[
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_PREFIX",
-        ];
-        let clean = |cmd: &mut Command| {
+        fn command(program: &str) -> std::process::Command {
+            let mut cmd = utils::command::new(program);
             for var in GIT_REPO_ENV {
                 cmd.env_remove(var);
             }
-        };
+            cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            cmd
+        }
 
-        let git = |dir: &Path, args: &[&str]| -> String {
-            let mut cmd = Command::new("git");
-            clean(&mut cmd);
-            let out = cmd
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = Self::command("git")
                 .current_dir(dir)
                 .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_AUTHOR_NAME", "t")
                 .env("GIT_AUTHOR_EMAIL", "t@example.com")
                 .env("GIT_COMMITTER_NAME", "t")
@@ -2012,31 +1990,20 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        };
+        }
 
-        std::fs::create_dir_all(&remote).unwrap();
-        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
-        std::fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "-q", "-b", "main"]);
-        git(
-            &work,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        let old = git(&work, &["rev-parse", "HEAD"]);
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "two"]);
-        git(&work, &["push", "-q", "origin", "main"]);
+        fn work_git(&self, args: &[&str]) -> String {
+            Self::git(&self.work, args)
+        }
 
-        let zero = "0".repeat(40);
-        let run = |line: String| -> bool {
-            let mut cmd = Command::new("bash");
-            clean(&mut cmd);
-            let mut child = cmd
-                .arg(&hook)
-                .args(["origin", remote.to_str().unwrap()])
-                .current_dir(&work)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
+        fn push(&self, line: &str) -> std::process::ExitStatus {
+            use std::io::Write;
+            use std::process::Stdio;
+
+            let mut child = Self::command("bash")
+                .arg(&self.hook)
+                .args(["origin", self.remote.to_str().unwrap()])
+                .current_dir(&self.work)
                 .env_remove("ORCA_PREPUSH_SKIP_FRESH")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -2049,8 +2016,23 @@ mod tests {
                 .unwrap()
                 .write_all(line.as_bytes())
                 .unwrap();
-            child.wait().unwrap().success()
+            child.wait().unwrap()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_push_gate_runs_freshness_against_real_repo() {
+        let Some(repo) = GateRepo::new() else {
+            return;
         };
+        repo.work_git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let old = repo.work_git(&["rev-parse", "HEAD"]);
+        repo.work_git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        repo.work_git(&["push", "-q", "origin", "main"]);
+
+        let zero = "0".repeat(40);
+        let run = |line: String| repo.push(&line).success();
 
         assert!(
             run(format!("refs/tags/v1 {old} refs/tags/v1 {zero}\n")),
@@ -2085,80 +2067,26 @@ mod tests {
     /// unavailable.
     #[cfg(unix)]
     fn run_repo_hook_case(gate_exit: i32) -> Option<RepoHookRun> {
-        use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
-        use std::process::{Command, Stdio};
 
-        let have = |bin: &str| Command::new(bin).arg("--version").output().is_ok();
-        if !have("bash") || !have("git") {
-            eprintln!("skipping: bash or git not available");
-            return None;
-        }
+        let repo = GateRepo::new()?;
+        let seen = repo.tmp.path().join("seen-stdin");
+        let local_ran = repo.tmp.path().join("local-ran");
+        repo.work_git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        repo.work_git(&["push", "-q", "origin", "main"]);
 
-        let tmp = tempfile::tempdir().unwrap();
-        let remote = tmp.path().join("argyle-labs").join("remote.git");
-        let work = tmp.path().join("work");
-        let hook = tmp.path().join("pre-push");
-        let seen = tmp.path().join("seen-stdin");
-        let local_ran = tmp.path().join("local-ran");
-        std::fs::write(&hook, PRE_PUSH_GATE).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        const GIT_REPO_ENV: &[&str] = &[
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_PREFIX",
-        ];
-        let clean = |cmd: &mut Command| {
-            for var in GIT_REPO_ENV {
-                cmd.env_remove(var);
-            }
-        };
-        let git = |dir: &Path, args: &[&str]| -> String {
-            let mut cmd = Command::new("git");
-            clean(&mut cmd);
-            let out = cmd
-                .current_dir(dir)
-                .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.com")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.com")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        };
-
-        std::fs::create_dir_all(&remote).unwrap();
-        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
-        std::fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "-q", "-b", "main"]);
-        git(
-            &work,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "base"]);
-        git(&work, &["push", "-q", "origin", "main"]);
-
-        let repo_hook = work.join(".githooks").join("pre-push");
+        let repo_hook = repo.work.join(".githooks").join("pre-push");
         std::fs::create_dir_all(repo_hook.parent().unwrap()).unwrap();
         std::fs::write(
             &repo_hook,
             format!("#!/bin/sh\ncat > '{}'\nexit {gate_exit}\n", seen.display()),
         )
         .unwrap();
-        git(&work, &["add", ".githooks/pre-push"]);
-        git(&work, &["commit", "-q", "-m", "gate"]);
-        let sha = git(&work, &["rev-parse", "HEAD"]);
+        repo.work_git(&["add", ".githooks/pre-push"]);
+        repo.work_git(&["commit", "-q", "-m", "gate"]);
+        let sha = repo.work_git(&["rev-parse", "HEAD"]);
         std::fs::write(&repo_hook, "#!/bin/sh\nexit 0\n").unwrap();
-        let local_hook = work.join(".git").join("hooks").join("pre-push");
+        let local_hook = repo.work.join(".git").join("hooks").join("pre-push");
         std::fs::write(
             &local_hook,
             format!("#!/bin/sh\ntouch '{}'\n", local_ran.display()),
@@ -2168,27 +2096,7 @@ mod tests {
 
         let zero = "0".repeat(40);
         let line = format!("refs/heads/feat {sha} refs/heads/feat {zero}\n");
-        let mut cmd = Command::new("bash");
-        clean(&mut cmd);
-        let mut child = cmd
-            .arg(&hook)
-            .args(["origin", remote.to_str().unwrap()])
-            .current_dir(&work)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("ORCA_PREPUSH_SKIP_FRESH")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(line.as_bytes())
-            .unwrap();
-        let code = child.wait().unwrap().code();
+        let code = repo.push(&line).code();
 
         Some(RepoHookRun {
             code,
@@ -2413,7 +2321,7 @@ mod tests {
     #[serial_test::serial(env)]
     fn cmd_install_report_errors_without_home() {
         let _env = system::test_env::snapshot();
-        unsafe { std::env::remove_var("HOME") };
+        utils::env::testing::unset("HOME");
         let r = cmd_install_report();
         assert!(!r.success());
         assert!(r.done.is_empty());
@@ -2428,7 +2336,7 @@ mod tests {
     #[serial_test::serial(env)]
     fn cmd_uninstall_report_errors_without_home() {
         let _env = system::test_env::snapshot();
-        unsafe { std::env::remove_var("HOME") };
+        utils::env::testing::unset("HOME");
         let r = cmd_uninstall_report();
         assert!(!r.success());
         assert!(
@@ -2489,13 +2397,10 @@ mod tests {
     // spawn never succeeds).
 
     fn with_empty_path<T>(f: impl FnOnce() -> T) -> T {
-        let prev = std::env::var("PATH").ok();
-        unsafe { std::env::set_var("PATH", "") };
+        let restore = system::test_env::snapshot();
+        utils::env::testing::set("PATH", "");
         let out = f();
-        match prev {
-            Some(v) => unsafe { std::env::set_var("PATH", v) },
-            None => unsafe { std::env::remove_var("PATH") },
-        }
+        drop(restore);
         out
     }
 
@@ -2515,18 +2420,16 @@ mod tests {
         let mut report = InstallReport::new();
         step_mcp_registration(home.path(), &mut report);
 
-        let cfg: serde_json::Value = serde_json::from_str(
+        let cfg: contract::JsonAny = serde_json::from_str(
             &std::fs::read_to_string(home.path().join(".claude.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(cfg["mcpServers"][APP_MCP_SERVER]["type"], "http");
+        let entry = &cfg.0["mcpServers"][APP_MCP_SERVER];
+        assert_eq!(entry["type"], "http");
         assert!(
-            cfg["mcpServers"][APP_MCP_SERVER]["url"]
-                .as_str()
-                .unwrap()
-                .ends_with("/api/mcp"),
+            entry["url"].as_str().unwrap().ends_with("/api/mcp"),
             "expected the daemon MCP endpoint, got {:?}",
-            cfg["mcpServers"][APP_MCP_SERVER]["url"]
+            entry["url"]
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
@@ -2577,8 +2480,9 @@ mod tests {
         let mut report = InstallReport::new();
         step_remove_mcp(home.path(), &mut report);
 
-        let cfg: serde_json::Value =
+        let cfg: contract::JsonAny =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let cfg = cfg.0;
         assert!(cfg["mcpServers"].get(APP_MCP_SERVER).is_none());
         assert!(cfg["mcpServers"].get(APP_MCP_SERVER_LEGACY).is_none());
         assert!(
@@ -2618,7 +2522,7 @@ mod tests {
         // cleared so the `claude mcp list` probe deterministically reports
         // "not registered" instead of touching the real machine.
         let home = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var("HOME", home.path()) };
+        utils::env::testing::set("HOME", home.path());
         let report = with_empty_path(cmd_uninstall_report);
 
         assert!(

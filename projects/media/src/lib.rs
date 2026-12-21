@@ -1,7 +1,7 @@
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
 
 pub mod identity;
@@ -11,7 +11,9 @@ pub use identity::{
 };
 
 pub mod reconcile;
-pub use reconcile::{GapAction, ReconcileOutcome, SkipReason, compute_gaps, reconcile_series};
+pub use reconcile::{
+    GapAction, MediaReconcilePlan, ReconcileOutcome, SkipReason, compute_gaps, reconcile_series,
+};
 
 pub mod seam;
 pub use seam::{
@@ -23,7 +25,9 @@ pub mod status;
 pub use status::{RawStatusRow, best_state};
 
 pub mod matching;
-pub use matching::{MatchCandidate, MatchPolicy, MatchResult, MatchTarget, RejectReason, Verdict};
+pub use matching::{
+    Check, MatchCandidate, MatchPolicy, MatchResult, MatchTarget, RejectReason, Verdict,
+};
 
 pub mod blocklist;
 pub use blocklist::{BlocklistPolicy, BlocklistRecommendation, FailureRow, recommend_blocklist};
@@ -38,7 +42,7 @@ pub use diff_reconcile::{DiffResult, diff_new_gaps, identity_key};
 pub mod audit;
 pub use audit::{
     AuditItem, AuditSummary, BoundError, Bounds, Include, Selection, SeriesAudit, SeriesEntry,
-    StatusCount, decimal, parse_number, select, wantable,
+    SeriesHeader, StatusCount, decimal, parse_number, select, wantable,
 };
 pub mod series_add;
 pub use series_add::{
@@ -46,9 +50,10 @@ pub use series_add::{
 };
 pub mod filename;
 pub use filename::{
-    ComicFilename, ComicKey, NumberEdge, NumberKind, ParsedNumber, SourceRank, comic_key,
-    digital_tier, is_generic, is_mobile, is_release_tag, name_numbers, normalize_series,
-    prefix_key, same_comic, similarity, split_year, tag_year,
+    ArchiveContainer, ComicFilename, ComicKey, NumberEdge, NumberKind, ParsedNumber,
+    ReleaseTagging, SourceCut, SourceRank, comic_key, digital_tier, is_generic, is_mobile,
+    is_release_tag, name_numbers, normalize_series, prefix_key, same_comic, similarity, split_year,
+    tag_year,
 };
 pub mod sequence;
 pub use sequence::{
@@ -526,36 +531,18 @@ pub struct MediaUnit {
 
 #[must_use]
 pub fn merge_units(partials: Vec<MediaUnit>) -> Vec<MediaUnit> {
-    // Union-find over partials keyed by shared external ids, with a title/year
-    // fallback bucket. Kept simple + allocation-light for typical library sizes.
-    let mut units: Vec<MediaUnit> = Vec::new();
-    // Index: external-id key -> unit index; and fallback key -> unit index.
     use std::collections::HashMap;
+    let mut units: Vec<MediaUnit> = Vec::new();
     let mut by_ext: HashMap<(String, String), usize> = HashMap::new();
     let mut by_fallback: HashMap<(MediaType, String, Option<u16>), usize> = HashMap::new();
 
     for mut p in partials {
-        // Canonicalize every external id up front (normalize source aliases +
-        // id form) so two backends' views of the same work key identically —
-        // this is what makes cross-backend convergence actually merge.
-        p.identity.external_ids = {
-            let mut seen: Vec<ExternalId> = Vec::with_capacity(p.identity.external_ids.len());
-            for e in &p.identity.external_ids {
-                let c = identity::canonicalize(e);
-                if !seen.contains(&c) {
-                    seen.push(c);
-                }
-            }
-            seen
-        };
-        // Find an existing unit this partial belongs to.
-        let mut target: Option<usize> = None;
-        for e in &p.identity.external_ids {
-            if let Some(&i) = by_ext.get(&(e.source.clone(), e.id.clone())) {
-                target = Some(i);
-                break;
-            }
-        }
+        p.identity.external_ids = canonical_ids(&p.identity.external_ids);
+        let mut target = p
+            .identity
+            .external_ids
+            .iter()
+            .find_map(|e| by_ext.get(&(e.source.clone(), e.id.clone())).copied());
         let fb_key = (
             p.media_type,
             p.identity.title.to_lowercase(),
@@ -568,9 +555,7 @@ pub fn merge_units(partials: Vec<MediaUnit>) -> Vec<MediaUnit> {
             target = Some(i);
         }
 
-        let idx = if let Some(i) = target {
-            i
-        } else {
+        let idx = target.unwrap_or_else(|| {
             units.push(MediaUnit {
                 media_type: p.media_type,
                 identity: p.identity.clone(),
@@ -580,50 +565,51 @@ pub fn merge_units(partials: Vec<MediaUnit>) -> Vec<MediaUnit> {
                 served_by: Vec::new(),
             });
             units.len() - 1
-        };
+        });
 
-        // Register this partial's keys against the chosen unit.
         for e in &p.identity.external_ids {
             by_ext.insert((e.source.clone(), e.id.clone()), idx);
         }
         by_fallback.entry(fb_key).or_insert(idx);
 
-        // Union content into the unit.
-        let u = &mut units[idx];
-        // Enrich identity: keep the richer title/year, union external ids + series.
-        if u.identity.year.is_none() {
-            u.identity.year = p.identity.year;
-        }
-        if u.identity.series.is_none() {
-            u.identity.series.clone_from(&p.identity.series);
-        }
-        for e in p.identity.external_ids {
-            if !u.identity.external_ids.contains(&e) {
-                u.identity.external_ids.push(e);
-            }
-        }
-        for r in p.variants {
-            if !u.variants.contains(&r) {
-                u.variants.push(r);
-            }
-        }
-        for s in p.sources {
-            if !u.sources.contains(&s) {
-                u.sources.push(s);
-            }
-        }
-        for d in p.downloaded_by {
-            if !u.downloaded_by.contains(&d) {
-                u.downloaded_by.push(d);
-            }
-        }
-        for s in p.served_by {
-            if !u.served_by.contains(&s) {
-                u.served_by.push(s);
-            }
+        if let Some(u) = units.get_mut(idx) {
+            absorb(u, p);
         }
     }
     units
+}
+
+fn canonical_ids(ids: &[ExternalId]) -> Vec<ExternalId> {
+    let mut seen: Vec<ExternalId> = Vec::with_capacity(ids.len());
+    for e in ids {
+        let c = identity::canonicalize(e);
+        if !seen.contains(&c) {
+            seen.push(c);
+        }
+    }
+    seen
+}
+
+fn push_new<T: PartialEq>(into: &mut Vec<T>, from: Vec<T>) {
+    for item in from {
+        if !into.contains(&item) {
+            into.push(item);
+        }
+    }
+}
+
+fn absorb(u: &mut MediaUnit, p: MediaUnit) {
+    if u.identity.year.is_none() {
+        u.identity.year = p.identity.year;
+    }
+    if u.identity.series.is_none() {
+        u.identity.series.clone_from(&p.identity.series);
+    }
+    push_new(&mut u.identity.external_ids, p.identity.external_ids);
+    push_new(&mut u.variants, p.variants);
+    push_new(&mut u.sources, p.sources);
+    push_new(&mut u.downloaded_by, p.downloaded_by);
+    push_new(&mut u.served_by, p.served_by);
 }
 
 /// Errors a media backend op can produce.
@@ -641,9 +627,6 @@ pub enum MediaError {
 
 // ── Adapter trait ─────────────────────────────────────────────────────────────
 
-/// A media backend: one app's registration for one media type. Required
-/// identity/descriptor accessors + capability-gated verb defaults that return
-/// [`MediaError::Unsupported`] until a backend overrides them.
 #[orca_async]
 pub trait MediaBackend: Send + Sync {
     /// App identity (`audiobookshelf`). Registry key is `(name, media_type)`.
@@ -772,7 +755,7 @@ fn same_identity(a: &dyn MediaBackend, name: &str, ty: MediaType) -> bool {
 /// Register a media backend. Re-registering the same `(name, media_type)`
 /// replaces the entry so a reload doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn MediaBackend>) {
-    let mut g = GLOBAL.write().expect("media registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let (name, ty) = (backend.name().to_owned(), backend.media_type());
     if let Some(slot) = g.iter_mut().find(|b| same_identity(b.as_ref(), &name, ty)) {
         *slot = backend;
@@ -783,14 +766,17 @@ pub fn register_backend(backend: Arc<dyn MediaBackend>) {
 
 /// Snapshot of every registered backend.
 pub fn backends() -> Vec<Arc<dyn MediaBackend>> {
-    GLOBAL.read().expect("media registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// Look up a single backend by `(name, media_type)`.
 pub fn backend(name: &str, media_type: MediaType) -> Option<Arc<dyn MediaBackend>> {
     GLOBAL
         .read()
-        .expect("media registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|b| same_identity(b.as_ref(), name, media_type))
         .cloned()
@@ -799,7 +785,7 @@ pub fn backend(name: &str, media_type: MediaType) -> Option<Arc<dyn MediaBackend
 /// Deregister every backend registered under `name` (across all media types),
 /// the unload path a plugin's domain-registration needs. Returns count removed.
 pub fn deregister_backend(name: &str) -> usize {
-    let mut g = GLOBAL.write().expect("media registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|b| b.name() != name);
     before - g.len()
@@ -1151,7 +1137,10 @@ struct RescanArgs {
     target: RescanTarget,
 }
 
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
+#[expect(
+    clippy::disallowed_types,
+    reason = "erased-invoke dispatch seam: plugin wire JSON in and out"
+)]
 pub async fn dispatch_op(
     backend: &dyn MediaBackend,
     op: &str,

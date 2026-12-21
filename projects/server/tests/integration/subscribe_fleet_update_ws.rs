@@ -19,24 +19,27 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 /// `/api/*` route (`require_auth`), not a hole opened for this one endpoint.
 #[tokio::test]
 async fn fleet_update_ws_requires_auth() {
-    let env = with_isolated_env();
+    let env = with_isolated_env().unwrap();
     let (status, _) = oneshot_with_headers(
-        env.router(),
-        "GET",
-        "/api/subscribe/fleet-update",
-        None,
-        None,
-        &[
-            ("connection", HeaderValue::from_static("Upgrade")),
-            ("upgrade", HeaderValue::from_static("websocket")),
-            (
-                "sec-websocket-key",
-                HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
-            ),
-            ("sec-websocket-version", HeaderValue::from_static("13")),
-        ],
+        env.router().unwrap(),
+        common::RawRequest {
+            method: "GET",
+            path: "/api/subscribe/fleet-update",
+            bearer: None,
+            json_body: None,
+            headers: &[
+                ("connection", HeaderValue::from_static("Upgrade")),
+                ("upgrade", HeaderValue::from_static("websocket")),
+                (
+                    "sec-websocket-key",
+                    HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
+                ),
+                ("sec-websocket-version", HeaderValue::from_static("13")),
+            ],
+        },
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
     drop(env);
 }
@@ -48,26 +51,29 @@ async fn fleet_update_ws_requires_auth() {
 /// only requires `"any"` by default.
 #[tokio::test]
 async fn fleet_update_ws_requires_admin_role() {
-    let env = with_isolated_env();
-    let cookie = mint_member_session_cookie(&env).await;
+    let env = with_isolated_env().unwrap();
+    let cookie = mint_member_session_cookie(&env).await.unwrap();
     let (status, _) = oneshot_with_headers(
-        env.router(),
-        "GET",
-        "/api/subscribe/fleet-update",
-        None,
-        None,
-        &[
-            ("cookie", HeaderValue::from_str(&cookie).unwrap()),
-            ("connection", HeaderValue::from_static("Upgrade")),
-            ("upgrade", HeaderValue::from_static("websocket")),
-            (
-                "sec-websocket-key",
-                HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
-            ),
-            ("sec-websocket-version", HeaderValue::from_static("13")),
-        ],
+        env.router().unwrap(),
+        common::RawRequest {
+            method: "GET",
+            path: "/api/subscribe/fleet-update",
+            bearer: None,
+            json_body: None,
+            headers: &[
+                ("cookie", HeaderValue::from_str(&cookie).unwrap()),
+                ("connection", HeaderValue::from_static("Upgrade")),
+                ("upgrade", HeaderValue::from_static("websocket")),
+                (
+                    "sec-websocket-key",
+                    HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
+                ),
+                ("sec-websocket-version", HeaderValue::from_static("13")),
+            ],
+        },
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
     drop(env);
 }
@@ -76,13 +82,14 @@ async fn fleet_update_ws_requires_admin_role() {
 /// with a valid bearer token.
 #[tokio::test]
 async fn fleet_update_ws_round_trips_a_published_event() -> anyhow::Result<()> {
-    let env = with_isolated_env();
+    let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = env
         .router()
+        .unwrap()
         .into_make_service_with_connect_info::<std::net::SocketAddr>();
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();

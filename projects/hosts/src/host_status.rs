@@ -12,7 +12,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
-pub const MAX_ROWS: usize = 2880;
+pub const MAX_ROWS: i64 = 2880;
 
 /// Default retention when no explicit config entry exists: 24 hours.
 const DEFAULT_RETENTION_SECS: i64 = 86_400;
@@ -27,7 +27,7 @@ const DEFAULT_MAX_BYTES: Option<i64> = Some(25 * 1024 * 1024);
 
 /// Default maximum row count. Falls back to the safety guard when no
 /// operator-set override exists.
-const DEFAULT_MAX_ROWS: i64 = MAX_ROWS as i64;
+const DEFAULT_MAX_ROWS: i64 = MAX_ROWS;
 
 /// Retention policy resolved from `config_store` with global override →
 /// built-in default precedence. Returned by `retention_for` so the sweeper
@@ -51,11 +51,38 @@ fn parse_i64_json(json: &str) -> Option<i64> {
 }
 
 fn parse_mb_to_bytes(json: &str) -> Option<i64> {
+    parse_non_negative(json)
+        .filter(|mb| mb.is_finite())
+        .map(|mb| scale_saturating(mb, 1_048_576))
+}
+
+fn parse_non_negative(json: &str) -> Option<f64> {
     json.trim_matches('"')
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(|mb| (mb * 1_048_576.0) as i64)
+        .filter(|v| !v.is_nan() && *v >= 0.0)
+}
+
+fn scale_saturating(value: f64, unit: i64) -> i64 {
+    if value.is_infinite() {
+        return i64::MAX;
+    }
+    let fixed = format!("{value:.12}");
+    let (whole, frac) = fixed.split_once('.').unwrap_or((&fixed, ""));
+    let Ok(whole) = whole.parse::<i64>() else {
+        return i64::MAX;
+    };
+    let mut scale: i64 = 1;
+    let mut frac_units: i64 = 0;
+    for digit in frac.bytes().filter(u8::is_ascii_digit) {
+        scale = scale.saturating_mul(10);
+        frac_units = frac_units
+            .saturating_mul(10)
+            .saturating_add(i64::from(digit - b'0'));
+    }
+    whole
+        .saturating_mul(unit)
+        .saturating_add(frac_units.saturating_mul(unit) / scale)
 }
 
 fn resolve_global<T>(
@@ -80,11 +107,7 @@ pub struct HostStatusRow {
 /// Parse a `retention_days` config row into a clamped seconds window.
 /// 0 = "no history"; negative is invalid and yields `None` (fall through).
 fn parse_retention_days(json: &str) -> Option<i64> {
-    json.trim_matches('"')
-        .parse::<f64>()
-        .ok()
-        .map(|days| (days * 86_400.0) as i64)
-        .filter(|&s| s >= 0)
+    parse_non_negative(json).map(|days| scale_saturating(days, 86_400))
 }
 
 /// Read the retention window in seconds. Resolution order:
@@ -158,7 +181,7 @@ pub fn insert_status(
                     LIMIT ?1
                 )
            )",
-        params![MAX_ROWS as i64],
+        params![MAX_ROWS],
     )?;
     Ok(true)
 }
@@ -194,7 +217,7 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
         "DELETE FROM host_status WHERE snapshot_at_unix < ?1",
         params![cutoff],
     )?;
-    report.deleted_by_age = n as u64;
+    report.deleted_by_age = u64::try_from(n)?;
 
     // 2. Size cap (optional). Walk newest→oldest, accumulate payload bytes,
     // delete everything past the cap. Done in SQL so the entire row set
@@ -214,7 +237,7 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
              )",
             params![max_bytes],
         )?;
-        report.deleted_by_size = n as u64;
+        report.deleted_by_size = u64::try_from(n)?;
     }
 
     // 3. Row-count cap.
@@ -229,7 +252,7 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
            )",
         params![policy.max_rows],
     )?;
-    report.deleted_by_count = n as u64;
+    report.deleted_by_count = u64::try_from(n)?;
 
     Ok(report)
 }
@@ -282,9 +305,11 @@ fn write_retention_knob(
             db::config_store::set(
                 conn,
                 local_host,
-                local_host,
-                "host_status",
-                knob,
+                db::config_store::RowKey {
+                    host_owner: local_host,
+                    noun: "host_status",
+                    name: knob,
+                },
                 &v,
                 "system.retention.set",
             )?;
@@ -293,9 +318,11 @@ fn write_retention_knob(
             db::config_store::delete(
                 conn,
                 local_host,
-                local_host,
-                "host_status",
-                knob,
+                db::config_store::RowKey {
+                    host_owner: local_host,
+                    noun: "host_status",
+                    name: knob,
+                },
                 "system.retention.set",
             )?;
         }
@@ -333,7 +360,7 @@ pub fn rows_since(
     )?;
     let rows = stmt
         .query_map(
-            params![since_unix.unwrap_or(0), limit as i64],
+            params![since_unix.unwrap_or(0), i64::try_from(limit)?],
             row_to_status,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -433,7 +460,11 @@ mod tests {
         assert_eq!(parse_retention_days("0"), Some(0));
         assert_eq!(parse_retention_days("0.5"), Some(43_200));
         assert_eq!(parse_retention_days("-1"), None);
+        assert_eq!(parse_retention_days("-0.5"), None);
         assert_eq!(parse_retention_days("nope"), None);
+        assert_eq!(parse_retention_days("inf"), Some(i64::MAX));
+        assert_eq!(parse_retention_days("1e15"), Some(i64::MAX));
+        assert_eq!(parse_retention_days("1e3"), Some(86_400_000));
     }
 
     #[test]
@@ -453,12 +484,15 @@ mod tests {
         assert_eq!(parse_mb_to_bytes("0"), Some(0));
         assert_eq!(parse_mb_to_bytes("-1"), None);
         assert_eq!(parse_mb_to_bytes("inf"), None);
+        assert_eq!(parse_mb_to_bytes("-0.5"), None);
+        assert_eq!(parse_mb_to_bytes("1e15"), Some(i64::MAX));
+        assert_eq!(parse_mb_to_bytes("0.5"), Some(524_288));
         assert_eq!(parse_mb_to_bytes("bad"), None);
     }
 
     #[test]
     fn retention_defaults_when_unset() {
-        let conn = test_db();
+        let conn = test_db().unwrap();
         assert_eq!(retention_seconds(&conn), DEFAULT_RETENTION_SECS);
         assert_eq!(retention_max_bytes(&conn), DEFAULT_MAX_BYTES);
         assert_eq!(retention_max_rows(&conn), DEFAULT_MAX_ROWS);
@@ -466,7 +500,7 @@ mod tests {
 
     #[test]
     fn set_retention_days_overrides_default() {
-        let conn = test_db();
+        let conn = test_db().unwrap();
         set_retention_days(&conn, "host", Some(7.0)).unwrap();
         assert_eq!(retention_seconds(&conn), 7 * 86_400);
         // Clearing the override falls back to the built-in default.
@@ -476,7 +510,7 @@ mod tests {
 
     #[test]
     fn set_retention_max_mb_and_rows() {
-        let conn = test_db();
+        let conn = test_db().unwrap();
         set_retention_max_mb(&conn, "host", Some(3.0)).unwrap();
         assert_eq!(retention_max_bytes(&conn), Some(3 * 1_048_576));
         set_retention_max_rows(&conn, "host", Some(50)).unwrap();
@@ -485,7 +519,7 @@ mod tests {
 
     #[test]
     fn retention_for_bundles_three_caps() {
-        let conn = test_db();
+        let conn = test_db().unwrap();
         set_retention_days(&conn, "host", Some(2.0)).unwrap();
         set_retention_max_mb(&conn, "host", Some(1.0)).unwrap();
         set_retention_max_rows(&conn, "host", Some(99)).unwrap();

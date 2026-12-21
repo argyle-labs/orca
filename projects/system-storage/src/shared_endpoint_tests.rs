@@ -40,7 +40,7 @@ fn mk(name: &str, url: &str, token: &str, insecure: bool) -> EndpointRow {
         base_url: url.to_owned(),
         token_id: token.to_owned(),
         insecure,
-        routes: Default::default(),
+        routes: utils::route::Routes::default(),
         enabled: true,
     }
 }
@@ -62,7 +62,7 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
         otherprov::endpoint_db::insert(&otherprov::EndpointRow {
             name: "dunmo".to_owned(),
             base_url: "https://elsewhere".to_owned(),
-            routes: Default::default(),
+            routes: utils::route::Routes::default(),
             enabled: true,
         })
         .expect("other insert");
@@ -151,7 +151,7 @@ mod secretprov {
                 app_dir: dir.clone(),
                 memory_root: dir.clone(),
                 db_path: dir.join("t.db"),
-                ports: Default::default(),
+                ports: contract::config::Ports::default(),
             }))
         }
 
@@ -269,7 +269,7 @@ mod secretprov {
                     username: String::new(),
                     port: None,
                     password: None,
-                    routes: Default::default(),
+                    routes: utils::route::Routes::default(),
                     enabled: true,
                 };
                 endpoint_db::insert(&legacy).expect("insert legacy");

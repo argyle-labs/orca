@@ -7,10 +7,6 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// Compile-time metadata for an OrcaTool — everything except `run`.
-///
-/// The `OrcaTool` trait requires this as a supertrait, so every tool's
-/// NAME / DESCRIPTION / Args / Output live here exactly once.
 pub trait OrcaToolDef: Send + Sync + 'static {
     const ID: Option<&'static str> = None;
     const NAME: &'static str;
@@ -90,12 +86,6 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     fn neutralize_for_dry_run(_args: &mut Self::Args) {}
 }
 
-/// Surface-reorg metadata. `NAME` is `<DOMAIN>.<VERB>` by convention; the
-/// extra split lets the unified CLI/REST router build `orca <DOMAIN> <VERB>`
-/// subcommands and per-domain REST prefixes without re-parsing `NAME`.
-///
-/// Optional supertrait: only ops migrated to the unified surface need to
-/// implement it. Existing tools that just satisfy `OrcaToolDef` keep working.
 pub trait OrcaOp: OrcaToolDef {
     const DOMAIN: &'static str;
     const VERB: &'static str;

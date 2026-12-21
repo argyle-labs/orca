@@ -27,14 +27,16 @@ pub struct WsClient {
 impl WsClient {
     /// Open `req.url` (`ws://` / `wss://`) through the daemon. Set
     /// `req.max_message_bytes` for peers that send messages over 1 MiB.
-    pub fn connect(req: WsOpen) -> impl Future<Output = Result<Self>> {
-        ready(Self::open(&req))
+    pub fn connect(req: &WsOpen) -> impl Future<Output = Result<Self>> {
+        ready(Self::open(req))
     }
 
     fn open(req: &WsOpen) -> Result<Self> {
-        match call("ws.open", req)? {
-            WsChunk::Open { session } => Ok(Self { session }),
-            other => bail!("ws.open: unexpected reply {other:?}"),
+        let reply = call("ws.open", req)?;
+        if let WsChunk::Open { session } = reply {
+            Ok(Self { session })
+        } else {
+            bail!("ws.open: unexpected reply {reply:?}")
         }
     }
 
@@ -120,7 +122,7 @@ fn close_session(session: u64) -> Result<()> {
 /// limit (2 s). In async code call [`WsClient::close`] explicitly instead.
 impl Drop for WsClient {
     fn drop(&mut self) {
-        _ = close_session(self.session);
+        close_session(self.session).ok();
     }
 }
 
@@ -172,7 +174,7 @@ mod tests {
         ]);
         with_cap_sink(sink, || {
             block_on(async {
-                let ws = WsClient::connect(WsOpen {
+                let ws = WsClient::connect(&WsOpen {
                     url: "wss://example.test/ws".into(),
                     headers: vec![("authorization".into(), "Bearer t".into())],
                     insecure: false,
@@ -216,7 +218,7 @@ mod tests {
         ]);
         let err = with_cap_sink(sink, || {
             block_on(async {
-                let ws = WsClient::connect(WsOpen {
+                let ws = WsClient::connect(&WsOpen {
                     url: "ws://example.test".into(),
                     headers: vec![],
                     insecure: false,

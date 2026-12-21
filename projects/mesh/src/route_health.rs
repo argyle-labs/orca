@@ -30,8 +30,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A "last good" address is trusted-first for this long before it must be
-/// re-confirmed by a probe. Matched to the roster_sync tick interval.
 const TTL_MS: u64 = 60_000;
 
 /// How long an address must be continuously failing (no success since the first
@@ -51,22 +49,30 @@ struct Route {
     notified: bool,
 }
 
-fn cache() -> &'static Mutex<HashMap<(String, String), Route>> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, String), Route>>> = OnceLock::new();
+type RouteCache = HashMap<(String, String), Route>;
+
+fn cache() -> &'static Mutex<RouteCache> {
+    static CACHE: OnceLock<Mutex<RouteCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lock_cache() -> std::sync::MutexGuard<'static, RouteCache> {
+    cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Record a successful dial to `addr` for `peer_id`. Clears the failing streak
 /// and any pending stale-route notification flag.
 pub fn record_success(peer_id: &str, addr: &str) {
     let now = now_ms();
-    let mut g = cache().lock().expect("route_health poisoned");
+    let mut g = lock_cache();
     let r = g.entry((peer_id.to_owned(), addr.to_owned())).or_default();
     r.last_success_ms = Some(now);
     r.consecutive_failures = 0;
@@ -79,7 +85,7 @@ pub fn record_success(peer_id: &str, addr: &str) {
 /// failing streak.
 pub fn record_failure(peer_id: &str, addr: &str) {
     let now = now_ms();
-    let mut g = cache().lock().expect("route_health poisoned");
+    let mut g = lock_cache();
     let r = g.entry((peer_id.to_owned(), addr.to_owned())).or_default();
     r.consecutive_failures = r.consecutive_failures.saturating_add(1);
     r.first_fail_ms.get_or_insert(now);
@@ -110,7 +116,7 @@ pub fn reorder(peer_id: &str, targets: &mut [String]) {
         return;
     }
     let now = now_ms();
-    let g = cache().lock().expect("route_health poisoned");
+    let g = lock_cache();
     // Stable sort keeps the pure preference order (`select_dial_targets`) as the
     // tie-breaker within a rank tier.
     targets.sort_by_key(|addr| rank(&g, peer_id, addr, now));
@@ -120,7 +126,7 @@ pub fn reorder(peer_id: &str, targets: &mut [String]) {
 #[must_use]
 pub fn last_reached(peer_id: &str) -> Option<String> {
     let now = now_ms();
-    let g = cache().lock().expect("route_health poisoned");
+    let g = lock_cache();
     g.iter()
         .filter(|((p, _), r)| p == peer_id && r.consecutive_failures == 0)
         .filter_map(|((_, addr), r)| r.last_success_ms.map(|t| (t, addr)))
@@ -137,14 +143,11 @@ pub struct StaleRoute {
     pub consecutive_failures: u32,
 }
 
-/// Return (and mark-notified) any routes for `peer_id` that have been failing
-/// continuously past [`SUSTAINED_FAIL_MS`] with no intervening success. Each
-/// outage is reported once — the `notified` flag clears on the next success.
 #[must_use]
 pub fn take_stale_routes(peer_id: &str) -> Vec<StaleRoute> {
     let now = now_ms();
     let mut out = Vec::new();
-    let mut g = cache().lock().expect("route_health poisoned");
+    let mut g = lock_cache();
     for ((pid, addr), r) in g.iter_mut() {
         if pid != peer_id || r.notified {
             continue;
@@ -174,7 +177,7 @@ pub fn take_stale_routes(peer_id: &str) -> Vec<StaleRoute> {
 
 /// A peer whose every cached address is currently in a failing streak, as
 /// reported by [`known_down`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownDown {
     /// Epoch-ms of the earliest ongoing failure across the peer's addresses.
     pub down_since_ms: u64,
@@ -201,10 +204,9 @@ fn check_route(r: &Route, now: u64) -> RouteCheck {
     if fresh_success || r.consecutive_failures == 0 {
         return RouteCheck::Reachable;
     }
-    match r.first_fail_ms {
-        Some(first_fail) => RouteCheck::Down(first_fail, r.consecutive_failures),
-        None => RouteCheck::Unknown,
-    }
+    r.first_fail_ms.map_or(RouteCheck::Unknown, |first_fail| {
+        RouteCheck::Down(first_fail, r.consecutive_failures)
+    })
 }
 
 /// Read-only: is `peer_id` known-down from the route-health cache, with no
@@ -229,7 +231,7 @@ fn check_route(r: &Route, now: u64) -> RouteCheck {
 #[must_use]
 pub fn known_down(peer_id: &str, current_addresses: &[String]) -> Option<KnownDown> {
     let now = now_ms();
-    let g = cache().lock().expect("route_health poisoned");
+    let g = lock_cache();
     if current_addresses.is_empty() {
         return known_down_from_cache(&g, peer_id, now);
     }
@@ -239,7 +241,7 @@ pub fn known_down(peer_id: &str, current_addresses: &[String]) -> Option<KnownDo
         let r = g.get(&(peer_id.to_owned(), addr.clone()))?;
         match check_route(r, now) {
             RouteCheck::Reachable => return None,
-            RouteCheck::Unknown => continue,
+            RouteCheck::Unknown => {}
             RouteCheck::Down(first_fail, failures) => {
                 down_since_ms = Some(down_since_ms.map_or(first_fail, |d| d.min(first_fail)));
                 consecutive_failures = consecutive_failures.max(failures);
@@ -255,11 +257,7 @@ pub fn known_down(peer_id: &str, current_addresses: &[String]) -> Option<KnownDo
 
 /// Cache-only fallback for [`known_down`] when the caller has no current
 /// address list to cross-check against.
-fn known_down_from_cache(
-    g: &HashMap<(String, String), Route>,
-    peer_id: &str,
-    now: u64,
-) -> Option<KnownDown> {
+fn known_down_from_cache(g: &RouteCache, peer_id: &str, now: u64) -> Option<KnownDown> {
     let mut down_since_ms: Option<u64> = None;
     let mut consecutive_failures = 0u32;
     for ((pid, _), r) in g {
@@ -268,7 +266,7 @@ fn known_down_from_cache(
         }
         match check_route(r, now) {
             RouteCheck::Reachable => return None,
-            RouteCheck::Unknown => continue,
+            RouteCheck::Unknown => {}
             RouteCheck::Down(first_fail, failures) => {
                 down_since_ms = Some(down_since_ms.map_or(first_fail, |d| d.min(first_fail)));
                 consecutive_failures = consecutive_failures.max(failures);
@@ -281,15 +279,8 @@ fn known_down_from_cache(
     })
 }
 
-/// Drop every cached route for a peer whose `peer_id` is not in `active`. The
-/// cache is otherwise append-only: `record_success`/`record_failure` insert a
-/// `(peer_id, address)` on first dial and nothing ever removes it, so a departed
-/// or forgotten peer (and any address it's ever been dialed on) would accumulate
-/// forever — a slow unbounded-growth leak keyed on peer/address churn. The roster
-/// tick calls this once per pass with the current membership so retired peers are
-/// reclaimed. Mirrors the `peer_info` liveness cache's `retain_only`.
-pub fn retain_peers(active: &HashSet<String>) {
-    let mut g = cache().lock().expect("route_health poisoned");
+pub fn retain_peers<S: std::hash::BuildHasher>(active: &HashSet<String, S>) {
+    let mut g = lock_cache();
     g.retain(|(pid, _), _| active.contains(pid));
 }
 
@@ -297,7 +288,7 @@ pub fn retain_peers(active: &HashSet<String>) {
 /// (`system.mesh.delete` / departure) so its entries don't linger until the next
 /// membership-driven [`retain_peers`] sweep.
 pub fn forget_peer(peer_id: &str) {
-    let mut g = cache().lock().expect("route_health poisoned");
+    let mut g = lock_cache();
     g.retain(|(pid, _), _| pid != peer_id);
 }
 
@@ -380,7 +371,7 @@ mod tests {
         let gone = "peer-retain-drop";
         record_failure(keep, "a");
         record_failure(gone, "b");
-        let active: HashSet<String> = [keep.to_owned()].into_iter().collect();
+        let active: HashSet<String> = std::iter::once(keep.to_owned()).collect();
         retain_peers(&active);
         let g = cache().lock().unwrap();
         assert!(g.contains_key(&(keep.to_owned(), "a".to_owned())));

@@ -16,6 +16,7 @@ pub trait PacketSender {
     fn send(&self, packet: &[u8], to: SocketAddrV4) -> std::io::Result<()>;
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct UdpBroadcast;
 
 impl PacketSender for UdpBroadcast {
@@ -72,9 +73,6 @@ pub fn local_nets() -> Vec<LocalNet> {
         .collect()
 }
 
-/// The limited broadcast, plus the directed broadcast of each of this host's
-/// networks that holds one of the target's addresses. A target on no local
-/// network gets no directed broadcast rather than a guessed one.
 #[must_use]
 pub fn destinations(lan_v4: &[String], local: &[LocalNet]) -> Vec<SocketAddrV4> {
     let mut out = vec![SocketAddrV4::new(Ipv4Addr::BROADCAST, WOL_PORT)];

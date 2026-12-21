@@ -8,7 +8,7 @@ pub fn expand_tilde(path: &str) -> String {
     path.strip_prefix("~/").map_or_else(
         || path.to_owned(),
         |rest| {
-            let home = std::env::var("HOME").unwrap_or_default();
+            let home = utils::env::var("HOME").unwrap_or_default();
             format!("{home}/{rest}")
         },
     )

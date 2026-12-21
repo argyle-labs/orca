@@ -6,9 +6,7 @@ use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use system::policy_scope::{
-    LOCAL_WRITER, Scope, member_classes, scope_write_check, trusted_by_name, writer_is_admin,
-};
+use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
 
 pub const CONFIG_NOUN: &str = "system.power";
 
@@ -150,6 +148,7 @@ pub fn resolve() -> Result<ResolvedPolicy> {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct PowerConfigUpsertArgs {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,37 +177,18 @@ pub struct PowerConfigUpsertOutput {
     execute_gated = true,
     description = "[MUTATES STATE] Replace the power policy at one scope. Setting `sleepAfterIdleSecs` is the opt-in to automatic sleep: once the person at the machine and orca's own work have both been idle that long, the system tells the mesh it is going and suspends. `wakeFor` lets other members wake it for the named work and is announced with every sleep."
 )]
-async fn system_power_config_upsert(
+fn system_power_config_upsert(
     args: PowerConfigUpsertArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<PowerConfigUpsertOutput> {
-    let local = system::host_identity::machine_id().to_owned();
-    let scope = match args.scope.as_deref() {
-        Some(s) => Scope::parse(s)?,
-        None => Scope::Member(local.clone()),
-    };
-    let warning = scope_write_check(&scope, &local)?;
+    let write = ScopeWrite::resolve(args.scope.as_deref())?;
     args.config.validate()?;
     let json = serde_json::to_string(&args.config)?;
-    let token = scope.token();
-    let updated_by = ctx
-        .verified_caller()
-        .map_or(LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
-    db::pool::with_pooled_or_open(|conn| {
-        db::config_store::set(
-            conn,
-            &local,
-            &local,
-            CONFIG_NOUN,
-            &token,
-            &json,
-            &updated_by,
-        )
-    })?;
+    db::pool::with_pooled_or_open(|conn| write.store(conn, CONFIG_NOUN, &json, ctx))?;
     Ok(PowerConfigUpsertOutput {
-        scope: token,
+        scope: write.scope.token(),
         config: args.config,
-        warning,
+        warning: write.warning,
     })
 }
 

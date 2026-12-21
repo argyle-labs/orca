@@ -1,12 +1,3 @@
-//! Host-level lifecycle helpers backing `system.uninstall{action=kill}` (this
-//! file) and the service-user bootstrap path used by
-//! `system.install{action=install}` (in `commands.rs`).
-//!
-//! Service-user creation / group management / linger / SSH key install are
-//! exposed as `pub(crate)` helpers so the create tool can drive them.
-//! There is no dedicated `system.bootstrap` orca_tool — create owns that
-//! responsibility now.
-
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 use anyhow::Result;
@@ -14,9 +5,10 @@ use colored::Colorize;
 use contract::config::APP_NAME;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "linux", test))]
+use std::fmt::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
 
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -31,14 +23,14 @@ pub struct SystemKillOutput {
 pub(crate) fn kill_stale() -> SystemKillOutput {
     let mut killed = Vec::new();
     for pat in STALE_PATTERNS {
-        let status = Command::new("pkill").arg("-f").arg(pat).status();
+        let status = utils::command::new("pkill").arg("-f").arg(pat).status();
         match status {
             Ok(s) if s.success() => {
-                println!("→ killed processes matching '{pat}'");
+                crate::console::say!("→ killed processes matching '{pat}'");
                 killed.push((*pat).to_owned());
             }
             Ok(_) => {}
-            Err(e) => eprintln!("warn: pkill '{pat}' failed: {e}"),
+            Err(e) => crate::console::say_err!("warn: pkill '{pat}' failed: {e}"),
         }
     }
     SystemKillOutput {
@@ -90,7 +82,7 @@ pub(crate) fn reap_stale_mcp_serve(boundary_unix: u64) -> ReapOutcome {
 
     let self_pid = std::process::id();
     let mut sys = System::new_with_specifics(
-        RefreshKind::new().with_processes(ProcessRefreshKind::everything()),
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::everything()),
     );
     sys.refresh_processes(ProcessesToUpdate::All, true);
 
@@ -131,7 +123,7 @@ pub(crate) fn reap_stale_mcp_serve(_boundary_unix: u64) -> ReapOutcome {
 
 #[cfg(unix)]
 fn send_sigterm(pid: u32) -> bool {
-    Command::new("kill")
+    utils::command::new("kill")
         .arg("-TERM")
         .arg(pid.to_string())
         .status()
@@ -155,7 +147,7 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
     let user_exists = utils::user::uid_for_name(user)?.is_some();
 
     if user_exists {
-        println!("{} user '{user}' already exists", "-".dimmed());
+        crate::console::say!("{} user '{user}' already exists", "-".dimmed());
     } else {
         create_service_user(user, home_dir)?;
         add_to_groups(user);
@@ -176,7 +168,7 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
     // and plugin root ops are inert (the daemon runs unprivileged). Best-effort:
     // a failure here shouldn't abort the whole install.
     if let Err(e) = install_autofs_sudoers(user) {
-        eprintln!(
+        crate::console::say_err!(
             "{} sudoers drop-in NOT installed; privileged helpers stay inert: {e:#}",
             "!".yellow()
         );
@@ -185,13 +177,13 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
     match validate_service_user(user).and_then(|()| mesh::power::grants::install(user)) {
         Ok(grants) => {
             for g in grants.granted {
-                println!("{} power: {g}", "✓".green());
+                crate::console::say!("{} power: {g}", "✓".green());
             }
             for g in grants.not_granted {
-                eprintln!("{} power: {g}", "!".yellow());
+                crate::console::say_err!("{} power: {g}", "!".yellow());
             }
         }
-        Err(e) => eprintln!(
+        Err(e) => crate::console::say_err!(
             "{} workstation power grants NOT installed; wake-on-LAN and idle sleep may be refused: {e:#}",
             "!".yellow()
         ),
@@ -201,7 +193,7 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
         install_ssh_key(user, home_dir, &pk)?;
     }
 
-    println!("{} bootstrap: user={user}, home={home_dir}", "✓".green());
+    crate::console::say!("{} bootstrap: user={user}, home={home_dir}", "✓".green());
     Ok(())
 }
 
@@ -222,21 +214,23 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
     }
 
     refresh_privileged_copy()?;
-    let (binary, is_proxmox, cron, workstation) = sudoers_inputs()?;
+    let (binary, extras) = sudoers_inputs();
     check_binary_trust(std::path::Path::new(&binary))?;
-    let contents = sudoers_contents(user, &binary, is_proxmox, cron, workstation);
+    let contents = sudoers_contents(user, &binary, &extras);
     install_sudoers_drop_in(&contents)?;
+    let cron = extras.contains(&ExtraGrant::Cron);
+    let is_proxmox = extras.contains(&ExtraGrant::Proxmox);
 
     if system::update::is_unraid()
         && let Err(e) = persist_sudoers_on_unraid(&contents)
     {
-        eprintln!(
+        crate::console::say_err!(
             "{} sudoers will not survive a reboot on this Unraid host: {e:#}",
             "!".yellow()
         );
     }
 
-    println!(
+    crate::console::say!(
         "{} sudoers: {user} may run '{binary} admin storage-apply' + 'admin plugin-apply' + 'admin plugin-trust-signed' + 'admin unit-migrate'{}{}",
         "✓".green(),
         if cron { " + 'admin cron-apply'" } else { "" },
@@ -250,16 +244,18 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn sudoers_inputs() -> Result<(String, bool, bool, bool)> {
-    let is_proxmox = std::path::Path::new("/etc/pve").is_dir();
-    let cron = std::path::Path::new(crate::cron::CRON_USERS_ALLOWLIST).exists();
-    let workstation = mesh::power::grants::this_is_a_workstation();
-    Ok((
-        utils::path::PRIVILEGED_BIN.to_string(),
-        is_proxmox,
-        cron,
-        workstation,
-    ))
+fn sudoers_inputs() -> (String, Vec<ExtraGrant>) {
+    let mut extras = Vec::new();
+    if std::path::Path::new(crate::cron::CRON_USERS_ALLOWLIST).exists() {
+        extras.push(ExtraGrant::Cron);
+    }
+    if mesh::power::grants::this_is_a_workstation() {
+        extras.push(ExtraGrant::Workstation);
+    }
+    if std::path::Path::new("/etc/pve").is_dir() {
+        extras.push(ExtraGrant::Proxmox);
+    }
+    (utils::path::PRIVILEGED_BIN.to_string(), extras)
 }
 
 #[cfg(target_os = "linux")]
@@ -319,7 +315,7 @@ fn install_privileged_copy(bytes: &[u8]) -> Result<()> {
     write_atomic(bin, bytes, 0o755)?;
     std::os::unix::fs::chown(bin, Some(0), Some(0))
         .with_context(|| format!("chown {}", bin.display()))?;
-    println!(
+    crate::console::say!(
         "{} privileged copy installed at {}",
         "✓".green(),
         bin.display()
@@ -340,7 +336,7 @@ fn privileged_copy_after_update(bytes: &[u8]) {
     }
     if !is_root() {
         if std::fs::read(bin).ok().as_deref() != Some(bytes) {
-            println!(
+            crate::console::say!(
                 "[orca] privileged copy {} stale — run `sudo orca identity privilege repair`",
                 bin.display()
             );
@@ -355,7 +351,7 @@ fn privileged_copy_after_update(bytes: &[u8]) {
         }
     });
     if let Err(e) = refreshed {
-        eprintln!(
+        crate::console::say_err!(
             "[orca] privileged copy {} NOT refreshed: {e:#}; run `sudo orca identity privilege repair`",
             bin.display()
         );
@@ -489,15 +485,23 @@ fn sudoers_diff(current: &str, rendered: &str) -> Vec<String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy)]
+struct UnraidCopies<'a> {
+    flash: Option<&'a str>,
+    go: Option<&'a str>,
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn plan_sudoers(
     user: &str,
     current: Option<String>,
     rendered: String,
-    unraid: bool,
-    flash: Option<&str>,
-    go: Option<&str>,
+    unraid: Option<UnraidCopies<'_>>,
     privileged_copy_current: bool,
 ) -> SudoersRepairPlan {
+    let flash = unraid.and_then(|u| u.flash);
+    let go = unraid.and_then(|u| u.go);
+    let unraid = unraid.is_some();
     SudoersRepairPlan {
         user: user.to_owned(),
         path: SUDOERS_DROP_IN.to_owned(),
@@ -533,8 +537,8 @@ pub(crate) fn sudoers_repair(user: Option<String>, execute: bool) -> Result<Sudo
         anyhow::bail!("{SUDOERS_DROP_IN} does not name a service user; pass --service-user");
     };
     require_service_user(&user)?;
-    let (binary, is_proxmox, cron, workstation) = sudoers_inputs()?;
-    let rendered = sudoers_contents(&user, &binary, is_proxmox, cron, workstation);
+    let (binary, extras) = sudoers_inputs();
+    let rendered = sudoers_contents(&user, &binary, &extras);
     let unraid = system::update::is_unraid();
     let flash = std::fs::read_to_string(UNRAID_SUDOERS_COPY).ok();
     let go = std::fs::read_to_string(UNRAID_GO).ok();
@@ -542,9 +546,10 @@ pub(crate) fn sudoers_repair(user: Option<String>, execute: bool) -> Result<Sudo
         &user,
         current,
         rendered,
-        unraid,
-        flash.as_deref(),
-        go.as_deref(),
+        unraid.then_some(UnraidCopies {
+            flash: flash.as_deref(),
+            go: go.as_deref(),
+        }),
         !privileged_copy_stale(unraid)?,
     );
     if !execute || !plan.needs_repair() {
@@ -571,7 +576,7 @@ pub(crate) fn sudoers_repair(_user: Option<String>, _execute: bool) -> Result<Su
     anyhow::bail!("the orca sudoers drop-in is only managed on Linux")
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(target_os = "linux")]
 pub(crate) enum SudoersCheck {
     Drift { user: String, diff: Vec<String> },
     UnsafeBinary { user: String, reason: String },
@@ -605,21 +610,15 @@ pub(crate) fn sudoers_drift() -> Vec<SudoersCheck> {
     if let Ok(true) = privileged_copy_stale(false) {
         checks.push(SudoersCheck::StalePrivilegedCopy { user: user.clone() });
     }
-    if let Ok((binary, is_proxmox, cron, workstation)) = sudoers_inputs() {
-        let rendered = sudoers_contents(&user, &binary, is_proxmox, cron, workstation);
-        if current != rendered {
-            checks.push(SudoersCheck::Drift {
-                diff: sudoers_diff(&current, &rendered),
-                user,
-            });
-        }
+    let (binary, extras) = sudoers_inputs();
+    let rendered = sudoers_contents(&user, &binary, &extras);
+    if current != rendered {
+        checks.push(SudoersCheck::Drift {
+            diff: sudoers_diff(&current, &rendered),
+            user,
+        });
     }
     checks
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) const fn sudoers_drift() -> Vec<SudoersCheck> {
-    Vec::new()
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -637,15 +636,19 @@ const GO_BLOCK_BEGIN: &str =
 #[cfg(any(target_os = "linux", test))]
 const GO_BLOCK_END: &str = "# <<< orca sudoers <<<";
 
-/// The drop-in body for `user` and the orca binary at `binary`.
 #[cfg(any(target_os = "linux", test))]
-fn sudoers_contents(
-    user: &str,
-    binary: &str,
-    is_proxmox: bool,
-    cron: bool,
-    workstation: bool,
-) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtraGrant {
+    Cron,
+    Workstation,
+    Proxmox,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn sudoers_contents(user: &str, binary: &str, extras: &[ExtraGrant]) -> String {
+    let cron = extras.contains(&ExtraGrant::Cron);
+    let workstation = extras.contains(&ExtraGrant::Workstation);
+    let is_proxmox = extras.contains(&ExtraGrant::Proxmox);
     let mut contents = format!(
         "# Managed by orca — do not edit.\n\
          # Scoped privileged helpers for the unprivileged orca daemon. Each\n\
@@ -661,28 +664,31 @@ fn sudoers_contents(
          {user} ALL=(root) NOPASSWD: {binary} admin unit-migrate\n"
     );
     if cron {
-        contents.push_str(&format!(
+        _ = write!(
+            contents,
             "# Crontabs of the users listed in {}.\n\
              {user} ALL=(root) NOPASSWD: {binary} admin cron-apply\n",
             crate::cron::CRON_USERS_ALLOWLIST
-        ));
+        );
     }
     if workstation {
-        contents.push_str(&format!(
+        _ = write!(
+            contents,
             "# Workstation: write the wake-on-LAN .link file. MACs arrive on stdin.\n\
              {user} ALL=(root) NOPASSWD: {} persist\n",
             mesh::power::grants::WOL_HELPER_PATH
-        ));
+        );
     }
     if is_proxmox {
-        contents.push_str(&format!(
+        _ = write!(
+            contents,
             "# Proxmox host: scoped in-container exec for LXC deployment updates.\n\
              {user} ALL=(root) NOPASSWD: {binary} admin lxc-exec\n\
              # Proxmox host: scoped file push (write_file) into a managed LXC.\n\
              {user} ALL=(root) NOPASSWD: {binary} admin lxc-push\n\
              # Proxmox host: scoped LXC device passthrough (e.g. /dev/net/tun for a container's own Tailscale client).\n\
              {user} ALL=(root) NOPASSWD: {binary} admin lxc-dev-passthrough\n"
-        ));
+        );
     }
     contents
 }
@@ -703,7 +709,7 @@ fn write_validated_sudoers(path: &std::path::Path, contents: &str) -> Result<()>
         _ = std::fs::remove_file(path);
         return Err(e).with_context(|| format!("write {}", path.display()));
     }
-    let ok = match Command::new("visudo").arg("-cf").arg(path).output() {
+    let ok = match utils::command::new("visudo").arg("-cf").arg(path).output() {
         Ok(o) => o.status.success(),
         Err(e) => {
             _ = std::fs::remove_file(path);
@@ -822,7 +828,7 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, _user: &str, home_dir: &st
     if let Some(pk) = admin_pubkey {
         install_ssh_key("", home_dir, &pk)?;
     }
-    println!(
+    crate::console::say!(
         "{} service user management not applicable on this OS",
         "-".dimmed()
     );
@@ -838,7 +844,7 @@ fn create_service_user(user: &str, home_dir: &str) -> Result<()> {
     };
 
     let ok = if utils::path::which("useradd").is_some() {
-        Command::new("useradd")
+        utils::command::new("useradd")
             .args([
                 "--system",
                 "--create-home",
@@ -851,7 +857,7 @@ fn create_service_user(user: &str, home_dir: &str) -> Result<()> {
             .status()?
             .success()
     } else if utils::path::which("adduser").is_some() {
-        Command::new("adduser")
+        utils::command::new("adduser")
             .args(["-S", "-D", "-h", home_dir, "-s", shell, user])
             .status()?
             .success()
@@ -862,7 +868,7 @@ fn create_service_user(user: &str, home_dir: &str) -> Result<()> {
     if !ok {
         anyhow::bail!("failed to create service user '{user}'");
     }
-    println!(
+    crate::console::say!(
         "{} created service user '{user}' (home: {home_dir})",
         "✓".green()
     );
@@ -877,35 +883,32 @@ fn add_to_groups(user: &str) {
     // their host. Best-effort like the others — non-Proxmox hosts won't have
     // the group, which is fine.
     for grp in &["docker", "systemd-journal", "www-data"] {
-        let exists = Command::new("getent")
+        let exists = utils::command::new("getent")
             .args(["group", grp])
             .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+            .is_ok_and(|o| o.status.success());
         if !exists {
             continue;
         }
 
         let ok = if utils::path::which("usermod").is_some() {
-            Command::new("usermod")
+            utils::command::new("usermod")
                 .args(["-aG", grp, user])
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         } else if utils::path::which("addgroup").is_some() {
-            Command::new("addgroup")
+            utils::command::new("addgroup")
                 .args([user, grp])
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         } else {
             false
         };
 
         if ok {
-            println!("{} added '{user}' to group '{grp}'", "✓".green());
+            crate::console::say!("{} added '{user}' to group '{grp}'", "✓".green());
         } else {
-            eprintln!("warn: could not add '{user}' to group '{grp}'");
+            crate::console::say_err!("warn: could not add '{user}' to group '{grp}'");
         }
     }
 }
@@ -915,55 +918,52 @@ fn add_to_groups(user: &str) {
 /// best-effort — every step tolerates already-present state.
 #[cfg(target_os = "linux")]
 fn ensure_service_group(user: &str) {
-    let group_exists = Command::new("getent")
+    let group_exists = utils::command::new("getent")
         .args(["group", user])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+        .is_ok_and(|o| o.status.success());
 
     if !group_exists {
         let made = if utils::path::which("groupadd").is_some() {
-            Command::new("groupadd")
+            utils::command::new("groupadd")
                 .args(["-r", user])
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         } else if utils::path::which("addgroup").is_some() {
             // BusyBox addgroup: `-S` creates a system group.
-            Command::new("addgroup")
+            utils::command::new("addgroup")
                 .args(["-S", user])
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         } else {
             false
         };
         if made {
-            println!("{} created service group '{user}'", "✓".green());
+            crate::console::say!("{} created service group '{user}'", "✓".green());
         } else {
-            eprintln!("warn: could not create service group '{user}'");
+            crate::console::say_err!("warn: could not create service group '{user}'");
         }
     }
 
     // Make the user a member (harmless if already a member / primary group).
     let ok = if utils::path::which("usermod").is_some() {
-        Command::new("usermod")
+        utils::command::new("usermod")
             .args(["-aG", user, user])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .is_ok_and(|s| s.success())
     } else if utils::path::which("addgroup").is_some() {
         // BusyBox 2-arg form: `addgroup USER GROUP`.
-        Command::new("addgroup")
+        utils::command::new("addgroup")
             .args([user, user])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .is_ok_and(|s| s.success())
     } else {
         false
     };
     if !ok {
-        eprintln!("warn: could not add '{user}' to group '{user}' (non-fatal if already a member)");
+        crate::console::say_err!(
+            "warn: could not add '{user}' to group '{user}' (non-fatal if already a member)"
+        );
     }
 }
 
@@ -972,15 +972,16 @@ fn enable_linger(user: &str) {
     if !std::path::Path::new("/run/systemd/system").exists() {
         return;
     }
-    let ok = Command::new("loginctl")
+    let ok = utils::command::new("loginctl")
         .args(["enable-linger", user])
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .is_ok_and(|s| s.success());
     if ok {
-        println!("{} enabled linger for '{user}'", "✓".green());
+        crate::console::say!("{} enabled linger for '{user}'", "✓".green());
     } else {
-        eprintln!("warn: loginctl enable-linger failed (non-fatal on non-systemd hosts)");
+        crate::console::say_err!(
+            "warn: loginctl enable-linger failed (non-fatal on non-systemd hosts)"
+        );
     }
 }
 
@@ -1011,14 +1012,13 @@ fn install_ssh_key(user: &str, home_dir: &str, pubkey: &str) -> Result<()> {
         }
     }
 
-    println!("{} installed SSH key for '{user}'", "✓".green());
+    crate::console::say!("{} installed SSH key for '{user}'", "✓".green());
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
 fn is_root() -> bool {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() == 0 }
+    rustix::process::geteuid().is_root()
 }
 
 #[cfg(target_os = "linux")]
@@ -1049,9 +1049,9 @@ mod sudoers_tests {
             "orca ALL=(root) NOPASSWD: {} persist\n",
             mesh::power::grants::WOL_HELPER_PATH
         );
-        assert!(sudoers_contents("orca", bin, false, false, true).contains(&line));
-        assert!(!sudoers_contents("orca", bin, false, false, false).contains("orca-wol"));
-        let ws = sudoers_contents("orca", bin, false, false, true);
+        assert!(sudoers_contents("orca", bin, &[ExtraGrant::Workstation]).contains(&line));
+        assert!(!sudoers_contents("orca", bin, &[]).contains("orca-wol"));
+        let ws = sudoers_contents("orca", bin, &[ExtraGrant::Workstation]);
         let helper_lines: Vec<&str> = ws.lines().filter(|l| l.contains("orca-wol")).collect();
         assert_eq!(
             helper_lines.len(),
@@ -1064,7 +1064,7 @@ mod sudoers_tests {
     #[test]
     fn sudoers_grants_name_the_real_binary_path() {
         let bin = "/mnt/user/appdata/orca/bin/orca";
-        let c = sudoers_contents("orca", bin, false, false, false);
+        let c = sudoers_contents("orca", bin, &[]);
         assert!(c.contains(&format!(
             "orca ALL=(root) NOPASSWD: {bin} admin storage-apply\n"
         )));
@@ -1078,14 +1078,14 @@ mod sudoers_tests {
             "orca ALL=(root) NOPASSWD: {bin} admin unit-migrate\n"
         )));
         assert!(!c.contains("cron-apply"), "no allow-list, no cron grant");
-        let cron = sudoers_contents("orca", bin, false, true, false);
+        let cron = sudoers_contents("orca", bin, &[ExtraGrant::Cron]);
         assert!(cron.contains(&format!(
             "orca ALL=(root) NOPASSWD: {bin} admin cron-apply\n"
         )));
         assert!(!c.contains("/var/lib/orca/.local/bin/orca"));
         assert!(!c.contains("lxc-exec"));
         assert!(!c.contains("lxc-dev-passthrough"));
-        let pve = sudoers_contents("orca", bin, true, true, false);
+        let pve = sudoers_contents("orca", bin, &[ExtraGrant::Cron, ExtraGrant::Proxmox]);
         assert!(pve.contains(&format!("{bin} admin lxc-exec\n")));
         assert!(pve.contains(&format!("{bin} admin lxc-push\n")));
         assert!(pve.contains(&format!("{bin} admin lxc-dev-passthrough\n")));
@@ -1103,7 +1103,7 @@ mod sudoers_tests {
     #[test]
     fn the_trust_grant_cannot_reach_the_unsigned_override() {
         let bin = "/usr/local/bin/orca";
-        let c = sudoers_contents("orca", bin, true, true, false);
+        let c = sudoers_contents("orca", bin, &[ExtraGrant::Cron, ExtraGrant::Proxmox]);
         let grants: Vec<&str> = c.lines().filter(|l| !l.starts_with('#')).collect();
         let trust: Vec<&&str> = grants
             .iter()
@@ -1122,7 +1122,7 @@ mod sudoers_tests {
 
     #[test]
     fn sudoers_user_is_the_first_grant_principal() {
-        let c = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
+        let c = sudoers_contents("orca", "/usr/local/bin/orca", &[]);
         assert_eq!(sudoers_user(&c).as_deref(), Some("orca"));
         assert_eq!(sudoers_user("# only comments\n\n"), None);
         assert_eq!(
@@ -1180,8 +1180,8 @@ mod sudoers_tests {
 
     #[test]
     fn a_current_drop_in_plans_no_repair() {
-        let c = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
-        let plan = plan_sudoers("orca", Some(c.clone()), c, false, None, None, true);
+        let c = sudoers_contents("orca", "/usr/local/bin/orca", &[]);
+        let plan = plan_sudoers("orca", Some(c.clone()), c, None, true);
         assert!(plan.up_to_date);
         assert!(plan.diff.is_empty());
         assert!(!plan.needs_repair());
@@ -1189,9 +1189,9 @@ mod sudoers_tests {
 
     #[test]
     fn a_stale_binary_path_shows_in_the_diff() {
-        let old = sudoers_contents("orca", "/old/orca", false, false, false);
-        let new = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
-        let plan = plan_sudoers("orca", Some(old), new, false, None, None, true);
+        let old = sudoers_contents("orca", "/old/orca", &[]);
+        let new = sudoers_contents("orca", "/usr/local/bin/orca", &[]);
+        let plan = plan_sudoers("orca", Some(old), new, None, true);
         assert!(!plan.up_to_date);
         assert!(plan.needs_repair());
         assert!(
@@ -1206,23 +1206,24 @@ mod sudoers_tests {
 
     #[test]
     fn a_missing_drop_in_adds_every_line() {
-        let new = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
-        let plan = plan_sudoers("orca", None, new.clone(), false, None, None, true);
+        let new = sudoers_contents("orca", "/usr/local/bin/orca", &[]);
+        let plan = plan_sudoers("orca", None, new.clone(), None, true);
         assert_eq!(plan.diff.len(), new.lines().count());
         assert!(plan.diff.iter().all(|l| l.starts_with('+')));
     }
 
     #[test]
     fn unraid_flash_copy_and_go_block_are_checked() {
-        let c = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
+        let c = sudoers_contents("orca", "/usr/local/bin/orca", &[]);
         let go = with_go_block("#!/bin/bash\n").unwrap();
         let ok = plan_sudoers(
             "orca",
             Some(c.clone()),
             c.clone(),
-            true,
-            Some(&c),
-            Some(&go),
+            Some(UnraidCopies {
+                flash: Some(&c),
+                go: Some(&go),
+            }),
             true,
         );
         assert!(ok.flash_copy_current && ok.go_block_current && !ok.needs_repair());
@@ -1231,9 +1232,10 @@ mod sudoers_tests {
             "orca",
             Some(c.clone()),
             c,
-            true,
-            None,
-            Some("#!/bin/bash\n"),
+            Some(UnraidCopies {
+                flash: None,
+                go: Some("#!/bin/bash\n"),
+            }),
             true,
         );
         assert!(!missing.flash_copy_current);
@@ -1295,7 +1297,7 @@ mod sudoers_tests {
 
     #[test]
     fn grants_name_the_privileged_copy() {
-        let c = sudoers_contents("orca", utils::path::PRIVILEGED_BIN, false, false, false);
+        let c = sudoers_contents("orca", utils::path::PRIVILEGED_BIN, &[]);
         assert_eq!(
             sudoers_granted_binary(&c).as_deref(),
             Some(utils::path::PRIVILEGED_BIN)
@@ -1304,8 +1306,8 @@ mod sudoers_tests {
 
     #[test]
     fn a_stale_privileged_copy_needs_repair() {
-        let c = sudoers_contents("orca", utils::path::PRIVILEGED_BIN, false, false, false);
-        let plan = plan_sudoers("orca", Some(c.clone()), c, false, None, None, false);
+        let c = sudoers_contents("orca", utils::path::PRIVILEGED_BIN, &[]);
+        let plan = plan_sudoers("orca", Some(c.clone()), c, None, false);
         assert!(plan.up_to_date);
         assert!(plan.needs_repair());
     }

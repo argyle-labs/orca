@@ -1,15 +1,99 @@
-// Anthropic Claude provider SDK request/response envelopes; HashMap/Value are wire-format passthrough.
-#![allow(clippy::disallowed_types)]
+use super::openai_compat::{drain_sse, saturating_u32};
 use super::{BoxFuture, ModelBackend, OutputSink, serialize, sink_write, sink_writeln};
 use crate::types::{BackendResponse, Message, StopReason};
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use contract::{ToolCall, ToolDef};
-use futures_util::StreamExt;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 use utils::http::{Client, StreamResponse};
+
+#[derive(Debug, Serialize)]
+struct MessagesRequest<'a, M, T> {
+    model: &'a str,
+    max_tokens: u32,
+    system: &'a str,
+    messages: M,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<T>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum StreamEvent {
+    MessageStart {
+        #[serde(default)]
+        message: MessageStart,
+    },
+    ContentBlockStart {
+        #[serde(default)]
+        index: usize,
+        #[serde(default)]
+        content_block: ClaudeContentBlock,
+    },
+    ContentBlockDelta {
+        #[serde(default)]
+        index: usize,
+        #[serde(default)]
+        delta: BlockDelta,
+    },
+    ContentBlockStop {
+        #[serde(default)]
+        index: usize,
+    },
+    MessageDelta {
+        #[serde(default)]
+        usage: Option<OutputUsage>,
+        #[serde(default)]
+        delta: MessageDeltaBody,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct MessageStart {
+    usage: Option<InputUsage>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct InputUsage {
+    input_tokens: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct OutputUsage {
+    output_tokens: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct MessageDeltaBody {
+    stop_reason: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ClaudeContentBlock {
+    #[serde(rename = "type")]
+    kind: String,
+    id: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct BlockDelta {
+    #[serde(rename = "type")]
+    kind: String,
+    text: Option<String>,
+    partial_json: Option<String>,
+}
 
 pub struct ClaudeBackend {
     client: Client,
@@ -70,19 +154,14 @@ impl ModelBackend for ClaudeBackend {
         output: &'a OutputSink,
     ) -> BoxFuture<'a, Result<BackendResponse>> {
         Box::pin(async move {
-            let claude_messages = serialize::anthropic_messages(messages);
-
-            let mut body = json!({
-                "model": self.model,
-                "max_tokens": 8192,
-                "system": system,
-                "messages": claude_messages,
-                "stream": true,
-            });
-
-            if !tools.is_empty() {
-                body["tools"] = serialize::anthropic_tools(tools);
-            }
+            let body = MessagesRequest {
+                model: &self.model,
+                max_tokens: 8192,
+                system,
+                messages: serialize::anthropic_messages(messages),
+                stream: true,
+                tools: (!tools.is_empty()).then(|| serialize::anthropic_tools(tools)),
+            };
 
             let response = self
                 .client
@@ -106,150 +185,99 @@ impl ModelBackend for ClaudeBackend {
     }
 }
 
+#[derive(Debug, Default)]
+struct ClaudeStream {
+    result: BackendResponse,
+    tool_blocks: HashMap<usize, (String, String, String)>,
+}
+
+impl ClaudeStream {
+    fn apply(&mut self, event: StreamEvent, output: &OutputSink) {
+        match event {
+            StreamEvent::MessageStart { message } => {
+                if let Some(usage) = message.usage {
+                    self.result.input_tokens = saturating_u32(usage.input_tokens.unwrap_or(0));
+                }
+            }
+            StreamEvent::ContentBlockStart {
+                index,
+                content_block,
+            } => self.start_block(index, content_block, output),
+            StreamEvent::ContentBlockDelta { index, delta } => {
+                self.apply_delta(index, delta, output);
+            }
+            StreamEvent::ContentBlockStop { index } => {
+                if let Some((id, name, json_str)) = self.tool_blocks.remove(&index) {
+                    let input =
+                        serde_json::from_str(&json_str).unwrap_or_else(|_| serde_json::json!({}));
+                    self.result.tool_calls.push(ToolCall { id, name, input });
+                }
+            }
+            StreamEvent::MessageDelta { usage, delta } => {
+                if let Some(usage) = usage {
+                    self.result.output_tokens = saturating_u32(usage.output_tokens.unwrap_or(0));
+                }
+                self.result.stop_reason = match delta.stop_reason.as_deref() {
+                    Some("tool_use") => StopReason::ToolUse,
+                    Some("max_tokens") => StopReason::MaxTokens,
+                    _ => StopReason::EndTurn,
+                };
+            }
+            StreamEvent::Other => {}
+        }
+    }
+
+    fn start_block(&mut self, index: usize, block: ClaudeContentBlock, output: &OutputSink) {
+        match block.kind.as_str() {
+            "tool_use" => {
+                let name = block.name.unwrap_or_default();
+                sink_write(output, &format!("\n{}", format!("⚙ {name}").cyan()));
+                self.tool_blocks
+                    .insert(index, (block.id.unwrap_or_default(), name, String::new()));
+            }
+            "text" => {
+                self.tool_blocks.remove(&index);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_delta(&mut self, index: usize, delta: BlockDelta, output: &OutputSink) {
+        match delta.kind.as_str() {
+            "text_delta" => {
+                if let Some(text) = delta.text {
+                    sink_write(output, &text);
+                    self.result.text.push_str(&text);
+                }
+            }
+            "input_json_delta" => {
+                if let (Some(partial), Some(entry)) =
+                    (delta.partial_json, self.tool_blocks.get_mut(&index))
+                {
+                    entry.2.push_str(&partial);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn parse_claude_stream(
     response: StreamResponse,
     cancel: CancellationToken,
     output: &OutputSink,
 ) -> Result<BackendResponse> {
-    let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
-
-    let mut result = BackendResponse::default();
-
-    // Per-index state for streaming content blocks
-    // true = tool_use block, false = text block
-    let mut block_types: HashMap<usize, bool> = HashMap::new();
-    // Accumulated tool use data per block index
-    let mut tool_accum: HashMap<usize, (String, String, String)> = HashMap::new(); // (id, name, json)
-
-    loop {
-        let chunk = tokio::select! {
-            () = cancel.cancelled() => {
-                sink_writeln(output, &format!("{}", "\n[interrupted]".yellow()));
-                break;
-            }
-            chunk = stream.next() => {
-                match chunk {
-                    Some(c) => c,
-                    None => break,
-                }
-            }
-        };
-        let chunk = chunk.context("stream error")?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        // Process complete lines
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_owned();
-            buffer.drain(..=pos);
-
-            if !line.starts_with("data: ") {
-                continue;
-            }
-            let data = &line[6..];
-            if data == "[DONE]" || data.is_empty() {
-                continue;
-            }
-
-            let event: Value = match serde_json::from_str(data) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-
-            match event.pointer("/type").and_then(Value::as_str).unwrap_or("") {
-                "message_start" => {
-                    if let Some(usage) = event.pointer("/message/usage").and_then(Value::as_object)
-                    {
-                        result.input_tokens = usage
-                            .get("input_tokens")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0) as u32;
-                    }
-                }
-
-                "content_block_start" => {
-                    let idx = event.pointer("/index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    let block_type = event
-                        .pointer("/content_block/type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    match block_type {
-                        "tool_use" => {
-                            block_types.insert(idx, true);
-                            let id = event
-                                .pointer("/content_block/id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned();
-                            let name = event
-                                .pointer("/content_block/name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned();
-                            sink_write(output, &format!("\n{}", format!("⚙ {name}").cyan()));
-                            tool_accum.insert(idx, (id, name, String::new()));
-                        }
-                        "text" => {
-                            block_types.insert(idx, false);
-                        }
-                        _ => {}
-                    }
-                }
-
-                "content_block_delta" => {
-                    let idx = event.pointer("/index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    let delta = &event["delta"];
-
-                    match delta["type"].as_str().unwrap_or("") {
-                        "text_delta" => {
-                            if let Some(text) = delta["text"].as_str() {
-                                sink_write(output, text);
-                                result.text.push_str(text);
-                            }
-                        }
-                        "input_json_delta" => {
-                            if let (Some(partial), Some(entry)) =
-                                (delta["partial_json"].as_str(), tool_accum.get_mut(&idx))
-                            {
-                                entry.2.push_str(partial);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-
-                "content_block_stop" => {
-                    let idx = event.pointer("/index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    if block_types.get(&idx) == Some(&true)
-                        && let Some((id, name, json_str)) = tool_accum.remove(&idx)
-                    {
-                        let input: Value = serde_json::from_str(&json_str).unwrap_or(json!({}));
-                        result.tool_calls.push(ToolCall { id, name, input });
-                    }
-                }
-
-                "message_delta" => {
-                    if let Some(usage) = event.pointer("/usage").and_then(Value::as_object) {
-                        result.output_tokens = usage
-                            .get("output_tokens")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0) as u32;
-                    }
-                    result.stop_reason =
-                        match event.pointer("/delta/stop_reason").and_then(Value::as_str) {
-                            Some("tool_use") => StopReason::ToolUse,
-                            Some("max_tokens") => StopReason::MaxTokens,
-                            _ => StopReason::EndTurn,
-                        };
-                }
-
-                _ => {}
-            }
+    let mut state = ClaudeStream::default();
+    drain_sse(response, &cancel, output, |data| {
+        if let Ok(event) = serde_json::from_str::<StreamEvent>(data) {
+            state.apply(event, output);
         }
-    }
+    })
+    .await?;
 
+    let result = state.result;
     if !result.text.is_empty() || !result.tool_calls.is_empty() {
-        sink_writeln(output, ""); // newline after streamed content
+        sink_writeln(output, "");
     }
 
     Ok(result)
@@ -259,6 +287,7 @@ async fn parse_claude_stream(
 mod tests {
     use super::*;
     use crate::backend::buffer_sink;
+    use serde_json::json;
     use std::io::{Read, Write as _};
     use std::net::TcpListener;
 
@@ -285,7 +314,7 @@ mod tests {
     }
 
     /// Format a list of JSON events into an SSE body.
-    fn sse(events: &[Value]) -> String {
+    fn sse<T: Serialize>(events: &[T]) -> String {
         let mut s = String::new();
         for e in events {
             s.push_str("data: ");

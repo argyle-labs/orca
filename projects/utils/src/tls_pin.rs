@@ -22,7 +22,10 @@ impl Fingerprint {
         }
         let mut out = [0u8; 32];
         for (i, byte) in out.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|_| InvalidFingerprint)?;
+            *byte = s
+                .get(i * 2..i * 2 + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .ok_or(InvalidFingerprint)?;
         }
         Ok(Self(out))
     }

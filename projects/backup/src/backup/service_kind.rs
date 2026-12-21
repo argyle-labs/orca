@@ -1,22 +1,3 @@
-//! The `service` backup kind — bridges the existing `ServiceBackend` registry
-//! into the unified backup subsystem so service plugins are ONE kind under the
-//! single `backup` domain, not a parallel backup system.
-//!
-//! Each registered `ServiceBackend` (audiobookshelf, sonarr, …) becomes an
-//! *instance* of the `service` kind, keyed by its provider name. `backup`
-//! delegates to `ServiceBackend::backup`, then stages the produced
-//! [`BackupArtifact`] into the store slot: the artifact file (a tar, when the
-//! backend uses the `tar` method) is copied into `payload_dir` and a typed
-//! sidecar records the artifact so `restore` can reconstruct it and hand it back
-//! to `ServiceBackend::restore`.
-//!
-//! A backup acts on the instance HANDLE and never dials the service, so it
-//! needs only the handle plus the runtime and backup method registered for that
-//! instance — both resolved from the instance registry, falling back to the
-//! backend's own defaults when the instance was never registered.
-//! Non-file artifacts (e.g. a PBS snapshot reference) are recorded in the sidecar
-//! but not copied; restore replays them via the backend against the same manager.
-
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
@@ -29,7 +10,7 @@ use super::provider::{BackupOutcome, BackupProvider};
 const SIDECAR: &str = "service-artifact.json";
 
 /// The `service` backup kind.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct ServiceKindProvider;
 
 impl ServiceKindProvider {

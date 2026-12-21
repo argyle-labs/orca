@@ -135,6 +135,7 @@ impl ManualSteps {
     }
 
     /// Append a step; `command`/`file`/`verify` then apply to it.
+    #[must_use]
     pub fn step(mut self, title: impl Into<String>, detail: impl Into<String>) -> Self {
         self.steps.push(ManualStep {
             title: title.into(),
@@ -148,30 +149,27 @@ impl ManualSteps {
         self
     }
 
-    /// Panics if no step was added yet.
-    pub fn command(mut self, command: impl Into<String>) -> Self {
-        self.last().command = Some(command.into());
-        self
+    #[must_use]
+    pub fn command(self, command: impl Into<String>) -> Self {
+        self.with_last(|step| step.command = Some(command.into()))
     }
 
-    /// Panics if no step was added yet.
-    pub fn file(mut self, file: impl Into<String>) -> Self {
-        self.last().file = Some(file.into());
-        self
+    #[must_use]
+    pub fn file(self, file: impl Into<String>) -> Self {
+        self.with_last(|step| step.file = Some(file.into()))
     }
 
-    /// Panics if no step was added yet.
-    pub fn verify(mut self, verify: impl Into<String>) -> Self {
-        self.last().verify = Some(verify.into());
-        self
+    #[must_use]
+    pub fn verify(self, verify: impl Into<String>) -> Self {
+        self.with_last(|step| step.verify = Some(verify.into()))
     }
 
-    /// Panics if no step was added yet.
-    pub fn on(mut self, host: impl Into<String>, run_as: impl Into<String>) -> Self {
-        let step = self.last();
-        step.host = Some(host.into());
-        step.run_as = Some(run_as.into());
-        self
+    #[must_use]
+    pub fn on(self, host: impl Into<String>, run_as: impl Into<String>) -> Self {
+        self.with_last(|step| {
+            step.host = Some(host.into());
+            step.run_as = Some(run_as.into());
+        })
     }
 
     #[must_use]
@@ -186,20 +184,23 @@ impl ManualSteps {
         self
     }
 
+    #[must_use]
     pub fn unblocks(mut self, unblocks: impl Into<String>) -> Self {
         self.unblocks = Some(unblocks.into());
         self
     }
 
+    #[must_use]
     pub fn warning(mut self, warning: impl Into<String>) -> Self {
         self.warning = Some(warning.into());
         self
     }
 
-    fn last(&mut self) -> &mut ManualStep {
-        self.steps
-            .last_mut()
-            .expect("ManualSteps: call step() before command/file/verify")
+    fn with_last(mut self, edit: impl FnOnce(&mut ManualStep)) -> Self {
+        if let Some(step) = self.steps.last_mut() {
+            edit(step);
+        }
+        self
     }
 }
 
@@ -380,6 +381,7 @@ impl Blocked {
         }
     }
 
+    #[must_use]
     pub fn with_remediation(mut self, remediation: impl Into<Remediation>) -> Self {
         self.remediation = Some(remediation.into());
         self

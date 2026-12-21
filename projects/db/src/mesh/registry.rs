@@ -236,20 +236,24 @@ mod tests {
         let (_d, c) = conn();
         crate::mesh::upsert_peer(
             &c,
-            "019f0000-0000-7000-8000-000000000001",
-            "a",
-            "10.0.0.1",
-            1,
+            crate::mesh::PeerEndpoint {
+                peer_id: "019f0000-0000-7000-8000-000000000001",
+                hostname: "a",
+                addr: "10.0.0.1",
+                port: 1,
+            },
             None,
             "",
         )
         .unwrap();
         crate::mesh::upsert_peer(
             &c,
-            "019f0000-0000-7000-8000-000000000002",
-            "b",
-            "10.0.0.2",
-            1,
+            crate::mesh::PeerEndpoint {
+                peer_id: "019f0000-0000-7000-8000-000000000002",
+                hostname: "b",
+                addr: "10.0.0.2",
+                port: 1,
+            },
             None,
             "",
         )

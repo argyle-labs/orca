@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_types)]
-
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -152,7 +150,7 @@ pub(crate) fn prepare(
     args: Value,
     principal: &str,
     inv: Option<&spec::surfaces::Invocation>,
-    mut ctx: ToolCtx,
+    ctx: ToolCtx,
 ) -> Result<(String, Value, ToolCtx)> {
     let call: ToolCall =
         serde_json::from_value(args).map_err(|e| anyhow!("tool.call: bad payload: {e}"))?;
@@ -165,53 +163,7 @@ pub(crate) fn prepare(
     let mut chain = inv.call_chain().to_vec();
     chain.push(principal.to_owned());
     refuse_loop(&call.tool, &chain, owner(&call.tool).as_deref())?;
-    if !declared(&call.tool, inv.tool_calls()) {
-        return Err(forbidden(
-            principal,
-            &call.tool,
-            "not declared in tool_calls",
-        ));
-    }
-    if !dispatch::tool_roles::is_tool_callable(&call.tool) {
-        return Err(forbidden(
-            principal,
-            &call.tool,
-            "the tool is not marked tool_callable",
-        ));
-    }
-    if inv.relay().is_some_and(|r| !r.ca_proven) && dispatch::tool_roles::is_custody(&call.tool) {
-        return Err(forbidden(
-            principal,
-            &call.tool,
-            "a mesh call without a CA proof cannot reach a custody tool",
-        ));
-    }
-    let Some(required) = dispatch::tool_roles::known_role(&call.tool) else {
-        bail!("tool.call {} refused: unknown tool", call.tool);
-    };
-    if required == "super-admin" {
-        return Err(forbidden(
-            principal,
-            &call.tool,
-            "super-admin tools are not reachable through tool.call",
-        ));
-    }
-    let caller = inv.caller().clone();
-    if !dispatch::tool_roles::authorize(
-        &caller.role,
-        caller.can_mutate,
-        required,
-        dispatch::tool_roles::is_data_mutation(&call.tool),
-    ) {
-        return Err(forbidden(
-            principal,
-            &call.tool,
-            &format!(
-                "requires role {required}; caller '{}' has role '{}'",
-                caller.username, caller.role
-            ),
-        ));
-    }
+    let caller = authorize_call(&call.tool, principal, inv)?;
     refuse_action(&call.tool, &call.args)?;
     let (mut args, peer, correlation_id) = dispatch::take_ambient(call.args)?;
     if peer.is_some() || args.get(dispatch::SYSTEM_ID_KEY).is_some() {
@@ -224,28 +176,104 @@ pub(crate) fn prepare(
             ),
         ));
     }
-    if !inv.child_may_execute() {
+    let dry_run = !inv.child_may_execute();
+    if dry_run {
         let obj = args
             .as_object_mut()
             .ok_or_else(|| anyhow!("tool.call {}: args must be a JSON object", call.tool))?;
         obj.remove(contract::plan::EXECUTE_FIELD);
         obj.insert(contract::plan::DRY_RUN_FIELD.into(), Value::Bool(true));
+    }
+    let ctx = child_ctx(
+        ctx,
+        inv,
+        ChildCall {
+            caller,
+            chain,
+            correlation_id,
+            dry_run,
+        },
+    );
+    Ok((call.tool, args, ctx))
+}
+
+fn authorize_call(
+    tool: &str,
+    principal: &str,
+    inv: &spec::surfaces::Invocation,
+) -> Result<contract::CallerIdentity> {
+    if !declared(tool, inv.tool_calls()) {
+        return Err(forbidden(principal, tool, "not declared in tool_calls"));
+    }
+    if !dispatch::tool_roles::is_tool_callable(tool) {
+        return Err(forbidden(
+            principal,
+            tool,
+            "the tool is not marked tool_callable",
+        ));
+    }
+    if inv.relay().is_some_and(|r| !r.ca_proven) && dispatch::tool_roles::is_custody(tool) {
+        return Err(forbidden(
+            principal,
+            tool,
+            "a mesh call without a CA proof cannot reach a custody tool",
+        ));
+    }
+    let Some(required) = dispatch::tool_roles::known_role(tool) else {
+        bail!("tool.call {tool} refused: unknown tool");
+    };
+    if required == "super-admin" {
+        return Err(forbidden(
+            principal,
+            tool,
+            "super-admin tools are not reachable through tool.call",
+        ));
+    }
+    let caller = inv.caller().clone();
+    if !dispatch::tool_roles::authorize(
+        dispatch::tool_roles::CallerGrant::new(&caller.role, caller.can_mutate),
+        dispatch::tool_roles::ToolRequirement::new(
+            required,
+            dispatch::tool_roles::is_data_mutation(tool),
+        ),
+    ) {
+        return Err(forbidden(
+            principal,
+            tool,
+            &format!(
+                "requires role {required}; caller '{}' has role '{}'",
+                caller.username, caller.role
+            ),
+        ));
+    }
+    Ok(caller)
+}
+
+struct ChildCall {
+    caller: contract::CallerIdentity,
+    chain: Vec<String>,
+    correlation_id: Option<String>,
+    dry_run: bool,
+}
+
+fn child_ctx(mut ctx: ToolCtx, inv: &spec::surfaces::Invocation, call: ChildCall) -> ToolCtx {
+    if call.dry_run {
         ctx.set_dry_run(true);
     }
-    ctx.set_verified_caller(Some(caller.clone()));
-    ctx.set_caller(Some(caller));
+    ctx.set_verified_caller(Some(call.caller.clone()));
+    ctx.set_caller(Some(call.caller));
     ctx.set_unbound(false);
     ctx.set_second_factor(false);
     ctx.set_owner_cli(false);
     ctx.set_local_transport(false);
     ctx.set_peer(None);
-    ctx.set_correlation_id(correlation_id);
-    ctx.set_call_chain(chain);
+    ctx.set_correlation_id(call.correlation_id);
+    ctx.set_call_chain(call.chain);
     ctx.set_call_budget(Some(Arc::clone(inv.call_budget())));
     if let Some(relay) = inv.relay() {
         relay.apply(&mut ctx);
     }
-    Ok((call.tool, args, ctx))
+    ctx
 }
 
 fn refuse_action(tool: &str, args: &Value) -> Result<()> {
@@ -327,7 +355,7 @@ mod tests {
         inv("admin", &[], true, &json!({ "execute": true }))
     }
 
-    fn call(tool: &str, args: Value) -> Value {
+    fn call(tool: &str, args: &Value) -> Value {
         json!({ "tool": tool, "args": args })
     }
 
@@ -384,12 +412,14 @@ mod tests {
     fn install_roles() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            dispatch::tool_roles::install([("tcall2.root", "super-admin")]);
             use dispatch::tool_roles::ToolRole;
+            dispatch::tool_roles::install([("tcall2.root", "super-admin")]);
             let policy = |name: &str, role: ToolRole, callable: bool| {
                 (
                     name.to_owned(),
-                    dispatch::tool_roles::PluginToolPolicy::from_manifest(role, true, true)
+                    dispatch::tool_roles::PluginToolPolicy::from_manifest(role)
+                        .execute_gated(true)
+                        .data_mutation(true)
                         .tool_callable(callable),
                 )
             };
@@ -412,8 +442,7 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::RemoteCallOrigin,
         ) -> Result<Value> {
             Ok(Value::Null)
         }
@@ -446,8 +475,6 @@ mod tests {
                 "service.create".to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Admin,
-                    false,
-                    false,
                 )
                 .tool_callable(true),
             ),
@@ -455,15 +482,13 @@ mod tests {
                 "tcall.safe".to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Read,
-                    false,
-                    false,
                 )
                 .tool_callable(true)
                 .remote_admin(true),
             ),
         ]);
         let err = refusal!(prepare(
-            call("service.create", json!({ "action": "deploy" })),
+            call("service.create", &json!({ "action": "deploy" })),
             "p",
             Some(&relayed_inv(false)),
             ctx(),
@@ -471,7 +496,7 @@ mod tests {
         assert!(err.contains("CA proof"), "{err}");
 
         let (_, _, child) = prepare(
-            call("tcall.safe", json!({})),
+            call("tcall.safe", &json!({})),
             "p",
             Some(&relayed_inv(false)),
             ctx(),
@@ -486,7 +511,7 @@ mod tests {
         );
 
         if let Err(e) = prepare(
-            call("service.create", json!({ "action": "deploy" })),
+            call("service.create", &json!({ "action": "deploy" })),
             "p",
             Some(&relayed_inv(true)),
             ctx(),
@@ -500,7 +525,7 @@ mod tests {
     fn identity_is_the_callers_not_the_plugins() {
         install_roles();
         let (tool, _, ctx) = prepare(
-            call("tcall.detail", json!({})),
+            call("tcall.detail", &json!({})),
             "mylar3",
             Some(&executing()),
             ctx(),
@@ -521,7 +546,7 @@ mod tests {
         supplied.set_owner_cli(true);
         supplied.set_second_factor(true);
         let (_, _, ctx) = prepare(
-            call("tcall.detail", json!({})),
+            call("tcall.detail", &json!({})),
             "mylar3",
             Some(&executing()),
             supplied,
@@ -536,7 +561,7 @@ mod tests {
         install_roles();
         let parent = inv("read-only", &[], false, &json!({}));
         let err = refusal!(prepare(
-            call("tcall.update", json!({ "execute": true })),
+            call("tcall.update", &json!({ "execute": true })),
             "mylar3",
             Some(&parent),
             ctx(),
@@ -545,7 +570,7 @@ mod tests {
         let reader = inv("read", &[], false, &json!({}));
         assert!(
             prepare(
-                call("tcall.detail", json!({})),
+                call("tcall.detail", &json!({})),
                 "mylar3",
                 Some(&reader),
                 ctx()
@@ -559,16 +584,16 @@ mod tests {
         install_roles();
         let none = inv_with("admin", &[], true, &json!({ "execute": true }), &[]);
         let err = refusal!(prepare(
-            call("tcall.detail", json!({})),
+            call("tcall.detail", &json!({})),
             "p",
             Some(&none),
             ctx(),
         ));
         assert!(err.contains("not declared in tool_calls"), "{err}");
         let exact = inv_with("admin", &[], false, &json!({}), &["tcall.detail"]);
-        assert!(prepare(call("tcall.detail", json!({})), "p", Some(&exact), ctx()).is_ok());
+        assert!(prepare(call("tcall.detail", &json!({})), "p", Some(&exact), ctx()).is_ok());
         let err = refusal!(prepare(
-            call("tcall.update", json!({})),
+            call("tcall.update", &json!({})),
             "p",
             Some(&exact),
             ctx(),
@@ -591,7 +616,7 @@ mod tests {
         install_roles();
         for tool in ["tcall.plain", "secrets.detail"] {
             let parent = inv_with("admin", &[], true, &json!({ "execute": true }), &[tool]);
-            let err = refusal!(prepare(call(tool, json!({})), "p", Some(&parent), ctx()));
+            let err = refusal!(prepare(call(tool, &json!({})), "p", Some(&parent), ctx()));
             assert!(err.contains("not marked tool_callable"), "{tool}: {err}");
         }
     }
@@ -607,14 +632,14 @@ mod tests {
             &["*.x", "nope.*"],
         );
         let err = refusal!(prepare(
-            call("nope.tool", json!({})),
+            call("nope.tool", &json!({})),
             "p",
             Some(&parent),
             ctx(),
         ));
         assert!(err.contains("not marked tool_callable"), "{err}");
         let err = refusal!(prepare(
-            call("tcall2.root", json!({})),
+            call("tcall2.root", &json!({})),
             "p",
             Some(&executing()),
             ctx(),
@@ -632,7 +657,7 @@ mod tests {
             &json!({ "dryRun": true, "execute": true }),
         );
         let (_, args, ctx) = prepare(
-            call("tcall.update", json!({ "execute": true, "tag": "t" })),
+            call("tcall.update", &json!({ "execute": true, "tag": "t" })),
             "mylar3",
             Some(&parent),
             ctx(),
@@ -647,7 +672,7 @@ mod tests {
         install_roles();
         let parent = inv("admin", &[], false, &json!({ "execute": true }));
         let (_, args, ctx) = prepare(
-            call("tcall.update", json!({ "execute": true })),
+            call("tcall.update", &json!({ "execute": true })),
             "mylar3",
             Some(&parent),
             ctx(),
@@ -662,7 +687,7 @@ mod tests {
         install_roles();
         let parent = inv("admin", &[], true, &json!({}));
         let (_, args, _) = prepare(
-            call("tcall.update", json!({ "execute": true })),
+            call("tcall.update", &json!({ "execute": true })),
             "mylar3",
             Some(&parent),
             ctx(),
@@ -675,7 +700,7 @@ mod tests {
     fn a_confirmed_gated_parent_passes_child_args_through() {
         install_roles();
         let (_, args, ctx) = prepare(
-            call("tcall.update", json!({ "execute": true, "targetId": "t" })),
+            call("tcall.update", &json!({ "execute": true, "targetId": "t" })),
             "mylar3",
             Some(&executing()),
             ctx(),
@@ -691,7 +716,7 @@ mod tests {
         let id = "00000000-0000-4000-8000-000000000001";
         for args in [json!({ "systemId": id }), json!({ "peer": id })] {
             let err = refusal!(prepare(
-                call("tcall.detail", args),
+                call("tcall.detail", &args),
                 "mylar3",
                 Some(&executing()),
                 ctx(),
@@ -705,10 +730,10 @@ mod tests {
         install_roles();
         let chain = ["a", "b", "c", "d"];
         let parent = inv("admin", &chain[..MAX_DEPTH - 1], false, &json!({}));
-        assert!(prepare(call("tcall.detail", json!({})), "e", Some(&parent), ctx()).is_ok());
+        assert!(prepare(call("tcall.detail", &json!({})), "e", Some(&parent), ctx()).is_ok());
         let parent = inv("admin", &chain, false, &json!({}));
         let err = refusal!(prepare(
-            call("tcall.detail", json!({})),
+            call("tcall.detail", &json!({})),
             "e",
             Some(&parent),
             ctx(),
@@ -748,7 +773,7 @@ mod tests {
             consume_budget(&root).unwrap();
         }
         let (_, _, child_ctx) = prepare(
-            call("tcall.detail", json!({})),
+            call("tcall.detail", &json!({})),
             "mylar3",
             Some(&root),
             ctx(),
@@ -790,7 +815,7 @@ mod tests {
         assert!(started.elapsed() < wait * 2, "{:?}", started.elapsed());
         drop(held);
         drop(acquire("idle", "u-z", wait).unwrap());
-        _ = semaphore("other", None);
+        drop(semaphore("other", None));
         let map = semaphores().lock().unwrap();
         assert!(!map.contains_key(&("idle".to_owned(), Some("u-z".to_owned()))));
         assert!(!map.contains_key(&("deadline".to_owned(), Some("u-a".to_owned()))));
@@ -828,7 +853,7 @@ mod tests {
     #[test]
     fn refused_without_a_caller() {
         let err = refusal!(prepare(
-            call("tcall.detail", json!({})),
+            call("tcall.detail", &json!({})),
             "mylar3",
             None,
             ctx(),
@@ -836,7 +861,7 @@ mod tests {
         assert!(err.contains("no authenticated caller"), "{err}");
         let system = spec::surfaces::Invocation::system();
         let err = refusal!(prepare(
-            call("tcall.detail", json!({})),
+            call("tcall.detail", &json!({})),
             "mylar3",
             Some(&system),
             ctx(),

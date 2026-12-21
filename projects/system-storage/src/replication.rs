@@ -1,28 +1,3 @@
-//! Mesh-wide **replication relationship** definitions — the canonical,
-//! defined-once source of truth for "this folder is kept in sync across these
-//! member hosts by this provider", replicated across the fleet.
-//!
-//! A replication relationship is authored once and converges everywhere
-//! ([[mesh-data-is-eventually-consistent]]): `lww = "updated_at"` opts the table
-//! into eventually-consistent mesh sync, so every machine holds every
-//! relationship definition. The macro owns the `updated_at` clock end to end.
-//!
-//! **`routes` IS the membership.** A relationship's member hosts are exactly the
-//! built-in `routes` set every endpoint carries — the SAME generic primitive a
-//! share uses for its ordered failover candidates ([[always-hunt-abstractions-reuse-seams]]).
-//! two `Route`s, index order is preference, and a route with `enabled = false` is
-//! a held/drained member. Reusing `routes` means the resolver, dedup, and
-//! self-annotation machinery a share already has apply to a relationship for free.
-//!
-//! Core is generic: `provider` and `folder` are **opaque** to core — the owning
-//! backend plugin (`argyle-labs/syncthing`) interprets them. Core never links a
-//! folder or measures sync itself; it only records the desired relationship and,
-//! on read, asks the registered provider seam for observed `ReplicationStatus`
-//! (`plugin_toolkit::storage::replication_status`). A share
-//! references a relationship by its uuidv7 `id`
-//! ([[reference-fields-are-nested-id-not-thingId]]-style ref); one relationship
-//! can back the folder used by multiple shares.
-
 use plugin_toolkit::endpoint_resource;
 
 /// A replication relationship, defined once and replicated mesh-wide. `name` (the

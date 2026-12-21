@@ -1,5 +1,10 @@
+use num_traits::ToPrimitive;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+pub(crate) fn i64_to_f64(n: i64) -> f64 {
+    n.to_f64().unwrap_or_default()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NumberRange {
@@ -96,14 +101,14 @@ fn covered(numbers: &[SeqNumber], policy: &GapPolicy) -> Vec<NumberRange> {
         .iter()
         .filter_map(|n| match *n {
             SeqNumber::Whole(r) => Some(r),
-            SeqNumber::Fraction(f) if f.fract() == 0.0 && f.abs() < i64::MAX as f64 => {
-                Some(NumberRange::single(f as i64))
+            SeqNumber::Fraction(f) if f.fract() == 0.0 && f.to_i64().is_some() => {
+                f.to_i64().map(NumberRange::single)
             }
             SeqNumber::Fraction(f) => match policy.fractional {
                 Fractional::Ignore => None,
                 Fractional::Truncate => {
-                    (f.is_finite() && f >= 0.0 && policy.below.is_none_or(|b| f < b as f64))
-                        .then(|| NumberRange::single(f as i64))
+                    (f.is_finite() && f >= 0.0 && policy.below.is_none_or(|b| f < i64_to_f64(b)))
+                        .then(|| NumberRange::single(f.to_i64().unwrap_or(i64::MAX)))
                 }
             },
         })
@@ -346,7 +351,7 @@ mod tests {
         let g = issue_gaps(&whole((0..=n).map(|i| i * 2)), None);
         assert_eq!(g.missing.len(), 50);
         assert!(g.truncated);
-        assert_eq!(g.missing_count, n as usize);
+        assert_eq!(i64::try_from(g.missing_count).ok(), Some(n));
         assert_eq!(g.missing[0], r(1, 1));
     }
 
@@ -415,8 +420,8 @@ mod tests {
         let ns = whole([0, i64::MAX]);
         let g = sequence_gaps(&ns, size(2, None), &GapPolicy::default());
         assert_eq!(g.missing, vec![r(1, i64::MAX - 1)]);
-        assert_eq!(g.missing_count, (i64::MAX - 1) as usize);
-        let g = sequence_gaps(&ns, size(2, Some(u32::MAX as usize)), &issues());
+        assert_eq!(i64::try_from(g.missing_count).ok(), Some(i64::MAX - 1));
+        let g = sequence_gaps(&ns, size(2, usize::try_from(u32::MAX).ok()), &issues());
         assert_eq!(g.outliers, vec![i64::MAX]);
     }
 
@@ -456,341 +461,344 @@ mod tests {
         );
         assert_eq!(comic_gaps(&[1.0, 2.0, 3.0, 1000.0]), vec![]);
     }
+}
 
-    mod parity {
-        use super::super::*;
-        use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+mod parity {
+    use super::*;
+    use num_traits::ToPrimitive;
+    use std::collections::{BTreeMap, BTreeSet};
 
-        mod mylar {
-            use std::collections::BTreeSet;
+    mod mylar {
+        use std::collections::BTreeSet;
 
-            const MAX_GAP_RANGES: usize = 50;
-            const SPARSE_SLACK: i64 = 10;
-            const SMALL_SERIES: usize = 10;
-            const SMALL_SERIES_SPAN: i64 = 100;
-            const MAX_OUTLIERS: usize = 3;
+        const MAX_GAP_RANGES: usize = 50;
+        const SPARSE_SLACK: i64 = 10;
+        const SMALL_SERIES: usize = 10;
+        const SMALL_SERIES_SPAN: i64 = 100;
+        const MAX_OUTLIERS: usize = 3;
 
-            pub(super) struct IssueState {
-                pub number: Option<String>,
-            }
-
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-            pub(super) struct NumberRange {
-                pub from: i64,
-                pub to: i64,
-            }
-
-            #[derive(Debug, Clone, Default, PartialEq, Eq)]
-            pub(super) struct Gaps {
-                pub ranges: Vec<NumberRange>,
-                pub missing: usize,
-                pub truncated: bool,
-                pub renumbered_or_sparse: Option<NumberRange>,
-                pub outliers: Vec<i64>,
-            }
-
-            pub(super) fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
-                let whole: BTreeSet<i64> = issues
-                    .iter()
-                    .filter_map(|i| i.number.as_deref()?.trim().parse().ok())
-                    .filter(|n| *n >= 0)
-                    .collect();
-                let (Some(&lo), Some(&hi)) = (whole.first(), whole.last()) else {
-                    return Gaps::default();
-                };
-                let count = total_issues.unwrap_or(issues.len()).max(whole.len()) as i64;
-                let limit = 2 * count + SPARSE_SLACK;
-                let mut outliers = Vec::new();
-                let mut whole = whole;
-                if hi - lo + 1 > limit {
-                    let small = total_issues.is_none()
-                        && whole.len() < SMALL_SERIES
-                        && hi - lo < SMALL_SERIES_SPAN;
-                    let past: Vec<i64> = match total_issues {
-                        Some(_) => whole.range(lo + limit..).copied().collect(),
-                        None => Vec::new(),
-                    };
-                    if !past.is_empty() && past.len() <= MAX_OUTLIERS {
-                        whole.retain(|n| *n < lo + limit);
-                        outliers = past;
-                    } else if !small {
-                        return Gaps {
-                            renumbered_or_sparse: Some(NumberRange { from: lo, to: hi }),
-                            ..Gaps::default()
-                        };
-                    }
-                }
-                let mut out = Gaps {
-                    outliers,
-                    ..Gaps::default()
-                };
-                for (&a, &b) in whole.iter().zip(whole.iter().skip(1)) {
-                    if b - a < 2 {
-                        continue;
-                    }
-                    out.missing += (b - a - 1) as usize;
-                    if out.ranges.len() == MAX_GAP_RANGES {
-                        out.truncated = true;
-                    } else {
-                        out.ranges.push(NumberRange {
-                            from: a + 1,
-                            to: b - 1,
-                        });
-                    }
-                }
-                out
-            }
+        pub(super) struct IssueState {
+            pub number: Option<String>,
         }
 
-        const GAP_MAX_NUMBER: i64 = 1000;
-
-        #[derive(Debug, Clone, PartialEq)]
-        enum Seq {
-            Number(f64),
-            Range(i64, i64),
-            Other(String),
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(super) struct NumberRange {
+            pub from: i64,
+            pub to: i64,
         }
 
-        #[allow(clippy::collapsible_if)]
-        fn parse_seq(s: &str) -> Seq {
-            let s = s.trim();
-            if let Ok(n) = s.parse::<f64>() {
-                if n.is_finite() {
-                    return Seq::Number(n);
-                }
-            }
-            if let Some((a, b)) = s.split_once(['-', '–']) {
-                if let (Ok(a), Ok(b)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>()) {
-                    if a <= b {
-                        return Seq::Range(a, b);
-                    }
-                }
-            }
-            Seq::Other(s.to_lowercase())
+        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        pub(super) struct Gaps {
+            pub ranges: Vec<NumberRange>,
+            pub missing: usize,
+            pub truncated: bool,
+            pub renumbered_or_sparse: Option<NumberRange>,
+            pub outliers: Vec<i64>,
         }
 
-        fn abs_gaps(seqs: &[&str]) -> Vec<NumberRange> {
-            let mut covered: BTreeSet<i64> = BTreeSet::new();
-            for seq in seqs.iter().map(|s| parse_seq(s)) {
-                match seq {
-                    Seq::Number(v) if v.fract() == 0.0 && v >= 0.0 && v < GAP_MAX_NUMBER as f64 => {
-                        covered.insert(v as i64);
-                    }
-                    Seq::Range(a, b) if a >= 0 && b < GAP_MAX_NUMBER => {
-                        covered.extend(a..=b);
-                    }
-                    Seq::Number(_) | Seq::Range(..) | Seq::Other(_) => {}
-                }
-            }
-            let mut gaps: Vec<NumberRange> = Vec::new();
-            if let (Some(&first), Some(&last)) = (covered.first(), covered.last()) {
-                let lo = if first <= 5 { 1 } else { first };
-                for n in (lo..=last).filter(|n| !covered.contains(n)) {
-                    match gaps.last_mut() {
-                        Some(r) if r.to == n - 1 => r.to = n,
-                        _ => gaps.push(NumberRange { from: n, to: n }),
-                    }
-                }
-            }
-            gaps
-        }
-
-        const GAP_MIN_BOOKS: usize = 3;
-        const KOMGA_GAP_MAX_NUMBER: f64 = 1000.0;
-
-        fn komga_gaps(entries: &[f64]) -> Vec<NumberRange> {
-            if entries.len() < GAP_MIN_BOOKS {
-                return Vec::new();
-            }
-            let nums: BTreeSet<i64> = entries
+        pub(super) fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
+            let whole: BTreeSet<i64> = issues
                 .iter()
-                .filter(|n| **n >= 0.0 && **n < KOMGA_GAP_MAX_NUMBER)
-                .map(|n| *n as i64)
+                .filter_map(|i| i.number.as_deref()?.trim().parse().ok())
+                .filter(|n| *n >= 0)
                 .collect();
-            let (Some(&first), Some(&last)) = (nums.first(), nums.last()) else {
-                return Vec::new();
+            let (Some(&lo), Some(&hi)) = (whole.first(), whole.last()) else {
+                return Gaps::default();
             };
-            let lo = if first <= 5 { 1 } else { first };
-            let mut out: Vec<NumberRange> = Vec::new();
-            for n in (lo..=last).filter(|n| !nums.contains(n)) {
-                match out.last_mut() {
-                    Some(r) if r.to == n - 1 => r.to = n,
-                    _ => out.push(NumberRange { from: n, to: n }),
+            let count = i64::try_from(total_issues.unwrap_or(issues.len()).max(whole.len()))
+                .unwrap_or(i64::MAX);
+            let limit = 2 * count + SPARSE_SLACK;
+            let mut outliers = Vec::new();
+            let mut whole = whole;
+            if hi - lo + 1 > limit {
+                let small = total_issues.is_none()
+                    && whole.len() < SMALL_SERIES
+                    && hi - lo < SMALL_SERIES_SPAN;
+                let past: Vec<i64> = match total_issues {
+                    Some(_) => whole.range(lo + limit..).copied().collect(),
+                    None => Vec::new(),
+                };
+                if !past.is_empty() && past.len() <= MAX_OUTLIERS {
+                    whole.retain(|n| *n < lo + limit);
+                    outliers = past;
+                } else if !small {
+                    return Gaps {
+                        renumbered_or_sparse: Some(NumberRange { from: lo, to: hi }),
+                        ..Gaps::default()
+                    };
+                }
+            }
+            let mut out = Gaps {
+                outliers,
+                ..Gaps::default()
+            };
+            for (&a, &b) in whole.iter().zip(whole.iter().skip(1)) {
+                if b - a < 2 {
+                    continue;
+                }
+                out.missing += usize::try_from(b - a - 1).unwrap_or(usize::MAX);
+                if out.ranges.len() == MAX_GAP_RANGES {
+                    out.truncated = true;
+                } else {
+                    out.ranges.push(NumberRange {
+                        from: a + 1,
+                        to: b - 1,
+                    });
                 }
             }
             out
         }
+    }
 
-        fn abs_input(seqs: &[&str]) -> Vec<SeqNumber> {
-            seqs.iter()
-                .filter_map(|s| match parse_seq(s) {
-                    Seq::Number(v) => Some(SeqNumber::Fraction(v)),
-                    Seq::Range(a, b) => Some(SeqNumber::Whole(NumberRange { from: a, to: b })),
-                    Seq::Other(_) => None,
-                })
-                .collect()
+    const GAP_MAX_NUMBER: i64 = 1000;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Seq {
+        Number(f64),
+        Range(i64, i64),
+        Other(String),
+    }
+
+    fn parse_seq(s: &str) -> Seq {
+        let s = s.trim();
+        if let Ok(n) = s.parse::<f64>()
+            && n.is_finite()
+        {
+            return Seq::Number(n);
         }
-
-        fn policies() -> BTreeMap<&'static str, GapPolicy> {
-            BTreeMap::from([
-                (
-                    "issues",
-                    GapPolicy {
-                        sparse: Some(SparsePolicy::default()),
-                        max_ranges: Some(50),
-                        ..GapPolicy::default()
-                    },
-                ),
-                (
-                    "books",
-                    GapPolicy {
-                        below: Some(1000),
-                        start: GapStart::FromOneWithin(5),
-                        ..GapPolicy::default()
-                    },
-                ),
-                (
-                    "comics",
-                    GapPolicy {
-                        min_entries: 3,
-                        below: Some(1000),
-                        fractional: Fractional::Truncate,
-                        start: GapStart::FromOneWithin(5),
-                        ..GapPolicy::default()
-                    },
-                ),
-            ])
+        if let Some((a, b)) = s.split_once(['-', '–'])
+            && let (Ok(a), Ok(b)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>())
+            && a <= b
+        {
+            return Seq::Range(a, b);
         }
+        Seq::Other(s.to_lowercase())
+    }
 
-        const STRING_CASES: &[&[&str]] = &[
-            &[],
-            &["AU"],
-            &["1", "3", "3.5", "006", "AU"],
-            &["1", "700"],
-            &["1", "15"],
-            &["1", "2", "4", "-1"],
-            &["1", "150"],
-            &["3.0", "1e2", "5"],
-            &["2", "5", "6", "9"],
-            &["1", "1.5", "2", "2.5", "4"],
-            &["0.5", "1.5"],
-            &["1-3", "4", "6", "7–9"],
-            &["1", "998-1001"],
-            &["1", "3-9223372036854775807"],
-            &["6", "8"],
-            &["5", "6"],
-            &["0", "3"],
-            &["1", "3", "1000"],
-            &["1", "999"],
-            &["1", "2019"],
-            &["9007199254740993", "9007199254740995"],
-        ];
-
-        #[test]
-        fn issues_policy_matches_mylar() {
-            let policy = &policies()["issues"];
-            let mut cases: Vec<Vec<String>> = STRING_CASES
-                .iter()
-                .map(|c| c.iter().map(ToString::to_string).collect())
-                .collect();
-            let mut dense: Vec<String> = (1..=20)
-                .filter(|n| *n != 7)
-                .map(|n| n.to_string())
-                .collect();
-            dense.push("2019".into());
-            cases.push(dense.clone());
-            dense.extend(["2020", "2021", "2022"].map(String::from));
-            cases.push(dense);
-            cases.push((0..=55).map(|i| (i * 2).to_string()).collect());
-            for case in &cases {
-                for total in [None, Some(2), Some(20), Some(150)] {
-                    let rows: Vec<mylar::IssueState> = case
-                        .iter()
-                        .map(|s| mylar::IssueState {
-                            number: Some(s.clone()),
-                        })
-                        .collect();
-                    let want = mylar::gaps(&rows, total);
-                    let ns: Vec<SeqNumber> = case
-                        .iter()
-                        .filter_map(|s| s.trim().parse::<i64>().ok())
-                        .map(SeqNumber::whole)
-                        .collect();
-                    let size = SeriesSize {
-                        entries: rows.len(),
-                        expected: total,
-                    };
-                    let got = sequence_gaps(&ns, size, policy);
-                    let conv = |r: mylar::NumberRange| NumberRange {
-                        from: r.from,
-                        to: r.to,
-                    };
-                    assert_eq!(
-                        (
-                            got.missing,
-                            got.missing_count,
-                            got.truncated,
-                            got.renumbered_or_sparse,
-                            got.outliers
-                        ),
-                        (
-                            want.ranges.into_iter().map(conv).collect::<Vec<_>>(),
-                            want.missing,
-                            want.truncated,
-                            want.renumbered_or_sparse.map(conv),
-                            want.outliers
-                        ),
-                        "{case:?} {total:?}"
-                    );
+    fn abs_gaps(seqs: &[&str]) -> Vec<NumberRange> {
+        let mut covered: BTreeSet<i64> = BTreeSet::new();
+        for seq in seqs.iter().map(|s| parse_seq(s)) {
+            match seq {
+                Seq::Number(v)
+                    if v.fract() == 0.0 && v >= 0.0 && v < i64_to_f64(GAP_MAX_NUMBER) =>
+                {
+                    covered.extend(v.to_i64());
+                }
+                Seq::Range(a, b) if a >= 0 && b < GAP_MAX_NUMBER => {
+                    covered.extend(a..=b);
+                }
+                Seq::Number(_) | Seq::Range(..) | Seq::Other(_) => {}
+            }
+        }
+        let mut gaps: Vec<NumberRange> = Vec::new();
+        if let (Some(&first), Some(&last)) = (covered.first(), covered.last()) {
+            let lo = if first <= 5 { 1 } else { first };
+            for n in (lo..=last).filter(|n| !covered.contains(n)) {
+                match gaps.last_mut() {
+                    Some(r) if r.to == n - 1 => r.to = n,
+                    _ => gaps.push(NumberRange { from: n, to: n }),
                 }
             }
         }
+        gaps
+    }
 
-        #[test]
-        fn books_policy_matches_audiobookshelf() {
-            let policy = &policies()["books"];
-            for case in STRING_CASES {
-                let ns = abs_input(case);
+    const GAP_MIN_BOOKS: usize = 3;
+    const KOMGA_GAP_MAX_NUMBER: f64 = 1000.0;
+
+    fn komga_gaps(entries: &[f64]) -> Vec<NumberRange> {
+        if entries.len() < GAP_MIN_BOOKS {
+            return Vec::new();
+        }
+        let nums: BTreeSet<i64> = entries
+            .iter()
+            .filter(|n| **n >= 0.0 && **n < KOMGA_GAP_MAX_NUMBER)
+            .filter_map(ToPrimitive::to_i64)
+            .collect();
+        let (Some(&first), Some(&last)) = (nums.first(), nums.last()) else {
+            return Vec::new();
+        };
+        let lo = if first <= 5 { 1 } else { first };
+        let mut out: Vec<NumberRange> = Vec::new();
+        for n in (lo..=last).filter(|n| !nums.contains(n)) {
+            match out.last_mut() {
+                Some(r) if r.to == n - 1 => r.to = n,
+                _ => out.push(NumberRange { from: n, to: n }),
+            }
+        }
+        out
+    }
+
+    fn abs_input(seqs: &[&str]) -> Vec<SeqNumber> {
+        seqs.iter()
+            .filter_map(|s| match parse_seq(s) {
+                Seq::Number(v) => Some(SeqNumber::Fraction(v)),
+                Seq::Range(a, b) => Some(SeqNumber::Whole(NumberRange { from: a, to: b })),
+                Seq::Other(_) => None,
+            })
+            .collect()
+    }
+
+    fn policies() -> BTreeMap<&'static str, GapPolicy> {
+        BTreeMap::from([
+            (
+                "issues",
+                GapPolicy {
+                    sparse: Some(SparsePolicy::default()),
+                    max_ranges: Some(50),
+                    ..GapPolicy::default()
+                },
+            ),
+            (
+                "books",
+                GapPolicy {
+                    below: Some(1000),
+                    start: GapStart::FromOneWithin(5),
+                    ..GapPolicy::default()
+                },
+            ),
+            (
+                "comics",
+                GapPolicy {
+                    min_entries: 3,
+                    below: Some(1000),
+                    fractional: Fractional::Truncate,
+                    start: GapStart::FromOneWithin(5),
+                    ..GapPolicy::default()
+                },
+            ),
+        ])
+    }
+
+    const STRING_CASES: &[&[&str]] = &[
+        &[],
+        &["AU"],
+        &["1", "3", "3.5", "006", "AU"],
+        &["1", "700"],
+        &["1", "15"],
+        &["1", "2", "4", "-1"],
+        &["1", "150"],
+        &["3.0", "1e2", "5"],
+        &["2", "5", "6", "9"],
+        &["1", "1.5", "2", "2.5", "4"],
+        &["0.5", "1.5"],
+        &["1-3", "4", "6", "7–9"],
+        &["1", "998-1001"],
+        &["1", "3-9223372036854775807"],
+        &["6", "8"],
+        &["5", "6"],
+        &["0", "3"],
+        &["1", "3", "1000"],
+        &["1", "999"],
+        &["1", "2019"],
+        &["9007199254740993", "9007199254740995"],
+    ];
+
+    #[test]
+    fn issues_policy_matches_mylar() {
+        let policy = &policies()["issues"];
+        let mut cases: Vec<Vec<String>> = STRING_CASES
+            .iter()
+            .map(|c| c.iter().map(ToString::to_string).collect())
+            .collect();
+        let mut dense: Vec<String> = (1..=20)
+            .filter(|n| *n != 7)
+            .map(|n| n.to_string())
+            .collect();
+        dense.push("2019".into());
+        cases.push(dense.clone());
+        dense.extend(["2020", "2021", "2022"].map(String::from));
+        cases.push(dense);
+        cases.push((0..=55).map(|i| (i * 2).to_string()).collect());
+        for case in &cases {
+            for total in [None, Some(2), Some(20), Some(150)] {
+                let rows: Vec<mylar::IssueState> = case
+                    .iter()
+                    .map(|s| mylar::IssueState {
+                        number: Some(s.clone()),
+                    })
+                    .collect();
+                let want = mylar::gaps(&rows, total);
+                let ns: Vec<SeqNumber> = case
+                    .iter()
+                    .filter_map(|s| s.trim().parse::<i64>().ok())
+                    .map(SeqNumber::whole)
+                    .collect();
                 let size = SeriesSize {
-                    entries: case.len(),
-                    expected: None,
+                    entries: rows.len(),
+                    expected: total,
+                };
+                let got = sequence_gaps(&ns, size, policy);
+                let conv = |r: mylar::NumberRange| NumberRange {
+                    from: r.from,
+                    to: r.to,
                 };
                 assert_eq!(
-                    sequence_gaps(&ns, size, policy).missing,
-                    abs_gaps(case),
-                    "{case:?}"
+                    (
+                        got.missing,
+                        got.missing_count,
+                        got.truncated,
+                        got.renumbered_or_sparse,
+                        got.outliers
+                    ),
+                    (
+                        want.ranges.into_iter().map(conv).collect::<Vec<_>>(),
+                        want.missing,
+                        want.truncated,
+                        want.renumbered_or_sparse.map(conv),
+                        want.outliers
+                    ),
+                    "{case:?} {total:?}"
                 );
             }
         }
+    }
 
-        #[test]
-        fn comics_policy_matches_komga() {
-            let policy = &policies()["comics"];
-            let cases: &[&[f64]] = &[
-                &[],
-                &[1.0, 4.0],
-                &[3.0, 4.0, 7.0, 7.0],
-                &[1.0, 2.5, 4.0],
-                &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5, 1.0, 3.0],
-                &[1.0, 2.0, 997.0, 999.9],
-                &[1.0, 2.0, 3.0, 1000.0],
-                &[0.0, 0.5, 3.0],
-                &[6.0, 8.0, 8.5],
-                &[5.0, 6.0, 6.0],
-                &[1.0, 2019.0, 3.0],
-            ];
-            for case in cases {
-                let ns: Vec<SeqNumber> = case.iter().map(|v| SeqNumber::Fraction(*v)).collect();
-                let size = SeriesSize {
-                    entries: case.len(),
-                    expected: None,
-                };
-                assert_eq!(
-                    sequence_gaps(&ns, size, policy).missing,
-                    komga_gaps(case),
-                    "{case:?}"
-                );
-            }
+    #[test]
+    fn books_policy_matches_audiobookshelf() {
+        let policy = &policies()["books"];
+        for case in STRING_CASES {
+            let ns = abs_input(case);
+            let size = SeriesSize {
+                entries: case.len(),
+                expected: None,
+            };
+            assert_eq!(
+                sequence_gaps(&ns, size, policy).missing,
+                abs_gaps(case),
+                "{case:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn comics_policy_matches_komga() {
+        let policy = &policies()["comics"];
+        let cases: &[&[f64]] = &[
+            &[],
+            &[1.0, 4.0],
+            &[3.0, 4.0, 7.0, 7.0],
+            &[1.0, 2.5, 4.0],
+            &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5, 1.0, 3.0],
+            &[1.0, 2.0, 997.0, 999.9],
+            &[1.0, 2.0, 3.0, 1000.0],
+            &[0.0, 0.5, 3.0],
+            &[6.0, 8.0, 8.5],
+            &[5.0, 6.0, 6.0],
+            &[1.0, 2019.0, 3.0],
+        ];
+        for case in cases {
+            let ns: Vec<SeqNumber> = case.iter().map(|v| SeqNumber::Fraction(*v)).collect();
+            let size = SeriesSize {
+                entries: case.len(),
+                expected: None,
+            };
+            assert_eq!(
+                sequence_gaps(&ns, size, policy).missing,
+                komga_gaps(case),
+                "{case:?}"
+            );
         }
     }
 }

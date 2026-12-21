@@ -92,10 +92,11 @@ pub struct NotImplementedOutput {
     verb = "status",
     description = "Report ConfigSource readiness: daemon liveness, checkout presence, and the repo-vs-live row counts. Read-only; never touches the store."
 )]
-async fn config_source_status(
+fn config_source_status(
     args: StatusArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StatusOutput> {
+    let StatusArgs { repo } = args;
     let conn = db::open_default()?;
     let index = live_schema_index(&conn)?;
     let live_rows = db::config_store::list(&conn, None, None)?;
@@ -103,8 +104,8 @@ async fn config_source_status(
 
     let (daemon_live, liveness) = liveness_verdict(&index, unit_ops);
 
-    let repo_path = args.repo.clone();
-    let (repo_present, repo_rows) = match args.repo.as_deref() {
+    let repo_path = repo.clone();
+    let (repo_present, repo_rows) = match repo.as_deref() {
         Some(root) => {
             let config_dir = Path::new(root).join("config");
             if config_dir.is_dir() {
@@ -134,10 +135,8 @@ async fn config_source_status(
     verb = "diff",
     description = "Dry-run reconcile: parse `config/<host>/*.toml`, validate each row against its live noun schema (Draft 2020-12), and diff against the live config store. Returns `{to_add, to_change, to_delete, schema_invalid}`. Mutates NOTHING — deletes are reported, never executed."
 )]
-async fn config_source_diff(
-    args: DiffArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<DiffOutput> {
+fn config_source_diff(args: DiffArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DiffOutput> {
+    let DiffArgs { repo, host } = args;
     let conn = db::open_default()?;
     let index = live_schema_index(&conn)?;
     let unit_ops = dispatch::unit_surface::unit_ops().len();
@@ -154,8 +153,7 @@ async fn config_source_diff(
         );
     }
 
-    let root = args
-        .repo
+    let root = repo
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("--repo <meerkat-checkout> is required"))?;
     let config_dir = Path::new(root).join("config");
@@ -164,8 +162,8 @@ async fn config_source_diff(
         "no config/ directory at checkout `{root}`"
     );
 
-    let repo_rows = walk_checkout(&config_dir, args.host.as_deref())?;
-    let live = db::config_store::list(&conn, None, args.host.as_deref())?;
+    let repo_rows = walk_checkout(&config_dir, host.as_deref())?;
+    let live = db::config_store::list(&conn, None, host.as_deref())?;
     let live_rows: Vec<LiveRow> = live
         .iter()
         .map(to_live_row)
@@ -178,7 +176,7 @@ async fn config_source_diff(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    if let Some(h) = &args.host
+    if let Some(h) = &host
         && !hosts.contains(h)
     {
         hosts.push(h.clone());
@@ -208,7 +206,7 @@ async fn config_source_diff(
     verb = "apply",
     description = "[MUTATES STATE] [STUB] Write the reconcile plan to the live config store. Not implemented in the read-only slice — the mutation path (create/update/delete under `updated_by = \"config.source\"`) is a follow-up."
 )]
-async fn config_source_apply(
+fn config_source_apply(
     _args: NotImplementedArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NotImplementedOutput> {
@@ -222,7 +220,7 @@ async fn config_source_apply(
     verb = "pull",
     description = "[MUTATES STATE] [STUB] Fetch/refresh the meerkat checkout (git pull). Not implemented in the read-only slice."
 )]
-async fn config_source_pull(
+fn config_source_pull(
     _args: NotImplementedArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NotImplementedOutput> {
@@ -234,7 +232,7 @@ async fn config_source_pull(
     verb = "push",
     description = "[MUTATES STATE] [STUB] PR-writeback of live rows back to git. Not implemented in the read-only slice."
 )]
-async fn config_source_push(
+fn config_source_push(
     _args: NotImplementedArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NotImplementedOutput> {
@@ -248,7 +246,7 @@ async fn config_source_push(
     verb = "sync",
     description = "[MUTATES STATE] [STUB] One-shot pull → diff → apply → push. Not implemented in the read-only slice."
 )]
-async fn config_source_sync(
+fn config_source_sync(
     _args: NotImplementedArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<NotImplementedOutput> {

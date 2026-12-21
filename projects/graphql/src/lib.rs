@@ -15,7 +15,7 @@ pub mod introspection;
 pub mod shopify_proxy;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::HashMap;
 use thiserror::Error;
 #[cfg(feature = "http")]
@@ -225,18 +225,23 @@ impl<'a> QueryRequest<'a> {
         self
     }
     #[must_use]
-    pub fn payload(&self) -> Value {
-        let mut payload = json!({
-            "query": self.query,
-        });
-        if let Some(vars) = &self.variables {
-            payload["variables"] = vars.clone();
+    pub const fn payload(&self) -> QueryPayload<'_> {
+        QueryPayload {
+            query: self.query,
+            variables: self.variables.as_ref(),
+            operation_name: self.operation_name,
         }
-        if let Some(name) = self.operation_name {
-            payload["operationName"] = Value::String(name.to_owned());
-        }
-        payload
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryPayload<'a> {
+    pub query: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variables: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation_name: Option<&'a str>,
 }
 
 /// Subset of the canonical GraphQL introspection query. Sufficient to
@@ -267,6 +272,7 @@ query IntrospectionQuery {
 #[cfg(all(test, feature = "http"))]
 mod tests {
     use super::*;
+    use serde_json::json;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -324,7 +330,11 @@ mod tests {
             .unwrap_err();
         match err {
             GraphQlErrors::Http(HttpError::Status { status, .. }) => assert_eq!(status, 503),
-            other => panic!("expected Http(Status), got {other:?}"),
+            other @ (GraphQlErrors::Http(_)
+            | GraphQlErrors::Transport(_)
+            | GraphQlErrors::ServerErrors { .. }) => {
+                panic!("expected Http(Status), got {other:?}")
+            }
         }
     }
 }

@@ -17,7 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleEntry {
     #[schemars(description = "Row name (the `name` column in config_rows).")]
@@ -35,6 +35,7 @@ pub struct ScheduleEntry {
 }
 
 #[derive::orca_struct(args)]
+#[derive(Debug)]
 pub struct ScheduleListArgs {
     #[arg(long)]
     #[orca(description = "Filter by host_owner.")]
@@ -50,7 +51,7 @@ pub struct ScheduleListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleListOutput {
     pub schedules: Vec<ScheduleEntry>,
@@ -63,7 +64,7 @@ pub struct ScheduleListOutput {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct JobStatus {
     pub job_name: String,
@@ -86,6 +87,7 @@ pub enum ScheduleDetailView {
 }
 
 #[derive::orca_struct(args)]
+#[derive(Debug)]
 pub struct ScheduleStatusArgs {
     #[arg(long, value_enum, default_value = "status")]
     #[serde(default)]
@@ -95,15 +97,16 @@ pub struct ScheduleStatusArgs {
     pub job: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ScheduleStatusOutput {
     pub jobs: Vec<JobStatus>,
 }
 
 #[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug)]
 pub struct ScheduleOwnerListArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerlessSchedule {
     pub name: String,
@@ -111,7 +114,7 @@ pub struct OwnerlessSchedule {
     pub reason: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ScheduleOwnerListOutput {
     pub ownerless: Vec<OwnerlessSchedule>,
 }
@@ -128,7 +131,7 @@ pub enum ScheduleCreateAction {
     Run,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ScheduleRunArgs {
     #[arg(long, value_enum, default_value = "run")]
     #[serde(default)]
@@ -145,7 +148,7 @@ pub struct ScheduleRunArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRunOutput {
     pub job: String,
@@ -156,11 +159,6 @@ pub struct ScheduleRunOutput {
 
 // ── Native support ───────────────────────────────────────────────────────────
 
-// Scheduler args are intentionally opaque: each scheduled tool has its own
-// typed Args struct. The schedule row routes a payload to the canonical
-// tool, where validation happens. JsonAny is the established passthrough
-// for this case.
-#[allow(clippy::disallowed_types)]
 mod native_support {
     use serde::Deserialize;
 
@@ -318,7 +316,7 @@ async fn schedule_run(
     let args_value = parsed.args.map_or_else(|| serde_json::json!({}), |j| j.0);
     let t0 = std::time::Instant::now();
     let outcome = dispatch::dispatch(&parsed.job, args_value, ctx).await;
-    let duration_ms = t0.elapsed().as_millis() as i64;
+    let duration_ms = i64::try_from(t0.elapsed().as_millis()).unwrap_or(i64::MAX);
     let (ok, error) = match &outcome {
         Ok(_) => (true, None),
         Err(e) => (false, Some(format!("{e:#}"))),
@@ -353,9 +351,11 @@ mod tests {
             db::config_store::set(
                 &conn,
                 "h",
-                "h",
-                "schedule",
-                "nightly",
+                db::config_store::RowKey {
+                    host_owner: "h",
+                    noun: "schedule",
+                    name: "nightly",
+                },
                 r#"{"job":"x.custody_job","cron":"@hourly"}"#,
                 "u",
             )

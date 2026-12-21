@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use ::openapi::surface::{ApiSurface, Policy, ToolRole};
 use anyhow::{Context, Result, bail};
 
+use crate::surface::common::ToolPolicy;
+
 pub fn write(surface: &ApiSurface, out_dir: &Path) -> Result<PathBuf> {
     let text = serde_json::to_string(surface).context("serialize api surface")?;
     if text.len() > plugin_proto::MAX_API_SURFACE_BYTES {
@@ -25,24 +27,19 @@ pub fn write(surface: &ApiSurface, out_dir: &Path) -> Result<PathBuf> {
         .with_context(|| format!("api surface `{}` does not round-trip", surface.surface))?;
     let path = out_dir.join(format!("{}.api-surface.json", surface.surface));
     std::fs::write(&path, &text).with_context(|| format!("write {}", path.display()))?;
-    println!(
-        "cargo:warning=surface_table[{}]: {} op(s), {} def(s), {} bytes",
+    crate::cargo_out::warning(format_args!(
+        "surface_table[{}]: {} op(s), {} def(s), {} bytes",
         surface.surface,
         surface.ops.len(),
         surface.defs.len(),
         text.len()
-    );
+    ))?;
     Ok(path)
 }
 
-pub(crate) fn derived_policy(
-    tail: &str,
-    is_write: bool,
-    role: &str,
-    data_mutation: bool,
-) -> Policy {
+pub(crate) fn derived_policy(tail: &str, is_write: bool, tool: ToolPolicy) -> Policy {
     let read_shaped = verb_shape::is_read_shaped(tail);
-    let role = if role.is_empty() && read_shaped {
+    let role = if tool.role.is_empty() && read_shaped {
         ToolRole::Read
     } else {
         ToolRole::Admin
@@ -50,7 +47,7 @@ pub(crate) fn derived_policy(
     Policy {
         role,
         execute_gated: is_write || !read_shaped,
-        data_mutation,
-        local_only: false,
+        data_mutation: tool.data_mutation,
+        local_only: ::openapi::surface::Reach::Mesh,
     }
 }
