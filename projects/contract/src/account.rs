@@ -70,7 +70,7 @@ impl SecretCharset {
             Self::UrlSafe => (b'A'..=b'Z')
                 .chain(b'a'..=b'z')
                 .chain(b'0'..=b'9')
-                .chain([b'-', b'_'])
+                .chain(*b"-_")
                 .collect(),
             Self::Hex => (b'0'..=b'9').chain(b'a'..=b'f').collect(),
             Self::Printable => (b'!'..=b'~').collect(),
