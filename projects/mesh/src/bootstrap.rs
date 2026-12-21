@@ -1613,6 +1613,14 @@ mod tests {
     // joiner CN doubles as the peer id and must be a real v7.
     const JOINER_UUID: &str = "019e7105-0000-7000-8000-0000000abc07";
 
+    fn joiner_key_and_csrs() -> (utils::pki::BootstrapKey, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let (csr_client, _) = utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
+        let (csr_server, _) = utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
+        (key, csr_client, csr_server)
+    }
+
     fn run_with_home<T>(with_ca: bool, body: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
         let home = tempfile::tempdir().unwrap();
         drop(system::test_env::fresh_home());
@@ -1779,21 +1787,25 @@ mod tests {
         });
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn handle_request_offer_without_token_is_refused() {
         request_offer_refusal(None, None, false);
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn handle_request_offer_with_forged_token_is_refused() {
         request_offer_refusal(Some("forged"), Some(("real", 300)), false);
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn handle_request_offer_with_expired_token_is_refused() {
         request_offer_refusal(Some("stale"), Some(("stale", -1)), false);
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn handle_request_offer_with_used_token_is_refused() {
         request_offer_refusal(Some("once"), Some(("once", 300)), true);
@@ -2006,12 +2018,7 @@ mod tests {
     #[serial_test::serial(env)]
     fn handle_join_confirm_without_matching_offer_errors() {
         run_with_home(true, |rt| {
-            let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let (csr_client, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
-            let (csr_server, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
+            let (key, csr_client, csr_server) = joiner_key_and_csrs();
             let body = JoinConfirmBody {
                 code: "NO-SUCH-CODE".into(),
                 joiner_hostname: JOINER_UUID.into(),
@@ -2151,6 +2158,7 @@ mod tests {
         }
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn bootstrap_refresh_bound_to_this_host_is_signed_once() {
         let out = bootstrap_refresh_case(|key| {
@@ -2169,6 +2177,7 @@ mod tests {
         );
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn bootstrap_refresh_for_another_receiver_is_refused() {
         let out = bootstrap_refresh_case(|key| {
@@ -2190,6 +2199,7 @@ mod tests {
         );
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn an_expired_bootstrap_refresh_is_refused() {
         let out = bootstrap_refresh_case(|key| {
@@ -2211,6 +2221,7 @@ mod tests {
         );
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn a_tampered_bootstrap_refresh_is_refused() {
         let out = bootstrap_refresh_case(|key| {
@@ -2231,6 +2242,7 @@ mod tests {
         );
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn unbound_bootstrap_refresh_is_refused_once_the_member_has_sent_bound() {
         let out = bootstrap_refresh_case(|key| {
@@ -2282,12 +2294,7 @@ mod tests {
     #[serial_test::serial(env)]
     fn handle_refresh_cert_bootstrap_rejects_unknown_signer() {
         run_with_home(true, |rt| {
-            let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let (csr_client, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
-            let (csr_server, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
+            let (key, csr_client, csr_server) = joiner_key_and_csrs();
             // Sign a JSON payload matching RefreshCertBootstrapBody's shape —
             // the body type is Deserialize-only, so we can't sign the struct.
             let body = serde_json::json!({

@@ -1822,6 +1822,20 @@ mod tests {
         system::test_env::fresh_home()
     }
 
+    fn join_fixture() -> (tempfile::TempDir, tempfile::TempDir) {
+        drop(rustls::crypto::ring::default_provider().install_default());
+        let home = tempfile::tempdir().unwrap();
+        drop(set_home(home.path()));
+        drop(system::host_identity::init(home.path()));
+        let inviter = tempfile::tempdir().unwrap();
+        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
+        (home, inviter)
+    }
+
+    fn inviter_ca_pem(inviter: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap()
+    }
+
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_leave_no_flags_wipes_membership_only() {
@@ -2169,12 +2183,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_refuses_a_mismatched_ca_before_any_frame() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let inviter = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
+        let (_home, inviter) = join_fixture();
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
         let token = format!("secret-1.{}", "ab".repeat(32));
         let err = mesh_join_core("127.0.0.1", Some(port), None, &token)
@@ -2191,14 +2200,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_with_the_pinned_ca_sends_only_the_secret() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let inviter = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
-        let ca_pem =
-            std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap();
+        let (_home, inviter) = join_fixture();
+        let ca_pem = inviter_ca_pem(&inviter);
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
         let token = format!("secret-2.{}", utils::pki::mesh_ca_pin(&ca_pem).unwrap());
         let err = mesh_join_core("127.0.0.1", Some(port), None, &token)
@@ -2340,14 +2343,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_refuses_an_inviter_with_another_fp_before_sending() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let inviter = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
-        let ca_pem =
-            std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap();
+        let (_home, inviter) = join_fixture();
+        let ca_pem = inviter_ca_pem(&inviter);
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
         let token = format!("secret-3.{}", utils::pki::mesh_ca_pin(&ca_pem).unwrap());
         let err = mesh_join_core("127.0.0.1", Some(port), Some("fp-other"), &token)
@@ -2444,14 +2441,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_dials_through_when_the_inviter_fp_matches() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let inviter = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
-        let ca_pem =
-            std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap();
+        let (_home, inviter) = join_fixture();
+        let ca_pem = inviter_ca_pem(&inviter);
         let key = utils::pki::load_or_init_bootstrap_key(inviter.path()).unwrap();
         let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;

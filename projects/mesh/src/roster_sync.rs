@@ -529,6 +529,7 @@ mod tests {
         e
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn ingest_learns_new_active_peers_and_persists_them() {
         let home = tempfile::tempdir().unwrap();
@@ -547,6 +548,7 @@ mod tests {
         });
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn ingest_is_idempotent_on_second_pass() {
         // Re-ingesting an already-known peer adds nothing (prior_fp is Some).
@@ -562,6 +564,7 @@ mod tests {
         });
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn ingest_drops_non_uuidv7_and_filtered_entries() {
         let home = tempfile::tempdir().unwrap();
@@ -593,6 +596,7 @@ mod tests {
         });
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn ingest_skips_forgotten_peer_tombstone() {
         // A peer with an active forget-tombstone must not be resurrected even if
@@ -635,6 +639,7 @@ mod tests {
         .unwrap();
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn ingest_transitive_pin_skips_when_fp_absent() {
         // A peer we already track with a pinned fp must not be re-processed when
@@ -662,6 +667,7 @@ mod tests {
         });
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn ingest_backfills_pubkey_fp_for_known_peer() {
         // A peer known without a fp gets its pin backfilled when the roster entry

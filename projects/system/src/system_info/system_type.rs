@@ -32,6 +32,10 @@ pub trait HostFs {
 #[derive(Clone, Copy, Debug)]
 pub struct RealHostFs;
 
+fn on_path(name: &str, path: Option<&std::ffi::OsStr>) -> bool {
+    path.is_some_and(|path| std::env::split_paths(path).any(|dir| dir.join(name).is_file()))
+}
+
 impl HostFs for RealHostFs {
     fn exists(&self, path: &Path) -> bool {
         path.exists()
@@ -43,10 +47,7 @@ impl HostFs for RealHostFs {
         sysinfo::System::long_os_version().filter(|s| !s.is_empty())
     }
     fn which(&self, name: &str) -> bool {
-        let Some(path) = utils::env::var_os("PATH") else {
-            return false;
-        };
-        std::env::split_paths(&path).any(|dir| dir.join(name).is_file())
+        on_path(name, utils::env::var_os("PATH").as_deref())
     }
 }
 
@@ -524,9 +525,13 @@ mod tests {
     }
 
     #[test]
-    fn real_host_fs_which_agrees_with_path_lookup() {
-        let real = RealHostFs;
-        assert_eq!(real.which("sh"), utils::path::which("sh").is_some());
+    fn which_finds_a_file_on_the_given_path_only() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("orca-fake-bin"), b"").expect("write fake bin");
+        let path = Some(dir.path().as_os_str());
+        assert!(on_path("orca-fake-bin", path));
+        assert!(!on_path("orca-absent-bin", path));
+        assert!(!on_path("orca-fake-bin", None));
     }
 
     #[test]

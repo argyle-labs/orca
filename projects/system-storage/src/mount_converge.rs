@@ -613,6 +613,10 @@ fn norm_target(t: &str) -> String {
     }
 }
 
+fn converge_state_dir(home: &utils::home::HomeEnv) -> Option<PathBuf> {
+    home.orca_home()
+}
+
 fn ledger_file(state_dir: &Path) -> PathBuf {
     state_dir.join("managed_mounts.json")
 }
@@ -1076,7 +1080,7 @@ pub fn spawn() -> JoinHandle<()> {
         periodic::boxed(move || {
             let counters = Arc::clone(&counters);
             async move {
-                let state_dir = contract::config::state_dir().ok();
+                let state_dir = converge_state_dir(&utils::home::HomeEnv::from_process());
                 tick(&counters, state_dir.as_deref()).await
             }
         }),
@@ -4875,8 +4879,13 @@ mod tests {
     #[test]
     fn ledger_file_resolves_managed_mounts_under_orca_home() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = ledger_file(dir.path());
-        assert_eq!(path, dir.path().join("managed_mounts.json"));
+        let home = utils::home::HomeEnv {
+            orca_home: Some(dir.path().to_path_buf()),
+            home: None,
+        };
+        let state = converge_state_dir(&home).expect("state dir from $ORCA_HOME");
+        assert_eq!(ledger_file(&state), dir.path().join("managed_mounts.json"));
+        assert!(converge_state_dir(&utils::home::HomeEnv::default()).is_none());
     }
 
     #[test]

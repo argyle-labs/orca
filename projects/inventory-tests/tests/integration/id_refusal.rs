@@ -82,10 +82,8 @@ async fn non_ids_accepted(tool: &str, prop: &str, ctx: &contract::ToolCtx) -> Ve
 #[tokio::test]
 async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
     let home = tempfile::tempdir().expect("tempdir");
-    let cfg = contract::config::Config {
-        db_path: home.path().join("orca.db"),
-        ..contract::config::Config::under(home.path())
-    };
+    let cfg =
+        contract::config::Config::under(home.path()).with_db_path(home.path().join("orca.db"));
     db::with_db_path(cfg.db_path.clone(), async move {
         let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(cfg));
         ctx.set_second_factor(true);

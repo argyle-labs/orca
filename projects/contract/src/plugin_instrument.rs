@@ -70,15 +70,6 @@ pub fn prof_dir(plugin: &str) -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
-/// Build the instrumentation env for a plugin about to be spawned. Empty when
-/// the plugin is not enabled (opt-in). When enabled, returns:
-///
-/// - `ORCA_PLUGIN_INSTRUMENT=1` — the plugin-side gate for its auto-diagnostics
-///   provider;
-/// - `MALLOC_CONF=prof:true,prof_active:true,lg_prof_sample:19,prof_prefix:<dir>/jeprof`
-///   — activates jemalloc heap profiling, dumping to the plugin's prof dir.
-///
-/// The supervisor merges these into the child's environment at spawn.
 #[must_use]
 pub fn env_for(plugin: &str) -> Vec<(String, String)> {
     if !is_enabled(plugin) {

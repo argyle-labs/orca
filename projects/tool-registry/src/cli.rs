@@ -176,12 +176,17 @@ pub async fn exec_gated<T: OrcaToolDef>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonEndpoint {
     url: String,
+    state_dir: Option<std::path::PathBuf>,
 }
 
 impl DaemonEndpoint {
     #[must_use]
     pub fn from_process() -> Self {
-        Self::from_lookup(utils::env::var, contract::config::orca_home().as_deref())
+        let orca_home = contract::config::orca_home();
+        Self {
+            state_dir: orca_home.clone(),
+            ..Self::from_lookup(utils::env::var, orca_home.as_deref())
+        }
     }
 
     #[must_use]
@@ -212,13 +217,25 @@ impl DaemonEndpoint {
 
     #[must_use]
     pub fn at(url: impl Into<String>) -> Self {
-        Self { url: url.into() }
+        Self {
+            url: url.into(),
+            state_dir: None,
+        }
     }
 
     #[must_use]
     pub fn for_ctx(ctx: &ToolCtx) -> Self {
-        ctx.service::<Self>()
-            .unwrap_or_else(|_| Self::from_process())
+        Self {
+            state_dir: Some(ctx.config.app_dir.clone()),
+            ..ctx
+                .service::<Self>()
+                .unwrap_or_else(|_| Self::from_process())
+        }
+    }
+
+    #[must_use]
+    pub fn state_dir(&self) -> Option<&std::path::Path> {
+        self.state_dir.as_deref()
     }
 
     #[must_use]

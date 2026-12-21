@@ -25,11 +25,7 @@ impl HttpDaemonClient {
     }
 }
 
-/// Read the on-disk CLI session id written by `orca auth login`. Mode 0600 at
-/// `$ORCA_HOME/session`. `None` if absent / unreadable / empty — the daemon then
-/// rejects with 401 and the CLI surfaces "run `orca auth login` first".
-fn read_session_id() -> Option<String> {
-    let dir = contract::config::orca_home()?;
+fn read_session_id(dir: &std::path::Path) -> Option<String> {
     let raw = std::fs::read_to_string(dir.join("session")).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -39,12 +35,7 @@ fn read_session_id() -> Option<String> {
     }
 }
 
-/// Read the process-local loopback token the daemon minted at startup
-/// (`$ORCA_HOME/secrets/loopback.token`, mode 0600). The CLI runs as the daemon
-/// owner, so on a host with no operator session yet it can still authenticate to
-/// its LOCAL daemon with this owner-only secret. Only ever sent to loopback.
-fn read_loopback_token() -> Option<String> {
-    let dir = contract::config::orca_home()?;
+fn read_loopback_token(dir: &std::path::Path) -> Option<String> {
     let raw = std::fs::read_to_string(dir.join("secrets").join("loopback.token")).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -66,11 +57,11 @@ impl DaemonClient for HttpDaemonClient {
         Box::pin(async move {
             let url = format!("{}/api/v1/{}", daemon.url(), name);
             let mut req = local_request(utils::http::shared().post(&url)).json(&args);
-            if let Some(sid) = read_session_id() {
+            if let Some(sid) = daemon.state_dir().and_then(read_session_id) {
                 // Daemon middleware accepts cookie or bearer for the same session
                 // row. Cookie form keeps us bit-for-bit identical to the UI.
                 req = req.header("cookie", format!("orca_session={sid}"));
-            } else if let Some(tok) = read_loopback_token() {
+            } else if let Some(tok) = daemon.state_dir().and_then(read_loopback_token) {
                 req = req.header("authorization", format!("Bearer {tok}"));
             }
             if let Some(cid) = correlation_id {
@@ -105,9 +96,9 @@ impl DaemonClient for HttpDaemonClient {
         Box::pin(async move {
             let url = format!("{}{}", daemon.url(), path);
             let mut req = local_request(utils::http::shared().get(&url));
-            if let Some(sid) = read_session_id() {
+            if let Some(sid) = daemon.state_dir().and_then(read_session_id) {
                 req = req.header("cookie", format!("orca_session={sid}"));
-            } else if let Some(tok) = read_loopback_token() {
+            } else if let Some(tok) = daemon.state_dir().and_then(read_loopback_token) {
                 req = req.header("authorization", format!("Bearer {tok}"));
             }
             let resp = req

@@ -331,19 +331,7 @@ mod tests {
         });
     }
 
-    // ── tick() behavioral tests ─────────────────────────────────────────────
-    // tick() reads pki_dir() (HOME-derived) and the process DB. Serialize HOME
-    // behind the crate lock and point both at temp dirs on a current-thread rt,
-    // mirroring cert_rotation's harness.
-    fn with_home_db<T>(dir: &std::path::Path, body: impl Future<Output = T>) -> T {
-        let _guard = system::test_env::fresh_home();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let db_path = dir.join("orca-test.db");
-        rt.block_on(db::with_db_path(db_path, body))
-    }
+    use crate::fresh_home::with_fresh_home_db as with_home_db;
 
     #[test]
     #[serial_test::serial(env)]

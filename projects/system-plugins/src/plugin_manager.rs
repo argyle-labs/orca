@@ -54,24 +54,36 @@ pub struct CatalogEntry {
 const CATALOG_TTL: std::time::Duration = std::time::Duration::from_mins(10);
 const CATALOG_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
-type CatalogCache = std::sync::Mutex<Option<(std::time::Instant, Vec<CatalogEntry>)>>;
+type CatalogSlot = std::sync::Mutex<Option<(std::time::Instant, Vec<CatalogEntry>)>>;
 
-fn catalog_cache() -> &'static CatalogCache {
-    static CACHE: std::sync::OnceLock<CatalogCache> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+#[derive(Debug, Clone, Default)]
+pub struct PluginCatalog(Arc<CatalogSlot>);
+
+impl PluginCatalog {
+    fn process() -> Self {
+        static PROCESS: std::sync::OnceLock<PluginCatalog> = std::sync::OnceLock::new();
+        PROCESS.get_or_init(Self::default).clone()
+    }
+
+    #[must_use]
+    pub fn for_ctx(ctx: &ToolCtx) -> Self {
+        ctx.service::<Self>().unwrap_or_else(|_| Self::process())
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(std::time::Instant, Vec<CatalogEntry>)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
-fn catalog_disk_path() -> Option<PathBuf> {
-    Some(
-        files::ops::orca_home()?
-            .join("cache")
-            .join("plugin-catalog.json"),
-    )
+fn catalog_disk_path(app_dir: &Path) -> PathBuf {
+    app_dir.join("cache").join("plugin-catalog.json")
 }
 
-fn load_disk_catalog() -> Vec<CatalogEntry> {
-    catalog_disk_path()
-        .and_then(|p| std::fs::read(p).ok())
+fn load_disk_catalog(app_dir: &Path) -> Vec<CatalogEntry> {
+    std::fs::read(catalog_disk_path(app_dir))
+        .ok()
         .and_then(|b| serde_json::from_slice::<Vec<CatalogEntry>>(&b).ok())
         .unwrap_or_default()
         .into_iter()
@@ -88,10 +100,8 @@ fn disk_entry_trusted(entry: &CatalogEntry) -> bool {
         ))
 }
 
-fn save_disk_catalog(entries: &[CatalogEntry]) {
-    let Some(path) = catalog_disk_path() else {
-        return;
-    };
+fn save_disk_catalog(app_dir: &Path, entries: &[CatalogEntry]) {
+    let path = catalog_disk_path(app_dir);
     let write = (|| -> Result<()> {
         if let Some(dir) = path.parent() {
             files::ops::mkdir_p(dir)?;
@@ -111,11 +121,11 @@ fn save_disk_catalog(entries: &[CatalogEntry]) {
     }
 }
 
-async fn catalog_resolved() -> Vec<CatalogEntry> {
+async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
+    let catalog = PluginCatalog::for_ctx(ctx);
+    let app_dir = &ctx.config.app_dir;
     let stale = {
-        let guard = catalog_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = catalog.slot();
         match guard.as_ref() {
             Some((expires, cached)) if std::time::Instant::now() < *expires => {
                 return cached.clone();
@@ -124,11 +134,11 @@ async fn catalog_resolved() -> Vec<CatalogEntry> {
             None => None,
         }
     };
-    let previous = stale.unwrap_or_else(load_disk_catalog);
+    let previous = stale.unwrap_or_else(|| load_disk_catalog(app_dir));
     let (resolved, ttl) = match crate::plugin_discovery::discover(&previous).await {
         Ok(d) if !d.entries.is_empty() => {
             if d.complete {
-                save_disk_catalog(&d.entries);
+                save_disk_catalog(app_dir, &d.entries);
             }
             (d.entries, CATALOG_TTL)
         }
@@ -141,10 +151,7 @@ async fn catalog_resolved() -> Vec<CatalogEntry> {
             (previous, CATALOG_NEGATIVE_TTL)
         }
     };
-    *catalog_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some((std::time::Instant::now() + ttl, resolved.clone()));
+    *catalog.slot() = Some((std::time::Instant::now() + ttl, resolved.clone()));
     resolved
 }
 
@@ -176,11 +183,6 @@ fn catalog_repo_url(catalog: &[CatalogEntry], name: &str) -> Result<String> {
 
 /// Absolute path to the plugin install dir, `orca_home()/plugins/`. `None` only
 /// in sealed sandboxes where neither `$ORCA_HOME` nor `$HOME` is set.
-#[must_use]
-pub fn install_dir() -> Option<PathBuf> {
-    files::ops::orca_home().map(|h| install_dir_in(&h))
-}
-
 #[must_use]
 pub fn install_dir_in(home: &Path) -> PathBuf {
     home.join("plugins")
@@ -343,15 +345,12 @@ async fn request_trust(software: &str) -> Result<()> {
 
 // ── Startup scan ──────────────────────────────────────────────────────────────
 
-pub fn scan_and_load() -> (Vec<String>, Vec<String>) {
-    let Some(dir) = install_dir() else {
-        tracing::debug!("no orca_home; skipping plugin install-dir scan");
-        return (Vec::new(), Vec::new());
-    };
-    scan_and_load_in(&dir)
+#[must_use]
+pub fn scan_and_load(app_dir: &Path) -> (Vec<String>, Vec<String>) {
+    scan_and_load_in(&install_dir_in(app_dir))
 }
 
-pub fn scan_and_load_in(dir: &Path) -> (Vec<String>, Vec<String>) {
+fn scan_and_load_in(dir: &Path) -> (Vec<String>, Vec<String>) {
     if !dir.exists() {
         return (Vec::new(), Vec::new());
     }
@@ -648,7 +647,7 @@ pub struct PluginListOutput {
     description = "List the first-party catalog joined with installed + loaded plugins — THIN + paginated. Each row carries a `tool_count`; call `plugin.detail <name>` for a plugin's full tool list and compat ranges."
 )]
 async fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> Result<PluginListOutput> {
-    let catalog = catalog_resolved().await;
+    let catalog = catalog_resolved(ctx).await;
     let loaded = plugin_loader::loaded_plugins();
     let installed_on_disk = installed_software_in(&install_dir_in(&ctx.config.app_dir));
     let details = build_plugin_list_rows(&catalog, &loaded, &installed_on_disk);
@@ -679,7 +678,7 @@ pub struct PluginDetailArgs {
     description = "Full detail for ONE plugin — the heavy shape (full tool list + compat ranges). The fan-out companion to the thin `plugin.list`."
 )]
 async fn plugin_detail(args: PluginDetailArgs, ctx: &ToolCtx) -> Result<PluginDetailOutput> {
-    let catalog = catalog_resolved().await;
+    let catalog = catalog_resolved(ctx).await;
     let loaded = plugin_loader::loaded_plugins();
     let installed_on_disk = installed_software_in(&install_dir_in(&ctx.config.app_dir));
     let details = build_plugin_list_rows(&catalog, &loaded, &installed_on_disk);
@@ -758,8 +757,8 @@ fn build_plugin_list_rows(
 /// dir (the filename is the `target_software`). Empty on non-unix, where the
 /// subprocess loader is unavailable.
 #[must_use]
-pub fn installed_software_on_disk() -> Vec<String> {
-    install_dir().map_or_else(Vec::new, |dir| installed_software_in(&dir))
+pub fn installed_software_on_disk(app_dir: &Path) -> Vec<String> {
+    installed_software_in(&install_dir_in(app_dir))
 }
 
 fn installed_software_in(dir: &Path) -> Vec<String> {
@@ -1219,7 +1218,7 @@ pub async fn install_from_catalog(
     if !crate::plugin_discovery::is_allowed_plugin_id(name) {
         bail!("'{name}' is not a valid plugin name");
     }
-    let entry = find_catalog_entry(catalog_resolved().await, name, true).with_context(|| {
+    let entry = find_catalog_entry(catalog_resolved(ctx).await, name, true).with_context(|| {
         format!("plugin '{name}' not found in the catalog (see `plugin.list` for known plugins)")
     })?;
     if !crate::plugin_discovery::is_allowed_plugin_id(&entry.target_software) {
@@ -1517,7 +1516,7 @@ const fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
     description = "[MUTATES STATE] Update ONE installed plugin to the newest release (or a pinned `--version`). DRY RUN by default — resolves installed→target and reports whether an update is available without touching disk; pass `--execute` to install. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses.",
 )]
 async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {
-    let entry = find_catalog_entry(catalog_resolved().await, &args.name, false);
+    let entry = find_catalog_entry(catalog_resolved(ctx).await, &args.name, false);
 
     // Installed version from the live/on-disk registry join (same source as
     // `plugin.list`). `None` when the plugin isn't installed on this host.
@@ -1678,9 +1677,9 @@ pub struct PluginServeAssetOutput {
 )]
 async fn plugin_serve_asset(
     args: PluginServeAssetArgs,
-    _ctx: &ToolCtx,
+    ctx: &ToolCtx,
 ) -> Result<PluginServeAssetOutput> {
-    let repo_url = catalog_repo_url(&catalog_resolved().await, &args.name)?;
+    let repo_url = catalog_repo_url(&catalog_resolved(ctx).await, &args.name)?;
     let fetched = crate::plugin_fetch::fetch_for_target(
         crate::plugin_fetch::PluginSource {
             name: &args.name,
@@ -1958,7 +1957,7 @@ pub struct PluginFileFetchOutput {
 )]
 async fn plugin_file_fetch(
     args: PluginFileFetchArgs,
-    _ctx: &ToolCtx,
+    ctx: &ToolCtx,
 ) -> Result<PluginFileFetchOutput> {
     let name = args.name.trim();
     if name.is_empty() {
@@ -1968,7 +1967,7 @@ async fn plugin_file_fetch(
     if path.is_empty() {
         bail!("--path is required");
     }
-    let repo_url = catalog_repo_url(&catalog_resolved().await, name)?;
+    let repo_url = catalog_repo_url(&catalog_resolved(ctx).await, name)?;
     let fetched = crate::plugin_fetch::fetch_file(&repo_url, path, args.ref_.as_deref()).await?;
     Ok(PluginFileFetchOutput {
         content: fetched.content,
@@ -2349,7 +2348,11 @@ mod tests {
     #[test]
     fn install_dir_derives_from_orca_home() {
         let tmp = tempfile::TempDir::new().unwrap();
-        assert_eq!(install_dir_in(tmp.path()), tmp.path().join("plugins"));
+        let ctx = guard_ctx(&tmp);
+        assert_eq!(
+            install_dir_in(&ctx.config.app_dir),
+            tmp.path().join("plugins")
+        );
     }
 
     #[test]
@@ -2566,10 +2569,11 @@ mod tests {
     // ── async guard branches (no side effects reached) ────────────────────────
 
     fn guard_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
-        ToolCtx::new(Arc::new(contract::config::Config {
-            db_path: tmp.path().join("orca.db"),
-            ..contract::config::Config::under(tmp.path())
-        }))
+        let mut ctx = ToolCtx::new(Arc::new(
+            contract::config::Config::under(tmp.path()).with_db_path(tmp.path().join("orca.db")),
+        ));
+        ctx.register_service(PluginCatalog::default());
+        ctx
     }
 
     #[tokio::test]
@@ -2783,13 +2787,15 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
         make_executable(&path).unwrap();
 
-        let out = plugin_uninstall(
-            PluginUninstallArgs {
-                action: PluginDeleteAction::Uninstall,
-                name: "ghostplugin".to_owned(),
-            },
-            &ctx,
-        )
+        let out = db::with_thread_db_path(&ctx.config.db_path, || {
+            plugin_uninstall(
+                PluginUninstallArgs {
+                    action: PluginDeleteAction::Uninstall,
+                    name: "ghostplugin".to_owned(),
+                },
+                &ctx,
+            )
+        })
         .unwrap();
         assert_eq!(out.software, "ghostplugin");
         assert!(out.removed_from_disk);
@@ -2810,13 +2816,15 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
         make_executable(&path).unwrap();
 
-        let out = plugin_uninstall(
-            PluginUninstallArgs {
-                action: PluginDeleteAction::Uninstall,
-                name: "  trimme  ".to_owned(),
-            },
-            &ctx,
-        )
+        let out = db::with_thread_db_path(&ctx.config.db_path, || {
+            plugin_uninstall(
+                PluginUninstallArgs {
+                    action: PluginDeleteAction::Uninstall,
+                    name: "  trimme  ".to_owned(),
+                },
+                &ctx,
+            )
+        })
         .unwrap();
         assert_eq!(out.software, "trimme");
         assert!(out.removed_from_disk);
@@ -3286,13 +3294,10 @@ mod tests {
 
     // ── catalog cache + async tool bodies (network-free via seeded cache) ──────
     //
-    // `catalog_resolved` reads a fresh in-process cache before org discovery, so
-    // seeding it lets us exercise `plugin.list`/`plugin.detail`/`install_from_catalog`
-    // deterministically offline. All serialized under `env` since they also drive
-    // ORCA_HOME and share the process-global catalog cache.
 
-    fn seed_catalog(entries: Vec<CatalogEntry>) {
-        *catalog_cache().lock().unwrap() = Some((std::time::Instant::now() + CATALOG_TTL, entries));
+    fn seed_catalog(ctx: &ToolCtx, entries: Vec<CatalogEntry>) {
+        *PluginCatalog::for_ctx(ctx).slot() =
+            Some((std::time::Instant::now() + CATALOG_TTL, entries));
     }
 
     #[tokio::test]
@@ -3333,7 +3338,7 @@ mod tests {
     async fn install_from_catalog_refuses_name_matching_undotted_secret() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![entry("collide-xyz", "available")]);
+        seed_catalog(&ctx, vec![entry("collide-xyz", "available")]);
         let dbf = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(dbf.path().to_path_buf(), async move {
             db::open_default()
@@ -3404,7 +3409,7 @@ mod tests {
     async fn serve_asset_ignores_a_caller_supplied_repo() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![entry("sonarr", "available")]);
+        seed_catalog(&ctx, vec![entry("sonarr", "available")]);
         let Err(err) = plugin_serve_asset(
             PluginServeAssetArgs {
                 name: "evil".into(),
@@ -3428,8 +3433,10 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_resolved_returns_fresh_cache_without_network() {
-        seed_catalog(vec![entry("cached-only-xyz", "available")]);
-        let got = catalog_resolved().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = guard_ctx(&tmp);
+        seed_catalog(&ctx, vec![entry("cached-only-xyz", "available")]);
+        let got = catalog_resolved(&ctx).await;
         assert!(
             got.iter().any(|e| e.name == "cached-only-xyz"),
             "cache-hit path must return the seeded catalog verbatim"
@@ -3440,10 +3447,10 @@ mod tests {
     async fn plugin_list_projects_cached_catalog_to_rows() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![
-            entry("alpha", "available"),
-            entry("beta", "unreleased"),
-        ]);
+        seed_catalog(
+            &ctx,
+            vec![entry("alpha", "available"), entry("beta", "unreleased")],
+        );
 
         let out = plugin_list(PluginListArgs::default(), &ctx).await.unwrap();
         let names: Vec<&str> = out.plugins.iter().map(|r| r.name.as_str()).collect();
@@ -3462,7 +3469,7 @@ mod tests {
     async fn plugin_detail_finds_cached_entry() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![entry("gamma", "planned")]);
+        seed_catalog(&ctx, vec![entry("gamma", "planned")]);
 
         let d = plugin_detail(
             PluginDetailArgs {
@@ -3483,7 +3490,7 @@ mod tests {
     async fn plugin_detail_errors_for_unknown_name() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![entry("gamma", "planned")]);
+        seed_catalog(&ctx, vec![entry("gamma", "planned")]);
 
         let err = plugin_detail(
             PluginDetailArgs {
@@ -3503,7 +3510,7 @@ mod tests {
     async fn install_by_name_invalid_name_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![entry("known", "available")]);
+        seed_catalog(&ctx, vec![entry("known", "available")]);
 
         let err = plugin_install(
             PluginInstallArgs {
@@ -3532,7 +3539,7 @@ mod tests {
         // the error naming the fetch of that repo, not a curated status gate.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![entry("wip", "unreleased")]);
+        seed_catalog(&ctx, vec![entry("wip", "unreleased")]);
 
         let err = plugin_install(
             PluginInstallArgs {
@@ -3570,7 +3577,7 @@ mod tests {
         // resolves the real release and fails only because "wip" publishes none.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![entry("wip", "unreleased")]);
+        seed_catalog(&ctx, vec![entry("wip", "unreleased")]);
 
         let err = plugin_update(
             PluginUpdateArgs {
@@ -3601,7 +3608,7 @@ mod tests {
         // resolve. `plugin.update` must skip cleanly rather than 404 or error out.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![entry("known", "available")]);
+        seed_catalog(&ctx, vec![entry("known", "available")]);
 
         let out = plugin_update(
             PluginUpdateArgs {
@@ -3632,7 +3639,7 @@ mod tests {
         // proven by the error naming the resolve of that repo, not a skip note.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![entry("released-xyz", "available")]);
+        seed_catalog(&ctx, vec![entry("released-xyz", "available")]);
 
         let err = plugin_update(
             PluginUpdateArgs {
@@ -3861,13 +3868,16 @@ mod tests {
     async fn install_by_name_matches_on_target_software_alias() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        seed_catalog(vec![CatalogEntry {
-            name: "friendly".to_owned(),
-            target_software: "svc-daemon".to_owned(),
-            repo_url: "https://github.com/argyle-labs/svc-daemon".to_owned(),
-            docs_url: "https://github.com/argyle-labs/svc-daemon#readme".to_owned(),
-            status: "planned".to_owned(),
-        }]);
+        seed_catalog(
+            &ctx,
+            vec![CatalogEntry {
+                name: "friendly".to_owned(),
+                target_software: "svc-daemon".to_owned(),
+                repo_url: "https://github.com/argyle-labs/svc-daemon".to_owned(),
+                docs_url: "https://github.com/argyle-labs/svc-daemon#readme".to_owned(),
+                status: "planned".to_owned(),
+            }],
+        );
 
         let err = plugin_install(
             PluginInstallArgs {

@@ -14,7 +14,12 @@ use std::path::PathBuf;
 /// Returns None only if both `ORCA_HOME` and `HOME` are unset (CI sandboxes).
 #[must_use]
 pub fn pin_path() -> Option<PathBuf> {
-    Some(pin_path_in(&files::ops::orca_home()?))
+    pin_path_for(&utils::home::HomeEnv::from_process())
+}
+
+#[must_use]
+pub fn pin_path_for(home: &utils::home::HomeEnv) -> Option<PathBuf> {
+    Some(pin_path_in(&home.orca_home()?))
 }
 
 #[must_use]
@@ -110,7 +115,12 @@ impl Channel {
 /// Returns None only if both `ORCA_HOME` and `HOME` are unset (CI sandboxes).
 #[must_use]
 pub fn channel_marker_path() -> Option<PathBuf> {
-    Some(channel_marker_path_in(&files::ops::orca_home()?))
+    channel_marker_path_for(&utils::home::HomeEnv::from_process())
+}
+
+#[must_use]
+pub fn channel_marker_path_for(home: &utils::home::HomeEnv) -> Option<PathBuf> {
+    Some(channel_marker_path_in(&home.orca_home()?))
 }
 
 #[must_use]
@@ -370,15 +380,29 @@ mod tests {
     #[test]
     fn pin_path_uses_orca_home() {
         let dir = isolated_orca_home();
-        let p = pin_path_in(dir.path());
-        assert_eq!(p, dir.path().join("version-pin"));
+        let home = utils::home::HomeEnv {
+            orca_home: Some(dir.path().to_path_buf()),
+            home: None,
+        };
+        assert_eq!(pin_path_for(&home), Some(dir.path().join("version-pin")));
+        assert_eq!(pin_path_for(&utils::home::HomeEnv::default()), None);
     }
 
     #[test]
     fn channel_marker_path_uses_orca_home() {
         let dir = isolated_orca_home();
-        let p = channel_marker_path_in(dir.path());
-        assert_eq!(p, dir.path().join("channel"));
+        let home = utils::home::HomeEnv {
+            orca_home: Some(dir.path().to_path_buf()),
+            home: None,
+        };
+        assert_eq!(
+            channel_marker_path_for(&home),
+            Some(dir.path().join("channel"))
+        );
+        assert_eq!(
+            channel_marker_path_for(&utils::home::HomeEnv::default()),
+            None
+        );
     }
 
     // ── is_newer_full ─────────────────────────────────────────────────────────

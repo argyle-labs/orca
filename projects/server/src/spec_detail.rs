@@ -47,7 +47,7 @@ pub enum SpecDetailOutput {
     verb = "detail",
     description = "Detail for a spec surface. `format=openapi` (default) dumps orca's own OpenAPI JSON document (used by build pipelines that don't want to spin up the HTTP server); `format=graphql` parses a registered `<repo>.graphql` SDL into a structured types/queries/mutations view."
 )]
-fn spec_detail(args: SpecDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SpecDetailOutput> {
+fn spec_detail(args: SpecDetailArgs, ctx: &contract::ToolCtx) -> anyhow::Result<SpecDetailOutput> {
     match args.format {
         SpecDetailFormat::Openapi => {
             let spec = crate::serve::openapi::orca_spec_json();
@@ -59,7 +59,10 @@ fn spec_detail(args: SpecDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
             let repo = args
                 .repo
                 .ok_or_else(|| anyhow::anyhow!("`repo` is required for format=graphql"))?;
-            Ok(SpecDetailOutput::Graphql(spec::graphql_detail(&repo)?))
+            Ok(SpecDetailOutput::Graphql(spec::graphql_detail(
+                &spec::SpecsDir::for_ctx(ctx),
+                &repo,
+            )?))
         }
     }
 }

@@ -291,11 +291,12 @@ fn router_with_csp_config(env: &common::IsolatedEnv, json: &str) -> anyhow::Resu
         "test",
     )?;
     drop(conn);
+    let config = contract::config::Config::under(&env.home).with_db_path(path.clone());
     Ok(orca::serve::build_router_with(
         false,
         &path,
-        db::startup::shared_config(),
-        &env.home.join("specs"),
+        std::sync::Arc::new(config),
+        &env.specs_dir(),
     ))
 }
 

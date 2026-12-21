@@ -152,11 +152,11 @@ const fn should_install_baseline(present: bool) -> bool {
 /// Is the baseline plugin already present — either live-loaded or on disk (so a
 /// host that has it installed-but-not-yet-loaded still counts)? Cheap: an
 /// in-memory registry scan plus a directory read, no network.
-fn baseline_plugin_present(name: &str) -> bool {
+fn baseline_plugin_present(name: &str, app_dir: &std::path::Path) -> bool {
     plugin_loader::loaded_plugins()
         .iter()
         .any(|p| p.software == name)
-        || system_plugins::plugin_manager::installed_software_on_disk()
+        || system_plugins::plugin_manager::installed_software_on_disk(app_dir)
             .iter()
             .any(|s| s == name)
 }
@@ -167,16 +167,17 @@ fn baseline_plugin_present(name: &str) -> bool {
 /// logged and swallowed so the maintenance loop never wedges; the next tick
 /// retries while the plugin is still absent.
 async fn baseline_plugin_tick() -> anyhow::Result<()> {
-    if !should_install_baseline(baseline_plugin_present(BASELINE_PLUGIN_NAME)) {
-        return Ok(());
-    }
-    let ctx = match db::startup::shared_config() {
-        Ok(cfg) => contract::ToolCtx::new(cfg),
+    let cfg = match db::startup::shared_config() {
+        Ok(cfg) => cfg,
         Err(e) => {
             tracing::warn!("[maintenance] baseline plugin: config load failed: {e:#}");
             return Ok(());
         }
     };
+    if !should_install_baseline(baseline_plugin_present(BASELINE_PLUGIN_NAME, &cfg.app_dir)) {
+        return Ok(());
+    }
+    let ctx = contract::ToolCtx::new(cfg);
     match system_plugins::plugin_manager::install_from_catalog(
         system_plugins::plugin_manager::CatalogInstall {
             name: BASELINE_PLUGIN_NAME,

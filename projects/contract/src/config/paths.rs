@@ -45,7 +45,12 @@ use utils::home::{is_cargo_test_binary, test_sandbox_home};
 
 /// Like [`orca_home`] but errors (with context) when no home can be resolved.
 pub fn state_dir() -> Result<PathBuf> {
-    orca_home().context("no $ORCA_HOME and no $HOME to resolve orca state dir")
+    state_dir_for(&HomeEnv::from_process())
+}
+
+pub fn state_dir_for(home: &HomeEnv) -> Result<PathBuf> {
+    home.orca_home()
+        .context("no $ORCA_HOME and no $HOME to resolve orca state dir")
 }
 
 /// The orca DB file path: `$ORCA_DB_PATH` if set, else `<state_dir>/orca.db`.
@@ -63,15 +68,16 @@ pub fn db_path_from(explicit: Option<PathBuf>, home: &HomeEnv) -> Result<PathBuf
     {
         return Ok(p);
     }
-    let state = home
-        .orca_home()
-        .context("no $ORCA_HOME and no $HOME to resolve orca state dir")?;
-    Ok(state.join(consts::APP_DB_FILE))
+    Ok(state_dir_for(home)?.join(consts::APP_DB_FILE))
 }
 
 /// PKI material dir: `<state_dir>/pki`.
 pub fn pki_dir() -> Result<PathBuf> {
-    Ok(state_dir()?.join(consts::APP_PKI_DIR))
+    pki_dir_for(&HomeEnv::from_process())
+}
+
+pub fn pki_dir_for(home: &HomeEnv) -> Result<PathBuf> {
+    Ok(state_dir_for(home)?.join(consts::APP_PKI_DIR))
 }
 
 /// Memory root: `<state_dir>/memory`.
@@ -107,6 +113,7 @@ mod tests {
             db_path_from(None, &env).unwrap(),
             orca.join(consts::APP_DB_FILE)
         );
+        assert_eq!(pki_dir_for(&env).unwrap(), orca.join(consts::APP_PKI_DIR));
 
         let dbp = orca.join("custom").join("x.db");
         assert_eq!(db_path_from(Some(dbp.clone()), &env).unwrap(), dbp);

@@ -276,15 +276,11 @@ fn validate_repo(repo: &str) -> bool {
 
 /// Parse a local `<repo>.graphql` SDL into a structured
 /// types/queries/mutations view. Backs `spec.detail{format=graphql}`.
-pub fn graphql_detail(repo: &str) -> Result<GraphQlInfoData> {
-    graphql_detail_in(&registry::specs_dir(), repo)
-}
-
-pub fn graphql_detail_in(specs_dir: &std::path::Path, repo: &str) -> Result<GraphQlInfoData> {
+pub fn graphql_detail(specs_dir: &SpecsDir, repo: &str) -> Result<GraphQlInfoData> {
     if !validate_repo(repo) {
         return Err(anyhow!("invalid repo name"));
     }
-    let path = specs_dir.join(format!("{repo}.graphql"));
+    let path = specs_dir.0.join(format!("{repo}.graphql"));
     let sdl = std::fs::read_to_string(&path)
         .with_context(|| format!("no GraphQL schema for '{repo}'"))?;
     let info = graphql::introspection::parse_graphql_sdl(repo, &sdl)?;
@@ -864,34 +860,28 @@ mod tests {
 
     #[test]
     fn graphql_detail_rejects_invalid_repo() {
-        let err = graphql_detail("../etc/passwd")
+        let err = graphql_detail(&SpecsDir(std::env::temp_dir()), "../etc/passwd")
             .expect_err("invalid repo must error")
             .to_string();
         assert!(err.contains("invalid repo name"), "{err}");
     }
 
-    fn temp_specs_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "orca-spec-test-{tag}-{}-{:?}",
+    fn temp_path(kind: &str, tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "orca-spec-{kind}-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+            utils::id::new()
+        ))
+    }
+
+    fn temp_specs_dir(tag: &str) -> std::path::PathBuf {
+        let dir = temp_path("test", tag);
         std::fs::create_dir_all(&dir).expect("mkdir temp specs dir");
         dir
     }
 
     fn temp_db(tag: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "orca-spec-db-{tag}-{}-{:?}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
+        temp_path("db", tag).with_extension("db")
     }
 
     struct ThreadDb;
@@ -918,7 +908,7 @@ mod tests {
     #[test]
     fn graphql_detail_missing_file_errors_with_repo_name() {
         let dir = temp_specs_dir("missing");
-        let err = graphql_detail_in(&dir, "nope")
+        let err = graphql_detail(&SpecsDir(dir), "nope")
             .expect_err("missing schema must error")
             .to_string();
         assert!(err.contains("no GraphQL schema for 'nope'"), "{err}");
@@ -936,7 +926,7 @@ enum Color { RED GREEN }
 ";
         std::fs::write(dir.join("myrepo.graphql"), sdl).expect("write sdl");
 
-        let info = graphql_detail_in(&dir, "myrepo").expect("parse ok");
+        let info = graphql_detail(&SpecsDir(dir), "myrepo").expect("parse ok");
         assert_eq!(info.repo, "myrepo");
         assert_eq!(info.queries.len(), 1);
         assert_eq!(info.queries[0].name, "shop");

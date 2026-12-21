@@ -1966,6 +1966,7 @@ mod tests {
         });
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn a_refused_caller_token_does_not_spend_its_nonce() {
         with_role_gate_fixture("admin", |conn, mint, _| {
@@ -2004,6 +2005,7 @@ mod tests {
             .to_owned()
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn every_authorization_refusal_looks_the_same_to_the_peer() {
         with_role_gate_fixture("admin", |conn, mint, proof_for| {
@@ -2061,6 +2063,7 @@ mod tests {
         )
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn a_remote_admin_safe_tool_runs_as_admin_without_a_ca_proof() {
         with_role_gate_fixture("admin", |conn, mint, _| {
@@ -2074,6 +2077,7 @@ mod tests {
         });
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn an_admin_token_for_a_member_row_is_refused_a_remote_admin_safe_tool() {
         with_role_gate_fixture("member", |conn, mint, _| {
@@ -2110,26 +2114,31 @@ mod tests {
         });
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn a_remote_system_update_is_refused_without_a_ca_proof() {
         assert_custody_refused_without_a_ca_proof("system.update", "admin");
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn a_remote_plugin_update_is_refused_without_a_ca_proof() {
         assert_custody_refused_without_a_ca_proof("plugin.update", "admin");
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn a_cross_machine_secret_read_is_refused_without_a_ca_proof() {
         assert_custody_refused_without_a_ca_proof("secrets.detail", "admin");
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn schedule_create_run_is_refused_without_a_ca_proof() {
         assert_custody_refused_without_a_ca_proof("schedule.create", "admin");
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn real_deploy_and_container_tools_are_refused_without_a_ca_proof() {
         for tool in [
@@ -2142,6 +2151,7 @@ mod tests {
         }
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn suffix_variants_of_install_verbs_are_refused_without_a_ca_proof() {
         for tool in [
@@ -2154,6 +2164,7 @@ mod tests {
         }
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn an_unmarked_plugin_tool_with_a_user_role_is_refused_without_a_ca_proof() {
         const TOOL: &str = "listener_test_plugin.user_tool";
@@ -2168,6 +2179,7 @@ mod tests {
         dispatch::tool_roles::remove_plugin_tools([TOOL]);
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn a_plugin_marked_remote_admin_runs_without_a_ca_proof() {
         const TOOL: &str = "listener_test_plugin.safe_tool";
@@ -3628,6 +3640,7 @@ mod tests {
         });
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn a_replicate_export_is_bound_to_the_requester_and_its_nonce() {
         with_db(async {

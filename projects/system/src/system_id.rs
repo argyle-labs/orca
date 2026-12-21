@@ -452,7 +452,9 @@ mod tests {
 
     fn files_left_in_an_empty_home(f: impl FnOnce()) -> Vec<std::ffi::OsString> {
         let home = tempfile::tempdir().expect("tempdir");
+        let opens = db::opens_on_this_thread();
         db::with_thread_db_path(&home.path().join("orca.db"), f);
+        assert_eq!(db::opens_on_this_thread(), opens, "a database was opened");
         let entries: Vec<_> = std::fs::read_dir(home.path())
             .expect("read home")
             .map(|e| e.expect("entry").file_name())

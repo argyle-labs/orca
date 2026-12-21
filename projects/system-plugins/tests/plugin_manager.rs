@@ -129,9 +129,7 @@ fn the_startup_scan_reloads_an_installed_plugin(home: &Path) -> anyhow::Result<(
     let removed = plugin_loader::unload_plugin("jellyfin");
     ensure!(removed == 1, "jellyfin should have been loaded");
     ensure!(!plugin_loader::is_loaded("jellyfin"));
-    let (loaded, _) = system_plugins::plugin_manager::scan_and_load_in(
-        &system_plugins::plugin_manager::install_dir_in(home),
-    );
+    let (loaded, _) = system_plugins::plugin_manager::scan_and_load(home);
     ensure!(
         loaded.contains(&"jellyfin".to_owned()),
         "startup scan must reload the installed plugin"

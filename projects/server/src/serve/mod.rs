@@ -984,7 +984,10 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // executable. Each plugin handshakes independently; a failed one is logged
     // and skipped, never fatal. It runs inline before serving begins — loaded
     // plugin tools are then routable the moment the listener binds.
-    let (loaded, failed) = system_plugins::plugin_manager::scan_and_load();
+    let (loaded, failed) = db::startup::shared_config().map_or_else(
+        |_| (Vec::new(), Vec::new()),
+        |cfg| system_plugins::plugin_manager::scan_and_load(&cfg.app_dir),
+    );
     if !loaded.is_empty() || !failed.is_empty() {
         tracing::info!(
             loaded = ?loaded,
@@ -1880,7 +1883,7 @@ async fn systems_ws(mut socket: axum::extract::ws::WebSocket, ctx: contract::Too
 
 /// Build the axum `Router` — exposed so integration tests can call it directly.
 pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
-    build_router_with(
+    assemble_router(
         dev,
         db_path,
         db::startup::shared_config(),
@@ -1891,11 +1894,18 @@ pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
 pub fn build_router_with(
     dev: bool,
     db_path: &std::path::Path,
+    config: Arc<contract::config::Config>,
+    specs_dir: &std::path::Path,
+) -> Router {
+    assemble_router(dev, db_path, Ok(config), specs_dir)
+}
+
+fn assemble_router(
+    dev: bool,
+    db_path: &std::path::Path,
     config: anyhow::Result<Arc<contract::config::Config>>,
     specs_dir: &std::path::Path,
 ) -> Router {
-    use std::sync::Arc;
-
     // Ensures reqwest (rustls-no-provider) has a crypto provider; idempotent.
     ::model::ensure_crypto_provider();
 
@@ -2129,14 +2139,15 @@ mod tests {
 
     use super::*;
 
-    fn test_router(dev: bool) -> Router {
-        let specs = std::env::temp_dir().join(format!("orca-router-specs-{}", std::process::id()));
-        build_router_with(
+    fn test_router(dev: bool) -> (Router, tempfile::TempDir) {
+        let specs = tempfile::tempdir().unwrap();
+        let router = assemble_router(
             dev,
             std::path::Path::new("/nonexistent/orca.db"),
             db::startup::shared_config(),
-            &specs,
-        )
+            specs.path(),
+        );
+        (router, specs)
     }
 
     // ── M1 guard ──────────────────────────────────────────────────────────────
@@ -2587,7 +2598,7 @@ mod tests {
         let db_path = scratch_db_path("router-health");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = test_router(false);
+            let (router, _specs) = test_router(false);
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/api/health")
@@ -2611,7 +2622,7 @@ mod tests {
         let db_path = scratch_db_path("router-noauth");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = test_router(false);
+            let (router, _specs) = test_router(false);
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/api/mcp/catalog")
@@ -2632,7 +2643,7 @@ mod tests {
         let db_path = scratch_db_path("router-static");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = test_router(false);
+            let (router, _specs) = test_router(false);
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/definitely/not/a/route")
@@ -2659,7 +2670,7 @@ mod tests {
         let db_path = scratch_db_path("router-dev-health");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = test_router(true);
+            let (router, _specs) = test_router(true);
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/api/health")

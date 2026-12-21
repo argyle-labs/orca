@@ -38,14 +38,6 @@ pub struct DaemonState {
     pub started_at: Timestamp,
 }
 
-/// Canonical path for the daemon state file: `<state_dir>/state.json`.
-/// Resolves the orca state dir (honors `$ORCA_HOME`, else `$HOME/.orca`).
-///
-/// NOTE: this is inlined rather than delegating to `contract::config::orca_home()`
-/// so `utils` carries ZERO dependency on `contract` — that keeps `utils` a true
-/// dependency-free leaf, which is what lets `contract`/`db`/`mesh` and light plugins
-/// all share `utils::route::Route`. Keep this in sync with
-/// `contract::config::paths::orca_home` (`$ORCA_HOME` || `$HOME/.orca`).
 #[must_use]
 pub fn state_path_in(home: &Path) -> PathBuf {
     home.join("state.json")

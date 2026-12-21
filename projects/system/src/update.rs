@@ -700,17 +700,18 @@ fn write_pending_restart_marker_in(home: &std::path::Path, target: &str) {
 
 #[must_use]
 pub fn is_dev() -> bool {
-    is_dev_from(utils::env_flag::is_set("ORCA_DEV"), || {
+    is_dev_from(utils::env::var_os, utils::build_info::version(), || {
         utils::state::read().ok().flatten().map(|s| s.mode)
     })
 }
 
 fn is_dev_from(
-    dev_flag: bool,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    version: &str,
     daemon_mode: impl FnOnce() -> Option<utils::state::DaemonMode>,
 ) -> bool {
-    dev_flag
-        || utils::build_info::version().contains("-dev")
+    utils::env_flag::is_truthy(var("ORCA_DEV").as_deref())
+        || version.contains("-dev")
         || daemon_mode() == Some(utils::state::DaemonMode::Dev)
 }
 
@@ -2162,30 +2163,31 @@ mod tests {
     // ── is_dev: env-flag branch ───────────────────────────────────────────────
 
     #[test]
-    fn is_dev_true_when_orca_dev_env_set() {
-        let flag = |v: &str| utils::env_flag::is_truthy(Some(std::ffi::OsStr::new(v)));
-        assert!(
-            is_dev_from(flag("1"), || None),
-            "ORCA_DEV=1 must force dev state"
-        );
-        assert!(
-            is_dev_from(flag("true"), || None),
-            "ORCA_DEV=true must force dev state"
-        );
-    }
-
-    #[test]
-    fn is_dev_env_flag_ignores_disabled_values() {
-        // "0" / "false" / empty do NOT set the env flag; the result then falls
-        // through to the compiled-version / daemon-mode signals, which we don't
-        // assert on here — we only assert the env branch itself is disabled by
-        // confirming these values are not what forces `true` (the dev-build
-        // suffix of a test binary may still make is_dev() true, so only check
-        // that the parse treats them as "off" via a direct re-derivation).
-        for v in ["0", "false", "FALSE", ""] {
-            let on = utils::env_flag::is_truthy(Some(std::ffi::OsStr::new(v)));
-            assert!(!on, "value {v:?} must be treated as disabled");
+    fn is_dev_reads_the_orca_dev_flag() {
+        let with = |key: &'static str, value: &'static str| {
+            move |name: &str| (name == key).then(|| value.into())
+        };
+        let release = "1.2.3";
+        assert!(is_dev_from(with("ORCA_DEV", "1"), release, || None));
+        assert!(is_dev_from(with("ORCA_DEV", "true"), release, || None));
+        for off in ["0", "false", "FALSE", ""] {
+            assert!(
+                !is_dev_from(with("ORCA_DEV", off), release, || None),
+                "ORCA_DEV={off:?} must not force dev"
+            );
         }
+        assert!(!is_dev_from(with("ORCA_DEVX", "1"), release, || None));
+        assert!(is_dev_from(|_| None, "1.2.3-dev+local", || None));
+        assert!(is_dev_from(
+            |_| None,
+            release,
+            || { Some(utils::state::DaemonMode::Dev) }
+        ));
+        assert!(!is_dev_from(
+            |_| None,
+            release,
+            || { Some(utils::state::DaemonMode::Daemon) }
+        ));
     }
 
     // ── current_binary_path ───────────────────────────────────────────────────

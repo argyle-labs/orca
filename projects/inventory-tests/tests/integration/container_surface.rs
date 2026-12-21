@@ -53,10 +53,8 @@ impl UnitProvider for Dockerman {
 #[tokio::test]
 async fn reconcile_actions_and_provider_verbs_share_one_container_surface() {
     let home = tempfile::tempdir().expect("tempdir");
-    let cfg = contract::config::Config {
-        db_path: home.path().join("orca.db"),
-        ..contract::config::Config::under(home.path())
-    };
+    let cfg =
+        contract::config::Config::under(home.path()).with_db_path(home.path().join("orca.db"));
     db::with_db_path(cfg.db_path.clone(), async move {
         contract::unit::register_provider(Arc::new(Dockerman));
 

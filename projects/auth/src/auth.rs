@@ -674,7 +674,8 @@ async fn browser_login_flow(daemon: &tool_registry::cli::DaemonEndpoint) -> anyh
         );
     }
 
-    let session_path = files::ops::orca_home()
+    let session_path = daemon
+        .state_dir()
         .map(|d| d.join("session"))
         .ok_or_else(|| anyhow::anyhow!("no ORCA_HOME/HOME — cannot persist session"))?;
     let prior = std::fs::read_to_string(&session_path)

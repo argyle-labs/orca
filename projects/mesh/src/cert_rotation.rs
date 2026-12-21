@@ -603,24 +603,12 @@ mod tests {
 
     const TEST_CN: &str = "24647a14a251e863cdf8dcee692f2915";
 
-    // `tick()` reads `pki_dir()`, which is derived from the process-global
-    /// Run `body` with HOME repointed at `dir` and restored afterwards. `body` gets
-    /// a live current-thread runtime handle so `tick()` executes while HOME (hence
-    /// `pki_dir()`) points at the temp dir.
-    fn with_home<T>(_dir: &std::path::Path, body: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
-        let _guard = system::test_env::fresh_home();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        body(&rt)
-    }
+    use crate::fresh_home::with_fresh_home;
 
     #[serial_test::serial(env)]
     #[test]
     fn tick_is_noop_for_non_member_host() {
-        let dir = tempfile::tempdir().unwrap();
-        with_home(dir.path(), |rt| {
+        with_fresh_home(|rt| {
             let pki = pki_dir();
             assert!(!utils::pki::mesh_server_cert_path(&pki).exists());
             rt.block_on(tick()).unwrap();
@@ -632,8 +620,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn tick_leaves_fresh_certs_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        with_home(dir.path(), |rt| {
+        with_fresh_home(|rt| {
             let pki = pki_dir();
             utils::pki::init_mesh_ca(&pki, TEST_CN).unwrap();
             let before_server =
@@ -654,7 +641,7 @@ mod tests {
     #[test]
     fn tick_reissues_corrupt_leaves_via_local_ca() {
         let dir = tempfile::tempdir().unwrap();
-        with_home(dir.path(), |rt| {
+        with_fresh_home(|rt| {
             system::host_identity::init(dir.path()).unwrap();
             let pki = pki_dir();
             utils::pki::init_mesh_ca(&pki, TEST_CN).unwrap();
@@ -674,15 +661,7 @@ mod tests {
         });
     }
 
-    // Run `body` with both HOME (→ pki_dir) and an ephemeral DB pointed at temp
-    // locations, on a current-thread runtime. `db::with_db_path` uses a
-    // task-local override that survives on the single-threaded executor.
-    fn with_home_db<T>(dir: &std::path::Path, body: impl Future<Output = T>) -> T {
-        with_home(dir, |rt| {
-            let db_path = dir.join("orca-test.db");
-            rt.block_on(db::with_db_path(db_path, body))
-        })
-    }
+    use crate::fresh_home::with_fresh_home_db as with_home_db;
 
     #[test]
     #[serial_test::serial(env)]
@@ -1384,6 +1363,7 @@ mod tests {
         })
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn mtls_refused_then_bootstrap_refresh_installs_certs_from_the_signer() {
         let out = mtls_refused_then_bootstrap(None, 0);
@@ -1391,6 +1371,7 @@ mod tests {
         assert_ne!(out.client, out.rogue_client);
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn a_refresh_with_a_clock_five_minutes_off_still_refreshes() {
         for offset in [-300, 300] {
@@ -1400,6 +1381,7 @@ mod tests {
         }
     }
 
+    #[serial_test::serial(env)]
     #[test]
     fn mtls_refused_then_bootstrap_refresh_for_another_signer_is_refused() {
         let out = mtls_refused_then_bootstrap(Some(&utils::id::new()), 0);
