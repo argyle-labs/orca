@@ -3,7 +3,7 @@
     reason = "untyped JSON at the plugin invoke boundary"
 )]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -142,7 +142,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TemplateKindProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn TemplateKindProvider>) {
-    let mut g = GLOBAL.write().expect("template_kind registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -154,12 +154,12 @@ pub fn register_provider(provider: Arc<dyn TemplateKindProvider>) {
 pub fn providers() -> Vec<Arc<dyn TemplateKindProvider>> {
     GLOBAL
         .read()
-        .expect("template_kind registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("template_kind registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()

@@ -1,9 +1,13 @@
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "api-surface args and upstream responses are free-form JSON"
+)]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result, anyhow, bail};
+use contract::invocation_scope::{VerbGate, VerbGates};
 use contract::{CallerIdentity, ToolCtx};
 use openapi::surface::{ApiOp, ApiSurface, EndpointBinding, SurfaceKind};
 use plugin_abi::{DbOp, DbRow, DbValue, SecretOp, ToolRole};
@@ -20,7 +24,7 @@ type Registry = BTreeMap<String, BTreeMap<String, Arc<ApiSurface>>>;
 
 static SURFACES: RwLock<Registry> = RwLock::new(BTreeMap::new());
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub method: String,
@@ -31,7 +35,7 @@ pub struct Plan {
     pub route: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "mode", content = "result", rename_all = "camelCase")]
 pub enum Outcome {
     Plan(Plan),
@@ -74,13 +78,10 @@ impl std::error::Error for Forbidden {}
 #[derive(Debug, Clone)]
 pub struct Invocation {
     caller: CallerIdentity,
-    dry_run: bool,
-    local: bool,
-    second_factor: bool,
+    gates: VerbGates,
     execute_confirmed: bool,
     reaches: Vec<String>,
     system: bool,
-    execute_gated: bool,
     call_chain: Vec<String>,
     tool_calls: Vec<String>,
     call_budget: Arc<std::sync::atomic::AtomicUsize>,
@@ -97,13 +98,13 @@ impl Invocation {
             .ok_or_else(|| anyhow!("api-surface calls require an authenticated caller"))?;
         Ok(Self {
             caller,
-            dry_run: ctx.dry_run(),
-            local: ctx.local_transport(),
-            second_factor: ctx.second_factor(),
+            gates: VerbGates::NONE
+                .dry_run(ctx.dry_run())
+                .local(ctx.local_transport())
+                .second_factor(ctx.second_factor()),
             execute_confirmed: false,
             reaches: Vec::new(),
             system: false,
-            execute_gated: false,
             call_chain: ctx.call_chain().to_vec(),
             tool_calls: Vec::new(),
             call_budget: match ctx.call_budget() {
@@ -111,7 +112,7 @@ impl Invocation {
                 None if !ctx.call_chain().is_empty() => {
                     Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX / 2))
                 }
-                None => Default::default(),
+                None => Arc::default(),
             },
             relay: contract::mesh_relay::RelayState::capture(ctx),
         })
@@ -126,16 +127,13 @@ impl Invocation {
                 role: SYSTEM_ROLE.into(),
                 can_mutate: false,
             },
-            dry_run: false,
-            local: false,
-            second_factor: false,
+            gates: VerbGates::NONE,
             execute_confirmed: false,
             reaches: Vec::new(),
             system: true,
-            execute_gated: false,
             call_chain: Vec::new(),
             tool_calls: Vec::new(),
-            call_budget: Default::default(),
+            call_budget: Arc::default(),
             relay: None,
         }
     }
@@ -152,7 +150,23 @@ impl Invocation {
 
     #[must_use]
     pub const fn child_may_execute(&self) -> bool {
-        self.execute_gated && self.execute_confirmed && !self.dry_run
+        self.execute_gated() && self.execute_confirmed && !self.dry_run()
+    }
+
+    const fn dry_run(&self) -> bool {
+        self.gates.has(VerbGate::DryRun)
+    }
+
+    const fn local(&self) -> bool {
+        self.gates.has(VerbGate::Local)
+    }
+
+    const fn second_factor(&self) -> bool {
+        self.gates.has(VerbGate::SecondFactor)
+    }
+
+    const fn execute_gated(&self) -> bool {
+        self.gates.has(VerbGate::ExecuteGated)
     }
 
     #[must_use]
@@ -190,12 +204,16 @@ impl Invocation {
         args: &Value,
     ) -> Self {
         self.reaches = outer_reaches.to_vec();
-        self.execute_gated = outer_execute_gated;
         let flag = |k: &str| args.get(k) == Some(&Value::Bool(true));
-        self.dry_run |= flag(contract::plan::DRY_RUN_FIELD);
+        let dry_run = self.dry_run() || flag(contract::plan::DRY_RUN_FIELD);
+        let second_factor = self.second_factor() && outer_role == "super-admin";
+        self.gates = self
+            .gates
+            .execute_gated(outer_execute_gated)
+            .dry_run(dry_run)
+            .second_factor(second_factor);
         self.execute_confirmed =
-            outer_execute_gated && !self.dry_run && flag(contract::plan::EXECUTE_FIELD);
-        self.second_factor &= outer_role == "super-admin";
+            outer_execute_gated && !dry_run && flag(contract::plan::EXECUTE_FIELD);
         self
     }
 
@@ -216,20 +234,22 @@ impl Invocation {
         } else {
             verb.caller().role.clone()
         };
+        let gates = VerbGates::NONE
+            .second_factor(verb.second_factor() && role == "super-admin")
+            .dry_run(verb.dry_run())
+            .local(verb.local())
+            .execute_gated(verb.execute_gated());
         let inv = Self {
-            second_factor: verb.second_factor() && role == "super-admin",
+            gates,
             caller: CallerIdentity {
                 user_id: verb.caller().user_id.clone(),
                 username: verb.caller().username.clone(),
                 role,
                 can_mutate: verb.caller().can_mutate,
             },
-            dry_run: verb.dry_run(),
-            local: verb.local(),
             execute_confirmed: verb.execute_gated() && !verb.dry_run(),
             reaches: Vec::new(),
             system: false,
-            execute_gated: verb.execute_gated(),
             call_chain: verb.call_chain().to_vec(),
             tool_calls: Vec::new(),
             call_budget: match verb.call_budget() {
@@ -237,7 +257,7 @@ impl Invocation {
                 None if !verb.call_chain().is_empty() => {
                     Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX / 2))
                 }
-                None => Default::default(),
+                None => Arc::default(),
             },
             relay: None,
         };
@@ -347,19 +367,21 @@ pub fn required_role(kind: SurfaceKind, op: &ApiOp) -> ToolRole {
     if kind == SurfaceKind::Openapi && op.method.eq_ignore_ascii_case("GET") {
         return declared;
     }
-    match declared {
-        ToolRole::SuperAdmin => ToolRole::SuperAdmin,
-        _ => ToolRole::Admin,
+    if declared == ToolRole::SuperAdmin {
+        ToolRole::SuperAdmin
+    } else {
+        ToolRole::Admin
     }
 }
 
-fn gate(
-    surface: &ApiSurface,
-    op: &ApiOp,
-    inv: &Invocation,
-    dry_run: bool,
-    execute_confirmed: bool,
-) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunMode {
+    DryRun,
+    Confirmed,
+    Unconfirmed,
+}
+
+fn gate(surface: &ApiSurface, op: &ApiOp, inv: &Invocation, mode: RunMode) -> Result<()> {
     let required = required_role(surface.kind, op).as_str();
     let deny = |reason: String| -> Result<()> {
         Err(Forbidden {
@@ -375,13 +397,13 @@ fn gate(
     if !dispatch::tool_roles::satisfies(&inv.caller.role, required) {
         return refuse(&format!("requires role `{required}`"));
     }
-    if op.policy.local_only && !inv.local {
+    if op.policy.local_only && !inv.local() {
         return refuse("local callers only");
     }
-    if required == "super-admin" && !inv.second_factor {
+    if required == "super-admin" && !inv.second_factor() {
         return refuse("requires a verified second factor");
     }
-    if surface.execute_gated(op) && !dry_run && !execute_confirmed {
+    if surface.execute_gated(op) && mode == RunMode::Unconfirmed {
         return deny("requires explicit execute confirmation".into());
     }
     Ok(())
@@ -401,7 +423,7 @@ pub fn authorize_capability(cap: &str, inv: &Invocation) -> Result<()> {
     if !inv.reaches.iter().any(|r| r == cap) {
         return deny("not declared in the invoking tool's reaches");
     }
-    if inv.dry_run {
+    if inv.dry_run() {
         return deny("refused under dry run");
     }
     Ok(())
@@ -409,7 +431,7 @@ pub fn authorize_capability(cap: &str, inv: &Invocation) -> Result<()> {
 
 pub async fn execute(plugin: &str, tool: &str, args: Value, inv: &Invocation) -> Result<Outcome> {
     let (surface, index) = lookup(plugin, tool)?;
-    if surface.ops[index].internal {
+    if surface.ops.get(index).is_none_or(|op| op.internal) {
         bail!("plugin `{plugin}` has no api-surface tool `{tool}`");
     }
     let Value::Object(args) = args else {
@@ -418,16 +440,25 @@ pub async fn execute(plugin: &str, tool: &str, args: Value, inv: &Invocation) ->
     run(plugin, &surface, index, args, inv).await
 }
 
-pub async fn call(
-    plugin: &str,
-    surface: Option<&str>,
-    op: &str,
-    endpoint: &str,
-    args: Value,
-    inv: &Invocation,
-) -> Result<Outcome> {
+#[derive(Debug, Clone, Copy)]
+pub struct OpTarget<'a> {
+    pub plugin: &'a str,
+    pub surface: Option<&'a str>,
+    pub op: &'a str,
+    pub endpoint: &'a str,
+}
+
+pub async fn call(target: OpTarget<'_>, args: Value, inv: &Invocation) -> Result<Outcome> {
+    let OpTarget {
+        plugin,
+        surface,
+        op,
+        endpoint,
+    } = target;
     let (found, index) = lookup_in(plugin, surface, op)?;
-    let target = &found.ops[index];
+    let Some(target) = found.ops.get(index) else {
+        bail!("plugin `{plugin}` has no api-surface op `{op}`");
+    };
     let sensitive =
         found.execute_gated(target) || required_role(found.kind, target) == ToolRole::SuperAdmin;
     if sensitive && !inv.reaches.contains(&target.tool) {
@@ -463,12 +494,12 @@ async fn run(
     mut args: serde_json::Map<String, Value>,
     inv: &Invocation,
 ) -> Result<Outcome> {
-    let op = &surface.ops[index];
+    let Some(op) = surface.ops.get(index) else {
+        bail!("plugin `{plugin}` has no api-surface op at {index}");
+    };
     let tool = op.tool.as_str();
-    let execute_confirmed = args.remove(contract::plan::EXECUTE_FIELD) == Some(Value::Bool(true));
-    let dry_run =
-        inv.dry_run || args.remove(contract::plan::DRY_RUN_FIELD) == Some(Value::Bool(true));
-    gate(surface, op, inv, dry_run, execute_confirmed)?;
+    let mode = run_mode(&mut args, inv);
+    gate(surface, op, inv, mode)?;
 
     let Some(Value::String(endpoint)) = args.remove(ENDPOINT_ARG) else {
         bail!("{tool}: missing `{ENDPOINT_ARG}`")
@@ -476,36 +507,98 @@ async fn run(
     db::plugin_tables::validate_segment(ENDPOINT_ARG, &endpoint)?;
     surface.validate_args(op, &Value::Object(args.clone()))?;
 
+    let call = ResolvedCall {
+        plugin,
+        surface,
+        op,
+        target: resolve_endpoint(plugin, surface, tool, &endpoint)?,
+        endpoint,
+        args,
+    };
+    if mode == RunMode::DryRun {
+        return call.plan().await;
+    }
+    call.send().await
+}
+
+fn run_mode(args: &mut serde_json::Map<String, Value>, inv: &Invocation) -> RunMode {
+    let execute_confirmed = args.remove(contract::plan::EXECUTE_FIELD) == Some(Value::Bool(true));
+    let dry_run =
+        inv.dry_run() || args.remove(contract::plan::DRY_RUN_FIELD) == Some(Value::Bool(true));
+    if dry_run {
+        RunMode::DryRun
+    } else if execute_confirmed {
+        RunMode::Confirmed
+    } else {
+        RunMode::Unconfirmed
+    }
+}
+
+struct EndpointTarget {
+    insecure: bool,
+    routes: Vec<Route>,
+    columns: BTreeMap<String, String>,
+    route_key: String,
+    secret_name: Option<String>,
+}
+
+fn resolve_endpoint(
+    plugin: &str,
+    surface: &ApiSurface,
+    tool: &str,
+    endpoint: &str,
+) -> Result<EndpointTarget> {
     let row =
-        utils::reactor::off_async_worker(|| endpoint_row(plugin, &surface.endpoint, &endpoint))?;
+        utils::reactor::off_async_worker(|| endpoint_row(plugin, &surface.endpoint, endpoint))?;
     let fields = &surface.endpoint.fields;
     if row.get(&fields.enabled).is_some_and(|v| !truthy(v)) {
         bail!("{tool}: endpoint `{endpoint}` is disabled");
     }
-    let insecure = row.get(&fields.insecure).is_some_and(truthy);
-    let routes = routes_of(&row, &fields.routes)
-        .map_err(|e| anyhow!("{tool}: endpoint `{endpoint}`: {e:#}"))?;
-    let columns =
-        auth_columns(surface, &row).map_err(|e| anyhow!("{tool}: endpoint `{endpoint}`: {e:#}"))?;
-    let route_key = format!("{plugin}.{endpoint}");
-    let secret_name = surface
-        .auth
-        .as_ref()
-        .map(|auth| auth.secret.replace("{endpoint}", &endpoint));
+    Ok(EndpointTarget {
+        insecure: row.get(&fields.insecure).is_some_and(truthy),
+        routes: routes_of(&row, &fields.routes)
+            .map_err(|e| anyhow!("{tool}: endpoint `{endpoint}`: {e:#}"))?,
+        columns: auth_columns(surface, &row)
+            .map_err(|e| anyhow!("{tool}: endpoint `{endpoint}`: {e:#}"))?,
+        route_key: format!("{plugin}.{endpoint}"),
+        secret_name: surface
+            .auth
+            .as_ref()
+            .map(|auth| secret_for_endpoint(&auth.secret, endpoint)),
+    })
+}
 
-    if dry_run {
-        if let Some(name) = &secret_name {
+fn secret_for_endpoint(template: &str, endpoint_id: &str) -> String {
+    template.replace("{endpoint}", endpoint_id)
+}
+
+struct ResolvedCall<'a> {
+    plugin: &'a str,
+    surface: &'a ApiSurface,
+    op: &'a ApiOp,
+    target: EndpointTarget,
+    endpoint: String,
+    args: serde_json::Map<String, Value>,
+}
+
+impl ResolvedCall<'_> {
+    async fn plan(self) -> Result<Outcome> {
+        let target = &self.target;
+        if let Some(name) = &target.secret_name {
             let op = SecretOp::Exists { name: name.clone() };
-            if !utils::reactor::off_async_worker(|| secret_op(plugin, &op))?.found {
+            if !utils::reactor::off_async_worker(|| secret_op(self.plugin, &op))?.found {
                 bail!("no secret named '{name}'");
             }
         }
-        let base = utils::route::resolve_reachable(&route_key, &routes, |_| async { true }).await?;
-        let secret = secret_name.as_ref().map(|_| REDACTED);
-        let shown = columns
+        let base =
+            utils::route::resolve_reachable(&target.route_key, &target.routes, |_| async { true })
+                .await?;
+        let secret = target.secret_name.as_ref().map(|_| REDACTED);
+        let shown = target
+            .columns
             .iter()
             .map(|(k, v)| {
-                let v = if surface.is_public_column(k) {
+                let v = if self.surface.is_public_column(k) {
                     v.as_str()
                 } else {
                     REDACTED
@@ -513,49 +606,62 @@ async fn run(
                 (k.clone(), v.to_owned())
             })
             .collect();
-        let req = surface.build_request_with(op, &base, &args, secret, &shown)?;
-        return Ok(Outcome::Plan(plan(req, endpoint, &base)));
+        let req = self
+            .surface
+            .build_request_with(self.op, &base, &self.args, secret, &shown)?;
+        Ok(Outcome::Plan(plan(req, self.endpoint, &base)))
     }
 
-    let secret = match &secret_name {
-        Some(name) => {
-            let op = SecretOp::Get { name: name.clone() };
-            let value = utils::reactor::off_async_worker(|| secret_op(plugin, &op))?.value;
-            Some(value.ok_or_else(|| anyhow!("no secret named '{name}'"))?)
+    async fn send(self) -> Result<Outcome> {
+        let target = &self.target;
+        let tool = self.op.tool.as_str();
+        let secret = match &target.secret_name {
+            Some(name) => {
+                let op = SecretOp::Get { name: name.clone() };
+                let value = utils::reactor::off_async_worker(|| secret_op(self.plugin, &op))?.value;
+                Some(value.ok_or_else(|| anyhow!("no secret named '{name}'"))?)
+            }
+            None => None,
+        };
+        let insecure = target.insecure;
+        let base =
+            utils::route::resolve_reachable(&target.route_key, &target.routes, |url| async move {
+                utils::route::probe_http(&url, insecure).await
+            })
+            .await?;
+        let req = self.surface.build_request_with(
+            self.op,
+            &base,
+            &self.args,
+            secret.as_deref(),
+            &target.columns,
+        )?;
+        let resp = utils::http::shared()
+            .raw_request(utils::http::RawRequest {
+                method: req.method,
+                url: req.url,
+                headers: req.headers,
+                body: req.body,
+                timeout_ms: None,
+                insecure,
+                ..Default::default()
+            })
+            .map_err(|e| anyhow!("{tool}: {e}"))?
+            .send_raw()
+            .await
+            .map_err(|e| anyhow!("{tool}: {e}"))?;
+        if !(200..300).contains(&resp.status) {
+            return Err(UpstreamError {
+                tool: self.op.tool.clone(),
+                status: resp.status,
+                body: scrub_body(&resp.body, secret.as_deref()),
+            }
+            .into());
         }
-        None => None,
-    };
-    let base = utils::route::resolve_reachable(&route_key, &routes, |url| async move {
-        utils::route::probe_http(&url, insecure).await
-    })
-    .await?;
-    let req = surface.build_request_with(op, &base, &args, secret.as_deref(), &columns)?;
-    let builder = utils::http::shared()
-        .raw_request(utils::http::RawRequest {
-            method: req.method,
-            url: req.url,
-            headers: req.headers,
-            body: req.body,
-            timeout_ms: None,
-            insecure,
-            ..Default::default()
-        })
-        .map_err(|e| anyhow!("{tool}: {e}"))?;
-    let resp = builder
-        .send_raw()
-        .await
-        .map_err(|e| anyhow!("{tool}: {e}"))?;
-    if !(200..300).contains(&resp.status) {
-        return Err(UpstreamError {
-            tool: op.tool.clone(),
-            status: resp.status,
-            body: scrub_body(&resp.body, secret.as_deref()),
-        }
-        .into());
+        self.surface
+            .decode_response(self.op, &resp.body)
+            .map(Outcome::Response)
     }
-    surface
-        .decode_response(op, &resp.body)
-        .map(Outcome::Response)
 }
 
 fn endpoint_row(plugin: &str, binding: &EndpointBinding, endpoint: &str) -> Result<DbRow> {
@@ -583,13 +689,13 @@ fn auth_columns(surface: &ApiSurface, row: &DbRow) -> Result<BTreeMap<String, St
         .auth_columns()?
         .into_iter()
         .map(|col| {
-            let value = match row.get(col).or_else(|| row.get(shared_column(col))) {
-                Some(DbValue::Text(t)) => t.clone(),
-                Some(DbValue::Int(i)) => i.to_string(),
-                _ => match shared_config_field(row, col) {
-                    Some(v) => v,
-                    None => bail!("no `{col}` column"),
-                },
+            let direct = match row.get(col).or_else(|| row.get(shared_column(col))) {
+                Some(DbValue::Text(t)) => Some(t.clone()),
+                Some(DbValue::Int(i)) => Some(i.to_string()),
+                Some(_) | None => None,
+            };
+            let Some(value) = direct.or_else(|| shared_config_field(row, col)) else {
+                bail!("no `{col}` column");
             };
             Ok((col.to_owned(), value))
         })
@@ -613,7 +719,7 @@ fn shared_config_field(row: &DbRow, field: &str) -> Option<String> {
     match serde_json::from_str::<Value>(cfg).ok()?.get(field)? {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
     }
 }
 
@@ -622,7 +728,7 @@ fn truthy(v: &DbValue) -> bool {
         DbValue::Int(i) => *i != 0,
         DbValue::Bool(b) => *b,
         DbValue::Text(t) => matches!(t.as_str(), "1" | "true"),
-        _ => false,
+        DbValue::Null | DbValue::Real(_) | DbValue::Blob(_) => false,
     }
 }
 
@@ -676,9 +782,15 @@ fn strip_userinfo(url: &str) -> String {
         return url.to_owned();
     };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    rest[..authority_end].rfind('@').map_or_else(
-        || url.to_string(),
-        |at| format!("{scheme}://{REDACTED}@{}", &rest[at + 1..]),
+    let authority = rest.get(..authority_end).unwrap_or(rest);
+    authority.rfind('@').map_or_else(
+        || url.to_owned(),
+        |at| {
+            format!(
+                "{scheme}://{REDACTED}@{}",
+                rest.get(at + 1..).unwrap_or_default()
+            )
+        },
     )
 }
 
@@ -701,7 +813,7 @@ fn scrub_body(body: &[u8], secret: Option<&str>) -> String {
         |v| utils::scrub::redact_json(v).to_string(),
     );
     match text.char_indices().nth(MAX_ERROR_BODY) {
-        Some((i, _)) => format!("{}…", &text[..i]),
+        Some((i, _)) => format!("{}…", text.get(..i).unwrap_or_default()),
         None => text,
     }
 }
@@ -722,7 +834,7 @@ mod tests {
         }
     }
 
-    fn ctx(caller: &CallerIdentity, dry_run: bool, local: bool, second_factor: bool) -> ToolCtx {
+    fn ctx(caller: &CallerIdentity, gates: VerbGates) -> ToolCtx {
         use contract::config::{Config, Model};
         let mut ctx = ToolCtx::new(Arc::new(Config {
             anthropic_api_key: None,
@@ -735,17 +847,17 @@ mod tests {
             app_dir: "/tmp".into(),
             memory_root: "/tmp".into(),
             db_path: "/tmp/test.db".into(),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }));
         ctx.set_verified_caller(Some(caller.clone()));
-        ctx.set_dry_run(dry_run);
-        ctx.set_local_transport(local);
-        ctx.set_second_factor(second_factor);
+        ctx.set_dry_run(gates.has(VerbGate::DryRun));
+        ctx.set_local_transport(gates.has(VerbGate::Local));
+        ctx.set_second_factor(gates.has(VerbGate::SecondFactor));
         ctx
     }
 
     fn inv(caller: &CallerIdentity, dry_run: bool) -> Invocation {
-        Invocation::from_ctx(&ctx(caller, dry_run, true, false)).unwrap()
+        Invocation::from_ctx(&ctx(caller, VerbGates::NONE.dry_run(dry_run).local(true))).unwrap()
     }
 
     fn reached(caller: &CallerIdentity) -> Invocation {
@@ -764,7 +876,7 @@ mod tests {
         .unwrap()
     }
 
-    fn surface(plugin: &str, secret: &str) -> ApiSurface {
+    fn surface(plugin: &str, secret_ref: &str) -> ApiSurface {
         ApiSurface::parse(
             &json!({
                 "format": openapi::surface::FORMAT,
@@ -775,7 +887,7 @@ mod tests {
                     "scheme": "header",
                     "header": "Authorization",
                     "template": "Bearer {secret}",
-                    "secret": secret
+                    "secret": secret_ref
                 },
                 "response": {"envelope": "data"},
                 "ops": [
@@ -857,35 +969,51 @@ mod tests {
         let admin = caller("admin", false);
         let mut gated = op("POST", "admin", false);
         gated.policy.execute_gated = true;
-        assert!(gate(&s, &gated, &inv(&admin, false), true, false).is_ok());
-        assert!(gate(&s, &gated, &inv(&admin, false), false, false).is_err());
-        assert!(gate(&s, &gated, &inv(&admin, false), false, true).is_ok());
+        assert!(gate(&s, &gated, &inv(&admin, false), RunMode::DryRun).is_ok());
+        assert!(gate(&s, &gated, &inv(&admin, false), RunMode::Unconfirmed).is_err());
+        assert!(gate(&s, &gated, &inv(&admin, false), RunMode::Confirmed).is_ok());
 
         let mut local = op("GET", "read", false);
         local.policy.local_only = true;
-        let remote = Invocation::from_ctx(&ctx(&admin, false, false, false)).unwrap();
-        assert!(gate(&s, &local, &remote, false, false).is_err());
-        assert!(gate(&s, &local, &inv(&admin, false), false, false).is_ok());
+        let remote = Invocation::from_ctx(&ctx(&admin, VerbGates::NONE)).unwrap();
+        assert!(gate(&s, &local, &remote, RunMode::Unconfirmed).is_err());
+        assert!(gate(&s, &local, &inv(&admin, false), RunMode::Unconfirmed).is_ok());
 
         let sensitive = op("POST", "super-admin", false);
         let root = caller("super-admin", false);
-        assert!(gate(&s, &sensitive, &inv(&root, true), true, false).is_err());
-        let verified = Invocation::from_ctx(&ctx(&root, true, true, true)).unwrap();
-        assert!(gate(&s, &sensitive, &verified, true, false).is_ok());
-        let admin_2fa = Invocation::from_ctx(&ctx(&admin, true, true, true)).unwrap();
-        assert!(gate(&s, &sensitive, &admin_2fa, true, false).is_err());
+        assert!(gate(&s, &sensitive, &inv(&root, true), RunMode::DryRun).is_err());
+        let verified = Invocation::from_ctx(&ctx(
+            &root,
+            VerbGates::NONE
+                .dry_run(true)
+                .local(true)
+                .second_factor(true),
+        ))
+        .unwrap();
+        assert!(gate(&s, &sensitive, &verified, RunMode::DryRun).is_ok());
+        let admin_2fa = Invocation::from_ctx(&ctx(
+            &admin,
+            VerbGates::NONE
+                .dry_run(true)
+                .local(true)
+                .second_factor(true),
+        ))
+        .unwrap();
+        assert!(gate(&s, &sensitive, &admin_2fa, RunMode::DryRun).is_err());
     }
 
     #[test]
     fn local_only_and_role_refusals_look_the_same_to_a_remote_caller() {
         let s = surface("g", "g.{endpoint}.token");
         let admin = caller("admin", false);
-        let remote = Invocation::from_ctx(&ctx(&admin, false, false, false)).unwrap();
+        let remote = Invocation::from_ctx(&ctx(&admin, VerbGates::NONE)).unwrap();
         let mut local = op("GET", "read", false);
         local.policy.local_only = true;
         let above = op("POST", "super-admin", false);
         let shape = |op: &ApiOp| {
-            let msg = gate(&s, op, &remote, false, false).unwrap_err().to_string();
+            let msg = gate(&s, op, &remote, RunMode::Unconfirmed)
+                .unwrap_err()
+                .to_string();
             msg.split(" (ref ").next().unwrap().to_owned()
         };
         assert_eq!(shape(&local), shape(&above));
@@ -897,15 +1025,23 @@ mod tests {
         let s = surface("g", "g.{endpoint}.token");
         let sys = Invocation::system();
         assert!(sys.is_system());
-        assert!(gate(&s, &op("GET", "read", false), &sys, false, false).is_ok());
-        assert!(gate(&s, &op("GET", "admin", false), &sys, false, false).is_err());
-        assert!(gate(&s, &op("GET", "super-admin", false), &sys, false, false).is_err());
+        assert!(gate(&s, &op("GET", "read", false), &sys, RunMode::Unconfirmed).is_ok());
+        assert!(gate(&s, &op("GET", "admin", false), &sys, RunMode::Unconfirmed).is_err());
+        assert!(
+            gate(
+                &s,
+                &op("GET", "super-admin", false),
+                &sys,
+                RunMode::Unconfirmed
+            )
+            .is_err()
+        );
         let mut gated_read = op("GET", "read", false);
         gated_read.policy.execute_gated = true;
-        assert!(gate(&s, &gated_read, &sys, false, true).is_err());
-        assert!(gate(&s, &gated_read, &sys, true, false).is_err());
+        assert!(gate(&s, &gated_read, &sys, RunMode::Confirmed).is_err());
+        assert!(gate(&s, &gated_read, &sys, RunMode::DryRun).is_err());
         for method in ["POST", "PUT", "DELETE"] {
-            assert!(gate(&s, &op(method, "read", true), &sys, false, true).is_err());
+            assert!(gate(&s, &op(method, "read", true), &sys, RunMode::Confirmed).is_err());
         }
         let reached = Invocation::system().with_reaches(&["vm.exec".to_owned()]);
         assert!(authorize_capability("vm.exec", &reached).is_err());
@@ -916,10 +1052,12 @@ mod tests {
         register("sysc", surface("sysc", "sysc.{endpoint}.token")).unwrap();
         let sys = Invocation::system().with_reaches(&["sysc.create".to_owned()]);
         let err = call(
-            "sysc",
-            None,
-            "sysc.create",
-            "main",
+            OpTarget {
+                plugin: "sysc",
+                surface: None,
+                op: "sysc.create",
+                endpoint: "main",
+            },
             json!({"name": "n"}),
             &sys,
         )
@@ -936,16 +1074,15 @@ mod tests {
         for method in ["POST", "PUT", "DELETE", "PATCH"] {
             let write = op(method, "admin", false);
             assert!(!write.policy.execute_gated);
-            assert!(gate(&s, &write, &inv(&admin, false), false, false).is_err());
-            assert!(gate(&s, &write, &inv(&admin, false), false, true).is_ok());
+            assert!(gate(&s, &write, &inv(&admin, false), RunMode::Unconfirmed).is_err());
+            assert!(gate(&s, &write, &inv(&admin, false), RunMode::Confirmed).is_ok());
         }
         assert!(
             gate(
                 &s,
                 &op("GET", "admin", false),
                 &inv(&admin, false),
-                false,
-                false
+                RunMode::Unconfirmed
             )
             .is_ok()
         );
@@ -953,23 +1090,26 @@ mod tests {
         g.kind = SurfaceKind::Graphql;
         let mut mutation = op("POST", "admin", false);
         mutation.path = "mutation M { x }".into();
-        assert!(gate(&g, &mutation, &inv(&admin, false), false, false).is_err());
+        assert!(gate(&g, &mutation, &inv(&admin, false), RunMode::Unconfirmed).is_err());
         mutation.path = "fragment F on X { y } mutation M { x }".into();
-        assert!(gate(&g, &mutation, &inv(&admin, false), false, false).is_err());
+        assert!(gate(&g, &mutation, &inv(&admin, false), RunMode::Unconfirmed).is_err());
         let mut query = op("POST", "admin", false);
         query.path = "query Q { x }".into();
-        assert!(gate(&g, &query, &inv(&admin, false), false, false).is_ok());
+        assert!(gate(&g, &query, &inv(&admin, false), RunMode::Unconfirmed).is_ok());
     }
 
     #[test]
     fn invocation_requires_verified_caller_and_defaults_closed() {
-        let mut bare = ctx(&caller("admin", false), false, true, true);
+        let mut bare = ctx(
+            &caller("admin", false),
+            VerbGates::NONE.local(true).second_factor(true),
+        );
         bare.set_verified_caller(None);
         assert!(Invocation::from_ctx(&bare).is_err());
-        let mut fresh = ctx(&caller("admin", false), false, false, false);
+        let mut fresh = ctx(&caller("admin", false), VerbGates::NONE);
         fresh.set_local_transport(false);
         let inv = Invocation::from_ctx(&fresh).unwrap();
-        assert!(!inv.local && !inv.second_factor);
+        assert!(!inv.local() && !inv.second_factor());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -979,7 +1119,7 @@ mod tests {
         s.ops[1].policy.role = ToolRole::SuperAdmin;
         register("spoof", s).unwrap();
         let root = caller("super-admin", false);
-        let remote = Invocation::from_ctx(&ctx(&root, true, false, false)).unwrap();
+        let remote = Invocation::from_ctx(&ctx(&root, VerbGates::NONE.dry_run(true))).unwrap();
         for (tool, extra) in [
             (
                 "spoof.item",
@@ -1400,10 +1540,12 @@ mod tests {
         let out = in_temp_db(async {
             seed("callok", &server, "k");
             call(
-                "callok",
-                Some("main"),
-                "callok.item",
-                "main",
+                OpTarget {
+                    plugin: "callok",
+                    surface: Some("main"),
+                    op: "callok.item",
+                    endpoint: "main",
+                },
                 json!({"id": 7}),
                 &inv(&caller("read", false), false),
             )
@@ -1426,21 +1568,48 @@ mod tests {
         let reach = vec!["gatep.create".to_owned()];
 
         let plain = inv(&admin, false).for_plugin_invoke(false, "admin", &reach, &executing);
-        let err = call("gatep", None, "gatep.create", "main", args(), &plain)
-            .await
-            .unwrap_err();
+        let err = call(
+            OpTarget {
+                plugin: "gatep",
+                surface: None,
+                op: "gatep.create",
+                endpoint: "main",
+            },
+            args(),
+            &plain,
+        )
+        .await
+        .unwrap_err();
         assert!(err.downcast_ref::<Forbidden>().is_some(), "{err}");
 
         let unconfirmed = inv(&admin, false).for_plugin_invoke(true, "admin", &reach, &json!({}));
-        let err = call("gatep", None, "gatep.create", "main", args(), &unconfirmed)
-            .await
-            .unwrap_err();
+        let err = call(
+            OpTarget {
+                plugin: "gatep",
+                surface: None,
+                op: "gatep.create",
+                endpoint: "main",
+            },
+            args(),
+            &unconfirmed,
+        )
+        .await
+        .unwrap_err();
         assert!(err.downcast_ref::<Forbidden>().is_some(), "{err}");
 
         let confirmed = inv(&admin, false).for_plugin_invoke(true, "admin", &reach, &executing);
-        let err = call("gatep", None, "gatep.create", "main", args(), &confirmed)
-            .await
-            .unwrap_err();
+        let err = call(
+            OpTarget {
+                plugin: "gatep",
+                surface: None,
+                op: "gatep.create",
+                endpoint: "main",
+            },
+            args(),
+            &confirmed,
+        )
+        .await
+        .unwrap_err();
         assert!(err.downcast_ref::<Forbidden>().is_none(), "{err}");
 
         let dry = inv(&admin, false).for_plugin_invoke(
@@ -1449,21 +1618,32 @@ mod tests {
             &reach,
             &json!({"execute": true, "dryRun": true}),
         );
-        assert!(dry.dry_run && !dry.execute_confirmed);
+        assert!(dry.dry_run() && !dry.execute_confirmed);
 
         let outside = vec!["gatep.item".to_owned()];
         let unreached = inv(&admin, false).for_plugin_invoke(true, "admin", &outside, &executing);
-        let err = call("gatep", None, "gatep.create", "main", args(), &unreached)
-            .await
-            .unwrap_err();
+        let err = call(
+            OpTarget {
+                plugin: "gatep",
+                surface: None,
+                op: "gatep.create",
+                endpoint: "main",
+            },
+            args(),
+            &unreached,
+        )
+        .await
+        .unwrap_err();
         let forbidden = err.downcast_ref::<Forbidden>().expect("forbidden");
         assert!(forbidden.reason.contains("reaches"), "{err}");
 
         let ungated = call(
-            "gatep",
-            None,
-            "gatep.item",
-            "main",
+            OpTarget {
+                plugin: "gatep",
+                surface: None,
+                op: "gatep.item",
+                endpoint: "main",
+            },
             json!({"id": 1}),
             &unreached,
         )
@@ -1483,43 +1663,60 @@ mod tests {
                 can_mutate: true,
             },
             "admin",
-            false,
-            false,
-            true,
-            false,
+            VerbGates::NONE.local(true),
         );
         let s = surface("untg", "untg.{endpoint}.token");
         let untargeted = Invocation::for_backend(&verb, false, &[]);
         assert_eq!(untargeted.caller.role, "read");
-        let err = gate(&s, &op("GET", "admin", false), &untargeted, false, false).unwrap_err();
+        let err = gate(
+            &s,
+            &op("GET", "admin", false),
+            &untargeted,
+            RunMode::Unconfirmed,
+        )
+        .unwrap_err();
         assert!(err.downcast_ref::<Forbidden>().is_some(), "{err}");
-        gate(&s, &op("GET", "read", false), &untargeted, false, false).unwrap();
+        gate(
+            &s,
+            &op("GET", "read", false),
+            &untargeted,
+            RunMode::Unconfirmed,
+        )
+        .unwrap();
 
         let targeted = Invocation::for_backend(&verb, true, &[]);
         assert_eq!(targeted.caller.role, "admin");
-        gate(&s, &op("GET", "admin", false), &targeted, false, false).unwrap();
+        gate(
+            &s,
+            &op("GET", "admin", false),
+            &targeted,
+            RunMode::Unconfirmed,
+        )
+        .unwrap();
     }
 
     #[test]
     fn second_factor_carries_only_from_a_super_admin_outer_tool() {
         let root = caller("super-admin", false);
-        let verified = Invocation::from_ctx(&ctx(&root, false, true, true)).unwrap();
+        let verified =
+            Invocation::from_ctx(&ctx(&root, VerbGates::NONE.local(true).second_factor(true)))
+                .unwrap();
         assert!(
             !verified
                 .clone()
                 .for_plugin_invoke(false, "admin", &[], &json!({}))
-                .second_factor
+                .second_factor()
         );
         assert!(
             !verified
                 .clone()
                 .for_plugin_invoke(false, "read", &[], &json!({}))
-                .second_factor
+                .second_factor()
         );
         assert!(
             verified
                 .for_plugin_invoke(false, "super-admin", &[], &json!({}))
-                .second_factor
+                .second_factor()
         );
     }
 
@@ -1545,10 +1742,12 @@ mod tests {
             let mut args = json!({"name": "n"});
             args[reserved] = json!(true);
             let err = call(
-                "callp",
-                None,
-                "callp.create",
-                "main",
+                OpTarget {
+                    plugin: "callp",
+                    surface: None,
+                    op: "callp.create",
+                    endpoint: "main",
+                },
                 args,
                 &reached(&admin),
             )
@@ -1560,10 +1759,12 @@ mod tests {
         }
         assert!(
             call(
-                "other",
-                None,
-                "callp.create",
-                "main",
+                OpTarget {
+                    plugin: "other",
+                    surface: None,
+                    op: "callp.create",
+                    endpoint: "main"
+                },
                 json!({}),
                 &reached(&admin)
             )
@@ -1572,10 +1773,12 @@ mod tests {
         );
         assert!(
             call(
-                "callp",
-                Some("nope"),
-                "callp.create",
-                "main",
+                OpTarget {
+                    plugin: "callp",
+                    surface: Some("nope"),
+                    op: "callp.create",
+                    endpoint: "main"
+                },
                 json!({}),
                 &reached(&admin)
             )
@@ -1583,10 +1786,12 @@ mod tests {
             .is_err()
         );
         let reader = call(
-            "callp",
-            None,
-            "callp.create",
-            "main",
+            OpTarget {
+                plugin: "callp",
+                surface: None,
+                op: "callp.create",
+                endpoint: "main",
+            },
             json!({"name": "n"}),
             &reached(&caller("read", true)),
         )
@@ -1632,11 +1837,11 @@ mod tests {
             role: "admin".into(),
             can_mutate: false,
         };
-        let mut chained = ctx(&admin, false, true, false);
+        let mut chained = ctx(&admin, VerbGates::NONE.local(true));
         chained.set_call_chain(vec!["p".into()]);
         let inv = Invocation::from_ctx(&chained).unwrap();
         assert!(inv.call_budget().load(std::sync::atomic::Ordering::SeqCst) >= 64);
-        let root = Invocation::from_ctx(&ctx(&admin, false, true, false)).unwrap();
+        let root = Invocation::from_ctx(&ctx(&admin, VerbGates::NONE.local(true))).unwrap();
         assert_eq!(
             root.call_budget().load(std::sync::atomic::Ordering::SeqCst),
             0
@@ -1655,10 +1860,7 @@ mod tests {
                     can_mutate: true,
                 },
                 "admin",
-                true,
-                false,
-                false,
-                false,
+                VerbGates::NONE.execute_gated(true),
             );
             contract::invocation_scope::testing::chained(v, chain, budget)
         };

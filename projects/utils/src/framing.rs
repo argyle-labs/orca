@@ -36,7 +36,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>> {
     r.read_exact(&mut hdr).await?;
     let len = u32::from_be_bytes(hdr);
     ensure!(len <= MAX_FRAME, "frame too large: {len} bytes");
-    let mut buf = vec![0u8; len as usize];
+    let mut buf = vec![0u8; usize::try_from(len)?];
     r.read_exact(&mut buf).await?;
     Ok(buf)
 }

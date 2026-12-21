@@ -19,12 +19,12 @@
 //! plugin-loader already drives; async trait methods are hand-desugared to
 //! [`BoxFuture`] (no `async_trait` macro, per the workspace rule).
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -93,7 +93,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ServiceIdentityProvider>>>> =
 /// Re-registering the same `name()` replaces the existing entry so a dev
 /// rebuild / plugin reload doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn ServiceIdentityProvider>) {
-    let mut g = GLOBAL.write().expect("service_identity registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
@@ -106,12 +106,12 @@ pub fn register_backend(backend: Arc<dyn ServiceIdentityProvider>) {
 pub fn backends() -> Vec<Arc<dyn ServiceIdentityProvider>> {
     GLOBAL
         .read()
-        .expect("service_identity registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("service_identity registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|b| b.name() != name);
     before != g.len()

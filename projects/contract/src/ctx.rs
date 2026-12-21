@@ -10,6 +10,44 @@ pub struct Outgoing {
     pub correlation_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CallFlag {
+    DryRun,
+    Unbound,
+    LocalTransport,
+    SecondFactor,
+    OwnerCli,
+}
+
+impl CallFlag {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::DryRun => 1,
+            Self::Unbound => 1 << 1,
+            Self::LocalTransport => 1 << 2,
+            Self::SecondFactor => 1 << 3,
+            Self::OwnerCli => 1 << 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CallFlags(u8);
+
+impl CallFlags {
+    const fn has(self, flag: CallFlag) -> bool {
+        self.0 & flag.bit() != 0
+    }
+
+    const fn set(&mut self, flag: CallFlag, on: bool) {
+        if on {
+            self.0 |= flag.bit();
+        } else {
+            self.0 &= !flag.bit();
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ToolCtx {
     pub config: Arc<crate::config::Config>,
@@ -38,13 +76,7 @@ pub struct ToolCtx {
     /// across every host involved. `None` on CLI/MCP paths until those wire
     /// equivalent ingest points.
     correlation_id: Option<String>,
-    /// True when the caller asked for a dry run (`dryRun: true`). Lets a tool
-    /// body that runs outside the central gate plan instead of apply.
-    dry_run: bool,
-    unbound: bool,
-    local_transport: bool,
-    second_factor: bool,
-    owner_cli: bool,
+    flags: CallFlags,
     call_chain: Vec<String>,
     call_budget: Option<Arc<std::sync::atomic::AtomicUsize>>,
     services: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
@@ -59,11 +91,7 @@ impl ToolCtx {
             verified_caller: None,
             peer_target: None,
             correlation_id: None,
-            dry_run: false,
-            unbound: false,
-            local_transport: false,
-            second_factor: false,
-            owner_cli: false,
+            flags: CallFlags::default(),
             call_chain: Vec::new(),
             call_budget: None,
             services: HashMap::new(),
@@ -123,7 +151,7 @@ impl ToolCtx {
 
     #[must_use]
     pub fn has_no_role(&self) -> bool {
-        self.unbound || (self.relayed() && self.verified_caller.is_none())
+        self.unbound() || (self.relayed() && self.verified_caller.is_none())
     }
 
     /// Set the target peer in-place. Called by the CLI dispatcher when
@@ -135,8 +163,7 @@ impl ToolCtx {
         self.peer_target = peer;
     }
 
-    /// Builder-style peer setter, mirroring `with_auth`. Useful when
-    /// constructing a one-off ctx in tests or scripted call sites.
+    #[must_use]
     pub fn with_peer(mut self, peer: impl Into<String>) -> Self {
         self.set_peer(Some(peer.into()));
         self
@@ -196,7 +223,7 @@ impl ToolCtx {
     pub fn for_shared_fetch(&self) -> Self {
         let mut shared = self.clone();
         shared.correlation_id = None;
-        shared.dry_run = false;
+        shared.flags.set(CallFlag::DryRun, false);
         shared.peer_target = None;
         shared.call_budget = None;
         shared.call_chain = Vec::new();
@@ -204,50 +231,49 @@ impl ToolCtx {
     }
 
     pub const fn set_unbound(&mut self, unbound: bool) {
-        self.unbound = unbound;
+        self.flags.set(CallFlag::Unbound, unbound);
     }
 
     #[must_use]
     pub const fn unbound(&self) -> bool {
-        self.unbound
+        self.flags.has(CallFlag::Unbound)
     }
 
     pub const fn set_local_transport(&mut self, local: bool) {
-        self.local_transport = local;
+        self.flags.set(CallFlag::LocalTransport, local);
     }
 
     #[must_use]
     pub const fn local_transport(&self) -> bool {
-        self.local_transport
+        self.flags.has(CallFlag::LocalTransport)
     }
 
     pub const fn set_second_factor(&mut self, verified: bool) {
-        self.second_factor = verified;
+        self.flags.set(CallFlag::SecondFactor, verified);
     }
 
     #[must_use]
     pub const fn second_factor(&self) -> bool {
-        self.second_factor
+        self.flags.has(CallFlag::SecondFactor)
     }
 
     pub const fn set_owner_cli(&mut self, owner: bool) {
-        self.owner_cli = owner;
+        self.flags.set(CallFlag::OwnerCli, owner);
     }
 
     #[must_use]
     pub const fn owner_cli(&self) -> bool {
-        self.owner_cli
+        self.flags.has(CallFlag::OwnerCli)
     }
 
     /// Mark this invocation as a dry run (or not).
     pub const fn set_dry_run(&mut self, dry_run: bool) {
-        self.dry_run = dry_run;
+        self.flags.set(CallFlag::DryRun, dry_run);
     }
 
-    /// Whether the caller asked for a dry run. Defaults to `false`: execute.
     #[must_use]
-    pub fn dry_run(&self) -> bool {
-        self.dry_run
+    pub const fn dry_run(&self) -> bool {
+        self.flags.has(CallFlag::DryRun)
     }
 
     pub fn set_call_chain(&mut self, chain: Vec<String>) {

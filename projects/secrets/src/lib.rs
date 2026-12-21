@@ -245,10 +245,9 @@ pub fn disarm_external_restore(conn: &Connection, name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn list_provider_instances(
-    conn: &Connection,
-    provider: &str,
-) -> Result<Vec<(String, std::collections::BTreeMap<String, String>)>> {
+pub type ProviderInstance = (String, std::collections::BTreeMap<String, String>);
+
+pub fn list_provider_instances(conn: &Connection, provider: &str) -> Result<Vec<ProviderInstance>> {
     use std::collections::BTreeMap;
     let prefix = format!("{provider}.");
     let mut stmt =

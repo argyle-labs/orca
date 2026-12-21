@@ -32,8 +32,7 @@ impl RemoteExec for SpyExec {
         _peer: &str,
         tool: &str,
         args: serde_json::Value,
-        _caller: Option<CallerIdentity>,
-        _cid: Option<String>,
+        _origin: contract::CallOrigin,
     ) -> anyhow::Result<serde_json::Value> {
         self.calls.lock().unwrap().push((tool.to_owned(), args));
         Ok(self.reply.clone())

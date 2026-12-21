@@ -86,10 +86,10 @@ pub struct SyncMcpSpecsResult {
 
 #[must_use]
 pub fn specs_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("ORCA_SPECS_DIR") {
+    if let Some(custom) = utils::env::var("ORCA_SPECS_DIR") {
         return PathBuf::from(custom);
     }
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = utils::env::var("HOME").unwrap_or_default();
     PathBuf::from(home).join(".orca/specs")
 }
 

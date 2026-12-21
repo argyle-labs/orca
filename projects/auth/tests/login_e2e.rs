@@ -63,7 +63,16 @@ fn seed_admin(username: &str, password: &str) -> anyhow::Result<String> {
     let hash = auth::password::hash_password(password)?;
     let now = utils::time::now_rfc3339();
     let id = utils::id::new();
-    identities::users::insert(&conn, &id, username, &hash, "admin", &now)?;
+    identities::users::insert(
+        &conn,
+        &identities::users::NewUser {
+            id: &id,
+            username,
+            password_hash: &hash,
+            role: "admin",
+            now: &now,
+        },
+    )?;
     Ok(id)
 }
 

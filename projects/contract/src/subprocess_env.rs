@@ -13,10 +13,10 @@
 //! environment. Core stays domain-agnostic, exactly the way the
 //! `topology` / `storage` / `web` domains already work.
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -31,9 +31,6 @@ pub struct EnvVar {
     pub value: String,
 }
 
-/// A source of subprocess environment. `env()` is resolved lazily at spawn time
-/// so a provider can return values that depend on live state (registered docker
-/// runtimes, an authenticated session, …) rather than a static snapshot.
 pub trait EnvProvider: Send + Sync {
     /// Stable id — used to replace-in-place on re-register and to deregister on
     /// plugin unload.
@@ -106,7 +103,7 @@ type InvokeThunk = Arc<
 /// `"{invoke_prefix}.{ENV_OP}"` returning a JSON `Vec<EnvVar>`.
 pub const ENV_OP: &str = "env";
 
-pub async fn dispatch_op(
+pub fn dispatch_op(
     provider: &dyn EnvProvider,
     op: &str,
     _args: serde_json::Value,

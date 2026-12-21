@@ -4837,10 +4837,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("quota.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
-                .unwrap();
-            identities::users::insert(&conn, "u-bob", "bob", "x", "member", "2026-01-01T00:00:00Z")
-                .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-ann",
+                    username: "ann",
+                    password_hash: "x",
+                    role: "admin",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-bob",
+                    username: "bob",
+                    password_hash: "x",
+                    role: "member",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
             assert!(writer_is_admin(&conn, "u-ann"));
             assert!(writer_is_admin(&conn, LOCAL_WRITER));
             assert!(!writer_is_admin(&conn, "u-bob"));
@@ -5050,8 +5068,17 @@ mod tests {
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("quota.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
-                .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-ann",
+                    username: "ann",
+                    password_hash: "x",
+                    role: "admin",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
             let local = system::host_identity::machine_id().to_owned();
             db::config_store::set(&conn, &local, &local, CONFIG_NOUN, "class:x", "{}", "u-bob")
                 .unwrap();

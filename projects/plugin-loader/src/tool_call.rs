@@ -415,8 +415,7 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> Result<Value> {
             Ok(Value::Null)
         }

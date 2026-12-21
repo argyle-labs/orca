@@ -38,8 +38,10 @@ async fn a_relay_transport_refuses_any_caller_it_did_not_authenticate() -> anyho
             NEXT_HOP,
             "config.list",
             serde_json::json!({}),
-            Some(identity("forged", "super-admin")),
-            None,
+            contract::CallOrigin {
+                caller: Some(identity("forged", "super-admin")),
+                correlation_id: None,
+            },
         )
         .await
     else {
@@ -91,12 +93,27 @@ impl RemoteExec for CallerSpy {
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        caller: Option<CallerIdentity>,
-        cid: Option<String>,
+        origin: contract::CallOrigin,
     ) -> anyhow::Result<serde_json::Value> {
+        let contract::CallOrigin {
+            caller,
+            correlation_id: cid,
+        } = origin;
         self.seen.lock().await.push(caller.clone());
         match &self.relay {
-            Some(relay) => relay.exec(peer, tool, args, caller, cid).await,
+            Some(relay) => {
+                relay
+                    .exec(
+                        peer,
+                        tool,
+                        args,
+                        contract::CallOrigin {
+                            caller,
+                            correlation_id: cid,
+                        },
+                    )
+                    .await
+            }
             None => Ok(serde_json::json!({ "loopbackUpstreams": [] })),
         }
     }

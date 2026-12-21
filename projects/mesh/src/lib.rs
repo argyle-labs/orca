@@ -1590,9 +1590,12 @@ impl contract::RemoteExec for MeshRemoteExec {
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        caller: Option<contract::CallerIdentity>,
-        correlation_id: Option<String>,
+        origin: contract::CallOrigin,
     ) -> Result<serde_json::Value> {
+        let contract::CallOrigin {
+            caller,
+            correlation_id,
+        } = origin;
         Ok(
             exec::exec(peer, tool, args, CallOrigin::here(caller), correlation_id)
                 .await?
@@ -1699,9 +1702,12 @@ impl contract::RemoteExec for RelayedMeshRemoteExec {
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        caller: Option<contract::CallerIdentity>,
-        correlation_id: Option<String>,
+        origin: contract::CallOrigin,
     ) -> Result<serde_json::Value> {
+        let contract::CallOrigin {
+            caller,
+            correlation_id,
+        } = origin;
         let route = ExecRoute {
             origin: CallOrigin::relayed(caller),
             correlation_id,
@@ -5206,7 +5212,7 @@ mod added_coverage {
     fn cert_status_defaults_version_and_secure() {
         let out: MeshCertStatusOutput =
             serde_json::from_str(r#"{"founder":true,"member":false}"#).unwrap();
-        assert!(out.founder && !out.member);
+        assert!(out.membership.founder && !out.membership.member);
         assert_eq!(out.version, "");
         assert!(!out.secure);
         assert!(out.mesh_ca.is_none() && out.bootstrap.is_none());

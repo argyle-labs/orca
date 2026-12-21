@@ -565,10 +565,11 @@ fn core_verb(
             can_mutate: caller.can_mutate,
         },
         crate::tool_roles::required_role(name),
-        execute_gated,
-        dry_run,
-        ctx.local_transport(),
-        ctx.second_factor(),
+        contract::invocation_scope::VerbGates::NONE
+            .execute_gated(execute_gated)
+            .dry_run(dry_run)
+            .local(ctx.local_transport())
+            .second_factor(ctx.second_factor()),
     );
     Some(key.chained(verb, ctx.call_chain().to_vec(), ctx.call_budget().cloned()))
 }
@@ -803,8 +804,10 @@ pub(crate) async fn forward_to_peer(
             peer,
             name,
             args,
-            ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_owned),
+            contract::CallOrigin {
+                caller: ctx.relay_caller(),
+                correlation_id: ctx.correlation_id().map(str::to_owned),
+            },
         )
         .await?;
     if dry_run && crate::tool_roles::plugin_dry_run_aware(name) {
@@ -1482,8 +1485,7 @@ mod tests {
                 peer: &str,
                 tool: &str,
                 args: Value,
-                _caller: Option<CallerIdentity>,
-                _cid: Option<String>,
+                _origin: contract::CallOrigin,
             ) -> Result<Value> {
                 // Echo back what would go on the wire so the test can assert
                 // the peer key was stripped before forwarding.
@@ -1537,8 +1539,7 @@ mod tests {
             peer: &str,
             tool: &str,
             args: Value,
-            _caller: Option<contract::CallerIdentity>,
-            _cid: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> Result<Value> {
             let dry_run = args.get("dryRun").cloned().unwrap_or(Value::Bool(false));
             Ok(serde_json::json!({ "peer": peer, "tool": tool, "args": args, "dryRun": dry_run }))
@@ -1640,8 +1641,7 @@ mod tests {
                 _peer: &str,
                 _tool: &str,
                 _args: Value,
-                _caller: Option<CallerIdentity>,
-                _cid: Option<String>,
+                _origin: contract::CallOrigin,
             ) -> Result<Value> {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Ok(Value::Null)
@@ -2770,8 +2770,7 @@ mod tests {
             peer: &str,
             tool: &str,
             args: Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> Result<Value> {
             self.0
                 .lock()
@@ -3225,9 +3224,12 @@ mod tests {
                 _peer: &str,
                 _tool: &str,
                 _args: Value,
-                caller: Option<CallerIdentity>,
-                _cid: Option<String>,
+                origin: contract::CallOrigin,
             ) -> Result<Value> {
+                let contract::CallOrigin {
+                    caller,
+                    correlation_id: _cid,
+                } = origin;
                 Ok(json!({ "caller": caller.map(|c| c.username) }))
             }
         }

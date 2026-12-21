@@ -1587,7 +1587,17 @@ mod tests {
     fn seed_user(conn: &db::Conn, username: &str, role: &str) -> String {
         let id = utils::id::new();
         let now = utils::time::now_rfc3339();
-        identities::users::insert(conn, &id, username, "x-hash", role, &now).unwrap();
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id: &id,
+                username: username,
+                password_hash: "x-hash",
+                role: role,
+                now: &now,
+            },
+        )
+        .unwrap();
         id
     }
 

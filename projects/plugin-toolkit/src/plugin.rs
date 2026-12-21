@@ -369,9 +369,7 @@ impl Plugin {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
-                Some(crate::reactor::block_on(
-                    contract::subprocess_env::dispatch_op(&provider, op, args),
-                ))
+                Some(contract::subprocess_env::dispatch_op(&provider, op, args))
             }));
         self
     }

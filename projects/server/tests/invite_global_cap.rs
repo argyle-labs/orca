@@ -17,7 +17,17 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     let conn = db::open_unencrypted(&path).unwrap();
-    identities::users::insert(&conn, "u_admin", "root-admin", "h", "admin", "t").unwrap();
+    identities::users::insert(
+        &conn,
+        &identities::users::NewUser {
+            id: "u_admin",
+            username: "root-admin",
+            password_hash: "h",
+            role: "admin",
+            now: "t",
+        },
+    )
+    .unwrap();
     auth::invites::insert(
         &conn,
         &auth::invites::NewInvite {

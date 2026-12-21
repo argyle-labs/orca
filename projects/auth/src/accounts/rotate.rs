@@ -316,7 +316,7 @@ async fn ensure_rotatable(account: &Account, targets: &[RotationTarget]) -> Resu
     let decl = owner.provider.decl().await?;
     decl.validate().map_err(anyhow::Error::msg)?;
     let caps = decl.capabilities_for(account.kind);
-    if !(caps.set_secret && caps.rollback_secret && caps.verify) {
+    if !(caps.secret_write.set_secret && caps.secret_write.rollback_secret && caps.verify) {
         bail!(
             "provider '{}' cannot set, roll back and verify a {:?} account",
             owner.provider.name(),

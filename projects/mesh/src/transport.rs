@@ -144,12 +144,13 @@ pub fn sign_bundle(
     utils::pki::sign_bound_envelope(
         &signing,
         &body,
-        method,
-        &sender,
-        receiver,
+        utils::pki::EnvelopeRoute {
+            method,
+            sender: &sender,
+            receiver,
+        },
         nonce,
-        now,
-        BUNDLE_TTL_SECS,
+        now + BUNDLE_TTL_SECS,
     )
     .context("sign replicate bundle")
 }
@@ -252,12 +253,13 @@ mod tests {
         utils::pki::sign_bound_envelope(
             signing,
             &body,
-            crate::MESH_REPLICATE_PUSH_METHOD,
-            "a",
-            "b",
+            utils::pki::EnvelopeRoute {
+                method: crate::MESH_REPLICATE_PUSH_METHOD,
+                sender: "a",
+                receiver: "b",
+            },
             "019f0000-0000-7000-8000-000000000001",
-            100,
-            60,
+            100 + 60,
         )
         .unwrap()
     }

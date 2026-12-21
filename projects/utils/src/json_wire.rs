@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_types)]
+#![allow(clippy::disallowed_types, reason = "renders arbitrary wire JSON")]
 
 use serde_json::Value;
 

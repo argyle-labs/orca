@@ -98,6 +98,29 @@ impl<T: Zeroize> Secret<T> {
     }
 }
 
+pub trait Exposable {
+    fn serialize_revealed<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error>;
+}
+
+impl<T: Zeroize + Serialize> Exposable for Secret<T> {
+    fn serialize_revealed<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl<E: Exposable> Exposable for Option<E> {
+    fn serialize_revealed<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Some(inner) => inner.serialize_revealed(s),
+            None => s.serialize_none(),
+        }
+    }
+}
+
+pub fn serialize_exposed<E: Exposable, S: Serializer>(value: &E, s: S) -> Result<S::Ok, S::Error> {
+    value.serialize_revealed(s)
+}
+
 impl<T: Zeroize> From<T> for Secret<T> {
     fn from(value: T) -> Self {
         Self(value)

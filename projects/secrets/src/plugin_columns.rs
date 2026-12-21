@@ -23,7 +23,7 @@ pub fn migrate_secret_columns(
     decl: &SchemaDecl,
     dry_run: bool,
 ) -> Result<SecretColumnMigration> {
-    let mut report = SecretColumnMigration::default();
+    let report = SecretColumnMigration::default();
     if !decl
         .tables
         .iter()
@@ -37,12 +37,35 @@ pub fn migrate_secret_columns(
             decl.namespace
         );
     }
-    let mut seen = HashSet::new();
     let tx = conn.unchecked_transaction()?;
+    let mut migration = Migration {
+        tx: &tx,
+        namespace: &decl.namespace,
+        dry_run,
+        seen: HashSet::new(),
+        report,
+    };
     for table in &decl.tables {
+        migration.migrate_table(table)?;
+    }
+    let report = migration.report;
+    tx.commit()?;
+    Ok(report)
+}
+
+struct Migration<'a> {
+    tx: &'a rusqlite::Transaction<'a>,
+    namespace: &'a str,
+    dry_run: bool,
+    seen: HashSet<String>,
+    report: SecretColumnMigration,
+}
+
+impl Migration<'_> {
+    fn migrate_table(&mut self, table: &plugin_abi::TableDef) -> Result<()> {
         let secret_cols: Vec<_> = table.columns.iter().filter(|c| c.secret).collect();
         if secret_cols.is_empty() {
-            continue;
+            return Ok(());
         }
         let Some(pk) = table.columns.iter().find(|c| c.primary_key) else {
             bail!(
@@ -51,58 +74,72 @@ pub fn migrate_secret_columns(
             );
         };
         validate_ident("column", &pk.name)?;
-        let physical = physical_table_name(&decl.namespace, &table.table)?;
+        let physical = physical_table_name(self.namespace, &table.table)?;
         for col in secret_cols {
-            validate_ident("column", &col.name)?;
-            let rows: Vec<(String, String)> = {
-                let mut stmt = tx.prepare(&format!(
-                    "SELECT CAST(\"{pk}\" AS TEXT), CAST(\"{c}\" AS TEXT) FROM \"{physical}\" \
-                     WHERE \"{pk}\" IS NOT NULL AND \"{c}\" IS NOT NULL AND \"{c}\" != ''",
-                    pk = pk.name,
-                    c = col.name
-                ))?;
-                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<rusqlite::Result<_>>()?
-            };
-            let cleared = if col.not_null { "''" } else { "NULL" };
-            for (instance, value) in rows {
-                if !valid_instance(&instance) {
-                    report.skipped += 1;
-                    continue;
-                }
-                let name = format!("{}.{instance}.{}", decl.namespace, col.name);
-                if !seen.insert(name.clone()) {
-                    bail!(
-                        "secret name `{name}` is produced by more than one table; refusing to migrate"
-                    );
-                }
-                let stored = crate::get(&tx, &name)?.is_some();
-                if stored {
-                    report.already_stored += 1;
-                } else {
-                    report.moved += 1;
-                }
-                if !dry_run {
-                    if !stored {
-                        crate::upsert(&tx, &name, crate::BACKEND_INLINE, "", None)?;
-                        crate::write_inline_value(&tx, &name, &value)?;
-                    }
-                    tx.execute(
-                        &format!(
-                            "UPDATE \"{physical}\" SET \"{c}\" = {cleared} \
-                             WHERE CAST(\"{pk}\" AS TEXT) = ?1",
-                            c = col.name,
-                            pk = pk.name
-                        ),
-                        [&instance],
-                    )?;
-                }
-                report.names.push(name);
-            }
+            self.migrate_column(&physical, pk, col)?;
         }
+        Ok(())
     }
-    tx.commit()?;
-    Ok(report)
+
+    fn migrate_column(
+        &mut self,
+        physical: &str,
+        pk: &plugin_abi::ColumnDef,
+        col: &plugin_abi::ColumnDef,
+    ) -> Result<()> {
+        validate_ident("column", &col.name)?;
+        let rows: Vec<(String, String)> = {
+            let mut stmt = self.tx.prepare(&format!(
+                "SELECT CAST(\"{pk}\" AS TEXT), CAST(\"{c}\" AS TEXT) FROM \"{physical}\" \
+                 WHERE \"{pk}\" IS NOT NULL AND \"{c}\" IS NOT NULL AND \"{c}\" != ''",
+                pk = pk.name,
+                c = col.name
+            ))?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let cleared = if col.not_null { "''" } else { "NULL" };
+        for (instance, value) in rows {
+            if !valid_instance(&instance) {
+                self.report.skipped += 1;
+                continue;
+            }
+            let name = format!("{}.{instance}.{}", self.namespace, col.name);
+            if !self.seen.insert(name.clone()) {
+                bail!(
+                    "secret name `{name}` is produced by more than one table; refusing to migrate"
+                );
+            }
+            let stored = crate::get(self.tx, &name)?.is_some();
+            if stored {
+                self.report.already_stored += 1;
+            } else {
+                self.report.moved += 1;
+            }
+            if !self.dry_run {
+                self.move_value(&name, &value, stored)?;
+                self.tx.execute(
+                    &format!(
+                        "UPDATE \"{physical}\" SET \"{c}\" = {cleared} \
+                         WHERE CAST(\"{pk}\" AS TEXT) = ?1",
+                        c = col.name,
+                        pk = pk.name
+                    ),
+                    [&instance],
+                )?;
+            }
+            self.report.names.push(name);
+        }
+        Ok(())
+    }
+
+    fn move_value(&self, name: &str, value: &str, stored: bool) -> Result<()> {
+        if !stored {
+            crate::upsert(self.tx, name, crate::BACKEND_INLINE, "", None)?;
+            crate::write_inline_value(self.tx, name, value)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -111,12 +148,10 @@ mod tests {
     use db::testing::test_conn;
     use plugin_abi::{ColumnDef, TableDef};
 
-    fn col(name: &str, primary_key: bool, secret: bool) -> ColumnDef {
+    fn col(name: &str) -> ColumnDef {
         ColumnDef {
             name: name.into(),
             sql_type: "TEXT".into(),
-            primary_key,
-            secret,
             ..Default::default()
         }
     }
@@ -126,7 +161,16 @@ mod tests {
             namespace: "acme".into(),
             tables: vec![TableDef {
                 table: "endpoints".into(),
-                columns: vec![col("name", true, false), col("token", false, true)],
+                columns: vec![
+                    ColumnDef {
+                        primary_key: true,
+                        ..col("name")
+                    },
+                    ColumnDef {
+                        secret: true,
+                        ..col("token")
+                    },
+                ],
                 indexes: vec![],
             }],
         }

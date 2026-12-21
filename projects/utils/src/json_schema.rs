@@ -359,92 +359,104 @@ impl Serialize for SchemaObject {
     }
 }
 
+struct SchemaObjectVisitor;
+
+impl<'de> Visitor<'de> for SchemaObjectVisitor {
+    type Value = SchemaObject;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON Schema object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut out = SchemaObject::default();
+        while let Some(key) = map.next_key::<String>()? {
+            read_keyword(&mut out, key, &mut map)?;
+        }
+        Ok(out)
+    }
+}
+
+fn read_keyword<'de, A: MapAccess<'de>>(
+    out: &mut SchemaObject,
+    key: String,
+    map: &mut A,
+) -> Result<(), A::Error> {
+    macro_rules! take {
+        ($field:ident) => {
+            out.$field = Some(map.next_value()?)
+        };
+        ($field:ident, box) => {
+            out.$field = Some(Box::new(map.next_value()?))
+        };
+    }
+    match key.as_str() {
+        "$schema" => take!(schema_uri),
+        "$id" => take!(id),
+        "$anchor" => take!(anchor),
+        "$ref" => take!(reference),
+        "$dynamicRef" => take!(dynamic_ref),
+        "$defs" => take!(defs),
+        "definitions" => take!(definitions),
+        "$comment" => take!(comment),
+        "title" => take!(title),
+        "description" => take!(description),
+        "default" => take!(default),
+        "deprecated" => take!(deprecated),
+        "readOnly" => take!(read_only),
+        "writeOnly" => take!(write_only),
+        "examples" => take!(examples),
+        "type" => take!(r#type),
+        "enum" => take!(r#enum),
+        "const" => take!(r#const),
+        "minLength" => take!(min_length),
+        "maxLength" => take!(max_length),
+        "pattern" => take!(pattern),
+        "format" => take!(format),
+        "contentEncoding" => take!(content_encoding),
+        "contentMediaType" => take!(content_media_type),
+        "multipleOf" => take!(multiple_of),
+        "minimum" => take!(minimum),
+        "maximum" => take!(maximum),
+        "exclusiveMinimum" => take!(exclusive_minimum),
+        "exclusiveMaximum" => take!(exclusive_maximum),
+        "properties" => take!(properties),
+        "patternProperties" => take!(pattern_properties),
+        "additionalProperties" => take!(additional_properties),
+        "unevaluatedProperties" => take!(unevaluated_properties),
+        "required" => take!(required),
+        "propertyNames" => take!(property_names, box),
+        "minProperties" => take!(min_properties),
+        "maxProperties" => take!(max_properties),
+        "dependentRequired" => take!(dependent_required),
+        "dependentSchemas" => take!(dependent_schemas),
+        "dependencies" => take!(dependencies),
+        "items" => take!(items),
+        "prefixItems" => take!(prefix_items),
+        "contains" => take!(contains, box),
+        "minContains" => take!(min_contains),
+        "maxContains" => take!(max_contains),
+        "minItems" => take!(min_items),
+        "maxItems" => take!(max_items),
+        "uniqueItems" => take!(unique_items),
+        "unevaluatedItems" => take!(unevaluated_items),
+        "allOf" => take!(all_of),
+        "anyOf" => take!(any_of),
+        "oneOf" => take!(one_of),
+        "not" => take!(not, box),
+        "if" => take!(r#if, box),
+        "then" => take!(then, box),
+        "else" => take!(r#else, box),
+        _ => {
+            out.extensions.insert(key, map.next_value()?);
+        }
+    }
+    Ok(())
+}
+
 impl<'de> Deserialize<'de> for SchemaObject {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = SchemaObject;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a JSON Schema object")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut out = SchemaObject::default();
-                while let Some(key) = map.next_key::<String>()? {
-                    macro_rules! take {
-                        ($field:ident) => {
-                            out.$field = Some(map.next_value()?)
-                        };
-                        ($field:ident, box) => {
-                            out.$field = Some(Box::new(map.next_value()?))
-                        };
-                    }
-                    match key.as_str() {
-                        "$schema" => take!(schema_uri),
-                        "$id" => take!(id),
-                        "$anchor" => take!(anchor),
-                        "$ref" => take!(reference),
-                        "$dynamicRef" => take!(dynamic_ref),
-                        "$defs" => take!(defs),
-                        "definitions" => take!(definitions),
-                        "$comment" => take!(comment),
-                        "title" => take!(title),
-                        "description" => take!(description),
-                        "default" => take!(default),
-                        "deprecated" => take!(deprecated),
-                        "readOnly" => take!(read_only),
-                        "writeOnly" => take!(write_only),
-                        "examples" => take!(examples),
-                        "type" => take!(r#type),
-                        "enum" => take!(r#enum),
-                        "const" => take!(r#const),
-                        "minLength" => take!(min_length),
-                        "maxLength" => take!(max_length),
-                        "pattern" => take!(pattern),
-                        "format" => take!(format),
-                        "contentEncoding" => take!(content_encoding),
-                        "contentMediaType" => take!(content_media_type),
-                        "multipleOf" => take!(multiple_of),
-                        "minimum" => take!(minimum),
-                        "maximum" => take!(maximum),
-                        "exclusiveMinimum" => take!(exclusive_minimum),
-                        "exclusiveMaximum" => take!(exclusive_maximum),
-                        "properties" => take!(properties),
-                        "patternProperties" => take!(pattern_properties),
-                        "additionalProperties" => take!(additional_properties),
-                        "unevaluatedProperties" => take!(unevaluated_properties),
-                        "required" => take!(required),
-                        "propertyNames" => take!(property_names, box),
-                        "minProperties" => take!(min_properties),
-                        "maxProperties" => take!(max_properties),
-                        "dependentRequired" => take!(dependent_required),
-                        "dependentSchemas" => take!(dependent_schemas),
-                        "dependencies" => take!(dependencies),
-                        "items" => take!(items),
-                        "prefixItems" => take!(prefix_items),
-                        "contains" => take!(contains, box),
-                        "minContains" => take!(min_contains),
-                        "maxContains" => take!(max_contains),
-                        "minItems" => take!(min_items),
-                        "maxItems" => take!(max_items),
-                        "uniqueItems" => take!(unique_items),
-                        "unevaluatedItems" => take!(unevaluated_items),
-                        "allOf" => take!(all_of),
-                        "anyOf" => take!(any_of),
-                        "oneOf" => take!(one_of),
-                        "not" => take!(not, box),
-                        "if" => take!(r#if, box),
-                        "then" => take!(then, box),
-                        "else" => take!(r#else, box),
-                        _ => {
-                            let v: JsonSchemaNode = map.next_value()?;
-                            out.extensions.insert(key, v);
-                        }
-                    }
-                }
-                Ok(out)
-            }
-        }
-        de.deserialize_map(V)
+        de.deserialize_map(SchemaObjectVisitor)
     }
 }
 
@@ -524,12 +536,7 @@ mod tests {
         assert!(matches!(n, JsonSchemaNode::Object(_)));
     }
 
-    #[test]
-    fn every_known_keyword_round_trips_through_serde() {
-        // One giant document touching every keyword the serialize/deserialize
-        // matches handle. Round-trip parse → serialize → parse and assert
-        // structural equality so any keyword we forget to wire up surfaces.
-        let raw = r##"{
+    const EVERY_KEYWORD: &str = r##"{
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "https://example.com/s",
             "$anchor": "a",
@@ -583,7 +590,10 @@ mod tests {
             "else": { "type": "object" },
             "x-vendor": { "type": "string" }
         }"##;
-        let first: JsonSchemaNode = serde_json::from_str(raw).unwrap();
+
+    #[test]
+    fn every_known_keyword_round_trips_through_serde() {
+        let first: JsonSchemaNode = serde_json::from_str(EVERY_KEYWORD).unwrap();
         let s = serde_json::to_string(&first).unwrap();
         let again: JsonSchemaNode = serde_json::from_str(&s).unwrap();
         assert_eq!(first, again);
@@ -591,7 +601,10 @@ mod tests {
         let JsonSchemaNode::Object(obj) = &again else {
             panic!()
         };
-        // Sanity-check a representative subset of the keyword routing.
+        assert_keyword_routing(obj);
+    }
+
+    fn assert_keyword_routing(obj: &SchemaObject) {
         assert_eq!(
             obj.schema_uri.as_deref(),
             Some("https://json-schema.org/draft/2020-12/schema")

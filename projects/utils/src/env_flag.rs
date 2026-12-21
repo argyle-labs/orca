@@ -2,9 +2,10 @@ use std::ffi::OsStr;
 
 #[must_use]
 pub fn is_set(name: &str) -> bool {
-    is_truthy(std::env::var_os(name).as_deref())
+    is_truthy(crate::env::var_os(name).as_deref())
 }
 
+#[must_use]
 pub fn is_truthy(value: Option<&OsStr>) -> bool {
     value
         .and_then(OsStr::to_str)

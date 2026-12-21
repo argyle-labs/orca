@@ -303,8 +303,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("sched.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u-ann", "ann", "x", "member", "2026-01-01T00:00:00Z")
-                .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-ann",
+                    username: "ann",
+                    password_hash: "x",
+                    role: "member",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
             let json = r#"{"job":"x.y","cron":"@hourly"}"#;
 
             let demoted = job_caller(&saved(&conn, json, "admin")).unwrap();
@@ -344,8 +353,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("sched.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
-                .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-ann",
+                    username: "ann",
+                    password_hash: "x",
+                    role: "admin",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
             saved(&conn, r#"{"job":"x.y","cron":"@hourly"}"#, "admin");
             conn.execute(
                 "UPDATE config_rows SET updated_at = '2000-01-01T00:00:00Z'",

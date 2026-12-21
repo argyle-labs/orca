@@ -131,12 +131,13 @@ pub fn mint(
     utils::pki::sign_bound_envelope(
         &signing,
         &claims,
-        METHOD,
-        sender,
-        receiver,
+        utils::pki::EnvelopeRoute {
+            method: METHOD,
+            sender,
+            receiver,
+        },
         &utils::id::new(),
-        now,
-        ttl_secs,
+        now + ttl_secs,
     )
     .context("sign caller token")
 }

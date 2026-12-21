@@ -106,9 +106,11 @@ zeroize = { workspace = true }
 # std does not expose. Tiny and already in every build's tree.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+nix = { workspace = true, features = ["user"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["thread"] }
+rustix = { workspace = true, features = ["thread", "param"] }
 
 [dev-dependencies]
 static_assertions = { workspace = true }

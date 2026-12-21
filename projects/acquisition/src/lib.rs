@@ -167,7 +167,7 @@ impl fmt::Debug for ResolvedConnection {
         f.debug_struct("ResolvedConnection")
             .field("url", &self.url)
             .field("username", &self.username)
-            .field("secret", &redact(&self.secret))
+            .field("secret", &self.secret.as_ref().map(|_| REDACTED))
             .field("verify_tls", &self.verify_tls)
             .finish()
     }
@@ -205,7 +205,7 @@ impl fmt::Debug for ResolvedIndexer {
             .field("name", &self.name)
             .field("protocol", &self.protocol)
             .field("url", &self.url)
-            .field("api_key", &redact(&self.api_key))
+            .field("api_key", &self.api_key.as_ref().map(|_| REDACTED))
             .field("categories", &self.categories)
             .field("provider", &self.provider)
             .field("verify_tls", &self.verify_tls)
@@ -214,9 +214,7 @@ impl fmt::Debug for ResolvedIndexer {
     }
 }
 
-fn redact(secret: &Option<String>) -> Option<&'static str> {
-    secret.as_ref().map(|_| "<redacted>")
-}
+const REDACTED: &str = "<redacted>";
 
 #[cfg(feature = "validate-url")]
 fn non_empty(field: &'static str, value: &str) -> Result<(), AcquisitionError> {

@@ -417,12 +417,13 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
                 let params = utils::pki::sign_bound_envelope(
                     signing,
                     body,
-                    "mesh/refresh-cert",
-                    host,
-                    &c.peer_id,
+                    utils::pki::EnvelopeRoute {
+                        method: "mesh/refresh-cert",
+                        sender: host,
+                        receiver: &c.peer_id,
+                    },
                     &utils::id::new(),
-                    now,
-                    REFRESH_ENVELOPE_TTL_SECS,
+                    now + REFRESH_ENVELOPE_TTL_SECS,
                 )
                 .map(|envelope| RefreshCertParams {
                     csrs: body,
@@ -438,10 +439,16 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
         utils::pki::install_refreshed_peer_certs(
             &pki_d,
             &host,
-            client,
-            &key_client,
-            server,
-            &key_server,
+            &utils::pki::RefreshedPeerCerts {
+                client: utils::pki::PeerPems {
+                    cert: client,
+                    key: &key_client,
+                },
+                server: utils::pki::PeerPems {
+                    cert: server,
+                    key: &key_server,
+                },
+            },
         )
     };
     let used = first_installed(candidates, policy.exchange_timeout, fetch, install)
@@ -500,12 +507,13 @@ async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
                 let params = utils::pki::sign_bound_envelope(
                     signing,
                     body,
-                    "mesh/refresh-cert-bootstrap",
-                    host,
-                    &c.peer_id,
+                    utils::pki::EnvelopeRoute {
+                        method: "mesh/refresh-cert-bootstrap",
+                        sender: host,
+                        receiver: &c.peer_id,
+                    },
                     &utils::id::new(),
-                    now,
-                    REFRESH_ENVELOPE_TTL_SECS,
+                    now + REFRESH_ENVELOPE_TTL_SECS,
                 )
                 .and_then(|env| Ok(serde_json::to_value(&env)?));
                 let c = c.clone();
@@ -530,10 +538,16 @@ async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
         utils::pki::install_refreshed_peer_certs(
             &pki_d,
             &host,
-            client,
-            &key_client,
-            server,
-            &key_server,
+            &utils::pki::RefreshedPeerCerts {
+                client: utils::pki::PeerPems {
+                    cert: client,
+                    key: &key_client,
+                },
+                server: utils::pki::PeerPems {
+                    cert: server,
+                    key: &key_server,
+                },
+            },
         )
     };
     let used = first_installed(candidates, policy.exchange_timeout, fetch, install)
@@ -1190,7 +1204,18 @@ mod tests {
                 },
                 |client: &str, server: &str| {
                     utils::pki::install_refreshed_peer_certs(
-                        pki, TEST_CN, client, &key_c, server, &key_s,
+                        pki,
+                        TEST_CN,
+                        &utils::pki::RefreshedPeerCerts {
+                            client: utils::pki::PeerPems {
+                                cert: client,
+                                key: &key_c,
+                            },
+                            server: utils::pki::PeerPems {
+                                cert: server,
+                                key: &key_s,
+                            },
+                        },
                     )
                 },
             ))

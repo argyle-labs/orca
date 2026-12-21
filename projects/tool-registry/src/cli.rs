@@ -91,8 +91,10 @@ pub async fn exec_remote<T: OrcaToolDef>(
             peer,
             T::NAME,
             args_value,
-            outgoing.caller,
-            outgoing.correlation_id,
+            contract::CallOrigin {
+                caller: outgoing.caller,
+                correlation_id: outgoing.correlation_id,
+            },
         )
         .await?;
     let out: T::Output = serde_json::from_value(result)
@@ -140,8 +142,10 @@ pub async fn exec_gated<T: OrcaToolDef>(
                 peer,
                 T::NAME,
                 body,
-                ctx.relay_caller(),
-                ctx.correlation_id().map(str::to_owned),
+                contract::CallOrigin {
+                    caller: ctx.relay_caller(),
+                    correlation_id: ctx.correlation_id().map(str::to_owned),
+                },
             )
             .await;
     }

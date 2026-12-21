@@ -1,15 +1,3 @@
-//! Base64 encoding — the one place in the workspace that knows how orca
-//! base64-encodes bytes. **Every callsite that used to inline
-//! `base64::engine::…` should call through here.** The backing library
-//! (base64 today) is hidden: no caller names its `Engine` trait or engine
-//! constants. This is an abstraction, not a re-export.
-//!
-//! Two alphabets, matching the two things orca actually needs:
-//! - **standard** (`+`/`/`, padded) — the interop default, matches `base64`
-//!   CLI output and most wire formats (signatures, embedded blobs).
-//! - **url-safe, no padding** (`-`/`_`, unpadded) — for tokens carried in URLs
-//!   / OAuth `code_verifier` challenges, where `+`/`/`/`=` are unwelcome.
-
 use anyhow::{Context, Result};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};

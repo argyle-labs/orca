@@ -47,9 +47,9 @@ pub struct DaemonState {
 /// all share `utils::route::Route`. Keep this in sync with
 /// `contract::config::paths::orca_home` (`$ORCA_HOME` || `$HOME/.orca`).
 pub fn state_path() -> PathBuf {
-    std::env::var_os("ORCA_HOME")
+    crate::env::var_os("ORCA_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".orca")))
+        .or_else(|| crate::env::var_os("HOME").map(|h| PathBuf::from(h).join(".orca")))
         .unwrap_or_else(|| PathBuf::from("/tmp").join(".orca"))
         .join("state.json")
 }

@@ -294,8 +294,7 @@ mod tests {
             peer: &str,
             tool: &str,
             args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             self.calls.lock().unwrap().push((
                 peer.to_owned(),

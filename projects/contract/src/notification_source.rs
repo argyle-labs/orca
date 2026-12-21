@@ -16,12 +16,12 @@
 //! `Severity`/`Fix`, the same way the diagnostics→notification bridge maps
 //! `diagnostics::Severity`.
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -89,9 +89,6 @@ pub struct Ingested {
     pub fix: Option<FixLink>,
 }
 
-/// A source of external notifications — one per external system instance
-/// (e.g. `unraid@<host>`). Registered into the process-global registry so the
-/// ingestion reconcile can poll every source plugin-agnostically.
 pub trait NotificationSource: Send + Sync {
     /// Registry name / notification `source` (e.g. `unraid@<host>`). Used to key
     /// stored rows to this source, to replace-in-place on re-register, and to
@@ -124,9 +121,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn NotificationSource>>>> =
 /// Register a notification source. Re-registering the same `name()` replaces the
 /// existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_source(source: Arc<dyn NotificationSource>) {
-    let mut g = GLOBAL
-        .write()
-        .expect("notification_source registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = source.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|s| s.name() == name) {
         *slot = source;
@@ -139,7 +134,7 @@ pub fn register_source(source: Arc<dyn NotificationSource>) {
 pub fn sources() -> Vec<Arc<dyn NotificationSource>> {
     GLOBAL
         .read()
-        .expect("notification_source registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
@@ -151,9 +146,7 @@ pub fn source(name: &str) -> Option<Arc<dyn NotificationSource>> {
 
 /// Deregister the source named `name`, if present. Returns `true` if removed.
 pub fn deregister_source(name: &str) -> bool {
-    let mut g = GLOBAL
-        .write()
-        .expect("notification_source registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|s| s.name() != name);
     before != g.len()
@@ -301,32 +294,25 @@ mod tests {
         assert!(source("src-a@test").is_none());
     }
 
+    struct NoopSource;
+
+    impl NotificationSource for NoopSource {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+        fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+    }
+
     #[test]
     fn default_supports_dismiss_at_source_is_true() {
-        struct S;
-        impl NotificationSource for S {
-            fn name(&self) -> &'static str {
-                "noop"
-            }
-            fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>> {
-                Box::pin(async { Ok(vec![]) })
-            }
-        }
-        assert!(S.supports_dismiss_at_source());
+        assert!(NoopSource.supports_dismiss_at_source());
     }
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn default_dismiss_at_source_is_ok_noop() {
-        struct S;
-        impl NotificationSource for S {
-            fn name(&self) -> &'static str {
-                "noop"
-            }
-            fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>> {
-                Box::pin(async { Ok(vec![]) })
-            }
-        }
-        S.dismiss_at_source("x").await.unwrap();
+        NoopSource.dismiss_at_source("x").await.unwrap();
     }
 }

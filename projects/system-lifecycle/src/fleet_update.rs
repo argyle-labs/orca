@@ -822,7 +822,7 @@ pub async fn fleet_update(
 fn controller_dial_readiness(pki_dir: &std::path::Path, version: &str) -> Option<String> {
     let st = utils::pki::mesh_cert_status(pki_dir, version);
     let mut missing = Vec::new();
-    if !st.member {
+    if !st.membership.member {
         missing.push("mesh CA certificate");
     }
     if st.leaf_client.is_none() {

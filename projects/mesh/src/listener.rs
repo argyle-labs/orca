@@ -1883,7 +1883,17 @@ mod tests {
             let key = utils::pki::load_or_init_bootstrap_key(signer.path()).unwrap();
             let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             pdb::upsert_peer(&conn, ROLE_PEER, "hf", "127.0.0.1", 1, Some(&fp), "").unwrap();
-            identities::users::insert(&conn, "u-admin", "root", "h", user_role, "t0").unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-admin",
+                    username: "root",
+                    password_hash: "h",
+                    role: user_role,
+                    now: "t0",
+                },
+            )
+            .unwrap();
             let claimed = contract::CallerIdentity {
                 user_id: "u-admin".into(),
                 username: "root".into(),
@@ -1930,7 +1940,17 @@ mod tests {
                 .unwrap();
             let err = authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap_err();
             assert!(err.to_string().contains(DENIED), "{err}");
-            identities::users::insert(conn, "u-admin", "root", "h", "admin", "t0").unwrap();
+            identities::users::insert(
+                conn,
+                &identities::users::NewUser {
+                    id: "u-admin",
+                    username: "root",
+                    password_hash: "h",
+                    role: "admin",
+                    now: "t0",
+                },
+            )
+            .unwrap();
             let err =
                 authorize_as_peer(conn, "test.gate.probe", "super-admin", &env, None).unwrap_err();
             assert!(err.to_string().contains(DENIED), "{err}");
@@ -2162,7 +2182,17 @@ mod tests {
             let key = utils::pki::load_or_init_bootstrap_key(signer.path()).unwrap();
             let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             pdb::upsert_peer(&conn, ROLE_PEER, "hf", "127.0.0.1", 1, Some(&fp), "").unwrap();
-            identities::users::insert(&conn, "u-admin", "root", "h", "admin", "t0").unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-admin",
+                    username: "root",
+                    password_hash: "h",
+                    role: "admin",
+                    now: "t0",
+                },
+            )
+            .unwrap();
             drop(conn);
             let caller = contract::CallerIdentity {
                 user_id: "u-admin".into(),
@@ -2268,7 +2298,17 @@ mod tests {
             let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let me = system::host_identity::machine_id();
             pdb::upsert_peer(&conn, me, "self", "127.0.0.1", 1, Some(&fp), "").unwrap();
-            identities::users::insert(&conn, "u-admin", "root", "h", "admin", "t0").unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u-admin",
+                    username: "root",
+                    password_hash: "h",
+                    role: "admin",
+                    now: "t0",
+                },
+            )
+            .unwrap();
             pdb::set_secure(&conn, false).unwrap();
             let caller = contract::CallerIdentity {
                 user_id: "u-admin".into(),
@@ -3327,12 +3367,13 @@ mod tests {
         utils::pki::sign_bound_envelope(
             key,
             &body,
-            MESH_REPLICATE_PUSH_METHOD,
-            sender,
-            receiver,
+            utils::pki::EnvelopeRoute {
+                method: MESH_REPLICATE_PUSH_METHOD,
+                sender,
+                receiver,
+            },
             &utils::id::new(),
-            now,
-            60,
+            now + 60,
         )
         .unwrap()
     }
@@ -3508,12 +3549,13 @@ mod tests {
         let env = utils::pki::sign_bound_envelope(
             key,
             &body,
-            MESH_REFRESH_CERT_METHOD,
-            cn,
-            receiver,
+            utils::pki::EnvelopeRoute {
+                method: MESH_REFRESH_CERT_METHOD,
+                sender: cn,
+                receiver,
+            },
             &utils::id::new(),
-            now,
-            60,
+            now + 60,
         )
         .unwrap();
         let mut v = body;

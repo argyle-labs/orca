@@ -34,7 +34,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         if n == 0 {
             break;
         }
-        h.update(&buf[..n]);
+        h.update(buf.get(..n).unwrap_or_default());
     }
     Ok(hex_encode(&h.finalize()))
 }
@@ -43,12 +43,10 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 /// hex step (e.g. random-token serialization) don't reinvent it.
 #[must_use]
 pub fn hex_encode(b: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut s = String::with_capacity(b.len() * 2);
-    for byte in b {
-        write!(s, "{byte:02x}").expect("write to String is infallible");
-    }
-    s
+    b.iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect()
 }
 
 #[cfg(test)]

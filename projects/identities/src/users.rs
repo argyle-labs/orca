@@ -51,21 +51,40 @@ pub struct ReplicaUser {
 /// string, so no password ever verifies against it.
 pub const NO_LOCAL_PASSWORD: &str = "!";
 
-pub fn insert(
-    conn: &Connection,
-    id: &str,
-    username: &str,
-    password_hash: &str,
-    role: &str,
-    now: &str,
-) -> Result<User> {
+#[derive(Clone, Copy)]
+pub struct NewUser<'a> {
+    pub id: &'a str,
+    pub username: &'a str,
+    pub password_hash: &'a str,
+    pub role: &'a str,
+    pub now: &'a str,
+}
+
+impl std::fmt::Debug for NewUser<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewUser")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field("password_hash", &"<redacted>")
+            .field("role", &self.role)
+            .field("now", &self.now)
+            .finish()
+    }
+}
+
+pub fn insert(conn: &Connection, user: &NewUser<'_>) -> Result<User> {
+    let NewUser {
+        id,
+        username,
+        password_hash,
+        role,
+        now,
+    } = *user;
     anyhow::ensure!(
         is_valid_username(username),
         "username may use only letters, digits, '.', '_' and '-'"
     );
     let username_lower = username.to_lowercase();
-    // New accounts have no email; it is set later via `set_email`, so the
-    // column is left NULL here (keeps `insert`'s signature stable for callers).
     conn.execute(
         "INSERT INTO users
             (id, username, username_lower, password_hash, role,
@@ -284,7 +303,9 @@ pub fn delete_by_id(conn: &Connection, id: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-pub fn list_full(conn: &Connection) -> Result<Vec<(String, String, String, String)>> {
+pub type UserRow = (String, String, String, String);
+
+pub fn list_full(conn: &Connection) -> Result<Vec<UserRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, username, role, updated_at
          FROM users ORDER BY created_at ASC",
@@ -369,17 +390,63 @@ mod tests {
     #[test]
     fn insert_refuses_an_invalid_username() {
         let conn = test_conn();
-        assert!(insert(&conn, "u1", "\u{430}lice", "h", "user", "t0").is_err());
-        assert!(insert(&conn, "u1", "al ice", "h", "user", "t0").is_err());
+        assert!(
+            insert(
+                &conn,
+                &NewUser {
+                    id: "u1",
+                    username: "\u{430}lice",
+                    password_hash: "h",
+                    role: "user",
+                    now: "t0"
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            insert(
+                &conn,
+                &NewUser {
+                    id: "u1",
+                    username: "al ice",
+                    password_hash: "h",
+                    role: "user",
+                    now: "t0"
+                }
+            )
+            .is_err()
+        );
         assert_eq!(count(&conn).unwrap(), 0);
     }
 
     #[test]
     fn case_insensitive_unique_and_lookup() {
         let conn = test_conn();
-        insert(&conn, "u1", "Scott", "h1", "admin", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "Scott",
+                password_hash: "h1",
+                role: "admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
         // Same username different case — must reject.
-        assert!(insert(&conn, "u2", "scott", "h2", "member", "t0").is_err());
+        assert!(
+            insert(
+                &conn,
+                &NewUser {
+                    id: "u2",
+                    username: "scott",
+                    password_hash: "h2",
+                    role: "member",
+                    now: "t0"
+                }
+            )
+            .is_err()
+        );
 
         // Lookup by any case finds the same row.
         let by_upper = find_auth_by_username(&conn, "SCOTT").unwrap().unwrap();
@@ -390,7 +457,10 @@ mod tests {
         assert_eq!(by_upper.username, "Scott");
     }
 
-    #[allow(clippy::disallowed_types)]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "replication bundle rows are untyped JSON"
+    )]
     fn peer_bundle(
         src: &Connection,
         edit: impl Fn(&mut macro_runtime::serde_json::Map<String, macro_runtime::serde_json::Value>),
@@ -408,11 +478,13 @@ mod tests {
         for c in [&src, &dst] {
             insert(
                 c,
-                "u1",
-                "Scott",
-                "hash-v1",
-                "member",
-                "2026-01-01T00:00:00Z",
+                &NewUser {
+                    id: "u1",
+                    username: "Scott",
+                    password_hash: "hash-v1",
+                    role: "member",
+                    now: "2026-01-01T00:00:00Z",
+                },
             )
             .unwrap();
         }
@@ -449,7 +521,17 @@ mod tests {
         let src = test_conn();
         let dst = test_conn();
         for c in [&src, &dst] {
-            insert(c, "root", "root", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
+            insert(
+                c,
+                &NewUser {
+                    id: "root",
+                    username: "root",
+                    password_hash: "h",
+                    role: "admin",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
         }
         assert!(delete_by_id(&src, "root").unwrap());
         let bundle = || db::replicate::export_all(&src).unwrap();
@@ -457,11 +539,13 @@ mod tests {
         assert!(find_by_id(&dst, "root").unwrap().is_some());
         insert(
             &dst,
-            "second",
-            "second",
-            "h",
-            "admin",
-            "2026-01-02T00:00:00Z",
+            &NewUser {
+                id: "second",
+                username: "second",
+                password_hash: "h",
+                role: "admin",
+                now: "2026-01-02T00:00:00Z",
+            },
         )
         .unwrap();
         db::replicate::merge_bundle(&dst, bundle()).unwrap();
@@ -471,7 +555,17 @@ mod tests {
     #[test]
     fn peer_cannot_introduce_a_new_user() {
         let src = test_conn();
-        insert(&src, "u9", "mallory", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
+        insert(
+            &src,
+            &NewUser {
+                id: "u9",
+                username: "mallory",
+                password_hash: "h",
+                role: "admin",
+                now: "2026-01-01T00:00:00Z",
+            },
+        )
+        .unwrap();
         let dst = test_conn();
         let n =
             db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap();
@@ -540,13 +634,63 @@ mod tests {
     #[test]
     fn cross_row_unique_poison_is_skipped_not_fatal() {
         let dst = test_conn();
-        insert(&dst, "X", "scott", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
-        insert(&dst, "Y", "bob", "h", "member", "2026-01-01T00:00:00Z").unwrap();
-        insert(&dst, "Z", "carol", "h", "member", "2026-01-01T00:00:00Z").unwrap();
+        insert(
+            &dst,
+            &NewUser {
+                id: "X",
+                username: "scott",
+                password_hash: "h",
+                role: "admin",
+                now: "2026-01-01T00:00:00Z",
+            },
+        )
+        .unwrap();
+        insert(
+            &dst,
+            &NewUser {
+                id: "Y",
+                username: "bob",
+                password_hash: "h",
+                role: "member",
+                now: "2026-01-01T00:00:00Z",
+            },
+        )
+        .unwrap();
+        insert(
+            &dst,
+            &NewUser {
+                id: "Z",
+                username: "carol",
+                password_hash: "h",
+                role: "member",
+                now: "2026-01-01T00:00:00Z",
+            },
+        )
+        .unwrap();
 
         let src = test_conn();
-        insert(&src, "Y", "scott", "h", "admin", "2026-03-01T00:00:00Z").unwrap();
-        insert(&src, "Z", "carol", "h", "member", "2026-03-01T00:00:00Z").unwrap();
+        insert(
+            &src,
+            &NewUser {
+                id: "Y",
+                username: "scott",
+                password_hash: "h",
+                role: "admin",
+                now: "2026-03-01T00:00:00Z",
+            },
+        )
+        .unwrap();
+        insert(
+            &src,
+            &NewUser {
+                id: "Z",
+                username: "carol",
+                password_hash: "h",
+                role: "member",
+                now: "2026-03-01T00:00:00Z",
+            },
+        )
+        .unwrap();
         let bundle = db::replicate::export_all(&src).unwrap();
 
         let merged = db::replicate::merge_bundle(&dst, bundle).unwrap();
@@ -561,7 +705,17 @@ mod tests {
     #[test]
     fn delete_records_op_keyed_by_username_lower() {
         let conn = test_conn();
-        insert(&conn, "u1", "Scott", "h", "admin", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "Scott",
+                password_hash: "h",
+                role: "admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
         assert!(delete_by_id(&conn, "u1").unwrap());
         assert!(find_by_id(&conn, "u1").unwrap().is_none(), "row is gone");
         let (entity, op): (String, String) = conn
@@ -578,10 +732,30 @@ mod tests {
     #[test]
     fn recreate_after_delete_supersedes_the_delete_op() {
         let conn = test_conn();
-        insert(&conn, "u1", "scott", "h1", "admin", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "scott",
+                password_hash: "h1",
+                role: "admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
         delete_by_id(&conn, "u1").unwrap();
         // Same username, fresh id — divergent-id re-create.
-        insert(&conn, "u2", "scott", "h2", "admin", "t1").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u2",
+                username: "scott",
+                password_hash: "h2",
+                role: "admin",
+                now: "t1",
+            },
+        )
+        .unwrap();
         let op: String = conn
             .query_row(
                 "SELECT op FROM replication_ops WHERE key_val = 'scott'",
@@ -609,7 +783,17 @@ mod tests {
     #[test]
     fn set_email_round_trips_and_validates() {
         let conn = test_conn();
-        insert(&conn, "u1", "example", "h", "member", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "example",
+                password_hash: "h",
+                role: "member",
+                now: "t0",
+            },
+        )
+        .unwrap();
         // No email set yet.
         assert_eq!(find_by_id(&conn, "u1").unwrap().unwrap().email, None);
 
@@ -635,7 +819,17 @@ mod tests {
     #[test]
     fn set_role_round_trips_and_rejects_unknown_roles() {
         let conn = test_conn();
-        insert(&conn, "u1", "alice", "h", "admin", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "alice",
+                password_hash: "h",
+                role: "admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
 
         assert!(set_role(&conn, "u1", "super-admin", "t1").unwrap());
         assert_eq!(
@@ -657,8 +851,28 @@ mod tests {
     #[test]
     fn set_role_refuses_to_demote_the_last_super_admin() {
         let conn = test_conn();
-        insert(&conn, "u1", "alice", "h", "super-admin", "t0").unwrap();
-        insert(&conn, "u2", "bob", "h", "admin", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "alice",
+                password_hash: "h",
+                role: "super-admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u2",
+                username: "bob",
+                password_hash: "h",
+                role: "admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
 
         let err = set_role(&conn, "u1", "admin", "t1").unwrap_err();
         assert!(err.to_string().contains("last super-admin"), "{err}");
@@ -705,7 +919,17 @@ mod tests {
     #[test]
     fn demotion_deletes_admin_tokens_and_revokes_sessions() {
         let conn = test_conn();
-        insert(&conn, "u1", "alice", "h", "admin", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "alice",
+                password_hash: "h",
+                role: "admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
         seed_credentials(&conn, "u1");
         assert!(set_role(&conn, "u1", "user", "t1").unwrap());
         assert_eq!(token_roles(&conn, "u1"), vec!["read".to_owned()]);
@@ -715,8 +939,28 @@ mod tests {
     #[test]
     fn demotion_within_admin_tier_keeps_admin_tokens_but_revokes_sessions() {
         let conn = test_conn();
-        insert(&conn, "u0", "root", "h", "super-admin", "t0").unwrap();
-        insert(&conn, "u1", "alice", "h", "super-admin", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u0",
+                username: "root",
+                password_hash: "h",
+                role: "super-admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "alice",
+                password_hash: "h",
+                role: "super-admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
         seed_credentials(&conn, "u1");
         assert!(set_role(&conn, "u1", "admin", "t1").unwrap());
         assert_eq!(
@@ -729,7 +973,17 @@ mod tests {
     #[test]
     fn promotion_leaves_tokens_and_sessions_alone() {
         let conn = test_conn();
-        insert(&conn, "u1", "alice", "h", "user", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "alice",
+                password_hash: "h",
+                role: "user",
+                now: "t0",
+            },
+        )
+        .unwrap();
         seed_credentials(&conn, "u1");
         assert!(set_role(&conn, "u1", "admin", "t1").unwrap());
         assert_eq!(
@@ -748,8 +1002,9 @@ mod tests {
             )
             .unwrap();
         let start = sql.find("CHECK (role IN (").unwrap() + "CHECK (role IN (".len();
-        let end = start + sql[start..].find(')').unwrap();
-        sql[start..end]
+        let end = start + sql.get(start..).unwrap().find(')').unwrap();
+        sql.get(start..end)
+            .unwrap()
             .split(',')
             .map(|r| r.trim().trim_matches('\'').to_owned())
             .collect()
@@ -762,7 +1017,17 @@ mod tests {
         for from in &roles {
             for to in &roles {
                 let conn = test_conn();
-                insert(&conn, "u1", "alice", "h", from, "t0").unwrap();
+                insert(
+                    &conn,
+                    &NewUser {
+                        id: "u1",
+                        username: "alice",
+                        password_hash: "h",
+                        role: from,
+                        now: "t0",
+                    },
+                )
+                .unwrap();
                 seed_credentials(&conn, "u1");
                 conn.execute("UPDATE users SET role = ?1 WHERE id = 'u1'", params![to])
                     .unwrap();
@@ -787,7 +1052,17 @@ mod tests {
     #[test]
     fn replicated_role_write_applies_the_same_revocation() {
         let conn = test_conn();
-        insert(&conn, "u1", "alice", "h", "admin", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "alice",
+                password_hash: "h",
+                role: "admin",
+                now: "t0",
+            },
+        )
+        .unwrap();
         seed_credentials(&conn, "u1");
         conn.execute(
             "INSERT INTO users (id, username, username_lower, password_hash, role,
@@ -804,7 +1079,17 @@ mod tests {
     #[test]
     fn password_update_bumps_timestamp() {
         let conn = test_conn();
-        insert(&conn, "u1", "alice", "h1", "member", "t0").unwrap();
+        insert(
+            &conn,
+            &NewUser {
+                id: "u1",
+                username: "alice",
+                password_hash: "h1",
+                role: "member",
+                now: "t0",
+            },
+        )
+        .unwrap();
         assert!(set_password_hash(&conn, "u1", "h2", "t1").unwrap());
         let u = find_by_id(&conn, "u1").unwrap().unwrap();
         assert_eq!(u.password_updated_at, "t1");
@@ -813,7 +1098,17 @@ mod tests {
     #[test]
     fn replicated_delete_removes_the_user_on_a_second_store() {
         let (src, dst) = two_hosts();
-        insert(&dst, "a1", "root", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
+        insert(
+            &dst,
+            &NewUser {
+                id: "a1",
+                username: "root",
+                password_hash: "h",
+                role: "admin",
+                now: "2026-01-01T00:00:00Z",
+            },
+        )
+        .unwrap();
         assert!(delete_by_id(&src, "u1").unwrap());
         ::replicate::replicate_table::with_merge_peer("peer-a", || {
             db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap()
@@ -826,7 +1121,17 @@ mod tests {
         let src = test_conn();
         let dst = test_conn();
         for c in [&src, &dst] {
-            insert(c, "a1", "root", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
+            insert(
+                c,
+                &NewUser {
+                    id: "a1",
+                    username: "root",
+                    password_hash: "h",
+                    role: "admin",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
         }
         assert!(delete_by_id(&src, "a1").unwrap());
         ::replicate::replicate_table::with_merge_peer("peer-a", || {

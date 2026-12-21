@@ -151,7 +151,10 @@ pub fn is_sensitive_key(key: &str) -> bool {
 /// The key is **kept**. A plan's whole job is letting an operator confirm what
 /// will be written, so a silently missing field makes the dry-run lie about its
 /// own inputs.
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "redacts arbitrary JSON of any shape"
+)]
 pub fn redact_json_in_place(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
@@ -204,7 +207,10 @@ fn redact_free_text(s: &mut String) {
 const fn redact_free_text(_s: &mut String) {}
 
 /// Owned form of [`redact_json_in_place`].
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "redacts arbitrary JSON of any shape"
+)]
 #[must_use]
 pub fn redact_json(mut value: serde_json::Value) -> serde_json::Value {
     redact_json_in_place(&mut value);
@@ -262,13 +268,19 @@ pub fn is_secret(name: &str, value: &str) -> bool {
 }
 
 #[cfg(feature = "scrub_text")]
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "redacts arbitrary JSON of any shape"
+)]
 pub fn redact_result_in_place(value: &mut serde_json::Value) {
     redact_result_walk(value, false);
 }
 
 #[cfg(feature = "scrub_text")]
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "redacts arbitrary JSON of any shape"
+)]
 fn redact_result_walk(value: &mut serde_json::Value, secret: bool) {
     match value {
         serde_json::Value::Object(map) => {
@@ -296,7 +308,10 @@ fn redact_result_walk(value: &mut serde_json::Value, secret: bool) {
 }
 
 #[cfg(feature = "scrub_text")]
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "redacts arbitrary JSON of any shape"
+)]
 #[must_use]
 pub fn redact_result(mut value: serde_json::Value) -> serde_json::Value {
     redact_result_in_place(&mut value);
@@ -322,7 +337,11 @@ const MIN_BASE64_FRAGMENT_CHARS: usize = 8;
 
 fn json_variants(secret: &str, out: &mut Vec<String>) {
     let json = serde_json::to_string(secret).unwrap_or_default();
-    let json = json[1..json.len() - 1].to_string();
+    let json = json
+        .strip_prefix('"')
+        .and_then(|j| j.strip_suffix('"'))
+        .unwrap_or_default()
+        .to_owned();
     let mut lower = String::new();
     let mut upper = String::new();
     for c in json.chars() {
@@ -359,8 +378,9 @@ fn base64_variants(secret: &str, out: &mut Vec<String>) {
         let enc = crate::encoding::base64_encode(&bytes);
         let start = (8 * k).div_ceil(6);
         let end = 8 * bytes.len() / 6;
-        if end >= start + MIN_BASE64_FRAGMENT_CHARS {
-            let mid = &enc[start..end];
+        if end >= start + MIN_BASE64_FRAGMENT_CHARS
+            && let Some(mid) = enc.get(start..end)
+        {
             out.push(mid.replace('+', "-").replace('/', "_"));
             out.push(mid.to_owned());
         }
@@ -394,10 +414,14 @@ impl Matchers {
         let mut spans: Vec<(usize, usize)> = Vec::new();
         for v in &self.literals {
             let mut from = 0;
-            while let Some(i) = text[from..].find(v.as_str()) {
+            while let Some(i) = text.get(from..).and_then(|rest| rest.find(v.as_str())) {
                 let start = from + i;
                 spans.push((start, start + v.len()));
-                from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+                from = start
+                    + text
+                        .get(start..)
+                        .and_then(|rest| rest.chars().next())
+                        .map_or(1, char::len_utf8);
             }
         }
         for chars in &self.percent {
@@ -412,7 +436,8 @@ impl Matchers {
 }
 
 fn hex_digit(b: Option<&u8>) -> Option<u8> {
-    b.and_then(|&b| (b as char).to_digit(16)).map(|d| d as u8)
+    b.and_then(|&b| char::from(b).to_digit(16))
+        .and_then(|d| u8::try_from(d).ok())
 }
 
 fn percent_match(text: &[u8], start: usize, chars: &[char]) -> Option<usize> {
@@ -420,7 +445,7 @@ fn percent_match(text: &[u8], start: usize, chars: &[char]) -> Option<usize> {
     for &c in chars {
         let mut buf = [0u8; 4];
         let raw = c.encode_utf8(&mut buf).as_bytes();
-        if c != '%' && text[i..].starts_with(raw) {
+        if c != '%' && text.get(i..).is_some_and(|rest| rest.starts_with(raw)) {
             i += raw.len();
             continue;
         }
@@ -443,26 +468,25 @@ fn percent_match(text: &[u8], start: usize, chars: &[char]) -> Option<usize> {
 }
 
 fn merge_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
-    if spans.is_empty() {
-        return text.to_owned();
-    }
     spans.sort_unstable();
+    let Some((&(mut cur_start, mut cur_end), rest)) = spans.split_first() else {
+        return text.to_owned();
+    };
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
-    let (mut cur_start, mut cur_end) = spans[0];
-    for &(start, end) in &spans[1..] {
+    for &(start, end) in rest {
         if start <= cur_end {
             cur_end = cur_end.max(end);
         } else {
-            out.push_str(&text[cursor..cur_start]);
+            out.push_str(text.get(cursor..cur_start).unwrap_or_default());
             out.push_str(REDACTED);
             cursor = cur_end;
             (cur_start, cur_end) = (start, end);
         }
     }
-    out.push_str(&text[cursor..cur_start]);
+    out.push_str(text.get(cursor..cur_start).unwrap_or_default());
     out.push_str(REDACTED);
-    out.push_str(&text[cur_end..]);
+    out.push_str(text.get(cur_end..).unwrap_or_default());
     out
 }
 
@@ -575,9 +599,9 @@ pub fn excerpt(body: &str, scrubber: &Scrubber) -> String {
     while !body.is_char_boundary(cap) {
         cap -= 1;
     }
-    let text = scrubber.scrub(body[..cap].trim());
+    let text = scrubber.scrub(body.get(..cap).unwrap_or_default().trim());
     match text.char_indices().nth(EXCERPT_CHARS) {
-        Some((i, _)) => text[..i].to_string(),
+        Some((i, _)) => text.get(..i).unwrap_or_default().to_owned(),
         None => text,
     }
 }
@@ -812,27 +836,22 @@ mod text {
         let mut out: Option<String> = None;
         let mut last = 0;
         for caps in rule.re.captures_iter(source) {
-            let span = caps.name("sec").or_else(|| caps.get(0)).unwrap();
-            if span.as_str() == REDACTED {
+            let Some(span) = caps.name("sec").or_else(|| caps.get(0)) else {
                 continue;
-            }
-            if let Some(guard) = rule.guard
-                && !guard(&caps)
-            {
+            };
+            if span.as_str() == REDACTED || rule.guard.is_some_and(|guard| !guard(&caps)) {
                 continue;
             }
             let buf = out.get_or_insert_with(|| String::with_capacity(source.len()));
-            buf.push_str(&source[last..span.start()]);
+            buf.push_str(source.get(last..span.start()).unwrap_or_default());
             buf.push_str(REDACTED);
             last = span.end();
         }
-        match out {
-            Some(mut buf) => {
-                buf.push_str(&source[last..]);
-                Cow::Owned(buf)
-            }
-            None => text,
-        }
+        let Some(mut buf) = out else {
+            return text;
+        };
+        buf.push_str(source.get(last..).unwrap_or_default());
+        Cow::Owned(buf)
     }
 
     pub fn scrub_line(line: &str) -> Cow<'_, str> {
@@ -842,10 +861,10 @@ mod text {
     }
 
     fn opens_pem_block(line: &str) -> bool {
-        PEM_OPEN
-            .find_iter(line)
-            .last()
-            .is_some_and(|open| !line[open.end()..].contains("-----END"))
+        PEM_OPEN.find_iter(line).last().is_some_and(|open| {
+            line.get(open.end()..)
+                .is_some_and(|rest| !rest.contains("-----END"))
+        })
     }
 
     #[must_use]
@@ -854,7 +873,7 @@ mod text {
         let mut in_pem = false;
         for line in text.split_inclusive('\n') {
             let body = line.trim_end_matches(['\r', '\n']);
-            let ending = &line[body.len()..];
+            let ending = line.get(body.len()..).unwrap_or_default();
             if in_pem {
                 in_pem = !body.contains("-----END");
                 out.push_str(REDACTED);
@@ -1072,13 +1091,13 @@ mod tests {
                 let std_b64 = crate::encoding::base64_encode(&bytes);
                 let out = sc.scrub(&format!("blob {std_b64} end"));
                 assert!(
-                    out.contains(REDACTED) && !out.contains(&std_b64[8..20]),
+                    out.contains(REDACTED) && !out.contains(std_b64.get(8..20).unwrap()),
                     "{k}: {out}"
                 );
                 let url_b64 = crate::encoding::base64url_encode(&bytes);
                 let out = sc.scrub(&format!("https://h/cb?auth={url_b64}&x=1"));
                 assert!(
-                    out.contains(REDACTED) && !out.contains(&url_b64[8..20]),
+                    out.contains(REDACTED) && !out.contains(url_b64.get(8..20).unwrap()),
                     "{k}: {out}"
                 );
             }
@@ -1681,7 +1700,10 @@ mod tests {
         #[test]
         fn redacts_only_the_matched_span_so_json_stays_valid() {
             let out = assert_scrubbed(r#"{"a":"b","url":"https://u:p@h/x"}"#, "u:p");
-            #[allow(clippy::disallowed_types)]
+            #[expect(
+                clippy::disallowed_types,
+                reason = "redacts arbitrary JSON of any shape"
+            )]
             let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
             assert_eq!(parsed["a"], "b");
             assert_eq!(parsed["url"], "https://***@h/x");

@@ -41,12 +41,12 @@
 //! for an external subprocess plugin, via the [`register_from_def`] JSON proxy the
 //! plugin-loader installs for `domain = "guest_exec"`.
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -185,12 +185,18 @@ pub struct ExecOutput {
         description = "The deadline elapsed before the process exited; output is whatever was captured up to that point and `exit_code` is `None`."
     )]
     pub timed_out: bool,
-    #[serde(default)]
+    #[serde(flatten)]
+    pub truncated: OutputTruncation,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OutputTruncation {
+    #[serde(default, rename = "stdoutTruncated", alias = "stdout_truncated")]
     #[schemars(description = "stdout was truncated (by the guest agent or by the output cap).")]
-    pub stdout_truncated: bool,
-    #[serde(default)]
+    pub stdout: bool,
+    #[serde(default, rename = "stderrTruncated", alias = "stderr_truncated")]
     #[schemars(description = "stderr was truncated (by the guest agent or by the output cap).")]
-    pub stderr_truncated: bool,
+    pub stderr: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
@@ -253,7 +259,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn GuestExec>>>> =
 /// Register a guest-exec provider. Re-registering the same `name()` replaces the
 /// existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn GuestExec>) {
-    let mut g = GLOBAL.write().expect("guest_exec registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -264,14 +270,17 @@ pub fn register_provider(provider: Arc<dyn GuestExec>) {
 
 /// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn GuestExec>> {
-    GLOBAL.read().expect("guest_exec registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// Look up a single provider by registry name.
 pub fn provider(name: &str) -> Option<Arc<dyn GuestExec>> {
     GLOBAL
         .read()
-        .expect("guest_exec registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|p| p.name() == name)
         .cloned()
@@ -279,7 +288,7 @@ pub fn provider(name: &str) -> Option<Arc<dyn GuestExec>> {
 
 /// Deregister the provider named `name`, if present. Returns `true` if removed.
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("guest_exec registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -481,8 +490,7 @@ mod tests {
                     stdout: format!("ran {:?} on {}", req.command, guest.id),
                     stderr: String::new(),
                     timed_out: false,
-                    stdout_truncated: false,
-                    stderr_truncated: false,
+                    truncated: OutputTruncation::default(),
                 })
             })
         }
@@ -603,6 +611,12 @@ mod tests {
     async fn routed_calls_target_their_provider() {
         use crate::invocation_scope::VerbCaller;
         use crate::invocation_scope::testing::{core_verb, verb as core_verb_of};
+        struct Deregister;
+        impl Drop for Deregister {
+            fn drop(&mut self) {
+                deregister_provider("guest-exec-target");
+            }
+        }
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let record = Arc::clone(&seen);
         let thunk: InvokeThunk = Arc::new(move |_op: &str, _args, call| {
@@ -613,12 +627,6 @@ mod tests {
             Err(serde_json::json!("refused"))
         });
         register_from_def("guest-exec-target".into(), thunk).unwrap();
-        struct Deregister;
-        impl Drop for Deregister {
-            fn drop(&mut self) {
-                deregister_provider("guest-exec-target");
-            }
-        }
         let _deregister = Deregister;
         let verb = core_verb_of(
             VerbCaller {
@@ -628,10 +636,7 @@ mod tests {
                 can_mutate: true,
             },
             "user",
-            false,
-            false,
-            false,
-            false,
+            crate::invocation_scope::VerbGates::NONE,
         );
         let guest = || GuestRef {
             scope: None,

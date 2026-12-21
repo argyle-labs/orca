@@ -2289,10 +2289,7 @@ mod surface_tests {
                     can_mutate: true,
                 },
                 role,
-                gated,
-                false,
-                false,
-                false,
+                contract::invocation_scope::VerbGates::NONE.execute_gated(gated),
             )
         };
         let reaches = vec!["bkv.make".to_owned()];

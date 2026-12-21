@@ -219,10 +219,9 @@ mod tests {
                 can_mutate: false,
             },
             "admin",
-            true,
-            false,
-            true,
-            false,
+            utils::invocation_scope::VerbGates::NONE
+                .execute_gated(true)
+                .local(true),
         )
     }
 

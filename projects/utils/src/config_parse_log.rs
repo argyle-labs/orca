@@ -193,14 +193,14 @@ pub fn extract_path(line: &str) -> Option<String> {
     for (i, _) in line.char_indices() {
         // Anchor on separators only, so we start at a token boundary.
         if i > 0 {
-            let prev = line[..i].chars().next_back()?;
+            let prev = line.get(..i)?.chars().next_back()?;
             if is_path_char(prev) {
                 continue;
             }
         }
-        let tail = &line[i..];
+        let tail = line.get(i..).unwrap_or_default();
         let end = tail.find(|c: char| !is_path_char(c)).unwrap_or(tail.len());
-        let tok = tail[..end].trim_end_matches('.');
+        let tok = tail.get(..end).unwrap_or_default().trim_end_matches('.');
         if tok.len() < 3 {
             continue;
         }

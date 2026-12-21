@@ -11,13 +11,13 @@
 //! non-inline secret by dispatching to the provider whose `name()` matches the
 //! secret's backend kind, the same way the `host_facts` domain works.
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 
@@ -141,7 +141,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Registered>>> = LazyLock::new(|| RwLock::new(
 /// must deregister first.
 pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
     let name = provider.name().to_owned();
-    let mut g = GLOBAL.write().expect("secrets_backend registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     if g.iter().any(|(p, _)| p.name() == name) {
         anyhow::bail!("secrets backend '{name}' is already registered");
     }
@@ -154,7 +154,7 @@ pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
 pub fn providers() -> Vec<Arc<dyn SecretsBackend>> {
     GLOBAL
         .read()
-        .expect("secrets_backend registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|(p, _)| Arc::clone(p))
         .collect()
@@ -164,7 +164,7 @@ pub fn providers() -> Vec<Arc<dyn SecretsBackend>> {
 pub fn provider_epoch(name: &str) -> Option<String> {
     GLOBAL
         .read()
-        .expect("secrets_backend registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|(p, _)| p.name() == name)
         .map(|(_, e)| e.clone())
@@ -173,7 +173,7 @@ pub fn provider_epoch(name: &str) -> Option<String> {
 /// Deregister the backend named `name`, if present. The reversal path a plugin
 /// unload needs. Returns `true` if a backend was removed.
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("secrets_backend registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|(p, _)| p.name() != name);
     before != g.len()

@@ -90,11 +90,13 @@ pub(crate) fn mint_token_with(
     let user_id = utils::id::new();
     identities::users::insert(
         &conn,
-        &user_id,
-        &format!("tok-{user_id}"),
-        "x-hash",
-        "admin",
-        &now,
+        &identities::users::NewUser {
+            id: &user_id,
+            username: &format!("tok-{user_id}"),
+            password_hash: "x-hash",
+            role: "admin",
+            now: &now,
+        },
     )?;
     auth::api_tokens::insert(
         &conn,

@@ -1,11 +1,11 @@
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -210,9 +210,6 @@ fn normalize_path_key(path: &str) -> String {
 
 // ── Collector registry ──────────────────────────────────────────────────────
 
-/// A source of [`TopologyClaim`]s — one per provider (proxmox, docker, …).
-/// Registered into the process-global registry so the system crate's
-/// `collect_claims()` can fan out across providers plugin-agnostically.
 #[async_trait::async_trait]
 pub trait TopologyCollector: Send + Sync {
     /// Provider/registry name (e.g. `"proxmox"`). Registry key; used to
@@ -229,7 +226,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TopologyCollector>>>> =
 /// Re-registering the same `name()` replaces the existing entry so a dev
 /// rebuild / plugin reload doesn't duplicate collectors.
 pub fn register_collector(collector: Arc<dyn TopologyCollector>) {
-    let mut g = GLOBAL.write().expect("topology registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = collector.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|c| c.name() == name) {
         *slot = collector;
@@ -240,13 +237,16 @@ pub fn register_collector(collector: Arc<dyn TopologyCollector>) {
 
 /// Snapshot of every registered collector.
 pub fn collectors() -> Vec<Arc<dyn TopologyCollector>> {
-    GLOBAL.read().expect("topology registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// Deregister the collector named `name`, if present. The reversal path a
 /// plugin unload needs. Returns `true` if a collector was removed.
 pub fn deregister_collector(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("topology registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|c| c.name() != name);
     before != g.len()

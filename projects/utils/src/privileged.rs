@@ -89,7 +89,9 @@ fn arm_root_deadline_with(
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if rx.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            eprintln!("orca admin {operation}: exceeded its root-side limit of {limit:?}; exiting");
+            tracing::error!(
+                "orca admin {operation}: exceeded its root-side limit of {limit:?}; exiting"
+            );
             on_expired();
         }
     });
@@ -181,7 +183,7 @@ pub fn under_test_harness() -> bool {
 
 fn harness_reason() -> Option<String> {
     harness_reason_from(
-        |k| std::env::var_os(k).is_some(),
+        |k| crate::env::var_os(k).is_some(),
         std::env::current_exe().ok().as_deref(),
     )
 }
@@ -198,11 +200,11 @@ fn harness_reason_from(
 }
 
 pub fn ensure_shippable() -> std::io::Result<()> {
-    shippable(crate::TEST_SCOPE, under_test_harness())
+    shippable(crate::TEST_SCOPE, harness_reason().as_deref())
 }
 
-fn shippable(test_scope: bool, harness: bool) -> std::io::Result<()> {
-    if test_scope && !harness {
+fn shippable(test_scope: bool, harness: Option<&str>) -> std::io::Result<()> {
+    if test_scope && harness.is_none() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "this binary was built with orca-utils `test-scope` and must not run outside a test harness",
@@ -224,7 +226,7 @@ fn is_cargo_deps_binary(exe: &std::path::Path) -> bool {
 pub fn refuse_host_mutation(program: &str) -> std::io::Result<()> {
     let reason = if cfg!(any(test, feature = "test-scope")) {
         Some("this is a test build".to_owned())
-    } else if std::env::var_os(REFUSE_ENV).is_some() {
+    } else if crate::env::var_os(REFUSE_ENV).is_some() {
         Some(format!("{REFUSE_ENV} is set"))
     } else {
         harness_reason()
@@ -239,12 +241,12 @@ pub fn refuse_host_mutation(program: &str) -> std::io::Result<()> {
 
 pub fn host_command_sync(program: &str) -> std::io::Result<std::process::Command> {
     refuse_host_mutation(program)?;
-    Ok(std::process::Command::new(program))
+    Ok(crate::command::new(program))
 }
 
 pub fn host_command(program: &str) -> std::io::Result<tokio::process::Command> {
     refuse_host_mutation(program)?;
-    let mut cmd = tokio::process::Command::new(program);
+    let mut cmd = tokio::process::Command::from(crate::command::new(program));
     cmd.kill_on_drop(true);
     Ok(cmd)
 }
@@ -350,22 +352,21 @@ impl PrivilegedExec for Sudo {
                 ));
             }
             refuse_elevation(&call)?;
-            spawn_sudo(call).await
+            spawn_sudo(&call).await
         })
     }
 }
 
 #[cfg(any(test, feature = "test-scope"))]
-async fn spawn_sudo(call: PrivilegedCall) -> std::io::Result<PrivilegedOutput> {
-    sudo_binary(&SUDO_PATHS)?;
-    Err(testing::refused(&call))
+fn spawn_sudo(call: &PrivilegedCall) -> std::future::Ready<std::io::Result<PrivilegedOutput>> {
+    std::future::ready(sudo_binary(&SUDO_PATHS).and_then(|_| Err(testing::refused(call))))
 }
 
 #[cfg(not(any(test, feature = "test-scope")))]
-async fn spawn_sudo(call: PrivilegedCall) -> std::io::Result<PrivilegedOutput> {
+async fn spawn_sudo(call: &PrivilegedCall) -> std::io::Result<PrivilegedOutput> {
     use tokio::io::AsyncWriteExt;
 
-    let mut child = tokio::process::Command::new(sudo_binary(&SUDO_PATHS)?)
+    let mut child = tokio::process::Command::from(crate::command::new(sudo_binary(&SUDO_PATHS)?))
         .arg("-n")
         .args(&call.argv)
         .stdin(std::process::Stdio::piped())
@@ -380,15 +381,7 @@ async fn spawn_sudo(call: PrivilegedCall) -> std::io::Result<PrivilegedOutput> {
     run_child(child, call.timeout, &call.operation()).await
 }
 
-/// Drains `child`'s stdout/stderr and races its exit against `timeout`. Never
-/// gated by `cfg(test)` so the race-handling logic below (the actual thing
-/// [`PrivilegedExec::exec`] implementations are trusted to get right) is
-/// exercised by ordinary `cargo test`, not compiled away by it — `spawn_sudo`
-/// is the only piece that's test-gated, for resolving the trusted sudo path.
-/// A plain `--features test-scope` build with no `cfg(test)` has no caller
-/// (the mock `spawn_sudo` above never calls it, and `mod tests` isn't
-/// compiled), so it's allowed dead in exactly that combination.
-#[cfg_attr(all(feature = "test-scope", not(test)), expect(dead_code))]
+#[cfg(any(test, not(feature = "test-scope")))]
 async fn run_child(
     mut child: tokio::process::Child,
     timeout: Duration,
@@ -456,6 +449,7 @@ async fn run_child(
     ))
 }
 
+#[cfg(any(test, not(feature = "test-scope")))]
 fn finish(
     status: std::process::ExitStatus,
     mut stdout: Vec<u8>,
@@ -479,8 +473,9 @@ pub async fn terminate(
 ) -> std::io::Result<std::process::ExitStatus> {
     #[cfg(unix)]
     if let Some(pid) = child.id().and_then(|p| libc::pid_t::try_from(p).ok()) {
-        // SAFETY: kill(2) on our own child's pid has no memory-safety preconditions.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
+        if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+            rustix::process::kill_process(pid, rustix::process::Signal::TERM).ok();
+        }
         if let Ok(status) = tokio::time::timeout(grace, child.wait()).await {
             return status;
         }
@@ -602,9 +597,9 @@ mod tests {
 
     #[test]
     fn a_test_scope_binary_refuses_to_start_outside_a_harness() {
-        assert!(shippable(true, false).is_err());
-        assert!(shippable(true, true).is_ok());
-        assert!(shippable(false, false).is_ok());
+        assert!(shippable(true, None).is_err());
+        assert!(shippable(true, Some("RUST_TEST_THREADS is set")).is_ok());
+        assert!(shippable(false, None).is_ok());
     }
 
     #[test]
@@ -778,7 +773,7 @@ mod tests {
     #[tokio::test]
     async fn terminate_sends_sigterm_before_sigkill() {
         use std::os::unix::process::ExitStatusExt;
-        let mut child = tokio::process::Command::new("sleep")
+        let mut child = tokio::process::Command::from(crate::command::new("sleep"))
             .arg("30")
             .kill_on_drop(true)
             .spawn()
@@ -786,7 +781,7 @@ mod tests {
         let status = terminate(&mut child, Duration::from_secs(5)).await.unwrap();
         assert_eq!(status.signal(), Some(libc::SIGTERM));
 
-        let mut stubborn = tokio::process::Command::new("sh")
+        let mut stubborn = tokio::process::Command::from(crate::command::new("sh"))
             .args(["-c", "trap '' TERM; while :; do sleep 0.1; done"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -803,7 +798,7 @@ mod tests {
     }
 
     fn piped_child(script: &str) -> tokio::process::Child {
-        tokio::process::Command::new("sh")
+        tokio::process::Command::from(crate::command::new("sh"))
             .args(["-c", script])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -852,31 +847,24 @@ mod tests {
 
     #[test]
     fn dropping_the_guard_before_the_deadline_cancels_the_watchdog() {
-        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let f = std::sync::Arc::clone(&fired);
-        {
-            let _guard = arm_root_deadline_with("test-op", Duration::from_millis(60), move || {
-                f.store(true, std::sync::atomic::Ordering::SeqCst);
-            });
-            // Dropped here, well before the deadline — simulating a helper
-            // that finished its real work in time.
-        }
-        std::thread::sleep(Duration::from_millis(200));
+        let (fired, watched) = std::sync::mpsc::channel::<()>();
+        let guard = arm_root_deadline_with("test-op", Duration::from_mins(1), move || {
+            fired.send(()).ok();
+        });
+        drop(guard);
         assert!(
-            !fired.load(std::sync::atomic::Ordering::SeqCst),
+            watched.recv().is_err(),
             "a successful completion must never be force-exited after the fact"
         );
     }
 
     #[test]
     fn an_unfinished_op_past_its_deadline_fires_the_watchdog() {
-        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let f = std::sync::Arc::clone(&fired);
+        let (fired, watched) = std::sync::mpsc::channel::<()>();
         let guard = arm_root_deadline_with("test-op", Duration::from_millis(20), move || {
-            f.store(true, std::sync::atomic::Ordering::SeqCst);
+            fired.send(()).ok();
         });
-        std::thread::sleep(Duration::from_millis(150));
-        assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(watched.recv().is_ok());
         drop(guard);
     }
 
