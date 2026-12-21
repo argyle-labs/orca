@@ -11,7 +11,7 @@ async fn daemon_tasks_refuse_to_start_without_the_key() {
     let _stolen = DaemonKey::claim();
     system::system_info::spawn_refresher();
     let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = ran.clone();
+    let flag = std::sync::Arc::clone(&ran);
     let handle = system::periodic::spawn(
         system::periodic::PeriodicSpec {
             name: "stolen-key-test",
@@ -19,7 +19,7 @@ async fn daemon_tasks_refuse_to_start_without_the_key() {
             interval: std::time::Duration::from_hours(1),
         },
         system::periodic::boxed(move || {
-            let flag = flag.clone();
+            let flag = std::sync::Arc::clone(&flag);
             async move {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())

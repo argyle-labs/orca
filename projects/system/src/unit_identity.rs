@@ -1,19 +1,3 @@
-//! Canonical unit-identity registry — the source of truth mapping a unit's
-//! stable *natural key* to its pure, opaque canonical identity: a **uuidv7**.
-//!
-//! Identity is a pure id; the descriptive/routing coordinates
-//! ([`contract::unit::UnitId`] — manager / kind / name) live as separate fields
-//! on the object and never *are* the identity. A real unit is discovered under
-//! a stable natural key (a provider-supplied `canonical` string like
-//! `cluster:<name>/<kind>/<vmid>`, or the fallback `manager/kind/id` composite);
-//! this registry mints one time-ordered uuidv7 for that key the first time it is
-//! seen and returns the same uuid on every later resolve. References
-//! (`DelegatedRepair`, storage-assurance `Dependent`) point at the uuid, so a
-//! coordinate change (rename, re-scope, manager move) never changes identity.
-//!
-//! Rides `#[endpoint_resource]` so the SQLite table is generated + persisted
-//! identically to every other managed core store (e.g. `managed_mounts`).
-
 use anyhow::Result;
 use plugin_toolkit::endpoint_resource;
 use uuid::Uuid;
@@ -45,7 +29,7 @@ pub fn resolve_or_mint(natural_key: &str) -> Result<Uuid> {
     let row = EndpointRow {
         name: natural_key.to_owned(),
         uuid: minted.to_string(),
-        routes: Default::default(),
+        routes: plugin_toolkit::route::Routes::default(),
         enabled: true,
     };
     if endpoint_db::insert(&row).is_ok() {

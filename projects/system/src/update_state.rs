@@ -17,9 +17,6 @@ pub fn pin_path() -> Option<PathBuf> {
     Some(files::ops::orca_home()?.join("version-pin"))
 }
 
-/// Remove any stale version pin. No-op if not set. The version-pin feature was
-/// removed (hosts always track channel-latest); this is retained only so the
-/// daemon can clear a leftover pin file from an older build at startup.
 pub fn clear_version_pin() -> Result<()> {
     let path = pin_path().context("no ORCA_HOME or HOME set")?;
     if path.exists() {
@@ -169,15 +166,12 @@ pub fn prerelease_for_this_host(flag: bool) -> bool {
 /// Pre-release ordering within same core: any unknown < rc < stable.
 #[must_use]
 pub fn is_newer_full(a: &str, b: &str) -> bool {
+    fn split_pre(s: &str) -> (&str, &str) {
+        s.split_once('-').unwrap_or((s, ""))
+    }
+
     let a = a.trim_start_matches('v');
     let b = b.trim_start_matches('v');
-
-    fn split_pre(s: &str) -> (&str, &str) {
-        match s.find('-') {
-            Some(idx) => (&s[..idx], &s[idx + 1..]),
-            None => (s, ""),
-        }
-    }
 
     let (a_core, a_pre) = split_pre(a);
     let (b_core, b_pre) = split_pre(b);
@@ -247,11 +241,8 @@ mod tests {
 
     fn isolated_orca_home(scenario: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", dir.path());
-            std::env::set_var("ORCA_TEST_SCENARIO", scenario);
-        }
+        crate::test_env::set("ORCA_HOME", dir.path());
+        crate::test_env::set("ORCA_TEST_SCENARIO", scenario);
         dir
     }
 

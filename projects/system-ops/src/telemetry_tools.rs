@@ -24,7 +24,7 @@ use system::system_id::SystemId;
 use system::system_info_types::SystemInfoReport;
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetrySnapshotRow {
     #[schemars(description = "The id of the system that recorded this snapshot.")]
@@ -42,12 +42,13 @@ pub struct TelemetrySnapshotRow {
     pub system: Option<SystemInfoReport>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct TelemetrySnapshots(pub Vec<TelemetrySnapshotRow>);
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct SystemTelemetryListArgs {
     #[serde(
         default,
@@ -153,7 +154,7 @@ async fn system_telemetry_list(
         return only_rows_of(&id, out);
     }
     let system_id = this_system_id()?;
-    let limit = args.limit.unwrap_or(256) as usize;
+    let limit = usize::try_from(args.limit.unwrap_or(256)).unwrap_or(usize::MAX);
     let rows = db::metrics::with_conn(|conn| {
         hosts::host_status::rows_since(conn, args.since_unix, limit)
     })?;
@@ -328,13 +329,14 @@ mod tests {
             app_dir: dir.clone(),
             memory_root: dir.clone(),
             db_path: dir.join("telemetry-test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }));
         let calls = std::sync::Arc::default();
-        ctx.register_service(std::sync::Arc::new(SpyMesh {
+        let mesh: std::sync::Arc<dyn contract::RemoteExec> = std::sync::Arc::new(SpyMesh {
             stamp,
             calls: std::sync::Arc::clone(&calls),
-        }) as std::sync::Arc<dyn contract::RemoteExec>);
+        });
+        ctx.register_service(mesh);
         (ctx, calls)
     }
 
@@ -378,8 +380,7 @@ mod tests {
         let (ctx, _) = spy_ctx(None);
         let err = system_telemetry_list(addressed_to(NODE_14), &ctx)
             .await
-            .err()
-            .expect("unreachable target must fail");
+            .expect_err("unreachable target must fail");
         assert!(err.to_string().contains(NODE_14), "{err}");
     }
 
@@ -389,8 +390,7 @@ mod tests {
         let (ctx, _) = spy_ctx(Some(me));
         let err = system_telemetry_list(addressed_to(NODE_14), &ctx)
             .await
-            .err()
-            .expect("mislabelled rows must be refused");
+            .expect_err("mislabelled rows must be refused");
         assert!(err.to_string().contains("refusing"), "{err}");
     }
 

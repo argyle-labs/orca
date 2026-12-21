@@ -1,16 +1,8 @@
-//! Host addressing primitives.
-//!
-//! Reads (display_name / machine_id / addressing channels) surface as
-//! fields on `system.detail`. Writes (hostname, fqdn, lan_v4, lan_v6,
-//! tailscale_v4, tailscale_v6, force-refresh) are handled by
-//! `system.update`. There is no `system.host.*` orca_tool — host
-//! information is a detail of the system, not a separate resource.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 pub struct HostChannel {
     pub kind: String,
     pub value: String,
@@ -33,7 +25,7 @@ impl From<db::host_addressing::HostAddressingRow> for HostChannel {
 /// `display_name` when no `display_name` channel has been set.
 #[must_use]
 pub fn os_hostname() -> String {
-    std::process::Command::new("hostname")
+    utils::command::new("hostname")
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())

@@ -12,14 +12,6 @@ use contract::TopologyClaim;
 
 mod proxmox;
 
-/// Collect topology claims from every provider this host can reach locally.
-/// Each provider is gated on the per-host capability registry — absent
-/// providers are skipped silently so a host without docker doesn't log a
-/// warning every tick. Operator can re-enable via `system.capability.recheck`
-/// after installing the missing runtime.
-///
-/// A broken Available provider still logs (one broken collector must not
-/// blank out the whole snapshot).
 pub async fn collect_claims() -> Vec<TopologyClaim> {
     let mut out = Vec::new();
     // Registered topology collectors contributed by loaded cdylib plugins
@@ -76,10 +68,7 @@ pub async fn collect_claims() -> Vec<TopologyClaim> {
     // guest coverage on a bare PVE host with no registered endpoint while
     // avoiding the double-count when an endpoint IS registered.
     if should_run_incore_proxmox(&out, crate::capability::is_available("proxmox")) {
-        match proxmox::collect_all().await {
-            Ok(mut v) => out.append(&mut v),
-            Err(e) => tracing::warn!(error = %e, "topology: proxmox collector failed"),
-        }
+        out.append(&mut proxmox::collect_all());
     }
 
     assign_claim_uuids(&mut out);
@@ -100,11 +89,6 @@ fn should_run_incore_proxmox(existing: &[TopologyClaim], proxmox_capable: bool) 
     proxmox_capable && !existing.iter().any(|c| c.provider == "proxmox")
 }
 
-/// Stamp each claim with its stable orca UUIDv7 (minted once, persisted in
-/// `identities::claim_identity`, keyed by the natural attributes). This host is the
-/// source peer for the claims it collects, so it owns the mint and reports the
-/// id on the wire. A DB failure leaves `uuid` empty — the inventory layer
-/// guards, and the next tick retries — so it never blanks the snapshot.
 fn assign_claim_uuids(claims: &mut [TopologyClaim]) {
     // Reuse the server's pooled connection. Opening a fresh SQLCipher
     // connection here on every topology tick (~15s) leaked memory on

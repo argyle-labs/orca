@@ -33,7 +33,7 @@ pub fn resolve_github_token() -> String {
     if let Ok(Some(v)) = from_db {
         return v;
     }
-    std::env::var("GITHUB_TOKEN").unwrap_or_default()
+    utils::env::var("GITHUB_TOKEN").unwrap_or_default()
 }
 
 pub const RELEASE_SOURCE_API_KEY: &str = "release_source_api";
@@ -75,9 +75,9 @@ pub fn source_is_github() -> bool {
 /// Split an absolute URL into `(origin, path_and_rest)` at the first `/` after
 /// `scheme://authority`. `None` if it isn't `scheme://authority/…` shaped.
 fn split_origin(url: &str) -> Option<(&str, &str)> {
-    let after_scheme = url.find("://")? + 3;
-    let slash = url[after_scheme..].find('/')? + after_scheme;
-    Some((&url[..slash], &url[slash..]))
+    let (scheme, rest) = url.split_once("://")?;
+    let slash = rest.find('/')?;
+    url.split_at_checked(scheme.len() + "://".len() + slash)
 }
 
 /// Point a release asset's absolute `browser_download_url` at the **reachable**
@@ -239,11 +239,8 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
     // Find the best matching release for this channel. Use full semver
     // ordering (handles -rc/-beta/-alpha suffixes) so an rc.15 tag doesn't
     // get out-ranked by a stale stable v0.0.2.
-    let release = pick_best_release(releases, channel);
-
-    let release = match release {
-        Some(r) => r,
-        None => return Ok(None),
+    let Some(release) = pick_best_release(releases, channel) else {
+        return Ok(None);
     };
 
     let latest = release.tag_name.trim_start_matches('v');
@@ -351,8 +348,10 @@ fn write_cached_versions(channel: Channel, entries: &[VersionEntry]) {
     {
         return;
     }
-    if let Ok(body) = serde_json::to_vec(entries) {
-        _ = std::fs::write(&path, body);
+    if let Ok(body) = serde_json::to_vec(entries)
+        && let Err(e) = std::fs::write(&path, body)
+    {
+        tracing::debug!(path = %path.display(), "write versions cache: {e}");
     }
 }
 
@@ -421,11 +420,11 @@ pub async fn apply_update(info: &UpdateInfo, token: &str) -> Result<()> {
         .map(ToOwned::to_owned)
         .with_context(|| format!("checksum file empty at {checksum_url}"))?;
 
-    println!("[orca] downloading v{}...", info.version);
+    tracing::info!("[orca] downloading v{}...", info.version);
     let binary = download_asset(client, &asset_url, token).await?;
 
     verify_sha256(&binary, &expected)?;
-    println!("[orca] checksum OK");
+    tracing::info!("[orca] checksum OK");
 
     apply_binary(&binary, &info.version)
 }
@@ -480,15 +479,26 @@ pub fn env_flag(value: Option<&str>) -> bool {
     })
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Codesign<'a> {
+    pub identity: Option<&'a str>,
+    pub require_identity: Option<&'a str>,
+}
+
+fn remove_quietly(path: &std::path::Path) {
+    if let Err(e) = std::fs::remove_file(path) {
+        tracing::debug!(path = %path.display(), "remove: {e}");
+    }
+}
+
 pub fn install_binary(
     current: &std::path::Path,
     bytes: &[u8],
     version: &str,
-    identity: Option<&str>,
-    require_identity: Option<&str>,
+    codesign: Codesign<'_>,
     sign: impl FnOnce(&std::path::Path, &[Vec<String>]) -> Result<()>,
 ) -> Result<()> {
-    let attempts = codesign_attempts(identity, env_flag(require_identity))?;
+    let attempts = codesign_attempts(codesign.identity, env_flag(codesign.require_identity))?;
     let tmp = current.with_extension("tmp");
     let backup = current.with_extension("prev");
 
@@ -508,16 +518,16 @@ pub fn install_binary(
     let installed = match staged {
         Ok(b) => b,
         Err(e) => {
-            _ = std::fs::remove_file(&tmp);
+            remove_quietly(&tmp);
             return Err(e);
         }
     };
 
     let backed_up = std::fs::copy(current, &backup).is_ok();
     if let Err(e) = std::fs::rename(&tmp, current) {
-        _ = std::fs::remove_file(&tmp);
+        remove_quietly(&tmp);
         if backed_up {
-            _ = std::fs::remove_file(&backup);
+            remove_quietly(&backup);
         }
         return Err(anyhow::Error::new(e).context("failed to replace binary"));
     }
@@ -535,14 +545,14 @@ pub fn install_binary(
         return Err(e.context("post-swap binary verification failed; rolled back"));
     }
     if backed_up {
-        _ = std::fs::remove_file(&backup);
+        remove_quietly(&backup);
     }
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
 fn sign_staged(path: &std::path::Path, attempts: &[Vec<String>]) -> Result<()> {
-    let signed = std::process::Command::new("codesign")
+    let signed = utils::command::new("codesign")
         .args(["--verify", "--strict"])
         .arg(path)
         .status()
@@ -552,7 +562,7 @@ fn sign_staged(path: &std::path::Path, attempts: &[Vec<String>]) -> Result<()> {
     }
     let mut last_status = None;
     for args in attempts {
-        let status = std::process::Command::new("codesign")
+        let status = utils::command::new("codesign")
             .args(args)
             .arg(path)
             .status()
@@ -560,7 +570,7 @@ fn sign_staged(path: &std::path::Path, attempts: &[Vec<String>]) -> Result<()> {
         if status.success() {
             return Ok(());
         }
-        tracing::warn!(%status, sign = %args[2], "codesign failed");
+        tracing::warn!(%status, sign = ?args.get(2), "codesign failed");
         last_status = Some(status);
     }
     match last_status {
@@ -579,28 +589,18 @@ pub struct PostApplyHook(pub fn(&[u8]));
 
 inventory::collect!(PostApplyHook);
 
-/// Swap the running binary with `bytes` and schedule a supervisor restart.
-///
-/// Caller is responsible for any pre-swap integrity check on `bytes`
-/// (e.g. sha256 against a release checksum). This function handles only
-/// what's downstream of the verified bytes: atomic tmp-write + rename,
-/// post-swap on-disk re-verification with rollback, macOS codesigning,
-/// Unraid appdata mirror with the self-copy guard, the pending_restart
-/// marker, and the detached supervisor restart.
-///
-/// Extracted from `apply_update` (slice S1 of delegate-on-miss) so the
-/// delegate-fetched-from-peer path can share the swap codepath without
-/// going through GitHub. See [[project-github-token-auto-provision]].
 pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
     let current = current_binary_path()?;
+    let identity = utils::env::var("ORCA_CODESIGN_IDENTITY");
+    let require_identity = utils::env::var("ORCA_CODESIGN_REQUIRE_IDENTITY");
     install_binary(
         &current,
         bytes,
         version,
-        std::env::var("ORCA_CODESIGN_IDENTITY").ok().as_deref(),
-        std::env::var("ORCA_CODESIGN_REQUIRE_IDENTITY")
-            .ok()
-            .as_deref(),
+        Codesign {
+            identity: identity.as_deref(),
+            require_identity: require_identity.as_deref(),
+        },
         sign_staged,
     )?;
 
@@ -623,7 +623,7 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
         // path comparison missed the self-copy and `std::fs::copy` opened the
         // running binary with O_TRUNC → ETXTBSY (or, pre-rename, a 0-byte
         if same_file(&current, &persist_bin) {
-            println!("[orca] running from appdata already — skipping persist mirror");
+            tracing::info!("[orca] running from appdata already — skipping persist mirror");
         } else {
             std::fs::create_dir_all(persist_dir)
                 .with_context(|| format!("create unraid appdata dir {}", persist_dir.display()))?;
@@ -658,7 +658,7 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
             // come back from reboot to a broken binary.
             verify_on_disk(&persist_bin, bytes, version)
                 .context("unraid appdata mirror verification failed")?;
-            println!(
+            tracing::info!(
                 "[orca] mirrored to {} (unraid appdata)",
                 persist_bin.display()
             );
@@ -670,10 +670,10 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
         (hook.0)(bytes);
     }
 
-    println!("[orca] updated to v{version} — scheduling restart");
+    tracing::info!("[orca] updated to v{version} — scheduling restart");
     write_pending_restart_marker(version);
     let method = schedule_self_restart();
-    println!("[orca] restart method: {method}");
+    tracing::info!("[orca] restart method: {method}");
     Ok(())
 }
 
@@ -686,7 +686,9 @@ pub fn write_pending_restart_marker(target: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let body = format!("{target}\n{now}\n");
-    _ = std::fs::write(&path, body);
+    if let Err(e) = std::fs::write(&path, body) {
+        tracing::debug!(path = %path.display(), "write pending_restart: {e}");
+    }
 }
 
 #[must_use]
@@ -740,7 +742,7 @@ pub fn schedule_self_restart() -> &'static str {
     let my_pid = std::process::id();
     let (method, cmd) = restart_command(my_pid);
 
-    let mut command = std::process::Command::new("sh");
+    let mut command = utils::command::new("sh");
     command
         .args(["-c", &cmd])
         .stdin(std::process::Stdio::null())
@@ -759,9 +761,6 @@ pub fn schedule_self_restart() -> &'static str {
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::process::CommandExt;
-        // SAFETY: setsid() is async-signal-safe and the only action taken in the
-        // forked child before exec; on failure we surface the errno so the parent
-        // falls back to reporting spawn-failed rather than a half-detached child.
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() == -1 {
@@ -883,7 +882,7 @@ pub fn read_pending_restart() -> Option<(String, u64)> {
 /// once the running version matches the target — i.e., the restart took.
 pub fn clear_pending_restart() {
     if let Some(home) = files::ops::orca_home() {
-        _ = std::fs::remove_file(home.join("pending_restart"));
+        remove_quietly(&home.join("pending_restart"));
     }
 }
 
@@ -1094,7 +1093,7 @@ pub fn verify_on_disk(path: &std::path::Path, expected_bytes: &[u8], version: &s
             got_hash
         );
     }
-    let out = std::process::Command::new(path)
+    let out = utils::command::new(path)
         .arg("--version")
         .output()
         .with_context(|| format!("exec {} --version", path.display()))?;
@@ -1179,7 +1178,7 @@ pub fn prune_check_cache() {
             .duration_since(modified)
             .unwrap_or_else(|e| e.duration());
         if age.as_secs() > CHECK_CACHE_TTL_SECS {
-            _ = std::fs::remove_file(entry.path());
+            remove_quietly(&entry.path());
         }
     }
 }
@@ -1633,10 +1632,7 @@ mod tests {
     fn pending_restart_marker_round_trips() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
 
         assert!(read_pending_restart().is_none());
         write_pending_restart_marker("0.0.42");
@@ -1647,9 +1643,7 @@ mod tests {
         clear_pending_restart();
         assert!(read_pending_restart().is_none());
 
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     #[test]
@@ -1657,18 +1651,13 @@ mod tests {
     fn read_pending_restart_none_on_malformed_marker() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
 
         // Single line — missing timestamp line → parse fails → None.
         std::fs::write(tmp.path().join("pending_restart"), "0.0.42\n").expect("write");
         assert!(read_pending_restart().is_none());
 
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     // ── versions cache ────────────────────────────────────────────────────────
@@ -1678,10 +1667,7 @@ mod tests {
     fn versions_cache_round_trips_within_ttl() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
 
         // Cold: nothing cached yet.
         assert!(read_cached_versions(Channel::Beta).is_none());
@@ -1707,9 +1693,7 @@ mod tests {
         // Per-channel isolation: the stable cache is a separate file, untouched.
         assert!(read_cached_versions(Channel::Stable).is_none());
 
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     #[test]
@@ -1749,19 +1733,14 @@ mod tests {
     fn write_cached_sha256_creates_file_at_expected_path() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
 
         let path = write_cached_sha256("0.0.7", b"deadbeef  orca\n").expect("write");
         let expected = tmp.path().join("cache").join("sha256").join("0.0.7.sha256");
         assert_eq!(path, expected);
         assert_eq!(std::fs::read(&path).unwrap(), b"deadbeef  orca\n");
 
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     // ── verify_on_disk size guard (no exec needed) ────────────────────────────
@@ -1914,14 +1893,9 @@ mod tests {
     fn read_pending_restart_none_when_marker_absent() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
         assert!(read_pending_restart().is_none());
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     #[test]
@@ -1929,10 +1903,7 @@ mod tests {
     fn read_pending_restart_computes_age_from_past_timestamp() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
         let ten_min_ago = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1946,9 +1917,7 @@ mod tests {
         let (target, age) = read_pending_restart().expect("marker");
         assert_eq!(target, "0.0.50");
         assert!((590..=610).contains(&age), "age ~600s, got {age}");
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     #[test]
@@ -1956,15 +1925,10 @@ mod tests {
     fn read_pending_restart_none_on_non_numeric_timestamp() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
         std::fs::write(tmp.path().join("pending_restart"), "0.0.50\nnotanumber\n").unwrap();
         assert!(read_pending_restart().is_none());
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     #[test]
@@ -1972,19 +1936,14 @@ mod tests {
     fn write_pending_restart_marker_body_shape() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
         write_pending_restart_marker("9.9.9");
         let body = std::fs::read_to_string(tmp.path().join("pending_restart")).unwrap();
         let mut lines = body.lines();
         assert_eq!(lines.next(), Some("9.9.9"));
         // Second line parses as a plausible unix timestamp.
         assert!(lines.next().unwrap().parse::<u64>().unwrap() > 1_600_000_000);
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     // ── prune_check_cache: keeps fresh, drops stale ───────────────────────────
@@ -1994,10 +1953,7 @@ mod tests {
     fn prune_check_cache_keeps_fresh_and_drops_stale() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
         let dir = check_cache_dir().expect("cache dir");
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -2019,9 +1975,7 @@ mod tests {
 
         assert!(fresh.exists(), "fresh entry kept");
         assert!(!stale.exists(), "stale entry pruned");
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     #[test]
@@ -2029,15 +1983,10 @@ mod tests {
     fn prune_check_cache_no_dir_is_noop() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
         // Cache dir never created — prune must not panic.
         prune_check_cache();
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     // ── cached_sha256_path naming ─────────────────────────────────────────────
@@ -2047,18 +1996,13 @@ mod tests {
     fn cached_sha256_path_uses_version_filename() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
         let p = cached_sha256_path("0.1.2").expect("path");
         assert_eq!(
             p,
             tmp.path().join("cache").join("sha256").join("0.1.2.sha256")
         );
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     /// A cached sha256 whose mtime is in the future by more than the TTL
@@ -2071,10 +2015,7 @@ mod tests {
     fn prune_check_cache_removes_future_mtime_past_ttl() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
 
         let dir = check_cache_dir().expect("cache dir resolves");
         std::fs::create_dir_all(&dir).expect("mkdir cache dir");
@@ -2099,9 +2040,7 @@ mod tests {
             "future-mtime entry past TTL should be pruned"
         );
 
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     // ── verify_on_disk: full success + exec-branch failures ───────────────────
@@ -2144,8 +2083,10 @@ mod tests {
             &current,
             b"#!/bin/sh\necho 'orca 0.0.2'\n",
             "0.0.2",
-            None,
-            Some("1"),
+            Codesign {
+                identity: None,
+                require_identity: Some("1"),
+            },
             |_, _| panic!("sign must not run"),
         )
         .unwrap_err();
@@ -2165,8 +2106,10 @@ mod tests {
             &current,
             b"#!/bin/sh\necho 'orca 0.0.2'\n",
             "0.0.2",
-            Some("Argyle Labs orca Code Signing"),
-            Some("true"),
+            Codesign {
+                identity: Some("Argyle Labs orca Code Signing"),
+                require_identity: Some("true"),
+            },
             |_, attempts| {
                 assert_eq!(attempts.len(), 1);
                 anyhow::bail!("codesign failed")
@@ -2191,8 +2134,10 @@ mod tests {
             &current,
             b"#!/bin/sh\necho 'orca 0.0.2'\n",
             "0.0.2",
-            None,
-            None,
+            Codesign {
+                identity: None,
+                require_identity: None,
+            },
             |p, _| {
                 let mut b = std::fs::read(p)?;
                 b.extend_from_slice(b"# signed\n");
@@ -2247,18 +2192,11 @@ mod tests {
     #[serial_test::serial(env)]
     fn is_dev_true_when_orca_dev_env_set() {
         let _env = crate::test_env::snapshot();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_DEV", "1");
-        }
+        crate::test_env::set("ORCA_DEV", "1");
         assert!(is_dev(), "ORCA_DEV=1 must force dev state");
-        unsafe {
-            std::env::set_var("ORCA_DEV", "true");
-        }
+        crate::test_env::set("ORCA_DEV", "true");
         assert!(is_dev(), "ORCA_DEV=true must force dev state");
-        unsafe {
-            std::env::remove_var("ORCA_DEV");
-        }
+        crate::test_env::remove("ORCA_DEV");
     }
 
     #[test]
@@ -2414,17 +2352,12 @@ mod tests {
     fn write_cached_sha256_overwrites_existing_entry() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
         let p1 = write_cached_sha256("0.2.0", b"aaaa  orca\n").expect("first write");
         let p2 = write_cached_sha256("0.2.0", b"bbbb  orca\n").expect("second write");
         assert_eq!(p1, p2, "same version → same path");
         assert_eq!(std::fs::read(&p2).unwrap(), b"bbbb  orca\n");
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     // ── read_pending_restart ignores trailing lines beyond the two it needs ───
@@ -2434,10 +2367,7 @@ mod tests {
     fn read_pending_restart_ignores_extra_trailing_lines() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        crate::test_env::set("ORCA_HOME", tmp.path());
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -2449,9 +2379,7 @@ mod tests {
         .unwrap();
         let (target, _age) = read_pending_restart().expect("marker parses");
         assert_eq!(target, "0.0.77");
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        crate::test_env::remove("ORCA_HOME");
     }
 
     // ── UpdateInfo is a plain data carrier ────────────────────────────────────
@@ -2484,11 +2412,8 @@ mod tests {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_DB_PATH", &dbp);
-            std::env::set_var("GITHUB_TOKEN", "env-token");
-        }
+        crate::test_env::set("ORCA_DB_PATH", &dbp);
+        crate::test_env::set("GITHUB_TOKEN", "env-token");
         db::with_thread_db_path(&dbp, || {
             {
                 let conn = db::open_default().expect("open temp canonical db");
@@ -2509,10 +2434,8 @@ mod tests {
                 "db secret must win over $GITHUB_TOKEN"
             );
         });
-        unsafe {
-            std::env::remove_var("ORCA_DB_PATH");
-            std::env::remove_var("GITHUB_TOKEN");
-        }
+        crate::test_env::remove("ORCA_DB_PATH");
+        crate::test_env::remove("GITHUB_TOKEN");
     }
 
     #[test]
@@ -2521,11 +2444,8 @@ mod tests {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_DB_PATH", &dbp);
-            std::env::set_var("GITHUB_TOKEN", "env-only-token");
-        }
+        crate::test_env::set("ORCA_DB_PATH", &dbp);
+        crate::test_env::set("GITHUB_TOKEN", "env-only-token");
         db::with_thread_db_path(&dbp, || {
             // Materialize an empty schema (no github_token secret row).
             db::open_default().expect("open temp canonical db");
@@ -2535,10 +2455,8 @@ mod tests {
                 "with no db secret, fall back to $GITHUB_TOKEN"
             );
         });
-        unsafe {
-            std::env::remove_var("ORCA_DB_PATH");
-            std::env::remove_var("GITHUB_TOKEN");
-        }
+        crate::test_env::remove("ORCA_DB_PATH");
+        crate::test_env::remove("GITHUB_TOKEN");
     }
 
     #[test]
@@ -2547,11 +2465,8 @@ mod tests {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_DB_PATH", &dbp);
-            std::env::remove_var("GITHUB_TOKEN");
-        }
+        crate::test_env::set("ORCA_DB_PATH", &dbp);
+        crate::test_env::remove("GITHUB_TOKEN");
         db::with_thread_db_path(&dbp, || {
             db::open_default().expect("open temp canonical db");
             assert_eq!(
@@ -2560,9 +2475,7 @@ mod tests {
                 "no db secret and no env var → empty string"
             );
         });
-        unsafe {
-            std::env::remove_var("ORCA_DB_PATH");
-        }
+        crate::test_env::remove("ORCA_DB_PATH");
     }
 
     #[test]
@@ -2573,11 +2486,8 @@ mod tests {
         // the `!v.is_empty()` guard — the resolver falls through to the env var.
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_DB_PATH", &dbp);
-            std::env::set_var("GITHUB_TOKEN", "fallback-token");
-        }
+        crate::test_env::set("ORCA_DB_PATH", &dbp);
+        crate::test_env::set("GITHUB_TOKEN", "fallback-token");
         db::with_thread_db_path(&dbp, || {
             {
                 let conn = db::open_default().expect("open temp canonical db");
@@ -2598,10 +2508,8 @@ mod tests {
                 "an empty db secret must not shadow a real env token"
             );
         });
-        unsafe {
-            std::env::remove_var("ORCA_DB_PATH");
-            std::env::remove_var("GITHUB_TOKEN");
-        }
+        crate::test_env::remove("ORCA_DB_PATH");
+        crate::test_env::remove("GITHUB_TOKEN");
     }
 
     // ── is_unraid: reads /etc/os-release, false on ordinary hosts ──────────────
@@ -2701,10 +2609,10 @@ mod tests {
             )
             .await
             .expect_err("403 with no token is a hard error");
-            match err {
-                utils::http::HttpError::Status { status, .. } => assert_eq!(status, 403),
-                other => panic!("expected Status(403), got {other:?}"),
-            }
+            assert!(
+                matches!(err, utils::http::HttpError::Status { status: 403, .. }),
+                "expected Status(403), got {err:?}"
+            );
         }
 
         #[tokio::test]
@@ -2725,10 +2633,10 @@ mod tests {
             )
             .await
             .expect_err("404 must propagate as an error");
-            match err {
-                utils::http::HttpError::Status { status, .. } => assert_eq!(status, 404),
-                other => panic!("expected Status(404), got {other:?}"),
-            }
+            assert!(
+                matches!(err, utils::http::HttpError::Status { status: 404, .. }),
+                "expected Status(404), got {err:?}"
+            );
         }
 
         #[tokio::test]

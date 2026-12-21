@@ -9,8 +9,6 @@
 //! system directly means orca reports the same truth the host already knows,
 //! rather than a list someone has to remember to maintain.
 
-use std::process::Command;
-
 use anyhow::Result;
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
@@ -77,9 +75,6 @@ pub fn parse_openrc_crashed(out: &str) -> Vec<BrokenService> {
         .collect()
 }
 
-/// `systemctl list-units --state=failed --no-legend --no-pager` rows look like
-/// `● unit.service not-found failed failed Description`. The leading bullet is
-/// decoration; the unit name is the first real column.
 pub fn parse_systemd_failed(out: &str) -> Vec<BrokenService> {
     out.lines()
         .map(str::trim)
@@ -138,13 +133,6 @@ pub fn parse_launchd_failed(out: &str, label_prefixes: &[&str]) -> Vec<BrokenSer
         .collect()
 }
 
-/// Commands that restart `name`, in order.
-///
-/// OpenRC is the reason this is a plan and not one command: a `crashed` service
-/// refuses a plain `start` with "has already been started" and stays crashed,
-/// because OpenRC's recorded state outlived the process. It must be `zap`ped to
-/// stopped first. That cost a real debugging session; encoding it here means it
-/// costs nobody another one.
 #[must_use]
 pub fn restart_plan(init: Init, name: &str) -> Vec<Vec<String>> {
     let argv = |parts: &[&str]| parts.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -191,7 +179,8 @@ pub fn broken_services(init: Init, launchd_prefixes: &[&str]) -> Result<Vec<Brok
 /// Run a query command, returning its stdout. `None` when the binary is absent
 /// or it failed — a query that did not run has no answer to report.
 fn run(argv: &[&str]) -> Option<String> {
-    let out = Command::new(argv[0]).args(&argv[1..]).output().ok()?;
+    let (program, rest) = argv.split_first()?;
+    let out = utils::command::new(program).args(rest).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -200,7 +189,8 @@ fn run(argv: &[&str]) -> Option<String> {
 
 /// Run one command of a restart plan. Returns the failure text, if any.
 fn run_step(argv: &[String]) -> Option<String> {
-    match Command::new(&argv[0]).args(&argv[1..]).output() {
+    let (program, rest) = argv.split_first()?;
+    match utils::command::new(program).args(rest).output() {
         Ok(out) if out.status.success() => None,
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr);
@@ -215,7 +205,7 @@ fn run_step(argv: &[String]) -> Option<String> {
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct ServiceRestartArgs {
     #[arg(long)]
     #[schemars(description = "Service name as the init system spells it (e.g. `act_runner`).")]
@@ -223,7 +213,7 @@ pub struct ServiceRestartArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ServiceRestartOutput {
     pub name: String,
     #[schemars(description = "Service manager that ran the restart.")]
@@ -243,11 +233,12 @@ pub struct ServiceRestartOutput {
     verb = "service.restart",
     description = "[MUTATES STATE] Restart a service this host's init system manages.\n\nExists because `system.detail` can now name a crashed service but nothing could act on it without SSH, which our own operating rule treats as break-glass (#631). The OpenRC `zap`-before-`start` dance is in [`restart_plan`], so the caller never has to know it."
 )]
-async fn service_restart(
+fn service_restart(
     args: ServiceRestartArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<ServiceRestartOutput> {
-    let name = args.name.trim();
+    let ServiceRestartArgs { name } = args;
+    let name = name.trim();
     if name.is_empty() {
         anyhow::bail!("service name is required");
     }

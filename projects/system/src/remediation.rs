@@ -49,7 +49,6 @@ pub enum RemediationPolicy {
 }
 
 impl RemediationPolicy {
-    /// Stable snake_case string used for the settings row and log lines.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -102,9 +101,10 @@ pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
 // ── Tools: system.remediation.{get,set} ──────────────────────────────────────
 
 #[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug)]
 pub struct RemediationGetArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RemediationGetOutput {
     pub policy: RemediationPolicy,
 }
@@ -116,7 +116,7 @@ pub struct RemediationGetOutput {
     tool_callable = true,
     description = "Report this host's self-heal remediation policy. Defaults to `notify` when the operator has not set one."
 )]
-async fn remediation_get(
+fn remediation_get(
     _args: RemediationGetArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<RemediationGetOutput> {
@@ -126,7 +126,7 @@ async fn remediation_get(
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct RemediationSetArgs {
     #[arg(long, value_enum)]
     #[schemars(description = "New remediation policy for this host.")]
@@ -134,7 +134,7 @@ pub struct RemediationSetArgs {
     pub policy: RemediationPolicy,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RemediationSetOutput {
     pub policy: RemediationPolicy,
 }
@@ -144,7 +144,7 @@ pub struct RemediationSetOutput {
     verb = "remediation.set",
     description = "[MUTATES STATE] Set this host's self-heal remediation policy. Governs whether orca's self-healing controllers act automatically, propose the action for approval, or stay silent."
 )]
-async fn remediation_set(
+fn remediation_set(
     args: RemediationSetArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<RemediationSetOutput> {

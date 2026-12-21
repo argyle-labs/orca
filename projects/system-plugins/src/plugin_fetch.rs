@@ -61,6 +61,7 @@ struct PluginAsset {
 }
 
 /// A downloaded, checksum-verified plugin executable, ready to be installed.
+#[derive(Debug)]
 pub struct FetchedPlugin {
     pub bytes: Vec<u8>,
     /// Release version with any leading `v` stripped, e.g. `0.1.1-rc.2`.
@@ -123,10 +124,6 @@ impl SignaturePolicy {
     }
 }
 
-/// Verify a fetched plugin's signature, or accept its absence when
-/// `allow_unsigned` or the fleet [`SignaturePolicy`] is `warn`. Run on every
-/// host that installs the bytes, since a peer-served fetch carries the
-/// signature across the mesh.
 pub fn check_signature(
     name: &str,
     bytes: &[u8],
@@ -233,9 +230,9 @@ fn checksum_token(contents: &[u8]) -> String {
 /// Split an absolute URL into `(origin, path_and_rest)` at the first `/` after
 /// the `scheme://authority`. `None` if it isn't `scheme://authority/…` shaped.
 fn split_origin(url: &str) -> Option<(&str, &str)> {
-    let after_scheme = url.find("://")? + 3;
-    let slash = url[after_scheme..].find('/')? + after_scheme;
-    Some((&url[..slash], &url[slash..]))
+    let (scheme, rest) = url.split_once("://")?;
+    let slash = rest.find('/')?;
+    url.split_at_checked(scheme.len() + "://".len() + slash)
 }
 
 /// Point an asset's absolute `browser_download_url` at the **reachable** release
@@ -286,38 +283,64 @@ async fn download_public(client: &utils::http::Client, url: &str) -> Result<Vec<
     Ok(resp.body)
 }
 
-/// Resolve the newest (or explicitly-tagged) plugin release version WITHOUT
-/// downloading any asset — the dry-run half of [`fetch`]. Returns the resolved
-/// version string (leading `v` stripped). Used by `plugin.update` to report
-/// installed→target before an operator opts in to applying it.
-pub async fn resolve_version(
-    name: &str,
-    repo_url: &str,
-    version: Option<&str>,
-    allow_prerelease: bool,
-) -> Result<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Prereleases {
+    #[default]
+    Exclude,
+    Include,
+}
+
+impl Prereleases {
+    #[must_use]
+    pub const fn included(allow: bool) -> Self {
+        if allow { Self::Include } else { Self::Exclude }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Unsigned {
+    #[default]
+    Refuse,
+    Allow,
+}
+
+impl Unsigned {
+    #[must_use]
+    pub const fn allowed(allow: bool) -> Self {
+        if allow { Self::Allow } else { Self::Refuse }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PluginSource<'a> {
+    pub name: &'a str,
+    pub repo_url: &'a str,
+    pub version: Option<&'a str>,
+    pub prereleases: Prereleases,
+}
+
+pub async fn resolve_version(source: PluginSource<'_>) -> Result<String> {
     let token = if update::source_is_github() {
         update::resolve_github_token()
     } else {
         String::new()
     };
     let client = utils::http::shared();
-    let release =
-        resolve_release(name, repo_url, version, allow_prerelease, client, &token).await?;
+    let release = resolve_release(source, client, &token).await?;
     Ok(release.tag_name.trim_start_matches('v').to_owned())
 }
 
-/// Resolve the release JSON: explicit tag, or newest (stable-only unless
-/// `allow_prerelease`). Shared by [`fetch_for_target`] (which then downloads the
-/// asset) and [`resolve_version`] (which stops here). No asset bytes move.
 async fn resolve_release(
-    name: &str,
-    repo_url: &str,
-    version: Option<&str>,
-    allow_prerelease: bool,
+    source: PluginSource<'_>,
     client: &utils::http::Client,
     token: &str,
 ) -> Result<PluginRelease> {
+    let PluginSource {
+        name,
+        repo_url,
+        version,
+        prereleases,
+    } = source;
     let api = repo_api_base(repo_url)
         .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
     let ua = format!("orca/{}", utils::build_info::version());
@@ -354,12 +377,15 @@ async fn resolve_release(
             .context("parse releases json")?;
             complete = batch.len() < RELEASES_PER_PAGE;
             list.extend(batch);
-            if complete || allow_prerelease || list.iter().any(is_published_stable) {
+            if complete
+                || prereleases == Prereleases::Include
+                || list.iter().any(is_published_stable)
+            {
                 break;
             }
         }
         let listed = list.len();
-        pick_release(list, allow_prerelease, complete).with_context(|| {
+        pick_release(list, prereleases, complete).with_context(|| {
             if listed == 0 {
                 format!("no releases published for {name} — nothing to resolve")
             } else {
@@ -378,11 +404,11 @@ const fn is_published_stable(r: &PluginRelease) -> bool {
 
 fn pick_release(
     list: Vec<PluginRelease>,
-    allow_prerelease: bool,
+    prereleases: Prereleases,
     complete: bool,
 ) -> Option<PluginRelease> {
     let published: Vec<PluginRelease> = list.into_iter().filter(|r| !r.draft).collect();
-    if allow_prerelease {
+    if prereleases == Prereleases::Include {
         return published.into_iter().next();
     }
     let only_prereleases = published.iter().all(|r| r.prerelease);
@@ -392,22 +418,7 @@ fn pick_release(
     published.into_iter().find(is_published_stable)
 }
 
-/// Resolve + download the plugin release asset matching this daemon's target.
-///
-/// * `name` — catalog name (also the plugin's `target_software` and asset prefix).
-/// * `repo_url` — the catalog entry's `repoUrl`.
-/// * `version` — explicit version/tag, or `None` for the newest release.
-/// * `allow_prerelease` — when `None` version: include `-rc` tags (newest wins)
-///   rather than only the stable `/releases/latest`.
-/// * `allow_unsigned` — accept a release with no `<asset>.minisig`. A signature
-///   that is present must verify regardless.
-pub async fn fetch(
-    name: &str,
-    repo_url: &str,
-    version: Option<&str>,
-    allow_prerelease: bool,
-    allow_unsigned: bool,
-) -> Result<FetchedPlugin> {
+pub async fn fetch(source: PluginSource<'_>, unsigned: Unsigned) -> Result<FetchedPlugin> {
     let triple = update::build_target();
     if triple == "unknown-target" {
         bail!(
@@ -415,18 +426,16 @@ pub async fn fetch(
              cannot resolve a matching plugin asset"
         );
     }
-    let fetched = fetch_for_target(name, repo_url, version, allow_prerelease, triple).await?;
+    let fetched = fetch_for_target(source, triple).await?;
     check_signature(
-        name,
+        source.name,
         &fetched.bytes,
         fetched.minisig.as_deref(),
-        allow_unsigned,
+        unsigned == Unsigned::Allow,
     )?;
     Ok(fetched)
 }
 
-/// The GitHub PAT, but only for a GitHub source; Gitea reads are public and a
-/// GitHub PAT is an invalid bearer there (mirrors update::effective_token).
 fn active_api_token() -> String {
     if update::source_is_github() {
         update::resolve_github_token()
@@ -435,28 +444,15 @@ fn active_api_token() -> String {
     }
 }
 
-/// Like [`fetch`], but resolves the asset for an **explicit** target triple
-/// rather than this daemon's own. This is what lets a token-holding peer serve
-/// a plugin asset for a requester on a different arch/libc: the holder runs
-/// this with the *caller's* triple + the holder's own GitHub token. See
-/// [`crate::plugin_manager`]'s `plugin.serve_asset` and
-/// [[github-token-proxy-delegate-on-miss]]. The signature is returned
-/// unchecked; the installing host runs [`check_signature`].
-pub async fn fetch_for_target(
-    name: &str,
-    repo_url: &str,
-    version: Option<&str>,
-    allow_prerelease: bool,
-    triple: &str,
-) -> Result<FetchedPlugin> {
+pub async fn fetch_for_target(source: PluginSource<'_>, triple: &str) -> Result<FetchedPlugin> {
+    let name = source.name;
     if triple == "unknown-target" {
         bail!("empty/unknown target triple; cannot resolve a matching plugin asset");
     }
     let token = active_api_token();
 
     let client = utils::http::shared();
-    let release =
-        resolve_release(name, repo_url, version, allow_prerelease, client, &token).await?;
+    let release = resolve_release(source, client, &token).await?;
     let resolved = release.tag_name.trim_start_matches('v').to_owned();
 
     // Resolve the asset via orca core's single-source-of-truth candidate order
@@ -486,9 +482,30 @@ pub async fn fetch_for_target(
             )
         })?;
 
+    let (bytes, sha256, minisig) = download_verified(name, &release, &want, asset, &token).await?;
+    Ok(FetchedPlugin {
+        bytes,
+        version: resolved,
+        asset: want,
+        sha256,
+        minisig,
+    })
+}
+
+async fn download_verified(
+    name: &str,
+    release: &PluginRelease,
+    want: &str,
+    asset: &PluginAsset,
+    token: &str,
+) -> Result<(Vec<u8>, String, Option<String>)> {
+    let client = utils::http::shared();
     let fetch_one = |a: &PluginAsset| {
-        let (url, browser, tok) = (a.url.clone(), a.browser_download_url.clone(), token.clone());
-        let client = &client;
+        let (url, browser, tok) = (
+            a.url.clone(),
+            a.browser_download_url.clone(),
+            token.to_owned(),
+        );
         async move {
             if !tok.is_empty() {
                 update::download_asset(client, &url, &tok).await
@@ -537,14 +554,7 @@ pub async fn fetch_for_target(
         ),
         None => None,
     };
-
-    Ok(FetchedPlugin {
-        bytes,
-        version: resolved,
-        asset: want,
-        sha256,
-        minisig,
-    })
+    Ok((bytes, sha256, minisig))
 }
 
 // ── Arbitrary file fetch (contents API, not a release asset) ─────────────────
@@ -675,56 +685,65 @@ async fn fetch_file_from(
 mod tests {
     use super::*;
 
-    fn release(tag: &str, prerelease: bool, draft: bool) -> PluginRelease {
+    fn release(tag: &str) -> PluginRelease {
         PluginRelease {
             tag_name: tag.to_owned(),
-            prerelease,
-            draft,
+            prerelease: tag.contains('-'),
+            draft: false,
             assets: Vec::new(),
         }
     }
 
-    fn picked(list: Vec<PluginRelease>, allow_prerelease: bool, complete: bool) -> Option<String> {
-        pick_release(list, allow_prerelease, complete).map(|r| r.tag_name)
+    fn draft(tag: &str) -> PluginRelease {
+        PluginRelease {
+            draft: true,
+            ..release(tag)
+        }
+    }
+
+    fn picked(
+        list: Vec<PluginRelease>,
+        prereleases: Prereleases,
+        complete: bool,
+    ) -> Option<String> {
+        pick_release(list, prereleases, complete).map(|r| r.tag_name)
     }
 
     #[test]
     fn a_beta_host_picks_the_newest_rc_and_a_stable_host_the_newest_stable() {
-        let list = || {
-            vec![
-                release("v0.3.0-rc.2", true, false),
-                release("v0.2.1", false, false),
-                release("v0.2.0", false, false),
-            ]
-        };
-        assert_eq!(picked(list(), true, true).as_deref(), Some("v0.3.0-rc.2"));
-        assert_eq!(picked(list(), false, true).as_deref(), Some("v0.2.1"));
+        let list = || vec![release("v0.3.0-rc.2"), release("v0.2.1"), release("v0.2.0")];
+        assert_eq!(
+            picked(list(), Prereleases::Include, true).as_deref(),
+            Some("v0.3.0-rc.2")
+        );
+        assert_eq!(
+            picked(list(), Prereleases::Exclude, true).as_deref(),
+            Some("v0.2.1")
+        );
     }
 
     #[test]
     fn drafts_are_never_picked() {
-        let list = || {
-            vec![
-                release("v0.4.0", false, true),
-                release("v0.4.0-rc.1", true, true),
-                release("v0.3.0", false, false),
-            ]
-        };
-        assert_eq!(picked(list(), false, true).as_deref(), Some("v0.3.0"));
-        assert_eq!(picked(list(), true, true).as_deref(), Some("v0.3.0"));
+        let list = || vec![draft("v0.4.0"), draft("v0.4.0-rc.1"), release("v0.3.0")];
+        assert_eq!(
+            picked(list(), Prereleases::Exclude, true).as_deref(),
+            Some("v0.3.0")
+        );
+        assert_eq!(
+            picked(list(), Prereleases::Include, true).as_deref(),
+            Some("v0.3.0")
+        );
     }
 
     #[test]
     fn a_stable_host_takes_a_prerelease_only_when_the_history_has_no_stable() {
-        let rcs = || {
-            vec![
-                release("v0.1.0-rc.2", true, false),
-                release("v0.1.0-rc.1", true, false),
-            ]
-        };
-        assert_eq!(picked(rcs(), false, true).as_deref(), Some("v0.1.0-rc.2"));
-        assert_eq!(picked(rcs(), false, false), None);
-        assert_eq!(picked(Vec::new(), false, true), None);
+        let rcs = || vec![release("v0.1.0-rc.2"), release("v0.1.0-rc.1")];
+        assert_eq!(
+            picked(rcs(), Prereleases::Exclude, true).as_deref(),
+            Some("v0.1.0-rc.2")
+        );
+        assert_eq!(picked(rcs(), Prereleases::Exclude, false), None);
+        assert_eq!(picked(Vec::new(), Prereleases::Exclude, true), None);
     }
 
     #[test]
@@ -928,10 +947,12 @@ mod tests {
         // A non-github.com repoUrl fails at `repo_api_base` before any network
         // call, with the catalog-context error message.
         let res = fetch_for_target(
-            "proxmox",
-            "https://gitlab.com/argyle-labs/proxmox",
-            None,
-            false,
+            PluginSource {
+                name: "proxmox",
+                repo_url: "https://gitlab.com/argyle-labs/proxmox",
+                version: None,
+                prereleases: Prereleases::Exclude,
+            },
             "x86_64-unknown-linux-gnu",
         )
         .await;
@@ -951,10 +972,12 @@ mod tests {
         // A valid github repoUrl but an `unknown-target` triple bails after
         // resolving the api base but before any release fetch.
         let res = fetch_for_target(
-            "proxmox",
-            "https://github.com/argyle-labs/proxmox",
-            None,
-            false,
+            PluginSource {
+                name: "proxmox",
+                repo_url: "https://github.com/argyle-labs/proxmox",
+                version: None,
+                prereleases: Prereleases::Exclude,
+            },
             "unknown-target",
         )
         .await;
@@ -1029,11 +1052,13 @@ mod tests {
         // exercise the `fetch` wrapper's happy delegation path AND observe the
         // downstream error, with no live GitHub round-trip.
         let res = fetch(
-            "proxmox",
-            "https://gitlab.com/argyle-labs/proxmox",
-            None,
-            false,
-            false,
+            PluginSource {
+                name: "proxmox",
+                repo_url: "https://gitlab.com/argyle-labs/proxmox",
+                version: None,
+                prereleases: Prereleases::Exclude,
+            },
+            Unsigned::Refuse,
         )
         .await;
         let Err(err) = res else {
@@ -1093,11 +1118,13 @@ mod tests {
         // non-github repoUrl. Confirms the version argument is threaded through
         // the wrapper unchanged.
         let res = fetch(
-            "docker",
-            "https://example.com/not-github",
-            Some("0.1.1"),
-            true,
-            false,
+            PluginSource {
+                name: "docker",
+                repo_url: "https://example.com/not-github",
+                version: Some("0.1.1"),
+                prereleases: Prereleases::Include,
+            },
+            Unsigned::Refuse,
         )
         .await;
         let Err(err) = res else {
@@ -1416,9 +1443,7 @@ mod tests {
             let dbp = tmp.path().join("orca.db");
             // SAFETY: sound under nextest's process-per-test; under threaded
             // cargo test, env readers outside serial(env) can still race.
-            unsafe {
-                std::env::remove_var("GITHUB_TOKEN");
-            }
+            system::test_env::remove("GITHUB_TOKEN");
             let got =
                 db::with_thread_db_path(&dbp, || {
                     let conn = db::open_default().expect("open temp canonical db");

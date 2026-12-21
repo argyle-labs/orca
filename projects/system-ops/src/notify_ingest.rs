@@ -90,7 +90,7 @@ pub async fn ingest_all() -> Result<IngestReport> {
     let mut report = IngestReport::default();
     for src in notification_source::sources() {
         let polled = src.poll().await;
-        report.sources.push(ingest_one(src.name(), polled).await?);
+        report.sources.push(ingest_one(src.name(), polled)?);
     }
     report.sources.sort_by(|a, b| a.source.cmp(&b.source));
     Ok(report)
@@ -98,7 +98,7 @@ pub async fn ingest_all() -> Result<IngestReport> {
 
 /// Reconcile one source's poll result. Split from the polling so tests drive it
 /// without the process-global registry.
-async fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<SourceIngestReport> {
+fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<SourceIngestReport> {
     let mut out = SourceIngestReport {
         source: source.to_owned(),
         ..Default::default()
@@ -196,9 +196,7 @@ mod tests {
     fn poll_error_leaves_rows_untouched() {
         let (report, state) = with_db_block(|| async {
             store::raise(raise_input_for("s@h", ing("1", SourceSeverity::Error))).unwrap();
-            let r = ingest_one("s@h", Err(anyhow::anyhow!("boom")))
-                .await
-                .unwrap();
+            let r = ingest_one("s@h", Err(anyhow::anyhow!("boom"))).unwrap();
             let still = store::get("s@h:1").unwrap().unwrap();
             (r, still.state)
         });
@@ -217,12 +215,9 @@ mod tests {
                     ing("2", SourceSeverity::Warn),
                 ]),
             )
-            .await
             .unwrap();
             // Second poll drops ref "2" → it must auto-dismiss.
-            let second = ingest_one("s@h", Ok(vec![ing("1", SourceSeverity::Error)]))
-                .await
-                .unwrap();
+            let second = ingest_one("s@h", Ok(vec![ing("1", SourceSeverity::Error)])).unwrap();
             let one = store::get("s@h:1").unwrap().unwrap();
             let two = store::get("s@h:2").unwrap().unwrap();
             (first, second, one.state, two.state)
@@ -240,7 +235,7 @@ mod tests {
             // A row owned by a different source.
             store::raise(raise_input_for("other@h", ing("9", SourceSeverity::Error))).unwrap();
             // Reconcile s@h with an empty poll — must not touch other@h.
-            let report = ingest_one("s@h", Ok(vec![])).await.unwrap();
+            let report = ingest_one("s@h", Ok(vec![])).unwrap();
             let other = store::get("other@h:9").unwrap().unwrap();
             (report, other.state)
         });

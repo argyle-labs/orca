@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ProfileArgs {
     #[arg(value_name = "PLUGIN")]
     #[orca(description = "Plugin to profile (its `target_software`, e.g. `docker`).")]
@@ -54,10 +55,7 @@ pub struct ProfileOutput {
     verb = "profile",
     description = "[MUTATES STATE] Toggle heap profiling for a plugin. Takes effect on the plugin's next spawn."
 )]
-async fn system_profile(
-    args: ProfileArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ProfileOutput> {
+fn system_profile(args: ProfileArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ProfileOutput> {
     if args.plugin.trim().is_empty() {
         anyhow::bail!("profile: plugin name is required");
     }
@@ -109,7 +107,7 @@ mod tests {
             app_dir: dir.clone(),
             memory_root: dir.clone(),
             db_path: dir.join("profile-test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
@@ -123,7 +121,6 @@ mod tests {
             },
             &ctx,
         )
-        .await
         .unwrap();
         assert!(out.enabled);
         assert!(plugin_instrument::is_enabled("t-profile-verb"));
@@ -137,7 +134,6 @@ mod tests {
             },
             &ctx,
         )
-        .await
         .unwrap();
         assert!(!out2.enabled);
         assert!(!plugin_instrument::is_enabled("t-profile-verb"));
@@ -146,9 +142,7 @@ mod tests {
     #[tokio::test]
     async fn empty_plugin_errors() {
         let ctx = test_ctx();
-        let err = system_profile(ProfileArgs::default(), &ctx)
-            .await
-            .unwrap_err();
+        let err = system_profile(ProfileArgs::default(), &ctx).unwrap_err();
         assert!(err.to_string().contains("plugin name is required"));
     }
 }

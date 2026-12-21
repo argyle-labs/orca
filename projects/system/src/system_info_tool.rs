@@ -24,6 +24,7 @@ use derive_tool::orca_tool;
 #[schemars(
     description = "Fat host snapshot plus optional SVG-projected metric charts. The report carries the full hardware/process/interface/GPU/history detail; `charts` is filled only when the caller supplies both chart dimensions (native/UI clients) — CLI/automation callers omit them and read the raw `history` ring on the report or the cursor-paginated `system.history`."
 )]
+#[derive(Debug)]
 pub struct SystemInfoDetailOutput {
     #[schemars(description = "Cross-platform OS / hardware / process / network snapshot.")]
     pub host: SystemInfoReport,
@@ -36,6 +37,7 @@ pub struct SystemInfoDetailOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct SystemInfoDetailArgs {
     #[arg(long)]
     #[orca(
@@ -59,7 +61,7 @@ pub struct SystemInfoDetailArgs {
     verb = "detail",
     description = "Fat host snapshot for one host: OS, hardware, per-process CPU, network interfaces, GPUs, filesystem capacity, and the metrics history ring. Pass `chartWidth`+`chartHeight` to additionally get SVG-projected metric charts. On-demand and peer-dispatchable — never embedded in the mesh roster."
 )]
-async fn system_info_detail(
+fn system_info_detail(
     args: SystemInfoDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SystemInfoDetailOutput> {
@@ -74,7 +76,7 @@ async fn system_info_detail(
     Ok(SystemInfoDetailOutput { host, charts })
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "One page of a host's topology claims.")]
 pub struct SystemInfoClaimsOutput {
@@ -90,6 +92,7 @@ pub struct SystemInfoClaimsOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct SystemInfoClaimsArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page. Clamped to `[1, 200]`; defaults to 50.")]
@@ -106,7 +109,7 @@ pub struct SystemInfoClaimsArgs {
     verb = "list",
     description = "Cursor-paginated list of the topology claims this host reports — the one list on the fat host snapshot that grows with hosted VMs/containers. Mirrors `system.list` / `containers.list`."
 )]
-async fn system_info_claims_list(
+fn system_info_claims_list(
     args: SystemInfoClaimsArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SystemInfoClaimsOutput> {

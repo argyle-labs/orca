@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_types)]
 //! Core plugin-management tool surface (`plugin.*`).
 //!
 //! The plugin *install surface* on top of the out-of-process (subprocess)
@@ -29,11 +30,6 @@
 //! `$HOME/.orca`). Each plugin executable is stored under a deterministic name
 //! derived from its `target_software` so a reinstall overwrites cleanly and the
 //! startup scan can spawn every executable it finds.
-
-// `plugin.invoke` is a generic seam that forwards a free-form argument map to,
-// and returns a free-form value from, any loaded plugin verb — genuinely opaque
-// JSON at this boundary, so `serde_json::Value` is intentional here.
-#![allow(clippy::disallowed_types)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -117,7 +113,9 @@ fn save_disk_catalog(entries: &[CatalogEntry]) {
 
 async fn catalog_resolved() -> Vec<CatalogEntry> {
     let stale = {
-        let guard = catalog_cache().lock().unwrap();
+        let guard = catalog_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match guard.as_ref() {
             Some((expires, cached)) if std::time::Instant::now() < *expires => {
                 return cached.clone();
@@ -143,7 +141,10 @@ async fn catalog_resolved() -> Vec<CatalogEntry> {
             (previous, CATALOG_NEGATIVE_TTL)
         }
     };
-    *catalog_cache().lock().unwrap() = Some((std::time::Instant::now() + ttl, resolved.clone()));
+    *catalog_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((std::time::Instant::now() + ttl, resolved.clone()));
     resolved
 }
 
@@ -295,7 +296,7 @@ fn save_signature(dir: &Path, software: &str, minisig: Option<&str>) -> Result<(
         }
     };
     let tmp = dir.join(format!(".{}.incoming", signature_filename(software)));
-    _ = std::fs::remove_file(&tmp);
+    std::fs::remove_file(&tmp).ok();
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -337,10 +338,6 @@ async fn request_trust(software: &str) -> Result<()> {
 
 // ── Startup scan ──────────────────────────────────────────────────────────────
 
-/// Scan the install dir and spawn every executable plugin found. Called once on
-/// daemon startup. Each plugin is handshaked independently; a failed one is
-/// logged and skipped — never fatal, so one bad sideload can't keep the daemon
-/// down. Returns `(loaded, failed)` software-name lists for the caller to log.
 pub fn scan_and_load() -> (Vec<String>, Vec<String>) {
     let Some(dir) = install_dir() else {
         tracing::debug!("no orca_home; skipping plugin install-dir scan");
@@ -403,7 +400,7 @@ pub fn scan_and_load() -> (Vec<String>, Vec<String>) {
 /// [`plugin_loader::HandshakeReason`] set, never the error's own text. The full chain goes to the log
 /// under a correlation id. A typed auth refusal is re-raised alone, without
 /// the context wrapped around it.
-fn handshake_failure(stage: &str, e: anyhow::Error) -> anyhow::Error {
+fn handshake_failure(stage: &str, e: &anyhow::Error) -> anyhow::Error {
     let refusal = e
         .chain()
         .filter_map(|c| c.downcast_ref::<contract::OrcaError>())
@@ -422,12 +419,13 @@ fn handshake_failure(stage: &str, e: anyhow::Error) -> anyhow::Error {
         "{}",
         utils::scrub::scrub_line(&format!("{stage}: plugin handshake failed: {e:#}"))
     );
-    match e.downcast_ref::<plugin_loader::HandshakeReason>() {
-        Some(reason) => {
-            anyhow::anyhow!("{stage}: failed the plugin handshake: {reason} (ref {reference})")
-        }
-        None => anyhow::anyhow!("{stage}: failed the plugin handshake: see log ref {reference}"),
-    }
+    e.downcast_ref::<plugin_loader::HandshakeReason>()
+        .map_or_else(
+            || anyhow::anyhow!("{stage}: failed the plugin handshake: see log ref {reference}"),
+            |reason| {
+                anyhow::anyhow!("{stage}: failed the plugin handshake: {reason} (ref {reference})")
+            },
+        )
 }
 
 /// A regular, executable file in the install dir — the shape of an
@@ -500,7 +498,7 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
 
 // ── plugin.list ────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+#[derive(Copy, Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "Per-plugin load status reported by `plugin.list`.")]
 pub enum PluginLoadStatus {
@@ -600,7 +598,7 @@ impl PluginListRow {
             catalog: d.catalog.clone(),
             installed_version: d.installed_version.clone(),
             tool_count: d.tools.len(),
-            status: d.status.clone(),
+            status: d.status,
             sideloaded: d.sideloaded,
         }
     }
@@ -608,6 +606,7 @@ impl PluginListRow {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct PluginListArgs {
     #[arg(long)]
     #[orca(description = "Max plugins to return this page (clamped to [1, 200]; default 50).")]
@@ -657,7 +656,7 @@ async fn plugin_list(args: PluginListArgs, _ctx: &ToolCtx) -> Result<PluginListO
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginDetailArgs {
     #[schemars(description = "Plugin / target-software name to inspect.")]
@@ -1002,6 +1001,7 @@ async fn plugin_invoke(args: PluginInvokeArgs, ctx: &ToolCtx) -> Result<PluginIn
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct PluginInstallArgs {
     #[arg(long)]
     #[orca(
@@ -1067,14 +1067,16 @@ pub struct PluginInstallOutput {
 ///   the file is probed (no capabilities granted) and the error carries its
 ///   declared name and the command to run.
 /// * `--name <catalog-name>` alone — auto-download from the catalog and install.
-async fn plugin_install(args: PluginInstallArgs, _ctx: &ToolCtx) -> Result<PluginInstallOutput> {
+async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<PluginInstallOutput> {
     if let (None, Some(name)) = (&args.file, &args.name) {
         return install_from_catalog(
-            name,
-            args.version.as_deref(),
-            args.prerelease,
-            args.allow_unsigned,
-            _ctx,
+            CatalogInstall {
+                name,
+                version: args.version.as_deref(),
+                prereleases: crate::plugin_fetch::Prereleases::included(args.prerelease),
+                unsigned: crate::plugin_fetch::Unsigned::allowed(args.allow_unsigned),
+            },
+            ctx,
         )
         .await;
     }
@@ -1100,7 +1102,7 @@ async fn plugin_install(args: PluginInstallArgs, _ctx: &ToolCtx) -> Result<Plugi
     {
         let Some(name) = args.name.as_deref() else {
             let (declared, version) = plugin_loader::probe_plugin(src)
-                .map_err(|e| handshake_failure(&format!("probing {file}"), e))?;
+                .map_err(|e| handshake_failure(&format!("probing {file}"), &e))?;
             bail!(
                 "sideload requires an explicit plugin name; nothing was installed. \
                  {file} declares name '{declared}' version {version} (probed with no \
@@ -1115,34 +1117,10 @@ async fn plugin_install(args: PluginInstallArgs, _ctx: &ToolCtx) -> Result<Plugi
         //    name other than `name`) returns the loader's clean error and
         //    installs nothing.
         let report = plugin_loader::spawn_plugin_for_install(src, name)
-            .map_err(|e| handshake_failure(&format!("refusing to install {file}"), e))?;
+            .map_err(|e| handshake_failure(&format!("refusing to install {file}"), &e))?;
         apply_plugin_schema(&report);
 
-        // ── Handshake passed: the plugin is registered live. Persist it so the
-        //    startup scan re-spawns it next boot. Copy under the deterministic
-        //    name and mark it executable.
-        let dir = install_dir().context("cannot resolve plugin install dir (no orca_home)")?;
-        files::ops::mkdir_p(&dir)?;
-        let dest = dir.join(install_filename(&report.software));
-        // If we're sideloading a file already inside the install dir under its
-        // canonical name, skip the copy (copying a file onto itself errors).
-        if src.canonicalize().ok() != dest.canonicalize().ok() {
-            // Copy to a same-dir temp then atomically rename over `dest`, so an
-            // in-place upgrade of a still-running plugin binary can't hit ETXTBSY.
-            // See [[project-orca-plugin-rollout-defects]].
-            let tmp = dir.join(format!(".{}.incoming", install_filename(&report.software)));
-            std::fs::copy(src, &tmp)
-                .with_context(|| format!("failed to copy plugin into {}", tmp.display()))?;
-            if let Err(e) = std::fs::rename(&tmp, &dest) {
-                if let Err(rm) = std::fs::remove_file(&tmp) {
-                    tracing::warn!(path = %tmp.display(), error = %rm, "could not remove temp plugin artifact");
-                }
-                return Err(anyhow::Error::new(e).context(format!(
-                    "failed to install plugin binary to {}",
-                    dest.display()
-                )));
-            }
-        }
+        let dest = persist_sideload(src, &report.software)?;
         make_executable(&dest)
             .with_context(|| format!("failed to mark {} executable", dest.display()))?;
         if let Err(e) = plugin_loader::write_tool_call_pins(&dest, &report.tool_calls) {
@@ -1171,6 +1149,26 @@ async fn plugin_install(args: PluginInstallArgs, _ctx: &ToolCtx) -> Result<Plugi
     }
 }
 
+fn persist_sideload(src: &Path, software: &str) -> Result<PathBuf> {
+    let dir = install_dir().context("cannot resolve plugin install dir (no orca_home)")?;
+    files::ops::mkdir_p(&dir)?;
+    let dest = dir.join(install_filename(software));
+    if src.canonicalize().ok() == dest.canonicalize().ok() {
+        return Ok(dest);
+    }
+    let tmp = dir.join(format!(".{}.incoming", install_filename(software)));
+    std::fs::copy(src, &tmp)
+        .with_context(|| format!("failed to copy plugin into {}", tmp.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        remove_temp_artifact(&tmp);
+        return Err(anyhow::Error::new(e).context(format!(
+            "failed to install plugin binary to {}",
+            dest.display()
+        )));
+    }
+    Ok(dest)
+}
+
 /// Refuse a sideload name that is reserved for core, or that would silently
 /// overwrite an installed plugin without `replace`.
 fn check_sideload_name(name: &str, replace: bool) -> Result<()> {
@@ -1190,20 +1188,23 @@ fn check_sideload_name(name: &str, replace: bool) -> Result<()> {
     Ok(())
 }
 
-/// Install a first-party plugin from its GitHub release (the `--name` path).
-///
-/// Resolves the catalog entry, downloads the release asset matching THIS
-/// daemon's target triple (via [`crate::plugin_fetch`]), writes it to the
-/// install dir, then spawns + handshakes it exactly like sideload and registers
-/// live. Persistent: the startup scan re-spawns it on the next boot.
+#[derive(Debug, Clone, Copy)]
+pub struct CatalogInstall<'a> {
+    pub name: &'a str,
+    pub version: Option<&'a str>,
+    pub prereleases: crate::plugin_fetch::Prereleases,
+    pub unsigned: crate::plugin_fetch::Unsigned,
+}
+
 pub async fn install_from_catalog(
-    name: &str,
-    version: Option<&str>,
-    prerelease: bool,
-    allow_unsigned: bool,
+    request: CatalogInstall<'_>,
     ctx: &ToolCtx,
 ) -> Result<PluginInstallOutput> {
-    let prerelease = system::update_state::prerelease_for_this_host(prerelease);
+    let name = request.name;
+    let prereleases =
+        crate::plugin_fetch::Prereleases::included(system::update_state::prerelease_for_this_host(
+            request.prereleases == crate::plugin_fetch::Prereleases::Include,
+        ));
     if !crate::plugin_discovery::is_allowed_plugin_id(name) {
         bail!("'{name}' is not a valid plugin name");
     }
@@ -1219,159 +1220,161 @@ pub async fn install_from_catalog(
     db::pool::with_pooled_or_open(|c| {
         db::plugins::refuse_undotted_secret_collision(c, &entry.target_software)
     })?;
-    let fetched = match crate::plugin_fetch::fetch(
-        &entry.target_software,
-        &entry.repo_url,
-        version,
-        prerelease,
-        allow_unsigned,
-    )
-    .await
-    {
-        Ok(f) => f,
-        Err(e) if system::update::resolve_github_token().is_empty() => {
-            delegate_plugin_fetch(&entry, version, prerelease, allow_unsigned, ctx)
-                .await
-                .with_context(|| format!("direct plugin fetch failed ({e}); delegate"))?
-        }
-        Err(e) => return Err(e),
-    };
-
+    let fetched =
+        fetch_catalog_plugin(&entry, request.version, prereleases, request.unsigned, ctx).await?;
     let dir = install_dir().context("cannot resolve plugin install dir (no orca_home)")?;
     files::ops::mkdir_p(&dir)?;
-    let dest = dir.join(install_filename(&entry.target_software));
-    // Write to a temp path in the same dir, then atomically rename over `dest`.
-    // A plain write-over fails with ETXTBSY when `dest` is the currently-running
-    // plugin binary (in-place upgrade); rename replaces the directory entry while
-    // the old inode stays mapped by the running process until it exits. Same-dir
-    // temp keeps the rename atomic (no cross-filesystem copy).
-    // See [[project-orca-plugin-rollout-defects]].
-    let tmp = dir.join(format!(
-        ".{}.incoming",
-        install_filename(&entry.target_software)
-    ));
-    std::fs::write(&tmp, &fetched.bytes)
-        .with_context(|| format!("failed to write plugin to {}", tmp.display()))?;
-    // Keep the incumbent aside before the rename clobbers it. An upgrade whose
-    // candidate fails the handshake below must leave the host exactly as it was:
-    // the validation that rejects a bad artifact must not be the thing that
-    // strands the host. Same dir, so the restore is an atomic rename too.
-    let backup = dir.join(format!(
-        ".{}.previous",
-        install_filename(&entry.target_software)
-    ));
-    let incumbent = if dest.exists() {
-        match std::fs::rename(&dest, &backup) {
-            Ok(()) => Some(backup.clone()),
-            // Could not set the incumbent aside — refuse rather than proceed
-            // into a window where a rejected candidate deletes the only copy.
-            Err(e) => {
-                if let Err(rm) = std::fs::remove_file(&tmp) {
-                    tracing::warn!(path = %tmp.display(), error = %rm, "could not remove temp plugin artifact");
-                }
-                return Err(anyhow::Error::new(e).context(format!(
-                    "refusing to upgrade {}: could not preserve the installed plugin at {}",
-                    entry.target_software,
-                    dest.display()
-                )));
-            }
+    let (dest, incumbent) = swap_in_candidate(&dir, &entry.target_software, &fetched.bytes)?;
+
+    #[cfg(not(unix))]
+    {
+        drop((dest, incumbent));
+        bail!("subprocess plugins require unix");
+    }
+
+    #[cfg(unix)]
+    activate_candidate(
+        &dir,
+        &dest,
+        incumbent.as_deref(),
+        &entry.target_software,
+        &fetched,
+    )
+    .await
+}
+
+async fn fetch_catalog_plugin(
+    entry: &CatalogEntry,
+    version: Option<&str>,
+    prereleases: crate::plugin_fetch::Prereleases,
+    unsigned: crate::plugin_fetch::Unsigned,
+    ctx: &ToolCtx,
+) -> Result<crate::plugin_fetch::FetchedPlugin> {
+    let source = crate::plugin_fetch::PluginSource {
+        name: &entry.target_software,
+        repo_url: &entry.repo_url,
+        version,
+        prereleases,
+    };
+    match crate::plugin_fetch::fetch(source, unsigned).await {
+        Ok(f) => Ok(f),
+        Err(e) if system::update::resolve_github_token().is_empty() => {
+            delegate_plugin_fetch(entry, version, prereleases, unsigned, ctx)
+                .await
+                .with_context(|| format!("direct plugin fetch failed ({e}); delegate"))
         }
+        Err(e) => Err(e),
+    }
+}
+
+fn remove_temp_artifact(tmp: &Path) {
+    if let Err(rm) = std::fs::remove_file(tmp) {
+        tracing::warn!(path = %tmp.display(), error = %rm, "could not remove temp plugin artifact");
+    }
+}
+
+fn swap_in_candidate(
+    dir: &Path,
+    software: &str,
+    bytes: &[u8],
+) -> Result<(PathBuf, Option<PathBuf>)> {
+    let dest = dir.join(install_filename(software));
+    let tmp = dir.join(format!(".{}.incoming", install_filename(software)));
+    std::fs::write(&tmp, bytes)
+        .with_context(|| format!("failed to write plugin to {}", tmp.display()))?;
+    let backup = dir.join(format!(".{}.previous", install_filename(software)));
+    let incumbent = if dest.exists() {
+        if let Err(e) = std::fs::rename(&dest, &backup) {
+            remove_temp_artifact(&tmp);
+            return Err(anyhow::Error::new(e).context(format!(
+                "refusing to upgrade {software}: could not preserve the installed plugin at {}",
+                dest.display()
+            )));
+        }
+        Some(backup)
     } else {
         None
     };
     if let Err(e) = std::fs::rename(&tmp, &dest) {
-        if let Err(rm) = std::fs::remove_file(&tmp) {
-            tracing::warn!(path = %tmp.display(), error = %rm, "could not remove temp plugin artifact");
-        }
-        restore_incumbent(incumbent.as_deref(), &dest, &entry.target_software);
+        remove_temp_artifact(&tmp);
+        restore_incumbent(incumbent.as_deref(), &dest, software);
         return Err(anyhow::Error::new(e).context(format!(
             "failed to install plugin binary to {}",
             dest.display()
         )));
     }
+    Ok((dest, incumbent))
+}
 
-    #[cfg(not(unix))]
-    {
-        let _ = &dest;
-        bail!("subprocess plugins require unix");
-    }
-
-    #[cfg(unix)]
-    {
-        make_executable(&dest)
-            .with_context(|| format!("failed to mark {} executable", dest.display()))?;
-
-        // Spawn + handshake from the installed path. On a failure remove the
-        // rejected file so the next startup scan doesn't trip on it, then put the
-        // incumbent back — a rejected upgrade must be a no-op, not an uninstall.
-        // The catalog target_software is the authoritative id (== dest filename).
-        let report = match plugin_loader::spawn_plugin_for_install(&dest, &entry.target_software) {
-            Ok(r) => r,
-            Err(e) => {
-                if let Err(rm) = std::fs::remove_file(&dest) {
-                    tracing::warn!(path = %dest.display(), error = %rm, "could not remove rejected plugin artifact");
-                }
-                let restored =
-                    restore_incumbent(incumbent.as_deref(), &dest, &entry.target_software);
-                // Say what is installed NOW, not only what isn't: "not installed"
-                // alone reads as "nothing changed" and hid a real uninstall.
-                return Err(handshake_failure(
-                    &format!("downloaded {}; not installed ({restored})", fetched.asset),
-                    e,
-                ));
+#[cfg(unix)]
+async fn activate_candidate(
+    dir: &Path,
+    dest: &Path,
+    incumbent: Option<&Path>,
+    software: &str,
+    fetched: &crate::plugin_fetch::FetchedPlugin,
+) -> Result<PluginInstallOutput> {
+    make_executable(dest)
+        .with_context(|| format!("failed to mark {} executable", dest.display()))?;
+    let report = match plugin_loader::spawn_plugin_for_install(dest, software) {
+        Ok(r) => r,
+        Err(e) => {
+            if let Err(rm) = std::fs::remove_file(dest) {
+                tracing::warn!(path = %dest.display(), error = %rm, "could not remove rejected plugin artifact");
             }
-        };
-        // The signature must sit beside the binary it signs, so it is written
-        // only once the candidate is live; root's `plugin-trust` reads it.
-        if let Err(e) = commit_install_records(
-            &dir,
-            &dest,
-            &entry.target_software,
-            fetched.minisig.as_deref(),
-            &report.tool_calls,
-        ) {
-            let restored = rollback_install(incumbent.as_deref(), &dest, &entry.target_software);
-            return Err(e.context(format!(
-                "installed {} but could not record its signature and tool_calls pins; rolled back ({restored})",
-                fetched.asset
-            )));
+            let restored = restore_incumbent(incumbent, dest, software);
+            return Err(handshake_failure(
+                &format!("downloaded {}; not installed ({restored})", fetched.asset),
+                &e,
+            ));
         }
-        if fetched.minisig.is_some()
-            && let Err(e) = request_trust(&entry.target_software).await
-        {
-            tracing::warn!(plugin = %entry.target_software, error = %e, "plugin installed but not recorded as trusted for privileged ops");
-        }
-        // Candidate is live — the incumbent is no longer needed.
-        if let Some(prev) = incumbent.as_deref()
-            && let Err(rm) = std::fs::remove_file(prev)
-        {
-            tracing::warn!(path = %prev.display(), error = %rm, "could not remove superseded plugin artifact");
-        }
-        apply_plugin_schema(&report);
-
-        tracing::info!(
-            plugin = %report.software,
-            version = %report.semver,
-            asset = %fetched.asset,
-            path = %dest.display(),
-            "installed plugin from catalog (handshake passed, registered live)"
-        );
-
-        Ok(PluginInstallOutput {
-            software: report.software,
-            version: report.semver,
-            tools: report.tools,
-            installed_path: dest.display().to_string(),
-            loaded_live: true,
-            signed: fetched.minisig.is_some(),
-        })
+    };
+    if let Err(e) = commit_install_records(
+        dir,
+        dest,
+        software,
+        fetched.minisig.as_deref(),
+        &report.tool_calls,
+    ) {
+        let restored = rollback_install(incumbent, dest, software);
+        return Err(e.context(format!(
+            "installed {} but could not record its signature and tool_calls pins; rolled back ({restored})",
+            fetched.asset
+        )));
     }
+    if fetched.minisig.is_some()
+        && let Err(e) = request_trust(software).await
+    {
+        tracing::warn!(plugin = %software, error = %e, "plugin installed but not recorded as trusted for privileged ops");
+    }
+    if let Some(prev) = incumbent
+        && let Err(rm) = std::fs::remove_file(prev)
+    {
+        tracing::warn!(path = %prev.display(), error = %rm, "could not remove superseded plugin artifact");
+    }
+    apply_plugin_schema(&report);
+    tracing::info!(
+        plugin = %report.software,
+        version = %report.semver,
+        asset = %fetched.asset,
+        path = %dest.display(),
+        "installed plugin from catalog (handshake passed, registered live)"
+    );
+    Ok(PluginInstallOutput {
+        software: report.software,
+        version: report.semver,
+        tools: report.tools,
+        installed_path: dest.display().to_string(),
+        loaded_live: true,
+        signed: fetched.minisig.is_some(),
+    })
 }
 
 // ── plugin.update ────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct PluginUpdateArgs {
     #[orca(description = "Catalog / target-software name of the plugin to update.")]
     pub name: String,
@@ -1425,10 +1428,7 @@ pub struct PluginUpdateOutput {
 /// strictly newer under the shared semver comparator.
 #[must_use]
 pub fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
-    match installed {
-        Some(cur) => system::update_state::is_update_available(cur, target),
-        None => true,
-    }
+    installed.is_none_or(|cur| system::update_state::is_update_available(cur, target))
 }
 
 /// Why an `--execute` leaves the installed plugin alone, or `None` to install.
@@ -1445,6 +1445,43 @@ fn plugin_update_skip(installed: Option<&str>, target: &str, pinned: bool) -> Op
             .then(|| format!("installed {cur} is newer than catalog {target}; not downgrading"));
     }
     Some(format!("already up to date at {cur}"))
+}
+
+fn update_preview_note(
+    installed: Option<&str>,
+    target: &str,
+    update_available: bool,
+    skipped: Option<String>,
+) -> String {
+    match (installed, skipped) {
+        (_, Some(why)) => why,
+        (Some(cur), None) if update_available => {
+            format!("dry-run: update available {cur} → {target} (pass --execute to apply)")
+        }
+        (Some(cur), None) => {
+            format!("dry-run: would install pinned {target} over {cur} (pass --execute to apply)")
+        }
+        (None, None) => {
+            format!("dry-run: not installed; would install {target} (pass --execute to apply)")
+        }
+    }
+}
+
+fn sideloaded_update_output(
+    name: &str,
+    loaded: &[plugin_loader::LoadedPluginInfo],
+) -> PluginUpdateOutput {
+    PluginUpdateOutput {
+        name: name.to_owned(),
+        target_version: String::new(),
+        note: format!("sideloaded plugin '{name}' has no catalog release source; cannot update"),
+        installed_version: loaded
+            .iter()
+            .find(|l| l.software == name)
+            .map(|l| l.semver.clone()),
+        update_available: false,
+        executed: false,
+    }
 }
 
 /// A dry run forwarded to a peer that ignores `dryRun` still only probes.
@@ -1478,21 +1515,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
     // Sideloaded plugin: present on disk but not in the catalog, so there is no
     // release source to resolve. Skip cleanly rather than 404 on a phantom repo.
     let Some(entry) = entry else {
-        let installed_version = loaded
-            .iter()
-            .find(|l| l.software == args.name)
-            .map(|l| l.semver.clone());
-        return Ok(PluginUpdateOutput {
-            name: args.name.clone(),
-            target_version: String::new(),
-            note: format!(
-                "sideloaded plugin '{}' has no catalog release source; cannot update",
-                args.name
-            ),
-            installed_version,
-            update_available: false,
-            executed: false,
-        });
+        return Ok(sideloaded_update_output(&args.name, &loaded));
     };
 
     let installed_version = loaded
@@ -1506,12 +1529,14 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
     // honestly when no asset exists.
 
     // Resolve-only: pick the target version WITHOUT downloading the asset.
-    let target_version = crate::plugin_fetch::resolve_version(
-        &entry.target_software,
-        &entry.repo_url,
-        args.version.as_deref(),
-        system::update_state::prerelease_for_this_host(args.prerelease),
-    )
+    let target_version = crate::plugin_fetch::resolve_version(crate::plugin_fetch::PluginSource {
+        name: &entry.target_software,
+        repo_url: &entry.repo_url,
+        version: args.version.as_deref(),
+        prereleases: crate::plugin_fetch::Prereleases::included(
+            system::update_state::prerelease_for_this_host(args.prerelease),
+        ),
+    })
     .await?;
 
     // An uninstalled plugin, or a strictly-newer target, is an available update.
@@ -1525,19 +1550,18 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
 
     let execute = args.execute && !ctx.dry_run();
     if !execute || skip.is_some() {
-        let note = match (&installed_version, skip) {
-            (_, Some(why)) if execute => why,
-            (_, Some(why)) => format!("dry-run: {why}"),
-            (Some(cur), None) if update_available => format!(
-                "dry-run: update available {cur} → {target_version} (pass --execute to apply)"
-            ),
-            (Some(cur), None) => format!(
-                "dry-run: would install pinned {target_version} over {cur} (pass --execute to apply)"
-            ),
-            (None, None) => format!(
-                "dry-run: not installed; would install {target_version} (pass --execute to apply)"
-            ),
-        };
+        let note = update_preview_note(
+            installed_version.as_deref(),
+            &target_version,
+            update_available,
+            skip.map(|why| {
+                if execute {
+                    why
+                } else {
+                    format!("dry-run: {why}")
+                }
+            }),
+        );
         return Ok(PluginUpdateOutput {
             name: entry.target_software,
             installed_version,
@@ -1551,10 +1575,12 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
     // Execute: run the same catalog install path `plugin.install` uses. A version
     // omitted installs newest; a pinned `--version` installs that tag.
     let installed = install_from_catalog(
-        &entry.name,
-        args.version.as_deref(),
-        args.prerelease,
-        args.allow_unsigned,
+        CatalogInstall {
+            name: &entry.name,
+            version: args.version.as_deref(),
+            prereleases: crate::plugin_fetch::Prereleases::included(args.prerelease),
+            unsigned: crate::plugin_fetch::Unsigned::allowed(args.allow_unsigned),
+        },
         ctx,
     )
     .await?;
@@ -1590,6 +1616,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
 #[derive::camel_aliases]
 #[derive::orca_struct(args)]
 #[orca(description = "Args for [`plugin_serve_asset`].")]
+#[derive(Debug)]
 pub struct PluginServeAssetArgs {
     #[arg(long)]
     #[orca(description = "Plugin name (also its `target_software` and release-asset prefix).")]
@@ -1620,6 +1647,7 @@ pub struct PluginServeAssetArgs {
 #[schemars(
     description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing)."
 )]
+#[derive(Debug)]
 pub struct PluginServeAssetOutput {
     pub asset_b64: String,
     pub sha256: String,
@@ -1643,10 +1671,12 @@ async fn plugin_serve_asset(
 ) -> Result<PluginServeAssetOutput> {
     let repo_url = catalog_repo_url(&catalog_resolved().await, &args.name)?;
     let fetched = crate::plugin_fetch::fetch_for_target(
-        &args.name,
-        &repo_url,
-        args.version.as_deref(),
-        args.prerelease,
+        crate::plugin_fetch::PluginSource {
+            name: &args.name,
+            repo_url: &repo_url,
+            version: args.version.as_deref(),
+            prereleases: crate::plugin_fetch::Prereleases::included(args.prerelease),
+        },
         &args.target,
     )
     .await?;
@@ -1665,8 +1695,8 @@ async fn plugin_serve_asset(
 async fn delegate_plugin_fetch(
     entry: &CatalogEntry,
     version: Option<&str>,
-    prerelease: bool,
-    allow_unsigned: bool,
+    prereleases: crate::plugin_fetch::Prereleases,
+    unsigned: crate::plugin_fetch::Unsigned,
     ctx: &ToolCtx,
 ) -> Result<crate::plugin_fetch::FetchedPlugin> {
     let target = system::update::build_target().to_owned();
@@ -1696,7 +1726,7 @@ async fn delegate_plugin_fetch(
             repo_url: entry.repo_url.clone(),
             target: target.clone(),
             version: version.map(str::to_owned),
-            prerelease,
+            prerelease: prereleases == crate::plugin_fetch::Prereleases::Include,
         };
         // Setting ctx.peer triggers the macro-emitted peer_dispatch stanza in
         // `plugin_serve_asset`, routing the call through RemoteExec to the peer.
@@ -1723,7 +1753,7 @@ async fn delegate_plugin_fetch(
             &entry.target_software,
             &bytes,
             out.minisig.as_deref(),
-            allow_unsigned,
+            unsigned == crate::plugin_fetch::Unsigned::Allow,
         ) {
             errs.push(format!("{}: signature: {e:#}", peer.peer_hostname));
             continue;
@@ -1769,6 +1799,7 @@ pub enum PluginDeleteAction {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct PluginUninstallArgs {
     #[arg(long, value_enum, default_value = "uninstall")]
     #[serde(default)]
@@ -1801,12 +1832,12 @@ pub struct PluginUninstallOutput {
     verb = "delete",
     description = "[MUTATES STATE] Remove a plugin: delete its executable from the install dir and unregister its tools from the live registry. Idempotent — reports what it actually removed."
 )]
-async fn plugin_uninstall(
-    args: PluginUninstallArgs,
-    _ctx: &ToolCtx,
-) -> Result<PluginUninstallOutput> {
-    let PluginDeleteAction::Uninstall = args.action;
-    let software = args.name.trim();
+fn plugin_uninstall(args: PluginUninstallArgs, _ctx: &ToolCtx) -> Result<PluginUninstallOutput> {
+    let PluginUninstallArgs {
+        action: PluginDeleteAction::Uninstall,
+        name,
+    } = args;
+    let software = name.trim();
     if software.is_empty() {
         bail!("--name is required");
     }
@@ -1877,6 +1908,7 @@ fn purge_plugin_data(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct PluginFileFetchArgs {
     #[arg(long)]
     #[orca(
@@ -1942,7 +1974,7 @@ mod tests {
         let tagged = plugin_loader::HandshakeReason::BackendNameRefused
             .tag(anyhow::anyhow!("secret-ish free text 'x'"))
             .context("plugin 'y' backend registration failed");
-        let msg = handshake_failure("refusing to install y", tagged).to_string();
+        let msg = handshake_failure("refusing to install y", &tagged).to_string();
         assert!(
             msg.starts_with(
                 "refusing to install y: failed the plugin handshake: backend name not allowed (ref "
@@ -1952,7 +1984,7 @@ mod tests {
         assert!(!msg.contains("free text"), "{msg}");
 
         let untagged = anyhow::anyhow!("free text from the plugin");
-        let msg = handshake_failure("refusing to install y", untagged).to_string();
+        let msg = handshake_failure("refusing to install y", &untagged).to_string();
         assert!(
             msg.starts_with("refusing to install y: failed the plugin handshake: see log ref "),
             "{msg}"
@@ -1961,7 +1993,7 @@ mod tests {
 
         let denied = anyhow::Error::from(contract::OrcaError::forbidden("permission denied"))
             .context("needs grant plugin.install");
-        let out = handshake_failure("refusing to install y", denied);
+        let out = handshake_failure("refusing to install y", &denied);
         assert!(!format!("{out:#}").contains("grant"), "{out:#}");
         assert_eq!(
             out.downcast_ref::<contract::OrcaError>().map(|oe| oe.kind),
@@ -1970,6 +2002,15 @@ mod tests {
     }
 
     use super::*;
+
+    fn catalog_request(name: &str) -> CatalogInstall<'_> {
+        CatalogInstall {
+            name,
+            version: None,
+            prereleases: crate::plugin_fetch::Prereleases::Exclude,
+            unsigned: crate::plugin_fetch::Unsigned::Refuse,
+        }
+    }
 
     #[test]
     fn plugin_update_available_gating() {
@@ -2172,7 +2213,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("pins");
         std::fs::write(&dest, b"new").unwrap();
-        plugin_loader::stage_tool_call_pins(&dest, &Default::default()).unwrap();
+        plugin_loader::stage_tool_call_pins(&dest, &plugin_loader::ToolCallPins::new()).unwrap();
         rollback_install(None, &dest, "pins");
         assert!(!dest.exists());
         assert!(!plugin_loader::staged_tool_call_pins_path(&dest).exists());
@@ -2300,10 +2341,7 @@ mod tests {
     fn install_dir_derives_from_orca_home() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set("ORCA_HOME", tmp.path());
         let dir = install_dir().expect("orca_home set");
         assert_eq!(dir, tmp.path().join("plugins"));
     }
@@ -2314,10 +2352,7 @@ mod tests {
     fn installed_software_on_disk_scans_executables_only() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set("ORCA_HOME", tmp.path());
         let plugins = tmp.path().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         // Executable plugin files are found by their bare name; a non-executable
@@ -2332,9 +2367,7 @@ mod tests {
         let mut found = installed_software_on_disk();
         found.sort();
         assert_eq!(found, vec!["jellyfin".to_owned(), "proxmox".to_owned()]);
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        system::test_env::remove("ORCA_HOME");
     }
 
     #[test]
@@ -2342,15 +2375,10 @@ mod tests {
     fn installed_software_on_disk_empty_when_no_dir() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set("ORCA_HOME", tmp.path());
         // plugins/ never created.
         assert!(installed_software_on_disk().is_empty());
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        system::test_env::remove("ORCA_HOME");
     }
 
     #[test]
@@ -2358,16 +2386,11 @@ mod tests {
     fn scan_and_load_empty_when_dir_absent() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set("ORCA_HOME", tmp.path());
         let (loaded, failed) = scan_and_load();
         assert!(loaded.is_empty());
         assert!(failed.is_empty());
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        system::test_env::remove("ORCA_HOME");
     }
 
     #[cfg(unix)]
@@ -2549,11 +2572,8 @@ mod tests {
     // ── async guard branches (no side effects reached) ────────────────────────
 
     fn guard_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-            std::env::set_var("HOME", tmp.path());
-        }
+        system::test_env::set("ORCA_HOME", tmp.path());
+        system::test_env::set("HOME", tmp.path());
         let config = contract::config::Config::load().expect("Config::load under temp ORCA_HOME");
         ToolCtx::new(Arc::new(config))
     }
@@ -2745,7 +2765,7 @@ mod tests {
             action: PluginDeleteAction::Uninstall,
             name: "   ".to_owned(),
         };
-        let err = plugin_uninstall(args, &ctx).await.unwrap_err();
+        let err = plugin_uninstall(args, &ctx).unwrap_err();
         assert!(
             format!("{err:#}").contains("--name is required"),
             "unexpected: {err:#}"
@@ -2764,7 +2784,7 @@ mod tests {
             action: PluginDeleteAction::Uninstall,
             name: "no-such-plugin-xyz".to_owned(),
         };
-        let err = plugin_uninstall(args, &ctx).await.unwrap_err();
+        let err = plugin_uninstall(args, &ctx).unwrap_err();
         assert!(
             format!("{err:#}").contains("not installed or loaded"),
             "unexpected: {err:#}"
@@ -2796,7 +2816,6 @@ mod tests {
             },
             &ctx,
         )
-        .await
         .unwrap();
         assert_eq!(out.software, "ghostplugin");
         assert!(out.removed_from_disk);
@@ -2826,7 +2845,6 @@ mod tests {
             },
             &ctx,
         )
-        .await
         .unwrap();
         assert_eq!(out.software, "trimme");
         assert!(out.removed_from_disk);
@@ -3366,7 +3384,7 @@ mod tests {
                     [],
                 )
                 .unwrap();
-            let err = install_from_catalog("collide-xyz", None, false, false, &ctx)
+            let err = install_from_catalog(catalog_request("collide-xyz"), &ctx)
                 .await
                 .unwrap_err();
             assert!(
@@ -3384,7 +3402,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         for bad in ["ui", "github_token", "Bad/Name"] {
-            let err = install_from_catalog(bad, None, false, false, &ctx)
+            let err = install_from_catalog(catalog_request(bad), &ctx)
                 .await
                 .unwrap_err();
             assert!(
@@ -3708,9 +3726,16 @@ mod tests {
         let ctx = guard_ctx(&tmp);
         db::with_db_path(tmp.path().join("orca.db"), async {
             let entry = entry("sonarr", "available");
-            let err = match delegate_plugin_fetch(&entry, None, false, false, &ctx).await {
-                Ok(_) => panic!("expected delegate fetch to fail with no paired peers"),
-                Err(e) => e,
+            let Err(err) = delegate_plugin_fetch(
+                &entry,
+                None,
+                crate::plugin_fetch::Prereleases::Exclude,
+                crate::plugin_fetch::Unsigned::Refuse,
+                &ctx,
+            )
+            .await
+            else {
+                panic!("expected delegate fetch to fail with no paired peers");
             };
             let msg = format!("{err:#}");
             assert!(msg.contains("no paired mesh member"), "unexpected: {msg}");
@@ -3727,10 +3752,7 @@ mod tests {
         // README). `scan_and_load` must read the dir, skip the non-plugin file,
         // and return empty lists without ever attempting a spawn.
         let tmp = tempfile::TempDir::new().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set("ORCA_HOME", tmp.path());
         let plugins = tmp.path().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(plugins.join("README.md"), b"not a plugin").unwrap();
@@ -3741,9 +3763,7 @@ mod tests {
             failed.is_empty(),
             "a non-executable file is skipped, not failed"
         );
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
+        system::test_env::remove("ORCA_HOME");
     }
 
     #[tokio::test]
@@ -3776,9 +3796,16 @@ mod tests {
             }
 
             let entry = entry("sonarr", "available");
-            let err = match delegate_plugin_fetch(&entry, Some("0.1.0"), false, false, &ctx).await {
-                Ok(_) => panic!("expected delegate fetch to bail with no transport"),
-                Err(e) => e,
+            let Err(err) = delegate_plugin_fetch(
+                &entry,
+                Some("0.1.0"),
+                crate::plugin_fetch::Prereleases::Exclude,
+                crate::plugin_fetch::Unsigned::Refuse,
+                &ctx,
+            )
+            .await
+            else {
+                panic!("expected delegate fetch to bail with no transport");
             };
             let msg = format!("{err:#}");
             assert!(
@@ -3787,10 +3814,8 @@ mod tests {
             );
         })
         .await;
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-            std::env::remove_var("HOME");
-        }
+        system::test_env::remove("ORCA_HOME");
+        system::test_env::remove("HOME");
     }
 
     // ── apply_plugin_schema: real db materialization + no-op branch ────────────
@@ -3804,7 +3829,7 @@ mod tests {
             semver: "0.1.0".to_owned(),
             tools: Vec::new(),
             declared_schema: schema,
-            tool_calls: Default::default(),
+            tool_calls: plugin_loader::ToolCallPins::new(),
         }
     }
 
@@ -3853,10 +3878,8 @@ mod tests {
                 "a freshly materialized table holds no rows"
             );
         });
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-            std::env::remove_var("HOME");
-        }
+        system::test_env::remove("ORCA_HOME");
+        system::test_env::remove("HOME");
     }
 
     #[test]
@@ -3881,10 +3904,8 @@ mod tests {
             .unwrap();
             assert_eq!(n, 0);
         });
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-            std::env::remove_var("HOME");
-        }
+        system::test_env::remove("ORCA_HOME");
+        system::test_env::remove("HOME");
     }
 
     #[test]
@@ -3913,10 +3934,8 @@ mod tests {
                 "empty declaration must materialize no plugin tables"
             );
         });
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-            std::env::remove_var("HOME");
-        }
+        system::test_env::remove("ORCA_HOME");
+        system::test_env::remove("HOME");
     }
 
     #[tokio::test]

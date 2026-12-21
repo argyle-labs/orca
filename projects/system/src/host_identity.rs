@@ -33,9 +33,6 @@ use std::sync::{OnceLock, RwLock};
 /// leak into everything that ran afterwards. Values are leaked once so the
 /// accessors can keep returning `&'static str`.
 static HOSTNAME: RwLock<Option<&'static str>> = RwLock::new(None);
-/// Deliberately a `OnceLock`, unlike `HOSTNAME`: the machine_id is an identity
-/// KEY, and a value that can change mid-process is worse than one that is
-/// missing. Set once by `init()`, never re-derived behind a caller's back.
 static MACHINE_ID: OnceLock<String> = OnceLock::new();
 static APP_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -43,33 +40,30 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-/// Capture the hostname once and load (or generate) the persistent
-/// machine_id. Safe to call more than once; subsequent calls are no-ops.
 pub fn init(app_dir: &Path) -> Result<()> {
     APP_DIR.set(app_dir.to_path_buf()).ok();
     // init() is AUTHORITATIVE: it overwrites whatever an earlier self-healing
     // read may have derived, so an explicit init always wins.
-    *HOSTNAME.write().expect("HOSTNAME lock") = Some(leak(capture_hostname()));
+    *HOSTNAME
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(leak(capture_hostname()));
 
     let machine_id = load_or_generate_machine_id(app_dir).context("load or generate machine_id")?;
     MACHINE_ID.set(machine_id).ok();
     Ok(())
 }
 
-/// Cached display hostname. **Self-healing**: on a cache miss it captures the
-/// hostname from the OS rather than panicking.
-///
-/// This used to `expect()` that `init()` had run, which shipped a crash to
-/// production for a value the process can always re-derive — and a parallel
-/// "safe" accessor (`cli_hostname_or_fallback`) had to be added to work around
-/// it. `capture_hostname()` reads the authoritative source, so recovering here
-/// is correct, not a guess.
 pub fn hostname() -> &'static str {
-    if let Some(h) = *HOSTNAME.read().expect("HOSTNAME lock") {
+    if let Some(h) = *HOSTNAME
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
         return h;
     }
     let derived = leak(capture_hostname());
-    let mut w = HOSTNAME.write().expect("HOSTNAME lock");
+    let mut w = HOSTNAME
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     w.get_or_insert(derived)
 }
 
@@ -80,23 +74,6 @@ pub fn display_hostname() -> &'static str {
     hostname()
 }
 
-/// Stable per-machine UUID. Requires `init()`.
-///
-/// This one is deliberately NOT self-healing, unlike [`hostname`]. Two reasons,
-/// both learned the hard way:
-///
-/// 1. **Recovery here has a side effect.** `load_or_generate_machine_id` WRITES
-///    a file. A lazy read would turn any innocuous `machine_id()` call into a
-///    filesystem mutation in whatever state dir happened to be configured.
-/// 2. **An identity key must not change mid-process.** Callers mint certificates
-///    whose CN is this value and then compare against it. If a later `init()`
-///    (or a lazy fill) could replace it, those two reads disagree and the
-///    comparison fails — which is exactly how the mesh test suite caught an
-///    earlier attempt to make this authoritative-and-overwriting.
-///
-/// Resiliency belongs at the edges, not in an identity primitive: `init()` runs
-/// once at daemon startup and already self-heals a stale on-disk id by
-/// re-minting and persisting it.
 pub fn machine_id() -> &'static str {
     MACHINE_ID
         .get()
@@ -150,7 +127,7 @@ fn strip_macos_suffix(name: &str) -> String {
     let trimmed = name.trim_end_matches('.');
     if let Some(idx) = trimmed.rfind('-') {
         let (head, tail) = trimmed.split_at(idx);
-        let tail_digits = &tail[1..]; // skip the '-'
+        let tail_digits = tail.strip_prefix('-').unwrap_or(tail);
         if !tail_digits.is_empty() && tail_digits.chars().all(|c| c.is_ascii_digit()) {
             return head.to_owned();
         }
@@ -201,12 +178,6 @@ fn record_superseded_id(app_dir: &Path, old_id: &str) {
     append_id_line(&superseded_path(app_dir), old_id);
 }
 
-/// Prior identities this host has shed — via non-UUIDv7 migration or a
-/// wipe/nuke — that have NOT yet been retired from the mesh. The boot retire
-/// pass fans a `system.mesh.delete` for each so no dead identity lingers as an orphan
-/// row in peers' rosters. Sources: the `machine_id.superseded` ledger plus any
-/// legacy `machine_id.nuke-*` / `machine_id.wipe-*` backups, minus the current
-/// id and anything already marked retired. Empty if `init()` has not run.
 pub fn superseded_machine_ids() -> Vec<String> {
     let Some(dir) = APP_DIR.get() else {
         return Vec::new();
@@ -316,10 +287,6 @@ fn make_row(kind: &str, value: String, source: &str) -> HostAddressingRow {
     }
 }
 
-/// Detect every addressing channel for this host. Pure (no DB writes).
-/// Settings-sourced rows (display_name when overridden, fqdn) are marked
-/// `manual`; everything else is `autodetect`. Tailscale is skipped silently
-/// if the `tailscale` binary is missing or exits non-zero.
 pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
     let mut out = Vec::new();
 
@@ -361,14 +328,13 @@ pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
                         v4.push(s);
                     }
                 }
-                std::net::IpAddr::V6(ip) => {
-                    if !ip.is_loopback() {
-                        let s = ip.to_string();
-                        if !v6.contains(&s) {
-                            v6.push(s);
-                        }
+                std::net::IpAddr::V6(ip) if !ip.is_loopback() => {
+                    let s = ip.to_string();
+                    if !v6.contains(&s) {
+                        v6.push(s);
                     }
                 }
+                std::net::IpAddr::V6(_) => {}
             }
         }
         for v in v4 {
@@ -408,7 +374,7 @@ struct TailscaleSelf {
 }
 
 fn detect_tailscale_ips() -> Option<(Option<String>, Option<String>)> {
-    let out = std::process::Command::new("tailscale")
+    let out = utils::command::new("tailscale")
         .args(["status", "--self", "--json"])
         .output()
         .ok()?;
@@ -437,13 +403,6 @@ fn pick_tailscale_ips(ips: Vec<String>) -> (Option<String>, Option<String>) {
     (v4, v6)
 }
 
-/// Refresh autodetected rows + persist manual rows (from settings). Clears
-/// any stale `autodetect` rows first so a removed interface drops out.
-/// `manual` rows are upserted in-place (no clear sweep — settings are the
-/// source of truth and may not include every channel).
-///
-/// Idempotent: safe to call repeatedly. The scheduler invokes this on a
-/// 5-minute tick; `host.refresh` triggers it on demand.
 pub fn refresh_and_persist(conn: &Connection) -> Result<()> {
     let rows = detect_all(conn);
     host_addressing::clear_host_addressing_by_source(conn, SOURCE_AUTODETECT)?;
@@ -463,6 +422,7 @@ pub fn refresh_and_persist(conn: &Connection) -> Result<()> {
 /// Adapter implementing the `HostRefreshHook` trait from
 /// `fleet::host` so `host.refresh` can drive the real detect path
 /// without the domain crate depending on the server's process-level statics.
+#[derive(Clone, Copy, Debug)]
 pub struct ServerHostRefreshHook;
 impl crate::host::HostRefreshHook for ServerHostRefreshHook {
     fn refresh(&self, conn: &db::Conn) -> Result<()> {
@@ -470,9 +430,6 @@ impl crate::host::HostRefreshHook for ServerHostRefreshHook {
     }
 }
 
-/// Spawn a background task that calls [`refresh_and_persist`] at daemon
-/// startup and every 5 minutes thereafter. Errors are logged at `debug`
-/// (transient autodetect failures aren't actionable for the operator).
 #[must_use]
 pub fn spawn_refresh_task() -> tokio::task::JoinHandle<()> {
     use std::time::Duration;
@@ -758,8 +715,7 @@ mod tests {
         assert!(!h.is_empty());
         // capture_hostname applies strip_macos_suffix, so the result never ends
         // in a `-<digits>` conflict suffix.
-        if let Some(idx) = h.rfind('-') {
-            let tail = &h[idx + 1..];
+        if let Some((_, tail)) = h.rsplit_once('-') {
             assert!(
                 tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()),
                 "stripped hostname must not end in -<digits>: {h}"

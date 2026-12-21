@@ -60,6 +60,7 @@ enum Overlay {
     /// Full record, pretty-printed, for reading and manual selection.
     Detail,
     Help,
+    Search,
 }
 
 struct App {
@@ -73,8 +74,6 @@ struct App {
     overlay: Overlay,
     /// Selection within the target menu.
     target_sel: usize,
-    /// Incremental search is typed into the status bar.
-    searching: bool,
     /// Byte offset we have consumed up to, for the follow tail.
     read_to: u64,
     /// Transient line shown in the status bar (copy confirmations, errors).
@@ -90,7 +89,7 @@ impl App {
     /// The record under the cursor, if the filtered view is non-empty.
     fn focused(&self) -> Option<&Record> {
         let v = self.visible();
-        v.get(self.selected).map(|&i| &self.records[i])
+        v.get(self.selected).and_then(|&i| self.records.get(i))
     }
 
     fn move_by(&mut self, delta: isize) {
@@ -98,8 +97,14 @@ impl App {
         if len == 0 {
             return;
         }
-        let next = (self.selected as isize + delta).clamp(0, len as isize - 1) as usize;
-        self.selected = next;
+        let last = len - 1;
+        let step = delta.unsigned_abs();
+        self.selected = if delta < 0 {
+            self.selected.saturating_sub(step)
+        } else {
+            self.selected.saturating_add(step)
+        }
+        .min(last);
         // Any upward move means the operator is reading history, not watching
         // the tail; silently yanking them back to the bottom on the next line
         // is the single most irritating thing a log viewer can do.
@@ -153,36 +158,35 @@ fn level_style(level: Option<&str>) -> Style {
 /// column stays narrow without becoming ambiguous.
 fn short_target(t: &str) -> String {
     let parts: Vec<&str> = t.split("::").collect();
-    if parts.len() <= 2 {
-        t.to_owned()
-    } else {
-        parts[parts.len() - 2..].join("::")
-    }
+    parts
+        .get(parts.len().saturating_sub(2)..)
+        .filter(|_| parts.len() > 2)
+        .map_or_else(|| t.to_owned(), |tail| tail.join("::"))
 }
 
-fn draw(f: &mut Frame, app: &mut App) {
-    let chunks = Layout::default()
+fn draw(f: &mut Frame<'_>, app: &mut App) {
+    let [toggles, log, status] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // level toggles
-            Constraint::Min(3),    // the log
-            Constraint::Length(1), // status
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
         ])
-        .split(f.area());
+        .areas(f.area());
 
-    draw_toggles(f, chunks[0], app);
-    draw_log(f, chunks[1], app);
-    draw_status(f, chunks[2], app);
+    draw_toggles(f, toggles, app);
+    draw_log(f, log, app);
+    draw_status(f, status, app);
 
     match app.overlay {
         Overlay::Targets => draw_targets(f, app),
         Overlay::Detail => draw_detail(f, app),
         Overlay::Help => draw_help(f),
-        Overlay::None => {}
+        Overlay::Search | Overlay::None => {}
     }
 }
 
-fn draw_toggles(f: &mut Frame, area: Rect, app: &App) {
+fn draw_toggles(f: &mut Frame<'_>, area: Rect, app: &App) {
     let mut spans = vec![Span::styled(" ", Style::default())];
     for (i, lvl) in LEVELS.iter().enumerate() {
         let on = app.filters.level_enabled(lvl);
@@ -214,13 +218,13 @@ fn draw_toggles(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn draw_log(f: &mut Frame, area: Rect, app: &mut App) {
+fn draw_log(f: &mut Frame<'_>, area: Rect, app: &mut App) {
     let vis = app.visible();
     app.selected = clamp_selection(app.selected, vis.len());
-    let items: Vec<ListItem> = vis
+    let items: Vec<ListItem<'_>> = vis
         .iter()
-        .map(|&i| {
-            let r = &app.records[i];
+        .filter_map(|&i| app.records.get(i))
+        .map(|r| {
             ListItem::new(Line::from(vec![
                 Span::styled(
                     format!("{:>8} ", r.short_time()),
@@ -260,15 +264,16 @@ fn draw_log(f: &mut Frame, area: Rect, app: &mut App) {
     f.render_stateful_widget(list, area, &mut state);
 }
 
-fn draw_status(f: &mut Frame, area: Rect, app: &App) {
-    let text = if app.searching {
+fn draw_status(f: &mut Frame<'_>, area: Rect, app: &App) {
+    let searching = app.overlay == Overlay::Search;
+    let text = if searching {
         format!("/{}", app.filters.search)
     } else if let Some(flash) = &app.flash {
         flash.clone()
     } else {
         "j/k move · g/G ends · 1-5 levels · t targets · / search · y copy line · Y copy view · enter detail · f follow · r reset · ? help · q quit".to_owned()
     };
-    let style = if app.searching {
+    let style = if searching {
         Style::default().fg(Color::Yellow)
     } else {
         Style::default().fg(Color::DarkGray)
@@ -278,30 +283,31 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
 
 /// Centered box `pct_x` × `pct_y` of the screen.
 fn centered(pct_x: u16, pct_y: u16, r: Rect) -> Rect {
-    let v = Layout::default()
+    let [_, middle, _] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Percentage((100 - pct_y) / 2),
             Constraint::Percentage(pct_y),
             Constraint::Percentage((100 - pct_y) / 2),
         ])
-        .split(r);
-    Layout::default()
+        .areas(r);
+    let [_, centre, _] = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Percentage((100 - pct_x) / 2),
             Constraint::Percentage(pct_x),
             Constraint::Percentage((100 - pct_x) / 2),
         ])
-        .split(v[1])[1]
+        .areas(middle);
+    centre
 }
 
-fn draw_targets(f: &mut Frame, app: &mut App) {
+fn draw_targets(f: &mut Frame<'_>, app: &mut App) {
     let area = centered(70, 70, f.area());
     f.render_widget(Clear, area);
     let targets = targets_by_volume(&app.records);
     app.target_sel = clamp_selection(app.target_sel, targets.len());
-    let items: Vec<ListItem> = targets
+    let items: Vec<ListItem<'_>> = targets
         .iter()
         .map(|(t, n)| {
             let on = app.filters.target_enabled(t);
@@ -332,22 +338,12 @@ fn draw_targets(f: &mut Frame, app: &mut App) {
     f.render_stateful_widget(list, area, &mut state);
 }
 
-fn draw_detail(f: &mut Frame, app: &App) {
+fn draw_detail(f: &mut Frame<'_>, app: &App) {
     let area = centered(85, 80, f.area());
     f.render_widget(Clear, area);
-    let body = match app.focused() {
-        // Pretty-print when it is JSON so a nested span is readable; fall back
-        // to the raw line otherwise.
-        // A log line IS free-form upstream: the daemon's structured fields
-        // differ per call site, so there is no struct to model it as. The
-        // viewer only pretty-prints it.
-        #[allow(clippy::disallowed_types)]
-        Some(r) => serde_json::from_str::<serde_json::Value>(&r.raw)
-            .ok()
-            .and_then(|v| serde_json::to_string_pretty(&v).ok())
-            .unwrap_or_else(|| r.raw.clone()),
-        None => "(no line selected)".to_owned(),
-    };
+    let body = app
+        .focused()
+        .map_or_else(|| "(no line selected)".to_owned(), pretty_record);
     f.render_widget(
         Paragraph::new(body).wrap(Wrap { trim: false }).block(
             Block::default()
@@ -358,7 +354,15 @@ fn draw_detail(f: &mut Frame, app: &App) {
     );
 }
 
-fn draw_help(f: &mut Frame) {
+#[allow(clippy::disallowed_types)]
+fn pretty_record(r: &Record) -> String {
+    serde_json::from_str::<serde_json::Value>(&r.raw)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_else(|| r.raw.clone())
+}
+
+fn draw_help(f: &mut Frame<'_>) {
     // 90% tall, and the text is kept to 14 lines: at 70% on a standard 24-row
     // terminal the overlay clipped before the OSC 52 note — the one caveat a
     // user actually needs. A help pane that hides the caveat is worse than none.
@@ -399,10 +403,8 @@ fn load_tail(path: &std::path::Path, bytes: u64) -> Result<(Vec<Record>, u64)> {
     let start = len.saturating_sub(bytes);
     f.seek(SeekFrom::Start(start))?;
     let mut buf = String::new();
-    // Lossy: the log is UTF-8, but a torn write at the window edge must not
-    // take down the viewer.
     let mut raw = Vec::new();
-    f.read_to_end(&mut raw)?;
+    f.take(len - start).read_to_end(&mut raw)?;
     buf.push_str(&String::from_utf8_lossy(&raw));
     let mut lines: Vec<&str> = buf.lines().collect();
     // A mid-file start almost certainly lands inside a line; drop the shard.
@@ -424,132 +426,212 @@ fn read_appended(path: &std::path::Path, from: u64) -> Result<(Vec<Record>, u64)
     }
     f.seek(SeekFrom::Start(from))?;
     let mut raw = Vec::new();
-    f.read_to_end(&mut raw)?;
+    f.take(len - from).read_to_end(&mut raw)?;
     let text = String::from_utf8_lossy(&raw);
     // Only consume through the last newline; a partially-written final line is
     // left for the next tick rather than parsed in half.
     let consumed = text.rfind('\n').map_or(0, |i| i + 1);
-    let recs = text[..consumed].lines().map(Record::parse).collect();
-    Ok((recs, from + consumed as u64))
+    let recs = text
+        .get(..consumed)
+        .unwrap_or_default()
+        .lines()
+        .map(Record::parse)
+        .collect();
+    Ok((recs, from + u64::try_from(consumed)?))
 }
 
-fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
-    // Search owns the keyboard while it is open, or typing "q" would quit.
-    if app.searching {
-        match key.code {
-            KeyCode::Esc => {
-                app.filters.search.clear();
-                app.searching = false;
-            }
-            KeyCode::Enter => app.searching = false,
-            KeyCode::Backspace => {
-                app.filters.search.pop();
-            }
-            KeyCode::Char(c) => app.filters.search.push(c),
-            _ => {}
-        }
-        return Ok(());
-    }
+#[derive(Clone, Copy)]
+enum Command {
+    Quit,
+    Move(isize),
+    Start,
+    End,
+    ToggleFollow,
+    Reset,
+    Open(Overlay),
+    Search,
+    Level(usize),
+    CopyLine,
+    CopyView,
+}
 
-    if app.overlay == Overlay::Targets {
-        let targets = targets_by_volume(&app.records);
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('t' | 'q') => app.overlay = Overlay::None,
-            KeyCode::Down | KeyCode::Char('j') => {
-                app.target_sel = (app.target_sel + 1).min(targets.len().saturating_sub(1));
-            }
-            KeyCode::Up | KeyCode::Char('k') => app.target_sel = app.target_sel.saturating_sub(1),
-            KeyCode::Char(' ') | KeyCode::Enter => {
-                if let Some((t, _)) = targets.get(app.target_sel) {
-                    app.filters.toggle_target(t);
-                }
-            }
-            KeyCode::Char('a') => app.filters.muted_targets.clear(),
-            KeyCode::Char('n') => {
-                for (t, _) in &targets {
-                    app.filters.muted_targets.insert(t.clone(), true);
-                }
-            }
-            _ => {}
-        }
-        return Ok(());
-    }
+const MAIN_KEYS: &[(KeyCode, Command)] = &[
+    (KeyCode::Char('q'), Command::Quit),
+    (KeyCode::Esc, Command::Quit),
+    (KeyCode::Char('j'), Command::Move(1)),
+    (KeyCode::Down, Command::Move(1)),
+    (KeyCode::Char('k'), Command::Move(-1)),
+    (KeyCode::Up, Command::Move(-1)),
+    (KeyCode::PageDown, Command::Move(20)),
+    (KeyCode::PageUp, Command::Move(-20)),
+    (KeyCode::Char('g'), Command::Start),
+    (KeyCode::Char('G'), Command::End),
+    (KeyCode::Char('f'), Command::ToggleFollow),
+    (KeyCode::Char('r'), Command::Reset),
+    (KeyCode::Char('t'), Command::Open(Overlay::Targets)),
+    (KeyCode::Char('?'), Command::Open(Overlay::Help)),
+    (KeyCode::Enter, Command::Open(Overlay::Detail)),
+    (KeyCode::Char('/'), Command::Search),
+    (KeyCode::Char('1'), Command::Level(0)),
+    (KeyCode::Char('2'), Command::Level(1)),
+    (KeyCode::Char('3'), Command::Level(2)),
+    (KeyCode::Char('4'), Command::Level(3)),
+    (KeyCode::Char('5'), Command::Level(4)),
+    (KeyCode::Char('y'), Command::CopyLine),
+    (KeyCode::Char('Y'), Command::CopyView),
+];
 
-    if app.overlay == Overlay::Detail || app.overlay == Overlay::Help {
-        match key.code {
-            KeyCode::Char('y') if app.overlay == Overlay::Detail => {
-                if let Some(r) = app.focused() {
-                    let raw = r.raw.clone();
-                    osc52_copy(&raw).ok();
-                    app.flash = Some(format!(
-                        "sent {} bytes to the terminal clipboard",
-                        raw.len()
-                    ));
-                }
-            }
-            KeyCode::Esc | KeyCode::Char('q' | '?') | KeyCode::Enter => {
-                app.overlay = Overlay::None;
-            }
-            _ => {}
-        }
-        return Ok(());
-    }
+#[derive(Clone, Copy)]
+enum TargetCommand {
+    Close,
+    Next,
+    Previous,
+    Toggle,
+    ShowAll,
+    MuteAll,
+}
 
+const TARGET_KEYS: &[(KeyCode, TargetCommand)] = &[
+    (KeyCode::Esc, TargetCommand::Close),
+    (KeyCode::Char('t'), TargetCommand::Close),
+    (KeyCode::Char('q'), TargetCommand::Close),
+    (KeyCode::Down, TargetCommand::Next),
+    (KeyCode::Char('j'), TargetCommand::Next),
+    (KeyCode::Up, TargetCommand::Previous),
+    (KeyCode::Char('k'), TargetCommand::Previous),
+    (KeyCode::Char(' '), TargetCommand::Toggle),
+    (KeyCode::Enter, TargetCommand::Toggle),
+    (KeyCode::Char('a'), TargetCommand::ShowAll),
+    (KeyCode::Char('n'), TargetCommand::MuteAll),
+];
+
+const CLOSE_READER_KEYS: &[KeyCode] = &[
+    KeyCode::Esc,
+    KeyCode::Char('q'),
+    KeyCode::Char('?'),
+    KeyCode::Enter,
+];
+
+fn lookup<T: Copy>(keys: &[(KeyCode, T)], code: KeyCode) -> Option<T> {
+    keys.iter().find(|(k, _)| *k == code).map(|&(_, c)| c)
+}
+
+fn handle_key(app: &mut App, key: KeyEvent) {
+    match app.overlay {
+        Overlay::Search => handle_search_key(app, key.code),
+        Overlay::Targets => handle_targets_key(app, key.code),
+        Overlay::Detail | Overlay::Help => handle_reader_key(app, key.code),
+        Overlay::None => handle_main_key(app, key),
+    }
+}
+
+fn handle_search_key(app: &mut App, code: KeyCode) {
+    if let KeyCode::Char(c) = code {
+        app.filters.search.push(c);
+    } else if code == KeyCode::Esc {
+        app.filters.search.clear();
+        app.overlay = Overlay::None;
+    } else if code == KeyCode::Enter {
+        app.overlay = Overlay::None;
+    } else if code == KeyCode::Backspace {
+        app.filters.search.pop();
+    }
+}
+
+fn handle_targets_key(app: &mut App, code: KeyCode) {
+    let Some(command) = lookup(TARGET_KEYS, code) else {
+        return;
+    };
+    let targets = targets_by_volume(&app.records);
+    match command {
+        TargetCommand::Close => app.overlay = Overlay::None,
+        TargetCommand::Next => {
+            app.target_sel = (app.target_sel + 1).min(targets.len().saturating_sub(1));
+        }
+        TargetCommand::Previous => app.target_sel = app.target_sel.saturating_sub(1),
+        TargetCommand::Toggle => {
+            if let Some((t, _)) = targets.get(app.target_sel) {
+                app.filters.toggle_target(t);
+            }
+        }
+        TargetCommand::ShowAll => app.filters.muted_targets.clear(),
+        TargetCommand::MuteAll => {
+            for (t, _) in &targets {
+                app.filters.muted_targets.insert(t.clone(), true);
+            }
+        }
+    }
+}
+
+fn handle_reader_key(app: &mut App, code: KeyCode) {
+    if code == KeyCode::Char('y') && app.overlay == Overlay::Detail {
+        copy_focused(app);
+    } else if CLOSE_READER_KEYS.contains(&code) {
+        app.overlay = Overlay::None;
+    }
+}
+
+fn handle_main_key(app: &mut App, key: KeyEvent) {
     app.flash = None;
-    match key.code {
-        KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.should_quit = true;
-        }
-        KeyCode::Char('j') | KeyCode::Down => app.move_by(1),
-        KeyCode::Char('k') | KeyCode::Up => app.move_by(-1),
-        KeyCode::PageDown => app.move_by(20),
-        KeyCode::PageUp => app.move_by(-20),
-        KeyCode::Char('g') => app.jump_to_start(),
-        KeyCode::Char('G') => app.jump_to_end(),
-        KeyCode::Char('f') => app.follow = !app.follow,
-        KeyCode::Char('r') => {
+    let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+    let command = if ctrl_c {
+        Some(Command::Quit)
+    } else {
+        lookup(MAIN_KEYS, key.code)
+    };
+    let Some(command) = command else {
+        return;
+    };
+    match command {
+        Command::Quit => app.should_quit = true,
+        Command::Move(delta) => app.move_by(delta),
+        Command::Start => app.jump_to_start(),
+        Command::End => app.jump_to_end(),
+        Command::ToggleFollow => app.follow = !app.follow,
+        Command::Reset => {
             app.filters.reset();
             app.flash = Some("filters reset".into());
         }
-        KeyCode::Char('t') => app.overlay = Overlay::Targets,
-        KeyCode::Char('?') => app.overlay = Overlay::Help,
-        KeyCode::Enter => app.overlay = Overlay::Detail,
-        KeyCode::Char('/') => {
-            app.searching = true;
+        Command::Open(overlay) => app.overlay = overlay,
+        Command::Search => {
+            app.overlay = Overlay::Search;
             app.filters.search.clear();
         }
-        KeyCode::Char(c @ '1'..='5') => {
-            let idx = c as usize - '1' as usize;
-            app.filters.toggle_level(LEVELS[idx]);
-        }
-        KeyCode::Char('y') => {
-            if let Some(r) = app.focused() {
-                let raw = r.raw.clone();
-                osc52_copy(&raw).ok();
-                app.flash = Some(format!(
-                    "sent {} bytes to the terminal clipboard",
-                    raw.len()
-                ));
+        Command::Level(idx) => {
+            if let Some(level) = LEVELS.get(idx) {
+                app.filters.toggle_level(level);
             }
         }
-        KeyCode::Char('Y') => {
-            let vis = app.visible();
-            let text: String = vis
-                .iter()
-                .map(|&i| app.records[i].raw.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            osc52_copy(&text).ok();
-            app.flash = Some(format!(
-                "sent {} lines ({} bytes) to the terminal clipboard",
-                vis.len(),
-                text.len()
-            ));
-        }
-        _ => {}
+        Command::CopyLine => copy_focused(app),
+        Command::CopyView => copy_view(app),
     }
-    Ok(())
+}
+
+fn copy_focused(app: &mut App) {
+    if let Some(r) = app.focused() {
+        let raw = r.raw.clone();
+        osc52_copy(&raw).ok();
+        app.flash = Some(format!(
+            "sent {} bytes to the terminal clipboard",
+            raw.len()
+        ));
+    }
+}
+
+fn copy_view(app: &mut App) {
+    let vis = app.visible();
+    let text: String = vis
+        .iter()
+        .filter_map(|&i| app.records.get(i))
+        .map(|r| r.raw.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    osc52_copy(&text).ok();
+    app.flash = Some(format!(
+        "sent {} lines ({} bytes) to the terminal clipboard",
+        vis.len(),
+        text.len()
+    ));
 }
 
 /// Run the viewer. Blocks until the operator quits.
@@ -565,7 +647,6 @@ pub fn run(path: Option<std::path::PathBuf>, tail_bytes: Option<u64>) -> Result<
         follow: true,
         overlay: Overlay::None,
         target_sel: 0,
-        searching: false,
         read_to,
         flash: None,
         should_quit: false,
@@ -615,7 +696,7 @@ fn event_loop(term: &mut Terminal<CrosstermBackend<std::io::Stdout>>, app: &mut 
         {
             // Windows reports press AND release; acting on both double-fires.
             if key.kind == KeyEventKind::Press {
-                handle_key(app, key)?;
+                handle_key(app, key);
             }
         }
         if app.should_quit {
@@ -642,7 +723,7 @@ fn event_loop(term: &mut Terminal<CrosstermBackend<std::io::Stdout>>, app: &mut 
 /// `$ORCA_HOME/logs/daemon.jsonl`, else `$HOME/.orca/logs/daemon.jsonl`.
 fn default_log_path() -> std::path::PathBuf {
     let home = contract::config::orca_home().unwrap_or_else(|| {
-        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".orca")
+        std::path::PathBuf::from(utils::env::var("HOME").unwrap_or_default()).join(".orca")
     });
     home.join("logs").join("daemon.jsonl")
 }
@@ -661,7 +742,6 @@ mod tests {
             follow: true,
             overlay: Overlay::None,
             target_sel: 0,
-            searching: false,
             read_to: 0,
             flash: None,
             should_quit: false,
@@ -669,7 +749,7 @@ mod tests {
     }
 
     fn press(app: &mut App, c: char) {
-        handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)).unwrap();
+        handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
 
     // ── What the viewer actually draws ───────────────────────────────────
@@ -784,7 +864,7 @@ mod tests {
     fn the_detail_overlay_pretty_prints_the_focused_record() {
         let mut app = sample_app();
         app.selected = 0;
-        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let out = render(&mut app);
         // Pretty-printed means one field per line, not the compact source.
         assert!(out.contains("\"level\""), "{out}");
@@ -836,7 +916,7 @@ mod tests {
         app.filters.show_unlevelled = false;
         let out = render(&mut app);
         assert!(out.contains("0/3"), "the count must still render:\n{out}");
-        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(render(&mut app).contains("no line selected"));
     }
 
@@ -874,7 +954,7 @@ mod tests {
         }
         assert!(!app.should_quit);
         assert_eq!(app.filters.search, "query");
-        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(app.filters.search, "", "esc abandons the search");
         assert!(!app.should_quit, "esc closed search, it must not also quit");
     }

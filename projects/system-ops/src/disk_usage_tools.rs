@@ -1,7 +1,3 @@
-//! `du -d 1 | sort -rh` as an orca verb, so diagnosing disk pressure never
-//! needs SSH/`guest_exec`. Companion to [`crate::capacity_diagnostics`],
-//! which judges *whether* a filesystem is filling, not *what's* filling it.
-
 use anyhow::Context;
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
@@ -19,6 +15,7 @@ const MAX_MAX_SECS: u64 = 120;
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct DiskUsageArgs {
     #[arg(long)]
     #[orca(description = "Defaults to the home directory.")]
@@ -56,9 +53,8 @@ fn dir_size(path: &Path, deadline: Instant, truncated: &mut bool) -> u64 {
         *truncated = true;
         return 0;
     }
-    let entries = match std::fs::read_dir(path) {
-        Ok(e) => e,
-        Err(_) => return 0,
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
     };
     let mut total = 0u64;
     for entry in entries.flatten() {
@@ -66,10 +62,8 @@ fn dir_size(path: &Path, deadline: Instant, truncated: &mut bool) -> u64 {
             *truncated = true;
             break;
         }
-        // file_type() doesn't follow symlinks; is_symlink() below catches them.
-        let file_type = match entry.file_type() {
-            Ok(t) => t,
-            Err(_) => continue,
+        let Ok(file_type) = entry.file_type() else {
+            continue;
         };
         if file_type.is_symlink() {
             continue;
@@ -93,9 +87,8 @@ fn breakdown(path: &Path, limit: usize, max_secs: u64) -> (Vec<DiskUsageEntry>, 
                 truncated = true;
                 break;
             }
-            let file_type = match entry.file_type() {
-                Ok(t) => t,
-                Err(_) => continue,
+            let Ok(file_type) = entry.file_type() else {
+                continue;
             };
             if file_type.is_symlink() {
                 continue;
@@ -126,7 +119,7 @@ fn breakdown(path: &Path, limit: usize, max_secs: u64) -> (Vec<DiskUsageEntry>, 
     verb = "disk_usage",
     description = "Report the largest entries under a path, sorted by size."
 )]
-async fn system_disk_usage(
+fn system_disk_usage(
     args: DiskUsageArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<DiskUsageOutput> {

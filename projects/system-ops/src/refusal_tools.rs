@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct RefusalDetailArgs {
     #[arg(long)]
     #[orca(
@@ -15,7 +16,7 @@ pub struct RefusalDetailArgs {
     pub enabled: Option<bool>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct RefusalDetailOutput {
     pub enabled: bool,
@@ -27,7 +28,7 @@ pub struct RefusalDetailOutput {
     role = "admin",
     description = "Read or set whether refusals on this host include their reason. Off by default and only possible in a development build; the reason always goes to the audit log."
 )]
-async fn system_refusal_detail(
+fn system_refusal_detail(
     args: RefusalDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<RefusalDetailOutput> {

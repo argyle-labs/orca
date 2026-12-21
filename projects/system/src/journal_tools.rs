@@ -144,7 +144,7 @@ pub fn lines_cap(requested: Option<usize>) -> usize {
 }
 
 pub fn journalctl_args(args: &JournalReadArgs) -> anyhow::Result<Vec<String>> {
-    let mut argv = vec![
+    let mut flags = vec![
         "--no-pager".to_owned(),
         "--quiet".to_owned(),
         "--output=json".to_owned(),
@@ -152,27 +152,27 @@ pub fn journalctl_args(args: &JournalReadArgs) -> anyhow::Result<Vec<String>> {
     ];
     if let Some(unit) = &args.unit {
         check_filter("unit", unit, MAX_FILTER_LEN, unit_char)?;
-        argv.push(format!("--unit={unit}"));
+        flags.push(format!("--unit={unit}"));
     }
     if let Some(since) = &args.since {
         check_filter("since", since, MAX_TIME_LEN, time_char)?;
-        argv.push(format!("--since={since}"));
+        flags.push(format!("--since={since}"));
     }
     if let Some(until) = &args.until {
         check_filter("until", until, MAX_TIME_LEN, time_char)?;
-        argv.push(format!("--until={until}"));
+        flags.push(format!("--until={until}"));
     }
     if let Some(priority) = args.priority {
-        argv.push(format!("--priority={}", priority.as_str()));
+        flags.push(format!("--priority={}", priority.as_str()));
     }
     if let Some(grep) = &args.grep {
         check_filter("grep", grep, MAX_FILTER_LEN, |c| !c.is_control())?;
-        argv.push(format!("--grep={grep}"));
+        flags.push(format!("--grep={grep}"));
     }
     if args.kernel {
-        argv.push("--dmesg".to_owned());
+        flags.push("--dmesg".to_owned());
     }
-    Ok(argv)
+    Ok(flags)
 }
 
 #[derive(Deserialize)]
@@ -221,11 +221,11 @@ pub fn capped_stdout(stdout: &[u8]) -> &[u8] {
     if stdout.len() <= MAX_STDOUT_BYTES {
         return stdout;
     }
-    let head = &stdout[..MAX_STDOUT_BYTES];
-    match head.iter().rposition(|&b| b == b'\n') {
-        Some(last) => &head[..last],
-        None => &[],
-    }
+    let head = stdout.get(..MAX_STDOUT_BYTES).unwrap_or(stdout);
+    head.iter()
+        .rposition(|&b| b == b'\n')
+        .and_then(|last| head.get(..last))
+        .unwrap_or_default()
 }
 
 #[must_use]
@@ -248,7 +248,7 @@ pub fn parse_export(stdout: &[u8], cap: usize) -> Vec<JournalEntry> {
     entries.into_iter().skip(over).collect()
 }
 
-fn into_output(output: Output, cap: usize) -> anyhow::Result<JournalReadOutput> {
+fn into_output(output: &Output, cap: usize) -> anyhow::Result<JournalReadOutput> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let entries = parse_export(&output.stdout, cap);
     let no_matches = stderr.trim().is_empty() || stderr.contains("No entries");
@@ -298,7 +298,7 @@ async fn run_journalctl(
         }
         Err(e) => return Err(e.into()),
     };
-    into_output(output, cap)
+    into_output(&output, cap)
 }
 
 #[orca_tool(
@@ -473,9 +473,15 @@ mod tests {
 
     #[test]
     fn parse_keeps_only_the_newest_entries_within_the_cap() {
-        let stdout: String = (0..5)
-            .map(|i| format!("{{\"__REALTIME_TIMESTAMP\":\"{i}\",\"MESSAGE\":\"m{i}\"}}\n"))
-            .collect();
+        let stdout = (0..5).fold(String::new(), |mut acc, i| {
+            use std::fmt::Write;
+            writeln!(
+                acc,
+                "{{\"__REALTIME_TIMESTAMP\":\"{i}\",\"MESSAGE\":\"m{i}\"}}"
+            )
+            .unwrap();
+            acc
+        });
         let entries = parse_export(stdout.as_bytes(), 2);
         let messages: Vec<&str> = entries.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(messages, ["m3", "m4"]);
@@ -495,7 +501,7 @@ mod tests {
     #[test]
     fn a_failed_run_is_an_error_but_no_matches_is_empty() {
         let denied = into_output(
-            exited(
+            &exited(
                 1,
                 "",
                 "Failed to open /var/log/journal/abc: Permission denied",
@@ -507,14 +513,14 @@ mod tests {
             kind_and_message(&denied),
             Some((contract::ErrorKind::Forbidden, UNREADABLE))
         );
-        let other = into_output(exited(2, "", "Failed to parse /etc/x"), 10)
+        let other = into_output(&exited(2, "", "Failed to parse /etc/x"), 10)
             .unwrap_err()
             .to_string();
         assert!(!other.contains("/etc/x"), "{other}");
-        let empty = into_output(exited(1, "", ""), 10).unwrap();
+        let empty = into_output(&exited(1, "", ""), 10).unwrap();
         assert!(empty.entries.is_empty());
         assert!(empty.notice.is_none());
-        let none = into_output(exited(1, "", "-- No entries --"), 10).unwrap();
+        let none = into_output(&exited(1, "", "-- No entries --"), 10).unwrap();
         assert!(none.entries.is_empty());
     }
 
@@ -532,7 +538,7 @@ mod tests {
     #[test]
     fn the_user_journal_hint_is_surfaced() {
         let out = into_output(
-            exited(
+            &exited(
                 0,
                 r#"{"__REALTIME_TIMESTAMP":"1","MESSAGE":"x"}"#,
                 "Hint: You are currently not seeing messages from other users and the system.",

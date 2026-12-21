@@ -250,3 +250,10 @@ Boundaries:
 - [`install-runbook.md`](install-runbook.md) — fresh-host bootstrap
 - [`plugin-authoring/`](plugin-authoring/README.md) — plugin contract
 - [`planned/`](planned/README.md) — phasing
+
+## Host identity and system invariants
+
+- `machine_id` is set once by `host_identity::init()` and never re-derived in-process: certificates are minted with it as their CN and later compared against it, so a value that changed mid-process would break that comparison. Reading it before `init()` panics by design; `try_machine_id()` is the degrading variant. The display hostname, by contrast, self-heals from the OS on a cache miss.
+- Restarting an OpenRC service that is in the `crashed` state requires `rc-service <name> zap` before `start`; a plain `start` reports "already started" and leaves it crashed. `system.service.restart` encodes this.
+- Container detection checks container signals before DMI (inside a container DMI describes the host). An lxcfs mount over `/proc` marks an LXC guest even when cgroup v2 hides `/lxc/` and Alpine writes no `/run/systemd/container`; a Proxmox host mounts lxcfs at `/var/lib/lxcfs`, never over `/proc`.
+- Container reconcile is gated by the host remediation policy: `auto_fix` acts silently, `auto_fix_notify` acts and raises a notification, and `notify` (the default) reconciles read-only and never restarts a container.

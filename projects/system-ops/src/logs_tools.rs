@@ -99,7 +99,7 @@ fn parse_level(line: &str) -> Option<Level> {
 }
 
 fn resolve_log_path() -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = utils::env::var("HOME").unwrap_or_default();
     let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
     // The STRUCTURED log. This read `daemon.log` — the supervisor's
     // stdout/stderr capture — which after the stream split holds only panics
@@ -121,6 +121,7 @@ pub struct LogLine {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct LogsArgs {
     #[arg(long)]
     #[orca(
@@ -198,19 +199,24 @@ fn scan_backwards(
             truncated = true;
             break;
         }
-        let step = CHUNK.min(pos as usize).min((max_bytes - scanned) as usize);
-        let chunk_start = pos - step as u64;
-        let mut chunk = vec![0u8; step];
+        let step = u64::try_from(CHUNK)
+            .unwrap_or(u64::MAX)
+            .min(pos)
+            .min(max_bytes - scanned);
+        let chunk_start = pos - step;
+        let mut chunk = vec![0u8; usize::try_from(step).unwrap_or(CHUNK)];
         file.seek(SeekFrom::Start(chunk_start))?;
         file.read_exact(&mut chunk)?;
         chunk.extend_from_slice(&buf);
         buf = chunk;
         pos = chunk_start;
-        scanned += step as u64;
+        scanned += step;
 
         // Count complete lines currently buffered (newlines seen). Once we
         // have more than `want` newlines the earliest full line is settled.
-        let newlines = buf.iter().filter(|&&b| b == b'\n').count();
+        let newlines = buf
+            .iter()
+            .fold(0_usize, |n, &b| n + usize::from(b == b'\n'));
         if newlines > want {
             break;
         }
@@ -230,10 +236,11 @@ fn scan_backwards(
         0
     } else {
         // Bytes up to and including the first newline were dropped.
-        match buf.iter().position(|&b| b == b'\n') {
-            Some(i) => i as u64 + 1,
-            None => buf.len() as u64,
-        }
+        let kept_from = buf
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(buf.len(), |i| i + 1);
+        u64::try_from(kept_from).unwrap_or(u64::MAX)
     };
     let start = pos + dropped_prefix;
 
@@ -245,29 +252,51 @@ fn scan_backwards(
     })
 }
 
+fn parse_min_level(level: Option<&str>) -> anyhow::Result<Option<Level>> {
+    level
+        .map(|l| {
+            Level::parse(l).ok_or_else(|| {
+                anyhow::anyhow!("invalid level: {l} (want error|warn|info|debug|trace)")
+            })
+        })
+        .transpose()
+}
+
+fn keep_line(line: &str, show_audit: bool, grep: Option<&str>, min_level: Option<Level>) -> bool {
+    if !show_audit && utils::refusal::is_audit_record(line) {
+        return false;
+    }
+    if let Some(g) = grep
+        && !line.to_ascii_lowercase().contains(g)
+    {
+        return false;
+    }
+    !matches!((min_level, parse_level(line)), (Some(min), Some(lvl)) if lvl < min)
+}
+
 #[orca_tool(
     domain = "system",
     verb = "logs",
     role = "admin",
     description = "Read the orca daemon log tail on this system, filtered by level and substring and paginated by cursor.\n\nMissing log file → empty `lines` with the resolved path and `truncated=false` (a host may not have logged yet), never an error."
 )]
-async fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
+fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
     let path = resolve_log_path();
     let show_audit = ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
 
-    let tail = args.tail.unwrap_or(DEFAULT_TAIL).clamp(MIN_TAIL, MAX_TAIL);
-    let max_bytes = args
-        .max_bytes
+    let LogsArgs {
+        tail,
+        grep,
+        level,
+        max_bytes,
+        cursor,
+    } = args;
+    let tail = tail.unwrap_or(DEFAULT_TAIL).clamp(MIN_TAIL, MAX_TAIL);
+    let max_bytes = max_bytes
         .unwrap_or(DEFAULT_MAX_BYTES)
         .clamp(MIN_MAX_BYTES, MAX_MAX_BYTES);
-    let grep = args.grep.as_ref().map(|g| g.to_ascii_lowercase());
-    let min_level = match args.level.as_deref() {
-        Some(l) => match Level::parse(l) {
-            Some(lvl) => Some(lvl),
-            None => anyhow::bail!("invalid level: {l} (want error|warn|info|debug|trace)"),
-        },
-        None => None,
-    };
+    let grep = grep.as_ref().map(|g| g.to_ascii_lowercase());
+    let min_level = parse_min_level(level.as_deref())?;
 
     let mut file = match std::fs::File::open(&path) {
         Ok(f) => f,
@@ -283,7 +312,7 @@ async fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<
     };
 
     let file_len = file.metadata()?.len();
-    let end = match args.cursor.as_deref() {
+    let end = match cursor.as_deref() {
         Some(c) => c
             .parse::<u64>()
             .map_err(|_| anyhow::anyhow!("invalid cursor: {c}"))?
@@ -293,27 +322,10 @@ async fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<
 
     let scan = scan_backwards(&mut file, end, tail, max_bytes)?;
 
-    // Apply filters, keep raw + parsed level.
     let filtered: Vec<LogLine> = scan
         .lines
         .into_iter()
-        .filter(|line| {
-            if !show_audit && utils::refusal::is_audit_record(line) {
-                return false;
-            }
-            if let Some(g) = &grep
-                && !line.to_ascii_lowercase().contains(g)
-            {
-                return false;
-            }
-            if let Some(min) = min_level
-                && let Some(lvl) = parse_level(line)
-                && lvl < min
-            {
-                return false;
-            }
-            true
-        })
+        .filter(|line| keep_line(line, show_audit, grep.as_deref(), min_level))
         .map(|line| LogLine {
             level: parse_level(&line).map(|l| l.as_str().to_owned()),
             message: line,
@@ -477,6 +489,6 @@ mod tests {
         assert_eq!(a.tail, Some(50));
         assert_eq!(a.grep.as_deref(), Some("boom"));
         assert_eq!(a.level.as_deref(), Some("warn"));
-        assert_eq!(a.max_bytes, Some(131072));
+        assert_eq!(a.max_bytes, Some(131_072));
     }
 }
