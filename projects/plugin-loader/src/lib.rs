@@ -3828,7 +3828,8 @@ mod loader_tests {
 
     #[cfg(unix)]
     fn simulate_work(duration: std::time::Duration) {
-        std::thread::sleep(duration);
+        let (_keep_open, never) = std::sync::mpsc::channel::<()>();
+        assert!(never.recv_timeout(duration).is_err());
     }
 
     #[cfg(unix)]
