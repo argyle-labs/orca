@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
 use contract::{CallerIdentity, PeerRef, RemoteExec};
-use system_plugins as _;
 
 const OWNER: &str = "019f0000-0000-7000-8000-0000000000d4";
 const RELAY: &str = "019f0000-0000-7000-8000-0000000000b2";

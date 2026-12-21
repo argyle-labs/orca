@@ -7,7 +7,6 @@
 #   scripts/build-host.sh            # default features (ui — embedded frontend)
 #   scripts/build-host.sh --headless # no frontend embed
 #
-# Output: target/<host-triple>/release/orca
 # Does NOT stage into dist-release/ — that's a release-only concern.
 
 set -euo pipefail
@@ -42,5 +41,5 @@ jobs=$(release_cargo_jobs 1)
 cargo_build_target "$target" "$jobs"
 
 cargo_target="$("$REPO_ROOT/scripts/target-dir.sh")" || die "could not resolve the cargo target dir"
-bin="${cargo_target}/${target}/release/orca"
+bin="${cargo_target}/${target}/${RELEASE_PROFILE}/orca"
 log "built → ${bin}"

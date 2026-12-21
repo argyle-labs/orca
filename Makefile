@@ -25,6 +25,7 @@ doctor:
 # Resolve the host triple once. Both `build` and `deploy` use it so they
 # agree on where scripts/build-host.sh wrote the binary.
 HOST_TARGET := $(shell rustc -vV | awk '/^host:/ {print $$2}')
+RELEASE_PROFILE ?= release
 
 CARGO_TARGET        = $(or $(shell bash scripts/target-dir.sh),$(error could not resolve the cargo target dir))
 TARGET_DIR_IOS     := target/ios
@@ -96,7 +97,7 @@ deploy:
 	echo "→ ORCA_RELEASE_VERSION=$$ver"; \
 	ORCA_RELEASE_VERSION=$$ver $(MAKE) build
 	@$(MAKE) kill-dev
-	bash scripts/install-binary.sh $(CARGO_TARGET)/$(HOST_TARGET)/release/orca $(INSTALL_PATH)
+	bash scripts/install-binary.sh $(CARGO_TARGET)/$(HOST_TARGET)/$(RELEASE_PROFILE)/orca $(INSTALL_PATH)
 	$(INSTALL_PATH) system install --execute
 	@echo "daemon installed"
 
@@ -315,8 +316,7 @@ dup-check:
 
 test:
 	@echo "→ cargo nextest..."
-	@cargo nextest run --workspace --all-features --no-fail-fast \
-	  || cargo test --workspace --all-features
+	@cargo nextest run --workspace --all-features --no-fail-fast
 	@echo "→ doctests..."
 	@cargo test --workspace --all-features --doc --no-fail-fast
 
