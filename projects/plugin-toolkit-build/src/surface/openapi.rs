@@ -1,7 +1,6 @@
-#![allow(clippy::disallowed_types)]
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use utils::json::OpenApiDoc;
 
 use anyhow::{Context, Result, bail};
 use quote::ToTokens;
@@ -121,7 +120,7 @@ fn operation_markers(specs_dir: &Path) -> Result<MarkerMap> {
             continue;
         }
         let raw = std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?;
-        let value: serde_json::Value = if raw.trim_start().starts_with('{') {
+        let value: OpenApiDoc = if raw.trim_start().starts_with('{') {
             serde_json::from_str(&raw).with_context(|| format!("parse {name} as JSON"))?
         } else {
             utils::yaml::from_str(&raw).with_context(|| format!("parse {name} as YAML"))?
@@ -133,11 +132,11 @@ fn operation_markers(specs_dir: &Path) -> Result<MarkerMap> {
 
 const SUPPORTED_METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE", "PATCH"];
 
-fn read_markers(obj: &serde_json::Map<String, serde_json::Value>, at: &str) -> Result<Markers> {
+fn read_markers(obj: &serde_json::Map<String, OpenApiDoc>, at: &str) -> Result<Markers> {
     let flag = |key: &str| -> Result<bool> {
         match obj.get(key) {
             None => Ok(false),
-            Some(serde_json::Value::Bool(b)) => Ok(*b),
+            Some(OpenApiDoc::Bool(b)) => Ok(*b),
             Some(other) => bail!("{at}: `{key}` must be a boolean, got {other}"),
         }
     };
@@ -159,7 +158,7 @@ const fn merge(into: &mut Markers, mk: Markers) {
     *into = into.union(mk);
 }
 
-pub(crate) fn markers_from_spec_value(v: &serde_json::Value, out: &mut MarkerMap) -> Result<()> {
+pub(crate) fn markers_from_spec_value(v: &OpenApiDoc, out: &mut MarkerMap) -> Result<()> {
     let Some(paths) = v.get("paths").and_then(|p| p.as_object()) else {
         return Ok(());
     };
@@ -466,9 +465,6 @@ fn field(name: &str, ty: &str, call_expr: &str) -> Param {
     }
 }
 
-/// External (non-generated) types the surface can render directly, keyed by
-/// leaf ident. Each MUST implement `Serialize + Deserialize + JsonSchema`, since
-/// it lands in a `SurfaceArgs_*` struct that derives all three.
 const EXTERNAL_TYPES: &[(&str, &str)] = &[("Timestamp", "::plugin_toolkit::time::Timestamp")];
 
 /// Render a known external type by its leaf ident, or `None`.
@@ -553,7 +549,10 @@ fn emit_surface(matched: &[(&Method, Markers)], flavor: &str) -> String {
 
 fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
     let verb = &m.ident;
-    let struct_ident = format!("SurfaceArgs_{verb}");
+    let struct_ident = format!(
+        "SurfaceArgs{}",
+        heck::ToUpperCamelCase::to_upper_camel_case(verb.as_str())
+    );
     let mut fields = String::from("    pub endpoint: String,\n");
     let mut call_args = String::new();
     for p in &m.params {
@@ -581,7 +580,6 @@ fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
     let description = format!("Auto-generated from `{} {}`.", m.http, m.path);
     format!(
         "#[derive(Serialize, Deserialize, JsonSchema)]\n\
-         #[allow(non_camel_case_types)]\n\
          pub struct {struct_ident} {{\n{fields}}}\n\n\
          #[orca_tool(domain = \"{flavor}\", verb = \"{verb}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{verb}(args: {struct_ident}, _ctx: &ToolCtx) -> anyhow::Result<{ret}> {{\n    \

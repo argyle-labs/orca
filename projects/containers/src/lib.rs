@@ -1079,6 +1079,7 @@ async fn container_create(
 #[cfg(test)]
 pub(crate) mod tests {
     use contract::config::Ports;
+    use utils::json::JsonRpcValue;
 
     fn published(ports: &[(&str, u16)]) -> Container {
         Container {
@@ -1192,14 +1193,13 @@ pub(crate) mod tests {
             }])
         }
 
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
             _tool: &str,
-            _args: serde_json::Value,
+            _args: JsonRpcValue,
             _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> anyhow::Result<JsonRpcValue> {
             std::future::pending().await
         }
     }
@@ -1277,14 +1277,13 @@ pub(crate) mod tests {
             }])
         }
 
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
             _tool: &str,
-            args: serde_json::Value,
+            args: JsonRpcValue,
             origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> anyhow::Result<JsonRpcValue> {
             let contract::RemoteCallOrigin {
                 caller,
                 correlation_id: _correlation_id,
@@ -1362,14 +1361,13 @@ pub(crate) mod tests {
                 .collect())
         }
 
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
             _tool: &str,
-            _args: serde_json::Value,
+            _args: JsonRpcValue,
             _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> anyhow::Result<JsonRpcValue> {
             use std::sync::atomic::Ordering::SeqCst;
             let now = self.in_flight.fetch_add(1, SeqCst) + 1;
             self.peak.fetch_max(now, SeqCst);
@@ -1424,14 +1422,13 @@ pub(crate) mod tests {
 
     #[async_trait::async_trait]
     impl contract::RemoteExec for Recording {
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
             _tool: &str,
-            _args: serde_json::Value,
+            _args: JsonRpcValue,
             origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> anyhow::Result<JsonRpcValue> {
             let contract::RemoteCallOrigin {
                 caller,
                 correlation_id: _correlation_id,
@@ -1816,14 +1813,13 @@ pub(crate) mod tests {
             Ok(self.peers.clone())
         }
 
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             peer: &str,
             tool: &str,
-            _args: serde_json::Value,
+            _args: JsonRpcValue,
             _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> anyhow::Result<JsonRpcValue> {
             self.calls
                 .lock()
                 .expect("spy calls poisoned")

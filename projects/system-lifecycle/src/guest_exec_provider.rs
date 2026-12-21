@@ -156,8 +156,8 @@ fn output_from(res: LxcExecResult) -> ExecOutput {
         stderr: res.stderr,
         timed_out: false,
         truncated: contract::guest_exec::OutputTruncation {
-            stdout: res.stdout_truncated,
-            stderr: res.stderr_truncated,
+            stdout: res.truncation.stdout_truncated,
+            stderr: res.truncation.stderr_truncated,
         },
     }
 }
@@ -668,8 +668,10 @@ mod tests {
     #[test]
     fn the_seam_result_carries_its_truncation_flags() {
         let out = output_from(LxcExecResult {
-            stdout_truncated: true,
-            stderr_truncated: true,
+            truncation: crate::lxc_exec::Truncation {
+                stdout_truncated: true,
+                stderr_truncated: true,
+            },
             ..Default::default()
         });
         assert!(out.truncated.stdout && out.truncated.stderr);

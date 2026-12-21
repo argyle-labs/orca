@@ -13,12 +13,9 @@
 //! environment. Core stays domain-agnostic, exactly the way the
 //! `topology` / `storage` / `web` domains already work.
 
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
+use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -92,9 +89,9 @@ pub fn collect() -> Vec<(String, String)> {
 type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync,
 >;
@@ -106,17 +103,14 @@ pub const ENV_OP: &str = "env";
 pub fn dispatch_op(
     provider: &dyn EnvProvider,
     op: &str,
-    _args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
+    _args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
         ENV_OP => {
-            let vars = provider.env().map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&vars).map_err(|e| err(e.to_string()))
+            let vars = provider.env().map_err(op_failed)?;
+            encode_reply(&vars)
         }
-        other => Err(err(format!("unknown subprocess_env op: {other}"))),
+        other => Err(op_error(format!("unknown subprocess_env op: {other}"))),
     }
 }
 

@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_types)]
-
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -7,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use thiserror::Error;
+use utils::json::JsonRpcValue;
 
 // ── Runtime kinds ──────────────────────────────────────────────────────────
 
@@ -597,8 +596,8 @@ pub struct PruneDanglingImagesArg {
 pub async fn dispatch_op(
     adapter: &dyn RuntimeAdapter,
     op: &str,
-    args: serde_json::Value,
-) -> Result<serde_json::Value, serde_json::Value> {
+    args: JsonRpcValue,
+) -> Result<JsonRpcValue, JsonRpcValue> {
     match op {
         "list" => respond(adapter.list(&decode(op, args)?).await),
         "inspect" => respond(adapter.inspect(&decode::<IdArg>(op, args)?.id).await),
@@ -633,7 +632,7 @@ pub async fn dispatch_op(
 async fn attempt_unwedge(
     adapter: &dyn RuntimeAdapter,
     container: Container,
-) -> Result<serde_json::Value, serde_json::Value> {
+) -> Result<JsonRpcValue, JsonRpcValue> {
     match adapter.wedge_recoverer() {
         Some(r) => respond(r.attempt_unwedge(&container).await),
         None => Err(encode_error(&AdapterError::Refused(
@@ -642,22 +641,20 @@ async fn attempt_unwedge(
     }
 }
 
-fn decode<T: DeserializeOwned>(op: &str, args: serde_json::Value) -> Result<T, serde_json::Value> {
+fn decode<T: DeserializeOwned>(op: &str, args: JsonRpcValue) -> Result<T, JsonRpcValue> {
     serde_json::from_value(args)
         .map_err(|e| encode_error(&AdapterError::Malformed(format!("decode {op} args: {e}"))))
 }
 
-fn encode<T: Serialize>(v: &T) -> Result<serde_json::Value, serde_json::Value> {
-    serde_json::to_value(v).map_err(|e| serde_json::Value::String(format!("encode result: {e}")))
+fn encode<T: Serialize>(v: &T) -> Result<JsonRpcValue, JsonRpcValue> {
+    serde_json::to_value(v).map_err(|e| JsonRpcValue::String(format!("encode result: {e}")))
 }
 
-fn encode_error(e: &AdapterError) -> serde_json::Value {
-    serde_json::to_value(e).unwrap_or_else(|_| serde_json::Value::String(e.to_string()))
+fn encode_error(e: &AdapterError) -> JsonRpcValue {
+    serde_json::to_value(e).unwrap_or_else(|_| JsonRpcValue::String(e.to_string()))
 }
 
-fn respond<T: Serialize>(
-    result: Result<T, AdapterError>,
-) -> Result<serde_json::Value, serde_json::Value> {
+fn respond<T: Serialize>(result: Result<T, AdapterError>) -> Result<JsonRpcValue, JsonRpcValue> {
     result
         .map_err(|e| encode_error(&e))
         .and_then(|v| encode(&v))

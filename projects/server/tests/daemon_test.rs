@@ -35,10 +35,6 @@ mod daemon_signal_tests {
     // hang (handler never fires), not load jitter. 15s was too tight and flaked at
     // exactly the deadline under a saturated box.
     const TIMEOUT: Duration = Duration::from_mins(1);
-    // Tight poll: the daemon reacts to a signal in well under a millisecond, so
-    // a coarse interval only adds detection latency. With four waits, 150ms put a
-    // needless ~0.6s floor under this test. The loops below check before
-    // sleeping, so a fast transition costs no sleep at all.
     const POLL: Duration = Duration::from_millis(20);
 
     /// RAII guard: kills + reaps the spawned daemon on drop, including on a
@@ -63,17 +59,40 @@ mod daemon_signal_tests {
         assert!(status.success(), "kill -{sig} {pid} failed");
     }
 
+    struct StateDirWatch {
+        _watcher: notify::RecommendedWatcher,
+        changes: std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
+    }
+
+    impl StateDirWatch {
+        fn on(state_path: &Path) -> Self {
+            let root = state_path
+                .ancestors()
+                .nth(2)
+                .expect("state path sits two levels under the temp home");
+            let (tx, changes) = std::sync::mpsc::channel();
+            let mut watcher = notify::recommended_watcher(tx).expect("create watcher");
+            notify::Watcher::watch(&mut watcher, root, notify::RecursiveMode::Recursive)
+                .expect("watch temp home");
+            Self {
+                _watcher: watcher,
+                changes,
+            }
+        }
+
+        fn next_change(&self) {
+            drop(self.changes.recv_timeout(POLL));
+        }
+    }
+
     fn wait_for_mode(
         child: &mut std::process::Child,
         state_path: &Path,
         target: DaemonMode,
     ) -> u32 {
+        let watch = StateDirWatch::on(state_path);
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            // Check BEFORE sleeping: the previous order slept a full POLL even
-            // when the transition had already landed, so each of this test's
-            // four waits paid an unnecessary POLL and the test's floor was
-            // 4 * POLL regardless of how fast the daemon actually reacted.
             if let Ok(Some(s)) = utils::state::read_from(state_path)
                 && s.mode == target
             {
@@ -90,11 +109,12 @@ mod daemon_signal_tests {
                 Instant::now() <= deadline,
                 "timed out waiting for mode={target:?}"
             );
-            std::thread::sleep(POLL);
+            watch.next_change();
         }
     }
 
     fn wait_for_file_gone(path: &Path) {
+        let watch = StateDirWatch::on(path);
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if !path.exists() {
@@ -104,7 +124,7 @@ mod daemon_signal_tests {
                 Instant::now() < deadline,
                 "timed out waiting for state file removal"
             );
-            std::thread::sleep(POLL);
+            watch.next_change();
         }
     }
 

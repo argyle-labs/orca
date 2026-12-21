@@ -82,15 +82,20 @@ pub fn sink_writeln(sink: &OutputSink, data: &str) {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Prompt<'a> {
+    pub messages: &'a [Message],
+    pub tools: &'a [ToolDef],
+    pub system: &'a str,
+}
+
 pub trait ModelBackend: Send + Sync {
     /// Send messages to the model, streaming tokens to the provided output sink.
     /// Returns the complete response once the stream ends.
     /// If cancel is triggered, streaming stops and partial response is returned.
     fn chat<'a>(
         &'a self,
-        messages: &'a [Message],
-        tools: &'a [ToolDef],
-        system: &'a str,
+        prompt: Prompt<'a>,
         cancel: CancellationToken,
         output: &'a OutputSink,
     ) -> BoxFuture<'a, Result<BackendResponse>>;

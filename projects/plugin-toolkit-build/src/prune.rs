@@ -1,13 +1,7 @@
-// Operates on the raw upstream OpenAPI tree, which orca does not own and which
-// has no fixed struct to deserialize into (it may be 3.1 pre-lowering, and the
-// whole job is rewriting an open-ended JSON document). Same stance as
-// `openapi::lower_31`. See module docs.
-#![allow(clippy::disallowed_types)]
-
 use std::collections::BTreeSet;
+use utils::json::OpenApiDoc;
 
 use anyhow::{Result, bail};
-use serde_json::value::Value;
 
 const COMPONENTS_PREFIX: &str = "#/components/";
 
@@ -20,11 +14,11 @@ type CompRef = (String, String);
 ///
 /// Returns the sorted list of retained `schemas` names, for build-log
 /// visibility (the schemas are what progenitor turns into Rust types).
-pub fn to_paths(spec: &mut Value, keep_paths: &[&str]) -> Result<Vec<String>> {
+pub fn to_paths(spec: &mut OpenApiDoc, keep_paths: &[&str]) -> Result<Vec<String>> {
     let keep: BTreeSet<&str> = keep_paths.iter().copied().collect();
 
     // --- 1. trim paths ---
-    let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) else {
+    let Some(paths) = spec.get_mut("paths").and_then(OpenApiDoc::as_object_mut) else {
         bail!("openapi prune: document has no `paths` object");
     };
     let present: BTreeSet<String> = paths.keys().cloned().collect();
@@ -37,8 +31,8 @@ pub fn to_paths(spec: &mut Value, keep_paths: &[&str]) -> Result<Vec<String>> {
 
     // --- 2+3. every component transitively $ref'd from the kept paths ---
     let reachable = closure(
-        spec.get("paths").unwrap_or(&Value::Null),
-        spec.get("components").unwrap_or(&Value::Null),
+        spec.get("paths").unwrap_or(&OpenApiDoc::Null),
+        spec.get("components").unwrap_or(&OpenApiDoc::Null),
     )?;
 
     // --- 4. delete unreachable members of every referenced section ---
@@ -48,9 +42,15 @@ pub fn to_paths(spec: &mut Value, keep_paths: &[&str]) -> Result<Vec<String>> {
         .iter()
         .map(|(section, _)| section.as_str())
         .collect();
-    if let Some(components) = spec.get_mut("components").and_then(Value::as_object_mut) {
+    if let Some(components) = spec
+        .get_mut("components")
+        .and_then(OpenApiDoc::as_object_mut)
+    {
         for section in &referenced_sections {
-            if let Some(members) = components.get_mut(*section).and_then(Value::as_object_mut) {
+            if let Some(members) = components
+                .get_mut(*section)
+                .and_then(OpenApiDoc::as_object_mut)
+            {
                 members
                     .retain(|name, _| reachable.contains(&((*section).to_owned(), name.clone())));
             }
@@ -66,7 +66,7 @@ pub fn to_paths(spec: &mut Value, keep_paths: &[&str]) -> Result<Vec<String>> {
 
 /// Every `(section, name)` component transitively `$ref`'d from `root`,
 /// resolved against `components`.
-pub(crate) fn closure(root: &Value, components: &Value) -> Result<BTreeSet<CompRef>> {
+pub(crate) fn closure(root: &OpenApiDoc, components: &OpenApiDoc) -> Result<BTreeSet<CompRef>> {
     let mut reachable: BTreeSet<CompRef> = BTreeSet::new();
     let mut frontier: Vec<CompRef> = Vec::new();
     collect_refs(root, &mut frontier)?;
@@ -88,10 +88,10 @@ pub(crate) fn closure(root: &Value, components: &Value) -> Result<BTreeSet<CompR
 /// `out` as a `(section, name)` pair. `$ref`s not under `#/components/`
 /// (external or document-local) are ignored — the supported specs don't use
 /// them.
-fn collect_refs(value: &Value, out: &mut Vec<CompRef>) -> Result<()> {
+fn collect_refs(value: &OpenApiDoc, out: &mut Vec<CompRef>) -> Result<()> {
     match value {
-        Value::Object(map) => {
-            if let Some(Value::String(r)) = map.get("$ref")
+        OpenApiDoc::Object(map) => {
+            if let Some(OpenApiDoc::String(r)) = map.get("$ref")
                 && let Some(rest) = r.strip_prefix(COMPONENTS_PREFIX)
             {
                 // `<section>/<name>` — section is the first segment, name the
@@ -106,12 +106,12 @@ fn collect_refs(value: &Value, out: &mut Vec<CompRef>) -> Result<()> {
                 collect_refs(v, out)?;
             }
         }
-        Value::Array(arr) => {
+        OpenApiDoc::Array(arr) => {
             for v in arr {
                 collect_refs(v, out)?;
             }
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        OpenApiDoc::Null | OpenApiDoc::Bool(_) | OpenApiDoc::Number(_) | OpenApiDoc::String(_) => {}
     }
     Ok(())
 }
@@ -121,7 +121,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn doc() -> Value {
+    fn doc() -> OpenApiDoc {
         json!({
             "openapi": "3.0.3",
             "info": { "title": "t", "version": "0" },

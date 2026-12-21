@@ -77,6 +77,10 @@ pub struct RootDeadlineGuard {
 }
 
 #[must_use]
+#[expect(
+    clippy::exit,
+    reason = "a root helper past its deadline exits 124 so sudo reports a timeout"
+)]
 pub fn arm_root_deadline(operation: &'static str, limit: Duration) -> RootDeadlineGuard {
     arm_root_deadline_with(operation, limit, || std::process::exit(124))
 }

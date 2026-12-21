@@ -13,12 +13,9 @@
 //! plugin, via the [`register_from_def`] JSON proxy the plugin-loader installs
 //! for `domain = "permissions"` — the same shape the `diagnostics` domain uses.
 
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
+use crate::op_wire::{encode_reply, op_error};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -236,23 +233,20 @@ pub const REFERENCE_PEERS_OP: &str = "reference_peers";
 pub async fn dispatch_op(
     provider: &dyn PermissionsProvider,
     op: &str,
-    args: serde_json::Value,
-) -> Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
+    args: JsonRpcValue,
+) -> Result<JsonRpcValue, JsonRpcValue> {
     let path: String =
-        serde_json::from_value(args).map_err(|e| err(format!("decode {op} path arg: {e}")))?;
+        serde_json::from_value(args).map_err(|e| op_error(format!("decode {op} path arg: {e}")))?;
     match op {
         READ_OP => {
             let out = provider.read(&path).await;
-            serde_json::to_value(out).map_err(|e| err(e.to_string()))
+            encode_reply(&out)
         }
         REFERENCE_PEERS_OP => {
             let out = provider.reference_peers(&path).await;
-            serde_json::to_value(out).map_err(|e| err(e.to_string()))
+            encode_reply(&out)
         }
-        other => Err(err(format!("unknown permissions op: {other}"))),
+        other => Err(op_error(format!("unknown permissions op: {other}"))),
     }
 }
 
@@ -264,9 +258,9 @@ pub async fn dispatch_op(
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> Result<serde_json::Value, serde_json::Value>
+        ) -> Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -299,7 +293,7 @@ impl PermissionsProxy {
     ) -> BoxFuture<'_, T> {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
-        let args = serde_json::Value::String(path.to_owned());
+        let args = JsonRpcValue::String(path.to_owned());
         Box::pin(async move {
             let call = crate::invocation_scope::capture("permissions", &name);
             let result = tokio::task::spawn_blocking(move || invoke(op, args, call)).await;

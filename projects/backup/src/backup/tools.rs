@@ -1914,6 +1914,7 @@ mod tests {
     use contract::config::Config;
     use std::path::Path;
     use std::sync::Mutex;
+    use utils::json::JsonRpcValue;
 
     fn ctx() -> ToolCtx {
         ToolCtx::new(Arc::new(Config::under(Path::new("/tmp"))))
@@ -2867,13 +2868,7 @@ mod tests {
 
     fn with_db<F: FnOnce()>(name: &str, f: F) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join(name);
-        db::with_thread_db_path(&path, || {
-            let conn = db::open_default().expect("open temp db");
-            db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
-            drop(conn);
-            f();
-        });
+        db::with_fragment_db(&dir.path().join(name), f).expect("open temp db");
     }
 
     fn dest(kind: &str, instance: &str, backing: &str, subpath: &str) -> Destination {
@@ -3352,14 +3347,13 @@ mod tests {
             }])
         }
 
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             peer: &str,
             tool: &str,
-            _args: serde_json::Value,
+            _args: JsonRpcValue,
             _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> anyhow::Result<JsonRpcValue> {
             self.0.lock().unwrap().push(format!("{peer}:{tool}"));
             serde_json::to_value(BackupRunOutput::default()).map_err(Into::into)
         }

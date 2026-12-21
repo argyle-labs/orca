@@ -1,11 +1,9 @@
-#![allow(clippy::disallowed_types)]
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use utils::json::ReplicaJson;
 
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 const TABLE: &str = "service_endpoints";
 const COLUMNS: &[&str] = &[
@@ -187,7 +185,7 @@ pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
     )? > 0)
 }
 
-fn export(conn: &Connection) -> Result<Value> {
+fn export(conn: &Connection) -> Result<ReplicaJson> {
     ::replicate::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
 }
 
@@ -211,21 +209,21 @@ const ORIGIN_OWNED: ::replicate::replicate_table::OriginOwned<'static> =
         columns: &["instance_id", "url", "protocol", "tags", "deleted_at"],
     };
 
-fn check_peer_row(row: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+fn check_peer_row(row: &serde_json::Map<String, ReplicaJson>) -> Result<(), &'static str> {
     if !row
         .get("id")
-        .and_then(Value::as_str)
+        .and_then(ReplicaJson::as_str)
         .is_some_and(utils::id::is_uuidv7)
     {
         return Err("endpoint id is not a UUIDv7");
     }
-    match row.get("url").and_then(Value::as_str) {
+    match row.get("url").and_then(ReplicaJson::as_str) {
         Some(url) if validate_url(url).is_ok_and(|n| n == url) => Ok(()),
         _ => Err("endpoint url fails the url policy"),
     }
 }
 
-fn merge(conn: &Connection, rows: Value) -> Result<usize> {
+fn merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
     ::replicate::replicate_table::merge_table_origin_owned(
         conn,
         ::replicate::replicate_table::TableShape {
@@ -269,7 +267,7 @@ mod tests {
         }
     }
 
-    fn merge_from(conn: &Connection, peer: &str, rows: Value) -> usize {
+    fn merge_from(conn: &Connection, peer: &str, rows: ReplicaJson) -> usize {
         ::replicate::replicate_table::with_merge_peer(peer, || merge(conn, rows).unwrap())
     }
 

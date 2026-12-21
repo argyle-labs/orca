@@ -1,43 +1,10 @@
-//! Native HTTP client primitive for orca.
-//!
-//! Replaces the former `rest` plugin. Exposes a `Client` with the same surface
-//! (get / post / put / patch / delete + per-request headers, query, body,
-//! insecure, timeout) and returns a structured `Response` with parsed
-//! JSON when applicable.
-//!
-//! Used by the integration crates (dockge, proxmox, ntfy, ...) so HTTP bug
-//! fixes land in one place.
-//!
-//! # Example
-//!
-//! ```no_run
-//! # async fn doit() -> anyhow::Result<()> {
-//! let client = utils::http::Client::new();
-//! let resp = client
-//!     .get("https://api.example.com/items")
-//!     .header("Authorization", "Bearer xyz")
-//!     .query("page", "1")
-//!     .send()
-//!     .await?;
-//! let items: Vec<serde_json::Value> = resp.json()?;
-//! # Ok(()) }
-//! ```
-//!
-//! `serde_json::Value` is used in `ResponseBody::Json` and `Body::Json`
-//! because HTTP response bodies are upstream-controlled — their shape is not
-//! known at this layer. Callers downcast via `Response::json::<T>()`.
-#![allow(
-    clippy::disallowed_types,
-    reason = "HTTP JSON bodies are upstream-controlled"
-)]
-
+use crate::json::UpstreamJson;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use thiserror::Error;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -644,6 +611,10 @@ impl Inner {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the network seam: the one place an HTTP client is built"
+    )]
     fn build_pool(&self, tls: Tls) -> Built {
         let cfg = &self.config;
         let built = std::panic::catch_unwind(|| {
@@ -749,7 +720,7 @@ pub struct RequestBuilder {
 }
 
 enum Body {
-    Json(Value),
+    Json(UpstreamJson),
     Form(Vec<(String, String)>),
     Bytes(Vec<u8>, &'static str),
     /// Raw body with no implied `Content-Type` — the caller's own headers carry
@@ -800,7 +771,7 @@ impl RequestBuilder {
     #[must_use]
     pub fn json(mut self, body: impl Serialize) -> Self {
         self.body = Some(Body::Json(
-            serde_json::to_value(body).unwrap_or(Value::Null),
+            serde_json::to_value(body).unwrap_or(UpstreamJson::Null),
         ));
         self
     }
@@ -1285,14 +1256,14 @@ pub struct Response {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ResponseBody {
-    Json { json: Value },
+    Json { json: UpstreamJson },
     Text { text: String },
 }
 
 impl ResponseBody {
     fn from_bytes(b: &[u8]) -> Self {
         if !b.is_empty()
-            && let Ok(v) = serde_json::from_slice::<Value>(b)
+            && let Ok(v) = serde_json::from_slice::<UpstreamJson>(b)
         {
             return Self::Json { json: v };
         }
@@ -1774,7 +1745,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status, 200);
-        let v: Value = r.json().unwrap();
+        let v: UpstreamJson = r.json().unwrap();
         assert_eq!(v["ok"], true);
     }
 
@@ -2177,7 +2148,7 @@ mod tests {
                 text: r#"{"n":42}"#.into(),
             },
         };
-        let v: Value = r.json().unwrap();
+        let v: UpstreamJson = r.json().unwrap();
         assert_eq!(v["n"], 42);
     }
 
@@ -2190,7 +2161,7 @@ mod tests {
                 text: "not json".into(),
             },
         };
-        let res: Result<Value, _> = r.json();
+        let res: Result<UpstreamJson, _> = r.json();
         assert!(matches!(res, Err(HttpError::Decode(_))));
     }
 

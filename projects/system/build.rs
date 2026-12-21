@@ -1,5 +1,3 @@
-use std::env;
-
 fn main() {
     let target = resolve_build_target();
     println!("cargo:rustc-env=ORCA_BUILD_TARGET={target}");
@@ -9,7 +7,7 @@ fn main() {
 }
 
 fn resolve_build_target() -> String {
-    if let Ok(t) = env::var("TARGET")
+    if let Some(t) = utils::env::var("TARGET")
         && !t.trim().is_empty()
     {
         return t;
@@ -34,9 +32,7 @@ fn resolve_build_target() -> String {
 }
 
 fn cargo_cfg(name: &str) -> Option<String> {
-    env::var(format!("CARGO_CFG_TARGET_{name}"))
-        .ok()
-        .filter(|s| !s.is_empty())
+    utils::env::var(&format!("CARGO_CFG_TARGET_{name}")).filter(|s| !s.is_empty())
 }
 
 fn reconstruct_target_triple() -> Option<String> {

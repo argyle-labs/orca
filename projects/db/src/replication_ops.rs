@@ -27,14 +27,9 @@
 //! re-bootstraps from a full snapshot anyway, so "delete means delete" holds
 //! for the data *and*, eventually, for the death record itself.
 
-// The op-log rides the same heterogeneous-JSON bundle boundary as the rest of
-// the replication registry (see replicate.rs) — Value is the right tool for the
-// export/merge wire shape.
-#![allow(clippy::disallowed_types)]
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::Value;
+use utils::json::ReplicaJson;
 
 /// Replicated-entity name for the op-log itself. Merged before every domain
 /// entity (see [`crate::replicate::merge_bundle`]) so pending deletes are known
@@ -328,14 +323,12 @@ pub fn reap(conn: &Connection, now_ms: i64, ttl_ms: i64) -> Result<usize> {
 // authored on host A reaches host B — B merges the op, then apply_pending_deletes
 // removes B's copy of the row. Registered via inventory like config_rows.
 
-// The bundle boundary is heterogeneous JSON across entities (see replicate.rs).
-#[allow(clippy::disallowed_types)]
-fn replicate_export(conn: &Connection) -> Result<Value> {
+fn replicate_export(conn: &Connection) -> Result<ReplicaJson> {
     let mut stmt = conn.prepare(
         "SELECT op_id, entity, key_col, key_val, op, origin, stamp_ms
            FROM replication_ops WHERE op != 'refused' ORDER BY op_id",
     )?;
-    let rows: Vec<Value> = stmt
+    let rows: Vec<ReplicaJson> = stmt
         .query_map([], |r| {
             Ok(serde_json::json!({
                 "op_id":    r.get::<_, String>(0)?,
@@ -348,12 +341,11 @@ fn replicate_export(conn: &Connection) -> Result<Value> {
             }))
         })?
         .collect::<std::result::Result<_, _>>()?;
-    Ok(Value::Array(rows))
+    Ok(ReplicaJson::Array(rows))
 }
 
-#[allow(clippy::disallowed_types)]
-fn replicate_merge(conn: &Connection, rows: Value) -> Result<usize> {
-    let arr: Vec<Value> = serde_json::from_value(rows).unwrap_or_default();
+fn replicate_merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
+    let arr: Vec<ReplicaJson> = serde_json::from_value(rows).unwrap_or_default();
     let mut merged = 0usize;
     for row in arr {
         let s = |k: &str| {
@@ -368,7 +360,10 @@ fn replicate_merge(conn: &Connection, rows: Value) -> Result<usize> {
         let key_val = s("key_val");
         let mut op = s("op");
         let origin = s("origin");
-        let stamp_ms = row.get("stamp_ms").and_then(Value::as_i64).unwrap_or(0);
+        let stamp_ms = row
+            .get("stamp_ms")
+            .and_then(ReplicaJson::as_i64)
+            .unwrap_or(0);
         if op_id.is_empty() || entity.is_empty() || key_val.is_empty() || op.is_empty() {
             continue;
         }
@@ -672,7 +667,7 @@ mod tests {
         assert_eq!(op, "delete", "newer peer delete propagates");
     }
 
-    fn peer_op(entity: &str, key_col: &str, key_val: &str, stamp_ms: i64) -> Value {
+    fn peer_op(entity: &str, key_col: &str, key_val: &str, stamp_ms: i64) -> ReplicaJson {
         serde_json::json!([{
             "op_id": utils::id::new(), "entity": entity, "key_col": key_col,
             "key_val": key_val, "op": "delete", "origin": "peer", "stamp_ms": stamp_ms,
@@ -777,7 +772,7 @@ mod tests {
         assert_eq!(replicate_merge(&dst, late).unwrap(), 0);
     }
 
-    fn peer_mesh_op(op: &str, key_val: &str) -> Value {
+    fn peer_mesh_op(op: &str, key_val: &str) -> ReplicaJson {
         serde_json::json!([{
             "op_id": utils::id::new(), "entity": "mesh_peers", "key_col": "peer_id",
             "key_val": key_val, "op": op, "origin": "peer",
@@ -789,7 +784,7 @@ mod tests {
     fn mesh_peer_tombstone_only_from_the_retiring_peer() {
         let dst = test_conn().unwrap();
         crate::settings::set(&dst, crate::config_store::LOCAL_SYSTEM_ID_SETTING, "me").unwrap();
-        let merge = |sender: &str, rows: Value| {
+        let merge = |sender: &str, rows: ReplicaJson| {
             ::replicate::replicate_table::with_merge_peer(sender, || {
                 replicate_merge(&dst, rows).unwrap()
             })

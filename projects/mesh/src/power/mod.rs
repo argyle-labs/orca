@@ -260,11 +260,12 @@ pub struct PowerForgetAsleepOutput {
     execute_gated = true,
     description = "[MUTATES STATE] Stop treating a system as asleep on this member, so it is contacted again. For a member that went away without announcing it woke."
 )]
-async fn system_power_forget_asleep(
+fn system_power_forget_asleep(
     args: PowerForgetAsleepArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<PowerForgetAsleepOutput> {
-    let id = args.id.to_string();
+    let PowerForgetAsleepArgs { id } = args;
+    let id = id.to_string();
     let was_asleep = utils::reachability::is_asleep(&id);
     power_state::forget(&id)?;
     Ok(PowerForgetAsleepOutput { id, was_asleep })

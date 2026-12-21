@@ -1,7 +1,6 @@
 use super::{BoxFuture, LMStudioBackend, ModelBackend, OllamaBackend, OutputSink};
-use crate::types::{BackendResponse, Message};
+use crate::types::BackendResponse;
 use anyhow::{Context, Result};
-use contract::ToolDef;
 use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 
@@ -114,12 +113,15 @@ impl MemberBackend {
 impl ModelBackend for MemberBackend {
     fn chat<'a>(
         &'a self,
-        messages: &'a [Message],
-        tools: &'a [ToolDef],
-        system: &'a str,
+        prompt: crate::backend::Prompt<'a>,
         cancel: CancellationToken,
         output: &'a OutputSink,
     ) -> BoxFuture<'a, Result<BackendResponse>> {
+        let crate::backend::Prompt {
+            messages,
+            tools,
+            system,
+        } = prompt;
         Box::pin(async move {
             let opener = self.opener.as_ref().with_context(|| {
                 format!(
@@ -132,7 +134,17 @@ impl ModelBackend for MemberBackend {
                 Wire::Ollama => Box::new(OllamaBackend::new(&lease.base_url, &self.model)),
                 Wire::LMStudio => Box::new(LMStudioBackend::new(&lease.base_url, &self.model)),
             };
-            let response = inner.chat(messages, tools, system, cancel, output).await;
+            let response = inner
+                .chat(
+                    crate::backend::Prompt {
+                        messages,
+                        tools,
+                        system,
+                    },
+                    cancel,
+                    output,
+                )
+                .await;
             drop(lease);
             response
         })
@@ -153,6 +165,7 @@ impl ModelBackend for MemberBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Message;
     use std::sync::Mutex;
 
     const ID: &str = "0190a000-0000-7000-8000-000000000001";
@@ -229,9 +242,11 @@ mod tests {
         let (sink, _) = crate::buffer_sink();
         let refused = backend
             .chat(
-                &[Message::user("hi")],
-                &[],
-                "",
+                crate::backend::Prompt {
+                    messages: &[Message::user("hi")],
+                    tools: &[],
+                    system: "",
+                },
                 CancellationToken::new(),
                 &sink,
             )
@@ -250,9 +265,11 @@ mod tests {
         let (sink, _) = crate::buffer_sink();
         let err = backend
             .chat(
-                &[Message::user("hi")],
-                &[],
-                "",
+                crate::backend::Prompt {
+                    messages: &[Message::user("hi")],
+                    tools: &[],
+                    system: "",
+                },
                 CancellationToken::new(),
                 &sink,
             )

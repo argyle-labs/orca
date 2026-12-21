@@ -1,46 +1,35 @@
-//! Generic GraphQL client integration. The one place in the workspace that
-//! speaks GraphQL transport — every consumer (specs/Shopify proxy, unraid,
-//! future Sonarr/Radarr, etc.) calls through here so transport fixes land once
-//! and propagate everywhere. Stateless: every call carries the endpoint,
-//! headers, query, and variables. Composes with [`utils::http`] underneath.
-//!
-//! `serde_json::Value` is used throughout because GraphQL response envelopes
-//! are schemaless at this transport layer — `data`, `errors`, `extensions`,
-//! `path`, `locations` all have shapes that vary per-server and per-query.
-#![allow(clippy::disallowed_types)]
-
 #[cfg(feature = "introspection")]
 pub mod introspection;
 #[cfg(feature = "shopify")]
 pub mod shopify_proxy;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::HashMap;
 use thiserror::Error;
 #[cfg(feature = "http")]
 use utils::http::{Client as HttpClient, HttpError};
+use utils::json::GraphqlValue;
 
 /// Standard GraphQL response envelope: `data` + optional `errors`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphQlResponse {
     #[serde(default)]
-    pub data: Value,
+    pub data: GraphqlValue,
     #[serde(default)]
     pub errors: Vec<GraphQlError>,
     #[serde(default)]
-    pub extensions: Option<Value>,
+    pub extensions: Option<GraphqlValue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphQlError {
     pub message: String,
     #[serde(default)]
-    pub path: Option<Value>,
+    pub path: Option<GraphqlValue>,
     #[serde(default)]
-    pub locations: Option<Value>,
+    pub locations: Option<GraphqlValue>,
     #[serde(default)]
-    pub extensions: Option<Value>,
+    pub extensions: Option<GraphqlValue>,
 }
 
 #[derive(Debug, Error)]
@@ -165,7 +154,7 @@ pub fn check_typed<D>(envelope: graphql_client::Response<D>) -> Result<D, GraphQ
             .collect::<Vec<_>>()
             .join("; ");
         let response = Box::new(GraphQlResponse {
-            data: Value::default(),
+            data: GraphqlValue::default(),
             errors: errors
                 .into_iter()
                 .map(|e| GraphQlError {
@@ -196,7 +185,7 @@ fn missing_data() -> GraphQlErrors {
 pub struct QueryRequest<'a> {
     pub endpoint: &'a str,
     pub query: &'a str,
-    pub variables: Option<Value>,
+    pub variables: Option<GraphqlValue>,
     pub operation_name: Option<&'a str>,
     pub headers: Option<&'a HashMap<String, String>>,
     pub insecure: bool,
@@ -215,7 +204,7 @@ impl<'a> QueryRequest<'a> {
         }
     }
     #[must_use]
-    pub fn variables(mut self, v: Value) -> Self {
+    pub fn variables(mut self, v: GraphqlValue) -> Self {
         self.variables = Some(v);
         self
     }
@@ -239,7 +228,7 @@ impl<'a> QueryRequest<'a> {
 pub struct QueryPayload<'a> {
     pub query: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub variables: Option<&'a Value>,
+    pub variables: Option<&'a GraphqlValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_name: Option<&'a str>,
 }

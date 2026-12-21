@@ -1,25 +1,22 @@
-//! JSON-RPC 2.0 wire types shared between the SDK (plugin side) and the server
-//! plugin host.
-#![allow(
-    clippy::disallowed_types,
-    reason = "JSON-RPC 2.0 envelopes are opaque by spec"
-)]
-
+use crate::json::JsonRpcValue;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub jsonrpc: String,
-    pub id: Value,
+    pub id: JsonRpcValue,
     pub method: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub params: Option<Value>,
+    pub params: Option<JsonRpcValue>,
 }
 
 impl Request {
-    pub fn new(id: impl Into<Value>, method: impl Into<String>, params: Option<Value>) -> Self {
+    pub fn new(
+        id: impl Into<JsonRpcValue>,
+        method: impl Into<String>,
+        params: Option<JsonRpcValue>,
+    ) -> Self {
         Self {
             jsonrpc: "2.0".into(),
             id: id.into(),
@@ -35,11 +32,11 @@ pub struct Notification {
     pub jsonrpc: String,
     pub method: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub params: Option<Value>,
+    pub params: Option<JsonRpcValue>,
 }
 
 impl Notification {
-    pub fn new(method: impl Into<String>, params: Option<Value>) -> Self {
+    pub fn new(method: impl Into<String>, params: Option<JsonRpcValue>) -> Self {
         Self {
             jsonrpc: "2.0".into(),
             method: method.into(),
@@ -53,7 +50,7 @@ pub struct ErrorObject {
     pub code: i64,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
+    pub data: Option<JsonRpcValue>,
 }
 
 impl ErrorObject {
@@ -89,16 +86,16 @@ impl ErrorObject {
 #[serde(deny_unknown_fields)]
 pub struct Response {
     pub jsonrpc: String,
-    pub id: Value,
+    pub id: JsonRpcValue,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
+    pub result: Option<JsonRpcValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
 }
 
 impl Response {
     #[must_use]
-    pub fn ok(id: Value, result: Value) -> Self {
+    pub fn ok(id: JsonRpcValue, result: JsonRpcValue) -> Self {
         Self {
             jsonrpc: "2.0".into(),
             id,
@@ -108,7 +105,7 @@ impl Response {
     }
 
     #[must_use]
-    pub fn err(id: Value, error: ErrorObject) -> Self {
+    pub fn err(id: JsonRpcValue, error: ErrorObject) -> Self {
         Self {
             jsonrpc: "2.0".into(),
             id,

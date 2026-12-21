@@ -74,6 +74,11 @@ pub fn display_hostname() -> &'static str {
     hostname()
 }
 
+#[expect(
+    clippy::expect_used,
+    clippy::missing_panics_doc,
+    reason = "calling machine_id before init() is a startup-order bug that must fail loudly"
+)]
 pub fn machine_id() -> &'static str {
     MACHINE_ID
         .get()

@@ -10,44 +10,44 @@ pub struct DoctorEntry {
     pub message: String,
 }
 
-/// Validate agent files, symlinks, config, tool availability. Returns the
-/// list of ok/warn/error entries that `system.detail` exposes.
-pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
-    let mut entries: Vec<DoctorEntry> = Vec::new();
-    let push = |entries: &mut Vec<DoctorEntry>, cat: &str, status: &str, msg: String| {
-        entries.push(DoctorEntry {
-            category: cat.into(),
-            status: status.into(),
-            message: msg,
-        });
-    };
+fn entry(category: &str, status: &str, message: String) -> DoctorEntry {
+    DoctorEntry {
+        category: category.into(),
+        status: status.into(),
+        message,
+    }
+}
 
+pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
+    let mut entries = vec![vault_entry(cfg)];
+    entries.extend(agent_entries(cfg));
+    entries.push(logs_entry(cfg));
+    entries.push(memory_entry(cfg)?);
+    entries.push(auth_entry(cfg));
+    entries.extend(service_entries());
+    entries.extend(ci_runner_entries());
+    Ok(entries)
+}
+
+fn vault_entry(cfg: &Config) -> DoctorEntry {
     if cfg.app_dir.exists() {
-        push(
-            &mut entries,
-            "vault",
-            "ok",
-            format!("vault at {}", cfg.app_dir.display()),
-        );
+        entry("vault", "ok", format!("vault at {}", cfg.app_dir.display()))
     } else {
-        push(
-            &mut entries,
+        entry(
             "vault",
             "error",
             format!("vault not found at {}", cfg.app_dir.display()),
-        );
+        )
     }
+}
 
-    // Core embeds no base roster: the roster is supplied by the external
-    // `argyle-labs/agents` plugin via the registration seam. Report the composed
-    // count so the diagnostic reflects what is actually available at runtime.
+fn agent_entries(cfg: &Config) -> Vec<DoctorEntry> {
     let composed = agents::compose_agents().len();
-    push(
-        &mut entries,
+    let mut entries = vec![entry(
         "agents",
         "ok",
         format!("{composed} agents available via MCP (roster supplied by plugin)"),
-    );
+    )];
     for profile_dir in agents::resolve::agent_search_dirs(cfg) {
         if !profile_dir.exists() {
             continue;
@@ -57,169 +57,138 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
                 .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
                 .count()
         });
-        push(
-            &mut entries,
+        entries.push(entry(
             "agents",
             "ok",
             format!("{count} profile overrides at {}", profile_dir.display()),
-        );
+        ));
     }
+    entries
+}
 
+fn logs_entry(cfg: &Config) -> DoctorEntry {
     let logs_dir = cfg.logs_dir();
-    if logs_dir.exists() {
-        let test = logs_dir.join(".doctor_test");
-        match std::fs::write(&test, "test") {
-            Ok(()) => {
-                drop(std::fs::remove_file(&test));
-                push(&mut entries, "logs", "ok", "logs dir writable".into());
-            }
-            Err(e) => push(
-                &mut entries,
-                "logs",
-                "error",
-                format!("logs dir not writable: {e}"),
-            ),
-        }
-    } else {
-        push(
-            &mut entries,
+    if !logs_dir.exists() {
+        return entry(
             "logs",
             "error",
             format!("logs dir missing: {}", logs_dir.display()),
         );
     }
+    let test = logs_dir.join(".doctor_test");
+    match std::fs::write(&test, "test") {
+        Ok(()) => {
+            drop(std::fs::remove_file(&test));
+            entry("logs", "ok", "logs dir writable".into())
+        }
+        Err(e) => entry("logs", "error", format!("logs dir not writable: {e}")),
+    }
+}
 
-    if cfg.memory_root.exists() {
-        let n = std::fs::read_dir(&cfg.memory_root)?
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .count();
-        push(
-            &mut entries,
-            "memory",
-            "ok",
-            format!("memory root: {n} projects"),
-        );
-    } else {
-        push(
-            &mut entries,
+fn memory_entry(cfg: &Config) -> Result<DoctorEntry> {
+    if !cfg.memory_root.exists() {
+        return Ok(entry(
             "memory",
             "error",
             format!("memory root missing: {}", cfg.memory_root.display()),
-        );
+        ));
     }
+    let n = std::fs::read_dir(&cfg.memory_root)?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .count();
+    Ok(entry("memory", "ok", format!("memory root: {n} projects")))
+}
 
+fn auth_entry(cfg: &Config) -> DoctorEntry {
     if cfg.anthropic_api_key.is_some() {
-        push(
-            &mut entries,
-            "auth",
-            "ok",
-            "anthropic key configured".into(),
-        );
+        entry("auth", "ok", "anthropic key configured".into())
     } else {
-        push(
-            &mut entries,
+        entry(
             "auth",
             "warn",
             "anthropic key not set (escalation unavailable)".into(),
-        );
+        )
     }
+}
 
-    // The init system already knows what died; nothing was asking. A crashed
-    // service is always a defect, so this needs no list of "services that
-    // matter" to maintain.
+fn service_entries() -> Vec<DoctorEntry> {
     let init = system::supervisor::detect_init();
     match system::supervisor::broken_services(init, &["com.argyle.", "actions.runner."]) {
-        Ok(broken) if broken.is_empty() => push(
-            &mut entries,
+        Ok(broken) if broken.is_empty() => vec![entry(
             "services",
             "ok",
             "no crashed or failed services reported".to_owned(),
-        ),
-        Ok(broken) => {
-            for svc in broken {
-                push(
-                    &mut entries,
+        )],
+        Ok(broken) => broken
+            .into_iter()
+            .map(|svc| {
+                entry(
                     "services",
                     "error",
                     format!("{} is {}", svc.name, svc.detail),
-                );
-            }
-        }
-        // Say we could not look, rather than letting silence read as health.
-        Err(e) => push(
-            &mut entries,
+                )
+            })
+            .collect(),
+        Err(e) => vec![entry(
             "services",
             "warn",
             format!("could not query the service manager: {e}"),
-        ),
+        )],
     }
+}
 
-    // A runner can be UP and still broken: the outage behind #631 was a missing
-    // cache dir that made every build's cache request 500 while the daemon
-    // reported healthy. Liveness alone would have said "fine".
-    // The RUNNER's home, not orca's: on the fleet act_runner is root while the
-    // orca daemon is the `orca` user, and using ours would resolve the default
-    // cache path to a directory that never existed and call a healthy runner
-    // broken.
+fn ci_runner_entries() -> Vec<DoctorEntry> {
     let runner_home = system_storage::ci_runner::runner_home();
-    {
-        let cfg_dir = std::path::Path::new(system_storage::ci_runner::DEFAULT_CONFIG_DIR);
-        match system_storage::ci_runner::local_runner(cfg_dir, runner_home.as_deref()) {
-            // No runner on this host is the normal case, not a finding.
-            Ok(None) => {}
-            Ok(Some(h)) => {
-                let labels = if h.registration.labels.is_empty() {
-                    "no labels".to_owned()
-                } else {
-                    h.registration.labels.join(", ")
-                };
-                push(
-                    &mut entries,
+    let cfg_dir = std::path::Path::new(system_storage::ci_runner::DEFAULT_CONFIG_DIR);
+    match system_storage::ci_runner::local_runner(cfg_dir, runner_home.as_deref()) {
+        Ok(None) => Vec::new(),
+        Ok(Some(h)) => {
+            let labels = if h.registration.labels.is_empty() {
+                "no labels".to_owned()
+            } else {
+                h.registration.labels.join(", ")
+            };
+            let (status, msg) =
+                runner_cache_status(&h.cache, h.cache_dir.as_deref().unwrap_or_default());
+            vec![
+                entry(
                     "ci-runner",
                     "ok",
                     format!("{} serves [{labels}]", h.registration.name),
-                );
-                let (status, msg) = match h.cache {
-                    system_storage::ci_runner::CacheHealth::Ok => {
-                        ("ok", "cache directory is present and writable".to_owned())
-                    }
-                    system_storage::ci_runner::CacheHealth::Disabled => {
-                        ("ok", "cache is disabled".to_owned())
-                    }
-                    system_storage::ci_runner::CacheHealth::Missing => (
-                        "error",
-                        format!(
-                            "cache directory {} is MISSING — every cache request will fail \
-                             and cancel the build, while the runner reports healthy",
-                            h.cache_dir.unwrap_or_default()
-                        ),
-                    ),
-                    system_storage::ci_runner::CacheHealth::NotWritable => (
-                        "error",
-                        format!(
-                            "cache directory {} is not writable",
-                            h.cache_dir.unwrap_or_default()
-                        ),
-                    ),
-                    // Not a finding: orca could not look, which is not the same
-                    // as knowing something is wrong.
-                    system_storage::ci_runner::CacheHealth::Unknown(ref why) => {
-                        ("warn", format!("cache state unknown: {why}"))
-                    }
-                };
-                push(&mut entries, "ci-runner", status, msg);
-            }
-            Err(e) => push(
-                &mut entries,
-                "ci-runner",
-                "warn",
-                format!("could not read the runner configuration: {e}"),
-            ),
+                ),
+                entry("ci-runner", status, msg),
+            ]
         }
+        Err(e) => vec![entry(
+            "ci-runner",
+            "warn",
+            format!("could not read the runner configuration: {e}"),
+        )],
     }
+}
 
-    Ok(entries)
+fn runner_cache_status(
+    cache: &system_storage::ci_runner::CacheHealth,
+    cache_dir: &str,
+) -> (&'static str, String) {
+    use system_storage::ci_runner::CacheHealth;
+    match cache {
+        CacheHealth::Ok => ("ok", "cache directory is present and writable".to_owned()),
+        CacheHealth::Disabled => ("ok", "cache is disabled".to_owned()),
+        CacheHealth::Missing => (
+            "error",
+            format!(
+                "cache directory {cache_dir} is MISSING — every cache request will fail \
+                 and cancel the build, while the runner reports healthy"
+            ),
+        ),
+        CacheHealth::NotWritable => (
+            "error",
+            format!("cache directory {cache_dir} is not writable"),
+        ),
+        CacheHealth::Unknown(why) => ("warn", format!("cache state unknown: {why}")),
+    }
 }
 
 #[cfg(test)]

@@ -2425,6 +2425,11 @@ fn enforce_title(out: &StorageQuotaEnforceOutput, host: &str) -> String {
 }
 
 async fn record(out: &StorageQuotaEnforceOutput) {
+    log_enforce_outcome(out);
+    notify_enforce_outcome(out).await;
+}
+
+fn log_enforce_outcome(out: &StorageQuotaEnforceOutput) {
     for e in &out.evictions {
         let line = format!(
             "[storage.quota] {:?}{} {} ({} of {} MiB freed, {:?}){}",
@@ -2450,16 +2455,6 @@ async fn record(out: &StorageQuotaEnforceOutput) {
         );
         tracing::warn!("{}", utils::scrub::scrub_line(&line));
     }
-    let deleted = out
-        .evictions
-        .iter()
-        .filter(|e| e.outcome == EvictionOutcome::Deleted)
-        .count();
-    let failed = out
-        .evictions
-        .iter()
-        .filter(|e| e.outcome == EvictionOutcome::Failed)
-        .count();
     for b in &out.build_cache {
         let runtime = b.runtime.as_deref().unwrap_or("-");
         if let Some(e) = &b.error {
@@ -2497,43 +2492,66 @@ async fn record(out: &StorageQuotaEnforceOutput) {
         let line = format!("[storage.quota] root {} refused: {}", r.path, r.reason);
         tracing::warn!("{}", utils::scrub::scrub_line(&line));
     }
+}
+
+fn prune_errors<'a>(
+    results: impl Iterator<Item = (Option<&'a String>, Option<&'a str>)>,
+    fallback: &str,
+) -> Vec<String> {
+    results
+        .filter_map(|(error, runtime)| {
+            error.map(|e| format!("{}: {e}", runtime.unwrap_or(fallback)))
+        })
+        .collect()
+}
+
+fn suffix_when(items: &[String], label: &str) -> String {
+    if items.is_empty() {
+        String::new()
+    } else {
+        format!("{label}({})", items.join(", "))
+    }
+}
+
+async fn notify_enforce_outcome(out: &StorageQuotaEnforceOutput) {
+    let count = |want: EvictionOutcome| out.evictions.iter().filter(|e| e.outcome == want).count();
+    let (deleted, failed) = (
+        count(EvictionOutcome::Deleted),
+        count(EvictionOutcome::Failed),
+    );
     let partial = out.evictions.iter().filter(|e| e.partial).count();
     let short = out.floor_shortfalls.len();
-    let refused = out.refused_bases.len() + out.refused_roots.len();
-    let cache_errors: Vec<String> = out
-        .build_cache
+    let refusals: Vec<String> = out
+        .refused_bases
         .iter()
-        .filter_map(|b| {
-            b.error
-                .as_ref()
-                .map(|e| format!("{}: {e}", b.runtime.as_deref().unwrap_or("build cache")))
-        })
+        .chain(&out.refused_roots)
+        .map(|r| format!("{}: {}", r.path, r.reason))
         .collect();
-    let image_errors: Vec<String> = out
-        .dangling_images
-        .iter()
-        .filter_map(|d| {
-            d.error
-                .as_ref()
-                .map(|e| format!("{}: {e}", d.runtime.as_deref().unwrap_or("dangling images")))
-        })
-        .collect();
-    let cache_failed = cache_errors.len();
-    let image_failed = image_errors.len();
-    if deleted == 0
-        && failed == 0
-        && short == 0
-        && partial == 0
-        && refused == 0
-        && cache_failed == 0
-        && image_failed == 0
-    {
+    let refused = refusals.len();
+    let cache_errors = prune_errors(
+        out.build_cache
+            .iter()
+            .map(|b| (b.error.as_ref(), b.runtime.as_deref())),
+        "build cache",
+    );
+    let image_errors = prune_errors(
+        out.dangling_images
+            .iter()
+            .map(|d| (d.error.as_ref(), d.runtime.as_deref())),
+        "dangling images",
+    );
+    let any_failure = failed > 0
+        || partial > 0
+        || refused > 0
+        || !cache_errors.is_empty()
+        || !image_errors.is_empty();
+    if deleted == 0 && short == 0 && !any_failure {
         return;
     }
     let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_owned());
     let severity = if short > 0 {
         Severity::Critical
-    } else if failed > 0 || partial > 0 || refused > 0 || cache_failed > 0 || image_failed > 0 {
+    } else if any_failure {
         Severity::Warn
     } else {
         Severity::Info
@@ -2541,29 +2559,9 @@ async fn record(out: &StorageQuotaEnforceOutput) {
     let body = utils::scrub::scrub_line(&format!(
         "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) or root(s) refused{}{}{}.",
         out.freed_bytes / 1_048_576,
-        if refused == 0 {
-            String::new()
-        } else {
-            format!(
-                " ({})",
-                out.refused_bases
-                    .iter()
-                    .chain(&out.refused_roots)
-                    .map(|r| format!("{}: {}", r.path, r.reason))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        },
-        if cache_failed == 0 {
-            String::new()
-        } else {
-            format!("; build cache prune failed ({})", cache_errors.join(", "))
-        },
-        if image_failed == 0 {
-            String::new()
-        } else {
-            format!("; dangling image prune failed ({})", image_errors.join(", "))
-        }
+        suffix_when(&refusals, " "),
+        suffix_when(&cache_errors, "; build cache prune failed "),
+        suffix_when(&image_errors, "; dangling image prune failed "),
     ))
     .into_owned();
     let event = Event::new(

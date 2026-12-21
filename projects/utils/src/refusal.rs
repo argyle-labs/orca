@@ -1,6 +1,13 @@
+#[cfg(feature = "state")]
 #[must_use]
 pub fn detail_enabled() -> bool {
     development_build() && persisted_detail()
+}
+
+#[cfg(not(feature = "state"))]
+#[must_use]
+pub const fn detail_enabled() -> bool {
+    false
 }
 
 /// Debug-profile builds only: a release-mode local dev override or tarball
@@ -13,11 +20,6 @@ pub const fn development_build() -> bool {
 #[cfg(feature = "state")]
 fn persisted_detail() -> bool {
     flag_cache::enabled_at(&detail_flag_path())
-}
-
-#[cfg(not(feature = "state"))]
-fn persisted_detail() -> bool {
-    false
 }
 
 #[cfg(feature = "state")]

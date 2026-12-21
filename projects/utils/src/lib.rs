@@ -14,6 +14,7 @@ pub use roxmltree;
 pub mod hash;
 pub mod home;
 pub mod id;
+pub mod json;
 pub mod json_schema;
 pub mod json_validate;
 pub mod json_wire;

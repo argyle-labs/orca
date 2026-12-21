@@ -17,12 +17,8 @@
 //! plugins contribute. This mirrors the `storage`/`notifications` domain
 //! registries the plugin-loader already drives.
 
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 
@@ -91,9 +87,9 @@ pub fn deregister_backend(name: &str) -> bool {
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,

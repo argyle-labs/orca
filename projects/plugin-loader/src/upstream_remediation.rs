@@ -1,11 +1,12 @@
 use std::sync::Mutex;
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use contract::{
     ACTION_REQUIRED_FIELD, CompletionInput, FollowUpCall, ManualSteps, OrcaError, Remediation,
     ToolCtx,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 
 pub const HOOK_VERB: &str = "upstream_remediation";
 
@@ -22,11 +23,11 @@ pub struct UpstreamAction {
     pub detail: String,
     pub steps: ManualSteps,
     pub strip_args: Vec<String>,
-    pub replace_args: Map<String, Value>,
+    pub replace_args: Map<String, JsonRpcValue>,
     pub retry: bool,
 }
 
-pub fn parse_reply(reply: &Value) -> Option<UpstreamAction> {
+pub fn parse_reply(reply: &JsonRpcValue) -> Option<UpstreamAction> {
     let action = reply.get("action").filter(|a| !a.is_null())?;
     Some(UpstreamAction {
         code: action.get("code")?.as_str()?.to_owned(),
@@ -34,27 +35,30 @@ pub fn parse_reply(reply: &Value) -> Option<UpstreamAction> {
         steps: serde_json::from_value(action.get("steps")?.clone()).ok()?,
         strip_args: action
             .get("stripArgs")
-            .and_then(Value::as_array)
+            .and_then(JsonRpcValue::as_array)
             .map(|a| {
                 a.iter()
-                    .filter_map(Value::as_str)
+                    .filter_map(JsonRpcValue::as_str)
                     .map(str::to_owned)
                     .collect()
             })
             .unwrap_or_default(),
         replace_args: action
             .get("replaceArgs")
-            .and_then(Value::as_object)
+            .and_then(JsonRpcValue::as_object)
             .cloned()
             .unwrap_or_default(),
-        retry: action.get("retry").and_then(Value::as_bool).unwrap_or(true),
+        retry: action
+            .get("retry")
+            .and_then(JsonRpcValue::as_bool)
+            .unwrap_or(true),
     })
 }
 
 pub async fn lookup(
     software: &str,
     up: &spec::surfaces::UpstreamError,
-    args: &Value,
+    args: &JsonRpcValue,
     ctx: &ToolCtx,
 ) -> Option<UpstreamAction> {
     let hook = format!("{software}.{HOOK_VERB}");
@@ -75,7 +79,7 @@ pub async fn lookup(
 
 /// A call asks to start the guest when `start` is set to anything other than
 /// `false` or `0`, at the top level or in `body`.
-fn starts_guest(args: &Value) -> bool {
+fn starts_guest(args: &JsonRpcValue) -> bool {
     [
         args.get("start"),
         args.get("body").and_then(|b| b.get("start")),
@@ -83,7 +87,8 @@ fn starts_guest(args: &Value) -> bool {
     .into_iter()
     .flatten()
     .any(|v| {
-        utils::json_wire::truthy(v) || !(matches!(v, Value::Bool(false)) || v.as_f64() == Some(0.0))
+        utils::json_wire::truthy(v)
+            || !(matches!(v, JsonRpcValue::Bool(false)) || v.as_f64() == Some(0.0))
     })
 }
 
@@ -106,11 +111,11 @@ fn rerun_path_allowed(path: &str) -> bool {
 
 /// The identity settings and routing args a call carries, top level and in
 /// `body`; a rerun must leave every one of them as it was.
-fn pinned(args: &Value) -> Vec<(String, Value)> {
+fn pinned(args: &JsonRpcValue) -> Vec<(String, JsonRpcValue)> {
     let mut out = Vec::new();
     for (prefix, obj) in [
         ("", args.as_object()),
-        ("body.", args.get("body").and_then(Value::as_object)),
+        ("body.", args.get("body").and_then(JsonRpcValue::as_object)),
     ] {
         for (k, v) in obj.into_iter().flatten() {
             if NEVER_STRIPPED.contains(&k.as_str()) || ROUTING_KEYS.contains(&k.as_str()) {
@@ -124,7 +129,7 @@ fn pinned(args: &Value) -> Vec<(String, Value)> {
 /// `args` with the action's strips and replacements applied, or `None` when
 /// the rerun is not allowed or changes nothing.
 #[must_use]
-pub fn rerun_args(args: &Value, action: &UpstreamAction) -> Option<Value> {
+pub fn rerun_args(args: &JsonRpcValue, action: &UpstreamAction) -> Option<JsonRpcValue> {
     let paths: Vec<&String> = action
         .strip_args
         .iter()
@@ -156,7 +161,7 @@ pub fn rerun_args(args: &Value, action: &UpstreamAction) -> Option<Value> {
     (changed > 0 && safe).then_some(out)
 }
 
-fn take_path(v: &mut Value, path: &str) -> Option<Value> {
+fn take_path(v: &mut JsonRpcValue, path: &str) -> Option<JsonRpcValue> {
     match path.split_once('.') {
         Some((head, rest)) => take_path(v.get_mut(head)?, rest),
         None => v.as_object_mut()?.remove(path),
@@ -164,14 +169,14 @@ fn take_path(v: &mut Value, path: &str) -> Option<Value> {
 }
 
 /// Set `path` in `v`, creating intermediate objects.
-pub fn set_path(v: &mut Value, path: &str, value: Value) {
+pub fn set_path(v: &mut JsonRpcValue, path: &str, value: JsonRpcValue) {
     let Some(obj) = v.as_object_mut() else {
         return;
     };
     match path.split_once('.') {
         Some((head, rest)) => set_path(
             obj.entry(head.to_owned())
-                .or_insert_with(|| Value::Object(Map::new())),
+                .or_insert_with(|| JsonRpcValue::Object(Map::new())),
             rest,
             value,
         ),
@@ -182,7 +187,7 @@ pub fn set_path(v: &mut Value, path: &str, value: Value) {
 }
 
 /// Remove every sensitive leaf (any depth, by key) and return its dotted path.
-fn take_sensitive(v: &mut Value, prefix: &str, out: &mut Vec<String>) {
+fn take_sensitive(v: &mut JsonRpcValue, prefix: &str, out: &mut Vec<String>) {
     let Some(obj) = v.as_object_mut() else {
         return;
     };
@@ -202,7 +207,7 @@ fn take_sensitive(v: &mut Value, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
-pub fn with_retry(mut steps: ManualSteps, tool: &str, args: &Value) -> ManualSteps {
+pub fn with_retry(mut steps: ManualSteps, tool: &str, args: &JsonRpcValue) -> ManualSteps {
     let mut kept = args.clone();
     let mut removed = Vec::new();
     take_sensitive(&mut kept, "", &mut removed);
@@ -240,7 +245,7 @@ fn without_retry(mut steps: ManualSteps) -> ManualSteps {
 }
 
 #[must_use]
-pub fn blocked(action: UpstreamAction, tool: &str, args: &Value) -> anyhow::Error {
+pub fn blocked(action: UpstreamAction, tool: &str, args: &JsonRpcValue) -> anyhow::Error {
     let steps = if action.retry {
         with_retry(action.steps, tool, args)
     } else {
@@ -276,7 +281,7 @@ pub fn take_core_follow_up(tool: &str, steps: &ManualSteps) -> bool {
     })
 }
 
-pub fn follow_up(tool: &str, result: &Value, steps: ManualSteps) -> Result<Value> {
+pub fn follow_up(tool: &str, result: &JsonRpcValue, steps: ManualSteps) -> Result<JsonRpcValue> {
     let steps = without_retry(steps);
     if let Ok(mut marks) = CORE_FOLLOW_UPS.lock() {
         marks.push((tool.to_owned(), follow_up_key(&steps)));
@@ -293,7 +298,7 @@ mod tests {
 
     use super::*;
 
-    fn reply(extra: &Value) -> Value {
+    fn reply(extra: &JsonRpcValue) -> JsonRpcValue {
         let mut action = json!({
             "code": "proxmox.permission",
             "detail": "token lacks SDN.Use",

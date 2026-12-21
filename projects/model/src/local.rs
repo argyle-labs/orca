@@ -1,4 +1,6 @@
-#![allow(clippy::disallowed_types)] // local LLM HTTP passthrough — response shape not owned by orca
+use serde_json::json;
+use std::time::Duration;
+use utils::http::Client;
 /// Lightweight local-LLM helper for non-streaming one-shot completions.
 ///
 /// Supports LM Studio (OpenAI-compatible at `/v1/chat/completions`) and
@@ -7,9 +9,7 @@
 /// These functions are used for search reranking and result presentation.
 /// They never fall back to any cloud model — if all local providers are
 /// unreachable or time out, the caller gets `None` and uses raw Rust results.
-use serde_json::{Value, json};
-use std::time::Duration;
-use utils::http::Client;
+use utils::json::UpstreamJson;
 
 /// A local LLM provider endpoint.
 #[derive(Debug, Clone)]
@@ -90,9 +90,9 @@ pub async fn discover_local_llm() -> Option<LocalLlm> {
 
     // 2. Env-var defaults
     let lms_url =
-        std::env::var("LMSTUDIO_URL").unwrap_or_else(|_| "http://localhost:1234".to_owned());
+        utils::env::var("LMSTUDIO_URL").unwrap_or_else(|| "http://localhost:1234".to_owned());
     let ollama_url =
-        std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://localhost:11434".to_owned());
+        utils::env::var("OLLAMA_URL").unwrap_or_else(|| "http://localhost:11434".to_owned());
 
     let (lms, ollama) = tokio::join!(probe_lmstudio(&lms_url), probe_ollama(&ollama_url),);
 
@@ -129,7 +129,7 @@ async fn probe_lmstudio(base_url: &str) -> bool {
         return false;
     };
 
-    let Ok(val) = resp.json::<Value>() else {
+    let Ok(val) = resp.json::<UpstreamJson>() else {
         return false;
     };
     val["data"].as_array().is_some_and(|arr| {
@@ -181,7 +181,7 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
         .await
         .ok()?;
 
-    let val: Value = resp.json().ok()?;
+    let val: UpstreamJson = resp.json().ok()?;
     val["choices"][0]["message"]["content"]
         .as_str()
         .map(String::from)
@@ -195,9 +195,9 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
 pub async fn rerank_results(
     llm: &LocalLlm,
     query: &str,
-    results: &[Value],
+    results: &[UpstreamJson],
     timeout_ms: u64,
-) -> Option<Vec<Value>> {
+) -> Option<Vec<UpstreamJson>> {
     if results.is_empty() {
         return None;
     }
@@ -241,7 +241,7 @@ pub async fn present_text_results(
 }
 
 /// Extract the first JSON array from an LLM response, handling markdown fences.
-fn extract_json_array(text: &str) -> Option<Vec<Value>> {
+fn extract_json_array(text: &str) -> Option<Vec<UpstreamJson>> {
     let text = text.trim();
     let inner = text
         .strip_prefix("```json")

@@ -558,7 +558,7 @@ async fn run_staged(stage: &Stage, input: &[u8], caller_uid: u32) -> Result<Appl
                 .context("let the staged memfd survive exec")?;
             Some(fd)
         }
-        Stage::Dir { .. } => None,
+        Stage::Dir(_) => None,
     };
     let spawned = cmd.spawn().map(|child| GroupKill {
         pgid: child.id().and_then(|p| i32::try_from(p).ok()),
@@ -626,13 +626,13 @@ enum Stage {
     /// A sealed, read-only memfd: no filesystem path an attacker can reach.
     #[cfg(target_os = "linux")]
     Memfd(std::os::fd::OwnedFd),
-    /// A file in a fresh `mkdtemp` dir under the checked staging root,
-    /// removed on drop.
-    Dir {
-        root: TrustStore,
-        dir: PathBuf,
-        path: PathBuf,
-    },
+    Dir(DirStage),
+}
+
+struct DirStage {
+    root: TrustStore,
+    dir: PathBuf,
+    path: PathBuf,
 }
 
 impl Stage {
@@ -641,10 +641,31 @@ impl Stage {
         if let Ok(fd) = sealed_memfd(bytes) {
             return Ok(Self::Memfd(fd));
         }
-        Self::in_dir(root, name, bytes)
+        DirStage::create(root, name, bytes).map(Self::Dir)
     }
 
-    fn in_dir(root: &TrustStore, name: &str, bytes: &[u8]) -> Result<Self> {
+    fn verify(&self) -> Result<()> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Memfd(_) => Ok(()),
+            Self::Dir(staged) => staged.verify(),
+        }
+    }
+
+    fn exec_path(&self) -> PathBuf {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Memfd(fd) => {
+                use std::os::fd::AsRawFd;
+                PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+            }
+            Self::Dir(staged) => staged.path.clone(),
+        }
+    }
+}
+
+impl DirStage {
+    fn create(root: &TrustStore, name: &str, bytes: &[u8]) -> Result<Self> {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         std::fs::DirBuilder::new()
@@ -659,7 +680,7 @@ impl Stage {
             .create(&dir)
             .with_context(|| format!("create a private staging dir in {}", base.display()))?;
         let path = dir.join(name);
-        let staged = Self::Dir {
+        let staged = Self {
             root: root.clone(),
             path: path.clone(),
             dir,
@@ -676,16 +697,9 @@ impl Stage {
         Ok(staged)
     }
 
-    /// Re-checks a directory stage right before exec: the staging chain, the
-    /// per-run dir, and the staged file must still be owned by the root's
-    /// owner with no group/world access.
     fn verify(&self) -> Result<()> {
         use std::os::unix::fs::MetadataExt;
-        let (root, dir, path) = match self {
-            #[cfg(target_os = "linux")]
-            Self::Memfd(_) => return Ok(()),
-            Self::Dir { root, dir, path } => (root, dir, path),
-        };
+        let Self { root, dir, path } = self;
         let base = root.check_dirs()?;
         ensure!(
             dir.parent() == Some(base.as_path()),
@@ -709,28 +723,11 @@ impl Stage {
             &[0o700, 0o500],
         )
     }
-
-    fn exec_path(&self) -> PathBuf {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Memfd(fd) => {
-                use std::os::fd::AsRawFd;
-                PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
-            }
-            Self::Dir { path, .. } => path.clone(),
-        }
-    }
 }
 
-impl Drop for Stage {
+impl Drop for DirStage {
     fn drop(&mut self) {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Memfd(_) => {}
-            Self::Dir { dir, .. } => {
-                std::fs::remove_dir_all(dir).ok();
-            }
-        }
+        std::fs::remove_dir_all(&self.dir).ok();
     }
 }
 
@@ -894,13 +891,9 @@ esac
         use std::os::unix::fs::PermissionsExt;
         let set = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
         let home = tempfile::tempdir().unwrap();
-        let staged = Stage::in_dir(&stage_in(home.path()), "fakeplug", b"x").unwrap();
+        let staged = DirStage::create(&stage_in(home.path()), "fakeplug", b"x").unwrap();
         staged.verify().unwrap();
-        let (root, dir, path) = match &staged {
-            Stage::Dir { root, dir, path } => (root, dir, path),
-            #[cfg(target_os = "linux")]
-            Stage::Memfd(_) => unreachable!(),
-        };
+        let DirStage { root, dir, path } = &staged;
         set(path, 0o755).unwrap();
         assert!(staged.verify().is_err());
         set(path, 0o500).unwrap();
@@ -1288,12 +1281,8 @@ esac
     fn the_staged_copy_is_removed_after_use() {
         let home = tempfile::tempdir().unwrap();
         let root = stage_in(home.path());
-        let staged = Stage::in_dir(&root, "fakeplug", b"x").unwrap();
-        let (dir, path) = match &staged {
-            Stage::Dir { dir, path, .. } => (dir.clone(), path.clone()),
-            #[cfg(target_os = "linux")]
-            Stage::Memfd(_) => unreachable!(),
-        };
+        let staged = DirStage::create(&root, "fakeplug", b"x").unwrap();
+        let (dir, path) = (staged.dir.clone(), staged.path.clone());
         assert!(path.is_file());
         assert!(dir.starts_with(std::fs::canonicalize(home.path()).unwrap()));
         drop(staged);

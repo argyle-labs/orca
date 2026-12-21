@@ -1,21 +1,8 @@
-//! Async subprocess — a core utility exposed through the toolkit.
-//!
-//! Plugins spawn processes through this orca-owned surface and never name the
-//! runtime's process API. tokio is an internal detail; the types here
-//! (`Command`, `Output`, `ExitStatus`) are orca's own, so the executor can be
-//! swapped without touching a plugin. Pairs with [`crate::time`]. See
-//! [[orca-north-star-abstract-system-differences]] and [[plugins-stay-thin]].
-//
-// JSON-RPC request/response lines are a genuinely free-form transport-dynamic
-// boundary — an id is injected and responses are correlated by it, but the
-// message bodies are the peer's own schema, not ours. `serde_json::Value` is the
-// sanctioned escape hatch here, scoped to this seam. See [`Child::request`].
-#![allow(clippy::disallowed_types)]
-
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use utils::json::JsonRpcValue;
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -687,11 +674,11 @@ impl Stdio {
             if n == 0 {
                 bail!("child closed stdout before responding to request id {id}");
             }
-            let resp: serde_json::Value = match serde_json::from_str(buf.trim_end()) {
+            let resp: JsonRpcValue = match serde_json::from_str(buf.trim_end()) {
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            if resp.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
+            if resp.get("id").and_then(JsonRpcValue::as_u64) == Some(id) {
                 return Ok(buf.trim_end().to_owned());
             }
         }
@@ -741,12 +728,12 @@ impl Child {
     /// newline).
     pub async fn request(&self, line: &str, timeout: Duration) -> Result<String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut msg: serde_json::Value =
+        let mut msg: JsonRpcValue =
             serde_json::from_str(line).context("request line is not valid JSON")?;
         let obj = msg
             .as_object_mut()
             .ok_or_else(|| anyhow!("request line is not a JSON object"))?;
-        obj.insert("id".to_owned(), serde_json::Value::from(id));
+        obj.insert("id".to_owned(), JsonRpcValue::from(id));
         let payload = serde_json::to_string(&msg)?;
 
         let fut = async {
@@ -1746,7 +1733,7 @@ mod tests {
             )
             .await
             .expect("request round-trip");
-        let v: serde_json::Value = serde_json::from_str(&resp).expect("parse response");
+        let v: JsonRpcValue = serde_json::from_str(&resp).expect("parse response");
         assert_eq!(
             v.pointer("/id"),
             Some(&serde_json::json!(serde_json::json!(1)))
@@ -1789,12 +1776,12 @@ mod tests {
                     .request(&line, Duration::from_secs(10))
                     .await
                     .expect("request");
-                let v: serde_json::Value = serde_json::from_str(&resp).expect("parse");
+                let v: JsonRpcValue = serde_json::from_str(&resp).expect("parse");
                 // The response must carry the marker we sent AND an id — and the
                 // id the peer echoed must equal the id injected for that marker.
                 (
-                    v.get("marker").and_then(serde_json::Value::as_u64).unwrap(),
-                    v.get("id").and_then(serde_json::Value::as_u64).unwrap(),
+                    v.get("marker").and_then(JsonRpcValue::as_u64).unwrap(),
+                    v.get("id").and_then(JsonRpcValue::as_u64).unwrap(),
                 )
             }));
         }

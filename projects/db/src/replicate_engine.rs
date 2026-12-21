@@ -1,18 +1,12 @@
-// The replication bundle is intentionally heterogeneous JSON: each registered
-// entity has its own typed row schema, and the engine treats the per-entity
-// rows opaquely (typing happens inside the derive-generated merge fn). Mirrors
-// db::replicate::merge_bundle and replicate_wire::ReplicateBundle in mesh.
-#![allow(clippy::disallowed_types)]
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+use utils::json::ReplicaJson;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone)]
@@ -30,9 +24,13 @@ pub trait ReplicationTransport: Send + Sync + 'static {
     async fn list_peers(&self) -> Result<Vec<TransportPeer>>;
     /// Push our local bundle to a peer; returns rows merged remotely. The
     /// transport signs internally before sending.
-    async fn push(&self, peer: &TransportPeer, bundle: &BTreeMap<String, Value>) -> Result<usize>;
+    async fn push(
+        &self,
+        peer: &TransportPeer,
+        bundle: &BTreeMap<String, ReplicaJson>,
+    ) -> Result<usize>;
     /// Fetch and verify a peer's bundle. Engine just merges the result.
-    async fn fetch(&self, peer: &TransportPeer) -> Result<BTreeMap<String, Value>>;
+    async fn fetch(&self, peer: &TransportPeer) -> Result<BTreeMap<String, ReplicaJson>>;
     /// Fetch a peer's per-entity content roots (cheap divergence check).
     /// Returns `entity_name -> hex sha256 of canonical row serialization`.
     async fn fetch_roots(&self, peer: &TransportPeer) -> Result<BTreeMap<String, String>>;
@@ -456,7 +454,7 @@ pub async fn push_now() -> Result<()> {
     Ok(())
 }
 
-pub fn merge_into_local(peer: &str, bundle: BTreeMap<String, Value>) -> Result<usize> {
+pub fn merge_into_local(peer: &str, bundle: BTreeMap<String, ReplicaJson>) -> Result<usize> {
     crate::pool::with_pooled_or_open(|conn| {
         ::replicate::replicate_table::with_merge_peer(peer, || {
             crate::replicate::merge_bundle(conn, bundle)
@@ -482,7 +480,7 @@ mod tests {
     struct FakeInner {
         peers: Vec<TransportPeer>,
         remote_roots: BTreeMap<String, String>,
-        remote_bundle: BTreeMap<String, Value>,
+        remote_bundle: BTreeMap<String, ReplicaJson>,
         failing: Vec<FakeOp>,
         push_log: Vec<String>,
         fetch_roots_calls: usize,
@@ -512,7 +510,7 @@ mod tests {
         async fn push(
             &self,
             peer: &TransportPeer,
-            _bundle: &BTreeMap<String, Value>,
+            _bundle: &BTreeMap<String, ReplicaJson>,
         ) -> Result<usize> {
             let mut g = self.0.lock().unwrap();
             g.push_log.push(peer.hostname.clone());
@@ -523,7 +521,7 @@ mod tests {
             }
             Ok(0)
         }
-        async fn fetch(&self, _peer: &TransportPeer) -> Result<BTreeMap<String, Value>> {
+        async fn fetch(&self, _peer: &TransportPeer) -> Result<BTreeMap<String, ReplicaJson>> {
             let mut g = self.0.lock().unwrap();
             g.fetch_calls += 1;
             if g.failing.contains(&FakeOp::Fetch) {
@@ -573,7 +571,11 @@ mod tests {
             );
             f.list_peers().await
         }
-        async fn push(&self, p: &TransportPeer, b: &BTreeMap<String, Value>) -> Result<usize> {
+        async fn push(
+            &self,
+            p: &TransportPeer,
+            b: &BTreeMap<String, ReplicaJson>,
+        ) -> Result<usize> {
             let f = Arc::clone(
                 current_slot()
                     .lock()
@@ -583,7 +585,7 @@ mod tests {
             );
             f.push(p, b).await
         }
-        async fn fetch(&self, p: &TransportPeer) -> Result<BTreeMap<String, Value>> {
+        async fn fetch(&self, p: &TransportPeer) -> Result<BTreeMap<String, ReplicaJson>> {
             let f = Arc::clone(
                 current_slot()
                     .lock()

@@ -1,8 +1,3 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "plugin wire boundary: tool args, results, and capability payloads cross the subprocess protocol as untyped JSON"
-)]
-
 //! Runtime loader for out-of-process (subprocess) plugins.
 //!
 //! ## What this crate does
@@ -38,12 +33,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::RwLock;
+use utils::json::JsonRpcValue;
 
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use contract::ToolCtx;
-use plugin_toolkit::abi::{BackendDef, SchemaDecl, ToolDef, ToolRole};
+use plugin_toolkit::abi::{BackendDef, SchemaDecl, ToolDef, ToolFlag, ToolRole};
 // `Value` is the JSON dispatch protocol across the type-erased tool boundary —
 // the same opaque layer `dispatch::ErasedTool::run_json` uses. Aliased so the
 // payload type is named once, here, at the designated opaque seam.
@@ -106,9 +102,9 @@ impl Backing {
     fn invoke(
         &self,
         tool: &str,
-        args: sj::Value,
+        args: JsonRpcValue,
         inv: Option<&spec::surfaces::Invocation>,
-    ) -> Result<sj::Value> {
+    ) -> Result<JsonRpcValue> {
         match self {
             Self::Process(proc) => proc.invoke(tool, args, inv),
         }
@@ -120,9 +116,9 @@ impl Backing {
     fn invoke(
         &self,
         _tool: &str,
-        _args: sj::Value,
+        _args: JsonRpcValue,
         _inv: Option<&spec::surfaces::Invocation>,
-    ) -> Result<sj::Value> {
+    ) -> Result<JsonRpcValue> {
         match *self {}
     }
 }
@@ -134,9 +130,9 @@ pub type DomainDeregister = fn(&str);
 pub type BackendInvoke = Arc<
     dyn Fn(
             &str,
-            sj::Value,
+            JsonRpcValue,
             Option<contract::invocation_scope::BackendCall>,
-        ) -> std::result::Result<sj::Value, sj::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync,
 >;
@@ -856,7 +852,7 @@ fn make_backend_invoke(
     reaches: Vec<String>,
     tool_calls: Vec<String>,
 ) -> BackendInvoke {
-    Arc::new(move |op: &str, args: sj::Value, call| {
+    Arc::new(move |op: &str, args: JsonRpcValue, call| {
         let tool = format!("{invoke_prefix}.{op}");
         let inv =
             with_declared_tool_calls(backend_invocation(call.as_ref(), &reaches), &tool_calls);
@@ -1408,19 +1404,19 @@ fn evict_surfaces(software: &str) {
 struct SurfaceTool {
     name: String,
     description: String,
-    input_schema: sj::Value,
+    input_schema: JsonRpcValue,
     policy: dispatch::tool_roles::PluginToolPolicy,
 }
 
-fn add_endpoint_arg(input: &mut sj::Value) {
+fn add_endpoint_arg(input: &mut JsonRpcValue) {
     let Some(schema) = input.as_object_mut() else {
         return;
     };
     let properties = schema
         .entry("properties")
-        .or_insert_with(|| sj::Value::Object(sj::Map::new()));
+        .or_insert_with(|| JsonRpcValue::Object(sj::Map::new()));
     if properties.is_null() {
-        *properties = sj::Value::Object(sj::Map::new());
+        *properties = JsonRpcValue::Object(sj::Map::new());
     }
     if let Some(properties) = properties.as_object_mut() {
         properties.insert(
@@ -1428,8 +1424,11 @@ fn add_endpoint_arg(input: &mut sj::Value) {
             sj::json!({"type": "string"}),
         );
     }
-    if let Some(required) = schema.get_mut("required").and_then(sj::Value::as_array_mut) {
-        required.push(sj::Value::String(spec::surfaces::ENDPOINT_ARG.into()));
+    if let Some(required) = schema
+        .get_mut("required")
+        .and_then(JsonRpcValue::as_array_mut)
+    {
+        required.push(JsonRpcValue::String(spec::surfaces::ENDPOINT_ARG.into()));
     }
 }
 
@@ -1481,9 +1480,13 @@ fn register_surfaces(software: &str, surfaces: &[openapi::surface::ApiSurface]) 
 }
 
 fn check_remote_admin(software: &str, tools: &HashMap<String, ToolDef>) -> Result<()> {
-    for d in tools.values().filter(|d| d.remote_admin) {
+    for d in tools.values().filter(|d| d.has(ToolFlag::RemoteAdmin)) {
         let read_role = d.role <= ToolRole::Read;
-        if !read_role || d.data_mutation || d.execute_gated || d.dry_run_aware {
+        if !read_role
+            || d.has(ToolFlag::DataMutation)
+            || d.has(ToolFlag::ExecuteGated)
+            || d.has(ToolFlag::DryRunAware)
+        {
             bail!(
                 "plugin '{software}' tool '{}' is marked remote_admin but mutates or needs a role \
                  above read",
@@ -1502,8 +1505,8 @@ fn tool_policies(
     defs.sort_by(|a, b| a.name.cmp(&b.name));
     defs.into_iter()
         .map(|d| {
-            if d.role == ToolRole::Any && !d.execute_gated {
-                if d.data_mutation {
+            if d.role == ToolRole::Any && !d.has(ToolFlag::ExecuteGated) {
+                if d.has(ToolFlag::DataMutation) {
                     bail!(
                         "plugin '{software}' tool '{}' has role 'any' and opts out of the \
                          execute gate, but declares a data mutation",
@@ -1519,12 +1522,12 @@ fn tool_policies(
                 }
             }
             let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(d.role)
-                .execute_gated(d.execute_gated)
-                .data_mutation(d.data_mutation)
-                .local_only(d.local_only)
-                .tool_callable(d.tool_callable)
-                .remote_admin(d.remote_admin)
-                .dry_run_aware(d.dry_run_aware);
+                .execute_gated(d.has(ToolFlag::ExecuteGated))
+                .data_mutation(d.has(ToolFlag::DataMutation))
+                .local_only(d.has(ToolFlag::LocalOnly))
+                .tool_callable(d.has(ToolFlag::ToolCallable))
+                .remote_admin(d.has(ToolFlag::RemoteAdmin))
+                .dry_run_aware(d.has(ToolFlag::DryRunAware));
             Ok((d.name.clone(), policy))
         })
         .collect()
@@ -1545,7 +1548,7 @@ fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>, derived:
             d.name.clone(),
             d.description.clone(),
             schema,
-            sensitivity(d.data_mutation),
+            sensitivity(d.has(ToolFlag::DataMutation)),
             Some(d.id.clone()),
         )
     });
@@ -1577,7 +1580,7 @@ fn wire_caller(c: &contract::CallerIdentity) -> plugin_proto::VerifiedCaller {
 }
 
 #[must_use]
-pub fn loaded_tool_defs() -> Vec<sj::Value> {
+pub fn loaded_tool_defs() -> Vec<JsonRpcValue> {
     let reg = registry()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1855,7 +1858,11 @@ pub(crate) fn refuse_reentry(ctx: &ToolCtx, software: &str, name: &str) -> Resul
     Ok(())
 }
 
-fn plan_with_reaches(result: Result<sj::Value>, name: &str, dry_run: bool) -> Result<sj::Value> {
+fn plan_with_reaches(
+    result: Result<JsonRpcValue>,
+    name: &str,
+    dry_run: bool,
+) -> Result<JsonRpcValue> {
     let mut value = result?;
     if dry_run && dispatch::tool_roles::plugin_dry_run_aware(name) {
         value = dispatch::require_dry_run_marked(name, value)?;
@@ -1870,14 +1877,14 @@ fn plan_with_reaches(result: Result<sj::Value>, name: &str, dry_run: bool) -> Re
     Ok(value)
 }
 
-fn dry_run_args(args: &sj::Value) -> bool {
-    args.get(contract::plan::DRY_RUN_FIELD) == Some(&sj::Value::Bool(true))
+fn dry_run_args(args: &JsonRpcValue) -> bool {
+    args.get(contract::plan::DRY_RUN_FIELD) == Some(&JsonRpcValue::Bool(true))
 }
 
 fn invocation_for(
     ctx: &ToolCtx,
     name: &str,
-    args: &sj::Value,
+    args: &JsonRpcValue,
 ) -> Option<spec::surfaces::Invocation> {
     Some(
         spec::surfaces::Invocation::from_ctx(ctx)
@@ -1895,9 +1902,9 @@ fn invocation_for(
 async fn execute_surface(
     software: &str,
     name: &str,
-    args: sj::Value,
+    args: JsonRpcValue,
     ctx: &ToolCtx,
-) -> Result<sj::Value> {
+) -> Result<JsonRpcValue> {
     let invocation = spec::surfaces::Invocation::from_ctx(ctx)?;
     let err = match spec::surfaces::execute(software, name, args.clone(), &invocation).await {
         Ok(outcome) => return surface_value(outcome),
@@ -1916,7 +1923,7 @@ async fn execute_surface(
     Err(upstream_remediation::blocked(action, name, &args))
 }
 
-fn surface_value(outcome: spec::surfaces::Outcome) -> Result<sj::Value> {
+fn surface_value(outcome: spec::surfaces::Outcome) -> Result<JsonRpcValue> {
     match outcome {
         spec::surfaces::Outcome::Response(value) => Ok(value),
         spec::surfaces::Outcome::Plan(plan) => Ok(sj::to_value(plan)?),
@@ -1930,10 +1937,10 @@ fn surface_value(outcome: spec::surfaces::Outcome) -> Result<sj::Value> {
 /// [`contract::ErrorKind`] it reported, so a refusal like invalid args reaches
 /// REST as its own status rather than a 500.
 fn parse_invoke_result(
-    result: Result<sj::Value>,
+    result: Result<JsonRpcValue>,
     name: &str,
     _software: &str,
-) -> Result<sj::Value> {
+) -> Result<JsonRpcValue> {
     result.map_err(|e| {
         #[cfg(unix)]
         let e = match e.downcast::<supervisor::ToolFailed>() {
@@ -1955,7 +1962,7 @@ fn parse_invoke_result(
     })
 }
 
-pub async fn dispatch(name: &str, args: sj::Value, ctx: &ToolCtx) -> Result<sj::Value> {
+pub async fn dispatch(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<JsonRpcValue> {
     if let Some(software) = surface_owner(name) {
         return execute_surface(&software, name, args, ctx).await;
     }
@@ -1974,7 +1981,11 @@ pub async fn dispatch(name: &str, args: sj::Value, ctx: &ToolCtx) -> Result<sj::
 }
 
 #[must_use]
-pub fn invoke_plugin(name: &str, args: &sj::Value, ctx: &ToolCtx) -> Option<Result<sj::Value>> {
+pub fn invoke_plugin(
+    name: &str,
+    args: &JsonRpcValue,
+    ctx: &ToolCtx,
+) -> Option<Result<JsonRpcValue>> {
     if let Some(software) = surface_owner(name) {
         return Some(utils::reactor::block_on(execute_surface(
             &software,
@@ -2041,7 +2052,7 @@ pub(crate) fn wait_until(mut done: impl FnMut() -> bool) {
 }
 
 #[cfg(test)]
-fn test_tool_def(name: &str, overrides: &sj::Value) -> ToolDef {
+fn test_tool_def(name: &str, overrides: &JsonRpcValue) -> ToolDef {
     let mut def = sj::json!({
         "id": format!("{name}-id"),
         "name": name,
@@ -2049,19 +2060,30 @@ fn test_tool_def(name: &str, overrides: &sj::Value) -> ToolDef {
         "input_schema": { "type": "object" },
         "output_schema": { "type": "object" },
         "role": "admin",
-        "execute_gated": false,
         "risk": "medium",
-        "dry_run_aware": false,
-        "data_mutation": false,
-        "local_only": false,
+        "flags": [],
         "reaches": [],
         "tool_calls": [],
-        "tool_callable": false,
-        "remote_admin": false,
     });
-    def.as_object_mut()
-        .unwrap()
-        .extend(overrides.as_object().unwrap().clone());
+    let flag_names = [
+        "execute_gated",
+        "dry_run_aware",
+        "data_mutation",
+        "local_only",
+        "tool_callable",
+        "remote_admin",
+    ];
+    let mut flags = Vec::new();
+    for (key, value) in overrides.as_object().unwrap() {
+        if flag_names.contains(&key.as_str()) {
+            if value.as_bool().unwrap() {
+                flags.push(JsonRpcValue::from(key.as_str()));
+            }
+        } else {
+            def[key] = value.clone();
+        }
+    }
+    def["flags"] = JsonRpcValue::Array(flags);
     sj::from_value(def).unwrap()
 }
 
@@ -2449,7 +2471,7 @@ mod surface_tests {
         };
         let v1 = surface_json("main", "evictp");
         load_surfaces("evictp", &[surface_ref("main", &v1)], |_| Ok(v1.clone())).unwrap();
-        let mut v2 = sj::from_str::<sj::Value>(&v1).unwrap();
+        let mut v2 = sj::from_str::<JsonRpcValue>(&v1).unwrap();
         v2["ops"][0]["path"] = sj::json!("/y");
         let v2 = v2.to_string();
         load_surfaces("evictp", &[surface_ref("main", &v2)], |_| Ok(v2.clone())).unwrap();
@@ -2539,7 +2561,7 @@ mod extra_domain_tests {
 
     #[test]
     fn a_mutating_tool_marked_remote_admin_is_refused_at_install() {
-        let def = |mut extra: sj::Value| -> ToolDef {
+        let def = |mut extra: JsonRpcValue| -> ToolDef {
             extra["remote_admin"] = sj::json!(true);
             test_tool_def("policyprobe.thing", &extra)
         };
@@ -2598,7 +2620,7 @@ mod extra_domain_tests {
         // domain_register now resolves the injected constructor.
         let ctor = domain_register(domain).expect("injected domain resolves");
         let invoke: BackendInvoke =
-            Arc::new(|_op: &str, _args: sj::Value, _call| Ok(sj::json!({})));
+            Arc::new(|_op: &str, _args: JsonRpcValue, _call| Ok(sj::json!({})));
         let def = BackendDef {
             domain: domain.to_owned(),
             ..Default::default()
@@ -2620,7 +2642,7 @@ mod loader_tests {
     /// to drive backend registration (which only *constructs* the thunk — it runs
     /// lazily on invoke).
     fn noop_invoke() -> BackendInvoke {
-        Arc::new(|_op: &str, _args: sj::Value, _call| Ok(sj::json!({})))
+        Arc::new(|_op: &str, _args: JsonRpcValue, _call| Ok(sj::json!({})))
     }
 
     const BUILTIN_DOMAINS: &[&str] = BUILTIN_BACKEND_DOMAINS;
@@ -3301,7 +3323,7 @@ mod loader_tests {
         let name = "loader-notify-ok";
         let invoke: BackendInvoke = {
             let n = name.to_owned();
-            Arc::new(move |op: &str, _args: sj::Value, _call| {
+            Arc::new(move |op: &str, _args: JsonRpcValue, _call| {
                 assert_eq!(op, "emit", "notify backend proxies the emit op");
                 Ok(sj::json!({ "backend": n, "id": "msg-42" }))
             })
@@ -3333,8 +3355,8 @@ mod loader_tests {
     async fn notify_backend_thunk_surfaces_error() {
         use plugin_toolkit::notify::{self, Event, EventClass, Severity};
         let name = "loader-notify-err";
-        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: sj::Value, _call| {
-            Err(sj::Value::String("emit-exploded".into()))
+        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: JsonRpcValue, _call| {
+            Err(JsonRpcValue::String("emit-exploded".into()))
         });
         let def = BackendDef {
             domain: "notifications".to_owned(),
@@ -3363,7 +3385,7 @@ mod loader_tests {
     async fn storage_backend_thunk_routes_success() {
         use plugin_toolkit::storage;
         let name = "loader-storage-ok";
-        let invoke: BackendInvoke = Arc::new(|op: &str, _args: sj::Value, _call| {
+        let invoke: BackendInvoke = Arc::new(|op: &str, _args: JsonRpcValue, _call| {
             assert_eq!(op, "list_shares");
             // list_shares decodes into Vec<Share>; an empty list is valid.
             Ok(sj::json!([]))
@@ -3394,8 +3416,8 @@ mod loader_tests {
     async fn storage_backend_thunk_surfaces_error() {
         use plugin_toolkit::storage;
         let name = "loader-storage-err";
-        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: sj::Value, _call| {
-            Err(sj::Value::String("disk-gone".into()))
+        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: JsonRpcValue, _call| {
+            Err(JsonRpcValue::String("disk-gone".into()))
         });
         let def = BackendDef {
             domain: "storage".to_owned(),
@@ -3424,7 +3446,7 @@ mod loader_tests {
     #[tokio::test]
     async fn secrets_backend_resolves_through_loader_entry() {
         let kind = "loader-secrets-ok";
-        let invoke: BackendInvoke = Arc::new(|op: &str, args: sj::Value, _call| {
+        let invoke: BackendInvoke = Arc::new(|op: &str, args: JsonRpcValue, _call| {
             assert_eq!(op, "resolve");
             assert_eq!(args["ref_path"], sj::json!("op://vault/item"));
             Ok(sj::json!("resolved-secret"))
@@ -3453,8 +3475,8 @@ mod loader_tests {
     #[tokio::test]
     async fn secrets_backend_surfaces_invoke_error() {
         let kind = "loader-secrets-err";
-        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: sj::Value, _call| {
-            Err(sj::Value::String("vault-locked".into()))
+        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: JsonRpcValue, _call| {
+            Err(JsonRpcValue::String("vault-locked".into()))
         });
         let def = BackendDef {
             domain: "secrets_backend".to_owned(),
@@ -3484,7 +3506,7 @@ mod loader_tests {
         use plugin_toolkit::service::Routes;
         use plugin_toolkit::service::{self};
         let name = "loader-service-ok";
-        let invoke: BackendInvoke = Arc::new(|op: &str, _args: sj::Value, _call| {
+        let invoke: BackendInvoke = Arc::new(|op: &str, _args: JsonRpcValue, _call| {
             assert_eq!(op, "status");
             Ok(sj::json!({ "healthy": true, "detail": "all-green" }))
         });
@@ -3522,8 +3544,8 @@ mod loader_tests {
         use plugin_toolkit::service::Routes;
         use plugin_toolkit::service::{self};
         let name = "loader-service-err";
-        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: sj::Value, _call| {
-            Err(sj::Value::String("svc-down".into()))
+        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: JsonRpcValue, _call| {
+            Err(JsonRpcValue::String("svc-down".into()))
         });
         let def = BackendDef {
             domain: "service".to_owned(),
@@ -3605,8 +3627,8 @@ mod loader_tests {
         register_method(Arc::new(StubMethod));
 
         let name = "loader-service-backup-fallback";
-        let invoke: BackendInvoke = Arc::new(|op: &str, _args: sj::Value, _call| {
-            Err(sj::Value::String(format!("`{op}` not yet implemented")))
+        let invoke: BackendInvoke = Arc::new(|op: &str, _args: JsonRpcValue, _call| {
+            Err(JsonRpcValue::String(format!("`{op}` not yet implemented")))
         });
         let def = BackendDef {
             domain: "service".to_owned(),
@@ -3630,18 +3652,10 @@ mod loader_tests {
         service::deregister_backend(name);
     }
 
-    /// Driving a registered deploy-target backend through `DeployTarget::stop`
-    /// runs the loader's deploy-target bridge thunk end to end: encode args →
-    /// invoke → decode the `DeployOutcome` result string.
-    #[tokio::test]
-    async fn deploy_target_backend_thunk_routes_success() {
-        use plugin_toolkit::deploy_target::{self, Runtime, TargetId, TargetKind};
-        let host = "loader-deploy-ok";
-        let invoke: BackendInvoke = Arc::new(|op: &str, args: sj::Value, _call| {
-            assert_eq!(op, "stop");
-            assert_eq!(args["workload"], sj::json!("ct-100"));
-            Ok(sj::json!({ "workload": "ct-100", "state": "stopped" }))
-        });
+    fn register_docker_cli_target(
+        host: &str,
+        invoke: BackendInvoke,
+    ) -> Arc<dyn plugin_toolkit::deploy_target::DeployTarget> {
         let def = BackendDef {
             domain: "deploy_target".to_owned(),
             name: host.to_owned(),
@@ -3651,13 +3665,27 @@ mod loader_tests {
             ..Default::default()
         };
         register_deploy_target_backend(&def, invoke).expect("deploy-target register");
+        plugin_toolkit::deploy_target::target_by_triple(&docker_cli_id(host))
+            .expect("target is registered")
+    }
 
-        let id = TargetId {
+    fn docker_cli_id(host: &str) -> plugin_toolkit::deploy_target::TargetId {
+        plugin_toolkit::deploy_target::TargetId {
             host: host.to_owned(),
-            runtime: Runtime::Docker,
-            kind: TargetKind::Cli,
-        };
-        let target = deploy_target::target_by_triple(&id).expect("target is registered");
+            runtime: plugin_toolkit::deploy_target::Runtime::Docker,
+            kind: plugin_toolkit::deploy_target::TargetKind::Cli,
+        }
+    }
+
+    #[tokio::test]
+    async fn deploy_target_backend_thunk_routes_success() {
+        let host = "loader-deploy-ok";
+        let invoke: BackendInvoke = Arc::new(|op: &str, args: JsonRpcValue, _call| {
+            assert_eq!(op, "stop");
+            assert_eq!(args["workload"], sj::json!("ct-100"));
+            Ok(sj::json!({ "workload": "ct-100", "state": "stopped" }))
+        });
+        let target = register_docker_cli_target(host, invoke);
         let outcome = target
             .stop("ct-100")
             .await
@@ -3667,7 +3695,7 @@ mod loader_tests {
 
         domain_deregister("deploy_target", host);
         assert!(
-            deploy_target::target_by_triple(&id).is_none(),
+            plugin_toolkit::deploy_target::target_by_triple(&docker_cli_id(host)).is_none(),
             "deregister_host removed it"
         );
     }
@@ -3680,7 +3708,7 @@ mod loader_tests {
                 contract::swr::Swr::new(std::time::Duration::from_mins(1)).listing_containers()
             });
         let host = "loader-deploy-expire";
-        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: sj::Value, _call| {
+        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: JsonRpcValue, _call| {
             Ok(sj::json!({ "workload": "w", "exists": false, "state": "absent" }))
         });
         let def = BackendDef {
@@ -3715,27 +3743,11 @@ mod loader_tests {
     /// the `BackendInvoke` surfaces as a `DeployError` carrying the message.
     #[tokio::test]
     async fn deploy_target_backend_thunk_surfaces_error() {
-        use plugin_toolkit::deploy_target::{self, Runtime, TargetId, TargetKind};
         let host = "loader-deploy-err";
-        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: sj::Value, _call| {
-            Err(sj::Value::String("node-offline".into()))
+        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: JsonRpcValue, _call| {
+            Err(JsonRpcValue::String("node-offline".into()))
         });
-        let def = BackendDef {
-            domain: "deploy_target".to_owned(),
-            name: host.to_owned(),
-            runtime: "docker".to_owned(),
-            kind: "cli".to_owned(),
-            invoke_prefix: host.to_owned(),
-            ..Default::default()
-        };
-        register_deploy_target_backend(&def, invoke).expect("deploy-target register");
-
-        let id = TargetId {
-            host: host.to_owned(),
-            runtime: Runtime::Docker,
-            kind: TargetKind::Cli,
-        };
-        let target = deploy_target::target_by_triple(&id).expect("target is registered");
+        let target = register_docker_cli_target(host, invoke);
         let err = target
             .stop("ct-1")
             .await
@@ -3777,15 +3789,10 @@ mod loader_tests {
             input_schema: sj::json!({ "type": "object" }),
             output_schema: sj::json!({ "type": "object" }),
             role: ToolRole::Admin,
-            execute_gated: false,
             risk: "medium".into(),
-            dry_run_aware: false,
-            data_mutation: false,
-            local_only: false,
+            flags: Vec::new(),
             reaches: Vec::new(),
             tool_calls: Vec::new(),
-            tool_callable: false,
-            remote_admin: false,
         }
     }
 
@@ -3797,8 +3804,7 @@ mod loader_tests {
             version: "9.9.9".into(),
             manifest: vec![
                 plugin_proto::ToolDef {
-                    data_mutation: true,
-                    local_only: true,
+                    flags: vec![ToolFlag::DataMutation, ToolFlag::LocalOnly],
                     ..fake_tool_def(
                         "019a5c1e-7b3a-7c4d-8e2f-0123456789ab",
                         "loaderfakeplugin.ping",
@@ -3820,7 +3826,7 @@ mod loader_tests {
                 })
                 .expect("backend def serializes"),
             ],
-            schema: sj::Value::Null,
+            schema: JsonRpcValue::Null,
             api_surfaces: Vec::new(),
             inventory_count: 2,
         }
@@ -3835,9 +3841,9 @@ mod loader_tests {
     #[cfg(unix)]
     fn serve_fake_tool<S: std::io::Read + std::io::Write>(
         tool: &str,
-        args: sj::Value,
+        args: JsonRpcValue,
         caps: &mut plugin_proto::session::Caps<'_, S>,
-    ) -> std::result::Result<sj::Value, String> {
+    ) -> std::result::Result<JsonRpcValue, String> {
         match tool {
             "loaderfakeplugin.ping" => Ok(args),
             "loaderfakeplugin.fetch" => caps.call("http.request", args),

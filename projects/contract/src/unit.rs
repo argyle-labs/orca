@@ -12,12 +12,9 @@
 //! trait methods are hand-desugared to [`BoxFuture`] (no `async_trait` macro).
 //! Everything on the surface is fully typed — no opaque `serde_json::Value`.
 
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
+use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use schemars::{JsonSchema, Schema};
@@ -1036,9 +1033,9 @@ pub async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutco
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -1152,30 +1149,27 @@ const fn changes_units(args: &VerbArgs) -> bool {
 pub async fn dispatch_op(
     provider: &dyn UnitProvider,
     op: &str,
-    args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
-    fn enc<T: Serialize>(v: &T) -> std::result::Result<serde_json::Value, serde_json::Value> {
-        serde_json::to_value(v).map_err(|e| err(e.to_string()))
+    args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
+    fn enc<T: Serialize>(v: &T) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
+        encode_reply(&v)
     }
     match op {
         DECLARATIONS_OP => enc(&provider.declarations()),
         UNITS_OP => {
-            let units = provider.units().await.map_err(|e| err(format!("{e:#}")))?;
+            let units = provider.units().await.map_err(op_failed)?;
             enc(&units)
         }
         INVOKE_OP => {
             let call: InvokeCall = serde_json::from_value(args)
-                .map_err(|e| err(format!("decode invoke args: {e}")))?;
+                .map_err(|e| op_error(format!("decode invoke args: {e}")))?;
             let outcome = provider
                 .invoke(call.args)
                 .await
                 .map_err(|e| crate::invoke_error_value(&e))?;
             enc(&outcome)
         }
-        other => Err(err(format!("unknown unit op: {other}"))),
+        other => Err(op_error(format!("unknown unit op: {other}"))),
     }
 }
 
@@ -1193,7 +1187,7 @@ mod tests {
             LazyLock::new(|| Swr::new(Duration::from_mins(1)).listing_containers());
         let provider = FfiUnitProvider {
             name: "swr-unit".to_owned(),
-            invoke: Arc::new(|_, _, _| Err(serde_json::Value::Null)),
+            invoke: Arc::new(|_, _, _| Err(JsonRpcValue::Null)),
             declarations: Vec::new(),
         };
         LISTING.refresh("unit-delete", || async { Ok(1) }).await;
@@ -1328,7 +1322,7 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     fn fake_thunk() -> InvokeThunk {
-        Arc::new(|op: &str, args: serde_json::Value, _call| match op {
+        Arc::new(|op: &str, args: JsonRpcValue, _call| match op {
             DECLARATIONS_OP => Ok(serde_json::to_value(vec![KindDeclaration {
                 kind: "vm".into(),
                 backup_spec: None,
@@ -1390,7 +1384,7 @@ mod tests {
                 };
                 Ok(serde_json::to_value(out).unwrap())
             }
-            other => Err(serde_json::Value::String(format!("unexpected op {other}"))),
+            other => Err(JsonRpcValue::String(format!("unexpected op {other}"))),
         })
     }
 
@@ -2931,10 +2925,10 @@ mod tests {
         // declarations op errors → provider registers with empty declarations;
         // units op errors → surfaced; invoke returns a non-outcome → decode error.
         let thunk: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
-            DECLARATIONS_OP => Err(serde_json::Value::String("no decls".into())),
-            UNITS_OP => Err(serde_json::Value::String("units exploded".into())),
-            INVOKE_OP => Ok(serde_json::Value::String("not an outcome".into())),
-            other => Err(serde_json::Value::String(format!("op {other}"))),
+            DECLARATIONS_OP => Err(JsonRpcValue::String("no decls".into())),
+            UNITS_OP => Err(JsonRpcValue::String("units exploded".into())),
+            INVOKE_OP => Ok(JsonRpcValue::String("not an outcome".into())),
+            other => Err(JsonRpcValue::String(format!("op {other}"))),
         });
         register_from_def("ffi-err".into(), thunk).unwrap();
         let p = providers()
@@ -2963,9 +2957,9 @@ mod tests {
     async fn ffi_provider_surfaces_bad_units_json_and_invoke_error() {
         let thunk: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
             DECLARATIONS_OP => Ok(serde_json::to_value(Vec::<KindDeclaration>::new()).unwrap()),
-            UNITS_OP => Ok(serde_json::Value::String("not units".into())),
-            INVOKE_OP => Err(serde_json::Value::String("invoke exploded".into())),
-            other => Err(serde_json::Value::String(format!("op {other}"))),
+            UNITS_OP => Ok(JsonRpcValue::String("not units".into())),
+            INVOKE_OP => Err(JsonRpcValue::String("invoke exploded".into())),
+            other => Err(JsonRpcValue::String(format!("op {other}"))),
         });
         register_from_def("ffi-err2".into(), thunk).unwrap();
         let p = providers()

@@ -201,6 +201,7 @@ mod tests {
     use super::*;
     use crate::{CallerIdentity, PeerRef, RemoteExec};
     use std::sync::Mutex;
+    use utils::json::JsonRpcValue;
 
     struct Roster {
         peers: Vec<PeerRef>,
@@ -214,19 +215,18 @@ mod tests {
         async fn peers(&self) -> anyhow::Result<Vec<PeerRef>> {
             Ok(self.peers.clone())
         }
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             peer: &str,
             _tool: &str,
-            _args: serde_json::Value,
+            _args: JsonRpcValue,
             _origin: crate::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> anyhow::Result<JsonRpcValue> {
             self.dialed.lock().unwrap().push(peer.to_owned());
             if self.fail.as_deref() == Some(peer) {
                 anyhow::bail!("unreachable");
             }
-            Ok(serde_json::Value::Null)
+            Ok(JsonRpcValue::Null)
         }
     }
 
@@ -300,7 +300,7 @@ mod tests {
             svc.exec(
                 &id,
                 "t",
-                serde_json::Value::Null,
+                JsonRpcValue::Null,
                 crate::RemoteCallOrigin {
                     caller: None,
                     correlation_id: None,
@@ -333,7 +333,7 @@ mod tests {
             svc.exec(
                 &id,
                 "t",
-                serde_json::Value::Null,
+                JsonRpcValue::Null,
                 crate::RemoteCallOrigin {
                     caller: None,
                     correlation_id: None,
@@ -356,20 +356,19 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RemoteExec for Recording {
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
             _tool: &str,
-            _args: serde_json::Value,
+            _args: JsonRpcValue,
             origin: crate::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> anyhow::Result<JsonRpcValue> {
             let crate::RemoteCallOrigin {
                 caller,
                 correlation_id: _correlation_id,
             } = origin;
             self.0.lock().unwrap().push(caller.map(|c| c.username));
-            Ok(serde_json::Value::Null)
+            Ok(JsonRpcValue::Null)
         }
     }
 
@@ -448,15 +447,14 @@ mod tests {
         async fn peers(&self) -> anyhow::Result<Vec<PeerRef>> {
             anyhow::bail!("peer table unreadable")
         }
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
             _tool: &str,
-            _args: serde_json::Value,
+            _args: JsonRpcValue,
             _origin: crate::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
-            Ok(serde_json::Value::Null)
+        ) -> anyhow::Result<JsonRpcValue> {
+            Ok(JsonRpcValue::Null)
         }
     }
 

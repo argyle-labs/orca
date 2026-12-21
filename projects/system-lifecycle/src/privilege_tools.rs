@@ -292,13 +292,9 @@ fn sudoers_finding(check: crate::sysadmin::SudoersCheck) -> PrivilegeFinding {
     }
 }
 
-/// Audit a filesystem root. Split out from the tool fn so tests can drive it
-/// against a fixture tree.
-#[must_use]
-pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
+fn collect_rules(root: &Path) -> (Vec<PrivilegeRule>, Vec<String>) {
     let mut rules: Vec<PrivilegeRule> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
-
     for path in candidate_files(root) {
         if !path.exists() {
             continue;
@@ -328,48 +324,44 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
             }
         }
     }
+    (rules, unreadable)
+}
 
-    let mut findings: Vec<PrivilegeFinding> = Vec::new();
+fn dangling_target_findings(root: &Path, rules: &[PrivilegeRule]) -> Vec<PrivilegeFinding> {
+    rules
+        .iter()
+        .flat_map(|r| r.commands.iter().map(move |cmd| (r, cmd)))
+        .filter(|(_, cmd)| is_dangling(root, cmd))
+        .map(|(r, cmd)| PrivilegeFinding {
+            kind: "dangling_target".into(),
+            severity: if r.nopasswd { "high" } else { "medium" }.into(),
+            principal: r.principal.clone(),
+            source: Some(r.source.clone()),
+            line: Some(r.line),
+            detail: format!(
+                "grants {} on `{}`, which does not exist — anything able to create \
+                 that path gains this privilege",
+                if r.nopasswd {
+                    "passwordless root"
+                } else {
+                    "root"
+                },
+                cmd
+            ),
+        })
+        .collect()
+}
 
-    // 1. Dangling targets — a NOPASSWD rule on a path that does not exist is a
-    //    standing escalation for anyone who can create it.
-    for r in &rules {
-        for cmd in &r.commands {
-            if is_dangling(root, cmd) {
-                findings.push(PrivilegeFinding {
-                    kind: "dangling_target".into(),
-                    severity: if r.nopasswd { "high" } else { "medium" }.into(),
-                    principal: r.principal.clone(),
-                    source: Some(r.source.clone()),
-                    line: Some(r.line),
-                    detail: format!(
-                        "grants {} on `{}`, which does not exist — anything able to create \
-                         that path gains this privilege",
-                        if r.nopasswd {
-                            "passwordless root"
-                        } else {
-                            "root"
-                        },
-                        cmd
-                    ),
-                });
-            }
-        }
-    }
-
-    // 2. Sole grants — removing the only rule for a principal that has no group
-    //    grant locks them out. This is the lockout tripwire.
+fn sole_grant_findings(rules: &[PrivilegeRule]) -> Vec<PrivilegeFinding> {
     let mut per_principal: BTreeMap<&str, Vec<&PrivilegeRule>> = BTreeMap::new();
-    for r in &rules {
+    for r in rules {
         per_principal
             .entry(r.principal.as_str())
             .or_default()
             .push(r);
     }
-    let has_group_rule = rules.iter().any(|r| r.is_group);
+    let mut findings = Vec::new();
     for (principal, prules) in &per_principal {
-        // `root` is privileged by definition — a "removing this locks them out"
-        // finding for root is pure noise, so it is never a sole-grant subject.
         if *principal == "root" {
             continue;
         }
@@ -390,22 +382,31 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
             });
         }
     }
+    findings
+}
 
-    // 3. Unrestricted passwordless root, and 4. whether any group grant exists at
-    //    all (its absence is why sole grants are so load-bearing here).
-    for r in &rules {
-        if r.nopasswd && r.commands.iter().any(|c| c == "ALL") {
-            findings.push(PrivilegeFinding {
-                kind: "nopasswd_all".into(),
-                severity: "info".into(),
-                principal: r.principal.clone(),
-                source: Some(r.source.clone()),
-                line: Some(r.line),
-                detail: format!("`{}` has unrestricted passwordless root", r.principal),
-            });
-        }
-    }
-    if !has_group_rule && !rules.is_empty() {
+fn nopasswd_all_findings(rules: &[PrivilegeRule]) -> Vec<PrivilegeFinding> {
+    rules
+        .iter()
+        .filter(|r| r.nopasswd && r.commands.iter().any(|c| c == "ALL"))
+        .map(|r| PrivilegeFinding {
+            kind: "nopasswd_all".into(),
+            severity: "info".into(),
+            principal: r.principal.clone(),
+            source: Some(r.source.clone()),
+            line: Some(r.line),
+            detail: format!("`{}` has unrestricted passwordless root", r.principal),
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
+    let (rules, unreadable) = collect_rules(root);
+    let mut findings = dangling_target_findings(root, &rules);
+    findings.extend(sole_grant_findings(&rules));
+    findings.extend(nopasswd_all_findings(&rules));
+    if !rules.is_empty() && !rules.iter().any(|r| r.is_group) {
         findings.push(PrivilegeFinding {
             kind: "no_group_grant".into(),
             severity: "info".into(),
@@ -417,7 +418,6 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
                 .into(),
         });
     }
-
     findings.sort_by_key(|f| severity_rank(&f.severity));
 
     PrivilegeAudit {
@@ -477,7 +477,7 @@ const fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
     dry_run_neutralize = neutralize_privilege_repair,
     description = "Rewrite only `/etc/sudoers.d/orca` (and its Unraid flash copy and boot block) for the service user. `dryRun` returns the current and rendered bodies and their line diff without writing.",
 )]
-async fn identity_privilege_repair(
+fn identity_privilege_repair(
     args: IdentityPrivilegeRepairArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<crate::sysadmin::SudoersRepairPlan> {

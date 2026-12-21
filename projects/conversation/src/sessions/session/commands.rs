@@ -322,7 +322,15 @@ impl Session {
             cancel_clone.cancel();
         });
         let response = claude
-            .chat(&msgs, &[], &self.system_prompt, cancel, &self.output)
+            .chat(
+                ::model::Prompt {
+                    messages: &msgs,
+                    tools: &[],
+                    system: &self.system_prompt,
+                },
+                cancel,
+                &self.output,
+            )
             .await?;
         ctrl_c_task.abort();
 

@@ -4,6 +4,7 @@
 //! dry-run-aware verb forwards `dryRun` with its apply opt-ins cleared.
 
 use std::sync::{Arc, Mutex};
+use utils::json::JsonRpcValue;
 
 use contract::{CallerIdentity, RemoteExec};
 
@@ -16,22 +17,20 @@ use system_plugins as _;
 use system_services as _;
 use system_storage as _;
 
-#[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
 struct SpyExec {
-    calls: Mutex<Vec<(String, serde_json::Value)>>,
-    reply: serde_json::Value,
+    calls: Mutex<Vec<(String, JsonRpcValue)>>,
+    reply: JsonRpcValue,
 }
 
-#[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
 #[async_trait::async_trait]
 impl RemoteExec for SpyExec {
     async fn exec(
         &self,
         _peer: &str,
         tool: &str,
-        args: serde_json::Value,
+        args: JsonRpcValue,
         _origin: contract::RemoteCallOrigin,
-    ) -> anyhow::Result<serde_json::Value> {
+    ) -> anyhow::Result<JsonRpcValue> {
         self.calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -40,8 +39,7 @@ impl RemoteExec for SpyExec {
     }
 }
 
-#[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
-fn peered_ctx(reply: serde_json::Value) -> anyhow::Result<(contract::ToolCtx, Arc<SpyExec>)> {
+fn peered_ctx(reply: JsonRpcValue) -> anyhow::Result<(contract::ToolCtx, Arc<SpyExec>)> {
     let cfg = Arc::new(contract::config::Config::load()?);
     let mut ctx = contract::ToolCtx::new(cfg);
     let spy = Arc::new(SpyExec {

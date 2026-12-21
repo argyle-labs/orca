@@ -501,11 +501,11 @@ async fn probe_or_apply(
     ctx: &contract::ToolCtx,
 ) -> FleetPluginResult {
     let args = PluginUpdateArgs {
-        allow_unsigned: false,
+        unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
         name: name.to_owned(),
         execute: mode.execute,
         version: None,
-        prerelease: mode.prerelease,
+        prereleases: system_plugins::plugin_fetch::Prereleases::included(mode.prerelease),
     };
     let mut row = FleetPluginResult {
         host: t.host.clone(),
@@ -586,120 +586,131 @@ pub async fn fleet_update(
     req: system::fleet::FleetUpdateRequest,
     ctx: &contract::ToolCtx,
 ) -> Result<FleetUpdateOutput> {
-    let system::fleet::FleetUpdateRequest {
-        execute,
-        prerelease,
-        lock,
-        scope,
-    } = req;
-    let break_lock = lock == system::fleet::FleetLockPolicy::Break;
-    let daemons_only = scope == system::fleet::FleetUpdateScope::DaemonsOnly;
-    let execute = execute && !ctx.dry_run();
+    let execute = req.execute && !ctx.dry_run();
     let started = utils::time::now();
-    let mut out = FleetUpdateOutput {
-        dry_run: !execute,
-        ..Default::default()
-    };
-    let mut progress_seen = FleetProgressSeen::default();
+    let mut run = FleetRun::start(execute, &started);
 
-    // Chosen before any work so the path can be reported even if the run dies.
-    let record = run_record_path(&started);
-    if let Some(p) = record.as_deref() {
-        out.run_record = Some(p.display().to_string());
-        out.notes.push(format!("run record: {}", p.display()));
-    }
-
-    // Single-flight, for an APPLY only: a read-only probe changes nothing, so it
-    // must neither take the lock nor be blocked by one (#616). Held until the
-    // function returns — including the local apply, whose SIGTERM drops it.
     let _lock = if execute {
-        match acquire_fleet_lock(break_lock, &started) {
+        match acquire_fleet_lock(req.lock == system::fleet::FleetLockPolicy::Break, &started) {
             Ok(l) => l,
-            Err(refusal) => {
-                out.errors.push(refusal);
-                persist(&out, record.as_deref());
-                publish_new_progress(&out, &mut progress_seen);
-                return Ok(out);
-            }
+            Err(refusal) => return Ok(run.refuse(refusal)),
         }
     } else {
         None
     };
 
-    let targets = match fleet_targets() {
+    let targets = match dialable_targets() {
         Ok(t) => t,
-        Err(e) => {
-            out.errors.push(format!("enumerate fleet peers: {e:#}"));
-            persist(&out, record.as_deref());
-            publish_new_progress(&out, &mut progress_seen);
-            return Ok(out);
-        }
+        Err(refusal) => return Ok(run.refuse(refusal)),
     };
-    // Refuse UP FRONT when this controller cannot dial at all, rather than
-    // emitting one blamed-peer row per host for a purely local fault (#618).
+    run.checkpoint();
+
+    let plan = FleetPlan {
+        prerelease: system::update_state::prerelease_for_this_host(req.prerelease),
+        daemons_only: req.scope == system::fleet::FleetUpdateScope::DaemonsOnly,
+    };
+    if !execute {
+        probe_fleet(&targets, plan, ctx, &mut run).await;
+        return Ok(run.out);
+    }
+    roll_remote_daemons(&targets, ctx, &mut run).await;
+    roll_plugins(&targets, plan, ctx, &mut run).await;
+    roll_local_daemon(&targets, ctx, &mut run).await;
+    Ok(run.out)
+}
+
+#[derive(Clone, Copy)]
+struct FleetPlan {
+    prerelease: bool,
+    daemons_only: bool,
+}
+
+struct FleetRun {
+    out: FleetUpdateOutput,
+    record: Option<std::path::PathBuf>,
+    progress_seen: FleetProgressSeen,
+}
+
+impl FleetRun {
+    fn start(execute: bool, started: &utils::time::Timestamp) -> Self {
+        let mut out = FleetUpdateOutput {
+            dry_run: !execute,
+            ..Default::default()
+        };
+        let record = run_record_path(started);
+        if let Some(p) = record.as_deref() {
+            out.run_record = Some(p.display().to_string());
+            out.notes.push(format!("run record: {}", p.display()));
+        }
+        Self {
+            out,
+            record,
+            progress_seen: FleetProgressSeen::default(),
+        }
+    }
+
+    fn checkpoint(&mut self) {
+        persist(&self.out, self.record.as_deref());
+        publish_new_progress(&self.out, &mut self.progress_seen);
+    }
+
+    fn refuse(mut self, refusal: String) -> FleetUpdateOutput {
+        self.out.errors.push(refusal);
+        self.checkpoint();
+        self.out
+    }
+
+    fn note(&mut self, note: String) {
+        tracing::info!("{note}");
+        self.out.notes.push(note);
+    }
+}
+
+fn dialable_targets() -> Result<Vec<Target>, String> {
+    let targets = fleet_targets().map_err(|e| format!("enumerate fleet peers: {e:#}"))?;
     if targets.iter().any(|t| !t.is_local)
         && let Some(refusal) =
             controller_dial_readiness(&mesh::pki_dir(), utils::build_info::version())
     {
-        out.errors.push(refusal);
-        persist(&out, record.as_deref());
-        publish_new_progress(&out, &mut progress_seen);
-        return Ok(out);
+        return Err(refusal);
     }
-    persist(&out, record.as_deref());
-    publish_new_progress(&out, &mut progress_seen);
+    Ok(targets)
+}
 
-    // Resolve prerelease once: explicit flag OR this daemon's channel is beta.
-    let prerelease = system::update_state::prerelease_for_this_host(prerelease);
-
-    // A dry run applies nothing, so it has no ordering requirement and no reason
-    // to be slow. Probing every host concurrently is what makes a fleet-wide
-    // `dryRun`/`--dry-run` — the natural way to ask "what version is everything
-    // on" — usable at all: serially it ran long enough for MCP clients to abort
-    // it at their 300s idle timeout (#626).
-    if !execute {
-        let probes = targets.iter().map(|t| async move {
-            let row = run_system(t, false, ctx).await;
-            let mut plugins = FleetUpdateOutput::default();
-            // `--daemons-only` answers "what version is every host on" without
-            // the plugin phase at all — the dominant cost, and unrelated to
-            // the question (#626).
-            if !daemons_only {
-                run_plugins(
-                    t,
-                    RollMode {
-                        execute: false,
-                        prerelease,
-                    },
-                    ctx,
-                    &mut plugins,
-                )
-                .await;
-            }
-            (row, plugins)
-        });
-        for (row, plugins) in futures::future::join_all(probes).await {
-            note_system_progress(&row);
-            out.systems.push(row);
-            out.plugins.extend(plugins.plugins);
-            out.errors.extend(plugins.errors);
+async fn probe_fleet(
+    targets: &[Target],
+    plan: FleetPlan,
+    ctx: &contract::ToolCtx,
+    run: &mut FleetRun,
+) {
+    let probes = targets.iter().map(|t| async move {
+        let row = run_system(t, false, ctx).await;
+        let mut plugins = FleetUpdateOutput::default();
+        if !plan.daemons_only {
+            let mode = RollMode {
+                execute: false,
+                prerelease: plan.prerelease,
+            };
+            run_plugins(t, mode, ctx, &mut plugins).await;
         }
-        persist(&out, record.as_deref());
-        publish_new_progress(&out, &mut progress_seen);
-        return Ok(out);
+        (row, plugins)
+    });
+    for (row, plugins) in futures::future::join_all(probes).await {
+        note_system_progress(&row);
+        run.out.systems.push(row);
+        run.out.plugins.extend(plugins.plugins);
+        run.out.errors.extend(plugins.errors);
     }
+    run.checkpoint();
+}
 
-    // ── PHASE 1: REMOTE daemons — sequential, health-gated. ──────────────────
+async fn roll_remote_daemons(targets: &[Target], ctx: &contract::ToolCtx, run: &mut FleetRun) {
     for t in targets.iter().filter(|t| !t.is_local) {
         let mut row = run_system(t, true, ctx).await;
-        // Health-gate an apply that actually landed a new binary: wait for the
-        // peer back on the new version before touching the next host.
         if row.status == UpdateRowStatus::Updated
             && let Some(applied) = row.applied.clone()
         {
-            let note = format!("{}: applied {applied}, health-gating…", t.host);
-            tracing::info!("{note}");
-            out.notes.push(note);
+            run.note(format!("{}: applied {applied}, health-gating…", t.host));
             let note = match health_gate(t, &applied, ctx).await {
                 Err(e) => {
                     row.status = UpdateRowStatus::Failed;
@@ -708,84 +719,72 @@ pub async fn fleet_update(
                 }
                 Ok(()) => format!("{}: healthy on {applied}", t.host),
             };
-            tracing::info!("{note}");
-            out.notes.push(note);
+            run.note(note);
         }
         note_system_progress(&row);
-        out.systems.push(row);
-        persist(&out, record.as_deref());
-        publish_new_progress(&out, &mut progress_seen);
+        run.out.systems.push(row);
+        run.checkpoint();
     }
 
-    // Blame the right side before going further: N connect-class failures with
-    // no successes is one local fault, not N target faults (#618).
-    let remote_rows: Vec<&FleetSystemResult> =
-        out.systems.iter().filter(|r| !r.id.is_empty()).collect();
+    let remote_rows: Vec<&FleetSystemResult> = run
+        .out
+        .systems
+        .iter()
+        .filter(|r| !r.id.is_empty())
+        .collect();
     if let Some(diag) = all_peers_unreached(&remote_rows) {
         tracing::warn!("{diag}");
-        out.errors.push(diag);
+        run.out.errors.push(diag);
     }
 
-    // Say plainly that a gate change in the payload was not exercised (#623).
-    let applied: Vec<&str> = out
+    let applied: Vec<&str> = run
+        .out
         .systems
         .iter()
         .filter_map(|r| r.applied.as_deref())
         .collect();
     if let Some(note) = gate_skew_note(utils::build_info::version(), &applied) {
-        tracing::info!("{note}");
-        out.notes.push(note);
+        run.note(note);
     }
+}
 
-    // ── PHASE 2: plugins — every installed plugin on every host. ─────────────
-    // Skipped entirely under `--daemons-only`, which then means "roll the
-    // daemons, leave plugins alone". Said in the output rather than inferred
-    // from an empty list, which is indistinguishable from "no plugins".
-    if daemons_only {
-        out.notes.push(
+async fn roll_plugins(
+    targets: &[Target],
+    plan: FleetPlan,
+    ctx: &contract::ToolCtx,
+    run: &mut FleetRun,
+) {
+    if plan.daemons_only {
+        run.out.notes.push(
             "plugin phase SKIPPED (--daemons-only): no plugin was probed or \
                    updated on any host"
                 .to_owned(),
         );
-    } else {
-        for t in &targets {
-            run_plugins(
-                t,
-                RollMode {
-                    execute: true,
-                    prerelease,
-                },
-                ctx,
-                &mut out,
-            )
-            .await;
-            persist(&out, record.as_deref());
-            publish_new_progress(&out, &mut progress_seen);
-        }
+        return;
     }
+    let mode = RollMode {
+        execute: true,
+        prerelease: plan.prerelease,
+    };
+    for t in targets {
+        run_plugins(t, mode, ctx, &mut run.out).await;
+        run.checkpoint();
+    }
+}
 
-    // ── PHASE 3: the LOCAL daemon — genuinely last. ──────────────────────────
-    // This apply restarts THIS daemon ~2s later, so everything gathered so far
-    // is flushed BEFORE it: after it there may be no process left to write, and
-    // the caller's connection dies with the process (#625).
+async fn roll_local_daemon(targets: &[Target], ctx: &contract::ToolCtx, run: &mut FleetRun) {
     for t in targets.iter().filter(|t| t.is_local) {
-        let note = format!(
+        run.note(format!(
             "{}: applying LOCALLY last — this daemon restarts, so the caller's \
              connection drops here; the run record above is the durable copy",
             t.host
-        );
-        tracing::info!("{note}");
-        out.notes.push(note);
-        persist(&out, record.as_deref());
-        publish_new_progress(&out, &mut progress_seen);
+        ));
+        run.checkpoint();
         let row = run_system(t, true, ctx).await;
         note_system_progress(&row);
-        out.systems.push(row);
-        persist(&out, record.as_deref());
-        publish_new_progress(&out, &mut progress_seen);
+        run.out.systems.push(row);
+        run.checkpoint();
     }
-
-    Ok(out)
 }
 
 /// Does this controller hold the mesh identity needed to DIAL a peer? Returns a
@@ -1162,69 +1161,51 @@ mod tests {
         persist(&FleetUpdateOutput::default(), None);
     }
 
-    /// Structural guard for #625 and #649 together: the LOCAL apply is the last
-    /// work the fan-out does, and the report is flushed before it.
-    ///
-    /// Both properties are about the same instruction — the local `run_system`
-    /// is the one that kills this process — so they are pinned at the same
-    /// place. If a refactor moves the plugin phase after it, plugin updates
-    /// resume racing a 2-second SIGTERM (#649); if it moves the flush after it,
-    /// the report is lost again (#625). Neither has a visible symptom, and both
-    /// only bite on the one run that matters.
+    fn fn_body<'a>(src: &'a str, signature: &str) -> &'a str {
+        let body = src
+            .split(signature)
+            .nth(1)
+            .unwrap_or_else(|| panic!("{signature} present"));
+        body.split_once("\n}\n").map_or(body, |(f, _)| f)
+    }
+
     #[test]
     fn local_apply_is_last_and_preceded_by_a_persist() {
         let src = include_str!("fleet_update.rs");
-        let body = src
-            .split("pub async fn fleet_update(")
-            .nth(1)
-            .expect("fleet_update present");
-        // Bound the scan to THIS function. It used to run to end-of-file, so
-        // any later code — a sibling fn, or a test merely naming `run_plugins`
-        // in a string — counted as "after the local apply" and failed this for
-        // a reason that had nothing to do with the ordering it pins.
-        let body = body.split_once("\n}\n").map_or(body, |(f, _)| f);
-        let phase2 = body
-            .find("// ── PHASE 2")
-            .expect("plugin phase marker present");
-        let phase3 = body
-            .find("// ── PHASE 3")
-            .expect("local-apply phase marker present");
+        let body = fn_body(src, "pub async fn fleet_update(");
+        let plugins = body.find("roll_plugins(").expect("plugin phase present");
+        let local = body
+            .find("roll_local_daemon(")
+            .expect("local phase present");
         assert!(
-            phase2 < phase3,
+            plugins < local,
             "the plugin phase must complete BEFORE the local apply: applying \
              locally schedules a 2s detached restart, so anything after it is a race"
         );
-        let after_phase3 = body.get(phase3..).expect("phase 3 in range");
-        let local_apply = after_phase3
+        assert!(
+            !body
+                .get(local..)
+                .expect("local phase in range")
+                .contains("roll_plugins("),
+            "no plugin work may follow the local apply"
+        );
+        let local_body = fn_body(src, "async fn roll_local_daemon(");
+        let apply = local_body
             .find("let row = run_system(t, true, ctx).await")
             .expect("local apply call present");
         assert!(
-            after_phase3
-                .get(..local_apply)
+            local_body
+                .get(..apply)
                 .expect("local apply in range")
-                .contains("persist(&out, record.as_deref())"),
+                .contains("run.checkpoint()"),
             "the local apply must be preceded by a flush of the run record"
-        );
-        assert!(
-            !after_phase3
-                .get(local_apply..)
-                .expect("local apply in range")
-                .contains("run_plugins("),
-            "no plugin work may follow the local apply"
         );
     }
 
-    /// A dry run must never take the fleet lock, and must never be refused by
-    /// one: it applies nothing, so it is not a roll (#616). The natural way to
-    /// ask "what version is every host on" cannot be blocked by a roll in
-    /// flight — that is exactly when an operator most wants to ask.
     #[test]
     fn only_an_execute_takes_the_fleet_lock() {
         let src = include_str!("fleet_update.rs");
-        let body = src
-            .split("pub async fn fleet_update(")
-            .nth(1)
-            .expect("fleet_update present");
+        let body = fn_body(src, "pub async fn fleet_update(");
         let acquire = body
             .find("acquire_fleet_lock(")
             .expect("lock acquisition present");
@@ -1403,11 +1384,20 @@ mod tests {
         );
         // `--execute` (and the other fleet args) still parse on the alias.
         let m = root
-            .try_get_matches_from(["orca", "update", "--execute", "--prerelease"])
+            .try_get_matches_from([
+                "orca",
+                "update",
+                "--execute",
+                "--fleet-option",
+                "prerelease",
+            ])
             .expect("`orca update --execute` must parse");
         let (_, sub) = m.subcommand().unwrap();
         assert!(sub.get_flag("execute"));
-        assert!(sub.get_flag("prerelease"));
+        assert!(
+            sub.get_many::<crate::commands::FleetOption>("fleet_options")
+                .is_some_and(|mut o| o.any(|f| *f == crate::commands::FleetOption::Prerelease))
+        );
         // The alias resolves back to the ONE `system.update` op.
         assert_eq!(
             dispatch::cli::alias_target("update"),
@@ -1587,6 +1577,16 @@ mod tests {
                 false,
                 Unknown,
             ),
+        ];
+        for (name, out, execute, want) in cases {
+            assert_eq!(system_row_outcome(out, *execute).0, *want, "{name}");
+        }
+    }
+
+    #[test]
+    fn system_row_status_with_errors() {
+        use UpdateRowStatus::*;
+        let cases: &[(&str, SystemUpdateOutput, bool, UpdateRowStatus)] = &[
             (
                 "errors, blocked but current",
                 SystemUpdateOutput {

@@ -1,15 +1,11 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
-
 use anyhow::Result;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use crate::BoxFuture;
+use crate::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -26,7 +22,7 @@ pub struct TemplateKindDecl {
     #[serde(default)]
     pub layers: Vec<TemplateLayer>,
     #[serde(default)]
-    pub params_schema: Option<serde_json::Value>,
+    pub params_schema: Option<JsonRpcValue>,
     #[serde(default)]
     pub unsupported_fields: Vec<String>,
     #[serde(default)]
@@ -58,9 +54,9 @@ pub struct CredentialSlotRef {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct RenderRequest {
     pub template: TemplateRef,
-    pub template_body: serde_json::Value,
+    pub template_body: JsonRpcValue,
     #[serde(default)]
-    pub overrides: serde_json::Value,
+    pub overrides: JsonRpcValue,
     #[serde(default)]
     pub credentials: Vec<CredentialSlotRef>,
     pub target: TargetDescriptor,
@@ -73,12 +69,12 @@ pub struct PlanStep {
     pub action: String,
     pub target: String,
     #[serde(default)]
-    pub detail: serde_json::Value,
+    pub detail: JsonRpcValue,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct RenderedPayload {
-    pub native: serde_json::Value,
+    pub native: JsonRpcValue,
     #[serde(default)]
     pub plan: Vec<PlanStep>,
 }
@@ -100,7 +96,7 @@ pub struct ApplyRequest {
 pub struct ApplyOutcome {
     pub executed: bool,
     #[serde(default)]
-    pub detail: serde_json::Value,
+    pub detail: JsonRpcValue,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
@@ -113,7 +109,7 @@ pub struct StatusRequest {
 pub struct StatusOutcome {
     pub healthy: bool,
     #[serde(default)]
-    pub detail: serde_json::Value,
+    pub detail: JsonRpcValue,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
@@ -169,9 +165,9 @@ pub fn deregister_provider(name: &str) -> bool {
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -200,59 +196,44 @@ fn redact_status(mut out: StatusOutcome) -> StatusOutcome {
 pub async fn dispatch_op(
     provider: &dyn TemplateKindProvider,
     op: &str,
-    args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
-    fn dec<T: serde::de::DeserializeOwned>(
-        op: &str,
-        args: serde_json::Value,
-    ) -> std::result::Result<T, serde_json::Value> {
-        serde_json::from_value(args).map_err(|e| err(format!("decode {op} args: {e}")))
-    }
+    args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
         DECL_OP => {
-            let out = provider.decl().await.map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            let out = provider.decl().await.map_err(op_failed)?;
+            encode_reply(&out)
         }
         RENDER_OP => {
-            let req: RenderRequest = dec(op, args)?;
+            let req: RenderRequest = decode_args(op, args)?;
             if req.layer == TemplateLayer::Unknown {
-                return Err(err(UNSUPPORTED_LAYER));
+                return Err(op_error(UNSUPPORTED_LAYER));
             }
-            let out = provider
-                .render(req)
-                .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            let out = provider.render(req).await.map_err(op_failed)?;
+            encode_reply(&out)
         }
         APPLY_OP => {
-            let req: ApplyRequest = dec(op, args)?;
+            let req: ApplyRequest = decode_args(op, args)?;
             if req.layer == TemplateLayer::Unknown {
-                return Err(err(UNSUPPORTED_LAYER));
+                return Err(op_error(UNSUPPORTED_LAYER));
             }
-            let out = provider
-                .apply(req)
-                .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            let out = provider.apply(req).await.map_err(op_failed)?;
+            encode_reply(&out)
         }
         STATUS_OP => {
             let out = provider
-                .status(dec(op, args)?)
+                .status(decode_args(op, args)?)
                 .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+                .map_err(op_failed)?;
+            encode_reply(&out)
         }
         DESTROY_OP => {
             let out = provider
-                .destroy(dec(op, args)?)
+                .destroy(decode_args(op, args)?)
                 .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+                .map_err(op_failed)?;
+            encode_reply(&out)
         }
-        other => Err(err(format!("unknown template_kind op: {other}"))),
+        other => Err(op_error(format!("unknown template_kind op: {other}"))),
     }
 }
 
@@ -273,7 +254,7 @@ impl TemplateKindProxy {
     fn call<T: for<'de> Deserialize<'de>>(
         &self,
         op: &'static str,
-        args: serde_json::Result<serde_json::Value>,
+        args: serde_json::Result<JsonRpcValue>,
     ) -> BoxFuture<'_, Result<T>> {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
@@ -386,7 +367,7 @@ mod tests {
             Box::pin(async move {
                 Ok(ApplyOutcome {
                     executed: !req.dry_run,
-                    detail: serde_json::Value::Null,
+                    detail: JsonRpcValue::Null,
                 })
             })
         }
@@ -713,7 +694,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn template_kind_proxy_sends_every_op_on_the_wire() {
-        let calls: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+        let calls: Arc<std::sync::Mutex<Vec<(String, JsonRpcValue)>>> = Arc::default();
         let rec = Arc::clone(&calls);
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| {
             rec.lock().unwrap().push((op.to_owned(), args));

@@ -1916,13 +1916,13 @@ async fn reconcile_guest_mounts(this_host: &str) {
     reconcile_guest_mounts_at(this_host, guest_ledger_file().as_deref()).await;
 }
 
+type GuestAppliers = [Arc<dyn plugin_toolkit::storage::GuestMountApplier>];
+
 async fn reconcile_guest_mounts_at(this_host: &str, ledger_path: Option<&Path>) {
     let appliers = plugin_toolkit::storage::guest_appliers();
     if appliers.is_empty() {
         return;
     }
-    // Held across the desired-state read so an overlapping converge cannot act on
-    // an older snapshot after a newer one has saved.
     let _guard = GUEST_LEDGER_LOCK.lock().await;
     let desired = match desired_guest_mounts_for_host(this_host) {
         Ok(s) => s,
@@ -1932,49 +1932,64 @@ async fn reconcile_guest_mounts_at(this_host: &str, ledger_path: Option<&Path>) 
         }
     };
     let mut ledger = ledger_path.map(load_guest_ledger_at).unwrap_or_default();
-    let mut applied = false;
-    for spec in &desired {
-        // Proxmox validates a remove source as an absolute host path.
+    let any_applied = apply_desired_guest_mounts(&desired, &appliers, &mut ledger).await;
+    let kept = retire_undesired_guest_mounts(ledger, &desired, &appliers).await;
+    if let Some(p) = ledger_path {
+        persist_guest_ledger(p, &kept, any_applied);
+    }
+}
+
+async fn apply_desired_guest_mounts(
+    desired: &[plugin_toolkit::storage::GuestMountSpec],
+    appliers: &GuestAppliers,
+    ledger: &mut Vec<GuestLedgerEntry>,
+) -> bool {
+    let mut any_applied = false;
+    for spec in desired {
         let source = spec.sources.first().filter(|s| s.starts_with('/')).cloned();
-        for applier in &appliers {
-            match applier.apply(spec).await {
-                Ok(()) => {
-                    debug!(
-                        "[converge] guest applier '{}' reconciled {} in {}",
-                        applier.name(),
-                        spec.target,
-                        spec.guest
-                    );
-                    applied = true;
-                    ledger.retain(|e| {
-                        !(e.guest == spec.guest
-                            && e.target == spec.target
-                            && e.applier == applier.name())
-                    });
-                    ledger.push(GuestLedgerEntry {
-                        guest: spec.guest.clone(),
-                        target: spec.target.clone(),
-                        applier: applier.name().to_owned(),
-                        source: source.clone(),
-                    });
-                }
-                Err(e) => warn!(
+        for applier in appliers {
+            if let Err(e) = applier.apply(spec).await {
+                warn!(
                     "[converge] guest applier '{}' failed to apply {} in {}: {e}",
                     applier.name(),
                     spec.target,
                     spec.guest
-                ),
+                );
+                continue;
             }
+            debug!(
+                "[converge] guest applier '{}' reconciled {} in {}",
+                applier.name(),
+                spec.target,
+                spec.guest
+            );
+            any_applied = true;
+            ledger.retain(|e| {
+                !(e.guest == spec.guest && e.target == spec.target && e.applier == applier.name())
+            });
+            ledger.push(GuestLedgerEntry {
+                guest: spec.guest.clone(),
+                target: spec.target.clone(),
+                applier: applier.name().to_owned(),
+                source: source.clone(),
+            });
         }
     }
+    any_applied
+}
+
+async fn retire_undesired_guest_mounts(
+    ledger: Vec<GuestLedgerEntry>,
+    desired: &[plugin_toolkit::storage::GuestMountSpec],
+    appliers: &GuestAppliers,
+) -> Vec<GuestLedgerEntry> {
     let here: HashSet<(&str, &str)> = desired
         .iter()
         .map(|s| (s.guest.as_str(), s.target.as_str()))
         .collect();
     let mut kept = Vec::with_capacity(ledger.len());
     for entry in ledger {
-        let key = (entry.guest.as_str(), entry.target.as_str());
-        if here.contains(&key) {
+        if here.contains(&(entry.guest.as_str(), entry.target.as_str())) {
             kept.push(entry);
             continue;
         }
@@ -2007,20 +2022,21 @@ async fn reconcile_guest_mounts_at(this_host: &str, ledger_path: Option<&Path>) 
             }
         }
     }
-    let Some(p) = ledger_path else {
+    kept
+}
+
+fn persist_guest_ledger(path: &Path, kept: &[GuestLedgerEntry], any_applied: bool) {
+    let Err(e) = save_guest_ledger_at(path, kept) else {
         return;
     };
-    if let Err(e) = save_guest_ledger_at(p, &kept) {
-        if !applied {
-            warn!("[converge] could not persist guest-mount ledger: {e}");
-            return;
-        }
-        // Entries just applied would be stranded if un-desired before the next save.
-        if let Err(e2) = save_guest_ledger_at(p, &kept) {
-            error!(
-                "[converge] could not persist guest-mount ledger after apply ({e}; retry: {e2}); applied mounts are untracked until the next save"
-            );
-        }
+    if !any_applied {
+        warn!("[converge] could not persist guest-mount ledger: {e}");
+        return;
+    }
+    if let Err(e2) = save_guest_ledger_at(path, kept) {
+        error!(
+            "[converge] could not persist guest-mount ledger after apply ({e}; retry: {e2}); applied mounts are untracked until the next save"
+        );
     }
 }
 
@@ -2073,7 +2089,8 @@ fn persist_mount_state(this_host: &str, seen: &MountObservations<'_>) {
             .unwrap_or(MountHealth::Missing);
         let active_route = active_by_target.get(&row.target).cloned();
         let active_options = active_options_by_target.get(&row.target).cloned();
-        let drift = drift_by_target.get(&row.target).copied().unwrap_or(false);
+        let drift =
+            mounts::OptionsDrift::of(drift_by_target.get(&row.target).copied().unwrap_or(false));
         let multi_mounted = mount_count_by_target
             .get(&row.target)
             .is_some_and(|&n| n > 1);
@@ -3703,33 +3720,27 @@ mod tests {
 
     fn with_db<F: FnOnce()>(name: &str, f: F) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join(name);
-        db::with_thread_db_path(&path, || {
-            let conn = db::open_default().expect("open temp db");
-            db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
-            drop(conn);
-            f();
-        });
+        db::with_fragment_db(&dir.path().join(name), f).expect("open temp db");
     }
 
-    fn insert_share(id: &str, enabled: bool, route_enabled: bool) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ShareSeed {
+        Live,
+        RouteDisabled,
+        ShareDisabled,
+    }
+
+    fn insert_share(id: &str, seed: ShareSeed) {
+        let enabled = seed != ShareSeed::ShareDisabled;
+        let route_enabled = seed != ShareSeed::RouteDisabled;
         let route = Route {
             path: Some("/export".to_owned()),
             enabled: route_enabled,
             ..Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))
         };
         let row = shares::EndpointRow {
-            id: id.to_owned(),
-            name: format!("share-{id}"),
-            backend: "nfs".into(),
-            fstype: "nfs4".into(),
-            options: "vers=4.2".into(),
-            credential: None,
-            replication: None,
-            sync_targets: "[]".to_owned(),
-            fleet_export: false,
-            routes: plugin_toolkit::route::Routes::from(vec![route]),
             enabled,
+            ..crate::test_storage::nfs_share_row(id, &format!("share-{id}"), vec![route])
         };
         shares::endpoint_db::insert(&row).expect("insert share");
     }
@@ -3746,7 +3757,7 @@ mod tests {
             health: MountHealth::Ok,
             active_route: None,
             active_options: None,
-            drift: false,
+            drift: mounts::OptionsDrift::InSync,
             multi_mounted: false,
             enabled,
         };
@@ -3756,7 +3767,7 @@ mod tests {
     #[test]
     fn desired_for_host_maps_enabled_placement_to_desired_mount() {
         with_db("desired_ok.db", || {
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
             let out = desired_for_host("h1").expect("desired ok");
             assert_eq!(out.len(), 1);
@@ -3773,7 +3784,7 @@ mod tests {
     #[test]
     fn desired_for_host_filters_other_host_and_disabled() {
         with_db("desired_filter.db", || {
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             // Wrong host.
             insert_mount("m-1", "sh-1", "other", "/mnt/a", true);
             // Disabled placement on the right host.
@@ -3795,7 +3806,7 @@ mod tests {
             health: MountHealth::Ok,
             active_route: None,
             active_options: None,
-            drift: false,
+            drift: mounts::OptionsDrift::InSync,
             multi_mounted: false,
             enabled: true,
         };
@@ -3805,7 +3816,7 @@ mod tests {
     #[test]
     fn guest_placements_route_to_guest_desired_not_host_mounts() {
         with_db("desired_guest_split.db", || {
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             // A host mount and a guest mount on the same host, same share.
             insert_mount("m-host", "sh-1", "h1", "/mnt/data", true);
             insert_guest_mount("m-guest", "sh-1", "h1", "/mnt/data", "110");
@@ -3846,7 +3857,7 @@ mod tests {
     fn desired_for_host_skips_when_all_routes_held() {
         with_db("desired_held.db", || {
             // Share exists but its only route is held (disabled) → no sources.
-            insert_share("sh-1", true, false);
+            insert_share("sh-1", ShareSeed::RouteDisabled);
             insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
             let out = desired_for_host("h1").expect("desired ok");
             assert!(out.is_empty(), "all-held routes yield no desired sources");
@@ -3856,7 +3867,7 @@ mod tests {
     #[test]
     fn desired_for_host_skips_disabled_share() {
         with_db("desired_disabled_share.db", || {
-            insert_share("sh-1", false, true);
+            insert_share("sh-1", ShareSeed::ShareDisabled);
             insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
             let out = desired_for_host("h1").expect("desired ok");
             assert!(out.is_empty(), "disabled share is excluded from the map");
@@ -3882,7 +3893,7 @@ mod tests {
     #[test]
     fn persist_mount_state_writes_observed_signals_to_matching_host_row() {
         with_db("persist_write.db", || {
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
             persist_mount_state(
                 "h1",
@@ -3898,7 +3909,7 @@ mod tests {
             assert_eq!(row.health, MountHealth::Stale);
             assert_eq!(row.active_route.as_deref(), Some("10.0.0.1:/e"));
             assert_eq!(row.active_options.as_deref(), Some("soft,vers=4.2"));
-            assert!(row.drift);
+            assert!(row.drift.is_drifted());
             assert!(row.multi_mounted, "count > 1 sets multi_mounted");
         });
     }
@@ -3906,7 +3917,7 @@ mod tests {
     #[test]
     fn persist_mount_state_defaults_missing_target_to_health_missing() {
         with_db("persist_default.db", || {
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
             // No maps carry this target → health defaults to Missing, others clear.
             persist_mount_state(
@@ -3922,7 +3933,7 @@ mod tests {
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
             assert_eq!(row.health, MountHealth::Missing);
             assert!(row.active_route.is_none());
-            assert!(!row.drift);
+            assert!(!row.drift.is_drifted());
             assert!(!row.multi_mounted);
         });
     }
@@ -3930,7 +3941,7 @@ mod tests {
     #[test]
     fn persist_mount_state_skips_rows_for_other_hosts() {
         with_db("persist_other_host.db", || {
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             // Row belongs to h1; the tick runs for a different host.
             insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
             persist_mount_state(
@@ -3947,7 +3958,7 @@ mod tests {
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
             assert_eq!(row.health, MountHealth::Ok);
             assert!(row.active_route.is_none());
-            assert!(!row.drift);
+            assert!(!row.drift.is_drifted());
         });
     }
 
@@ -4157,7 +4168,7 @@ mod tests {
         let conn = db::open_default().expect("open temp db");
         db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
         drop(conn);
-        insert_share("sh-1", true, true);
+        insert_share("sh-1", ShareSeed::Live);
         insert_guest_mount("m-guest", "sh-1", "h1", "/mnt/backups", "110");
         let ledger = dir.path().join("managed_guest_mounts.json");
         reconcile_guest_mounts_at("h1", Some(&ledger)).await;
@@ -4417,7 +4428,7 @@ mod tests {
             let conn = db::open_default().expect("open temp db");
             db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
             drop(conn);
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             insert_guest_mount("m-guest", "sh-1", "h1", "/mnt/backups", "110");
             // A host-targeted placement on the same host must NOT reach the applier.
             insert_mount("m-host", "sh-1", "h1", "/mnt/data", true);
@@ -4802,7 +4813,7 @@ mod tests {
     #[test]
     fn desired_for_host_carries_per_mount_remount_policy() {
         with_db("desired_policy.db", || {
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             let pol = RemountPolicy {
                 aggression: RemountAggression::Force,
                 ..Default::default()
@@ -4818,7 +4829,7 @@ mod tests {
                 health: MountHealth::Ok,
                 active_route: None,
                 active_options: None,
-                drift: false,
+                drift: mounts::OptionsDrift::InSync,
                 multi_mounted: false,
                 enabled: true,
             };
@@ -4834,7 +4845,7 @@ mod tests {
     #[test]
     fn desired_for_host_returns_multiple_placements_for_same_host() {
         with_db("desired_multi.db", || {
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             insert_mount("m-1", "sh-1", "h1", "/mnt/a", true);
             insert_mount("m-2", "sh-1", "h1", "/mnt/b", true);
             let mut out = desired_for_host("h1").expect("desired ok");
@@ -4849,7 +4860,7 @@ mod tests {
     #[test]
     fn persist_mount_state_no_change_leaves_row_untouched() {
         with_db("persist_nochange.db", || {
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             // Insert a mount whose stored fields already match what we persist:
             // health Ok, no active route/options, no drift, not multi-mounted.
             insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
@@ -4868,7 +4879,7 @@ mod tests {
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
             assert_eq!(row.health, MountHealth::Ok);
             assert!(row.active_route.is_none());
-            assert!(!row.drift);
+            assert!(!row.drift.is_drifted());
             assert!(!row.multi_mounted);
         });
     }
@@ -4961,7 +4972,7 @@ mod tests {
         with_db("tick_noop.db", || {
             // A placement for a DIFFERENT host: desired_for_host(this_host) filters
             // it out, so the tick has nothing to converge and persist skips its row.
-            insert_share("sh-1", true, true);
+            insert_share("sh-1", ShareSeed::Live);
             insert_mount("m-1", "sh-1", "some-other-host", "/mnt/elsewhere", true);
             let counters = Mutex::new(HashMap::new());
             let res = block_on(tick(&counters));

@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use utils::json::JsonRpcValue;
 
 use contract::RemoteExec;
 use system_services::service_instance::{EndpointRow, endpoint_db};
@@ -13,14 +14,13 @@ struct OriginsExec {
 
 #[async_trait::async_trait]
 impl RemoteExec for OriginsExec {
-    #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
     async fn exec(
         &self,
         peer: &str,
         tool: &str,
-        args: serde_json::Value,
+        args: JsonRpcValue,
         _origin: contract::RemoteCallOrigin,
-    ) -> anyhow::Result<serde_json::Value> {
+    ) -> anyhow::Result<JsonRpcValue> {
         let dry_run = args.get("dryRun") == Some(&serde_json::json!(true));
         self.calls
             .lock()

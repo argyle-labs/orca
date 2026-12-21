@@ -32,9 +32,11 @@ impl Session {
             let response = self
                 .backend
                 .chat(
-                    &self.messages,
-                    &tools,
-                    &self.system_prompt,
+                    ::model::Prompt {
+                        messages: &self.messages,
+                        tools: &tools,
+                        system: &self.system_prompt,
+                    },
                     cancel.child_token(),
                     &self.output,
                 )
@@ -148,7 +150,6 @@ mod tests {
     use ::model::backend::BoxFuture;
     use ::model::{BackendResponse, ModelBackend, OutputSink, buffer_sink};
     use contract::ToolCall;
-    use contract::ToolDef;
     use contract::config::Ports;
     use contract::config::{Config, Model};
     use std::sync::Arc;
@@ -214,12 +215,15 @@ mod tests {
     impl ModelBackend for ScriptedBackend {
         fn chat<'a>(
             &'a self,
-            _messages: &'a [Message],
-            _tools: &'a [ToolDef],
-            _system: &'a str,
+            prompt: ::model::Prompt<'a>,
             _cancel: CancellationToken,
             _output: &'a OutputSink,
         ) -> BoxFuture<'a, Result<BackendResponse>> {
+            let ::model::Prompt {
+                messages: _messages,
+                tools: _tools,
+                system: _system,
+            } = prompt;
             let idx = self.calls.fetch_add(1, Ordering::SeqCst);
             let resp = self.rounds.get(idx).cloned().unwrap_or(BackendResponse {
                 text: "done".into(),

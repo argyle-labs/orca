@@ -83,8 +83,62 @@ struct SingleField<'a> {
     ty: &'a Type,
 }
 
+fn format_placeholders(display: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut chars = display.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '{' {
+            continue;
+        }
+        if chars.peek() == Some(&'{') {
+            chars.next();
+            continue;
+        }
+        let name: String =
+            std::iter::from_fn(|| chars.next_if(|n| n.is_alphanumeric() || *n == '_')).collect();
+        if !name.is_empty() {
+            names.push(name);
+        }
+    }
+    names
+}
+
 fn single_field_error(vident: &syn::Ident, message: &str) -> syn::Error {
     syn::Error::new_spanned(vident, message)
+}
+
+fn named_variant<'a>(
+    arms: &mut ErrorArms,
+    vident: &syn::Ident,
+    display: &str,
+    named: &'a syn::FieldsNamed,
+    from: bool,
+) -> syn::Result<Option<SingleField<'a>>> {
+    let binds: Vec<&syn::Ident> = named
+        .named
+        .iter()
+        .filter_map(|f| f.ident.as_ref())
+        .collect();
+    let referenced = format_placeholders(display);
+    let displayed: Vec<&&syn::Ident> = binds
+        .iter()
+        .filter(|b| referenced.contains(&b.to_string()))
+        .collect();
+    arms.display.push(quote! {
+        Self::#vident { #( #displayed, )* .. } => ::core::write!(f, #display),
+    });
+    match (binds.as_slice(), named.named.first()) {
+        (&[field], Some(only)) => Ok(Some(SingleField {
+            pattern: quote! { Self::#vident { #field: __src, .. } },
+            constructor: quote! { Self::#vident { #field: __v } },
+            ty: &only.ty,
+        })),
+        _ if from => Err(single_field_error(
+            vident,
+            "#[plugin(from)] needs exactly one field",
+        )),
+        _ => Ok(None),
+    }
 }
 
 fn expand_variant(
@@ -109,30 +163,7 @@ fn expand_variant(
             }
             None
         }
-        Fields::Named(named) => {
-            let binds: Vec<&syn::Ident> = named
-                .named
-                .iter()
-                .filter_map(|f| f.ident.as_ref())
-                .collect();
-            arms.display.push(quote! {
-                Self::#vident { #( #binds ),* } => ::core::write!(f, #display),
-            });
-            match (binds.as_slice(), named.named.first()) {
-                (&[field], Some(only)) => Some(SingleField {
-                    pattern: quote! { Self::#vident { #field: __src, .. } },
-                    constructor: quote! { Self::#vident { #field: __v } },
-                    ty: &only.ty,
-                }),
-                _ if cfg.from => {
-                    return Err(single_field_error(
-                        &vident,
-                        "#[plugin(from)] needs exactly one field",
-                    ));
-                }
-                _ => None,
-            }
-        }
+        Fields::Named(named) => named_variant(arms, &vident, display, named, cfg.from)?,
         Fields::Unnamed(unnamed) => {
             let binds: Vec<syn::Ident> = (0..unnamed.unnamed.len())
                 .map(|i| syn::Ident::new(&format!("__{i}"), vident.span()))
@@ -186,6 +217,7 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
     for variant in &mut data.variants {
         expand_variant(&mut arms, &enum_ident, &item.generics, variant)?;
     }
+    let every_variant_has_source = arms.source.len() == data.variants.len();
     let ErrorArms {
         display: display_arms,
         from_impls,
@@ -196,15 +228,19 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
 
     let (impl_g, ty_g, where_g) = item.generics.split_for_impl();
 
+    let fallback_arm = if every_variant_has_source {
+        quote! {}
+    } else {
+        quote! { _ => ::core::option::Option::None, }
+    };
     let source_fn = if source_arms.is_empty() {
         quote! {}
     } else {
         quote! {
             fn source(&self) -> ::core::option::Option<&(dyn ::std::error::Error + 'static)> {
-                #[allow(unreachable_patterns)]
                 match self {
                     #( #source_arms )*
-                    _ => ::core::option::Option::None,
+                    #fallback_arm
                 }
             }
         }
@@ -214,7 +250,6 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
         #item
 
         impl #impl_g ::core::fmt::Display for #enum_ident #ty_g #where_g {
-            #[allow(unused_variables)]
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
                     #( #display_arms )*

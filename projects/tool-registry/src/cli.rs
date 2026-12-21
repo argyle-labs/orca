@@ -167,7 +167,7 @@ pub async fn exec_gated<T: OrcaToolDef>(
 
 #[must_use]
 pub fn local_daemon_url() -> String {
-    if let Ok(url) = std::env::var("ORCA_DAEMON_URL") {
+    if let Some(url) = utils::env::var("ORCA_DAEMON_URL") {
         let trimmed = url.trim_end_matches('/').to_owned();
         if !trimmed.is_empty() {
             return trimmed;
@@ -178,7 +178,7 @@ pub fn local_daemon_url() -> String {
 
 #[must_use]
 pub fn local_http_port() -> u16 {
-    if let Ok(raw) = std::env::var("ORCA_HTTP_PORT")
+    if let Some(raw) = utils::env::var("ORCA_HTTP_PORT")
         && let Ok(p) = raw.trim().parse::<u16>()
     {
         return p;

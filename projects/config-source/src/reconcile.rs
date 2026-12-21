@@ -8,18 +8,12 @@
 //! We compute a plan (`DiffPlan`); we never mutate. Deletes are *reported*,
 //! never executed.
 
-// Config-row payloads and per-noun schemas are genuinely free-form upstream —
-// their shape varies per noun/plugin and is only known at runtime (the same
-// reason `db::config_store` stores them as opaque strings). We model them as
-// `serde_json::Value` deliberately. See CLAUDE.md / `db/src/config_store.rs`.
-#![allow(clippy::disallowed_types)]
-
 use std::collections::BTreeMap;
+use utils::json::ConfigJson;
 
 use jsonschema::Draft;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// A config row parsed out of the meerkat checkout (`config/<host>/*.toml`).
 /// `host_owner` is the directory name — the sole ownership authority.
@@ -28,7 +22,7 @@ pub struct RepoRow {
     pub host_owner: String,
     pub noun: String,
     pub name: String,
-    pub json: Value,
+    pub json: ConfigJson,
 }
 
 /// A row already present in the live config store (`config_list`). `is_replica`
@@ -38,13 +32,13 @@ pub struct LiveRow {
     pub host_owner: String,
     pub noun: String,
     pub name: String,
-    pub json: Value,
+    pub json: ConfigJson,
     pub is_replica: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct SchemaIndex {
-    by_noun: BTreeMap<String, Value>,
+    by_noun: BTreeMap<String, ConfigJson>,
 }
 
 impl SchemaIndex {
@@ -53,12 +47,12 @@ impl SchemaIndex {
         Self::default()
     }
 
-    pub fn insert(&mut self, noun: impl Into<String>, schema: Value) {
+    pub fn insert(&mut self, noun: impl Into<String>, schema: ConfigJson) {
         self.by_noun.insert(noun.into(), schema);
     }
 
     #[must_use]
-    pub fn get(&self, noun: &str) -> Option<&Value> {
+    pub fn get(&self, noun: &str) -> Option<&ConfigJson> {
         self.by_noun.get(noun)
     }
 
@@ -168,7 +162,7 @@ pub fn parse_host_config(host_owner: &str, toml_src: &str) -> anyhow::Result<Vec
     Ok(rows)
 }
 
-fn toml_table_to_json(table: toml::Table) -> anyhow::Result<Value> {
+fn toml_table_to_json(table: toml::Table) -> anyhow::Result<ConfigJson> {
     // Round-trip through serde_json's data model. TOML values are a strict
     // subset (no null), so this is lossless for our purposes.
     let value = serde_json::to_value(table)?;

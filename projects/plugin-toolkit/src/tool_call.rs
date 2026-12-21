@@ -1,17 +1,15 @@
-#![allow(clippy::disallowed_types)]
-
 use anyhow::{Result, anyhow};
 use plugin_proto::ToolCall;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use utils::json::JsonRpcValue;
 
 use crate::capsink::cap_route;
 
-pub fn call<T: DeserializeOwned>(tool: &str, args: Value) -> Result<T> {
+pub fn call<T: DeserializeOwned>(tool: &str, args: JsonRpcValue) -> Result<T> {
     Ok(serde_json::from_value(call_json(tool, args)?)?)
 }
 
-pub fn call_json(tool: &str, args: Value) -> Result<Value> {
+pub fn call_json(tool: &str, args: JsonRpcValue) -> Result<JsonRpcValue> {
     let req = ToolCall {
         tool: tool.to_owned(),
         args,
@@ -33,7 +31,7 @@ mod tests {
 
     #[test]
     fn call_routes_the_tool_and_args_through_the_sink() {
-        let out: Value = with_cap_sink(
+        let out: JsonRpcValue = with_cap_sink(
             Box::new(|cap, op| {
                 assert_eq!(cap, crate::abi::TOOL_CALL);
                 let req: ToolCall = serde_json::from_str(op).unwrap();

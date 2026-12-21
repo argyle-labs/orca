@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use utils::json::JsonRpcValue;
 
 use anyhow::{Result, anyhow, bail};
 use contract::ToolCtx;
 use plugin_proto::ToolCall;
-use plugin_toolkit::serde_json::{self, Value};
+use plugin_toolkit::serde_json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const MAX_DEPTH: usize = 4;
@@ -85,10 +86,10 @@ fn consume_budget(inv: &spec::surfaces::Invocation) -> Result<()> {
 }
 
 pub fn handle(
-    args: Value,
+    args: JsonRpcValue,
     principal: &str,
     inv: Option<&spec::surfaces::Invocation>,
-) -> Result<Value> {
+) -> Result<JsonRpcValue> {
     let factory = CTX_FACTORY
         .get()
         .ok_or_else(|| anyhow!("tool.call unavailable: this host has no tool context"))?;
@@ -97,20 +98,20 @@ pub fn handle(
 
 #[cfg(any(test, feature = "testing"))]
 pub fn handle_with(
-    args: Value,
+    args: JsonRpcValue,
     principal: &str,
     inv: Option<&spec::surfaces::Invocation>,
     ctx: ToolCtx,
-) -> Result<Value> {
+) -> Result<JsonRpcValue> {
     run(args, principal, inv, ctx)
 }
 
 fn run(
-    args: Value,
+    args: JsonRpcValue,
     principal: &str,
     inv: Option<&spec::surfaces::Invocation>,
     ctx: ToolCtx,
-) -> Result<Value> {
+) -> Result<JsonRpcValue> {
     let (tool, args, ctx) = prepare(args, principal, inv, ctx)?;
     let inv = inv.ok_or_else(|| anyhow!("tool.call: no invocation"))?;
     consume_budget(inv)?;
@@ -147,11 +148,11 @@ fn forbidden(principal: &str, tool: &str, why: &str) -> anyhow::Error {
 }
 
 pub(crate) fn prepare(
-    args: Value,
+    args: JsonRpcValue,
     principal: &str,
     inv: Option<&spec::surfaces::Invocation>,
     ctx: ToolCtx,
-) -> Result<(String, Value, ToolCtx)> {
+) -> Result<(String, JsonRpcValue, ToolCtx)> {
     let call: ToolCall =
         serde_json::from_value(args).map_err(|e| anyhow!("tool.call: bad payload: {e}"))?;
     let Some(inv) = inv.filter(|i| !i.is_system()) else {
@@ -182,7 +183,10 @@ pub(crate) fn prepare(
             .as_object_mut()
             .ok_or_else(|| anyhow!("tool.call {}: args must be a JSON object", call.tool))?;
         obj.remove(contract::plan::EXECUTE_FIELD);
-        obj.insert(contract::plan::DRY_RUN_FIELD.into(), Value::Bool(true));
+        obj.insert(
+            contract::plan::DRY_RUN_FIELD.into(),
+            JsonRpcValue::Bool(true),
+        );
     }
     let ctx = child_ctx(
         ctx,
@@ -276,13 +280,13 @@ fn child_ctx(mut ctx: ToolCtx, inv: &spec::surfaces::Invocation, call: ChildCall
     ctx
 }
 
-fn refuse_action(tool: &str, args: &Value) -> Result<()> {
+fn refuse_action(tool: &str, args: &JsonRpcValue) -> Result<()> {
     let Some((_, allowed)) = ACTION_LIMITS.iter().find(|(t, _)| *t == tool) else {
         return Ok(());
     };
     let action = args
         .get("action")
-        .and_then(Value::as_str)
+        .and_then(JsonRpcValue::as_str)
         .unwrap_or_default();
     if !allowed.contains(&action) {
         bail!(
@@ -329,7 +333,7 @@ mod tests {
         role: &str,
         chain: &[&str],
         gated: bool,
-        args: &Value,
+        args: &JsonRpcValue,
         tool_calls: &[&str],
     ) -> spec::surfaces::Invocation {
         let mut c = ctx();
@@ -347,7 +351,12 @@ mod tests {
             .with_tool_calls(&tool_calls)
     }
 
-    fn inv(role: &str, chain: &[&str], gated: bool, args: &Value) -> spec::surfaces::Invocation {
+    fn inv(
+        role: &str,
+        chain: &[&str],
+        gated: bool,
+        args: &JsonRpcValue,
+    ) -> spec::surfaces::Invocation {
         inv_with(role, chain, gated, args, &["tcall.*", "tcall2.root"])
     }
 
@@ -355,7 +364,7 @@ mod tests {
         inv("admin", &[], true, &json!({ "execute": true }))
     }
 
-    fn call(tool: &str, args: &Value) -> Value {
+    fn call(tool: &str, args: &JsonRpcValue) -> JsonRpcValue {
         json!({ "tool": tool, "args": args })
     }
 
@@ -374,7 +383,7 @@ mod tests {
 
     /// The refusal text, or for an authorization refusal its audit-log detail
     /// after asserting the caller-facing text is generic.
-    fn audited(f: impl FnOnce() -> Result<(String, Value, ToolCtx)>) -> String {
+    fn audited(f: impl FnOnce() -> Result<(String, JsonRpcValue, ToolCtx)>) -> String {
         let sink = Sink::default();
         let writer = sink.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -441,10 +450,10 @@ mod tests {
             &self,
             _peer: &str,
             _tool: &str,
-            _args: Value,
+            _args: JsonRpcValue,
             _origin: contract::RemoteCallOrigin,
-        ) -> Result<Value> {
-            Ok(Value::Null)
+        ) -> Result<JsonRpcValue> {
+            Ok(JsonRpcValue::Null)
         }
     }
 

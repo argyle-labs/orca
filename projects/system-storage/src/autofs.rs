@@ -596,65 +596,14 @@ pub async fn run_privileged(op: &PrivilegedOp) -> PrivilegedResult {
 
 // ── Root side: the privileged executor (runs inside `orca admin storage-apply`) ─
 
-/// Execute a validated [`PrivilegedOp`] as root. Called only from the
-/// `admin storage-apply` CLI path (via `sudo`). Validates every write path,
-/// writes atomically (temp + rename), and restarts autofs.
 pub async fn execute_privileged(op: PrivilegedOp) -> PrivilegedResult {
     match op {
-        PrivilegedOp::Apply {
-            writes,
-            keep_secret_files: _,
-            init,
-        } => {
-            let mut res = PrivilegedResult::default();
-            for w in &writes {
-                if !is_allowed_write(&w.path) {
-                    res.errors
-                        .push(format!("refused non-allowlisted path: {}", w.path));
-                    continue;
-                }
-                match write_atomic(&w.path, &w.contents, w.mode).await {
-                    Ok(()) => res.changed.push(w.path.clone()),
-                    Err(e) => res.errors.push(format!("write {}: {e}", w.path)),
-                }
-            }
-            if !res.changed.is_empty() {
-                match restart_autofs(init).await {
-                    Ok(()) => res.restarted = true,
-                    Err(e) => res.errors.push(format!("restart autofs: {e}")),
-                }
-            }
-            res
-        }
-        PrivilegedOp::Unmount { targets } => {
-            let mut res = PrivilegedResult::default();
-            for t in &targets {
-                match force_unmount(t).await {
-                    Ok(()) => res.changed.push(t.clone()),
-                    Err(e) => res.errors.push(format!("release {t}: {e}")),
-                }
-            }
-            res
-        }
+        PrivilegedOp::Apply { writes, init, .. } => apply_writes(&writes, init).await,
+        PrivilegedOp::Unmount { targets } => release_mounts(&targets).await,
         PrivilegedOp::Mount {
             mounts,
             keep_secret_files,
-        } => {
-            let mut res = PrivilegedResult::default();
-            for m in &mounts {
-                match crate::mount_exec::run_mount(m).await {
-                    Ok(()) => res.changed.push(m.target.clone()),
-                    Err(e) => res
-                        .errors
-                        .push(format!("mount {} from {}: {e}", m.target, m.source)),
-                }
-            }
-            // Reap secret-files not in the authoritative keep-set (deleted mount /
-            // rotated secret), scoped to `SECRET_FILE_DIR`. Same generic reaper the
-            // autofs `Apply` path uses — grammar-agnostic, path-validated.
-            reap_orphan_secret_files(&keep_secret_files, &mut res).await;
-            res
-        }
+        } => mount_all(&mounts, &keep_secret_files).await,
         PrivilegedOp::Reload { init } => {
             let mut res = PrivilegedResult::default();
             match restart_autofs(init).await {
@@ -666,73 +615,128 @@ pub async fn execute_privileged(op: PrivilegedOp) -> PrivilegedResult {
         PrivilegedOp::SecretFiles {
             files,
             keep_secret_files,
-        } => {
-            let mut res = PrivilegedResult::default();
-            for f in &files {
-                match crate::mount_exec::materialize_secret_file(f).await {
-                    Ok(()) => res.changed.push(f.path.clone()),
-                    Err(e) => res.errors.push(e),
-                }
-            }
-            reap_orphan_secret_files(&keep_secret_files, &mut res).await;
-            res
-        }
+        } => materialize_secret_files(&files, &keep_secret_files).await,
         PrivilegedOp::SetShareMode {
             path,
             mode,
             recursive,
-        } => {
-            let mut res = PrivilegedResult::default();
-            // Defense in depth on the privileged surface (the caller is trusted,
-            // but this is root): refuse any mode that would escalate privilege or
-            // lock the owner out, and any path that is not a real subtree strictly
-            // under a `/mnt/user/<share>`.
-            if !is_allowed_share_mode(mode) {
-                res.errors.push(format!(
-                    "refused unsafe mode {mode:#o}: must be <= 0o777, no setuid/setgid/sticky, owner rwx"
-                ));
-            } else if !is_allowed_share_path(&path) {
-                res.errors.push(format!(
-                    "refused path outside a managed share subtree (/mnt/user/<share>/…): {path}"
-                ));
-            } else {
-                match set_mode_tree(&path, mode, recursive) {
-                    Ok(n) => {
-                        res.changed.push(path.clone());
-                        tracing::info!(path = %path, mode = format!("{mode:#o}"), entries = n, "share mode repaired");
-                    }
-                    Err(e) => res.errors.push(format!("chmod {path}: {e}")),
-                }
-            }
-            res
-        }
+        } => set_share_mode(&path, mode, recursive),
         PrivilegedOp::SetShareOwner {
             path,
             uid,
             gid,
             recursive,
-        } => {
-            let mut res = PrivilegedResult::default();
-            if !is_allowed_share_owner(uid, gid) {
-                res.errors.push(format!(
-                    "refused unsafe owner {uid}:{gid}: a repair never chowns a share to root"
-                ));
-            } else if !is_allowed_share_path(&path) {
-                res.errors.push(format!(
-                    "refused path outside a managed share subtree (/mnt/user/<share>/…): {path}"
-                ));
-            } else {
-                match set_owner_tree(&path, uid, gid, recursive) {
-                    Ok(n) => {
-                        res.changed.push(path.clone());
-                        tracing::info!(path = %path, uid, gid, entries = n, "share ownership repaired");
-                    }
-                    Err(e) => res.errors.push(format!("chown {path}: {e}")),
-                }
-            }
-            res
+        } => set_share_owner(&path, uid, gid, recursive),
+    }
+}
+
+async fn apply_writes(writes: &[FileWrite], init: AutofsInit) -> PrivilegedResult {
+    let mut res = PrivilegedResult::default();
+    for w in writes {
+        if !is_allowed_write(&w.path) {
+            res.errors
+                .push(format!("refused non-allowlisted path: {}", w.path));
+            continue;
+        }
+        match write_atomic(&w.path, &w.contents, w.mode).await {
+            Ok(()) => res.changed.push(w.path.clone()),
+            Err(e) => res.errors.push(format!("write {}: {e}", w.path)),
         }
     }
+    if !res.changed.is_empty() {
+        match restart_autofs(init).await {
+            Ok(()) => res.restarted = true,
+            Err(e) => res.errors.push(format!("restart autofs: {e}")),
+        }
+    }
+    res
+}
+
+async fn release_mounts(targets: &[String]) -> PrivilegedResult {
+    let mut res = PrivilegedResult::default();
+    for t in targets {
+        match force_unmount(t).await {
+            Ok(()) => res.changed.push(t.clone()),
+            Err(e) => res.errors.push(format!("release {t}: {e}")),
+        }
+    }
+    res
+}
+
+async fn mount_all(
+    mounts: &[crate::mount_exec::MountReq],
+    keep_secret_files: &[String],
+) -> PrivilegedResult {
+    let mut res = PrivilegedResult::default();
+    for m in mounts {
+        match crate::mount_exec::run_mount(m).await {
+            Ok(()) => res.changed.push(m.target.clone()),
+            Err(e) => res
+                .errors
+                .push(format!("mount {} from {}: {e}", m.target, m.source)),
+        }
+    }
+    reap_orphan_secret_files(keep_secret_files, &mut res).await;
+    res
+}
+
+async fn materialize_secret_files(
+    files: &[crate::mount_exec::SecretFile],
+    keep_secret_files: &[String],
+) -> PrivilegedResult {
+    let mut res = PrivilegedResult::default();
+    for f in files {
+        match crate::mount_exec::materialize_secret_file(f).await {
+            Ok(()) => res.changed.push(f.path.clone()),
+            Err(e) => res.errors.push(e),
+        }
+    }
+    reap_orphan_secret_files(keep_secret_files, &mut res).await;
+    res
+}
+
+fn set_share_mode(path: &str, mode: u32, recursive: bool) -> PrivilegedResult {
+    let mut res = PrivilegedResult::default();
+    if !is_allowed_share_mode(mode) {
+        res.errors.push(format!(
+            "refused unsafe mode {mode:#o}: must be <= 0o777, no setuid/setgid/sticky, owner rwx"
+        ));
+    } else if !is_allowed_share_path(path) {
+        res.errors.push(format!(
+            "refused path outside a managed share subtree (/mnt/user/<share>/…): {path}"
+        ));
+    } else {
+        match set_mode_tree(path, mode, recursive) {
+            Ok(n) => {
+                res.changed.push(path.to_owned());
+                tracing::info!(path = %path, mode = format!("{mode:#o}"), entries = n, "share mode repaired");
+            }
+            Err(e) => res.errors.push(format!("chmod {path}: {e}")),
+        }
+    }
+    res
+}
+
+fn set_share_owner(path: &str, uid: u32, gid: u32, recursive: bool) -> PrivilegedResult {
+    let mut res = PrivilegedResult::default();
+    if !is_allowed_share_owner(uid, gid) {
+        res.errors.push(format!(
+            "refused unsafe owner {uid}:{gid}: a repair never chowns a share to root"
+        ));
+    } else if !is_allowed_share_path(path) {
+        res.errors.push(format!(
+            "refused path outside a managed share subtree (/mnt/user/<share>/…): {path}"
+        ));
+    } else {
+        match set_owner_tree(path, uid, gid, recursive) {
+            Ok(n) => {
+                res.changed.push(path.to_owned());
+                tracing::info!(path = %path, uid, gid, entries = n, "share ownership repaired");
+            }
+            Err(e) => res.errors.push(format!("chown {path}: {e}")),
+        }
+    }
+    res
 }
 
 /// The owner a share-permission repair may set.

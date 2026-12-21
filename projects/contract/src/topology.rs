@@ -1,11 +1,8 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
+use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -256,9 +253,9 @@ pub fn deregister_collector(name: &str) -> bool {
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -274,20 +271,14 @@ pub const COLLECT_OP: &str = "collect_claims";
 pub async fn dispatch_op(
     collector: &dyn TopologyCollector,
     op: &str,
-    _args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
+    _args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
         COLLECT_OP => {
-            let claims = collector
-                .collect_claims()
-                .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&claims).map_err(|e| err(e.to_string()))
+            let claims = collector.collect_claims().await.map_err(op_failed)?;
+            encode_reply(&claims)
         }
-        other => Err(err(format!("unknown topology op: {other}"))),
+        other => Err(op_error(format!("unknown topology op: {other}"))),
     }
 }
 

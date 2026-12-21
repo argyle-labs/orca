@@ -133,7 +133,7 @@ pub(crate) fn install(port: u16, service_user: Option<String>) -> Result<()> {
             // [[project-unraid-persistence-via-appdata]].
             #[cfg(target_os = "linux")]
             let home = if matches!(detect_linux_init(), LinuxInit::Unraid) {
-                "/mnt/user/appdata/orca".to_string()
+                "/mnt/user/appdata/orca".to_owned()
             } else {
                 home_dir_of(&user)?
             };
@@ -362,7 +362,7 @@ fn canonical_path(path: &str) -> String {
     std::fs::canonicalize(path)
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
-        .unwrap_or_else(|| path.to_string())
+        .unwrap_or_else(|| path.to_owned())
 }
 
 #[cfg(target_os = "linux")]
@@ -411,7 +411,7 @@ fn parse_unit(content: &str) -> Option<UnitFields> {
     let exec = value("ExecStart=")?;
     let (binary, port) = exec.split_once(" daemon --port ")?;
     Some(UnitFields {
-        binary: binary.trim().to_string(),
+        binary: binary.trim().to_owned(),
         port: port.split_whitespace().next()?.parse().ok()?,
         user: value("User="),
         home: value("Environment=HOME=")?,
@@ -444,7 +444,7 @@ fn is_orca_daemon_unit(content: &str) -> bool {
 fn stable_binary(binary: &str, home: &str) -> String {
     let resolved = canonical_path(binary);
     [
-        Some(binary.to_string()),
+        Some(binary.to_owned()),
         utils::path::which(APP_NAME),
         Some(format!("{home}/.local/bin/{APP_NAME}")),
         Some(format!("/usr/local/bin/{APP_NAME}")),
@@ -485,22 +485,29 @@ enum Step {
 }
 
 #[cfg(target_os = "linux")]
-fn systemctl(user_mode: bool, args: &[&str]) -> Vec<String> {
-    let mut argv = vec!["systemctl".to_string()];
+fn systemctl(user_mode: bool, verb_args: &[&str]) -> Vec<String> {
+    let mut command = vec!["systemctl".to_owned()];
     if user_mode {
-        argv.push("--user".into());
+        command.push("--user".into());
     }
-    argv.extend(args.iter().map(|a| a.to_string()));
-    argv
+    command.extend(verb_args.iter().copied().map(str::to_owned));
+    command
 }
 
 #[cfg(target_os = "linux")]
-fn activation_plan(user_mode: bool, legacy: bool) -> Vec<Step> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Activation {
+    Fresh,
+    MigrateFromLegacy,
+}
+
+#[cfg(target_os = "linux")]
+fn activation_plan(user_mode: bool, activation: Activation) -> Vec<Step> {
     let mut plan = vec![
         Step::Run(systemctl(user_mode, &["daemon-reload"])),
         Step::Run(systemctl(user_mode, &["enable", APP_SYSTEMD_SERVICE])),
     ];
-    if legacy {
+    if activation == Activation::MigrateFromLegacy {
         plan.push(Step::Run(systemctl(
             user_mode,
             &["disable", APP_SYSTEMD_SERVICE_LEGACY],
@@ -524,7 +531,7 @@ fn handoff_commands(user_mode: bool) -> [Vec<Vec<String>>; 2] {
          systemctl {scope}daemon-reload; \
          systemctl {scope}start {APP_SYSTEMD_SERVICE}"
     );
-    let mut run = vec!["systemd-run".to_string()];
+    let mut run = vec!["systemd-run".to_owned()];
     if user_mode {
         run.push("--user".into());
     }
@@ -586,7 +593,11 @@ fn run_plan(
 
 #[cfg(target_os = "linux")]
 fn run_command(argv: &[String]) -> bool {
-    match utils::command::new(&argv[0]).args(&argv[1..]).status() {
+    let Some((program, program_args)) = argv.split_first() else {
+        tracing::warn!("refusing to run an empty command");
+        return false;
+    };
+    match utils::command::new(program).args(program_args).status() {
         Ok(s) if s.success() => true,
         Ok(s) => {
             tracing::warn!("`{}` exited {s}", argv.join(" "));
@@ -601,9 +612,13 @@ fn run_command(argv: &[String]) -> bool {
 
 #[cfg(target_os = "linux")]
 fn activate_unit(unit_dir: &str, user_mode: bool) -> Result<()> {
-    let legacy = owned_unit(unit_dir, APP_SYSTEMD_SERVICE_LEGACY).is_some();
+    let activation = if owned_unit(unit_dir, APP_SYSTEMD_SERVICE_LEGACY).is_some() {
+        Activation::MigrateFromLegacy
+    } else {
+        Activation::Fresh
+    };
     run_plan(
-        &activation_plan(user_mode, legacy),
+        &activation_plan(user_mode, activation),
         unit_dir,
         user_mode,
         &mut run_command,
@@ -633,7 +648,12 @@ fn migrate_unit_dir(
     let unit = fresh_unit_for(&legacy, user_mode)
         .ok_or_else(|| anyhow::anyhow!("cannot parse legacy unit {legacy_path}"))?;
     std::fs::write(format!("{unit_dir}/{APP_SYSTEMD_SERVICE}.service"), unit)?;
-    run_plan(&activation_plan(user_mode, true), unit_dir, user_mode, run)?;
+    run_plan(
+        &activation_plan(user_mode, Activation::MigrateFromLegacy),
+        unit_dir,
+        user_mode,
+        run,
+    )?;
     Ok(true)
 }
 
@@ -837,6 +857,8 @@ fn install_systemd_system(binary: &str, port: u16, user: &str, home: &str) -> Re
 
 #[cfg(target_os = "linux")]
 fn install_openrc(binary: &str, port: u16, user: &str, home: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
     let path = format!("/etc/init.d/{APP_NAME}");
     let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
     std::fs::create_dir_all(&logs_dir)?;
@@ -869,7 +891,6 @@ fn install_openrc(binary: &str, port: u16, user: &str, home: &str) -> Result<()>
          depend() {{\n    need net\n}}\n"
     );
     std::fs::write(&path, &script)?;
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
     crate::console::say!("{} wrote {}", "✓".green(), path);
 
@@ -921,23 +942,30 @@ fn install_unraid(binary: &str, _port: u16, user: &str, _home: &str) -> Result<(
     let appdata_dir = "/mnt/user/appdata/orca";
     let appdata_bin_dir = format!("{appdata_dir}/bin");
     std::fs::create_dir_all(&appdata_bin_dir)?;
-    _ = utils::privileged::host_command_sync("chown").map(|mut c| {
-        c.args(["-R", &format!("{user}:{user}"), appdata_dir])
+    if let Ok(mut chown) = utils::privileged::host_command_sync("chown")
+        && let Err(e) = chown
+            .args(["-R", &format!("{user}:{user}"), appdata_dir])
             .status()
-    });
+    {
+        tracing::warn!("chown {appdata_dir}: {e:#}");
+    }
 
     let persist_bin = format!("{appdata_bin_dir}/orca");
     let already_persisted = std::fs::canonicalize(binary)
         .ok()
         .zip(std::fs::canonicalize(&persist_bin).ok())
-        .map(|(a, b)| a == b)
-        .unwrap_or(false);
+        .is_some_and(|(a, b)| a == b);
     if !already_persisted {
         std::fs::copy(binary, &persist_bin)?;
     }
     std::fs::set_permissions(&persist_bin, std::fs::Permissions::from_mode(0o755))?;
-    _ = utils::privileged::host_command_sync("chown")
-        .map(|mut c| c.args([&format!("{user}:{user}"), &persist_bin]).status());
+    if let Ok(mut chown) = utils::privileged::host_command_sync("chown")
+        && let Err(e) = chown
+            .args([&format!("{user}:{user}"), &persist_bin])
+            .status()
+    {
+        tracing::warn!("chown {persist_bin}: {e:#}");
+    }
     crate::console::say!("{} wrote {}", "✓".green(), persist_bin);
 
     // Ensure the USB plugin dir exists so `plugin install` has a stable
@@ -1020,7 +1048,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn migration_enables_the_new_unit_before_removing_the_old() {
-        let plan = activation_plan(true, true);
+        let plan = activation_plan(true, Activation::MigrateFromLegacy);
         let pos = |want: &Step| plan.iter().position(|s| s == want).unwrap();
         let enable = pos(&Step::Run(systemctl(
             true,
@@ -1035,17 +1063,17 @@ mod tests {
         assert!(enable < disable && disable < remove && remove < handoff);
         assert!(plan.iter().all(|s| match s {
             Step::Run(argv) => !argv.iter().any(|a| a == "--now"),
-            _ => true,
+            Step::RemoveLegacy | Step::Handoff => true,
         }));
         let [primary, _] = handoff_commands(false);
         assert_eq!(primary[0][0], "systemd-run");
-        assert!(primary[0].contains(&"--no-block".to_string()));
+        assert!(primary[0].contains(&"--no-block".to_owned()));
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn fresh_install_starts_without_handoff() {
-        let plan = activation_plan(false, false);
+        let plan = activation_plan(false, Activation::Fresh);
         assert!(!plan.contains(&Step::Handoff));
         assert_eq!(
             plan.last(),
@@ -1063,10 +1091,10 @@ mod tests {
         let legacy = dir.path().join("orca.service");
         std::fs::write(&legacy, daemon_unit()).unwrap();
         let err = run_plan(
-            &activation_plan(true, true),
+            &activation_plan(true, Activation::MigrateFromLegacy),
             dir.path().to_str().unwrap(),
             true,
-            &mut |argv| !argv.contains(&"enable".to_string()),
+            &mut |argv| !argv.contains(&"enable".to_owned()),
         );
         assert!(err.is_err());
         assert!(legacy.exists());

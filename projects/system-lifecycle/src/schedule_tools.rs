@@ -192,7 +192,7 @@ mod native_support {
     verb = "list",
     description = "List schedule rows with their next firing time."
 )]
-async fn schedule_list(
+fn schedule_list(
     args: ScheduleListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ScheduleListOutput> {
@@ -229,7 +229,7 @@ async fn schedule_list(
     verb = "detail",
     description = "Show per-job last-run status from the scheduler_runs history. `view=status` (the default and only view) reports the run history."
 )]
-async fn schedule_status(
+fn schedule_status(
     args: ScheduleStatusArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ScheduleStatusOutput> {
@@ -262,7 +262,7 @@ async fn schedule_status(
     remote_admin = true,
     description = "List this host's schedules that the scheduler refuses to run for want of a valid local owner. Re-save each one to take ownership; nothing is assigned."
 )]
-async fn schedule_owner_list(
+fn schedule_owner_list(
     _args: ScheduleOwnerListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ScheduleOwnerListOutput> {

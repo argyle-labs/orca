@@ -1,14 +1,9 @@
-// Config-row payloads and per-noun schemas are free-form upstream (shape known
-// only at runtime, per noun/plugin) — modelled as `serde_json::Value` on
-// purpose, mirroring `db::config_store`. See reconcile.rs for the rationale.
-#![allow(clippy::disallowed_types)]
-
 use std::path::{Path, PathBuf};
+use utils::json::ConfigJson;
 
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::reconcile::{self, DiffPlan, LiveRow, RepoRow, SchemaIndex};
 
@@ -260,7 +255,7 @@ fn config_source_sync(
 fn live_schema_index(conn: &db::Conn) -> anyhow::Result<SchemaIndex> {
     let mut index = SchemaIndex::new();
     for schema in db::config_store::list_schemas(conn)? {
-        let value: Value = serde_json::from_str(&schema.schema_json).map_err(|e| {
+        let value: ConfigJson = serde_json::from_str(&schema.schema_json).map_err(|e| {
             anyhow::anyhow!(
                 "registered schema for noun `{}` is not valid JSON: {e}",
                 schema.noun
@@ -292,7 +287,7 @@ fn liveness_verdict(index: &SchemaIndex, unit_ops: usize) -> (bool, String) {
 }
 
 fn to_live_row(r: &db::config_store::ConfigRow) -> anyhow::Result<LiveRow> {
-    let json: Value = serde_json::from_str(&r.json)
+    let json: ConfigJson = serde_json::from_str(&r.json)
         .map_err(|e| anyhow::anyhow!("live row {}/{} has invalid JSON: {e}", r.noun, r.name))?;
     Ok(LiveRow {
         host_owner: r.host_owner.clone(),

@@ -1,5 +1,9 @@
 use std::future::Future;
 
+#[expect(
+    clippy::expect_used,
+    reason = "a process that cannot build its shared reactor cannot run any async work"
+)]
 fn shared_runtime() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {

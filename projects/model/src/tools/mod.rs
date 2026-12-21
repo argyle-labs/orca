@@ -1,5 +1,3 @@
-// Tool-use bridging between LLM blobs and typed tools; HashMap/Value are wire-format passthrough.
-#![allow(clippy::disallowed_types)]
 pub mod bash;
 
 use crate::backend::{OutputSink, stdout_sink};
@@ -7,13 +5,23 @@ use anyhow::Result;
 use bash::BashPermissions;
 use contract::{ToolDef, ToolResult};
 use files::ops;
-use serde_json::{Value, json};
+use serde_json::json;
+use utils::json::JsonRpcValue;
 use utils::search;
 
 pub struct ToolRegistry {
     pub permissions: BashPermissions,
     pub working_dir: Option<String>,
     pub output: OutputSink,
+}
+
+impl std::fmt::Debug for ToolRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolRegistry")
+            .field("permissions", &self.permissions)
+            .field("working_dir", &self.working_dir)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ToolRegistry {
@@ -129,7 +137,12 @@ impl ToolRegistry {
         ]
     }
 
-    pub async fn execute(&mut self, tool_use_id: String, name: &str, input: &Value) -> ToolResult {
+    pub async fn execute(
+        &mut self,
+        tool_use_id: String,
+        name: &str,
+        input: &JsonRpcValue,
+    ) -> ToolResult {
         let result = self.run(name, input).await;
         match result {
             Ok(content) => ToolResult {
@@ -145,7 +158,7 @@ impl ToolRegistry {
         }
     }
 
-    async fn run(&mut self, name: &str, input: &Value) -> Result<String> {
+    async fn run(&mut self, name: &str, input: &JsonRpcValue) -> Result<String> {
         match name {
             "read_file" => {
                 let path = str_field(input, "path")?;
@@ -191,7 +204,7 @@ impl ToolRegistry {
     }
 }
 
-fn str_field(input: &Value, key: &str) -> Result<String> {
+fn str_field(input: &JsonRpcValue, key: &str) -> Result<String> {
     input[key]
         .as_str()
         .map(ToOwned::to_owned)

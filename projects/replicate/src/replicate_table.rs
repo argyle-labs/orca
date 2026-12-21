@@ -1,17 +1,13 @@
-#![expect(
-    clippy::disallowed_types,
-    reason = "generic table replication carries arbitrary SQL rows as JSON objects"
-)]
-
 use ::std::cell::RefCell;
 use ::std::collections::BTreeMap;
 use ::std::fmt::Debug;
 use ::std::sync::Mutex;
+use utils::json::ReplicaJson;
 
 use ::anyhow::{Context, Result};
 use ::rusqlite::Connection;
 use ::rusqlite::types::{Value as SqlValue, ValueRef};
-use ::serde_json::{Map, Value};
+use ::serde_json::Map;
 
 pub const MAX_LWW_SKEW_MILLIS: i64 = 300_000;
 
@@ -140,17 +136,23 @@ pub fn lww_str_is_newer(incoming: &str, local: &str) -> bool {
     }
 }
 
-fn check_incoming_lww_json(lww: &Value) -> Result<i64, &'static str> {
+fn check_incoming_lww_json(lww: &ReplicaJson) -> Result<i64, &'static str> {
     match lww {
-        Value::String(s) => check_incoming_lww(s),
-        Value::Number(n) => check_lww_millis(n.as_i64()),
-        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => {
-            Err("uncomparable lww")
-        }
+        ReplicaJson::String(s) => check_incoming_lww(s),
+        ReplicaJson::Number(n) => check_lww_millis(n.as_i64()),
+        ReplicaJson::Null
+        | ReplicaJson::Bool(_)
+        | ReplicaJson::Array(_)
+        | ReplicaJson::Object(_) => Err("uncomparable lww"),
     }
 }
 
-pub fn export_table(conn: &Connection, table: &str, columns: &[&str], pk: &str) -> Result<Value> {
+pub fn export_table(
+    conn: &Connection,
+    table: &str,
+    columns: &[&str],
+    pk: &str,
+) -> Result<ReplicaJson> {
     let cols_csv = columns.join(", ");
     let sql = format!("SELECT {cols_csv} FROM {table} ORDER BY {pk} ASC");
     let mut stmt = conn
@@ -163,12 +165,12 @@ pub fn export_table(conn: &Connection, table: &str, columns: &[&str], pk: &str) 
         for (i, col) in columns.iter().enumerate() {
             obj.insert((*col).to_owned(), sql_to_json(row.get_ref(i)?));
         }
-        out.push(Value::Object(obj));
+        out.push(ReplicaJson::Object(obj));
     }
-    Ok(Value::Array(out))
+    Ok(ReplicaJson::Array(out))
 }
 
-pub fn merge_table(conn: &Connection, shape: TableShape<'_>, rows: Value) -> Result<usize> {
+pub fn merge_table(conn: &Connection, shape: TableShape<'_>, rows: ReplicaJson) -> Result<usize> {
     merge_rows(conn, shape, None, rows)
 }
 
@@ -187,14 +189,14 @@ pub struct OriginOwned<'a> {
     pub columns: &'a [&'a str],
 }
 
-pub type RowCheck = fn(&Map<String, Value>) -> Result<(), &'static str>;
+pub type RowCheck = fn(&Map<String, ReplicaJson>) -> Result<(), &'static str>;
 
 pub fn merge_table_origin_owned(
     conn: &Connection,
     shape: TableShape<'_>,
     owned: &OriginOwned<'_>,
     check: RowCheck,
-    rows: Value,
+    rows: ReplicaJson,
 ) -> Result<usize> {
     merge_rows(conn, shape, Some((owned, check)), rows)
 }
@@ -220,7 +222,7 @@ fn merge_rows(
     conn: &Connection,
     shape: TableShape<'_>,
     origin_gate: Option<(&OriginOwned<'_>, RowCheck)>,
-    rows: Value,
+    rows: ReplicaJson,
 ) -> Result<usize> {
     let TableShape {
         table,
@@ -229,7 +231,8 @@ fn merge_rows(
         lww,
         peer_writable,
     } = shape;
-    let rows: Vec<Value> = ::serde_json::from_value(rows).context("merge rows not an array")?;
+    let rows: Vec<ReplicaJson> =
+        ::serde_json::from_value(rows).context("merge rows not an array")?;
     let insert_sql = upsert_sql(table, columns, pk);
     let lww_sql = format!("SELECT {lww} FROM {table} WHERE {pk} = ?1");
     let protection = Protection::new(
@@ -285,7 +288,7 @@ fn merge_rows(
 
         let vals: Vec<SqlValue> = columns
             .iter()
-            .map(|c| json_to_sql(obj.get(*c).unwrap_or(&Value::Null)))
+            .map(|c| json_to_sql(obj.get(*c).unwrap_or(&ReplicaJson::Null)))
             .collect();
         if let Err(e) = conn.execute(&insert_sql, ::rusqlite::params_from_iter(vals.iter())) {
             ::tracing::debug!("[replicate] {table} row write failed: {e}");
@@ -367,7 +370,7 @@ impl<'a> NaturalMerge<'a> {
         }
     }
 
-    fn merge_row(&self, conn: &Connection, row: &Value) -> Result<bool> {
+    fn merge_row(&self, conn: &Connection, row: &ReplicaJson) -> Result<bool> {
         let TableShape { table, pk, lww, .. } = self.shape;
         let mut obj = row.as_object().context("merge row not an object")?.clone();
         let incoming_lww = obj
@@ -423,7 +426,7 @@ impl<'a> NaturalMerge<'a> {
         conn: &Connection,
         target_params: &[SqlValue],
         nk_vals: &[SqlValue],
-        obj: &Map<String, Value>,
+        obj: &Map<String, ReplicaJson>,
     ) -> Result<bool> {
         let TableShape {
             table, columns, pk, ..
@@ -442,9 +445,9 @@ impl<'a> NaturalMerge<'a> {
         });
         let vals: Vec<SqlValue> = columns
             .iter()
-            .map(|c| json_to_sql(obj.get(*c).unwrap_or(&Value::Null)))
+            .map(|c| json_to_sql(obj.get(*c).unwrap_or(&ReplicaJson::Null)))
             .collect();
-        let final_pk = json_to_sql(obj.get(pk).unwrap_or(&Value::Null));
+        let final_pk = json_to_sql(obj.get(pk).unwrap_or(&ReplicaJson::Null));
 
         conn.execute_batch("SAVEPOINT merge_row")?;
         let written = (|| -> ::rusqlite::Result<()> {
@@ -474,9 +477,10 @@ pub fn merge_table_natural(
     conn: &Connection,
     shape: TableShape<'_>,
     natural: NaturalKey<'_>,
-    rows: Value,
+    rows: ReplicaJson,
 ) -> Result<usize> {
-    let rows: Vec<Value> = ::serde_json::from_value(rows).context("merge rows not an array")?;
+    let rows: Vec<ReplicaJson> =
+        ::serde_json::from_value(rows).context("merge rows not an array")?;
     let merge = NaturalMerge::new(shape, natural);
     let mut merged = 0usize;
     for row in &rows {
@@ -497,12 +501,12 @@ fn enforce_origin(
     sql: &str,
     owned: &OriginOwned<'_>,
     pk_val: &SqlValue,
-    obj: &mut Map<String, Value>,
+    obj: &mut Map<String, ReplicaJson>,
 ) -> Result<Verdict> {
     let Some(peer) = current_merge_peer() else {
         return Ok(Verdict::Reject("row from an unidentified peer"));
     };
-    let local: Option<Vec<Value>> = {
+    let local: Option<Vec<ReplicaJson>> = {
         let mut stmt = conn.prepare(sql)?;
         let mut rows = stmt.query([pk_val])?;
         match rows.next()? {
@@ -516,7 +520,7 @@ fn enforce_origin(
     };
     let Some(local) = local else {
         return Ok(match obj.get(owned.origin) {
-            Some(Value::String(origin)) if *origin == peer => Verdict::Accept,
+            Some(ReplicaJson::String(origin)) if *origin == peer => Verdict::Accept,
             _ => Verdict::Reject("new row not originated by the sending peer"),
         });
     };
@@ -526,7 +530,7 @@ fn enforce_origin(
             .columns
             .iter()
             .zip(owned_values)
-            .any(|(col, lv)| obj.get(*col).unwrap_or(&Value::Null) != lv);
+            .any(|(col, lv)| obj.get(*col).unwrap_or(&ReplicaJson::Null) != lv);
         if changed {
             return Ok(Verdict::Reject(
                 "peer change to fields owned by the row's origin",
@@ -581,13 +585,13 @@ impl<'a> Protection<'a> {
         conn: &Connection,
         params: &[SqlValue],
         key: &dyn Debug,
-        obj: &mut Map<String, Value>,
+        obj: &mut Map<String, ReplicaJson>,
     ) -> Result<bool> {
         let table = self.table;
         let Some(sql) = self.select_sql.as_deref() else {
             return Ok(true);
         };
-        let local: Option<Vec<Value>> = {
+        let local: Option<Vec<ReplicaJson>> = {
             let mut stmt = conn.prepare(sql)?;
             let mut rows = stmt.query(::rusqlite::params_from_iter(params.iter()))?;
             match rows.next()? {
@@ -628,9 +632,13 @@ impl<'a> Protection<'a> {
     }
 }
 
-fn merge_json_keys(local: &Value, incoming: Option<&Value>, keys: &[&str]) -> Value {
-    let parse = |v: Option<&Value>| match v {
-        Some(Value::String(s)) => ::serde_json::from_str::<Map<String, Value>>(s).ok(),
+fn merge_json_keys(
+    local: &ReplicaJson,
+    incoming: Option<&ReplicaJson>,
+    keys: &[&str],
+) -> ReplicaJson {
+    let parse = |v: Option<&ReplicaJson>| match v {
+        Some(ReplicaJson::String(s)) => ::serde_json::from_str::<Map<String, ReplicaJson>>(s).ok(),
         _ => None,
     };
     let Some(mut out) = parse(Some(local)) else {
@@ -648,48 +656,48 @@ fn merge_json_keys(local: &Value, incoming: Option<&Value>, keys: &[&str]) -> Va
         }
     }
     if changed {
-        Value::String(Value::Object(out).to_string())
+        ReplicaJson::String(ReplicaJson::Object(out).to_string())
     } else {
         local.clone()
     }
 }
 
-fn sql_to_json(v: ValueRef<'_>) -> Value {
+fn sql_to_json(v: ValueRef<'_>) -> ReplicaJson {
     match v {
-        ValueRef::Null => Value::Null,
-        ValueRef::Integer(i) => Value::from(i),
-        ValueRef::Real(f) => Value::from(f),
-        ValueRef::Text(t) => Value::from(String::from_utf8_lossy(t).into_owned()),
-        ValueRef::Blob(b) => Value::from(b.to_vec()),
+        ValueRef::Null => ReplicaJson::Null,
+        ValueRef::Integer(i) => ReplicaJson::from(i),
+        ValueRef::Real(f) => ReplicaJson::from(f),
+        ValueRef::Text(t) => ReplicaJson::from(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => ReplicaJson::from(b.to_vec()),
     }
 }
 
-fn json_to_sql(v: &Value) -> SqlValue {
+fn json_to_sql(v: &ReplicaJson) -> SqlValue {
     match v {
-        Value::Null => SqlValue::Null,
-        Value::Bool(b) => SqlValue::Integer(i64::from(*b)),
-        Value::Number(n) => n
+        ReplicaJson::Null => SqlValue::Null,
+        ReplicaJson::Bool(b) => SqlValue::Integer(i64::from(*b)),
+        ReplicaJson::Number(n) => n
             .as_i64()
             .or_else(|| n.as_u64().map(u64::cast_signed))
             .map_or_else(
                 || SqlValue::Real(n.as_f64().unwrap_or(0.0)),
                 SqlValue::Integer,
             ),
-        Value::String(s) => SqlValue::Text(s.clone()),
-        Value::Array(a) => a
+        ReplicaJson::String(s) => SqlValue::Text(s.clone()),
+        ReplicaJson::Array(a) => a
             .iter()
             .map(|e| e.as_u64().and_then(|n| u8::try_from(n).ok()))
             .collect::<Option<Vec<u8>>>()
             .map_or_else(|| SqlValue::Text(v.to_string()), SqlValue::Blob),
-        Value::Object(_) => SqlValue::Text(v.to_string()),
+        ReplicaJson::Object(_) => SqlValue::Text(v.to_string()),
     }
 }
 
-fn json_is_newer_than_sql(incoming: &Value, local: &SqlValue) -> bool {
+fn json_is_newer_than_sql(incoming: &ReplicaJson, local: &SqlValue) -> bool {
     match (incoming, local) {
-        (Value::String(i), SqlValue::Text(l)) => lww_str_is_newer(i, l),
-        (Value::Number(i), SqlValue::Integer(l)) => i.as_i64().unwrap_or(i64::MIN) > *l,
-        (Value::Number(i), SqlValue::Real(l)) => i.as_f64().unwrap_or(f64::MIN) > *l,
+        (ReplicaJson::String(i), SqlValue::Text(l)) => lww_str_is_newer(i, l),
+        (ReplicaJson::Number(i), SqlValue::Integer(l)) => i.as_i64().unwrap_or(i64::MIN) > *l,
+        (ReplicaJson::Number(i), SqlValue::Real(l)) => i.as_f64().unwrap_or(f64::MIN) > *l,
         _ => false,
     }
 }
@@ -1078,7 +1086,7 @@ mod tests {
     #[test]
     fn uncomparable_local_is_not_newer() {
         assert!(!json_is_newer_than_sql(
-            &Value::from("2026-01-01T00:00:00Z"),
+            &ReplicaJson::from("2026-01-01T00:00:00Z"),
             &SqlValue::Integer(1)
         ));
     }
@@ -1097,8 +1105,8 @@ mod tests {
             Err("lww too far in the future")
         );
         let now = ::utils::time::now_millis_since_epoch();
-        assert!(check_incoming_lww_json(&Value::from(now + 300_000)).is_ok());
-        assert!(check_incoming_lww_json(&Value::from(now + 301_000)).is_err());
+        assert!(check_incoming_lww_json(&ReplicaJson::from(now + 300_000)).is_ok());
+        assert!(check_incoming_lww_json(&ReplicaJson::from(now + 301_000)).is_err());
     }
 
     #[test]
@@ -1154,7 +1162,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(routes, "[\"10.0.0.1\"]");
-        let cfg: Value = ::serde_json::from_str(&config).unwrap();
+        let cfg: ReplicaJson = ::serde_json::from_str(&config).unwrap();
         assert_eq!(cfg["url"], "https://good");
         assert_eq!(cfg["tz"], "est");
         assert_eq!(note, "m");
@@ -1359,14 +1367,14 @@ mod tests {
         columns: &["url"],
     };
 
-    fn url_is_https(row: &Map<String, Value>) -> Result<(), &'static str> {
+    fn url_is_https(row: &Map<String, ReplicaJson>) -> Result<(), &'static str> {
         match row.get("url") {
-            Some(Value::String(u)) if u.starts_with("https://") => Ok(()),
+            Some(ReplicaJson::String(u)) if u.starts_with("https://") => Ok(()),
             _ => Err("invalid url"),
         }
     }
 
-    fn merge_origin_from(c: &Connection, peer: &str, rows: Value) -> usize {
+    fn merge_origin_from(c: &Connection, peer: &str, rows: ReplicaJson) -> usize {
         with_merge_peer(peer, || {
             merge_table_origin_owned(
                 c,

@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use plugin_toolkit::abi::{HelperOutput, LXC_EXEC, LXC_PUSH, PRIVILEGED_APPLY};
-use plugin_toolkit::serde_json::{self, Value};
+use plugin_toolkit::serde_json;
+use utils::json::JsonRpcValue;
 
 pub const PRIVILEGED_CAPS: &[&str] = &[LXC_EXEC, LXC_PUSH, PRIVILEGED_APPLY];
 
@@ -18,22 +19,22 @@ fn helper_for(cap: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn helper_payload(cap: &str, args: Value, principal: &str) -> Result<Vec<u8>> {
-    let Value::Object(mut map) = args else {
+pub(crate) fn helper_payload(cap: &str, args: JsonRpcValue, principal: &str) -> Result<Vec<u8>> {
+    let JsonRpcValue::Object(mut map) = args else {
         return Err(anyhow!("{cap}: payload must be an object"));
     };
     if cap == PRIVILEGED_APPLY {
-        map.insert("plugin".into(), Value::String(principal.to_owned()));
+        map.insert("plugin".into(), JsonRpcValue::String(principal.to_owned()));
     }
     Ok(serde_json::to_vec(&map)?)
 }
 
 pub fn handle_privileged(
     cap: &str,
-    args: Value,
+    args: JsonRpcValue,
     principal: &str,
     inv: Option<&spec::surfaces::Invocation>,
-) -> Result<Value> {
+) -> Result<JsonRpcValue> {
     let helper = helper_for(cap).ok_or_else(|| anyhow!("unknown capability '{cap}'"))?;
     let inv = inv.ok_or_else(|| anyhow!("{cap} requires an authenticated caller"))?;
     spec::surfaces::authorize_capability(cap, inv)?;
@@ -167,10 +168,10 @@ mod tests {
             "unraid",
         )
         .unwrap();
-        let v: Value = serde_json::from_slice(&body).unwrap();
+        let v: JsonRpcValue = serde_json::from_slice(&body).unwrap();
         assert_eq!(v, json!({"plugin": "unraid", "op": "rebuild"}));
         let exec = helper_payload(LXC_EXEC, json!({"vmid": 5, "argv": ["true"]}), "p").unwrap();
-        let v: Value = serde_json::from_slice(&exec).unwrap();
+        let v: JsonRpcValue = serde_json::from_slice(&exec).unwrap();
         assert_eq!(v, json!({"vmid": 5, "argv": ["true"]}));
         assert!(helper_payload(LXC_EXEC, json!([1]), "p").is_err());
     }

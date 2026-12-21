@@ -8,6 +8,7 @@ use axum::{
 use http_body_util::BodyExt;
 use std::net::SocketAddr;
 use tracing::Instrument;
+use utils::json::UpstreamJson;
 
 pub const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 
@@ -145,17 +146,13 @@ fn truncated(s: &str, max: usize) -> &str {
     s.get(..s.floor_char_boundary(max)).unwrap_or(s)
 }
 
-#[allow(
-    clippy::disallowed_types,
-    reason = "request/response body inspection — dynamic JSON shape"
-)]
 fn format_body(bytes: &Bytes) -> String {
     const MAX_RAW: usize = 4096;
     if bytes.is_empty() {
         return String::new();
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(s) {
+        if let Ok(val) = serde_json::from_str::<UpstreamJson>(s) {
             let compact = serde_json::to_string(&val).unwrap_or_else(|_| s.to_owned());
             if compact.len() > MAX_RAW {
                 return format!("{}…[{} bytes]", truncated(&compact, MAX_RAW), bytes.len());
@@ -1645,7 +1642,7 @@ mod tests {
         assert_eq!(ident.role, "admin");
         match ident.kind {
             AuthKind::Session { session_id, .. } => assert_eq!(session_id, sid),
-            _ => panic!("expected Session"),
+            AuthKind::Token { .. } | AuthKind::Bootstrap => panic!("expected Session"),
         }
     }
 
@@ -1774,7 +1771,7 @@ mod tests {
         assert_eq!(ident.role, "admin");
         match ident.kind {
             AuthKind::Token { name, .. } => assert_eq!(name, "test-token"),
-            _ => panic!("expected Token"),
+            AuthKind::Session { .. } | AuthKind::Bootstrap => panic!("expected Token"),
         }
     }
 
@@ -2201,8 +2198,8 @@ mod tests {
     #[tokio::test]
     async fn require_auth_with_cookie_session_inserts_identity_and_passes() {
         let dir = tempfile::tempdir().unwrap();
-        let _db_guard = override_default_db(&dir);
-        let conn = db::open_unencrypted(&_db_guard).unwrap();
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
         let uid = insert_user(&conn, "admin");
         let expires = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
@@ -2236,8 +2233,8 @@ mod tests {
     #[tokio::test]
     async fn require_auth_with_db_bearer_token_passes() {
         let dir = tempfile::tempdir().unwrap();
-        let _db_guard = override_default_db(&dir);
-        let conn = db::open_unencrypted(&_db_guard).unwrap();
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
         let token = "test_token_for_db_path_check";
         let hash = sha256_hex(token.as_bytes());
         insert_token(&conn, "admin", &hash, None);
@@ -2271,8 +2268,8 @@ mod tests {
     #[tokio::test]
     async fn require_auth_rejects_token_and_session_of_a_deleted_user() {
         let dir = tempfile::tempdir().unwrap();
-        let _db_guard = override_default_db(&dir);
-        let conn = db::open_unencrypted(&_db_guard).unwrap();
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
         let uid = insert_user(&conn, "admin");
         let token = "token_of_a_deleted_user";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
@@ -2288,8 +2285,8 @@ mod tests {
     #[tokio::test]
     async fn admin_token_of_a_demoted_user_is_capped_to_the_users_role() {
         let dir = tempfile::tempdir().unwrap();
-        let _db_guard = override_default_db(&dir);
-        let conn = db::open_unencrypted(&_db_guard).unwrap();
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
         let uid = insert_user(&conn, "admin");
         let token = "admin_token_of_a_demoted_user";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
@@ -2331,8 +2328,8 @@ mod tests {
     #[tokio::test]
     async fn token_of_a_deleted_user_stays_dead_when_the_id_returns() {
         let dir = tempfile::tempdir().unwrap();
-        let _db_guard = override_default_db(&dir);
-        let conn = db::open_unencrypted(&_db_guard).unwrap();
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
         let uid = insert_user(&conn, "admin");
         let token = "token_of_a_recreated_user";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));

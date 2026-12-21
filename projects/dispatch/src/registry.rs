@@ -843,13 +843,16 @@ struct ToolHttpState {
 type HttpReply = std::result::Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 #[cfg(feature = "server")]
+type QueryPairs = std::result::Result<Query<Vec<(String, String)>>, QueryRejection>;
+
+#[cfg(feature = "server")]
 #[derive(axum::extract::FromRequestParts)]
 struct DispatchRequest {
     name: Path<String>,
     caller: Option<Extension<contract::CallerIdentity>>,
     unbound: Option<Extension<UnboundCaller>>,
     headers: HeaderMap,
-    query: std::result::Result<Query<Vec<(String, String)>>, QueryRejection>,
+    query: QueryPairs,
 }
 
 #[cfg(feature = "server")]

@@ -81,19 +81,28 @@ pub struct ToolDef {
     /// JSON Schema for the tool's output.
     pub output_schema: Schema,
     pub role: ToolRole,
-    /// Whether the tool executes by default and plans under `dryRun: true`.
-    pub execute_gated: bool,
     pub risk: String,
-    pub dry_run_aware: bool,
-    /// Whether the tool writes to an external managed system.
-    pub data_mutation: bool,
-    /// Whether the tool is refused over `mesh/exec`, so a paired peer cannot
-    /// run it on this host.
-    pub local_only: bool,
+    pub flags: Vec<ToolFlag>,
     pub reaches: Vec<String>,
     pub tool_calls: Vec<String>,
-    pub tool_callable: bool,
-    pub remote_admin: bool,
+}
+
+impl ToolDef {
+    #[must_use]
+    pub fn has(&self, flag: ToolFlag) -> bool {
+        self.flags.contains(&flag)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolFlag {
+    ExecuteGated,
+    DryRunAware,
+    DataMutation,
+    LocalOnly,
+    ToolCallable,
+    RemoteAdmin,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
@@ -653,28 +662,16 @@ mod tests {
             input_schema: Schema::default(),
             output_schema: Schema::default(),
             role: ToolRole::Admin,
-            execute_gated: false,
             risk: "medium".into(),
-            dry_run_aware: false,
-            data_mutation: false,
-            local_only: false,
+            flags: Vec::new(),
             reaches: Vec::new(),
             tool_calls: Vec::new(),
-            tool_callable: false,
-            remote_admin: false,
         }
     }
 
     #[test]
     fn tool_def_missing_policy_field_is_refused() {
-        for field in [
-            "id",
-            "role",
-            "execute_gated",
-            "risk",
-            "dry_run_aware",
-            "local_only",
-        ] {
+        for field in ["id", "role", "risk", "flags"] {
             let mut body = serde_json::to_value(tool_def()).unwrap();
             body.as_object_mut().unwrap().remove(field);
             let err = serde_json::from_value::<ToolDef>(body).unwrap_err();

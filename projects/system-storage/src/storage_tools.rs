@@ -73,7 +73,7 @@ pub struct MountView {
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
-    description = "One of a share's canonical routes, projected onto a placement with its live state. The addressing fields (`kind`/`value`/`port`/`path`/`enabled`) come from `shares.routes`; `active`/`options`/`drift` are this host's tick-observed reality for the route currently mounted at the target."
+    description = "One of a share's canonical routes, projected onto a placement with its live state. The addressing fields (`kind`/`value`/`port`/`path`/`enabled`) come from `shares.routes`; `active` is this host's tick-observed reality for the route currently mounted at the target."
 )]
 pub struct MountRoute {
     pub kind: String,
@@ -83,17 +83,23 @@ pub struct MountRoute {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub enabled: bool,
-    #[schemars(
-        description = "Whether THIS route is the source currently mounted at the target — the route self-annotating, replacing the old top-level `activeRoute` scalar."
-    )]
-    pub active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Comma-joined live `-o` option tokens the kernel reports, present only on the active route (the STORED value the tick observed, so an operator sees hard-vs-soft per host without SSHing in)."
+        description = "Present only when THIS route is the source currently mounted at the target, carrying what the tick observed on it."
+    )]
+    pub active: Option<ActiveRouteState>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveRouteState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Comma-joined live `-o` option tokens the kernel reports (the STORED value the tick observed, so an operator sees hard-vs-soft per host without SSHing in)."
     )]
     pub options: Option<String>,
     #[schemars(
-        description = "Whether the active route's live options diverge from the share's rendered options (\"has this host drifted, still `hard`?\"). Always `false` on a non-active route."
+        description = "Whether the live options diverge from the share's rendered options (\"has this host drifted, still `hard`?\")."
     )]
     pub drift: bool,
 }
@@ -155,7 +161,10 @@ fn mount_routes(
             // `active`/`options`/`drift` are this host's tick-observed reality;
             // for a foreign placement we have no such observation, so no route is
             // annotated active (options/drift already gate on `active`).
-            let active = local && active_src == Some(source.as_str());
+            let active = (local && active_src == Some(source.as_str())).then(|| ActiveRouteState {
+                options: row.active_options.clone(),
+                drift: row.drift.is_drifted(),
+            });
             MountRoute {
                 kind: r.kind.clone(),
                 value: r.value.clone(),
@@ -163,12 +172,6 @@ fn mount_routes(
                 path: r.path.clone(),
                 enabled: r.enabled,
                 active,
-                options: if active {
-                    row.active_options.clone()
-                } else {
-                    None
-                },
-                drift: active && row.drift,
             }
         })
         .collect()
@@ -217,10 +220,7 @@ pub struct StorageListOutput {
     verb = "list",
     description = "Every storage backend registered with this daemon, with the capabilities each advertises. Empty before any storage adapter has bootstrapped."
 )]
-async fn storage_list(
-    args: StorageListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageListOutput> {
+fn storage_list(args: StorageListArgs, _ctx: &contract::ToolCtx) -> StorageListOutput {
     let mut providers = storage::providers();
     providers.sort_by(|a, b| a.name.cmp(&b.name));
     let params = contract::paging::PageParams {
@@ -228,11 +228,11 @@ async fn storage_list(
         cursor: args.cursor,
     };
     let page = contract::paging::Page::from_slice(providers, &params);
-    Ok(StorageListOutput {
+    StorageListOutput {
         providers: page.items,
         next_cursor: page.next_cursor,
         total: page.total,
-    })
+    }
 }
 
 // ── share.list ───────────────────────────────────────────────────────
@@ -814,6 +814,97 @@ fn share_row_edit(args: &StorageShareUpdateArgs) -> anyhow::Result<StorageShareE
     })
 }
 
+fn drain_policy_for(share_id: &str, this_host: &str) -> storage::remount_policy::Drain {
+    crate::mounts::endpoint_db::list()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|m| m.share_id == share_id && m.host == this_host)
+        .and_then(|m| m.remount_policy)
+        .map(|p| p.drain)
+        .unwrap_or_default()
+}
+
+async fn release_when_draining(
+    drain: &storage::remount_policy::Drain,
+    share_id: &str,
+    this_host: &str,
+    steps: &mut Vec<String>,
+) {
+    if drain.enabled {
+        let released = drain_local_placements(share_id, this_host, drain.settle_secs).await;
+        steps.push(format!("released local placements: {released:?}"));
+    }
+}
+
+fn coord_output(
+    row: &crate::shares::EndpointRow,
+    route_value: &str,
+    held: bool,
+    source_healthy: Option<bool>,
+    steps: Vec<String>,
+) -> StorageShareCoordOutput {
+    StorageShareCoordOutput {
+        share: share_entry(row),
+        route: route_value.to_owned(),
+        held,
+        source_healthy,
+        steps,
+    }
+}
+
+fn persist_route_enabled(
+    row: &mut crate::shares::EndpointRow,
+    share: &str,
+    route_value: &str,
+    enabled: bool,
+) -> anyhow::Result<()> {
+    if !set_route_enabled(row, route_value, enabled) {
+        anyhow::bail!("share `{share}` has no route with value `{route_value}`");
+    }
+    crate::shares::endpoint_db::update(row)?;
+    Ok(())
+}
+
+struct RebootTarget<'a> {
+    peer: &'a str,
+    reboot_tool: &'a str,
+    route_value: &'a str,
+    wait_secs: Option<u64>,
+}
+
+async fn reboot_and_await_source(
+    target: RebootTarget<'_>,
+    ctx: &contract::ToolCtx,
+    steps: &mut Vec<String>,
+) -> anyhow::Result<bool> {
+    let RebootTarget {
+        peer,
+        reboot_tool,
+        route_value,
+        wait_secs,
+    } = target;
+    let exec = ctx
+        .service::<std::sync::Arc<dyn contract::RemoteExec>>()
+        .map_err(|_| anyhow::anyhow!("no RemoteExec transport available to reboot the source"))?;
+    exec.exec(
+        peer,
+        reboot_tool,
+        serde_json::json!({}),
+        contract::RemoteCallOrigin {
+            caller: None,
+            correlation_id: None,
+        },
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("dispatching reboot to `{peer}`: {e}"))?;
+    steps.push(format!("dispatched `{reboot_tool}` to peer `{peer}`"));
+    let overall = std::time::Duration::from_secs(wait_secs.unwrap_or(300));
+    let healthy =
+        wait_source_healthy(route_value, std::time::Duration::from_secs(5), overall).await;
+    steps.push(format!("source nfsd healthy after reboot: {healthy}"));
+    Ok(healthy)
+}
+
 /// Drive a coordinated `drain` / `resume` / `reboot_source` on a share route.
 async fn share_coord(
     args: &StorageShareUpdateArgs,
@@ -829,54 +920,19 @@ async fn share_coord(
     let this_host = system::host_identity::machine_id();
     let mut steps: Vec<String> = Vec::new();
 
-    // Drain policy from the placements referencing this share on this host (the
-    // typed remount policy owns settle/mode). Fall back to the default.
-    let drain = crate::mounts::endpoint_db::list()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|m| m.share_id == row.id && m.host == this_host)
-        .and_then(|m| m.remount_policy)
-        .map(|p| p.drain)
-        .unwrap_or_default();
+    let drain = drain_policy_for(&row.id, this_host);
 
     match action {
         StorageShareAction::Resume => {
-            if !set_route_enabled(&mut row, route_value, true) {
-                anyhow::bail!(
-                    "share `{}` has no route with value `{route_value}`",
-                    args.name
-                );
-            }
-            crate::shares::endpoint_db::update(&row)?;
+            persist_route_enabled(&mut row, &args.name, route_value, true)?;
             steps.push(format!("resumed route {route_value} (enabled=true)"));
-            Ok(StorageShareCoordOutput {
-                share: share_entry(&row),
-                route: route_value.to_owned(),
-                held: false,
-                source_healthy: None,
-                steps,
-            })
+            Ok(coord_output(&row, route_value, false, None, steps))
         }
         StorageShareAction::Drain => {
-            if !set_route_enabled(&mut row, route_value, false) {
-                anyhow::bail!(
-                    "share `{}` has no route with value `{route_value}`",
-                    args.name
-                );
-            }
-            crate::shares::endpoint_db::update(&row)?;
+            persist_route_enabled(&mut row, &args.name, route_value, false)?;
             steps.push(format!("held route {route_value} (enabled=false)"));
-            if drain.enabled {
-                let released = drain_local_placements(&row.id, this_host, drain.settle_secs).await;
-                steps.push(format!("released local placements: {released:?}"));
-            }
-            Ok(StorageShareCoordOutput {
-                share: share_entry(&row),
-                route: route_value.to_owned(),
-                held: true,
-                source_healthy: None,
-                steps,
-            })
+            release_when_draining(&drain, &row.id, this_host, &mut steps).await;
+            Ok(coord_output(&row, route_value, true, None, steps))
         }
         StorageShareAction::RebootSource => {
             let reboot_tool = args.reboot_tool.as_deref().ok_or_else(|| {
@@ -889,33 +945,18 @@ async fn share_coord(
             set_route_enabled(&mut row, route_value, false);
             crate::shares::endpoint_db::update(&row)?;
             steps.push(format!("drained route {route_value}"));
-            if drain.enabled {
-                let released = drain_local_placements(&row.id, this_host, drain.settle_secs).await;
-                steps.push(format!("released local placements: {released:?}"));
-            }
-            // 2. Reboot the source host over the mesh.
-            let exec = ctx
-                .service::<std::sync::Arc<dyn contract::RemoteExec>>()
-                .map_err(|_| {
-                    anyhow::anyhow!("no RemoteExec transport available to reboot the source")
-                })?;
-            exec.exec(
-                peer,
-                reboot_tool,
-                serde_json::json!({}),
-                contract::RemoteCallOrigin {
-                    caller: None,
-                    correlation_id: None,
+            release_when_draining(&drain, &row.id, this_host, &mut steps).await;
+            let healthy = reboot_and_await_source(
+                RebootTarget {
+                    peer,
+                    reboot_tool,
+                    route_value,
+                    wait_secs: args.wait_secs,
                 },
+                ctx,
+                &mut steps,
             )
-            .await
-            .map_err(|e| anyhow::anyhow!("dispatching reboot to `{peer}`: {e}"))?;
-            steps.push(format!("dispatched `{reboot_tool}` to peer `{peer}`"));
-            // 3. Wait until the source's nfsd answers again (the real guard).
-            let overall = std::time::Duration::from_secs(args.wait_secs.unwrap_or(300));
-            let healthy =
-                wait_source_healthy(route_value, std::time::Duration::from_secs(5), overall).await;
-            steps.push(format!("source nfsd healthy after reboot: {healthy}"));
+            .await?;
             // 4. Resume: return the route so convergence fails back.
             let mut row = crate::shares::endpoint_db::get(&args.name)?.ok_or_else(|| {
                 plugin_toolkit::runtime::missing_row_error("storage.share", &args.name)
@@ -923,13 +964,7 @@ async fn share_coord(
             set_route_enabled(&mut row, route_value, true);
             crate::shares::endpoint_db::update(&row)?;
             steps.push(format!("resumed route {route_value}"));
-            Ok(StorageShareCoordOutput {
-                share: share_entry(&row),
-                route: route_value.to_owned(),
-                held: false,
-                source_healthy: Some(healthy),
-                steps,
-            })
+            Ok(coord_output(&row, route_value, false, Some(healthy), steps))
         }
     }
 }
@@ -1057,70 +1092,12 @@ async fn storage_share_repair_permissions(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageShareRepairPermsOutput> {
     let current = contract::permissions::read(&args.path).await;
-
     if !args.apply || ctx.dry_run() {
-        // DETECT: observe what sibling shares use and present candidates. Nothing
-        // is changed; the caller confirms a mode and re-invokes with `apply`.
-        let candidates = contract::permissions::detect_candidates(&args.path).await;
-        let owner_candidates = contract::permissions::detect_owner_candidates(&args.path).await;
-        let mut steps: Vec<String> = Vec::new();
-        if candidates.is_empty() {
-            steps.push(format!(
-                "no mode candidate for {} — no sibling-share evidence; set it explicitly with --apply --mode <octal>",
-                args.path
-            ));
-        } else {
-            steps.push(format!(
-                "detected {} candidate mode(s) from sibling shares; re-run with --apply --mode <octal> to confirm",
-                candidates.len()
-            ));
-        }
-        // Reported even when the mode is fine: a correct mode is NOT evidence
-        // that the path is writable. On 2026-09-25 every mode was right and one
-        // directory's owner was not, so prune silently removed 0 of 107
-        // snapshots (#620) — a mode-only answer would have said "nothing wrong".
-        if owner_candidates.is_empty() {
-            steps.push(format!(
-                "ownership matches every comparable sibling ({})",
-                current
-                    .as_ref()
-                    .map_or_else(|| "unreadable".into(), |c| format!("{}:{}", c.uid, c.gid))
-            ));
-        } else {
-            let top = &owner_candidates[0];
-            steps.push(format!(
-                "OWNERSHIP DRIFT: {} sibling(s) are owned by {}:{} but this path is {}; \
-                 re-run with --apply --uid {} --gid {} to confirm",
-                top.count,
-                top.uid,
-                top.gid,
-                current
-                    .as_ref()
-                    .map_or_else(|| "unreadable".into(), |c| format!("{}:{}", c.uid, c.gid)),
-                top.uid,
-                top.gid,
-            ));
-        }
-        return Ok(StorageShareRepairPermsOutput {
-            path: args.path,
-            applied: false,
-            current,
-            candidates,
-            owner_candidates,
-            applied_mode: None,
-            applied_owner: None,
-            steps,
-        });
+        return Ok(detect_permission_drift(args.path, current).await);
     }
-
-    // APPLY: every value is explicit and confirmed — never inferred. Mode and
-    // ownership are independent repairs; either, or both, may be requested.
     let owner = match (args.uid, args.gid) {
         (Some(uid), Some(gid)) => Some((uid, gid)),
         (None, None) => None,
-        // Half an owner is not an owner. Applying uid while leaving gid would
-        // half-fix the drift and read as success — the failure mode this whole
-        // verb exists to stop.
         _ => anyhow::bail!("`uid` and `gid` must be given together (an owner is both)"),
     };
     if args.mode.is_none() && owner.is_none() {
@@ -1134,53 +1111,32 @@ async fn storage_share_repair_permissions(
     let mut errors = false;
     let mut applied_mode = None;
     let mut applied_owner = None;
-
     if let Some(mode_str) = args.mode.as_deref() {
         let mode = parse_octal_mode(mode_str)?;
-        let res = crate::autofs::run_privileged(&crate::autofs::PrivilegedOp::SetShareMode {
+        let op = crate::autofs::PrivilegedOp::SetShareMode {
             path: args.path.clone(),
             mode,
             recursive: args.recursive,
-        })
-        .await;
-        for c in &res.changed {
-            steps.push(format!("set mode {mode:#o} on {c}"));
-        }
-        steps.extend(res.errors.iter().cloned());
-        if res.errors.is_empty() && !res.changed.is_empty() {
-            applied_mode = Some(format!("{mode:#o}"));
-        } else {
-            errors = true;
-        }
+        };
+        applied_mode = run_permission_repair(&op, format!("{mode:#o}"), "mode", &mut steps).await;
+        errors |= applied_mode.is_none();
     }
-
     if let Some((uid, gid)) = owner {
-        let res = crate::autofs::run_privileged(&crate::autofs::PrivilegedOp::SetShareOwner {
+        let op = crate::autofs::PrivilegedOp::SetShareOwner {
             path: args.path.clone(),
             uid,
             gid,
             recursive: args.recursive,
-        })
-        .await;
-        for c in &res.changed {
-            steps.push(format!("set owner {uid}:{gid} on {c}"));
-        }
-        steps.extend(res.errors.iter().cloned());
-        if res.errors.is_empty() && !res.changed.is_empty() {
-            applied_owner = Some(format!("{uid}:{gid}"));
-        } else {
-            errors = true;
-        }
+        };
+        applied_owner =
+            run_permission_repair(&op, format!("{uid}:{gid}"), "owner", &mut steps).await;
+        errors |= applied_owner.is_none();
     }
 
-    // `applied` means EVERY requested repair landed. A partial repair reports
-    // false: half-fixed permissions that read as success are how a broken prune
-    // looked healthy for eleven days (#610, #620).
     let applied = !errors && (applied_mode.is_some() || applied_owner.is_some());
     if !applied && steps.is_empty() {
         steps.push("no change applied".to_owned());
     }
-
     Ok(StorageShareRepairPermsOutput {
         path: args.path,
         applied,
@@ -1191,6 +1147,70 @@ async fn storage_share_repair_permissions(
         applied_owner,
         steps,
     })
+}
+
+async fn run_permission_repair(
+    op: &crate::autofs::PrivilegedOp,
+    value: String,
+    what: &str,
+    steps: &mut Vec<String>,
+) -> Option<String> {
+    let res = crate::autofs::run_privileged(op).await;
+    for c in &res.changed {
+        steps.push(format!("set {what} {value} on {c}"));
+    }
+    steps.extend(res.errors.iter().cloned());
+    (res.errors.is_empty() && !res.changed.is_empty()).then_some(value)
+}
+
+fn owner_label(current: Option<&contract::permissions::PermInfo>) -> String {
+    current.map_or_else(|| "unreadable".into(), |c| format!("{}:{}", c.uid, c.gid))
+}
+
+async fn detect_permission_drift(
+    path: String,
+    current: Option<contract::permissions::PermInfo>,
+) -> StorageShareRepairPermsOutput {
+    let candidates = contract::permissions::detect_candidates(&path).await;
+    let owner_candidates = contract::permissions::detect_owner_candidates(&path).await;
+    let mut steps: Vec<String> = Vec::new();
+    if candidates.is_empty() {
+        steps.push(format!(
+            "no mode candidate for {path} — no sibling-share evidence; set it explicitly with --apply --mode <octal>"
+        ));
+    } else {
+        steps.push(format!(
+            "detected {} candidate mode(s) from sibling shares; re-run with --apply --mode <octal> to confirm",
+            candidates.len()
+        ));
+    }
+    if let Some(top) = owner_candidates.first() {
+        steps.push(format!(
+            "OWNERSHIP DRIFT: {} sibling(s) are owned by {}:{} but this path is {}; \
+             re-run with --apply --uid {} --gid {} to confirm",
+            top.count,
+            top.uid,
+            top.gid,
+            owner_label(current.as_ref()),
+            top.uid,
+            top.gid,
+        ));
+    } else {
+        steps.push(format!(
+            "ownership matches every comparable sibling ({})",
+            owner_label(current.as_ref())
+        ));
+    }
+    StorageShareRepairPermsOutput {
+        path,
+        applied: false,
+        current,
+        candidates,
+        owner_candidates,
+        applied_mode: None,
+        applied_owner: None,
+        steps,
+    }
 }
 
 #[orca_tool(
@@ -2384,7 +2404,7 @@ fn storage_mount_create(
         health: storage::MountHealth::Missing,
         active_route: None,
         active_options: None,
-        drift: false,
+        drift: crate::mounts::OptionsDrift::InSync,
         multi_mounted: false,
         enabled: true,
     };
@@ -2428,7 +2448,7 @@ pub struct StorageMountDeleteOutput {
     verb = "delete",
     description = "[MUTATES STATE] Remove a mount placement by `id`. Idempotent — a missing id reports `changed: false`."
 )]
-async fn storage_mount_delete(
+fn storage_mount_delete(
     args: StorageMountDeleteArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageMountDeleteOutput> {
@@ -2491,6 +2511,7 @@ async fn storage_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utils::json::JsonRpcValue;
 
     #[test]
     fn parse_octal_mode_accepts_common_forms() {
@@ -2841,19 +2862,7 @@ mod tests {
     }
 
     fn share_row(routes: Vec<plugin_toolkit::route::Route>) -> crate::shares::EndpointRow {
-        crate::shares::EndpointRow {
-            id: "share-1".into(),
-            name: "data".into(),
-            backend: "nfs".into(),
-            fstype: "nfs4".into(),
-            options: "vers=4.2".into(),
-            credential: None,
-            replication: None,
-            sync_targets: "[]".to_owned(),
-            fleet_export: false,
-            routes: plugin_toolkit::route::Routes::from(routes),
-            enabled: true,
-        }
+        crate::test_storage::nfs_share_row("share-1", "data", routes)
     }
 
     #[test]
@@ -2927,7 +2936,7 @@ mod tests {
             health: storage::MountHealth::Ok,
             active_route: active_route.map(str::to_owned),
             active_options: active_options.map(str::to_owned),
-            drift: false,
+            drift: crate::mounts::OptionsDrift::InSync,
             multi_mounted: false,
             enabled: true,
         }
@@ -2943,21 +2952,23 @@ mod tests {
             Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049)),
         ]);
         let row = crate::mounts::EndpointRow {
-            drift: true,
+            drift: crate::mounts::OptionsDrift::Drifted,
             ..mount_row(Some("10.0.0.2"), Some("soft,timeo=50"))
         };
         let routes = mount_routes(&row, &share, true);
         assert_eq!(routes.len(), 2);
         // Non-active route: no self-annotation.
         assert_eq!(routes[0].value, "10.0.0.1");
-        assert!(!routes[0].active);
-        assert!(routes[0].options.is_none());
-        assert!(!routes[0].drift);
+        assert!(routes[0].active.is_none());
         // Active route self-annotates with the live options + drift.
         assert_eq!(routes[1].value, "10.0.0.2");
-        assert!(routes[1].active);
-        assert_eq!(routes[1].options.as_deref(), Some("soft,timeo=50"));
-        assert!(routes[1].drift);
+        assert_eq!(
+            routes[1].active,
+            Some(ActiveRouteState {
+                options: Some("soft,timeo=50".into()),
+                drift: true,
+            })
+        );
     }
 
     #[test]
@@ -2966,11 +2977,7 @@ mod tests {
         let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
         let row = mount_row(None, None);
         let routes = mount_routes(&row, &share, true);
-        assert!(
-            routes
-                .iter()
-                .all(|r| !r.active && r.options.is_none() && !r.drift)
-        );
+        assert!(routes.iter().all(|r| r.active.is_none()));
     }
 
     #[test]
@@ -2992,10 +2999,9 @@ mod tests {
         assert!(view.multi_mounted);
         let v = serde_json::to_value(&view).unwrap();
         assert_eq!(v["multiMounted"], true);
-        // No top-level activeRoute scalar — the route self-annotates instead.
         assert!(v.get("activeRoute").is_none());
-        assert_eq!(v["routes"][0]["active"], true);
-        assert_eq!(v["routes"][0]["options"], "soft");
+        assert_eq!(v["routes"][0]["active"]["options"], "soft");
+        assert_eq!(v["routes"][0]["active"]["drift"], false);
     }
 
     #[test]
@@ -3007,7 +3013,7 @@ mod tests {
             Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049)),
         ]);
         let row = crate::mounts::EndpointRow {
-            drift: true,
+            drift: crate::mounts::OptionsDrift::Drifted,
             multi_mounted: true,
             ..mount_row(Some("10.0.0.2"), Some("soft,timeo=50"))
         };
@@ -3016,19 +3022,14 @@ mod tests {
         let local = mount_view(&row, Some(&share), true);
         assert_eq!(local.health, storage::MountHealth::Ok);
         assert!(local.multi_mounted);
-        assert!(local.routes.iter().any(|r| r.active));
+        assert!(local.routes.iter().any(|r| r.active.is_some()));
 
         // Projected as a foreign placement → this daemon has not observed it, so
         // no host-local column is presented as fact.
         let foreign = mount_view(&row, Some(&share), false);
         assert_eq!(foreign.health, storage::MountHealth::Unknown);
         assert!(!foreign.multi_mounted);
-        assert!(
-            foreign
-                .routes
-                .iter()
-                .all(|r| !r.active && r.options.is_none() && !r.drift)
-        );
+        assert!(foreign.routes.iter().all(|r| r.active.is_none()));
     }
 
     // ── parse_remount_policy_arg ──────────────────────────────────────────
@@ -3495,9 +3496,12 @@ mod tests {
         let row = mount_row(Some("10.0.0.5:/export/data"), Some("hard"));
         let routes = mount_routes(&row, &share, true);
         assert_eq!(routes.len(), 1);
-        assert!(routes[0].active, "rendered nfs source matched active_route");
+        let active = routes[0]
+            .active
+            .as_ref()
+            .expect("rendered nfs source matched active_route");
         assert_eq!(routes[0].path.as_deref(), Some("/export/data"));
-        assert_eq!(routes[0].options.as_deref(), Some("hard"));
+        assert_eq!(active.options.as_deref(), Some("hard"));
     }
 
     #[test]
@@ -3510,12 +3514,11 @@ mod tests {
         share.fstype = "cifs".into();
         let row = mount_row(Some("//nas/media"), None);
         let routes = mount_routes(&row, &share, true);
-        assert!(
-            routes[0].active,
-            "rendered cifs source matched active_route"
-        );
-        // active but no live options observed → options stays None.
-        assert!(routes[0].options.is_none());
+        let active = routes[0]
+            .active
+            .as_ref()
+            .expect("rendered cifs source matched active_route");
+        assert!(active.options.is_none());
     }
 
     #[test]
@@ -3524,15 +3527,11 @@ mod tests {
         // active_route names a source none of the rendered routes produce.
         let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
         let row = crate::mounts::EndpointRow {
-            drift: true,
+            drift: crate::mounts::OptionsDrift::Drifted,
             ..mount_row(Some("10.0.9.9:/nope"), Some("soft"))
         };
         let routes = mount_routes(&row, &share, true);
-        assert!(
-            routes
-                .iter()
-                .all(|r| !r.active && r.options.is_none() && !r.drift)
-        );
+        assert!(routes.iter().all(|r| r.active.is_none()));
     }
 
     // ── MountRoute serde: skip_serializing_if on port/path/options ─────────
@@ -3545,16 +3544,13 @@ mod tests {
             port: None,
             path: None,
             enabled: true,
-            active: false,
-            options: None,
-            drift: false,
+            active: None,
         };
         let s = serde_json::to_string(&r).unwrap();
         assert!(!s.contains("port"));
         assert!(!s.contains("path"));
-        assert!(!s.contains("options"));
+        assert!(!s.contains("active"));
         assert!(s.contains(r#""kind":"lan_v4""#));
-        assert!(s.contains(r#""active":false"#));
     }
 
     #[test]
@@ -3565,9 +3561,10 @@ mod tests {
             port: Some(2049),
             path: Some("/export".into()),
             enabled: true,
-            active: true,
-            options: Some("hard".into()),
-            drift: true,
+            active: Some(ActiveRouteState {
+                options: Some("hard".into()),
+                drift: true,
+            }),
         };
         let s = serde_json::to_string(&r).unwrap();
         assert!(s.contains(r#""port":2049"#));
@@ -3912,7 +3909,7 @@ mod tests {
             health: storage::MountHealth::Ok,
             active_route: None,
             active_options: None,
-            drift: false,
+            drift: crate::mounts::OptionsDrift::InSync,
             multi_mounted: false,
             enabled: true,
         };
@@ -4185,7 +4182,7 @@ mod tests {
             health: storage::MountHealth::Ok,
             active_route: None,
             active_options: None,
-            drift: false,
+            drift: crate::mounts::OptionsDrift::InSync,
             multi_mounted: false,
             enabled: true,
         };
@@ -4360,7 +4357,7 @@ mod tests {
                 health: storage::MountHealth::Ok,
                 active_route: None,
                 active_options: None,
-                drift: false,
+                drift: crate::mounts::OptionsDrift::InSync,
                 multi_mounted: false,
                 enabled: true,
             };
@@ -4414,24 +4411,22 @@ mod tests {
                 "/mnt/data",
             );
             let ctx = test_ctx();
-            let out = rt()
-                .block_on(storage_mount_delete(
-                    StorageMountDeleteArgs {
-                        id: "01900000-0000-7000-8000-000000000001".parse().unwrap(),
-                    },
-                    &ctx,
-                ))
-                .expect("delete ok");
+            let out = storage_mount_delete(
+                StorageMountDeleteArgs {
+                    id: "01900000-0000-7000-8000-000000000001".parse().unwrap(),
+                },
+                &ctx,
+            )
+            .expect("delete ok");
             assert_eq!(out.id, "01900000-0000-7000-8000-000000000001");
             assert!(out.changed);
-            let again = rt()
-                .block_on(storage_mount_delete(
-                    StorageMountDeleteArgs {
-                        id: "01900000-0000-7000-8000-000000000001".parse().unwrap(),
-                    },
-                    &ctx,
-                ))
-                .expect("delete ok");
+            let again = storage_mount_delete(
+                StorageMountDeleteArgs {
+                    id: "01900000-0000-7000-8000-000000000001".parse().unwrap(),
+                },
+                &ctx,
+            )
+            .expect("delete ok");
             assert!(!again.changed);
         });
     }
@@ -4626,9 +4621,7 @@ mod tests {
     #[serial_test::serial(storage_registry)]
     fn storage_list_empty_registry_returns_no_providers() {
         let ctx = test_ctx();
-        let out = rt()
-            .block_on(storage_list(StorageListArgs::default(), &ctx))
-            .expect("list ok");
+        let out = storage_list(StorageListArgs::default(), &ctx);
         // A bare test process registers no storage adapters.
         assert!(out.providers.is_empty());
         assert!(out.next_cursor.is_none());
@@ -4643,7 +4636,7 @@ mod tests {
         let args: StorageListArgs =
             serde_json::from_str(r#"{"limit":5,"cursor":"deadbeef"}"#).unwrap();
         // An empty registry still returns cleanly with paging args present.
-        let out = rt().block_on(storage_list(args, &ctx)).expect("list ok");
+        let out = storage_list(args, &ctx);
         assert!(out.providers.is_empty());
         assert_eq!(out.total, Some(0));
     }
@@ -4767,9 +4760,9 @@ mod tests {
 
     #[test]
     fn storage_share_update_resume_re_enables_route() {
+        use plugin_toolkit::route::Route;
         with_db("ssu_resume.db", || {
             ensure_host_identity();
-            use plugin_toolkit::route::Route;
             // Seed a share whose single route starts held (enabled=false).
             let mut row = seed_share();
             let mut r = Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049));
@@ -4800,9 +4793,9 @@ mod tests {
 
     #[test]
     fn storage_share_update_drain_holds_route() {
+        use plugin_toolkit::route::Route;
         with_db("ssu_drain.db", || {
             ensure_host_identity();
-            use plugin_toolkit::route::Route;
             let mut row = seed_share();
             row.routes = plugin_toolkit::route::Routes::from(vec![Route::new(
                 "lan_v4",
@@ -5149,10 +5142,7 @@ mod tests {
         let out = with_backend(
             "fake-list",
             &[StorageCapability::List, StorageCapability::Usage],
-            || {
-                rt().block_on(storage_list(StorageListArgs::default(), &ctx))
-                    .expect("list ok")
-            },
+            || storage_list(StorageListArgs::default(), &ctx),
         );
         assert_eq!(out.providers.len(), 1);
         assert_eq!(out.providers[0].name, "fake-list");
@@ -5313,27 +5303,23 @@ mod tests {
 
     #[test]
     #[serial_test::serial(storage_registry)]
-    #[allow(
-        clippy::disallowed_types,
-        reason = "the RemoteExec test double must match the trait's raw JSON-RPC signature"
-    )]
     fn export_update_forwarded_dry_run_parses_on_the_peer() {
         use contract::RemoteExec;
         use plugin_toolkit::storage::StorageCapability;
         use std::sync::{Arc, Mutex};
 
-        struct Peer(Mutex<Option<(String, serde_json::Value)>>);
+        struct Peer(Mutex<Option<(String, JsonRpcValue)>>);
         #[async_trait::async_trait]
         impl RemoteExec for Peer {
             async fn exec(
                 &self,
                 _peer: &str,
                 tool: &str,
-                args: serde_json::Value,
+                args: JsonRpcValue,
                 _origin: contract::RemoteCallOrigin,
-            ) -> anyhow::Result<serde_json::Value> {
+            ) -> anyhow::Result<JsonRpcValue> {
                 *self.0.lock().unwrap() = Some((tool.to_owned(), args));
-                Ok(serde_json::Value::Null)
+                Ok(JsonRpcValue::Null)
             }
         }
 

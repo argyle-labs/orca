@@ -86,6 +86,7 @@ pub use ::serde_json;
 pub use ::thiserror;
 #[cfg(feature = "jemalloc")]
 pub use ::tikv_jemallocator;
+pub use ::utils::json;
 // NB: `tokio` is deliberately NOT re-exported. The runtime is an orca
 // implementation detail — plugins reach async through the orca-owned
 // `plugin_toolkit::{time, process}` surface and never name the executor. See
