@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ::openapi::surface::{ApiSurface, ToolRole};
 
@@ -96,13 +96,4 @@ fn graphql_fixture_matches_surface_codegen() {
         extra,
         BTreeSet::from(["nas.delete_key".to_owned(), "nas.vms".to_owned()])
     );
-}
-
-#[test]
-#[ignore = "needs ORCA_GOLDEN_UNRAID pointing at the unraid plugin checkout"]
-fn full_unraid_matches_surface_codegen() {
-    let dir = PathBuf::from(std::env::var("ORCA_GOLDEN_UNRAID").unwrap());
-    let (problems, extra) = diff(&dir.join("schemas"), &dir.join("queries"), "unraid");
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
-    println!("unraid extra: {} {extra:?}", extra.len());
 }

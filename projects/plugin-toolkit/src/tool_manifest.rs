@@ -5,7 +5,6 @@
 //! `#[orca_tool]` manifest and runs tools against a [`minimal_ctx`]. Those two
 //! functions only walk the dispatch inventory and build a `ToolCtx`, so they
 //! are gated on `tools` alone and link neither tokio nor any transport.
-#![allow(clippy::disallowed_types)]
 
 use std::sync::Arc;
 
@@ -42,18 +41,11 @@ pub fn manifest_for_prefixes(
     dispatcher: &tool_registry::ToolDispatcher,
     prefixes: &[&str],
 ) -> Result<String> {
-    let all: Vec<sj::Value> =
+    let all: Vec<ToolDef> =
         sj::from_str(&(dispatcher.tool_manifest_json)()).context("parse linked tool manifest")?;
     let mine: Vec<ToolDef> = all
         .into_iter()
-        .filter(|d| {
-            let name = d["name"].as_str().unwrap_or_default();
-            prefixes.iter().any(|p| name.starts_with(p))
-        })
-        .map(|d| {
-            let name = d["name"].as_str().unwrap_or_default().to_owned();
-            sj::from_value(d).with_context(|| format!("linked tool '{name}'"))
-        })
-        .collect::<Result<_>>()?;
+        .filter(|d| prefixes.iter().any(|p| d.name.starts_with(p)))
+        .collect();
     sj::to_string(&mine).context("serialize tool manifest")
 }

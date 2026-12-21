@@ -59,14 +59,16 @@ pub struct Fanout<K, T, E> {
 }
 
 pub async fn fan_out<K, T, E, F, Fut>(
-    items: impl IntoIterator<Item = K>,
+    items: impl IntoIterator<Item = K, IntoIter: Send> + Send,
     limit: NonZeroUsize,
     f: F,
 ) -> Fanout<K, T, E>
 where
-    K: Clone,
-    F: Fn(K) -> Fut,
-    Fut: Future<Output = Result<T, E>>,
+    K: Clone + Send,
+    T: Send,
+    E: Send,
+    F: Fn(K) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<T, E>> + Send,
 {
     let mut done: Vec<(usize, K, Result<T, E>)> = stream::iter(items.into_iter().enumerate())
         .map(|(i, k)| {
@@ -115,7 +117,7 @@ mod tests {
             }
         })
         .await;
-        assert_eq!(out.ok.len() as u64, items);
+        assert_eq!(u64::try_from(out.ok.len()).unwrap(), items);
         peak.load(Ordering::SeqCst)
     }
 

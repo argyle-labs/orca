@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use graphql_parser::query::{Definition, Document, OperationDefinition, Type, VariableDefinition};
 use serde_json::{Map, Value, json};
 
-use crate::surface::common::tool_policy;
+use crate::surface::common::{ToolPolicy, tool_policy};
 use crate::surface::graphql::operation_markers;
 
 const RUST_KEYWORDS: &[&str] = &[
@@ -39,8 +39,8 @@ pub fn generate(
     surface: &str,
     opts: &Options,
 ) -> Result<PathBuf> {
-    println!("cargo:rerun-if-changed={}", schemas_dir.display());
-    println!("cargo:rerun-if-changed={}", queries_dir.display());
+    crate::cargo_out::rerun_if_changed(schemas_dir)?;
+    crate::cargo_out::rerun_if_changed(queries_dir)?;
     let (_, schema_path) = crate::graphql::schema_versions(schemas_dir)
         .pop()
         .with_context(|| format!("no schemas in {}", schemas_dir.display()))?;
@@ -60,101 +60,48 @@ pub fn generate(
     }
     let no_tool: BTreeSet<String> = markers
         .iter()
-        .filter(|(_, m)| m.no_tool)
+        .filter(|(_, m)| m.no_tool())
         .map(|(n, _)| n.clone())
         .collect();
     let table = build(&schema, &documents, surface, opts, |name, is_mutation| {
         let mk = markers.get(name).copied().unwrap_or_default();
-        let (role, data_mutation) = tool_policy(is_mutation, mk);
-        (role, data_mutation, no_tool.contains(name))
+        (tool_policy(is_mutation, mk), no_tool.contains(name))
     })?;
     super::write(&table, out_dir)
 }
 
-pub fn build(
+pub(crate) fn build(
     schema: &str,
     documents: &[String],
     surface: &str,
     opts: &Options,
-    policy: impl Fn(&str, bool) -> (&'static str, bool, bool),
+    policy: impl Fn(&str, bool) -> (ToolPolicy, bool),
 ) -> Result<ApiSurface> {
     let schema: Value = serde_json::from_str(schema).context("parse introspection schema")?;
     let types = schema_types(&schema)?;
-    let mut pending: Vec<String> = Vec::new();
-    let mut ops = Vec::new();
-    let mut renamed = BTreeSet::new();
+    let mut collector = OpCollector {
+        types: &types,
+        renames: &opts.renames,
+        policy,
+        pending: Vec::new(),
+        applied_renames: BTreeSet::new(),
+        ops: Vec::new(),
+    };
     for text in documents {
-        let doc = graphql_parser::parse_query::<&str>(text)
-            .map_err(|e| anyhow::anyhow!("parse graphql document: {e}"))?;
-        let fragments: Vec<Definition<'_, &str>> = doc
-            .definitions
-            .iter()
-            .filter(|d| matches!(d, Definition::Fragment(_)))
-            .cloned()
-            .collect();
-        for def in &doc.definitions {
-            let Definition::Operation(op) = def else {
-                continue;
-            };
-            let (name, is_mutation, vars) = match op {
-                OperationDefinition::Query(q) => (q.name, false, &q.variable_definitions),
-                OperationDefinition::Mutation(m) => (m.name, true, &m.variable_definitions),
-                OperationDefinition::Subscription(_) => bail!("subscriptions are not supported"),
-                OperationDefinition::SelectionSet(_) => bail!("anonymous operation"),
-            };
-            let name = name.context("anonymous operation")?;
-            let tail = heck04::ToSnakeCase::to_snake_case(name);
-            let mut params = Vec::with_capacity(vars.len());
-            for var in vars {
-                params.push(variable_param(var, &types, &mut pending)?);
-            }
-            let mut single = vec![def.clone()];
-            single.extend(fragments.iter().cloned());
-            let (role, data_mutation, internal) = policy(name, is_mutation);
-            let tool = opts.renames.get(&tail).map_or_else(
-                || tail.clone(),
-                |to| {
-                    renamed.insert(tail.clone());
-                    to.clone()
-                },
-            );
-            ops.push(ApiOp {
-                policy: super::derived_policy(&tool, is_mutation, role, data_mutation),
-                tool,
-                method: "POST".to_owned(),
-                path: Document {
-                    definitions: single,
-                }
-                .to_string(),
-                params,
-                body: None,
-                output: None,
-                response: ResponseKind::Json,
-                internal,
-            });
-        }
+        collector.add_document(text)?;
     }
-    let mut sorted = BTreeMap::new();
-    while let Some(name) = pending.pop() {
-        if sorted.contains_key(&name) {
-            continue;
-        }
-        let def = named_def(&name, &types, &mut pending)?;
-        sorted.insert(name, def);
-    }
-    let defs: Map<String, Value> = sorted.into_iter().collect();
+    let OpCollector {
+        mut pending,
+        applied_renames,
+        mut ops,
+        ..
+    } = collector;
+    let defs = resolve_defs(&mut pending, &types)?;
 
-    if let Some(from) = opts.renames.keys().find(|k| !renamed.contains(*k)) {
+    if let Some(from) = opts.renames.keys().find(|k| !applied_renames.contains(*k)) {
         bail!("rename `{from}` matches no operation");
     }
-    let mut names = BTreeSet::new();
-    for op in &mut ops {
-        op.tool = format!("{surface}.{}", op.tool);
-        if !names.insert(op.tool.clone()) {
-            bail!("duplicate tool `{}`", op.tool);
-        }
-    }
-    ops.sort_by(|a, b| a.tool.cmp(&b.tool));
+    qualify_tool_names(&mut ops, surface)?;
     Ok(ApiSurface {
         format: FORMAT.to_owned(),
         surface: surface.to_owned(),
@@ -169,6 +116,106 @@ pub fn build(
         defs,
         ops,
     })
+}
+
+struct OpCollector<'a, P> {
+    types: &'a BTreeMap<String, Value>,
+    renames: &'a BTreeMap<String, String>,
+    policy: P,
+    pending: Vec<String>,
+    applied_renames: BTreeSet<String>,
+    ops: Vec<ApiOp>,
+}
+
+impl<P: Fn(&str, bool) -> (ToolPolicy, bool)> OpCollector<'_, P> {
+    fn add_document(&mut self, text: &str) -> Result<()> {
+        let doc = graphql_parser::parse_query::<&str>(text)
+            .map_err(|e| anyhow::anyhow!("parse graphql document: {e}"))?;
+        let fragments: Vec<Definition<'_, &str>> = doc
+            .definitions
+            .iter()
+            .filter(|d| matches!(d, Definition::Fragment(_)))
+            .cloned()
+            .collect();
+        for def in &doc.definitions {
+            if let Definition::Operation(op) = def {
+                self.add_operation(def, op, &fragments)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn add_operation<'d>(
+        &mut self,
+        def: &Definition<'d, &'d str>,
+        op: &OperationDefinition<'d, &'d str>,
+        fragments: &[Definition<'d, &'d str>],
+    ) -> Result<()> {
+        let (name, is_mutation, vars) = match op {
+            OperationDefinition::Query(q) => (q.name, false, &q.variable_definitions),
+            OperationDefinition::Mutation(m) => (m.name, true, &m.variable_definitions),
+            OperationDefinition::Subscription(_) => bail!("subscriptions are not supported"),
+            OperationDefinition::SelectionSet(_) => bail!("anonymous operation"),
+        };
+        let name = name.context("anonymous operation")?;
+        let tail = heck04::ToSnakeCase::to_snake_case(name);
+        let mut params = Vec::with_capacity(vars.len());
+        for var in vars {
+            params.push(variable_param(var, self.types, &mut self.pending)?);
+        }
+        let mut single = vec![def.clone()];
+        single.extend(fragments.iter().cloned());
+        let (marker_policy, internal) = (self.policy)(name, is_mutation);
+        let tool = match self.renames.get(&tail) {
+            Some(to) => {
+                self.applied_renames.insert(tail);
+                to.clone()
+            }
+            None => tail,
+        };
+        self.ops.push(ApiOp {
+            policy: super::derived_policy(&tool, is_mutation, marker_policy),
+            tool,
+            method: "POST".to_owned(),
+            path: Document {
+                definitions: single,
+            }
+            .to_string(),
+            params,
+            body: None,
+            output: None,
+            response: ResponseKind::Json,
+            internal,
+        });
+        Ok(())
+    }
+}
+
+fn resolve_defs(
+    pending: &mut Vec<String>,
+    types: &BTreeMap<String, Value>,
+) -> Result<Map<String, Value>> {
+    let mut sorted = BTreeMap::new();
+    while let Some(name) = pending.pop() {
+        if sorted.contains_key(&name) {
+            continue;
+        }
+        let def = named_def(&name, types, pending)?;
+        sorted.insert(name, def);
+    }
+    Ok(sorted.into_iter().collect())
+}
+
+fn qualify_tool_names(ops: &mut [ApiOp], surface: &str) -> Result<()> {
+    let mut names = BTreeSet::new();
+    for op in ops.iter_mut() {
+        op.tool = format!("{surface}.{}", op.tool);
+        if !names.insert(op.tool.clone()) {
+            bail!("duplicate tool `{}`", op.tool);
+        }
+    }
+    ops.sort_by(|a, b| a.tool.cmp(&b.tool));
+    Ok(())
 }
 
 fn rust_field_name(wire: &str) -> String {
@@ -366,7 +413,14 @@ mod tests {
             })
             .collect();
         build(&schema, &docs, "nas", &Options::default(), |name, m| {
-            (if m { "admin" } else { "" }, false, name == "Info")
+            let role = if m { "admin" } else { "" };
+            (
+                ToolPolicy {
+                    role,
+                    data_mutation: false,
+                },
+                name == "Info",
+            )
         })
         .unwrap()
     }
@@ -445,9 +499,18 @@ mod tests {
             vec![std::fs::read_to_string(fixture_dir().join("queries/info.graphql")).unwrap()];
         let mut opts = Options::default();
         opts.renames.insert("info".into(), "about".into());
-        let t = build(&schema, &docs, "nas", &opts, |_, _| ("", false, false)).unwrap();
+        let t = build(&schema, &docs, "nas", &opts, |_, _| {
+            (ToolPolicy::default(), false)
+        })
+        .unwrap();
         assert!(t.find("nas.about").is_some());
         opts.renames.insert("missing".into(), "x".into());
-        assert!(build(&schema, &docs, "nas", &opts, |_, _| ("", false, false)).is_err());
+        assert!(
+            build(&schema, &docs, "nas", &opts, |_, _| (
+                ToolPolicy::default(),
+                false
+            ))
+            .is_err()
+        );
     }
 }

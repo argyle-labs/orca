@@ -11,10 +11,6 @@
 //! deep in the call graph reaches the socket without threading a channel through
 //! every signature. When no sink is installed (in-process cdylib, or in-core
 //! `endpoint_resource!`) callers fall through to their FFI / pooled paths.
-//!
-//! This module is dependency-light on purpose (serde_json + the ABI types only,
-//! no rusqlite): the delegated-HTTP shim reaches [`http_request`] without pulling
-//! the `db` feature.
 
 use anyhow::{Result, anyhow};
 

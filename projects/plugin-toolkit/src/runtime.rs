@@ -161,6 +161,12 @@ impl FromDbValue for bool {
     }
 }
 
+pub(crate) fn int_to_real(n: i64) -> f64 {
+    let high = i32::try_from(n >> 32).unwrap_or_default();
+    let low = u32::try_from(n & 0xFFFF_FFFF).unwrap_or_default();
+    f64::from(high).mul_add(4_294_967_296.0, f64::from(low))
+}
+
 impl ToDbValue for f64 {
     fn to_dbvalue(&self) -> DbValue {
         DbValue::Real(*self)
@@ -170,7 +176,7 @@ impl FromDbValue for f64 {
     fn from_dbvalue(v: &DbValue) -> Result<Self> {
         match v {
             DbValue::Real(f) => Ok(*f),
-            DbValue::Int(n) => Ok(*n as Self),
+            DbValue::Int(n) => Ok(int_to_real(*n)),
             other @ (DbValue::Null | DbValue::Text(_) | DbValue::Bool(_) | DbValue::Blob(_)) => {
                 bail!("expected real, got {other:?}")
             }

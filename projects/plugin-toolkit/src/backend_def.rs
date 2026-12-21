@@ -25,8 +25,8 @@ pub fn schemas_json(namespace: &str, tables: Vec<crate::abi::TableDef>) -> Strin
 }
 
 #[must_use]
-pub fn backends_json(defs: Vec<crate::abi::BackendDef>) -> String {
-    sj::to_string(&defs).unwrap_or_else(|_| "[]".to_owned())
+pub fn backends_json(defs: &[crate::abi::BackendDef]) -> String {
+    sj::to_string(defs).unwrap_or_else(|_| "[]".to_owned())
 }
 
 /// Derive a [`BackendDef`](crate::abi::BackendDef) from a live media backend.
@@ -513,7 +513,7 @@ mod tests {
             Box::pin(async { Ok(vec![]) })
         }
         fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, anyhow::Result<VerbOutcome>> {
-            Box::pin(async { unreachable!("not exercised by this test") })
+            Box::pin(async { anyhow::bail!("not exercised by this test") })
         }
     }
 
@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn unit_backends_json_wraps_the_def_in_a_one_element_array() {
-        let json = backends_json(vec![unit_backend_def(&DemoProvider, "demo.__unit")]);
+        let json = backends_json(&[unit_backend_def(&DemoProvider, "demo.__unit")]);
         assert!(json.starts_with('['));
         assert!(json.contains("\"domain\":\"unit\""));
         assert!(json.contains("\"name\":\"demo\""));
@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn topology_backends_json_wraps_the_def() {
-        let json = backends_json(vec![topology_backend_def("demo", "demo")]);
+        let json = backends_json(&[topology_backend_def("demo", "demo")]);
         assert!(json.starts_with('['));
         assert!(json.contains("\"domain\":\"topology\""));
         assert!(json.contains(&format!("\"{}\"", contract::topology::COLLECT_OP)));
@@ -586,7 +586,7 @@ mod tests {
 
     #[test]
     fn secrets_backends_json_wraps_the_def() {
-        let json = backends_json(vec![secrets_backend_def("onepassword", "op")]);
+        let json = backends_json(&[secrets_backend_def("onepassword", "op")]);
         assert!(json.contains("\"domain\":\"secrets_backend\""));
         assert!(json.contains("\"name\":\"onepassword\""));
         assert!(json.contains("\"invoke_prefix\":\"op\""));
@@ -602,7 +602,7 @@ mod tests {
             def.capabilities,
             vec![contract::service_identity::LIST_OP.to_owned()]
         );
-        let json = backends_json(vec![service_identity_backend_def("demo", "demo.__si")]);
+        let json = backends_json(&[service_identity_backend_def("demo", "demo.__si")]);
         assert!(json.contains("\"domain\":\"service_identity\""));
         assert!(json.contains("\"name\":\"demo\""));
     }
@@ -619,10 +619,7 @@ mod tests {
             def.capabilities,
             vec!["instances", "layout", "backup", "restore"]
         );
-        let json = backends_json(vec![backup_kind_backend_def(
-            "vm",
-            "proxmox.__backup_kind.vm",
-        )]);
+        let json = backends_json(&[backup_kind_backend_def("vm", "proxmox.__backup_kind.vm")]);
         assert!(json.contains("\"domain\":\"backup_kind\""));
         assert!(json.contains("\"kind\":\"vm\""));
     }
@@ -657,10 +654,7 @@ mod tests {
                 "backing_key",
             ]
         );
-        let json = backends_json(vec![backup_target_backend_def(
-            "nfs",
-            "core.__backup_target.nfs",
-        )]);
+        let json = backends_json(&[backup_target_backend_def("nfs", "core.__backup_target.nfs")]);
         assert!(json.contains("\"domain\":\"backup_target\""));
         assert!(json.contains("\"name\":\"nfs\""));
     }
@@ -712,7 +706,7 @@ mod tests {
         assert_eq!(def.default_source_port, Some(2049));
         assert_eq!(def.invoke_prefix, "nfs.__storage");
 
-        let json = backends_json(vec![storage_backend_def(&MockStorage, "nfs.__storage")]);
+        let json = backends_json(&[storage_backend_def(&MockStorage, "nfs.__storage")]);
         assert!(json.contains("\"domain\":\"storage\""));
         assert!(json.contains("\"kind\":\"network_share\""));
         assert!(json.contains("\"mount_style\":\"kernel_mount\""));
@@ -756,7 +750,7 @@ mod tests {
         assert_eq!(def.invoke_prefix, "abs.__service");
         assert!(def.backup_include.is_empty());
 
-        let json = backends_json(vec![service_backend_def(&MockService, "abs.__service")]);
+        let json = backends_json(&[service_backend_def(&MockService, "abs.__service")]);
         assert!(json.contains("\"domain\":\"service\""));
         assert!(json.contains("\"runtime\":\"docker,lxc\""));
     }
@@ -869,10 +863,7 @@ mod tests {
         assert_eq!(def.invoke_prefix, "dockge.__deploy.host-d");
         assert_eq!(def.capabilities, vec!["launch", "stop", "restart"]);
 
-        let json = backends_json(vec![deploy_backend_def(
-            &MockDeploy,
-            "dockge.__deploy.host-d",
-        )]);
+        let json = backends_json(&[deploy_backend_def(&MockDeploy, "dockge.__deploy.host-d")]);
         assert!(json.contains("\"domain\":\"deploy_target\""));
         assert!(json.contains("\"runtime\":\"docker\""));
     }
@@ -1015,7 +1006,7 @@ mod tests {
 
         // The typed profile survives the JSON round-trip the loader carries it
         // over — no opaque blob, no dropped fields.
-        let json = backends_json(vec![deploy_backend_def(&target, "proxmox.__deploy.host-e")]);
+        let json = backends_json(&[deploy_backend_def(&target, "proxmox.__deploy.host-e")]);
         assert!(json.contains("\"proxmox\""));
         assert!(json.contains("\"node\":\"pve\""));
         assert!(json.contains("\"cores\":4"));
@@ -1096,19 +1087,10 @@ mod tests {
         assert!(deploy_target::deregister_target(&id));
     }
 
-    // Tokio-free executor for the dispatch thunk: the mock's futures are ready on
-    // first poll, so a trivial poll loop drives them without nesting a tokio
-    // runtime inside the proxy's `spawn_blocking` thread.
     #[cfg(feature = "in-process")]
     fn futures_block<F: Future>(fut: F) -> F::Output {
-        use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-        fn noop(_: *const ()) {}
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(std::ptr::null(), &VT)
-        }
-        static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) };
-        let mut cx = Context::from_waker(&waker);
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
         let mut fut = Box::pin(fut);
         loop {
             if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {

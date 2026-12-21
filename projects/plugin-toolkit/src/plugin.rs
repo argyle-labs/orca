@@ -33,11 +33,6 @@ use crate::serve::{BackendDispatch, PluginSpec, serve};
 /// compose into one homogeneous list.
 type Dispatcher = Box<dyn Fn(&str, Value) -> Option<Result<Value, Value>>>;
 
-/// A multi-facet subprocess plugin. Build it up with facet methods, then
-/// [`serve`](Plugin::serve). Each dispatch-backed facet (`service`/`storage`/
-/// `media`) both advertises its [`BackendDef`] and registers a dispatcher;
-/// tool-backed backends (`tool_backend`) advertise a def whose ops are served by
-/// the plugin's `#[orca_tool]`s.
 pub struct Plugin {
     name: String,
     version: String,
@@ -47,6 +42,19 @@ pub struct Plugin {
     schema_json: String,
     api_surfaces: Vec<(String, &'static [u8])>,
     tool_calls: Vec<String>,
+    invalid: Vec<String>,
+}
+
+impl std::fmt::Debug for Plugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Plugin")
+            .field("name", &self.name)
+            .field("version", &self.version)
+            .field("prefixes", &self.prefixes)
+            .field("dispatchers", &self.dispatchers.len())
+            .field("invalid", &self.invalid)
+            .finish_non_exhaustive()
+    }
 }
 
 fn with_tool_calls(mut defs: Vec<BackendDef>, tool_calls: &[String]) -> Vec<BackendDef> {
@@ -81,6 +89,7 @@ impl Plugin {
             schema_json: crate::backend_def::EMPTY_SCHEMAS.to_owned(),
             api_surfaces: Vec::new(),
             tool_calls: Vec::new(),
+            invalid: Vec::new(),
         }
     }
 
@@ -103,12 +112,14 @@ impl Plugin {
         S: Into<String>,
     {
         for prefix in prefixes.into_iter().map(Into::into) {
-            assert!(
-                is_namespace_prefix(&prefix),
-                "plugin `{}`: tool prefix {prefix:?} must be [a-z0-9_-] names each ending in \".\" (e.g. \"sonarr.\")",
-                self.name
-            );
-            self.prefixes.push(prefix);
+            if is_namespace_prefix(&prefix) {
+                self.prefixes.push(prefix);
+            } else {
+                self.invalid.push(format!(
+                    "plugin `{}`: tool prefix {prefix:?} must be [a-z0-9_-] names each ending in \".\" (e.g. \"sonarr.\")",
+                    self.name
+                ));
+            }
         }
         self
     }
@@ -505,13 +516,15 @@ impl Plugin {
         scanner: S,
     ) -> Self {
         let name = format!("{}/{}", self.name, scanner.name());
-        assert!(
-            !self
-                .defs
-                .iter()
-                .any(|d| d.domain == "security" && d.name == name),
-            "duplicate security scanner '{name}'"
-        );
+        if self
+            .defs
+            .iter()
+            .any(|d| d.domain == "security" && d.name == name)
+        {
+            self.invalid
+                .push(format!("duplicate security scanner '{name}'"));
+            return self;
+        }
         let prefix = format!("security.__backend.{name}");
         self.defs.push(BackendDef {
             domain: "security".to_owned(),
@@ -683,7 +696,7 @@ impl Plugin {
                 tool.strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
                 if !registered.load(std::sync::atomic::Ordering::Acquire) {
-                    match crate::agents::register(registration.clone()) {
+                    match crate::agents::register(&registration) {
                         Ok(()) => registered.store(true, std::sync::atomic::Ordering::Release),
                         Err(e) => {
                             return Some(Err(Value::String(format!(
@@ -725,7 +738,16 @@ impl Plugin {
     /// falls through to `#[orca_tool]` dispatch) and serializes all facet defs
     /// into one `backends_json`.
     pub fn serve(self, dispatcher: &'static tool_registry::ToolDispatcher) -> anyhow::Result<()> {
+        self.validate()?;
         serve(self.into_spec(dispatcher))
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.invalid.is_empty() {
+            Ok(())
+        } else {
+            anyhow::bail!("{}", self.invalid.join("; "))
+        }
     }
 
     /// Build the [`PluginSpec`] without serving — the composed dispatch + merged
@@ -743,19 +765,14 @@ impl Plugin {
             None
         } else {
             Some(Box::new(move |tool: &str, args: Value| {
-                for d in &dispatchers {
-                    if let Some(res) = d(tool, args.clone()) {
-                        return Some(res);
-                    }
-                }
-                None
+                dispatchers.iter().find_map(|d| d(tool, args.clone()))
             }))
         };
         PluginSpec {
             name: self.name,
             version: self.version,
             prefixes,
-            backends_json: crate::backend_def::backends_json(with_tool_calls(
+            backends_json: crate::backend_def::backends_json(&with_tool_calls(
                 self.defs,
                 &self.tool_calls,
             )),
@@ -839,9 +856,20 @@ mod tests {
     #[cfg(feature = "containers")]
     #[derive(Default)]
     struct DemoRuntime {
-        build_cache_prune: bool,
-        dangling_image_prune: bool,
-        wedge_recover: bool,
+        supports: Vec<&'static str>,
+    }
+
+    #[cfg(feature = "containers")]
+    impl DemoRuntime {
+        fn with(supports: &[&'static str]) -> Self {
+            Self {
+                supports: supports.to_vec(),
+            }
+        }
+
+        fn supports(&self, cap: &str) -> bool {
+            self.supports.contains(&cap)
+        }
     }
 
     #[cfg(feature = "containers")]
@@ -890,13 +918,15 @@ mod tests {
             Ok(String::new())
         }
         fn supports_build_cache_prune(&self) -> bool {
-            self.build_cache_prune
+            self.supports(crate::containers::CAP_BUILD_CACHE_PRUNE)
         }
         fn supports_dangling_image_prune(&self) -> bool {
-            self.dangling_image_prune
+            self.supports(crate::containers::CAP_DANGLING_IMAGE_PRUNE)
         }
         fn wedge_recoverer(&self) -> Option<&dyn crate::containers::WedgeRecoverer> {
-            self.wedge_recover.then_some(self as _)
+            let recoverer: &dyn crate::containers::WedgeRecoverer = self;
+            self.supports(crate::containers::CAP_WEDGE_RECOVER)
+                .then_some(recoverer)
         }
     }
 
@@ -917,11 +947,11 @@ mod tests {
             CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER,
         };
         assert_eq!(
-            runtime_capabilities(DemoRuntime {
-                build_cache_prune: true,
-                dangling_image_prune: true,
-                wedge_recover: true,
-            }),
+            runtime_capabilities(DemoRuntime::with(&[
+                CAP_BUILD_CACHE_PRUNE,
+                CAP_DANGLING_IMAGE_PRUNE,
+                CAP_WEDGE_RECOVER
+            ])),
             [
                 CAP_BUILD_CACHE_PRUNE,
                 CAP_DANGLING_IMAGE_PRUNE,
@@ -929,24 +959,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            runtime_capabilities(DemoRuntime {
-                build_cache_prune: true,
-                ..Default::default()
-            }),
+            runtime_capabilities(DemoRuntime::with(&[CAP_BUILD_CACHE_PRUNE])),
             [CAP_BUILD_CACHE_PRUNE]
         );
         assert_eq!(
-            runtime_capabilities(DemoRuntime {
-                dangling_image_prune: true,
-                ..Default::default()
-            }),
+            runtime_capabilities(DemoRuntime::with(&[CAP_DANGLING_IMAGE_PRUNE])),
             [CAP_DANGLING_IMAGE_PRUNE]
         );
         assert_eq!(
-            runtime_capabilities(DemoRuntime {
-                wedge_recover: true,
-                ..Default::default()
-            }),
+            runtime_capabilities(DemoRuntime::with(&[CAP_WEDGE_RECOVER])),
             [CAP_WEDGE_RECOVER]
         );
         assert!(runtime_capabilities(DemoRuntime::default()).is_empty());
@@ -957,12 +978,11 @@ mod tests {
         for bad in [
             "", ".", "..", "sonarr", "a..b.", ".a.", "a b.", "a.\t", "Sonarr.", "a/b.",
         ] {
-            let panicked = std::panic::catch_unwind(|| drop(Plugin::named("arr").tools([bad])));
-            let msg = panicked.expect_err(&format!("{bad:?} must be rejected"));
-            let msg = msg
-                .downcast_ref::<String>()
-                .expect("formatted panic message");
-            assert!(msg.contains("names each ending in"), "{msg}");
+            let err = Plugin::named("arr")
+                .tools([bad])
+                .validate()
+                .expect_err(&format!("{bad:?} must be rejected"));
+            assert!(err.to_string().contains("names each ending in"), "{err}");
         }
     }
 
@@ -1077,12 +1097,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "duplicate security scanner 'sec/img'")]
     fn a_duplicate_scanner_name_is_refused() {
-        drop(
-            Plugin::named("sec")
-                .security(DemoScanner("img"))
-                .security(DemoScanner("img")),
+        let err = Plugin::named("sec")
+            .security(DemoScanner("img"))
+            .security(DemoScanner("img"))
+            .validate()
+            .expect_err("duplicate scanner must be refused");
+        assert!(
+            err.to_string()
+                .contains("duplicate security scanner 'sec/img'"),
+            "{err}"
         );
     }
 

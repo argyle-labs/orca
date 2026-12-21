@@ -139,7 +139,7 @@ let mut bytes  = http.stream(Request::new("GET", url))?;   // ByteStream (no hos
 let mut events = http.events(Request::new("GET", sse_url))?; // EventStream (SSE)
 ```
 
-`ByteStream` / `EventStream` own their own `next()` — the orca equivalent of
+`ByteStream::next_chunk()` / `EventStream::next_event()` are the orca equivalent of
 draining reqwest's `bytes_stream()`, so a plugin never names `futures`'s
 `StreamExt`. Source:
 [`../../projects/plugin-toolkit/src/client.rs`](../../projects/plugin-toolkit/src/client.rs).

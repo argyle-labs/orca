@@ -30,6 +30,15 @@ pub struct EmbeddedSite<E: RustEmbed> {
     _assets: PhantomData<E>,
 }
 
+impl<E: RustEmbed> std::fmt::Debug for EmbeddedSite<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmbeddedSite")
+            .field("prefix", &self.prefix)
+            .field("csp", &self.csp)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<E: RustEmbed> EmbeddedSite<E> {
     /// A site mounted at `prefix` (e.g. `"/"` or `"/plugins/x/ui"`), with the
     /// default immutable-asset predicate and [`DEFAULT_CSP`].
@@ -165,13 +174,13 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
+    while let Some(&byte) = bytes.get(i) {
+        if byte == b'%' {
             let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
             out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
-            out.push(bytes[i]);
+            out.push(byte);
             i += 1;
         }
     }

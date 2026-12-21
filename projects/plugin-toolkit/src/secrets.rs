@@ -1,14 +1,5 @@
 //! Plugin-facing secrets facade — the abstract secrets domain, backend-agnostic.
 //!
-//! A plugin stores and resolves secrets **by name** and never learns where the
-//! value lives. Today the only backend is `inline` (value in the SQLCipher-
-//! encrypted orca.db); the roadmap adds 1Password / Bitwarden / Vaultwarden and
-//! an internal store that links an external item while keeping a secure offline
-//! copy — all selectable per-secret. Because callers here touch only
-//! [`set`]/[`get`]/[`delete`], none of that reaches plugin code: the same three
-//! calls work whatever backend a secret is bound to
-//! ([[secrets-backend-agnostic-per-secret]], [[plugins-use-abstract-secrets-domain]]).
-//!
 //! Sensitive values (a PVE token, an API key) must be written here — never into
 //! a plaintext column on a plugin's own table ([[runtime-least-privilege-not-root]]).
 //! A plugin persists the [`SecretRef`] (an opaque name/URL handle), not the

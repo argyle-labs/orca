@@ -1,13 +1,6 @@
 //! Data-driven endpoint executor — the runtime half of the "generate the whole
 //! spec as DATA, share one executor" model.
 //!
-//! An OpenAPI (or any REST) plugin used to compile one `#[orca_tool]` wrapper
-//! fn per operation plus a `JsonSchema`-anchored Rust type per request/response
-//! shape. For a large surface (Proxmox VE: 646 operations, ~1350 types) that is
-//! ~24 MB of monomorphized serialize/deserialize/schema code — none of which is
-//! needed at runtime, since every payload already crosses the FFI/subprocess
-//! boundary as `serde_json::Value`.
-//!
 //! This module replaces all of that with **data**: the plugin's `build.rs`
 //! emits a table of [`EndpointDescriptor`] (method + path template + params +
 //! embedded JSON-Schema *text*), and this one generic executor performs any of
@@ -45,9 +38,6 @@ pub enum ParamLoc {
     Header,
 }
 
-/// One operation parameter: its wire name, where it rides, and whether the
-/// operation requires it. The value is read from the caller's args object by
-/// `name`; a missing required param is a validation error before any request.
 #[derive(Clone, Copy, Debug)]
 pub struct ParamSpec {
     pub name: &'static str,
@@ -55,11 +45,6 @@ pub struct ParamSpec {
     pub required: bool,
 }
 
-/// A single REST operation, as data. Everything the shared [`execute`] needs to
-/// perform the call, plus the metadata orca's tool surface advertises. The two
-/// `*_schema` fields are raw JSON-Schema **text** (compiled as `&'static str`
-/// rodata, not schemars-generated code) and may `$ref` into the table's shared
-/// [`DescriptorTable::defs`].
 #[derive(Clone, Copy, Debug)]
 pub struct EndpointDescriptor {
     /// Full orca tool name, e.g. `"proxmox.get_version"`.
@@ -80,10 +65,7 @@ pub struct EndpointDescriptor {
     pub data_mutation: bool,
 }
 
-/// A plugin's whole surface as data: the descriptor table plus the shared
-/// component-schema pool the per-operation schemas `$ref` into. `defs` is the
-/// spec's `#/components/schemas` (or `#/$defs`) object as raw JSON text, parsed
-/// once and cached in [`Self::defs_value`].
+#[derive(Debug)]
 pub struct DescriptorTable {
     pub descriptors: &'static [EndpointDescriptor],
     /// Shared definitions blob (`{"Foo": {…}, …}`) as JSON text. Empty string
@@ -173,9 +155,6 @@ fn parse_schema_or_open(text: &str, defs: &Value) -> Value {
 
 // ── Endpoint resolution ──────────────────────────────────────────────────────
 
-/// A resolved connection target for one call: base URL, default headers (auth),
-/// and TLS posture. The plugin produces this from the `endpoint` arg — the only
-/// plugin-specific glue the executor needs (≈20 lines vs. 646 fns).
 #[derive(Clone, Debug)]
 pub struct ResolvedEndpoint {
     /// Absolute base URL with no trailing slash, e.g. `https://pve:8006/api2/json`.
@@ -200,45 +179,104 @@ pub type Unwrapper = fn(Value) -> Option<Value>;
 
 /// Perform `desc` with `args`, validating both request and response against the
 /// embedded schemas. This is the whole runtime for a descriptor-driven plugin.
-///
-/// Steps: validate args → resolve endpoint → fill path/query/body → HTTP via the
-/// capability sink → status check → parse+unwrap body → validate response.
 pub fn execute(
     desc: &EndpointDescriptor,
     table: &DescriptorTable,
-    args: Value,
+    args: &Value,
     resolver: &dyn EndpointResolver,
     unwrap: Option<Unwrapper>,
 ) -> Result<Value> {
     let defs = table.defs_value();
-
-    // 1. Validate the request args against the operation's input schema.
-    let input_schema: Value = serde_json::from_str(desc.input_schema)
-        .map_err(|e| anyhow!("{}: malformed input schema: {e}", desc.name))?;
-    if let Err(errs) = ::utils::json_validate::validate(&args, &input_schema, defs) {
-        bail!("{}: invalid request: {}", desc.name, errs.join("; "));
-    }
-
+    validate_against(desc, Direction::Request, args, defs)?;
     let obj = args
         .as_object()
         .ok_or_else(|| anyhow!("{}: args must be a JSON object", desc.name))?;
-
-    // 2. Resolve the connection target from the `endpoint` arg.
     let endpoint = obj
         .get("endpoint")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("{}: missing `endpoint`", desc.name))?;
     let target = resolver.resolve(endpoint)?;
+    let resp = crate::capsink::http_request(&build_request(desc, obj, target)?)?;
+    if !(200..300).contains(&resp.status) {
+        let snippet = String::from_utf8_lossy(&resp.body);
+        let snippet = snippet.chars().take(512).collect::<String>();
+        bail!("{}: HTTP {} — {}", desc.name, resp.status, snippet);
+    }
+    let parsed: Value = if resp.body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&resp.body)
+            .map_err(|e| anyhow!("{}: response is not JSON: {e}", desc.name))?
+    };
+    let out = match unwrap {
+        Some(f) => f(parsed.clone()).unwrap_or(parsed),
+        None => parsed,
+    };
+    validate_against(desc, Direction::Response, &out, defs)?;
+    Ok(out)
+}
 
-    // 3. Path template substitution + query + body assembly.
+#[derive(Clone, Copy)]
+enum Direction {
+    Request,
+    Response,
+}
+
+impl Direction {
+    const fn schema(self, desc: &EndpointDescriptor) -> &'static str {
+        match self {
+            Self::Request => desc.input_schema,
+            Self::Response => desc.output_schema,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Request => "input",
+            Self::Response => "output",
+        }
+    }
+
+    const fn failure(self) -> &'static str {
+        match self {
+            Self::Request => "invalid request",
+            Self::Response => "upstream response failed schema validation",
+        }
+    }
+}
+
+fn validate_against(
+    desc: &EndpointDescriptor,
+    direction: Direction,
+    value: &Value,
+    defs: &Value,
+) -> Result<()> {
+    let schema: Value = serde_json::from_str(direction.schema(desc))
+        .map_err(|e| anyhow!("{}: malformed {} schema: {e}", desc.name, direction.label()))?;
+    if let Err(errs) = ::utils::json_validate::validate(value, &schema, defs) {
+        bail!(
+            "{}: {}: {}",
+            desc.name,
+            direction.failure(),
+            errs.join("; ")
+        );
+    }
+    Ok(())
+}
+
+fn build_request(
+    desc: &EndpointDescriptor,
+    obj: &serde_json::Map<String, Value>,
+    target: ResolvedEndpoint,
+) -> Result<HttpRequest> {
     let mut path = desc.path_template.to_owned();
     let mut query: Vec<(String, String)> = Vec::new();
     let mut body = serde_json::Map::new();
+    let mut headers = target.headers;
     for p in desc.params {
-        let Some(v) = obj.get(p.name) else { continue };
-        if v.is_null() {
+        let Some(v) = obj.get(p.name).filter(|v| !v.is_null()) else {
             continue;
-        }
+        };
         match p.loc {
             ParamLoc::Path => {
                 let raw = ::utils::json_wire::wire_string(v);
@@ -249,24 +287,15 @@ pub fn execute(
             ParamLoc::Body => {
                 body.insert(p.name.to_owned(), v.clone());
             }
-            ParamLoc::Header => {}
+            ParamLoc::Header => {
+                headers.push((p.name.to_owned(), ::utils::json_wire::wire_string(v)));
+            }
         }
     }
-
     let mut url = crate::url::join(&target.base_url, &path);
     if !query.is_empty() {
         url.push('?');
         url.push_str(&crate::url::query_string(&query));
-    }
-
-    // 4. Header params + resolved auth headers.
-    let mut headers = target.headers.clone();
-    for p in desc.params {
-        if p.loc == ParamLoc::Header
-            && let Some(v) = obj.get(p.name).filter(|v| !v.is_null())
-        {
-            headers.push((p.name.to_owned(), ::utils::json_wire::wire_string(v)));
-        }
     }
     let body_bytes = if body.is_empty() {
         Vec::new()
@@ -274,9 +303,7 @@ pub fn execute(
         headers.push(("content-type".into(), "application/json".into()));
         serde_json::to_vec(&Value::Object(body))?
     };
-
-    // 5. Perform the request over orca's HTTP capability.
-    let req = HttpRequest {
+    Ok(HttpRequest {
         method: desc.method.to_ascii_uppercase(),
         url,
         headers,
@@ -288,39 +315,7 @@ pub fn execute(
         connect_timeout_ms: None,
         retry: None,
         pin_sha256: None,
-    };
-    let resp = crate::capsink::http_request(&req)?;
-
-    // 6. Status semantics: surface non-2xx with the upstream body for context.
-    if !(200..300).contains(&resp.status) {
-        let snippet = String::from_utf8_lossy(&resp.body);
-        let snippet = snippet.chars().take(512).collect::<String>();
-        bail!("{}: HTTP {} — {}", desc.name, resp.status, snippet);
-    }
-
-    // 7. Parse + unwrap the response body. An empty body is `null`.
-    let parsed: Value = if resp.body.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&resp.body)
-            .map_err(|e| anyhow!("{}: response is not JSON: {e}", desc.name))?
-    };
-    let out = match unwrap {
-        Some(f) => f(parsed.clone()).unwrap_or(parsed),
-        None => parsed,
-    };
-
-    // 8. Validate the response against the operation's output schema.
-    let output_schema: Value = serde_json::from_str(desc.output_schema)
-        .map_err(|e| anyhow!("{}: malformed output schema: {e}", desc.name))?;
-    if let Err(errs) = ::utils::json_validate::validate(&out, &output_schema, defs) {
-        bail!(
-            "{}: upstream response failed schema validation: {}",
-            desc.name,
-            errs.join("; ")
-        );
-    }
-    Ok(out)
+    })
 }
 
 #[cfg(test)]
@@ -526,7 +521,7 @@ mod tests {
     fn execute_rejects_malformed_input_schema() {
         static T: DescriptorTable = DescriptorTable::new(DS_FIND, "{}");
         let d = desc_with("{ not json");
-        let err = execute(&d, &T, json!({}), &OkResolver, None).unwrap_err();
+        let err = execute(&d, &T, &json!({}), &OkResolver, None).unwrap_err();
         assert!(err.to_string().contains("malformed input schema"), "{err}");
     }
 
@@ -536,7 +531,7 @@ mod tests {
         let d = desc_with(
             r#"{"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string"}}}"#,
         );
-        let err = execute(&d, &T, json!({}), &OkResolver, None).unwrap_err();
+        let err = execute(&d, &T, &json!({}), &OkResolver, None).unwrap_err();
         assert!(err.to_string().contains("invalid request"), "{err}");
     }
 
@@ -545,7 +540,7 @@ mod tests {
         static T: DescriptorTable = DescriptorTable::new(DS_FIND, "{}");
         // `true` schema accepts a bare scalar, so the as_object guard fires next.
         let d = desc_with("true");
-        let err = execute(&d, &T, json!(5), &OkResolver, None).unwrap_err();
+        let err = execute(&d, &T, &json!(5), &OkResolver, None).unwrap_err();
         assert!(err.to_string().contains("must be a JSON object"), "{err}");
     }
 
@@ -553,7 +548,7 @@ mod tests {
     fn execute_requires_endpoint_arg() {
         static T: DescriptorTable = DescriptorTable::new(DS_FIND, "{}");
         let d = desc_with("true");
-        let err = execute(&d, &T, json!({}), &OkResolver, None).unwrap_err();
+        let err = execute(&d, &T, &json!({}), &OkResolver, None).unwrap_err();
         assert!(err.to_string().contains("missing `endpoint`"), "{err}");
     }
 
@@ -561,7 +556,7 @@ mod tests {
     fn execute_propagates_resolver_error() {
         static T: DescriptorTable = DescriptorTable::new(DS_FIND, "{}");
         let d = desc_with("true");
-        let err = execute(&d, &T, json!({ "endpoint": "e" }), &ErrResolver, None).unwrap_err();
+        let err = execute(&d, &T, &json!({ "endpoint": "e" }), &ErrResolver, None).unwrap_err();
         assert!(err.to_string().contains("no such endpoint"), "{err}");
     }
 }

@@ -393,7 +393,7 @@ async fn run() -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     let tee = daemon_log_path();
 
-    plugin_toolkit::logging::init(plugin_toolkit::logging::LogInit {
+    plugin_toolkit::logging::init(&plugin_toolkit::logging::LogInit {
         env_var: "ORCA_LOG",
         default_filter: "warn,orca=info,tower_http=warn,axum=warn,mdns_sd=warn,mdns=warn",
         tee_path: tee.as_deref(),

@@ -58,7 +58,7 @@ fn bool_col(row: &DbRow, col: &str) -> bool {
 fn opt_real(row: &DbRow, col: &str) -> Option<f64> {
     match row.get(col) {
         Some(DbValue::Real(f)) => Some(*f),
-        Some(DbValue::Int(n)) => Some(*n as f64),
+        Some(DbValue::Int(n)) => Some(crate::runtime::int_to_real(*n)),
         _ => None,
     }
 }
@@ -320,18 +320,17 @@ pub mod openapi_specs {
     pub fn upsert(spec: &OpenApiSpecRow) -> Result<()> {
         let mut row: DbRow = BTreeMap::new();
         row.insert("name".into(), DbValue::Text(spec.name.clone()));
-        row.insert("url".into(), opt(&spec.url));
-        row.insert("source_mcp".into(), opt(&spec.source_mcp));
-        row.insert("spec_json".into(), opt(&spec.spec_json));
-        row.insert("cached_at".into(), opt(&spec.cached_at));
+        row.insert("url".into(), opt(spec.url.as_ref()));
+        row.insert("source_mcp".into(), opt(spec.source_mcp.as_ref()));
+        row.insert("spec_json".into(), opt(spec.spec_json.as_ref()));
+        row.insert("cached_at".into(), opt(spec.cached_at.as_ref()));
         row.insert("enabled".into(), DbValue::Bool(spec.enabled));
         db_op(&upsert_op("openapi_specs", row))?;
         Ok(())
     }
 
-    fn opt(v: &Option<String>) -> DbValue {
-        v.as_ref()
-            .map_or(DbValue::Null, |s| DbValue::Text(s.clone()))
+    fn opt(v: Option<&String>) -> DbValue {
+        v.map_or(DbValue::Null, |s| DbValue::Text(s.clone()))
     }
 }
 
@@ -544,53 +543,52 @@ mod tests {
 
     #[test]
     fn op_builders_use_empty_namespace() {
-        match list_op("t") {
-            DbOp::List { namespace, table } => {
-                assert_eq!(namespace, "");
-                assert_eq!(table, "t");
-            }
-            other => panic!("expected List, got {other:?}"),
-        }
-        match get_op("t", "k", "v") {
-            DbOp::Get {
-                namespace,
-                table,
-                key_col,
-                key,
-            } => {
-                assert_eq!(namespace, "");
-                assert_eq!(table, "t");
-                assert_eq!(key_col, "k");
-                assert_eq!(key, "v");
-            }
-            other => panic!("expected Get, got {other:?}"),
-        }
-        match upsert_op("t", row(vec![("c", DbValue::Int(1))])) {
-            DbOp::Upsert {
-                namespace,
-                table,
-                row,
-            } => {
-                assert_eq!(namespace, "");
-                assert_eq!(table, "t");
-                assert_eq!(row.get("c"), Some(&DbValue::Int(1)));
-            }
-            other => panic!("expected Upsert, got {other:?}"),
-        }
-        match delete_op("t", "k", "v") {
-            DbOp::Delete {
-                namespace,
-                table,
-                key_col,
-                key,
-            } => {
-                assert_eq!(namespace, "");
-                assert_eq!(table, "t");
-                assert_eq!(key_col, "k");
-                assert_eq!(key, "v");
-            }
-            other => panic!("expected Delete, got {other:?}"),
-        }
+        let op = list_op("t");
+        let DbOp::List { namespace, table } = op else {
+            panic!("expected List, got {op:?}");
+        };
+        assert_eq!(namespace, "");
+        assert_eq!(table, "t");
+        let op = get_op("t", "k", "v");
+        let DbOp::Get {
+            namespace,
+            table,
+            key_col,
+            key,
+        } = op
+        else {
+            panic!("expected Get, got {op:?}");
+        };
+        assert_eq!(namespace, "");
+        assert_eq!(table, "t");
+        assert_eq!(key_col, "k");
+        assert_eq!(key, "v");
+        let op = upsert_op("t", row(vec![("c", DbValue::Int(1))]));
+        let DbOp::Upsert {
+            namespace,
+            table,
+            row,
+        } = op
+        else {
+            panic!("expected Upsert, got {op:?}");
+        };
+        assert_eq!(namespace, "");
+        assert_eq!(table, "t");
+        assert_eq!(row.get("c"), Some(&DbValue::Int(1)));
+        let op = delete_op("t", "k", "v");
+        let DbOp::Delete {
+            namespace,
+            table,
+            key_col,
+            key,
+        } = op
+        else {
+            panic!("expected Delete, got {op:?}");
+        };
+        assert_eq!(namespace, "");
+        assert_eq!(table, "t");
+        assert_eq!(key_col, "k");
+        assert_eq!(key, "v");
     }
 
     // ── mcp_servers ──────────────────────────────────────────────────────────

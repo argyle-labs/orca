@@ -6,6 +6,7 @@ use crate::{openapi, surface};
 
 /// How the generated `make_client` authenticates each request. The template
 /// forms produce a single header whose value the endpoint's `token` fills in.
+#[derive(Debug)]
 pub enum Auth<'a> {
     /// `Authorization: Bearer <token>`.
     Bearer,
@@ -57,6 +58,7 @@ impl<'a> Auth<'a> {
 }
 
 /// The declaration a plugin's `build.rs` hands to [`openapi_plugin`].
+#[derive(Debug)]
 pub struct OpenApiPlugin<'a> {
     /// orca domain **and** the generated module/flavor name — must be a valid
     /// Rust identifier (no hyphens), since it names the `generated`/`surface`
@@ -71,17 +73,15 @@ pub struct OpenApiPlugin<'a> {
     pub auth: Auth<'a>,
 }
 
-pub fn openapi_plugin(cfg: OpenApiPlugin<'_>) -> Result<()> {
-    let out_dir = std::env::var_os("OUT_DIR")
-        .map(std::path::PathBuf::from)
-        .context("OUT_DIR not set — openapi_plugin must be called from build.rs")?;
+pub fn openapi_plugin(cfg: &OpenApiPlugin<'_>) -> Result<()> {
+    let out_dir = crate::cargo_out::out_dir("openapi_plugin")?;
     let spec_path = Path::new(cfg.spec);
     let specs_dir = spec_path
         .parent()
         .context("spec path has no parent directory")?;
 
     // 1. Progenitor client → <domain>_codegen.rs
-    openapi::generate_one(spec_path, cfg.domain, cfg.domain, cfg.keep_paths)?;
+    openapi::write_one(spec_path, &out_dir, cfg.domain, cfg.domain, cfg.keep_paths)?;
     // 2. Tool surface (reads the codegen file, anchors JsonSchema, emits tools).
     surface::openapi::generate(specs_dir, &out_dir, cfg.domain)?;
     // 3. endpoint_resource! registry + make_client, derived from the auth model.
@@ -89,10 +89,10 @@ pub fn openapi_plugin(cfg: OpenApiPlugin<'_>) -> Result<()> {
     let wiring_path = out_dir.join(format!("{}_wiring.rs", cfg.domain));
     std::fs::write(&wiring_path, wiring)
         .with_context(|| format!("write {}", wiring_path.display()))?;
-    println!(
-        "cargo:warning=openapi_plugin[{}]: client + surface + wiring emitted",
+    crate::cargo_out::warning(format_args!(
+        "openapi_plugin[{}]: client + surface + wiring emitted",
         cfg.domain
-    );
+    ))?;
     Ok(())
 }
 

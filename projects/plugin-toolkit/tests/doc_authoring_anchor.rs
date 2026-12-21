@@ -10,7 +10,6 @@
 //! `documented_symbols_exist` signature/type-pins every cited symbol. The
 //! docs' `projects/…` path citations are checked by
 //! `projects/inventory-tests/tests/plugin_authoring_doc_paths.rs`.
-#![allow(unused_imports)]
 
 use plugin_toolkit::prelude::*;
 
@@ -19,9 +18,11 @@ use plugin_toolkit::prelude::*;
 //    `OrcaError` and a missing args param; if #[orca_tool], ToolCtx, or the
 //    anyhow::Result contract changes, this fails to compile.
 #[orca_struct(args)]
+#[derive(Debug, Clone, Copy)]
 pub struct ServerInfoArgs {}
 
 #[orca_struct]
+#[derive(Debug)]
 pub struct ServerInfoOut {
     pub version: String,
 }
@@ -33,9 +34,10 @@ pub struct ServerInfoOut {
     description = "Server info."
 )]
 async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> Result<ServerInfoOut> {
-    Ok(ServerInfoOut {
+    std::future::ready(Ok(ServerInfoOut {
         version: "0".into(),
-    })
+    }))
+    .await
 }
 
 #[orca_tool(
@@ -46,9 +48,10 @@ async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> Result<ServerInfo
     description = "List VMs."
 )]
 async fn vm_list(_args: ServerInfoArgs, _ctx: &ToolCtx) -> Result<ServerInfoOut> {
-    Ok(ServerInfoOut {
+    std::future::ready(Ok(ServerInfoOut {
         version: "0".into(),
-    })
+    }))
+    .await
 }
 
 #[test]
@@ -82,7 +85,7 @@ fn documented_symbols_exist() {
         plugin_toolkit::backend_def::secrets_backend_def;
     // The one generic backends() serializer that replaced the per-domain
     // `*_backends_json` wrappers.
-    let _: fn(Vec<plugin_toolkit::abi::BackendDef>) -> String =
+    let _: fn(&[plugin_toolkit::abi::BackendDef]) -> String =
         plugin_toolkit::backend_def::backends_json;
     let _: fn(&dyn contract::unit::UnitProvider, &str) -> plugin_toolkit::abi::BackendDef =
         plugin_toolkit::backend_def::unit_backend_def;

@@ -88,6 +88,20 @@ pub struct SocketSession {
     client: Client,
 }
 
+impl std::fmt::Debug for SocketSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SocketSession").finish_non_exhaustive()
+    }
+}
+
+fn fire_once(slot: &Mutex<Option<tokio::sync::oneshot::Sender<()>>>) {
+    if let Ok(mut guard) = slot.lock()
+        && let Some(tx) = guard.take()
+    {
+        tx.send(()).ok();
+    }
+}
+
 impl SocketSession {
     /// Connect with no server-push handlers (request/ack usage only).
     pub async fn connect(cfg: SocketConfig) -> Result<Self> {
@@ -124,14 +138,7 @@ impl SocketSession {
                 rust_socketio::Event::Connect,
                 move |_payload: Payload, _client: Client| {
                     let ready_tx = Arc::clone(&ready_tx);
-                    async move {
-                        if let Ok(mut guard) = ready_tx.lock()
-                            && let Some(tx) = guard.take()
-                        {
-                            tx.send(()).ok();
-                        }
-                    }
-                    .boxed()
+                    async move { fire_once(&ready_tx) }.boxed()
                 },
             );
         }
@@ -251,17 +258,16 @@ fn unwrap_ack(v: Value) -> Value {
 /// Flatten a Socket.IO [`Payload`] into a single JSON value. A one-element text
 /// payload (the common ack shape) is unwrapped; multiple args become an array.
 fn payload_to_value(payload: Payload) -> Value {
-    match payload {
-        Payload::Text(mut items) => {
-            if items.len() == 1 {
-                items.remove(0)
-            } else {
-                Value::Array(items)
-            }
+    if let Payload::Text(mut items) = payload {
+        if items.len() == 1 {
+            items.pop().unwrap_or(Value::Null)
+        } else {
+            Value::Array(items)
         }
-        Payload::Binary(bytes) => Value::String(format!("<binary {} bytes>", bytes.len())),
-        #[allow(deprecated)]
-        Payload::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
+    } else if let Payload::Binary(bytes) = payload {
+        Value::String(format!("<binary {} bytes>", bytes.len()))
+    } else {
+        Value::Null
     }
 }
 

@@ -98,7 +98,7 @@ impl ApiClientBuilder {
     pub fn basic(
         self,
         user: impl AsRef<str>,
-        password: ::utils::secret::Secret<String>,
+        password: &::utils::secret::Secret<String>,
     ) -> Result<Self> {
         let user = user.as_ref();
         if user.contains(':') {
@@ -619,7 +619,7 @@ mod tests {
             .await;
 
         let builder = ApiClientBuilder::new()
-            .basic("alice", ::utils::secret::Secret::new("s3cret".to_string()))
+            .basic("alice", &::utils::secret::Secret::new("s3cret".to_string()))
             .unwrap();
         let dbg = format!("{builder:?}");
         assert!(
@@ -639,7 +639,7 @@ mod tests {
     fn basic_rejects_colon_in_user() {
         assert!(
             ApiClientBuilder::new()
-                .basic("al:ice", ::utils::secret::Secret::new("p".to_string()))
+                .basic("al:ice", &::utils::secret::Secret::new("p".to_string()))
                 .is_err()
         );
     }
@@ -649,7 +649,7 @@ mod tests {
         let b = ApiClientBuilder::new()
             .bearer("tok-xyz")
             .unwrap()
-            .basic("alice", ::utils::secret::Secret::new("s3cret".to_string()))
+            .basic("alice", &::utils::secret::Secret::new("s3cret".to_string()))
             .unwrap();
         assert_eq!(b.headers.get_all("authorization").iter().count(), 1);
         assert_eq!(b.headers["authorization"], "Basic YWxpY2U6czNjcmV0");
