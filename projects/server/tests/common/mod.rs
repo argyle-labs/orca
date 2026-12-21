@@ -23,12 +23,21 @@ pub(crate) struct IsolatedEnv {
 }
 
 impl IsolatedEnv {
-    /// Build the real router against this env's isolated DB. `dev=true` mounts
-    /// the dev fallback (proxy) but that path is never exercised by these tests
-    /// — they only hit concrete registered routes.
     pub(crate) fn router(&self) -> anyhow::Result<Router> {
         dispatch::init()?;
-        Ok(orca::serve::build_router(true, &self.db_path))
+        Ok(self.scoped_router(true))
+    }
+
+    pub(crate) fn scoped_router(&self, dev: bool) -> Router {
+        let db_path = self.db_path.clone();
+        let router = db::with_thread_db_path(&self.db_path, || {
+            orca::serve::build_router(dev, &self.db_path)
+        });
+        router.layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                db::with_db_path(db_path.clone(), next.run(req))
+            },
+        ))
     }
 }
 
@@ -36,13 +45,6 @@ pub(crate) fn with_isolated_env() -> anyhow::Result<IsolatedEnv> {
     let guard = env_lock();
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("orca.db");
-    // SAFETY: env mutation is serialized by `env_lock()` above and held for the
-    // whole test via the returned guard.
-    unsafe {
-        std::env::set_var("ORCA_HOME", dir.path());
-        std::env::set_var("HOME", dir.path());
-        std::env::set_var("ORCA_DB_PATH", &db_path);
-    }
     Ok(IsolatedEnv {
         _guard: guard,
         _dir: dir,
@@ -64,15 +66,11 @@ pub(crate) fn mint_token_with(
     role: &str,
     can_mutate: bool,
 ) -> anyhow::Result<String> {
-    // `open_default` reads ORCA_DB_PATH from the env this isolated fixture set.
-    // Guard against a mis-ordered call (minting before `with_isolated_env`): the
-    // tempdir holding the DB must still be alive.
     anyhow::ensure!(
         env.db_path.parent().is_some_and(std::path::Path::exists),
         "isolated env tempdir must exist before minting a token"
     );
-    // Ensures the DB + schema exist (open_default runs migrations).
-    let conn = db::open_default()?;
+    let conn = db::with_thread_db_path(&env.db_path, db::open_default)?;
     let mut raw = [0u8; 16];
     // Deterministic-enough uniqueness without pulling `rand`: derive from a
     // fresh uuid so parallel mints never collide.

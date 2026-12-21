@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use utils::path::chmod_dir_owner_only;
@@ -15,37 +16,82 @@ const DEV_INSTANCE_SUBDIR: &str = "dev-instance";
 /// `exec` can find the running dev instance regardless of `$ORCA_HOME` churn.
 const DEV_OVERLAY_FILE: &str = "dev-overlay.json";
 
-fn dev_repo_path() -> Option<PathBuf> {
-    Some(utils::home::orca_home()?.join(DEV_REPO_SUBDIR))
+#[derive(Debug, Clone, Default)]
+pub struct DevEnv {
+    pub orca_home: Option<PathBuf>,
+    pub state_file: PathBuf,
+    pub home: Option<PathBuf>,
+    pub cargo: Option<PathBuf>,
+    pub cargo_home: Option<PathBuf>,
+    pub path: Option<OsString>,
+    pub cargo_build_target: Option<String>,
 }
 
-fn dev_pid_path() -> Option<PathBuf> {
-    Some(utils::home::orca_home()?.join("dev.pid"))
+impl DevEnv {
+    #[must_use]
+    pub fn from_process() -> Self {
+        Self {
+            orca_home: utils::home::orca_home(),
+            state_file: utils::state::state_path(),
+            home: utils::env::var_os("HOME").map(PathBuf::from),
+            cargo: utils::env::var_os("CARGO").map(PathBuf::from),
+            cargo_home: utils::env::var_os("CARGO_HOME").map(PathBuf::from),
+            path: utils::env::var_os("PATH"),
+            cargo_build_target: utils::env::var("CARGO_BUILD_TARGET"),
+        }
+    }
+
+    fn read_state(&self) -> Result<Option<utils::state::DaemonState>> {
+        utils::state::read_from(&self.state_file)
+    }
+
+    fn git(&self) -> std::process::Command {
+        let mut cmd = utils::command::new("git");
+        if let Some(path) = &self.path {
+            cmd.env("PATH", path);
+        }
+        for inherited in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            cmd.env_remove(inherited);
+        }
+        cmd
+    }
+}
+
+fn dev_repo_path(env: &DevEnv) -> Option<PathBuf> {
+    Some(env.orca_home.as_ref()?.join(DEV_REPO_SUBDIR))
+}
+
+fn dev_pid_path(env: &DevEnv) -> Option<PathBuf> {
+    Some(env.orca_home.as_ref()?.join("dev.pid"))
 }
 
 /// Find `cargo` for `dev_enable` — daemon-inherited PATH typically lacks
 /// `~/.cargo/bin` because rustup's env hook only runs in interactive shells.
-fn resolve_cargo_bin() -> Option<PathBuf> {
-    if let Some(v) = utils::env::var_os("CARGO") {
-        let p = PathBuf::from(v);
+fn resolve_cargo_bin(env: &DevEnv) -> Option<PathBuf> {
+    if let Some(p) = &env.cargo
+        && p.is_file()
+    {
+        return Some(p.clone());
+    }
+    if let Some(home) = &env.cargo_home {
+        let p = home.join("bin").join("cargo");
         if p.is_file() {
             return Some(p);
         }
     }
-    if let Some(home) = utils::env::var_os("CARGO_HOME") {
-        let p = PathBuf::from(home).join("bin").join("cargo");
+    if let Some(home) = &env.home {
+        let p = home.join(".cargo/bin/cargo");
         if p.is_file() {
             return Some(p);
         }
     }
-    if let Some(home) = utils::env::var_os("HOME") {
-        let p = PathBuf::from(home).join(".cargo/bin/cargo");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Some(path) = utils::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
+    if let Some(path) = &env.path {
+        for dir in std::env::split_paths(path) {
             let candidate = dir.join("cargo");
             if candidate.is_file() {
                 return Some(candidate);
@@ -65,16 +111,16 @@ fn resolve_cargo_bin() -> Option<PathBuf> {
     None
 }
 
-fn read_dev_pid() -> Option<u32> {
-    std::fs::read_to_string(dev_pid_path()?)
+fn read_dev_pid(env: &DevEnv) -> Option<u32> {
+    std::fs::read_to_string(dev_pid_path(env)?)
         .ok()?
         .trim()
         .parse()
         .ok()
 }
 
-fn write_dev_pid(pid: u32) -> Result<()> {
-    let path = dev_pid_path().context("no ORCA_HOME or HOME set")?;
+fn write_dev_pid(env: &DevEnv, pid: u32) -> Result<()> {
+    let path = dev_pid_path(env).context("no ORCA_HOME or HOME set")?;
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
     }
@@ -82,8 +128,8 @@ fn write_dev_pid(pid: u32) -> Result<()> {
     Ok(())
 }
 
-fn clear_dev_pid() {
-    if let Some(p) = dev_pid_path() {
+fn clear_dev_pid(env: &DevEnv) {
+    if let Some(p) = dev_pid_path(env) {
         drop(std::fs::remove_file(p));
     }
 }
@@ -103,9 +149,13 @@ pub struct DevEnableResult {
 }
 
 pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
-    let repo = dev_repo_path().context("no ORCA_HOME or HOME")?;
+    dev_enable(&DevEnv::from_process(), github_token)
+}
 
-    if let Ok(Some(s)) = utils::state::read()
+fn dev_enable(env: &DevEnv, github_token: &str) -> Result<DevEnableResult> {
+    let repo = dev_repo_path(env).context("no ORCA_HOME or HOME")?;
+
+    if let Ok(Some(s)) = env.read_state()
         && matches!(s.mode, utils::state::DaemonMode::Dev)
         && pid_alive(s.daemon_pid)
     {
@@ -116,10 +166,10 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
         });
     }
 
-    if let Some(pid) = read_dev_pid()
+    if let Some(pid) = read_dev_pid(env)
         && pid_alive(pid)
     {
-        let daemon_state = utils::state::read()?;
+        let daemon_state = env.read_state()?;
         let daemon_parked = daemon_state.as_ref().is_some_and(|s| {
             s.mode == utils::state::DaemonMode::Parked || s.mode == utils::state::DaemonMode::Dev
         });
@@ -131,11 +181,11 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
     }
 
     let cloned = clone_dev_repo(&repo, github_token)?;
-    let daemon_parked = park_daemon()?;
+    let daemon_parked = park_daemon(env)?;
 
-    let cargo_bin = resolve_cargo_bin()
+    let cargo_bin = resolve_cargo_bin(env)
         .context("locate cargo binary (install rustup and ensure ~/.cargo/bin is reachable)")?;
-    let augmented_path = path_with_cargo(&cargo_bin)?;
+    let augmented_path = path_with_cargo(env, &cargo_bin)?;
     // Child is intentionally dropped without wait/kill: std::process::Child does
     // NOT kill on drop, so the cargo-watch process outlives this call by design.
     // Lifecycle is owned via the PID file written below; teardown happens via
@@ -152,11 +202,11 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
         .spawn()?;
 
     let watch_pid = child.id();
-    write_dev_pid(watch_pid)?;
+    write_dev_pid(env, watch_pid)?;
 
-    if daemon_parked && let Ok(Some(mut s)) = utils::state::read() {
+    if daemon_parked && let Ok(Some(mut s)) = env.read_state() {
         s.active_pid = watch_pid;
-        drop(utils::state::write(&s));
+        drop(utils::state::write_to(&env.state_file, &s));
     }
 
     Ok(DevEnableResult {
@@ -199,35 +249,35 @@ fn clone_dev_repo(repo: &Path, github_token: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn park_daemon() -> Result<bool> {
-    match utils::state::read()? {
+fn park_daemon(env: &DevEnv) -> Result<bool> {
+    match env.read_state()? {
         Some(s) if s.mode == utils::state::DaemonMode::Daemon => {
             utils::command::new("kill")
                 .args(["-USR1", &s.daemon_pid.to_string()])
                 .status()?;
-            wait_for_park(s.daemon_pid)?;
+            wait_for_park(env, s.daemon_pid)?;
             Ok(true)
         }
         _ => Ok(false),
     }
 }
 
-fn path_with_cargo(cargo_bin: &Path) -> Result<std::ffi::OsString> {
+fn path_with_cargo(env: &DevEnv, cargo_bin: &Path) -> Result<OsString> {
     let cargo_dir = cargo_bin.parent().unwrap_or_else(|| Path::new("/"));
-    utils::env::var_os("PATH").map_or_else(
+    env.path.as_ref().map_or_else(
         || Ok(cargo_dir.as_os_str().to_owned()),
         |p| {
             let mut paths = vec![cargo_dir.to_path_buf()];
-            paths.extend(std::env::split_paths(&p));
+            paths.extend(std::env::split_paths(p));
             std::env::join_paths(paths).context("join PATH")
         },
     )
 }
 
-fn wait_for_park(daemon_pid: u32) -> Result<()> {
+fn wait_for_park(env: &DevEnv, daemon_pid: u32) -> Result<()> {
     for _ in 0..50 {
         std::thread::sleep(std::time::Duration::from_millis(100));
-        if let Ok(Some(s)) = utils::state::read() {
+        if let Ok(Some(s)) = env.read_state() {
             if s.daemon_pid == daemon_pid && s.mode == utils::state::DaemonMode::Parked {
                 return Ok(());
             }
@@ -249,7 +299,11 @@ pub struct DevDisableResult {
 }
 
 pub fn cmd_dev_disable() -> Result<DevDisableResult> {
-    let dev_process_stopped = if let Some(pid) = read_dev_pid()
+    dev_disable(&DevEnv::from_process())
+}
+
+fn dev_disable(env: &DevEnv) -> Result<DevDisableResult> {
+    let dev_process_stopped = if let Some(pid) = read_dev_pid(env)
         && pid_alive(pid)
     {
         drop(
@@ -257,14 +311,14 @@ pub fn cmd_dev_disable() -> Result<DevDisableResult> {
                 .args(["-TERM", &pid.to_string()])
                 .status(),
         );
-        clear_dev_pid();
+        clear_dev_pid(env);
         true
     } else {
-        clear_dev_pid();
+        clear_dev_pid(env);
         false
     };
 
-    let daemon_reclaimed = match utils::state::read()? {
+    let daemon_reclaimed = match env.read_state()? {
         Some(s) if s.mode != utils::state::DaemonMode::Daemon => utils::command::new("kill")
             .args(["-USR2", &s.daemon_pid.to_string()])
             .status()
@@ -286,14 +340,19 @@ pub struct DevSyncResult {
 }
 
 pub fn cmd_dev_sync() -> Result<DevSyncResult> {
-    let repo = dev_repo_path().context("no ORCA_HOME or HOME")?;
+    dev_sync(&DevEnv::from_process())
+}
+
+fn dev_sync(env: &DevEnv) -> Result<DevSyncResult> {
+    let repo = dev_repo_path(env).context("no ORCA_HOME or HOME")?;
     anyhow::ensure!(
         repo.exists(),
         "dev repo not found at {} — run `orca dev enable` first",
         repo.display()
     );
 
-    let out = utils::command::new("git")
+    let out = env
+        .git()
         .args(["pull", "--ff-only"])
         .current_dir(&repo)
         .output()?;
@@ -357,12 +416,12 @@ pub struct DevOverlay {
     pub started_at: utils::time::Timestamp,
 }
 
-fn overlay_path() -> Option<PathBuf> {
-    Some(contract::config::orca_home()?.join(DEV_OVERLAY_FILE))
+fn overlay_path(env: &DevEnv) -> Option<PathBuf> {
+    Some(env.orca_home.as_ref()?.join(DEV_OVERLAY_FILE))
 }
 
-fn read_overlay() -> Result<Option<DevOverlay>> {
-    let Some(path) = overlay_path() else {
+fn read_overlay(env: &DevEnv) -> Result<Option<DevOverlay>> {
+    let Some(path) = overlay_path(env) else {
         return Ok(None);
     };
     if !path.exists() {
@@ -375,14 +434,14 @@ fn read_overlay() -> Result<Option<DevOverlay>> {
         Ok(overlay) => Ok(Some(overlay)),
         Err(e) => {
             tracing::warn!("ignoring corrupt dev overlay at {}: {e}", path.display());
-            clear_overlay();
+            clear_overlay(env);
             Ok(None)
         }
     }
 }
 
-fn write_overlay(overlay: &DevOverlay) -> Result<()> {
-    let path = overlay_path().context("no ORCA_HOME or HOME set")?;
+fn write_overlay(env: &DevEnv, overlay: &DevOverlay) -> Result<()> {
+    let path = overlay_path(env).context("no ORCA_HOME or HOME set")?;
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
     }
@@ -394,8 +453,8 @@ fn write_overlay(overlay: &DevOverlay) -> Result<()> {
     Ok(())
 }
 
-fn clear_overlay() {
-    if let Some(p) = overlay_path() {
+fn clear_overlay(env: &DevEnv) {
+    if let Some(p) = overlay_path(env) {
         drop(std::fs::remove_file(p));
     }
 }
@@ -407,19 +466,19 @@ pub fn is_dev_overlay_instance() -> bool {
     is_dev_overlay(utils::env::var_os)
 }
 
-fn is_dev_overlay(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+fn is_dev_overlay(var: impl Fn(&str) -> Option<OsString>) -> bool {
     utils::env_flag::is_truthy(var(DEV_OVERLAY_ENV).as_deref())
 }
 
 /// Default isolated dev home: `<prod ORCA_HOME>/dev-instance`.
-fn default_dev_home() -> Option<PathBuf> {
-    Some(contract::config::orca_home()?.join(DEV_INSTANCE_SUBDIR))
+fn default_dev_home(env: &DevEnv) -> Option<PathBuf> {
+    Some(env.orca_home.as_ref()?.join(DEV_INSTANCE_SUBDIR))
 }
 
 /// The prod REST port this host would resolve, used as the base for dev ports.
 /// Reads the port the prod daemon published at bind time, else the const.
-fn prod_http_base() -> u16 {
-    if let Some(home) = contract::config::orca_home()
+fn prod_http_base(env: &DevEnv) -> u16 {
+    if let Some(home) = &env.orca_home
         && let Ok(raw) = std::fs::read_to_string(home.join("http.port"))
         && let Ok(p) = raw.trim().parse::<u16>()
     {
@@ -524,7 +583,11 @@ pub struct DevOverlayResult {
 /// Bring up the isolated dev daemon from the working checkout. Prod is left
 /// running and untouched — a different port block + home means no park.
 pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
-    if let Some(existing) = read_overlay()?
+    dev_overlay_enable(&DevEnv::from_process(), path)
+}
+
+fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayResult> {
+    if let Some(existing) = read_overlay(env)?
         && pid_alive(existing.pid)
     {
         anyhow::bail!(
@@ -535,25 +598,25 @@ pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
     }
 
     let checkout = resolve_checkout_root(path)?;
-    let dev_home = default_dev_home().context("no ORCA_HOME or HOME to place dev-instance")?;
+    let dev_home = default_dev_home(env).context("no ORCA_HOME or HOME to place dev-instance")?;
     // TOCTOU: `allocate_dev_ports` scans for a free triple, but the child binds
     // them a moment later — a racing process could grab one in between. Acceptable
     // on a single-user dev box; a lost race surfaces as a child bind failure that
     // crashes the dev daemon (not prod), which `disable` then cleans up.
-    let (http, https, mesh) = allocate_dev_ports(prod_http_base())?;
+    let (http, https, mesh) = allocate_dev_ports(prod_http_base(env))?;
     let bootstrapped = bootstrap_dev_home(&dev_home)?;
 
-    let cargo_bin = resolve_cargo_bin()
+    let cargo_bin = resolve_cargo_bin(env)
         .context("locate cargo binary (install rustup and ensure ~/.cargo/bin is reachable)")?;
     let bin_dir = checkout_bin_dir(
         &checkout_target_dir(&cargo_bin, &checkout)?,
         configured_build_target(
-            utils::env::var("CARGO_BUILD_TARGET"),
-            &cargo_config_files(&checkout),
+            env.cargo_build_target.clone(),
+            &cargo_config_files(env, &checkout),
         )?
         .as_deref(),
     );
-    let augmented_path = path_with_cargo(&cargo_bin)?;
+    let augmented_path = path_with_cargo(env, &cargo_bin)?;
 
     let used_cargo_watch = has_cargo_watch(&cargo_bin);
     // Child is intentionally dropped without wait/kill (std::process::Child does
@@ -590,17 +653,20 @@ pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
     // Persist the overlay AFTER spawn (pid is only known now). If that write
     // fails, never leave an untracked running supervisor: reap the whole group
     // before returning the error.
-    if let Err(e) = write_overlay(&DevOverlay {
-        checkout: checkout.clone(),
-        bin_dir,
-        dev_home: dev_home.clone(),
-        http_port: http,
-        https_port: https,
-        mesh_port: mesh,
-        pid,
-        pgid: group_leader,
-        started_at: utils::time::now(),
-    }) {
+    if let Err(e) = write_overlay(
+        env,
+        &DevOverlay {
+            checkout: checkout.clone(),
+            bin_dir,
+            dev_home: dev_home.clone(),
+            http_port: http,
+            https_port: https,
+            mesh_port: mesh,
+            pid,
+            pgid: group_leader,
+            started_at: utils::time::now(),
+        },
+    ) {
         terminate_group(group_leader);
         terminate(pid);
         return Err(e).context("record dev overlay (supervisor reaped)");
@@ -675,7 +741,11 @@ pub struct DevOverlayDisableResult {
 }
 
 pub fn cmd_dev_overlay_disable(purge: bool) -> Result<DevOverlayDisableResult> {
-    let Some(overlay) = read_overlay()? else {
+    dev_overlay_disable(&DevEnv::from_process(), purge)
+}
+
+fn dev_overlay_disable(env: &DevEnv, purge: bool) -> Result<DevOverlayDisableResult> {
+    let Some(overlay) = read_overlay(env)? else {
         return Ok(DevOverlayDisableResult {
             stopped: false,
             purged: false,
@@ -701,7 +771,7 @@ pub fn cmd_dev_overlay_disable(purge: bool) -> Result<DevOverlayDisableResult> {
             terminate(s.active_pid);
         }
     }
-    clear_overlay();
+    clear_overlay(env);
 
     let purged = purge && std::fs::remove_dir_all(&overlay.dev_home).is_ok();
 
@@ -751,7 +821,11 @@ fn git_rev_dirty(checkout: &Path) -> (Option<String>, Option<bool>) {
 }
 
 pub fn cmd_dev_overlay_status() -> Result<DevOverlayStatus> {
-    let Some(overlay) = read_overlay()? else {
+    dev_overlay_status(&DevEnv::from_process())
+}
+
+fn dev_overlay_status(env: &DevEnv) -> Result<DevOverlayStatus> {
+    let Some(overlay) = read_overlay(env)? else {
         return Ok(DevOverlayStatus::default());
     };
     let (git_rev, dirty) = git_rev_dirty(&overlay.checkout);
@@ -768,14 +842,18 @@ pub fn cmd_dev_overlay_status() -> Result<DevOverlayStatus> {
 
 /// Env pairs that point a command at the dev instance (`orca dev exec`).
 pub fn dev_overlay_exec_env() -> Result<Vec<(String, String)>> {
+    overlay_exec_env_for(&DevEnv::from_process())
+}
+
+fn overlay_exec_env_for(env: &DevEnv) -> Result<Vec<(String, String)>> {
     let overlay =
-        read_overlay()?.context("no dev overlay running — run `orca dev enable` first")?;
-    overlay_exec_env(&overlay, utils::env::var_os("PATH"))
+        read_overlay(env)?.context("no dev overlay running — run `orca dev enable` first")?;
+    overlay_exec_env(&overlay, env.path.clone())
 }
 
 fn overlay_exec_env(
     overlay: &DevOverlay,
-    inherited_path: Option<std::ffi::OsString>,
+    inherited_path: Option<OsString>,
 ) -> Result<Vec<(String, String)>> {
     let bin_dir = &overlay.bin_dir;
     anyhow::ensure!(
@@ -806,10 +884,11 @@ fn checkout_bin_dir(target_dir: &Path, build_target: Option<&str>) -> PathBuf {
     }
 }
 
-fn cargo_config_files(checkout: &Path) -> Vec<PathBuf> {
-    let cargo_home = utils::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| utils::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+fn cargo_config_files(env: &DevEnv, checkout: &Path) -> Vec<PathBuf> {
+    let cargo_home = env
+        .cargo_home
+        .clone()
+        .or_else(|| env.home.as_ref().map(|h| h.join(".cargo")));
     checkout
         .ancestors()
         .map(|dir| dir.join(".cargo"))
@@ -868,58 +947,25 @@ fn checkout_target_dir(cargo_bin: &Path, checkout: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::env_lock;
-    use std::sync::MutexGuard;
-
-    /// Snapshot + restore of the env vars these helpers depend on. Restoring on
-    /// drop keeps tests hermetic even if one panics mid-body.
-    struct EnvGuard {
-        _lock: MutexGuard<'static, ()>,
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-    }
-
-    impl EnvGuard {
-        const VARS: [&'static str; 5] = ["ORCA_HOME", "HOME", "CARGO", "CARGO_HOME", "PATH"];
-
-        fn new() -> Self {
-            let lock = env_lock();
-            let saved = Self::VARS
-                .iter()
-                .map(|k| (*k, utils::env::var_os(k)))
-                .collect();
-            let g = Self { _lock: lock, saved };
-            for k in Self::VARS {
-                g.clear(k);
-            }
-            g
-        }
-
-        fn restores(&self, key: &str) -> bool {
-            self.saved.iter().any(|(k, _)| *k == key)
-        }
-
-        fn set(&self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
-            assert!(self.restores(key), "{key} is not restored by EnvGuard");
-            // Safety: single-threaded within the env-lock critical section.
-            unsafe { std::env::set_var(key, val) };
-        }
-
-        fn clear(&self, key: &str) {
-            assert!(self.restores(key), "{key} is not restored by EnvGuard");
-            // Safety: single-threaded within the env-lock critical section.
-            unsafe { std::env::remove_var(key) };
+    fn env_at(home: &Path) -> DevEnv {
+        DevEnv {
+            orca_home: Some(home.to_path_buf()),
+            state_file: home.join("state.json"),
+            ..DevEnv::default()
         }
     }
 
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in &self.saved {
-                match v {
-                    Some(val) => unsafe { std::env::set_var(k, val) },
-                    None => unsafe { std::env::remove_var(k) },
-                }
-            }
+    fn clean_git() -> std::process::Command {
+        let mut cmd = utils::command::new("git");
+        for inherited in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            cmd.env_remove(inherited);
         }
+        cmd
     }
 
     #[test]
@@ -938,248 +984,177 @@ mod tests {
 
     #[test]
     fn dev_repo_path_uses_orca_home_and_subdir() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
 
-        let repo = dev_repo_path().expect("repo path with ORCA_HOME set");
+        let repo = dev_repo_path(&env).expect("repo path with ORCA_HOME set");
         assert_eq!(repo, home.path().join("dev").join("orca"));
         assert!(repo.ends_with("dev/orca"));
-        drop(env);
     }
 
     #[test]
     fn dev_repo_path_composes_onto_the_resolved_state_dir() {
-        let env = EnvGuard::new();
-        let home = tempfile::tempdir().unwrap();
-        env.set("HOME", home.path());
-
-        // With only HOME set a real process resolves `$HOME/.orca`, which this
-        // asserts directly; `orca_home()` answers with a sandbox under `cargo
-        // test` so the suite cannot touch a live state dir.
-        assert_eq!(
-            contract::config::paths::home_state_dir().unwrap(),
-            home.path().join(".orca")
-        );
-        let repo = dev_repo_path().expect("repo path with HOME set");
+        let env = DevEnv::from_process();
+        let repo = dev_repo_path(&env).expect("repo path with a resolved state dir");
         assert_eq!(
             repo,
             utils::home::orca_home().unwrap().join(DEV_REPO_SUBDIR)
         );
-        drop(env);
     }
 
     #[test]
     fn dev_pid_path_is_dev_pid_under_orca_home() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
 
-        let pid = dev_pid_path().expect("pid path with ORCA_HOME set");
+        let pid = dev_pid_path(&env).expect("pid path with ORCA_HOME set");
         assert_eq!(pid, home.path().join("dev.pid"));
-        drop(env);
     }
 
     #[test]
     fn path_helpers_return_none_without_home() {
-        let _env = EnvGuard::new();
-        // Both ORCA_HOME and HOME cleared by the guard.
-        assert!(dev_repo_path().is_none());
-        assert!(dev_pid_path().is_none());
+        let env = DevEnv::default();
+        assert!(dev_repo_path(&env).is_none());
+        assert!(dev_pid_path(&env).is_none());
     }
 
     #[test]
     fn write_then_read_dev_pid_roundtrips() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
 
-        write_dev_pid(4242).unwrap();
+        write_dev_pid(&env, 4242).unwrap();
         // Parent dir must exist and file must carry a trailing newline.
         let raw = std::fs::read_to_string(home.path().join("dev.pid")).unwrap();
         assert_eq!(raw, "4242\n");
-        assert_eq!(read_dev_pid(), Some(4242));
-        drop(env);
+        assert_eq!(read_dev_pid(&env), Some(4242));
     }
 
     #[test]
     fn write_dev_pid_creates_missing_parent() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        // Point ORCA_HOME at a not-yet-created nested dir.
         let nested = home.path().join("a").join("b");
-        env.set("ORCA_HOME", &nested);
+        let env = env_at(&nested);
 
-        write_dev_pid(7).unwrap();
+        write_dev_pid(&env, 7).unwrap();
         assert!(nested.join("dev.pid").is_file());
-        assert_eq!(read_dev_pid(), Some(7));
-        drop(env);
+        assert_eq!(read_dev_pid(&env), Some(7));
     }
 
     #[test]
     fn write_dev_pid_errors_without_home() {
-        let _env = EnvGuard::new();
-        let err = write_dev_pid(1).unwrap_err();
+        let env = DevEnv::default();
+        let err = write_dev_pid(&env, 1).unwrap_err();
         assert!(err.to_string().contains("ORCA_HOME") || err.to_string().contains("HOME"));
     }
 
     #[test]
     fn read_dev_pid_none_when_file_absent() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
-        assert_eq!(read_dev_pid(), None);
-        drop(env);
+        let env = env_at(home.path());
+        assert_eq!(read_dev_pid(&env), None);
     }
 
     #[test]
     fn read_dev_pid_none_on_garbage_contents() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         std::fs::write(home.path().join("dev.pid"), "not-a-pid\n").unwrap();
-        assert_eq!(read_dev_pid(), None);
-        drop(env);
+        assert_eq!(read_dev_pid(&env), None);
     }
 
     #[test]
     fn read_dev_pid_trims_whitespace() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         std::fs::write(home.path().join("dev.pid"), "  915  \n").unwrap();
-        assert_eq!(read_dev_pid(), Some(915));
-        drop(env);
+        assert_eq!(read_dev_pid(&env), Some(915));
     }
 
     #[test]
     fn clear_dev_pid_removes_file_and_is_idempotent() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         let pid_file = home.path().join("dev.pid");
         std::fs::write(&pid_file, "5\n").unwrap();
         assert!(pid_file.exists());
 
-        clear_dev_pid();
+        clear_dev_pid(&env);
         assert!(!pid_file.exists());
         // Second call on an already-absent file must not panic or error.
-        clear_dev_pid();
+        clear_dev_pid(&env);
         assert!(!pid_file.exists());
-        drop(env);
     }
 
     #[test]
     fn resolve_cargo_bin_prefers_valid_cargo_env() {
-        let env = EnvGuard::new();
-        // A real regular file standing in for the cargo binary.
         let dir = tempfile::tempdir().unwrap();
         let fake_cargo = dir.path().join("cargo");
         std::fs::write(&fake_cargo, b"#!/bin/sh\n").unwrap();
-        env.set("CARGO", &fake_cargo);
+        let env = DevEnv {
+            cargo: Some(fake_cargo.clone()),
+            ..DevEnv::default()
+        };
 
-        assert_eq!(resolve_cargo_bin(), Some(fake_cargo));
-        drop(env);
+        assert_eq!(resolve_cargo_bin(&env), Some(fake_cargo));
     }
 
     #[test]
     fn resolve_cargo_bin_ignores_nonfile_cargo_and_uses_cargo_home() {
-        let env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
-        // CARGO points at a directory (not a file) -> skipped.
-        env.set("CARGO", dir.path());
-        // CARGO_HOME/bin/cargo is a real file -> chosen.
         let cargo_home = tempfile::tempdir().unwrap();
         let bin = cargo_home.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let cargo = bin.join("cargo");
         std::fs::write(&cargo, b"x").unwrap();
-        env.set("CARGO_HOME", cargo_home.path());
+        let env = DevEnv {
+            cargo: Some(dir.path().to_path_buf()),
+            cargo_home: Some(cargo_home.path().to_path_buf()),
+            ..DevEnv::default()
+        };
 
-        assert_eq!(resolve_cargo_bin(), Some(cargo));
-        drop(env);
+        assert_eq!(resolve_cargo_bin(&env), Some(cargo));
     }
 
     #[test]
     fn resolve_cargo_bin_finds_cargo_on_path() {
-        let env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let cargo = dir.path().join("cargo");
         std::fs::write(&cargo, b"x").unwrap();
-        env.set("PATH", dir.path());
+        let env = DevEnv {
+            path: Some(dir.path().as_os_str().to_owned()),
+            ..DevEnv::default()
+        };
 
-        assert_eq!(resolve_cargo_bin(), Some(cargo));
-        drop(env);
+        assert_eq!(resolve_cargo_bin(&env), Some(cargo));
     }
 
     #[test]
     fn pid_alive_true_for_current_process() {
-        // pid_alive shells out to `kill` resolved via PATH; hold the crate env lock so a
-        // concurrent EnvGuard (which clears PATH) can't run and make `kill`
-        // unresolvable mid-test.
-        let _lock = env_lock();
         assert!(pid_alive(std::process::id()));
     }
 
     #[test]
     fn pid_alive_false_for_unused_pid() {
-        // Also resolves `kill` via PATH — serialize under the crate env lock so a
-        // concurrent EnvGuard clearing PATH can't turn the "not found" IO error
-        // into a misleading pass (it already returns false, but keep it honest).
-        let _lock = env_lock();
         // Very high PID is not in use on any realistic system.
         assert!(!pid_alive(4_294_967_294));
     }
 
     #[test]
     fn cmd_dev_sync_errors_when_repo_missing() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        // ORCA_HOME set but no dev/orca repo cloned under it.
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         // DevSyncResult has no Debug impl, so `.err()` rather than `unwrap_err()`.
-        let err = cmd_dev_sync().expect_err("expected repo-missing error");
+        let err = dev_sync(&env).expect_err("expected repo-missing error");
         assert!(
             err.to_string().contains("dev repo not found"),
             "unexpected error: {err}"
         );
-        drop(env);
-    }
-
-    /// Snapshot + clear the `GIT_*` vars git subprocesses inherit, restoring on
-    /// drop. Under a pre-commit hook `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`
-    /// point at the outer repo and would corrupt the temp repo these tests drive.
-    struct GitEnvGuard {
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-    }
-    impl GitEnvGuard {
-        const VARS: [&'static str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
-        fn new() -> Self {
-            let saved = Self::VARS
-                .iter()
-                .map(|k| (*k, utils::env::var_os(k)))
-                .collect();
-            for k in Self::VARS {
-                // Safety: caller holds the crate env lock via EnvGuard.
-                unsafe { std::env::remove_var(k) };
-            }
-            Self { saved }
-        }
-    }
-    impl Drop for GitEnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in &self.saved {
-                match v {
-                    Some(val) => unsafe { std::env::set_var(k, val) },
-                    None => unsafe { std::env::remove_var(k) },
-                }
-            }
-        }
     }
 
     /// Runs `git args...` in `dir` with deterministic identity, asserting success.
     fn git_in(dir: &Path, args: &[&str]) {
-        let status = utils::command::new("git")
+        let status = clean_git()
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "t")
@@ -1212,18 +1187,17 @@ mod tests {
 
     #[test]
     fn cmd_dev_sync_already_up_to_date_pulls_zero_commits() {
-        let env = EnvGuard::new();
-        // Restore a PATH so `git` resolves; the guard cleared it.
-        env.set("PATH", "/usr/bin:/bin:/usr/local/bin");
-        let _git = GitEnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = DevEnv {
+            path: Some("/usr/bin:/bin:/usr/local/bin".into()),
+            ..env_at(home.path())
+        };
         let _origin = setup_synced_repo(home.path());
 
-        let r = cmd_dev_sync().err();
+        let r = dev_sync(&env).err();
         // Should be Ok, not an error.
         assert!(r.is_none(), "sync should succeed, got {r:?}");
-        let r = cmd_dev_sync().expect("second sync Ok");
+        let r = dev_sync(&env).expect("second sync Ok");
         assert!(r.already_up_to_date, "no new commits → already up to date");
         assert_eq!(r.commits_pulled, 0);
         assert!(
@@ -1231,16 +1205,15 @@ mod tests {
             "detail should note up-to-date, got {:?}",
             r.detail
         );
-        drop(env);
     }
 
     #[test]
     fn cmd_dev_sync_fast_forwards_new_commit() {
-        let env = EnvGuard::new();
-        env.set("PATH", "/usr/bin:/bin:/usr/local/bin");
-        let _git = GitEnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = DevEnv {
+            path: Some("/usr/bin:/bin:/usr/local/bin".into()),
+            ..env_at(home.path())
+        };
         let (_origin_td, origin) = setup_synced_repo(home.path());
 
         // Add a new commit on origin so the clone can fast-forward.
@@ -1248,22 +1221,20 @@ mod tests {
         git_in(&origin, &["add", "f.txt"]);
         git_in(&origin, &["commit", "-q", "-m", "add f"]);
 
-        let r = cmd_dev_sync().expect("fast-forward sync Ok");
+        let r = dev_sync(&env).expect("fast-forward sync Ok");
         assert!(!r.already_up_to_date, "a new commit was pulled");
         assert!(
             r.detail.contains("Fast-forward") || r.detail.contains("Updating"),
             "detail should reflect a fast-forward, got {:?}",
             r.detail
         );
-        drop(env);
     }
 
     #[test]
     fn cmd_dev_sync_errors_without_home() {
-        let _env = EnvGuard::new();
-        // Neither ORCA_HOME nor HOME → dev_repo_path is None → context error.
+        let env = DevEnv::default();
         // DevSyncResult has no Debug impl, so `.err()` rather than `unwrap_err()`.
-        let err = cmd_dev_sync().expect_err("expected no-home error");
+        let err = dev_sync(&env).expect_err("expected no-home error");
         assert!(
             err.to_string().contains("ORCA_HOME") || err.to_string().contains("HOME"),
             "unexpected error: {err}"
@@ -1272,62 +1243,51 @@ mod tests {
 
     #[test]
     fn cmd_dev_disable_with_no_pid_and_no_state_is_clean_noop() {
-        // Holds the crate env lock via EnvGuard: cmd_dev_disable may shell out to `kill`
-        // only when a live pid/state exists — here there is neither, so no
-        // process is signalled. state::read honors ORCA_HOME → Ok(None).
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         // No dev.pid file and no daemon state file under this ORCA_HOME.
-        let r = cmd_dev_disable().expect("disable with nothing running is Ok");
+        let r = dev_disable(&env).expect("disable with nothing running is Ok");
         assert!(!r.dev_process_stopped, "no pid file → nothing to stop");
         assert!(!r.daemon_reclaimed, "no daemon state → nothing to reclaim");
-        drop(env);
     }
 
     #[test]
     fn cmd_dev_disable_clears_stale_pid_file_for_dead_pid() {
         // A pid file pointing at a dead pid: dev_process_stopped stays false
         // (pid not alive) but the stale file is cleared as a side effect.
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         std::fs::write(home.path().join("dev.pid"), "4294967294\n").unwrap();
-        let r = cmd_dev_disable().expect("disable Ok");
+        let r = dev_disable(&env).expect("disable Ok");
         assert!(!r.dev_process_stopped, "dead pid → not stopped");
         assert!(
             !home.path().join("dev.pid").exists(),
             "stale pid file must be cleared"
         );
-        drop(env);
     }
 
     #[test]
     fn resolve_cargo_bin_uses_home_dot_cargo_when_env_absent() {
-        let env = EnvGuard::new();
-        // CARGO / CARGO_HOME / PATH are all cleared by the guard, so resolution
-        // falls through to the HOME/.cargo/bin/cargo branch.
         let home = tempfile::tempdir().unwrap();
         let cargo = home.path().join(".cargo").join("bin").join("cargo");
         std::fs::create_dir_all(cargo.parent().unwrap()).unwrap();
         std::fs::write(&cargo, b"x").unwrap();
-        env.set("HOME", home.path());
+        let env = DevEnv {
+            home: Some(home.path().to_path_buf()),
+            ..DevEnv::default()
+        };
 
-        assert_eq!(resolve_cargo_bin(), Some(cargo));
-        drop(env);
+        assert_eq!(resolve_cargo_bin(&env), Some(cargo));
     }
 
     #[test]
     fn resolve_cargo_bin_returns_none_when_nothing_resolves() {
-        let env = EnvGuard::new();
-        // All of CARGO/CARGO_HOME/HOME/PATH cleared by the guard, and the
-        // hardcoded system fallbacks (/var/lib/orca, /root/.cargo, …) don't
-        // exist in the test environment → no cargo can be located.
         let home = tempfile::tempdir().unwrap();
-        // HOME points at an empty dir with no .cargo/bin/cargo.
-        env.set("HOME", home.path());
-        assert_eq!(resolve_cargo_bin(), None);
-        drop(env);
+        let env = DevEnv {
+            home: Some(home.path().to_path_buf()),
+            ..DevEnv::default()
+        };
+        assert_eq!(resolve_cargo_bin(&env), None);
     }
 
     fn state_with(mode: utils::state::DaemonMode, daemon_pid: u32) -> utils::state::DaemonState {
@@ -1347,13 +1307,16 @@ mod tests {
         // State says mode=Dev with a live daemon_pid (this process): the first
         // early-return fires, so nothing is cloned or parked and no cargo-watch
         // is spawned.
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         let me = std::process::id();
-        utils::state::write(&state_with(utils::state::DaemonMode::Dev, me)).unwrap();
+        utils::state::write_to(
+            &env.state_file,
+            &state_with(utils::state::DaemonMode::Dev, me),
+        )
+        .unwrap();
 
-        let r = cmd_dev_enable("").expect("enable is Ok on already-dev state");
+        let r = dev_enable(&env, "").expect("enable is Ok on already-dev state");
         assert!(!r.cloned, "existing repo/state → not cloned");
         assert!(!r.daemon_parked, "already dev → nothing parked");
         assert!(
@@ -1361,43 +1324,46 @@ mod tests {
             "repo_path should point at the dev repo, got {}",
             r.repo_path
         );
-        drop(env);
     }
 
     #[test]
     fn cmd_dev_enable_returns_early_on_live_dev_pid_with_parked_daemon() {
         // No live Dev daemon in state (mode=Parked), but a live dev.pid file
         // exists → second early-return fires and reports the daemon as parked.
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         let me = std::process::id();
         // Daemon state is Parked (not Dev), so the first branch is skipped.
-        utils::state::write(&state_with(utils::state::DaemonMode::Parked, me)).unwrap();
+        utils::state::write_to(
+            &env.state_file,
+            &state_with(utils::state::DaemonMode::Parked, me),
+        )
+        .unwrap();
         // A live dev-process pid triggers the second early return.
         std::fs::write(home.path().join("dev.pid"), format!("{me}\n")).unwrap();
 
-        let r = cmd_dev_enable("").expect("enable Ok on live dev pid");
+        let r = dev_enable(&env, "").expect("enable Ok on live dev pid");
         assert!(!r.cloned);
         assert!(r.daemon_parked, "parked state → daemon_parked true");
-        drop(env);
     }
 
     #[test]
     fn cmd_dev_enable_live_dev_pid_reports_unparked_for_plain_daemon() {
         // Live dev.pid but state mode=Daemon → second branch reports
         // daemon_parked=false (daemon still owns the port).
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         let me = std::process::id();
-        utils::state::write(&state_with(utils::state::DaemonMode::Daemon, me)).unwrap();
+        utils::state::write_to(
+            &env.state_file,
+            &state_with(utils::state::DaemonMode::Daemon, me),
+        )
+        .unwrap();
         std::fs::write(home.path().join("dev.pid"), format!("{me}\n")).unwrap();
 
-        let r = cmd_dev_enable("").expect("enable Ok");
+        let r = dev_enable(&env, "").expect("enable Ok");
         assert!(!r.cloned);
         assert!(!r.daemon_parked, "plain daemon → not parked");
-        drop(env);
     }
 
     #[test]
@@ -1433,33 +1399,28 @@ mod tests {
 
     #[test]
     fn overlay_path_is_under_orca_home() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         assert_eq!(
-            overlay_path().unwrap(),
+            overlay_path(&env).unwrap(),
             home.path().join("dev-overlay.json")
         );
-        drop(env);
     }
 
     #[test]
     fn default_dev_home_is_dev_instance_under_orca_home() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         assert_eq!(
-            default_dev_home().unwrap(),
+            default_dev_home(&env).unwrap(),
             home.path().join("dev-instance")
         );
-        drop(env);
     }
 
     #[test]
     fn overlay_roundtrips_through_disk() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
 
         let overlay = DevOverlay {
             checkout: PathBuf::from("/src/orca"),
@@ -1472,53 +1433,51 @@ mod tests {
             pgid: 4242,
             started_at: utils::time::now(),
         };
-        write_overlay(&overlay).unwrap();
-        let read = read_overlay().unwrap().expect("overlay present");
+        write_overlay(&env, &overlay).unwrap();
+        let read = read_overlay(&env).unwrap().expect("overlay present");
         assert_eq!(read.checkout, overlay.checkout);
         assert_eq!(read.http_port, 13000);
         assert_eq!(read.https_port, 13001);
         assert_eq!(read.mesh_port, 13002);
         assert_eq!(read.pid, 4242);
         assert_eq!(read.pgid, 4242, "process-group id must round-trip");
-        drop(env);
     }
 
     #[test]
     fn read_overlay_self_heals_on_corrupt_file() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         let path = home.path().join("dev-overlay.json");
         // Garbage that is not valid DevOverlay JSON.
         std::fs::write(&path, "{ not json").unwrap();
         // Must not error — treated as no overlay and the bad file removed.
-        assert!(read_overlay().unwrap().is_none());
+        assert!(read_overlay(&env).unwrap().is_none());
         assert!(!path.exists(), "corrupt overlay should be cleared");
-        drop(env);
     }
 
     #[test]
     fn write_overlay_leaves_no_temp_file() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
-        write_overlay(&DevOverlay {
-            checkout: PathBuf::from("/src/orca"),
-            bin_dir: PathBuf::from("/src/orca/target/debug"),
-            dev_home: home.path().join("dev-instance"),
-            http_port: 13000,
-            https_port: 13001,
-            mesh_port: 13002,
-            pid: 7,
-            pgid: 7,
-            started_at: utils::time::now(),
-        })
+        let env = env_at(home.path());
+        write_overlay(
+            &env,
+            &DevOverlay {
+                checkout: PathBuf::from("/src/orca"),
+                bin_dir: PathBuf::from("/src/orca/target/debug"),
+                dev_home: home.path().join("dev-instance"),
+                http_port: 13000,
+                https_port: 13001,
+                mesh_port: 13002,
+                pid: 7,
+                pgid: 7,
+                started_at: utils::time::now(),
+            },
+        )
         .unwrap();
         // Atomic rename must not leave the temp sibling behind.
         assert!(home.path().join("dev-overlay.json").exists());
         assert!(!home.path().join("dev-overlay.json.tmp").exists());
-        assert!(read_overlay().unwrap().is_some());
-        drop(env);
+        assert!(read_overlay(&env).unwrap().is_some());
     }
 
     #[test]
@@ -1534,37 +1493,31 @@ mod tests {
 
     #[test]
     fn read_overlay_none_when_absent() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
-        assert!(read_overlay().unwrap().is_none());
-        drop(env);
+        let env = env_at(home.path());
+        assert!(read_overlay(&env).unwrap().is_none());
     }
 
     #[test]
     fn clear_overlay_removes_file_and_is_idempotent() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         let path = home.path().join("dev-overlay.json");
         std::fs::write(&path, "{}").unwrap();
-        clear_overlay();
+        clear_overlay(&env);
         assert!(!path.exists());
-        clear_overlay(); // second call must not panic
-        drop(env);
+        clear_overlay(&env);
     }
 
     #[test]
     fn prod_http_base_reads_published_port_else_const() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
+        let env = env_at(home.path());
         // No http.port file → compile-time const.
-        assert_eq!(prod_http_base(), contract::config::APP_REST_HTTP_PORT);
+        assert_eq!(prod_http_base(&env), contract::config::APP_REST_HTTP_PORT);
         // With a published port → that wins.
         std::fs::write(home.path().join("http.port"), "12345\n").unwrap();
-        assert_eq!(prod_http_base(), 12345);
-        drop(env);
+        assert_eq!(prod_http_base(&env), 12345);
     }
 
     // These two allocate REAL ports, and nextest runs each test in its own
@@ -1610,10 +1563,6 @@ mod tests {
 
     #[test]
     fn resolve_checkout_root_errors_outside_git_repo() {
-        // Clear inherited GIT_* (the pre-push hook exports them) so `git -C
-        // <tmp> rev-parse` reports the tmp dir's real status, not the outer repo.
-        let _lock = env_lock();
-        let _git = GitEnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let err = resolve_checkout_root(Some(dir.path())).unwrap_err();
         assert!(
@@ -1624,12 +1573,10 @@ mod tests {
 
     #[test]
     fn resolve_checkout_root_errors_when_not_orca_checkout() {
-        let _lock = env_lock();
-        let _git = GitEnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         // A git repo, but with no projects/server → not an orca checkout.
-        let ok = utils::command::new("git")
+        let ok = clean_git()
             .args(["-C", root.to_str().unwrap(), "init", "-q"])
             .status()
             .unwrap()
@@ -1644,11 +1591,9 @@ mod tests {
 
     #[test]
     fn resolve_checkout_root_accepts_orca_shaped_repo() {
-        let _lock = env_lock();
-        let _git = GitEnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
-        utils::command::new("git")
+        clean_git()
             .args(["-C", root.to_str().unwrap(), "init", "-q"])
             .status()
             .unwrap();
@@ -1660,36 +1605,30 @@ mod tests {
 
     #[test]
     fn cmd_dev_overlay_disable_noop_without_overlay() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
-        let r = cmd_dev_overlay_disable(false).expect("disable Ok with no overlay");
+        let env = env_at(home.path());
+        let r = dev_overlay_disable(&env, false).expect("disable Ok with no overlay");
         assert!(!r.stopped);
         assert!(!r.purged);
         assert!(r.dev_home.is_none());
-        drop(env);
     }
 
     #[test]
     fn cmd_dev_overlay_status_reports_not_running_without_overlay() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
-        let s = cmd_dev_overlay_status().expect("status Ok");
+        let env = env_at(home.path());
+        let s = dev_overlay_status(&env).expect("status Ok");
         assert!(!s.running);
         assert!(s.pid.is_none());
         assert!(s.checkout.is_none());
-        drop(env);
     }
 
     #[test]
     fn dev_overlay_exec_env_errors_without_overlay() {
-        let env = EnvGuard::new();
         let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
-        let err = dev_overlay_exec_env().unwrap_err();
+        let env = env_at(home.path());
+        let err = overlay_exec_env_for(&env).unwrap_err();
         assert!(err.to_string().contains("no dev overlay running"));
-        drop(env);
     }
 
     fn overlay_with_bin(bin_dir: &Path) -> DevOverlay {
@@ -1838,7 +1777,7 @@ mod tests {
 
     #[test]
     fn bootstrap_dev_home_creates_isolated_vault_and_pki() {
-        let _lock = env_lock();
+        let _lock = crate::env_lock();
         let dir = tempfile::tempdir().unwrap();
         let dev_home = dir.path().join("dev-instance");
         let fresh = bootstrap_dev_home(&dev_home).expect("bootstrap Ok");

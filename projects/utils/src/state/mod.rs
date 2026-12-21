@@ -65,7 +65,7 @@ pub fn read_from(path: &Path) -> Result<Option<DaemonState>> {
     Ok(Some(state))
 }
 
-pub(crate) fn write_to(path: &Path, state: &DaemonState) -> Result<()> {
+pub fn write_to(path: &Path, state: &DaemonState) -> Result<()> {
     let body = serde_json::to_string_pretty(state)?;
     crate::atomic::write_mkdir(path, body.as_bytes())?;
     Ok(())

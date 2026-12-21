@@ -112,7 +112,7 @@ async fn docs_json_served_to_read_role() -> anyhow::Result<()> {
 }
 
 fn prod_router(env: &common::IsolatedEnv) -> axum::Router {
-    orca::serve::build_router(false, &env.db_path)
+    env.scoped_router(false)
 }
 
 #[tokio::test]

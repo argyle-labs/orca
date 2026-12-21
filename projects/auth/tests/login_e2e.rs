@@ -26,22 +26,23 @@ pub struct Fixture {
     pub dir: tempfile::TempDir,
 }
 
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        db::set_thread_db_path(None);
+    }
+}
+
 fn make_ctx() -> ToolCtx {
     ToolCtx::new(Arc::new(Config::under(Path::new("/tmp"))))
 }
 
 fn fixture_home() -> anyhow::Result<Fixture> {
-    // Hold the env lock for the entire test so parallel tests don't stomp
-    // ORCA_HOME / HOME / ORCA_DB_PATH on each other (each pins them to its
-    // own tempdir; without serialization sqlite races on the same file).
     let guard = env_lock();
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("orca.db");
-    // SAFETY: env mutation is serialized by `env_lock()` above.
-    unsafe {
-        std::env::set_var("ORCA_HOME", dir.path());
-        std::env::set_var("HOME", dir.path());
-        std::env::set_var("ORCA_DB_PATH", &db_path);
+    db::set_thread_db_path(db_path.to_str());
+    if let Some(home) = files::ops::orca_home() {
+        std::fs::remove_file(home.join("session")).ok();
     }
     Ok(Fixture { _guard: guard, dir })
 }

@@ -2012,6 +2012,9 @@ pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
         // daemon by streaming an unbounded payload at a `Bytes`/raw-body
         // extractor. Tool payloads are JSON and fit comfortably under this.
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
+        .layer(axum::Extension(Arc::new(
+            auth::throttle::InviteThrottle::default(),
+        )))
         .layer(axum::middleware::from_fn(middleware::require_tool_role))
         .layer(axum::middleware::from_fn(middleware::require_auth))
         .layer(axum::middleware::from_fn(middleware::log_requests))
@@ -2023,7 +2026,10 @@ pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
 }
 
 fn open_router_db(path: &std::path::Path) -> Result<db::Conn> {
-    if utils::env::var_os("ORCA_DB_PATH").is_some_and(|p| std::path::Path::new(&p) == path) {
+    let unencrypted = db::db_path_override_snapshot()
+        .map(std::path::PathBuf::into_os_string)
+        .or_else(|| utils::env::var_os("ORCA_DB_PATH"));
+    if unencrypted.is_some_and(|p| std::path::Path::new(&p) == path) {
         return db::open_unencrypted(path);
     }
     anyhow::ensure!(path.exists(), "no database at {}", path.display());

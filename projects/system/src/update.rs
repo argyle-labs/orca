@@ -749,26 +749,10 @@ pub fn schedule_self_restart() -> &'static str {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
 
-    // macOS: detach the helper into its OWN session before it execs. The helper
-    // first sends the daemon a graceful `launchctl kill TERM`, so it must not be
-    // part of the daemon's launchd job — otherwise it would take the TERM (and
-    // exit) mid-restart, losing the race before it can `kickstart` the respawn
-    // (the failure mode that once left rc.37 on disk while the daemon kept
-    // serving rc.36). `setsid(2)` makes the helper a new session leader that
-    // launchd does not signal as part of the old job, so the relaunch completes.
-    // Linux/Unraid self-SIGTERM already works (the fleet restarts cleanly) and
-    // is left untouched to avoid regressing a just-rolled path.
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::process::CommandExt;
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        command.process_group(0);
     }
 
     let spawned = command.spawn().is_ok();

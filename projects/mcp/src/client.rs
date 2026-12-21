@@ -592,6 +592,7 @@ const DEFAULT_FEDERATION_TIMEOUT: std::time::Duration = std::time::Duration::fro
 pub struct McpPool {
     clients: Mutex<HashMap<String, Arc<McpClient>>>,
     db_path: Option<std::path::PathBuf>,
+    home: String,
     fed_timeout: std::time::Duration,
 }
 
@@ -607,6 +608,7 @@ impl McpPool {
         Self {
             clients: Mutex::new(HashMap::new()),
             db_path: None,
+            home: utils::env::var("HOME").unwrap_or_default(),
             fed_timeout: DEFAULT_FEDERATION_TIMEOUT,
         }
     }
@@ -616,8 +618,15 @@ impl McpPool {
         Self {
             clients: Mutex::new(HashMap::new()),
             db_path: Some(db_path),
+            home: utils::env::var("HOME").unwrap_or_default(),
             fed_timeout: DEFAULT_FEDERATION_TIMEOUT,
         }
+    }
+
+    #[must_use]
+    pub fn with_home(mut self, home: &std::path::Path) -> Self {
+        self.home = home.to_string_lossy().into_owned();
+        self
     }
 
     #[must_use]
@@ -627,7 +636,7 @@ impl McpPool {
     }
 
     pub fn read_configs(&self) -> HashMap<String, McpServerConfig> {
-        let mut configs = Self::read_claude_configs();
+        let mut configs = Self::claude_configs_in(&self.home);
         if let Some(db_path) = &self.db_path
             && let Ok(conn) = db::open(db_path)
         {
@@ -655,10 +664,6 @@ impl McpPool {
             }
         }
         configs
-    }
-
-    fn read_claude_configs() -> HashMap<String, McpServerConfig> {
-        Self::claude_configs_in(&utils::env::var("HOME").unwrap_or_default())
     }
 
     fn claude_configs_in(home: &str) -> HashMap<String, McpServerConfig> {
@@ -1558,12 +1563,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    // ── read_claude_configs (parses ~/.claude.json via $HOME) ─────────────────
-
-    /// Serializes tests that mutate the process-global `HOME`, which
-    /// `read_claude_configs` reads to locate `~/.claude.json`.
-    static HOME_LOCK: Mutex<()> = Mutex::const_new(());
-
     /// A uniquely-named temp dir (no `tempfile` dep in this crate). Reuses the
     /// pid + nanos + counter naming scheme the stdio fixtures already rely on.
     fn unique_tmpdir() -> std::path::PathBuf {
@@ -1686,35 +1685,8 @@ for line in sys.stdin:
 
     // ── read_configs DB branch (mcp_servers rows) ─────────────────────────────
 
-    struct HomeEnvGuard(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
-
-    impl HomeEnvGuard {
-        fn pin(home: &std::path::Path, orca_home: &std::path::Path) -> Self {
-            let g = Self(utils::env::var_os("HOME"), utils::env::var_os("ORCA_HOME"));
-            // SAFETY: serialized by HOME_LOCK held by the caller.
-            unsafe {
-                std::env::set_var("HOME", home);
-                std::env::set_var("ORCA_HOME", orca_home);
-            }
-            g
-        }
-    }
-
-    impl Drop for HomeEnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in [("HOME", &self.0), ("ORCA_HOME", &self.1)] {
-                match v {
-                    Some(val) => unsafe { std::env::set_var(k, val) },
-                    None => unsafe { std::env::remove_var(k) },
-                }
-            }
-        }
-    }
-
     #[test]
     fn read_configs_merges_db_servers_over_claude_json() {
-        let _guard = HOME_LOCK.blocking_lock();
-
         // A ~/.claude.json with a "shared" (collides with DB) + "claudeonly".
         let home = unique_tmpdir();
         std::fs::write(
@@ -1728,7 +1700,6 @@ for line in sys.stdin:
 
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
-        let guard = HomeEnvGuard::pin(&home, &db_dir);
         // A DB with a "shared" row (must win) + a "dbonly" row.
         {
             let conn = db::open(&db_path).expect("open db file");
@@ -1755,8 +1726,9 @@ for line in sys.stdin:
             )
             .unwrap();
         }
-        let configs = McpPool::new_with_db(db_path).read_configs();
-        drop(guard);
+        let configs = McpPool::new_with_db(db_path)
+            .with_home(&home)
+            .read_configs();
 
         drop(std::fs::remove_dir_all(&home));
         drop(std::fs::remove_dir_all(&db_dir));
@@ -1785,7 +1757,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn all_tools_and_find_ctx7_over_db_configured_server() {
-        let _guard = HOME_LOCK.lock().await;
         let script = write_fake_server();
 
         // Empty HOME so ~/.claude.json contributes no (unreachable) servers.
@@ -1793,17 +1764,12 @@ for line in sys.stdin:
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
 
-        // Pin ORCA_HOME (SQLCipher key location) + HOME for the whole body so the
-        // DB opened here and the one read inside all_tools share one key.
-        // `#[tokio::test]` runs on a current-thread runtime, so the env stays
-        // pinned across awaits (no worker-thread hop) until the guard drops.
-        let guard = HomeEnvGuard::pin(&home, &db_dir);
         register_fake_server(&db_path, "fakedb", &script);
         let pool = McpPool::new_with_db(db_path.clone())
+            .with_home(&home)
             .with_fed_timeout(std::time::Duration::from_secs(30));
         let tools = pool.all_tools().await;
         let ctx7 = pool.find_ctx7_server().await;
-        drop(guard);
 
         // The fake server's two tools appear, tagged with the DB server name.
         assert!(
@@ -1852,17 +1818,15 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn all_tools_filtered_federates_and_passes_names_through() {
-        let _guard = HOME_LOCK.lock().await;
         let script = write_fake_server();
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
-        let guard = HomeEnvGuard::pin(&home, &db_dir);
         register_fake_server(&db_path, "fedsrv", &script);
         let pool = McpPool::new_with_db(db_path.clone())
+            .with_home(&home)
             .with_fed_timeout(std::time::Duration::from_secs(30));
         let all = pool.all_tools_filtered(&[]).await;
-        drop(guard);
         let echo = all
             .iter()
             .find(|t| t["server"] == "fedsrv" && t["name"] == "echo")
@@ -1921,12 +1885,10 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn all_tools_filtered_applies_plugin_command_map_and_prefix_strip() {
-        let _guard = HOME_LOCK.lock().await;
         let script = write_prefixed_tools_server();
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
-        let guard = HomeEnvGuard::pin(&home, &db_dir);
         {
             let conn = db::open(&db_path).expect("open db file");
             // The mcp_servers row supplies the transport config under the same
@@ -1964,9 +1926,9 @@ for line in sys.stdin:
             .unwrap();
         }
         let pool = McpPool::new_with_db(db_path.clone())
+            .with_home(&home)
             .with_fed_timeout(std::time::Duration::from_secs(30));
         let all = pool.all_tools_filtered(&[]).await;
-        drop(guard);
 
         // Explicit override: echo → aliased_echo, alias points back to "echo".
         let aliased = all
@@ -2002,16 +1964,13 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn all_tools_filtered_honors_skip_list() {
-        let _guard = HOME_LOCK.lock().await;
         let script = write_fake_server();
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
-        let guard = HomeEnvGuard::pin(&home, &db_dir);
         register_fake_server(&db_path, "skipme", &script);
-        let pool = McpPool::new_with_db(db_path.clone());
+        let pool = McpPool::new_with_db(db_path.clone()).with_home(&home);
         let all = pool.all_tools_filtered(&["skipme"]).await;
-        drop(guard);
         assert!(
             !all.iter().any(|t| t["server"] == "skipme"),
             "skipped server must contribute no tools: {all:?}"

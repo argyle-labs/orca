@@ -71,9 +71,8 @@ async fn system_health_by_id_returns_one_bare_report() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
     std::fs::write(
-        env.db_path
-            .parent()
-            .expect("isolated home")
+        utils::home::orca_home()
+            .expect("sandboxed state dir")
             .join("machine_id"),
         utils::id::new(),
     )
@@ -836,7 +835,7 @@ async fn admin_token_cannot_write_secrets() -> anyhow::Result<()> {
 async fn admin_token_reads_secret_value() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
-    let conn = db::open_default().unwrap();
+    let conn = db::with_thread_db_path(&env.db_path, db::open_default).unwrap();
     conn.execute(
         "INSERT INTO secrets (name, backend, ref_path, created_at, updated_at)
          VALUES ('s', 'inline', '', '', '')",

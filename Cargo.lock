@@ -803,6 +803,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "command-fds"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f7cac61f94c3dde1a995a8819fa609572d309118648f02d166c21ed1bdfd977"
+dependencies = [
+ "nix 0.32.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "compact_str"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3458,6 +3468,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4444,7 +4466,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "futures",
- "nix",
+ "nix 0.31.4",
  "orca-agents",
  "orca-containers",
  "orca-contract",
@@ -4500,6 +4522,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "clap",
+ "command-fds",
  "futures-core",
  "futures-util",
  "graphql_client",
@@ -5013,7 +5036,7 @@ dependencies = [
  "futures-util",
  "glob",
  "libc",
- "nix",
+ "nix 0.31.4",
  "orca-derive",
  "rand 0.10.5",
  "rcgen",
@@ -5029,6 +5052,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.3",
  "static_assertions",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -5097,7 +5121,7 @@ dependencies = [
  "memchr",
  "mime_guess",
  "mio",
- "nix",
+ "nix 0.31.4",
  "num-integer",
  "num-traits",
  "objc2-core-foundation",
@@ -6465,7 +6489,7 @@ dependencies = [
  "libc",
  "log",
  "memchr",
- "nix",
+ "nix 0.31.4",
  "radix_trie",
  "unicode-segmentation",
  "unicode-width",

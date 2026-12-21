@@ -608,7 +608,7 @@ const _: () = {
             let out: LoginOutput = if let Some(peer) = peer {
                 ::tool_registry::cli::exec_remote::<AuthLogin>(&peer, args, &ctx).await?
             } else if <AuthLogin as OrcaToolDef>::LOCAL_ONLY
-                || !::tool_registry::cli::local_daemon_reachable()
+                || !::tool_registry::cli::DaemonEndpoint::for_ctx(&ctx).reachable()
             {
                 <AuthLogin as OrcaTool>::run(args, &ctx).await?
             } else {

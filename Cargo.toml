@@ -166,6 +166,7 @@ if-addrs = "0.15"
 include_dir = "0.7"
 indexmap = "2"
 libc = "0.2"
+command-fds = "0.3"
 num-traits = "0.2"
 wol = { path = "projects/wol", package = "orca-wol" }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
@@ -389,7 +390,7 @@ ignored = ["orca-workspace-hack"]
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
-unsafe_code = "warn"
+unsafe_code = "forbid"
 unused_qualifications = "warn"
 unreachable_pub = "warn"
 missing_debug_implementations = "warn"
