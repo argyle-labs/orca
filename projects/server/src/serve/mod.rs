@@ -1903,7 +1903,7 @@ pub fn build_router_with(
 fn assemble_router(
     dev: bool,
     db_path: &std::path::Path,
-    config: anyhow::Result<Arc<contract::config::Config>>,
+    config: Result<Arc<contract::config::Config>>,
     specs_dir: &std::path::Path,
 ) -> Router {
     // Ensures reqwest (rustls-no-provider) has a crypto provider; idempotent.
@@ -1988,7 +1988,7 @@ fn assemble_router(
             // dispatch in-process instead of looping back over HTTPS with
             // the admin token (M4 in the v1 hardening punch list). Dispatch
             // walks the inventory directly — no registry to ship.
-            mesh::dispatcher::install(std::sync::Arc::clone(&ctx));
+            mesh::dispatcher::install(Arc::clone(&ctx));
             api.nest("/api/v1", dispatch::axum_router(ctx))
         }
         Err(e) => {
