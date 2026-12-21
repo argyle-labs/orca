@@ -205,8 +205,9 @@ pub fn parse_guid(guid: &str) -> Option<ExternalId> {
     if g.is_empty() {
         return None;
     }
-    // Bare `tt…` with no scheme → IMDb.
-    if g.starts_with("tt") && g[2..].chars().all(|c| c.is_ascii_digit()) && g.len() > 2 {
+    if g.strip_prefix("tt")
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+    {
         return canonical_external_id("imdb", g, None);
     }
     if is_comicvine_url(g) {
@@ -302,15 +303,16 @@ fn split_comicvine_list(s: &str) -> Result<Vec<&str>, ComicVineIdError> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, _) in s.match_indices(',') {
-        let cur = s[start..i].trim_start();
-        let rest = s[i + 1..].trim_start();
+        let item = s.get(start..i).unwrap_or_default();
+        let cur = item.trim_start();
+        let rest = s.get(i + 1..).unwrap_or_default().trim_start();
         if is_comicvine_url(cur) && cur.contains(['?', '#']) && !is_comicvine_url(rest) {
             continue;
         }
-        out.push(&s[start..i]);
+        out.push(item);
         start = i + 1;
     }
-    out.push(&s[start..]);
+    out.push(s.get(start..).unwrap_or_default());
     for tok in &out {
         let tok = tok.trim();
         let Some(q) = tok.find(['?', '#']) else {
@@ -319,7 +321,7 @@ fn split_comicvine_list(s: &str) -> Result<Vec<&str>, ComicVineIdError> {
         if !is_comicvine_url(tok) {
             continue;
         }
-        if let Some((_, tail)) = tok[q..].rsplit_once(',') {
+        if let Some((_, tail)) = tok.get(q..).unwrap_or_default().rsplit_once(',') {
             let tail = tail.trim();
             let digits = tail.strip_prefix(COMICVINE_VOLUME).unwrap_or(tail);
             if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {

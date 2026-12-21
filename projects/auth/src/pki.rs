@@ -106,10 +106,7 @@ pub struct PkiListOutput {
     data_mutation = false,
     description = "[MUTATES STATE] Initialize orca PKI (CA + server cert) or issue a plugin cert. `kind=ca` is safe to re-run; `kind=cert` requires `plugin_id`."
 )]
-async fn pki_create(
-    args: PkiCreateArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<PkiCreateOutput> {
+fn pki_create(args: PkiCreateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PkiCreateOutput> {
     let dir = pki_dir();
     let mut out = PkiCreateOutput::default();
     match args.kind {
@@ -149,7 +146,7 @@ async fn pki_create(
     verb = "list",
     description = "List all issued plugin certs."
 )]
-async fn pki_list(args: PkiListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PkiListOutput> {
+fn pki_list(args: PkiListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PkiListOutput> {
     let dir = pki_dir();
     let mut ids = sdk_pki::list_plugins(&dir);
     ids.sort();

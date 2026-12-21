@@ -55,8 +55,8 @@ impl SendTo {
         }
     }
 
-    fn from_columns(kind: Option<String>, value: Option<String>) -> Option<Self> {
-        match (kind.as_deref(), value) {
+    fn from_columns(kind: Option<&str>, value: Option<String>) -> Option<Self> {
+        match (kind, value) {
             (Some("email"), Some(address)) => Some(Self::Email { address }),
             (Some("phone"), Some(number)) => Some(Self::Phone { number }),
             _ => None,
@@ -199,10 +199,12 @@ fn previews(grants: &[String]) -> Vec<GrantPreview> {
 /// `<n>h` or `<n>d`, at least one hour and at most 30 days.
 pub fn parse_expires_in(s: &str) -> Result<Duration> {
     let s = s.trim();
-    let (num, unit_secs) = match s.char_indices().last() {
-        Some((i, 'h')) => (&s[..i], 3_600),
-        Some((i, 'd')) => (&s[..i], 86_400),
-        _ => bail!("expires_in must look like 12h or 7d"),
+    let (num, unit_secs) = if let Some(hours) = s.strip_suffix('h') {
+        (hours, 3_600)
+    } else if let Some(days) = s.strip_suffix('d') {
+        (days, 86_400)
+    } else {
+        bail!("expires_in must look like 12h or 7d")
     };
     let n: u64 = num
         .parse()
@@ -330,7 +332,7 @@ pub fn list(conn: &Connection) -> Result<Vec<InviteRow>> {
                 created_by_name: r.get(1)?,
                 note: r.get(2)?,
                 grants: json_col(3, &grants)?,
-                send_to: SendTo::from_columns(r.get(4)?, r.get(5)?),
+                send_to: SendTo::from_columns(r.get::<_, Option<String>>(4)?.as_deref(), r.get(5)?),
                 device_access: device.as_deref().map(|d| json_col(6, d)).transpose()?,
                 max_uses: r.get(7)?,
                 uses: r.get(8)?,
@@ -511,7 +513,7 @@ pub fn redeem(
         .map_err(anyhow::Error::from)?;
     tx.commit()?;
     tracing::info!(target: "audit", invite_id = %invite_id, user_id = %user.id, username = %user.username, role, "invite redeemed");
-    let email = match SendTo::from_columns(send_kind, send_to) {
+    let email = match SendTo::from_columns(send_kind.as_deref(), send_to) {
         Some(SendTo::Email { address }) => Some(address),
         _ => None,
     };
@@ -693,7 +695,7 @@ fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
     data_mutation = false,
     description = "[MUTATES STATE] Create an invite link that signs up one person (or up to `max_uses`) holding exactly the listed grants. The link is returned once; only its hash is stored."
 )]
-async fn auth_invite_create(
+fn auth_invite_create(
     args: InviteCreateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<InviteCreateOutput> {
@@ -761,10 +763,7 @@ async fn auth_invite_create(
     role = "admin",
     description = "List invites with their status, grants, and who redeemed them. Never returns a token or its hash."
 )]
-async fn auth_invite_list(
-    args: InviteListArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<InviteListOutput> {
+fn auth_invite_list(args: InviteListArgs, ctx: &contract::ToolCtx) -> Result<InviteListOutput> {
     let conn = db::open_default()?;
     let now_ms = utils::time::now_millis_since_epoch();
     let invites: Vec<InviteSummary> = list(&conn)?
@@ -808,7 +807,7 @@ async fn auth_invite_list(
     data_mutation = false,
     description = "[MUTATES STATE] Revoke an invite so its link signs no one up. Accounts it already created are untouched. `revoked=false` if the id is unknown or already revoked."
 )]
-async fn auth_invite_delete(
+fn auth_invite_delete(
     args: InviteDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<InviteDeleteOutput> {

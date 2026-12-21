@@ -1,21 +1,32 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    Enforced,
+    Skipped,
+}
+
+impl Check {
+    #[must_use]
+    pub fn enforced(self) -> bool {
+        self == Self::Enforced
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub struct MatchPolicy {
-    /// Require the target creator's surname to appear in the candidate creator.
-    pub require_creator_surname: bool,
-    /// Require the normalized target title to be a substring of the candidate.
-    pub require_title_substring: bool,
-    /// Reject candidates whose title contains non-ASCII (foreign/junk editions).
-    pub reject_non_ascii_title: bool,
+    pub creator_surname_in_candidate: Check,
+    pub title_substring_of_candidate: Check,
+    pub ascii_only_title: Check,
 }
 
 impl Default for MatchPolicy {
     fn default() -> Self {
         Self {
-            require_creator_surname: true,
-            require_title_substring: true,
-            reject_non_ascii_title: true,
+            creator_surname_in_candidate: Check::Enforced,
+            title_substring_of_candidate: Check::Enforced,
+            ascii_only_title: Check::Enforced,
         }
     }
 }
@@ -115,7 +126,7 @@ pub fn judge(target: &MatchTarget, cand: &MatchCandidate, policy: &MatchPolicy) 
     };
 
     // Creator surname: only when both a target creator and its surname exist.
-    if policy.require_creator_surname
+    if policy.creator_surname_in_candidate.enforced()
         && let Some(tc) = target.creator.as_deref()
         && let Some(family_name) = surname(tc)
     {
@@ -126,7 +137,7 @@ pub fn judge(target: &MatchTarget, cand: &MatchCandidate, policy: &MatchPolicy) 
         }
     }
 
-    if policy.require_title_substring {
+    if policy.title_substring_of_candidate.enforced() {
         let t = normalize(&target.title);
         let c = normalize(&cand.title);
         if t.is_empty() || !c.contains(&t) {
@@ -135,7 +146,7 @@ pub fn judge(target: &MatchTarget, cand: &MatchCandidate, policy: &MatchPolicy) 
     }
 
     // ASCII check on the RAW title (normalize drops non-alnum, hiding Cyrillic).
-    if policy.reject_non_ascii_title && !cand.title.is_ascii() {
+    if policy.ascii_only_title.enforced() && !cand.title.is_ascii() {
         return mk(Some(RejectReason::NonAsciiTitle));
     }
 

@@ -1436,9 +1436,9 @@ fn surface_tools(
             }
             let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 spec::surfaces::required_role(surface.kind, op),
-                surface.execute_gated(op),
-                op.policy.data_mutation,
             )
+            .execute_gated(surface.execute_gated(op))
+            .data_mutation(op.policy.data_mutation)
             .local_only(op.policy.local_only);
             derived.push(SurfaceTool {
                 name: op.tool.clone(),
@@ -1502,15 +1502,13 @@ fn tool_policies(
                     );
                 }
             }
-            let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                d.role,
-                d.execute_gated,
-                d.data_mutation,
-            )
-            .local_only(d.local_only)
-            .tool_callable(d.tool_callable)
-            .remote_admin(d.remote_admin)
-            .dry_run_aware(d.dry_run_aware);
+            let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(d.role)
+                .execute_gated(d.execute_gated)
+                .data_mutation(d.data_mutation)
+                .local_only(d.local_only)
+                .tool_callable(d.tool_callable)
+                .remote_admin(d.remote_admin)
+                .dry_run_aware(d.dry_run_aware);
             Ok((d.name.clone(), policy))
         })
         .collect()
@@ -1540,7 +1538,7 @@ fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>, derived:
             t.name.clone(),
             t.description.clone(),
             t.input_schema.to_string(),
-            sensitivity(t.policy.data_mutation),
+            sensitivity(t.policy.is_data_mutation()),
             None,
         )
     });
@@ -2077,8 +2075,8 @@ mod surface_tests {
         let tool = |n: &str| derived.iter().find(|t| t.name == n).unwrap();
         assert_eq!(tool("floorp.get").policy.role, "read");
         assert_eq!(tool("floorp.make").policy.role, "admin");
-        assert!(tool("floorp.make").policy.data_mutation);
-        assert!(tool("floorp.make").policy.local_only);
+        assert!(tool("floorp.make").policy.is_data_mutation());
+        assert!(tool("floorp.make").policy.is_local_only());
         let schema = &tool("floorp.get").input_schema;
         assert_eq!(
             schema.pointer("/properties/endpoint/type"),
@@ -2112,8 +2110,8 @@ mod surface_tests {
         let derived =
             surface_tools("mutp", std::slice::from_ref(&surface), &HashMap::new()).unwrap();
         let write = derived.iter().find(|t| t.name == "mutp.make").unwrap();
-        assert!(write.policy.data_mutation);
-        assert!(!write.policy.read_unconfirmed);
+        assert!(write.policy.is_data_mutation());
+        assert!(!write.policy.read_unconfirmed());
         dispatch::tool_roles::install_plugin_tools([(write.name.clone(), write.policy)]);
         let required = dispatch::tool_roles::required_role(&write.name);
         let data_mutation = dispatch::tool_roles::is_data_mutation(&write.name);

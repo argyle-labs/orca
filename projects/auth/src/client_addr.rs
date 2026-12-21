@@ -206,7 +206,7 @@ pub fn client_key<'a>(
     let hops: Vec<&str> = forwarded_for.flat_map(|v| v.split(',')).collect();
     for hop in hops.into_iter().rev() {
         match parse_hop(hop) {
-            Some(ip) if trusted.contains(ip) => continue,
+            Some(ip) if trusted.contains(ip) => {}
             Some(ip) => return throttle_key(ip),
             None => return throttle_key(peer),
         }
@@ -262,7 +262,7 @@ fn normalized(value: &str) -> String {
     role = "admin",
     description = "Proxies whose `X-Forwarded-For` the web sign-in routes believe."
 )]
-async fn auth_trusted_proxies_detail(
+fn auth_trusted_proxies_detail(
     _args: TrustedProxiesDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<TrustedProxiesReport> {
@@ -281,7 +281,7 @@ async fn auth_trusted_proxies_detail(
     data_mutation = false,
     description = "[MUTATES STATE] Replace the proxies whose `X-Forwarded-For` the web sign-in routes believe. Every entry must be an IP address or CIDR range no wider than /8 (IPv4) or /32 (IPv6), and public addresses need `allow_public`, or nothing is changed."
 )]
-async fn auth_trusted_proxies_update(
+fn auth_trusted_proxies_update(
     args: TrustedProxiesUpdateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<TrustedProxiesReport> {

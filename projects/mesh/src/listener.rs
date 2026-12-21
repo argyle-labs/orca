@@ -1783,24 +1783,18 @@ mod tests {
                 PLUGIN_ADMIN_TOOL.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Admin,
-                    false,
-                    false,
                 ),
             ),
             (
                 PLUGIN_ANY_TOOL.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Any,
-                    false,
-                    false,
                 ),
             ),
             (
                 PLUGIN_LOCAL_TOOL.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Any,
-                    false,
-                    false,
                 )
                 .local_only(true),
             ),
@@ -2169,17 +2163,13 @@ mod tests {
     #[test]
     fn an_unmarked_plugin_tool_with_a_user_role_is_refused_without_a_ca_proof() {
         const TOOL: &str = "listener_test_plugin.user_tool";
-        dispatch::tool_roles::install_plugin_tools([(
-            TOOL.to_owned(),
-            dispatch::tool_roles::PluginToolPolicy {
-                role: "user",
-                ..dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    dispatch::tool_roles::ToolRole::Admin,
-                    false,
-                    false,
-                )
-            },
-        )]);
+        dispatch::tool_roles::install_plugin_tools([(TOOL.to_owned(), {
+            let mut policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
+                dispatch::tool_roles::ToolRole::Admin,
+            );
+            policy.role = "user";
+            policy
+        })]);
         assert_custody_refused_without_a_ca_proof(TOOL, "user");
         dispatch::tool_roles::remove_plugin_tools([TOOL]);
     }
@@ -2192,8 +2182,6 @@ mod tests {
             TOOL.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
-                false,
-                false,
             )
             .remote_admin(true),
         )]);
@@ -3957,9 +3945,8 @@ mod tests {
             tool.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Any,
-                true,
-                false,
-            ),
+            )
+            .execute_gated(true),
         )]);
         let params = serde_json::json!({ "tool": tool, "args": {} });
         let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
@@ -3975,8 +3962,6 @@ mod tests {
             tool.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Any,
-                false,
-                false,
             )
             .dry_run_aware(true),
         )]);
@@ -3993,16 +3978,13 @@ mod tests {
                 unconfirmed.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Any,
-                    false,
-                    true,
-                ),
+                )
+                .data_mutation(true),
             ),
             (
                 confirmed.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Any,
-                    false,
-                    false,
                 ),
             ),
         ]);
@@ -4029,8 +4011,6 @@ mod tests {
         let tool = "listener_test_plugin.list";
         let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
             dispatch::tool_roles::ToolRole::Any,
-            false,
-            false,
         );
         dispatch::tool_roles::install_plugin_tools([(tool.to_owned(), policy)]);
         assert!(!is_mutating_tool(tool));

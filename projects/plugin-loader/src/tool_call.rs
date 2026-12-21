@@ -389,7 +389,9 @@ mod tests {
             let policy = |name: &str, role: ToolRole, callable: bool| {
                 (
                     name.to_owned(),
-                    dispatch::tool_roles::PluginToolPolicy::from_manifest(role, true, true)
+                    dispatch::tool_roles::PluginToolPolicy::from_manifest(role)
+                        .execute_gated(true)
+                        .data_mutation(true)
                         .tool_callable(callable),
                 )
             };
@@ -446,8 +448,6 @@ mod tests {
                 "service.create".to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Admin,
-                    false,
-                    false,
                 )
                 .tool_callable(true),
             ),
@@ -455,8 +455,6 @@ mod tests {
                 "tcall.safe".to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Read,
-                    false,
-                    false,
                 )
                 .tool_callable(true)
                 .remote_admin(true),

@@ -107,19 +107,11 @@ impl BackupStore {
     /// Take the exclusive stage lock, waiting up to ten minutes. Hold it for the
     /// whole of any mutation of the tree: a target plugin reconciling the same
     /// root with its remote takes it too.
-    pub fn lock(&self) -> Result<StageLock> {
-        self.lock_within(LOCK_TIMEOUT)
-    }
-
-    /// [`lock`](Self::lock) off the async runtime's worker threads.
     pub async fn lock_async(&self) -> Result<StageLock> {
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || store.lock())
-            .await
-            .map_err(|e| anyhow!("stage lock task panicked: {e}"))?
+        self.lock_within(LOCK_TIMEOUT).await
     }
 
-    fn lock_within(&self, timeout: Duration) -> Result<StageLock> {
+    async fn lock_within(&self, timeout: Duration) -> Result<StageLock> {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("create backup store root {}", self.root.display()))?;
         let path = self.root.join(STAGE_LOCK_FILE);
@@ -135,7 +127,7 @@ impl BackupStore {
             match file.try_lock() {
                 Ok(()) => return Ok(StageLock { _file: file }),
                 Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(LOCK_POLL);
+                    tokio::time::sleep(LOCK_POLL).await;
                 }
                 Err(fs::TryLockError::WouldBlock) => bail!(
                     "timed out after {}s waiting for stage lock {}",
@@ -255,10 +247,8 @@ impl BackupStore {
                 };
                 // DirEntry::file_type does not follow symlinks, so a link can
                 // never lead the walk (or a prune) outside the root.
-                if ft.is_dir() {
-                    if name != PAYLOAD {
-                        subdirs.push(entry.path());
-                    }
+                if ft.is_dir() && name != PAYLOAD {
+                    subdirs.push(entry.path());
                 } else if ft.is_file() && name == MANIFEST {
                     manifest = Some(entry.path());
                 }
@@ -493,13 +483,6 @@ fn sanitize_segment(seg: &str) -> String {
     }
 }
 
-/// A reserved, in-progress backup slot. The provider fills [`payload_dir`] then
-/// [`commit`]s (or [`abort`]s). Dropping without either leaves an incomplete
-/// (manifest-less) slot that `list`/`resolve` ignore.
-///
-/// [`payload_dir`]: BackupSlot::payload_dir
-/// [`commit`]: BackupSlot::commit
-/// [`abort`]: BackupSlot::abort
 #[derive(Debug)]
 pub struct BackupSlot {
     pub id: String,
@@ -589,7 +572,7 @@ fn retained(records: &[&BackupRecord], retention: &Retention) -> HashSet<usize> 
     if has_count_axis {
         // keep_last: the N newest overall, regardless of period.
         if let Some(n) = retention.keep_last {
-            keep.extend(0..records.len().min(n as usize));
+            keep.extend(0..records.len().min(usize::try_from(n).unwrap_or(usize::MAX)));
         }
         // Calendar axes: the newest backup in each of the N most-recent periods.
         keep_per_bucket(
@@ -665,7 +648,7 @@ fn keep_per_bucket(
         if periods.contains(&key) {
             continue; // an older backup in a period we already kept the newest of
         }
-        if periods.len() >= n as usize {
+        if periods.len() >= usize::try_from(n).unwrap_or(usize::MAX) {
             break; // the N most-recent periods are full; everything else is older
         }
         periods.push(key);
@@ -875,8 +858,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reserved_entries_are_never_walked() {
+    #[tokio::test]
+    async fn reserved_entries_are_never_walked() {
         let (_tmp, store) = store();
         for reserved in [
             ".orca-incoming",
@@ -890,7 +873,7 @@ mod tests {
             );
         }
         fs::write(store.root().join(".orca-smb-stage"), "").unwrap();
-        let _lock = store.lock().unwrap();
+        let _lock = store.lock_async().await.unwrap();
         assert!(store.list(None, None).unwrap().is_empty());
     }
 
@@ -945,15 +928,18 @@ mod tests {
         assert!(validate_id(&rec.id).is_ok());
     }
 
-    #[test]
-    fn the_stage_lock_is_exclusive_until_dropped() {
+    #[tokio::test]
+    async fn the_stage_lock_is_exclusive_until_dropped() {
         let (_tmp, store) = store();
-        let held = store.lock().unwrap();
+        let held = store.lock_async().await.unwrap();
         assert!(store.root().join(STAGE_LOCK_FILE).exists());
-        let err = store.lock_within(Duration::from_millis(300)).unwrap_err();
+        let err = store
+            .lock_within(Duration::from_millis(300))
+            .await
+            .unwrap_err();
         assert!(format!("{err:#}").contains("timed out"), "{err:#}");
         drop(held);
-        let again = store.lock_within(Duration::from_millis(300));
+        let again = store.lock_within(Duration::from_millis(300)).await;
         assert!(again.is_ok());
         drop(again);
         assert!(
@@ -1252,8 +1238,8 @@ mod tests {
     // #610: a prune that selects work and removes nothing must be a failure, not
     // a warning. The live shape was 107 snapshots selected, 0 removed, reported
     // as "WARNINGS: 9" — indistinguishable from partial success.
-    #[test]
-    fn a_prune_that_cannot_remove_reports_failure_not_success() {
+    #[tokio::test]
+    async fn a_prune_that_cannot_remove_reports_failure_not_success() {
         if !denial_is_enforceable() {
             return;
         }
@@ -1263,8 +1249,7 @@ mod tests {
             let slot = store.new_slot(&["host".into()], "host", "default").unwrap();
             std::fs::write(slot.payload_dir().join("f"), b"x").unwrap();
             slot.commit(None, None).unwrap();
-            // Ids are second-granular; keep them distinct.
-            std::thread::sleep(Duration::from_millis(1100));
+            tokio::time::sleep(Duration::from_millis(1100)).await;
         }
 
         // Make the collection undeletable the way the real fault did: the
@@ -1386,8 +1371,6 @@ mod tests {
         assert_ne!(a.id, b.id);
     }
 
-    /// Seed a committed backup at a specific wall-clock time (its id + created_ms
-    /// both derive from `rfc3339`), so calendar-bucketed prune is deterministic.
     fn seed_at(store: &BackupStore, rfc3339: &str) -> String {
         seed_bytes(store, rfc3339, 0)
     }

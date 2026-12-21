@@ -38,6 +38,7 @@ pub struct Poll {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesAddPlan {
     pub want: bool,
+    pub dry_run: bool,
     pub max_new: usize,
     pub poll: Poll,
     pub quality: QualityPolicy,
@@ -134,13 +135,8 @@ pub struct SeriesAddReport {
 }
 
 impl SeriesAddReport {
-    fn new(
-        manager: &str,
-        requester: &str,
-        series: Vec<SeriesRow>,
-        want: bool,
-        dry_run: bool,
-    ) -> Self {
+    fn new(manager: &str, requester: &str, series: Vec<SeriesRow>, plan: &SeriesAddPlan) -> Self {
+        let SeriesAddPlan { want, dry_run, .. } = *plan;
         let sent = || series.iter().flat_map(|s| &s.actions).filter(|a| a.sent);
         Self {
             manager: manager.to_owned(),
@@ -171,21 +167,20 @@ pub async fn add_series(
     requester: &dyn Requester,
     plan: &SeriesAddPlan,
     budget: &mut Budget,
-    dry_run: bool,
 ) -> Result<SeriesAddReport, MediaError> {
     let on_list: BTreeSet<String> = manager.listed().await?.into_iter().collect();
     let mut rows = Vec::with_capacity(ids.len());
     let mut new = 0;
     for id in ids {
         let mut row = SeriesRow::new(id.clone(), on_list.contains(id));
-        if dry_run {
+        if plan.dry_run {
             if plan.want && row.already_listed {
                 match manager.series(id).await {
                     Ok(view) => {
                         let gaps = compute_gaps(&view.items, &view.owned);
-                        let requested =
+                        let gap_requests =
                             request_gaps(&gaps, requester, &plan.quality, budget, true).await;
-                        row.record(&view, true, requested);
+                        row.record(&view, true, gap_requests);
                     }
                     Err(e) => row.error = Some(e.to_string()),
                 }
@@ -209,8 +204,7 @@ pub async fn add_series(
         manager.name(),
         requester.name(),
         rows,
-        plan.want,
-        dry_run,
+        plan,
     ))
 }
 
@@ -221,37 +215,8 @@ async fn add_and_want(
     budget: &mut Budget,
     row: &mut SeriesRow,
 ) {
-    if !row.already_listed {
-        if let Err(e) = manager.add(&row.id).await {
-            row.error = Some(e.to_string());
-            return;
-        }
-        match listed(
-            manager,
-            &row.id,
-            plan.poll,
-            &poll_deadline(budget, plan.poll),
-        )
-        .await
-        .map(|p| run_bounded(p, budget))
-        {
-            Ok(Polled::Settled(())) => row.added = true,
-            Ok(Polled::Expired(())) => {
-                row.pending = Some(Pending::DeadlineReached);
-                return;
-            }
-            Ok(Polled::Exhausted(())) => {
-                row.error = Some(format!(
-                    "{} accepted the add but the series never appeared in its list",
-                    manager.name()
-                ));
-                return;
-            }
-            Err(e) => {
-                row.error = Some(e.to_string());
-                return;
-            }
-        }
+    if !row.already_listed && !add_until_listed(manager, plan, budget, row).await {
+        return;
     }
     if !plan.want {
         return;
@@ -260,6 +225,76 @@ async fn add_and_want(
         row.pending = Some(Pending::BudgetExhausted);
         return;
     }
+    let Some((view, settled)) = read_series(manager, plan, budget, row).await else {
+        return;
+    };
+    let gaps = compute_gaps(&view.items, &view.owned);
+    let gap_requests = request_gaps(&gaps, requester, &plan.quality, budget, false).await;
+    let deadline_hit = gap_requests
+        .actions
+        .iter()
+        .any(|a| a.skipped == Some(SkipReason::DeadlineReached));
+    row.record(&view, settled, gap_requests);
+    let loaded = view.items.len();
+    row.pending = if deadline_hit {
+        Some(Pending::DeadlineReached)
+    } else if loaded == 0 {
+        Some(Pending::NothingListed)
+    } else if !settled {
+        Some(Pending::Importing)
+    } else {
+        row.shortfall = view.expected.filter(|&t| t > loaded).map(|t| t - loaded);
+        None
+    };
+}
+
+async fn add_until_listed(
+    manager: &dyn SeriesManager,
+    plan: &SeriesAddPlan,
+    budget: &Budget,
+    row: &mut SeriesRow,
+) -> bool {
+    if let Err(e) = manager.add(&row.id).await {
+        row.error = Some(e.to_string());
+        return false;
+    }
+    match listed(
+        manager,
+        &row.id,
+        plan.poll,
+        &poll_deadline(budget, plan.poll),
+    )
+    .await
+    .map(|p| run_bounded(p, budget))
+    {
+        Ok(Polled::Settled(())) => {
+            row.added = true;
+            true
+        }
+        Ok(Polled::Expired(())) => {
+            row.pending = Some(Pending::DeadlineReached);
+            false
+        }
+        Ok(Polled::Exhausted(())) => {
+            row.error = Some(format!(
+                "{} accepted the add but the series never appeared in its list",
+                manager.name()
+            ));
+            false
+        }
+        Err(e) => {
+            row.error = Some(e.to_string());
+            false
+        }
+    }
+}
+
+async fn read_series(
+    manager: &dyn SeriesManager,
+    plan: &SeriesAddPlan,
+    budget: &Budget,
+    row: &mut SeriesRow,
+) -> Option<(SeriesView, bool)> {
     let read = if row.already_listed {
         manager.series(&row.id).await.map(Polled::Settled)
     } else {
@@ -272,36 +307,18 @@ async fn add_and_want(
         .await
         .map(|p| run_bounded(p, budget))
     };
-    let (view, settled) = match read {
-        Ok(Polled::Settled(view)) => (view, true),
-        Ok(Polled::Exhausted(view)) => (view, false),
+    match read {
+        Ok(Polled::Settled(view)) => Some((view, true)),
+        Ok(Polled::Exhausted(view)) => Some((view, false)),
         Ok(Polled::Expired(_)) => {
             row.pending = Some(Pending::DeadlineReached);
-            return;
+            None
         }
         Err(e) => {
             row.error = Some(e.to_string());
-            return;
+            None
         }
-    };
-    let gaps = compute_gaps(&view.items, &view.owned);
-    let requested = request_gaps(&gaps, requester, &plan.quality, budget, false).await;
-    let deadline_hit = requested
-        .actions
-        .iter()
-        .any(|a| a.skipped == Some(SkipReason::DeadlineReached));
-    row.record(&view, settled, requested);
-    let loaded = view.items.len();
-    row.pending = if deadline_hit {
-        Some(Pending::DeadlineReached)
-    } else if loaded == 0 {
-        Some(Pending::NothingListed)
-    } else if !settled {
-        Some(Pending::Importing)
-    } else {
-        row.shortfall = view.expected.filter(|&t| t > loaded).map(|t| t - loaded);
-        None
-    };
+    }
 }
 
 fn run_bounded<T>(polled: Polled<T>, budget: &Budget) -> Polled<T> {
@@ -526,6 +543,7 @@ mod tests {
     fn plan(want: bool) -> SeriesAddPlan {
         SeriesAddPlan {
             want,
+            dry_run: false,
             max_new: 5,
             poll: FAST,
             quality: QualityPolicy::default(),
@@ -541,7 +559,7 @@ mod tests {
     }
 
     async fn run(mgr: &Mgr, req: &Req, which: &[&str], plan: &SeriesAddPlan) -> SeriesAddReport {
-        add_series(&ids(which), mgr, req, plan, &mut budget(100), false)
+        add_series(&ids(which), mgr, req, plan, &mut budget(100))
             .await
             .unwrap()
     }
@@ -603,7 +621,10 @@ mod tests {
         let err = r.series[0].error.as_deref().unwrap();
         assert!(err.contains("never appeared in its list"), "{err}");
         assert_eq!(mgr.sent("series"), 0);
-        assert_eq!(mgr.sent("listed"), 1 + FAST.attempts as usize);
+        assert_eq!(
+            mgr.sent("listed"),
+            1 + usize::try_from(FAST.attempts).unwrap()
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -642,7 +663,6 @@ mod tests {
             &Req::default(),
             &plan(true),
             &mut Budget::new(100, &policy).unwrap(),
-            false,
         )
         .await
         .unwrap();
@@ -686,7 +706,7 @@ mod tests {
             action("b", Some("nope")),
             action("c", None),
         ];
-        let r = SeriesAddReport::new("m", "m", vec![bad, good], true, false);
+        let r = SeriesAddReport::new("m", "m", vec![bad, good], &plan(true));
         assert_eq!((r.series_failed, r.items_failed, r.queued), (1, 2, 1));
     }
 
@@ -729,7 +749,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn import_still_rising_when_the_poll_runs_out_is_pending() {
-        let rising = (1..=FAST.attempts as usize)
+        let rising = (1..=usize::try_from(FAST.attempts).unwrap())
             .map(|n| numbered("i", n, None))
             .collect();
         let mgr = Mgr::default().lists(&[&[], &["2"]]).views("2", rising);
@@ -744,7 +764,7 @@ mod tests {
             (s.loaded, s.settled, s.shortfall),
             (Some(5), Some(false), None)
         );
-        assert_eq!(mgr.sent("series"), FAST.attempts as usize);
+        assert_eq!(mgr.sent("series"), usize::try_from(FAST.attempts).unwrap());
     }
 
     #[tokio::test(start_paused = true)]
@@ -757,9 +777,11 @@ mod tests {
             &ids(&["1", "2"]),
             &mgr,
             &req,
-            &plan(true),
+            &SeriesAddPlan {
+                dry_run: true,
+                ..plan(true)
+            },
             &mut budget(2),
-            true,
         )
         .await
         .unwrap();
@@ -785,7 +807,6 @@ mod tests {
             &req,
             &plan(true),
             &mut budget(4),
-            false,
         )
         .await
         .unwrap();
@@ -813,7 +834,6 @@ mod tests {
             &Req::default(),
             &plan(true),
             &mut budget(100).with_deadline(Duration::from_secs(7)),
-            false,
         )
         .await
         .unwrap();
@@ -837,7 +857,6 @@ mod tests {
             &Req::default(),
             &plan(true),
             &mut budget(100).with_deadline(Duration::from_secs(7)),
-            false,
         )
         .await
         .unwrap();
@@ -853,16 +872,9 @@ mod tests {
             .lists(&[&["1"], &["1", "2"]])
             .views("1", vec![numbered("a", 3, Some(3))]);
         let req = Req::default();
-        let r = add_series(
-            &ids(&["1", "2"]),
-            &mgr,
-            &req,
-            &plan(true),
-            &mut budget(3),
-            false,
-        )
-        .await
-        .unwrap();
+        let r = add_series(&ids(&["1", "2"]), &mgr, &req, &plan(true), &mut budget(3))
+            .await
+            .unwrap();
         assert_eq!(
             (r.added, r.queued, r.series_failed, r.pending),
             (1, 3, 0, 1)
@@ -961,6 +973,6 @@ mod tests {
         assert_eq!((r.added, r.series_failed, r.pending), (0, 1, 0));
         let err = r.series[0].error.as_deref().unwrap();
         assert!(err.contains("never appeared in its list"), "{err}");
-        assert!(mgr.sent("listed") < 1 + FAST.attempts as usize);
+        assert!(mgr.sent("listed") < 1 + usize::try_from(FAST.attempts).unwrap());
     }
 }

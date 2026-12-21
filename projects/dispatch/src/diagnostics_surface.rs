@@ -1,6 +1,7 @@
-// Assembling schemars schemas into MCP/CLI wire JSON is inherently dynamic JSON,
-// same allow (and reason) as registry.rs / unit_surface.rs.
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "MCP/CLI wire JSON assembled from schemars schemas and dispatched by tool name"
+)]
 
 use anyhow::Result;
 use serde_json::{Value, json};

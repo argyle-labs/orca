@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -20,16 +20,19 @@ const POLICY: SecretPolicy = SecretPolicy {
     charset: SecretCharset::Alphanumeric,
 };
 
-#[derive(Default)]
-struct Faults {
-    owner_apply: bool,
-    consumer_apply: bool,
-    consumer_verify_mismatch: bool,
-    echo_value_in_error: bool,
-    rollback_error: bool,
-    restored_none: bool,
-    replace_vault_on_rollback: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Fault {
+    OwnerApply,
+    ConsumerApply,
+    ConsumerVerifyMismatch,
+    EchoValueInError,
+    RollbackError,
+    RestoredNone,
+    ReplaceVaultOnRollback,
 }
+
+type Faults = HashSet<Fault>;
+type Gate = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 
 #[derive(Default)]
 struct Live {
@@ -45,7 +48,7 @@ struct FakeProvider {
     live: Mutex<Live>,
     in_flight: AtomicUsize,
     max_in_flight: AtomicUsize,
-    gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    gate: Mutex<Option<Gate>>,
 }
 
 impl FakeProvider {
@@ -79,8 +82,9 @@ impl FakeProvider {
         key: String,
         value: &str,
         rollback: bool,
-        fail: bool,
+        refusal: Fault,
     ) -> anyhow::Result<AccountOutcome> {
+        let fail = self.faults.lock().unwrap().contains(&refusal);
         let depth = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(depth, Ordering::SeqCst);
         let gate = self.gate.lock().unwrap().take();
@@ -92,7 +96,7 @@ impl FakeProvider {
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         self.live.lock().unwrap().attempted.push(value.to_owned());
         let faults = self.faults.lock().unwrap();
-        if rollback && faults.replace_vault_on_rollback {
+        if rollback && faults.contains(&Fault::ReplaceVaultOnRollback) {
             db::pool::Db::process()
                 .write(|c| {
                     secrets::upsert(c, &self.secret, "inline", "", None)?;
@@ -100,16 +104,16 @@ impl FakeProvider {
                 })
                 .unwrap();
         }
-        if rollback && faults.rollback_error {
+        if rollback && faults.contains(&Fault::RollbackError) {
             anyhow::bail!("unit could not take back {value}");
         }
         if fail && !rollback {
-            if faults.echo_value_in_error {
+            if faults.contains(&Fault::EchoValueInError) {
                 anyhow::bail!("unit refused password {value}");
             }
             anyhow::bail!("unit refused the change");
         }
-        let restored = match (rollback, faults.restored_none) {
+        let restored = match (rollback, faults.contains(&Fault::RestoredNone)) {
             (true, false) => Some(true),
             _ => None,
         };
@@ -162,13 +166,12 @@ impl AccountProvider for FakeProvider {
 
     fn set_secret(&self, req: SetSecretRequest) -> BoxFuture<'_, anyhow::Result<AccountOutcome>> {
         Box::pin(async move {
-            let fail = self.faults.lock().unwrap().owner_apply;
             let value = req.secret.expect("secret").expose_secret().clone();
             self.store(
                 owner_key(&req.account.unit_id, req.account.account.as_str()),
                 &value,
                 req.rollback,
-                fail,
+                Fault::OwnerApply,
             )
             .await
         })
@@ -211,10 +214,14 @@ impl AccountProvider for FakeProvider {
         req: ConsumerApplyRequest,
     ) -> BoxFuture<'_, anyhow::Result<AccountOutcome>> {
         Box::pin(async move {
-            let fail = self.faults.lock().unwrap().consumer_apply;
             let value = req.secret.expect("secret").expose_secret().clone();
-            self.store(req.holding.setting.to_string(), &value, req.rollback, fail)
-                .await
+            self.store(
+                req.holding.setting.to_string(),
+                &value,
+                req.rollback,
+                Fault::ConsumerApply,
+            )
+            .await
         })
     }
 
@@ -224,7 +231,11 @@ impl AccountProvider for FakeProvider {
     ) -> BoxFuture<'_, anyhow::Result<VerifyOutcome>> {
         Box::pin(async move {
             let mut out = self.matches(req.holding.setting.as_str(), req.secret.expose_secret());
-            if self.faults.lock().unwrap().consumer_verify_mismatch
+            if self
+                .faults
+                .lock()
+                .unwrap()
+                .contains(&Fault::ConsumerVerifyMismatch)
                 && req.secret.expose_secret() != ORIGINAL
             {
                 out.matches = false;
@@ -409,7 +420,7 @@ async fn unmanaged_disabled_and_pending_accounts_are_refused() {
 #[tokio::test]
 async fn owner_apply_failure_restores_the_stored_value() {
     let f = fixture("owner-fail");
-    f.owner.faults.lock().unwrap().owner_apply = true;
+    f.owner.faults.lock().unwrap().insert(Fault::OwnerApply);
     db::with_db_path(f.path.clone(), async {
         let report = rotate::rotate(f.account.clone(), false).await.unwrap();
         assert_eq!(report.status, RotateStatus::RolledBack, "{report:?}");
@@ -430,7 +441,11 @@ async fn owner_apply_failure_restores_the_stored_value() {
 #[tokio::test]
 async fn consumer_failure_rolls_back_owner_consumer_and_stored_value() {
     let f = fixture("consumer-fail");
-    f.consumer.faults.lock().unwrap().consumer_apply = true;
+    f.consumer
+        .faults
+        .lock()
+        .unwrap()
+        .insert(Fault::ConsumerApply);
     db::with_db_path(f.path.clone(), async {
         let report = rotate::rotate(f.account.clone(), false).await.unwrap();
         assert_eq!(report.status, RotateStatus::RolledBack, "{report:?}");
@@ -449,7 +464,11 @@ async fn consumer_failure_rolls_back_owner_consumer_and_stored_value() {
 #[tokio::test]
 async fn verify_failure_rolls_back_every_verified_target() {
     let f = fixture("verify-fail");
-    f.consumer.faults.lock().unwrap().consumer_verify_mismatch = true;
+    f.consumer
+        .faults
+        .lock()
+        .unwrap()
+        .insert(Fault::ConsumerVerifyMismatch);
     db::with_db_path(f.path.clone(), async {
         let report = rotate::rotate(f.account.clone(), false).await.unwrap();
         assert_eq!(report.status, RotateStatus::RolledBack, "{report:?}");
@@ -473,8 +492,8 @@ async fn a_rollback_apply_error_is_incomplete_and_scrubbed() {
     let f = fixture("rollback-error");
     {
         let mut faults = f.consumer.faults.lock().unwrap();
-        faults.consumer_apply = true;
-        faults.rollback_error = true;
+        faults.insert(Fault::ConsumerApply);
+        faults.insert(Fault::RollbackError);
     }
     db::with_db_path(f.path.clone(), async {
         let report = rotate::rotate(f.account.clone(), false).await.unwrap();
@@ -497,8 +516,8 @@ async fn a_rollback_without_restored_is_incomplete() {
     let f = fixture("restored-none");
     {
         let mut faults = f.owner.faults.lock().unwrap();
-        faults.owner_apply = true;
-        faults.restored_none = true;
+        faults.insert(Fault::OwnerApply);
+        faults.insert(Fault::RestoredNone);
     }
     db::with_db_path(f.path.clone(), async {
         let report = rotate::rotate(f.account.clone(), false).await.unwrap();
@@ -517,8 +536,8 @@ async fn a_failed_vault_restore_is_incomplete() {
     let f = fixture("vault-fail");
     {
         let mut faults = f.owner.faults.lock().unwrap();
-        faults.owner_apply = true;
-        faults.replace_vault_on_rollback = true;
+        faults.insert(Fault::OwnerApply);
+        faults.insert(Fault::ReplaceVaultOnRollback);
     }
     db::with_db_path(f.path.clone(), async {
         let report = rotate::rotate(f.account.clone(), false).await.unwrap();
@@ -553,8 +572,8 @@ async fn a_provider_error_never_carries_the_value_or_its_encodings() {
     let f = fixture("scrub");
     {
         let mut faults = f.owner.faults.lock().unwrap();
-        faults.owner_apply = true;
-        faults.echo_value_in_error = true;
+        faults.insert(Fault::OwnerApply);
+        faults.insert(Fault::EchoValueInError);
     }
     db::with_db_path(f.path.clone(), async {
         let report = rotate::rotate(f.account.clone(), false).await.unwrap();
@@ -659,9 +678,11 @@ async fn recover_finishes_an_interrupted_rotation() {
                 store::record_rotation(
                     c,
                     &rotation.id,
-                    store::JournalStep::Applied,
-                    JournalStatus::Running,
-                    None,
+                    store::JournalEntry {
+                        step: store::JournalStep::Applied,
+                        status: JournalStatus::Running,
+                        error: None,
+                    },
                     1,
                 )
             })

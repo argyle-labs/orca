@@ -1,5 +1,7 @@
 use crate::seam::RequestState;
-use crate::sequence::{GapPolicy, NumberRange, SeqNumber, SequenceGaps, SeriesSize, sequence_gaps};
+use crate::sequence::{
+    GapPolicy, NumberRange, SeqNumber, SequenceGaps, SeriesSize, i64_to_f64, sequence_gaps,
+};
 use crate::status::rank;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -74,9 +76,9 @@ impl Bounds {
         self.from.is_some() || self.to.is_some()
     }
 
-    const fn span(n: SeqNumber) -> (f64, f64) {
+    fn span(n: SeqNumber) -> (f64, f64) {
         match n {
-            SeqNumber::Whole(r) => (r.from as f64, r.to as f64),
+            SeqNumber::Whole(r) => (i64_to_f64(r.from), i64_to_f64(r.to)),
             SeqNumber::Fraction(f) => (f, f),
         }
     }
@@ -110,14 +112,13 @@ pub const fn wantable(state: RequestState, include: Include) -> bool {
     match state {
         RequestState::Imported => false,
         RequestState::Skipped => include.skipped,
-        s if in_flight(s) => include.in_flight,
-        _s @ (RequestState::Wanted
-        | RequestState::Searching
-        | RequestState::Snatched
-        | RequestState::Downloading
+        RequestState::Searching | RequestState::Snatched | RequestState::Downloading => {
+            include.in_flight
+        }
+        RequestState::Wanted
         | RequestState::Failed
         | RequestState::Unmonitored
-        | RequestState::Unknown) => true,
+        | RequestState::Unknown => true,
     }
 }
 
@@ -200,15 +201,31 @@ fn tally(counts: impl Iterator<Item = (RequestState, usize)>) -> Vec<StatusCount
     out
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeriesHeader {
+    pub id: String,
+    pub name: Option<String>,
+    pub expected: Option<usize>,
+}
+
+impl SeriesHeader {
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            ..Self::default()
+        }
+    }
+}
+
 impl SeriesAudit {
     pub fn build<S>(
-        id: impl Into<String>,
-        name: Option<String>,
-        expected: Option<usize>,
+        header: SeriesHeader,
         entries: &[SeriesEntry<S>],
         gaps: Option<&GapPolicy>,
         state: impl Fn(&S) -> RequestState,
     ) -> Self {
+        let SeriesHeader { id, name, expected } = header;
         let items: Vec<(AuditItem, Option<SeqNumber>)> = entries
             .iter()
             .map(|e| {
@@ -239,7 +256,7 @@ impl SeriesAudit {
             })
             .unwrap_or_default();
         Self {
-            id: id.into(),
+            id,
             name,
             total: entries.len(),
             by_status: tally(items.iter().map(|(i, _)| (i.state, 1))),
@@ -465,9 +482,10 @@ mod tests {
     #[test]
     fn audit_counts_statuses_and_lists_missing() {
         let a = SeriesAudit::build(
-            "100",
-            Some("Saga".into()),
-            None,
+            SeriesHeader {
+                name: Some("Saga".into()),
+                ..SeriesHeader::new("100")
+            },
             &[
                 issue("1", "1", Mylar::Downloaded),
                 issue("2", "2", Mylar::Skipped),
@@ -502,9 +520,7 @@ mod tests {
             2
         );
         let held = SeriesAudit::build(
-            "1",
-            None,
-            None,
+            SeriesHeader::new("1"),
             &[
                 issue("1", "1", Mylar::Downloaded),
                 issue("2", "2", Mylar::Snatched),
@@ -527,11 +543,11 @@ mod tests {
             status: Mylar::Wanted,
         });
         e.push(issue("x", "AU", Mylar::Downloaded));
-        let a = SeriesAudit::build("100", None, None, &e, Some(&issues_policy()), mylar);
+        let a = SeriesAudit::build(SeriesHeader::new("100"), &e, Some(&issues_policy()), mylar);
         assert_eq!(a.gaps.missing, vec![r(3, 3)]);
         assert_eq!(a.no_id, 1);
         assert_eq!(a.unnumbered.len(), 1);
-        let annuals = SeriesAudit::build("100", None, None, &e, None, mylar);
+        let annuals = SeriesAudit::build(SeriesHeader::new("100"), &e, None, mylar);
         assert_eq!(annuals.gaps, SequenceGaps::default());
     }
 
@@ -541,7 +557,7 @@ mod tests {
             issue("1", "1", Mylar::Downloaded),
             issue("2", "700", Mylar::Downloaded),
         ];
-        let a = SeriesAudit::build("c", None, None, &e, Some(&issues_policy()), mylar);
+        let a = SeriesAudit::build(SeriesHeader::new("c"), &e, Some(&issues_policy()), mylar);
         assert!(a.gaps.renumbered_or_sparse.is_some());
         assert!(!a.complete);
         let s = AuditSummary::of([&a]);
@@ -550,11 +566,14 @@ mod tests {
 
     #[test]
     fn summary_totals_every_series() {
-        let saga = SeriesAudit::build("100", None, None, &saga(), Some(&issues_policy()), mylar);
+        let saga = SeriesAudit::build(
+            SeriesHeader::new("100"),
+            &saga(),
+            Some(&issues_policy()),
+            mylar,
+        );
         let done = SeriesAudit::build(
-            "200",
-            None,
-            None,
+            SeriesHeader::new("200"),
             &[issue("21", "1", Mylar::Downloaded)],
             Some(&issues_policy()),
             mylar,
@@ -608,9 +627,7 @@ mod tests {
         };
         let present = |(): &()| RequestState::Imported;
         let a = SeriesAudit::build(
-            "s1",
-            None,
-            None,
+            SeriesHeader::new("s1"),
             &[
                 book(Some("2")),
                 book(Some("5")),
@@ -624,7 +641,12 @@ mod tests {
         assert_eq!(a.gaps.missing, vec![r(1, 1), r(3, 4), r(6, 6)]);
         assert!(a.missing.is_empty());
         assert!(!a.complete);
-        let b = SeriesAudit::build("s2", None, None, &[book(Some("1"))], Some(&books), present);
+        let b = SeriesAudit::build(
+            SeriesHeader::new("s2"),
+            &[book(Some("1"))],
+            Some(&books),
+            present,
+        );
         let s = AuditSummary::of([&a, &b]);
         assert_eq!(
             (

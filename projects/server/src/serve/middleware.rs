@@ -2348,9 +2348,8 @@ mod tests {
             tool.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
-                true,
-                false,
-            ),
+            )
+            .execute_gated(true),
         )]);
         let path = format!("{TOOLS_PREFIX}{tool}");
         for role in ["viewer", "member", "read"] {

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use utils::time::Timestamp;
@@ -137,7 +137,7 @@ pub enum HoldReason {
 /// Closed enum. C4 changes `Hold` to carry the trip reason so the call
 /// site can stamp the same reason into the persisted record without
 /// re-classifying.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakerDecision {
     Proceed,
     Hold {
@@ -255,7 +255,7 @@ impl FileStore {
     /// Construct a store rooted at `dir`. The directory is created on
     /// first save if it doesn't exist; load is lazy.
     #[must_use]
-    pub fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: &Path) -> Self {
         let path = dir.join("breaker_state.json");
         Self {
             path,
@@ -268,10 +268,7 @@ impl FileStore {
     /// Resolution mirrors `files::ops::orca_home` (inlined to avoid
     /// pulling the `files` crate into containers).
     pub fn default_path() -> Option<PathBuf> {
-        let home = std::env::var_os("ORCA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".orca")))?;
-        Some(home.join("containers"))
+        utils::home::orca_home().map(|home| home.join("containers"))
     }
 
     fn ensure_loaded(
@@ -483,7 +480,17 @@ pub struct ArmRequest<'a> {
     pub initiating_start: bool,
 }
 
-pub fn arm(req: ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
+impl std::fmt::Debug for ArmRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArmRequest")
+            .field("container", &self.container.id)
+            .field("now", &self.now)
+            .field("initiating_start", &self.initiating_start)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn arm(req: &ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
     let container = req.container;
     let mut record = req
         .store
@@ -755,13 +762,17 @@ pub fn classify(
     }
 }
 
+fn start_count(record: &BreakerRecord) -> u32 {
+    u32::try_from(record.recent_starts.len()).unwrap_or(u32::MAX)
+}
+
 fn classify_docker(
     record: &BreakerRecord,
     container: &Container,
     now: Timestamp,
 ) -> Option<HoldReason> {
     // Restart-storm path.
-    if record.recent_starts.len() as u64 > DOCKER_RESTART_THRESHOLD {
+    if u64::from(start_count(record)) > DOCKER_RESTART_THRESHOLD {
         let window_start = record
             .recent_starts
             .iter()
@@ -769,7 +780,7 @@ fn classify_docker(
             .copied()
             .unwrap_or_else(|| now.minus(OBSERVATION_WINDOW));
         return Some(HoldReason::RestartStormIn5Min {
-            count: record.recent_starts.len() as u32,
+            count: start_count(record),
             window_start,
         });
     }
@@ -782,9 +793,11 @@ fn classify_docker(
         && code != 0
     {
         let elapsed_secs = now.unix_seconds() - last_start.unix_seconds();
-        if elapsed_secs >= 0 && Duration::from_secs(elapsed_secs as u64) <= FAST_REEXIT_WITHIN {
+        if let Ok(elapsed) = u64::try_from(elapsed_secs)
+            && Duration::from_secs(elapsed) <= FAST_REEXIT_WITHIN
+        {
             return Some(HoldReason::FastReexitAfterOrcaStart {
-                within_secs: elapsed_secs.max(0) as u32,
+                within_secs: u32::try_from(elapsed).unwrap_or(u32::MAX),
                 exit_code: code,
             });
         }
@@ -799,7 +812,7 @@ fn classify_lxc(
     now: Timestamp,
 ) -> Option<HoldReason> {
     // Flapping path: transitions tracked in recent_starts.
-    if record.recent_starts.len() as u32 > LXC_TRANSITION_THRESHOLD {
+    if start_count(record) > LXC_TRANSITION_THRESHOLD {
         let window_start = record
             .recent_starts
             .iter()
@@ -807,7 +820,7 @@ fn classify_lxc(
             .copied()
             .unwrap_or_else(|| now.minus(OBSERVATION_WINDOW));
         return Some(HoldReason::LxcFlappingIn5Min {
-            transitions: record.recent_starts.len() as u32,
+            transitions: start_count(record),
             window_start,
         });
     }
@@ -963,10 +976,10 @@ mod tests {
         let container = mk_docker(ContainerState::Exited, Some(0), 4);
         let obs = HostObservation::default();
         let reason = classify(&record, &container, &obs, now).expect("should trip");
-        match reason {
-            HoldReason::RestartStormIn5Min { count, .. } => assert_eq!(count, 4),
-            other => panic!("wrong variant: {other:?}"),
-        }
+        let HoldReason::RestartStormIn5Min { count, .. } = reason else {
+            panic!("wrong variant: {reason:?}")
+        };
+        assert_eq!(count, 4);
     }
 
     #[test]
@@ -994,16 +1007,15 @@ mod tests {
         let container = mk_docker(ContainerState::Exited, Some(137), 1);
         let obs = HostObservation::default();
         let reason = classify(&record, &container, &obs, now).expect("should trip");
-        match reason {
-            HoldReason::FastReexitAfterOrcaStart {
-                within_secs,
-                exit_code,
-            } => {
-                assert_eq!(exit_code, 137);
-                assert!(within_secs <= 60);
-            }
-            other => panic!("wrong variant: {other:?}"),
-        }
+        let HoldReason::FastReexitAfterOrcaStart {
+            within_secs,
+            exit_code,
+        } = reason
+        else {
+            panic!("wrong variant: {reason:?}")
+        };
+        assert_eq!(exit_code, 137);
+        assert!(within_secs <= 60);
     }
 
     #[test]
@@ -1042,10 +1054,10 @@ mod tests {
         let container = mk_lxc(ContainerState::Running);
         let obs = HostObservation::default();
         let reason = classify(&record, &container, &obs, now).expect("should trip");
-        match reason {
-            HoldReason::LxcFlappingIn5Min { transitions, .. } => assert_eq!(transitions, 4),
-            other => panic!("wrong variant: {other:?}"),
-        }
+        let HoldReason::LxcFlappingIn5Min { transitions, .. } = reason else {
+            panic!("wrong variant: {reason:?}")
+        };
+        assert_eq!(transitions, 4);
     }
 
     // ── Trip path 4: LxcJournalFailuresIn5Min ────────────────────
@@ -1067,10 +1079,10 @@ unrelated line
         };
         let container = mk_lxc(ContainerState::Exited);
         let reason = classify(&record, &container, &obs, now).expect("should trip");
-        match reason {
-            HoldReason::LxcJournalFailuresIn5Min { count, .. } => assert_eq!(count, 4),
-            other => panic!("wrong variant: {other:?}"),
-        }
+        let HoldReason::LxcJournalFailuresIn5Min { count, .. } = reason else {
+            panic!("wrong variant: {reason:?}")
+        };
+        assert_eq!(count, 4);
     }
 
     #[test]
@@ -1124,7 +1136,7 @@ unrelated chatter
         let store = MemoryStore::new();
         let container = mk_docker(ContainerState::Created, None, 0);
         let obs = HostObservation::default();
-        let decision = arm(ArmRequest {
+        let decision = arm(&ArmRequest {
             container: &container,
             observation: &obs,
             now: now(),
@@ -1148,7 +1160,7 @@ unrelated chatter
         let obs = HostObservation::default();
         let mut t = now();
         // Seed baseline at restart_count=0.
-        arm(ArmRequest {
+        arm(&ArmRequest {
             container: &mk_docker(ContainerState::Created, None, 0),
             observation: &obs,
             now: t,
@@ -1163,7 +1175,7 @@ unrelated chatter
         // recent_starts).
         for delta in 1..=4u32 {
             t = t.plus(Duration::from_secs(30));
-            let _ = arm(ArmRequest {
+            let _ = arm(&ArmRequest {
                 container: &mk_docker(ContainerState::Running, None, delta),
                 observation: &obs,
                 now: t,
@@ -1199,7 +1211,7 @@ unrelated chatter
         store.save(&seed).expect("seed save");
 
         let container = mk_docker(ContainerState::Created, None, 0);
-        let decision = arm(ArmRequest {
+        let decision = arm(&ArmRequest {
             container: &container,
             observation: &obs,
             now: now().plus(Duration::from_secs(30)),
@@ -1278,7 +1290,7 @@ unrelated chatter
         let tmp = TempDir::new().expect("tempdir");
         let path: PathBuf = tmp.path().to_path_buf();
         // Instance A: arm a container, trip the breaker via direct save.
-        let a = FileStore::new(path.clone());
+        let a = FileStore::new(&path);
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
         record.status = BreakerStatus::Held;
         record.held_reason = Some(HoldReason::FastReexitAfterOrcaStart {
@@ -1290,7 +1302,7 @@ unrelated chatter
         drop(a);
 
         // Instance B: load the same path, expect the held record.
-        let b = FileStore::new(path);
+        let b = FileStore::new(&path);
         let loaded = b
             .load("charlie", RuntimeKind::Docker, "id-docker-1")
             .expect("load")
@@ -1301,7 +1313,7 @@ unrelated chatter
         // arm() against the persisted Held record short-circuits to Hold.
         let container = mk_docker(ContainerState::Created, None, 0);
         let obs = HostObservation::default();
-        let decision = arm(ArmRequest {
+        let decision = arm(&ArmRequest {
             container: &container,
             observation: &obs,
             now: now().plus(Duration::from_mins(2)),
@@ -1319,7 +1331,7 @@ unrelated chatter
         let store = MemoryStore::new();
         let container = mk_lxc(ContainerState::Running);
         let obs = HostObservation::default();
-        let _ = arm(ArmRequest {
+        let _ = arm(&ArmRequest {
             container: &container,
             observation: &obs,
             now: now(),
@@ -1347,7 +1359,7 @@ unrelated chatter
         let running = mk_lxc(ContainerState::Running);
 
         let fresh_store = MemoryStore::new();
-        let _ = arm(ArmRequest {
+        let _ = arm(&ArmRequest {
             container: &running,
             observation: &HostObservation::default(),
             now: now(),
@@ -1360,7 +1372,7 @@ unrelated chatter
         let mut seed = BreakerRecord::fresh(&running.host, running.runtime, &running.id);
         seed.last_observed_state = Some(ContainerState::Exited);
         primed_store.save(&seed).expect("seed");
-        let _ = arm(ArmRequest {
+        let _ = arm(&ArmRequest {
             container: &running,
             observation: &HostObservation::default(),
             now: now(),
@@ -1406,7 +1418,7 @@ unrelated chatter
         };
 
         let no_override = seed_with();
-        let _ = arm(ArmRequest {
+        let _ = arm(&ArmRequest {
             container: &running,
             observation: &HostObservation::default(),
             now: now(),
@@ -1420,7 +1432,7 @@ unrelated chatter
             lxc_journal_tail: None,
             lxc_previous_state: Some(ContainerState::Exited),
         };
-        let _ = arm(ArmRequest {
+        let _ = arm(&ArmRequest {
             container: &running,
             observation: &obs,
             now: now(),
@@ -1451,7 +1463,7 @@ unrelated chatter
     #[test]
     fn file_store_list_returns_all_records() {
         let tmp = TempDir::new().expect("tempdir");
-        let store = FileStore::new(tmp.path().to_path_buf());
+        let store = FileStore::new(tmp.path());
         store
             .save(&BreakerRecord::fresh("charlie", RuntimeKind::Docker, "a"))
             .expect("a");
@@ -1540,7 +1552,7 @@ unrelated chatter
         let tmp = TempDir::new().expect("tempdir");
         let path: PathBuf = tmp.path().to_path_buf();
         {
-            let store = FileStore::new(path.clone());
+            let store = FileStore::new(&path);
             store
                 .save(&BreakerRecord::fresh(
                     "charlie",
@@ -1551,7 +1563,7 @@ unrelated chatter
             store.retain_active(&live_set(&[])).expect("retain");
         }
         // Re-open: the eviction must have been flushed.
-        let reopened = FileStore::new(path);
+        let reopened = FileStore::new(&path);
         assert!(reopened.list().expect("list").is_empty());
     }
 }

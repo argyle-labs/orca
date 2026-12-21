@@ -13,7 +13,7 @@ use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 /// in production regardless of the environment — the env var can never weaken a
 /// shipped binary. Test/dev builds honor it to skip the memory-hard KDF cost.
 fn fast_test_kdf() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("ORCA_TEST_FAST_KDF").is_some()
+    cfg!(debug_assertions) && utils::env::var_os("ORCA_TEST_FAST_KDF").is_some()
 }
 
 /// OWASP-2024 recommended argon2id parameters for interactive auth
@@ -32,13 +32,9 @@ fn argon() -> Argon2<'static> {
 /// including under CI where `ORCA_TEST_FAST_KDF` is set for the whole run (which
 /// would otherwise leave the production arm uncovered). See `argon_with_covers_both_arms`.
 fn argon_with(fast: bool) -> Argon2<'static> {
-    if fast {
-        use argon2::{Algorithm, Params, Version};
-        return Argon2::new(
-            Algorithm::Argon2id,
-            Version::V0x13,
-            Params::new(8, 1, 1, None).expect("valid cheap test argon2 params"),
-        );
+    use argon2::{Algorithm, Params, Version};
+    if fast && let Ok(cheap) = Params::new(8, 1, 1, None) {
+        return Argon2::new(Algorithm::Argon2id, Version::V0x13, cheap);
     }
     Argon2::default()
 }

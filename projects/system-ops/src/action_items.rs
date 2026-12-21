@@ -820,9 +820,9 @@ mod tests {
             gated.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
-                true,
-                true,
-            ),
+            )
+            .execute_gated(true)
+            .data_mutation(true),
         )]);
         assert!(!admissible(
             CREATE,

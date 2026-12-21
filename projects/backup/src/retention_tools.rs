@@ -1,28 +1,3 @@
-//! Retention controls — host_status caps plus instance-global history knobs.
-//!
-//! **host_status caps** (three knobs, one instance-global value each — the
-//! table holds only this host's own local telemetry, so there is no per-peer
-//! variant anymore):
-//!
-//! * `days`     — age cap; rows older than N days are deleted.
-//! * `max_mb`   — total `payload_json` bytes; oldest first.
-//! * `max_rows` — hard row count.
-//!
-//! The `peer` arg is still accepted for wire compatibility but host_status
-//! knobs always resolve to the single global value; a `peer` is ignored for
-//! them. `unset=true` removes the override (falling back to the built-in).
-//!
-//! **Instance-global knobs** (one value per orca instance):
-//!
-//! * `scheduler_runs_per_job` — rows kept per job in `scheduler_runs`.
-//! * `session_events_days`    — age cap (days) for the `session_events` audit log.
-//!
-//! These are only meaningful on the global view (`peer` omitted); they are
-//! reported and settable there and ignored when a `peer` is given.
-//!
-//! Acceptance: every on-disk artifact (DB rows, JSONL history ring) must honor
-//! the caps. See `host_status_sweep` for the periodic enforcer.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -55,8 +30,6 @@ pub struct RetentionView {
     pub session_events_days: Option<i64>,
 }
 
-/// Build a view for `peer_id`, resolving the per-peer host_status policy and —
-/// only for the global row (`peer_id == None`) — the instance-global knobs.
 pub(crate) fn build_view(conn: &rusqlite::Connection, peer_id: Option<String>) -> RetentionView {
     let policy = hosts::host_status::retention_for(conn);
     let (scheduler_runs_per_job, session_events_days) = if peer_id.is_none() {
@@ -71,18 +44,29 @@ pub(crate) fn build_view(conn: &rusqlite::Connection, peer_id: Option<String>) -
     };
     RetentionView {
         peer_id,
-        days: policy.age_secs as f64 / 86_400.0,
-        max_mb: policy.max_bytes.map(|b| b as f64 / 1_048_576.0),
+        days: in_units(policy.age_secs, SECS_PER_DAY),
+        max_mb: policy.max_bytes.map(|b| in_units(b, BYTES_PER_MB)),
         max_rows: policy.max_rows,
         scheduler_runs_per_job,
         session_events_days,
     }
 }
 
+const SECS_PER_DAY: i32 = 86_400;
+const BYTES_PER_MB: i32 = 1_048_576;
+
+fn in_units(value: i64, unit: i32) -> f64 {
+    let unit_wide = i64::from(unit);
+    let whole = i32::try_from(value / unit_wide).unwrap_or(i32::MAX);
+    let part = i32::try_from(value % unit_wide).unwrap_or(0);
+    f64::from(whole) + f64::from(part) / f64::from(unit)
+}
+
 // ── set (folded into `system.update{action=set_retention}`) ──────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct RetentionSetArgs {
     #[arg(long = "retention-peer")]
     // An absent key, not `null`: REST strips and validates every body `peer`
@@ -264,7 +248,7 @@ mod tests {
         let json = serde_json::to_string(&original).unwrap();
         let back: RetentionView = serde_json::from_str(&json).unwrap();
         assert_eq!(back.peer_id, original.peer_id);
-        assert_eq!(back.days, original.days);
+        assert_eq!(back.days.to_bits(), original.days.to_bits());
         assert_eq!(back.max_mb, original.max_mb);
         assert_eq!(back.max_rows, original.max_rows);
         assert_eq!(back.scheduler_runs_per_job, original.scheduler_runs_per_job);

@@ -12,7 +12,7 @@
 //! hand-desugared [`contract::BoxFuture`], exactly as `ServiceBackend` does.
 
 use std::path::Path;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use contract::{BoxFuture, ToolCtx};
@@ -25,10 +25,6 @@ use contract::{BoxFuture, ToolCtx};
 /// for the in-crate provider API.
 pub use contract::backup::BackupOutcome;
 
-/// One backup KIND. The tool layer allocates a slot, hands the provider its
-/// `payload_dir` to write into, then commits the slot on success (or aborts it
-/// on error). `restore` is the inverse: given a previously produced payload dir,
-/// put the state back.
 pub trait BackupProvider: Send + Sync {
     /// Kind name (`"host"`, `"service"`, `"nfs"`). Unique across the registry;
     /// it is the `--kind` selector and the store path segment.
@@ -99,12 +95,8 @@ pub trait BackupProvider: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register (or replace, by kind name) a backup provider. OOP plugin producers
-/// go through [`super::proxy::register_kind_from_def`], which guards against two
-/// different plugins (or a plugin and a built-in) colliding on one kind before
-/// reaching this replace-by-kind registry.
 pub fn register_provider(provider: Arc<dyn BackupProvider>) {
-    let mut g = GLOBAL.write().expect("backup provider registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let kind = provider.kind().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.kind() == kind) {
         *slot = provider;
@@ -117,7 +109,7 @@ pub fn register_provider(provider: Arc<dyn BackupProvider>) {
 pub fn providers() -> Vec<Arc<dyn BackupProvider>> {
     GLOBAL
         .read()
-        .expect("backup provider registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
@@ -125,7 +117,7 @@ pub fn providers() -> Vec<Arc<dyn BackupProvider>> {
 pub fn provider(kind: &str) -> Option<Arc<dyn BackupProvider>> {
     GLOBAL
         .read()
-        .expect("backup provider registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|p| p.kind() == kind)
         .cloned()
@@ -134,7 +126,7 @@ pub fn provider(kind: &str) -> Option<Arc<dyn BackupProvider>> {
 /// Remove the provider for `kind`, so the surfaces stop offering it. Returns true
 /// if one was removed.
 pub fn deregister_provider(kind: &str) -> bool {
-    let mut g = GLOBAL.write().expect("backup provider registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.kind() != kind);
     before != g.len()

@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)] // OpenAPI spec construction is dynamic JSON
+#![expect(
+    clippy::disallowed_types,
+    reason = "OpenAPI spec construction is dynamic JSON"
+)]
 
 use serde_json::{Map, Value, json};
 
@@ -1125,14 +1128,12 @@ mod tests {
 
     #[test]
     fn inject_unit_paths_emits_typed_paths_for_live_providers() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
         use contract::BoxFuture;
         use contract::unit::{
             self, ActionDecl, KindDeclaration, UnitDescriptor, UnitProvider, VerbArgs, VerbDecl,
             VerbOutcome,
         };
         use std::sync::Arc;
-
         struct P;
         impl UnitProvider for P {
             fn name(&self) -> &'static str {
@@ -1163,6 +1164,7 @@ mod tests {
                 Box::pin(async { Ok(VerbOutcome::Action(unit::ActionOutcome::default())) })
             }
         }
+        let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
 
         unit::register_provider(Arc::new(P));
 
