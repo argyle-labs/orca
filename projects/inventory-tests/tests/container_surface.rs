@@ -52,14 +52,6 @@ impl UnitProvider for Dockerman {
 
 #[tokio::test]
 async fn reconcile_actions_and_provider_verbs_share_one_container_surface() {
-    let home = tempfile::tempdir().expect("tempdir");
-    // SAFETY: the only test in this binary, and set before any thread reads
-    // the env.
-    unsafe {
-        std::env::set_var("ORCA_HOME", home.path());
-        std::env::set_var("HOME", home.path());
-        std::env::set_var("ORCA_DB_PATH", home.path().join("orca.db"));
-    }
     contract::unit::register_provider(Arc::new(Dockerman));
 
     let ops = dispatch::unit_surface::unit_ops();

@@ -4041,6 +4041,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "tracing",
  "unicode-width",
 ]
 
@@ -4176,6 +4177,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.29.0",
  "toml 1.2.3+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]
@@ -4208,7 +4210,6 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "clap",
- "libc",
  "notify",
  "orca-contract",
  "orca-db",
@@ -4220,6 +4221,7 @@ dependencies = [
  "regex",
  "rusqlite",
  "rust-embed",
+ "rustix",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5163,8 +5165,8 @@ name = "orca-wol"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
- "libc",
  "orca-workspace-hack",
+ "rustix",
  "tempfile",
 ]
 

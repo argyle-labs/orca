@@ -125,7 +125,7 @@ fn mount_view(
             id: row.host.clone(),
         },
         target: row.target.clone(),
-        remount_policy: row.remount_policy.clone(),
+        remount_policy: row.remount_policy,
         health: if local {
             row.health
         } else {

@@ -15,7 +15,7 @@
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
 
 pub mod export_policy;
@@ -84,7 +84,7 @@ pub fn secret_file_path(target: &str) -> String {
         .bytes()
         .map(|b| {
             if b.is_ascii_alphanumeric() {
-                b as char
+                char::from(b)
             } else {
                 '_'
             }
@@ -384,10 +384,6 @@ pub enum StorageError {
 
 // ── Backend trait ─────────────────────────────────────────────────────────
 
-/// A storage provider adapter. nfs/smb implement network-share backends;
-/// proxmox implements an API-managed disk-storage backend. Default trait
-/// methods return [`StorageError::Unsupported`] so a backend only overrides
-/// the operations its [`StorageBackend::capabilities`] advertise.
 #[orca_async]
 pub trait StorageBackend: Send + Sync {
     fn name(&self) -> &str;
@@ -461,7 +457,7 @@ pub trait StorageBackend: Send + Sync {
             },
             credential: spec.credential.clone(),
             secret_file: None,
-            remount_policy: spec.remount_policy.clone(),
+            remount_policy: spec.remount_policy,
             enabled: spec.enabled,
         })
     }
@@ -601,7 +597,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn StorageBackend>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_backend(backend: Arc<dyn StorageBackend>) {
-    let mut g = GLOBAL.write().expect("storage registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
@@ -613,11 +609,14 @@ pub fn register_backend(backend: Arc<dyn StorageBackend>) {
 /// Snapshot of every registered backend. Consumers iterate this rather than
 /// naming specific storage kinds.
 pub fn backends() -> Vec<Arc<dyn StorageBackend>> {
-    GLOBAL.read().expect("storage registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("storage registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|b| b.name() != name);
     before != g.len()
@@ -654,12 +653,6 @@ pub struct GuestMountSpec {
     pub credential: Option<String>,
 }
 
-/// Applies mount placements INSIDE guests (LXCs/VMs) — the guest counterpart to
-/// [`StorageBackend`]'s host mounts. A runtime plugin (e.g. proxmox) registers
-/// one via [`register_guest_applier`]; core's convergence loop resolves the
-/// guest-targeted placements for its host and hands each to the matching applier.
-/// The applier renders the mount into the guest's own config (`lxc.mount.entry` /
-/// cloud-init) so the guest re-establishes it independently on its own lifecycle.
 #[orca_async]
 pub trait GuestMountApplier: Send + Sync {
     /// The guest runtime this applier serves (e.g. `proxmox`). Core routes a
@@ -690,7 +683,7 @@ static GUEST_APPLIERS: LazyLock<RwLock<Vec<Arc<dyn GuestMountApplier>>>> =
 pub fn register_guest_applier(applier: Arc<dyn GuestMountApplier>) {
     let mut g = GUEST_APPLIERS
         .write()
-        .expect("guest applier registry poisoned");
+        .unwrap_or_else(PoisonError::into_inner);
     let name = applier.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|a| a.name() == name) {
         *slot = applier;
@@ -703,7 +696,7 @@ pub fn register_guest_applier(applier: Arc<dyn GuestMountApplier>) {
 pub fn guest_appliers() -> Vec<Arc<dyn GuestMountApplier>> {
     GUEST_APPLIERS
         .read()
-        .expect("guest applier registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
@@ -711,7 +704,7 @@ pub fn guest_appliers() -> Vec<Arc<dyn GuestMountApplier>> {
 pub fn deregister_guest_applier(name: &str) -> bool {
     let mut g = GUEST_APPLIERS
         .write()
-        .expect("guest applier registry poisoned");
+        .unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|a| a.name() != name);
     before != g.len()
@@ -757,8 +750,7 @@ impl GuestApplierProxy {
         let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
             .await
             .map_err(|e| StorageError::Transport(format!("`{op}` proxy task failed: {e}")))??;
-        // Appliers return no payload; a non-empty body is tolerated (ignored).
-        _ = out;
+        drop(out);
         Ok(())
     }
 }
@@ -844,11 +836,6 @@ pub struct StyledBackendDef<'a> {
     pub default_source_port: Option<u16>,
 }
 
-/// [`register_from_def`] carrying the backend's mount-style axis from its
-/// `BackendDef`. `mount_style` is the raw wire string (`""`/`"kernel_mount"` =
-/// kernel, `"userspace_process"` = helper); an unknown value is rejected at load.
-/// The zero-axis [`register_from_def`] defaults it to kernel so a caller that
-/// doesn't pass the axis keeps its exact prior behavior.
 #[cfg(feature = "in-process")]
 pub fn register_from_def_styled(
     def: StyledBackendDef<'_>,
@@ -1148,7 +1135,10 @@ struct ValidateSpecArgs {
 /// plugin's `invoke` is therefore one call to this function — never a
 /// hand-copied per-op `match` that drifts from the proxy. `op` is the bare
 /// operation name (the loader's thunk strips the invoke prefix first).
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the plugin FFI invoke boundary carries raw JSON-RPC args and results"
+)]
 pub async fn dispatch_op(
     backend: &dyn StorageBackend,
     op: &str,
@@ -1221,7 +1211,7 @@ pub async fn dispatch_op(
 pub fn backend(name: &str) -> Option<Arc<dyn StorageBackend>> {
     GLOBAL
         .read()
-        .expect("storage registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|b| b.name() == name)
         .cloned()

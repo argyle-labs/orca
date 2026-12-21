@@ -167,7 +167,7 @@ impl Default for Drain {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", default)]
 #[schemars(
     description = "The typed per-mount remount policy — the whole engine's behaviour axis in one serde object, replacing the opaque `remount_policy` string."

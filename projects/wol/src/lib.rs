@@ -95,15 +95,21 @@ pub fn link_file(macs: &[Mac]) -> String {
 mod tests {
     use super::*;
 
-    fn nic(root: &Path, name: &str, kind: &str, mac: &str, physical: bool, wireless: bool) {
+    enum Link {
+        Wired,
+        Wireless,
+        Virtual,
+    }
+
+    fn nic(root: &Path, name: &str, kind: &str, mac: &str, link: &Link) {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("type"), format!("{kind}\n")).unwrap();
         std::fs::write(dir.join("address"), format!("{mac}\n")).unwrap();
-        if physical {
+        if matches!(link, Link::Wired | Link::Wireless) {
             std::fs::create_dir(dir.join("device")).unwrap();
         }
-        if wireless {
+        if matches!(link, Link::Wireless) {
             std::fs::create_dir(dir.join("wireless")).unwrap();
         }
     }
@@ -111,17 +117,34 @@ mod tests {
     #[test]
     fn only_physical_wired_interfaces_can_wake() {
         let root = tempfile::tempdir().unwrap();
-        nic(root.path(), "enp5s0", "1", "AA:BB:CC:DD:EE:01", true, false);
-        nic(root.path(), "wlp4s0", "1", "aa:bb:cc:dd:ee:02", true, true);
+        nic(
+            root.path(),
+            "enp5s0",
+            "1",
+            "AA:BB:CC:DD:EE:01",
+            &Link::Wired,
+        );
+        nic(
+            root.path(),
+            "wlp4s0",
+            "1",
+            "aa:bb:cc:dd:ee:02",
+            &Link::Wireless,
+        );
         nic(
             root.path(),
             "docker0",
             "1",
             "aa:bb:cc:dd:ee:03",
-            false,
-            false,
+            &Link::Virtual,
         );
-        nic(root.path(), "lo", "772", "00:00:00:00:00:00", false, false);
+        nic(
+            root.path(),
+            "lo",
+            "772",
+            "00:00:00:00:00:00",
+            &Link::Virtual,
+        );
         assert_eq!(
             wired_interfaces(root.path()),
             [Ethernet {

@@ -10,8 +10,8 @@ use system_storage as _;
 
 const TOOL: &str = "system.mesh.tier.update";
 
-fn ctx(role: &str, second_factor: bool) -> contract::ToolCtx {
-    let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
+fn ctx(role: &str, second_factor: bool) -> anyhow::Result<contract::ToolCtx> {
+    let cfg = std::sync::Arc::new(contract::config::Config::load()?);
     let mut ctx = contract::ToolCtx::new(cfg);
     ctx.set_caller(Some(CallerIdentity {
         user_id: format!("u_{role}"),
@@ -20,7 +20,7 @@ fn ctx(role: &str, second_factor: bool) -> contract::ToolCtx {
         can_mutate: false,
     }));
     ctx.set_second_factor(second_factor);
-    ctx
+    Ok(ctx)
 }
 
 #[test]
@@ -36,7 +36,7 @@ async fn super_admin_without_a_second_factor_passes_the_gate() {
     let out = dispatch::dispatch(
         TOOL,
         serde_json::json!({ "action": "demote", "dryRun": true }),
-        &ctx("super-admin", false),
+        &ctx("super-admin", false).unwrap(),
     )
     .await
     .expect("plan");
@@ -48,7 +48,7 @@ async fn admin_is_forbidden() {
     let err = dispatch::dispatch(
         TOOL,
         serde_json::json!({ "action": "demote", "dryRun": true }),
-        &ctx("admin", true),
+        &ctx("admin", true).unwrap(),
     )
     .await
     .expect_err("admin");
@@ -60,7 +60,7 @@ async fn admin_is_forbidden() {
 
 #[tokio::test]
 async fn owner_cli_passes_without_a_second_factor() {
-    let mut ctx = ctx("super-admin", false);
+    let mut ctx = ctx("super-admin", false).unwrap();
     ctx.set_owner_cli(true);
     let out = dispatch::dispatch(
         TOOL,
@@ -77,7 +77,7 @@ async fn super_admin_with_a_second_factor_passes_the_gate() {
     let out = dispatch::dispatch(
         TOOL,
         serde_json::json!({ "action": "demote", "dryRun": true }),
-        &ctx("super-admin", true),
+        &ctx("super-admin", true).unwrap(),
     )
     .await
     .expect("plan");

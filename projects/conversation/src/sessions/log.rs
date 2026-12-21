@@ -1,10 +1,48 @@
-// Conversation log entries; HashMap/Value appear in log payloads as protocol-level passthrough.
-#![allow(clippy::disallowed_types)]
 use anyhow::Result;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogRecord {
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub flagged_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub important: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl LogRecord {
+    fn is_flag(&self) -> bool {
+        self.kind.as_deref() == Some("flag")
+    }
+
+    #[must_use]
+    pub fn is_important(&self) -> bool {
+        self.important == Some(true)
+    }
+}
 
 #[derive(Debug)]
 pub struct SessionLog {
@@ -30,11 +68,12 @@ impl SessionLog {
             last_id: None,
         };
 
-        log.write_record(json!({
-            "type": "session_start",
-            "session": session_id,
-            "timestamp": utils::time::now_rfc3339(),
-        }))?;
+        log.write_record(&LogRecord {
+            kind: Some("session_start".to_owned()),
+            session: Some(session_id),
+            timestamp: Some(utils::time::now_rfc3339()),
+            ..LogRecord::default()
+        })?;
 
         Ok(log)
     }
@@ -43,31 +82,33 @@ impl SessionLog {
         let id = utils::id::new();
         self.last_id = Some(id.clone());
 
-        self.write_record(json!({
-            "id": id,
-            "session": self.session_id,
-            "timestamp": utils::time::now_rfc3339(),
-            "project": self.project,
-            "role": role,
-            "agent": agent,
-            "content": content,
-            "important": false,
-            "tags": tags,
-            "note": "",
-        }))
+        self.write_record(&LogRecord {
+            id: Some(id),
+            session: Some(self.session_id.clone()),
+            timestamp: Some(utils::time::now_rfc3339()),
+            project: Some(self.project.clone()),
+            role: Some(role.to_owned()),
+            agent: Some(agent.to_owned()),
+            content: Some(content.to_owned()),
+            important: Some(false),
+            tags: Some(tags.iter().map(|t| (*t).to_owned()).collect()),
+            note: Some(String::new()),
+            ..LogRecord::default()
+        })
     }
 
     pub fn flag_last(&mut self, note: &str) -> Result<()> {
         let Some(id) = self.last_id.clone() else {
             return Ok(());
         };
-        self.write_record(json!({
-            "type": "flag",
-            "ref": id,
-            "note": note,
-            "important": true,
-            "timestamp": utils::time::now_rfc3339(),
-        }))
+        self.write_record(&LogRecord {
+            kind: Some("flag".to_owned()),
+            flagged_id: Some(id),
+            note: Some(note.to_owned()),
+            important: Some(true),
+            timestamp: Some(utils::time::now_rfc3339()),
+            ..LogRecord::default()
+        })
     }
 
     #[must_use]
@@ -80,12 +121,12 @@ impl SessionLog {
         &self.path
     }
 
-    fn write_record(&self, record: serde_json::Value) -> Result<()> {
+    fn write_record(&self, record: &LogRecord) -> Result<()> {
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)?;
-        writeln!(file, "{record}")?;
+        writeln!(file, "{}", serde_json::to_string(record)?)?;
         Ok(())
     }
 }
@@ -99,43 +140,38 @@ fn session_files(logs_dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
     Ok(files)
 }
 
-fn read_records(path: &Path) -> Vec<serde_json::Value> {
-    let raw: Vec<serde_json::Value> = std::fs::read_to_string(path)
+fn read_records(path: &Path) -> Vec<LogRecord> {
+    let raw: Vec<LogRecord> = std::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
 
-    let mut flags: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for r in &raw {
-        if r["type"].as_str() == Some("flag")
-            && let (Some(ref_id), Some(note)) = (r["ref"].as_str(), r["note"].as_str())
-        {
-            flags.insert(ref_id.to_owned(), note.to_owned());
-        }
-    }
+    let flags: std::collections::HashMap<String, String> = raw
+        .iter()
+        .filter(|r| r.is_flag())
+        .filter_map(|r| Some((r.flagged_id.clone()?, r.note.clone()?)))
+        .collect();
 
     raw.into_iter()
-        .filter(|r| r["type"].as_str() != Some("flag"))
+        .filter(|r| !r.is_flag())
         .map(|mut r| {
-            if let Some(id) = r["id"].as_str().map(str::to_owned)
-                && let Some(note) = flags.get(&id)
-            {
-                r["important"] = json!(true);
-                r["note"] = json!(note);
+            if let Some(note) = r.id.as_ref().and_then(|id| flags.get(id)) {
+                r.important = Some(true);
+                r.note = Some(note.clone());
             }
             r
         })
         .collect()
 }
 
-pub fn search_logs(logs_dir: &Path, query: &str, limit: usize) -> Result<Vec<serde_json::Value>> {
+pub fn search_logs(logs_dir: &Path, query: &str, limit: usize) -> Result<Vec<LogRecord>> {
     let mut matches = Vec::new();
     let query_lower = query.to_lowercase();
 
     for entry in session_files(logs_dir)? {
         for record in read_records(&entry.path()) {
-            if let Some(text) = record["content"].as_str()
+            if let Some(text) = record.content.as_deref()
                 && text.to_lowercase().contains(&query_lower)
             {
                 matches.push(record);
@@ -154,14 +190,8 @@ pub fn list_sessions(logs_dir: &Path, limit: usize) -> Result<Vec<SessionSummary
 
     for entry in session_files(logs_dir)?.into_iter().take(limit) {
         let records = read_records(&entry.path());
-        let msg_count = records
-            .iter()
-            .filter(|r| r["role"].as_str().is_some())
-            .count();
-        let flagged = records
-            .iter()
-            .filter(|r| r["important"].as_bool() == Some(true))
-            .count();
+        let msg_count = records.iter().filter(|r| r.role.is_some()).count();
+        let flagged = records.iter().filter(|r| r.is_important()).count();
         let session_id = entry
             .path()
             .file_stem()
@@ -179,7 +209,7 @@ pub fn list_sessions(logs_dir: &Path, limit: usize) -> Result<Vec<SessionSummary
     Ok(summaries)
 }
 
-pub fn recall_session(logs_dir: &Path, session_id: &str) -> Result<Vec<serde_json::Value>> {
+pub fn recall_session(logs_dir: &Path, session_id: &str) -> Result<Vec<LogRecord>> {
     let target = session_files(logs_dir)?
         .into_iter()
         .find(|e| e.file_name().to_string_lossy().contains(session_id))
@@ -240,11 +270,11 @@ mod tests {
 
         let records = read_records(log.path());
         // First record is session_start, second is the appended message
-        let msg = records.iter().find(|r| r["role"].as_str() == Some("user"));
+        let msg = records.iter().find(|r| r.role.as_deref() == Some("user"));
         assert!(msg.is_some(), "should have a user record");
         let msg = msg.unwrap();
-        assert_eq!(msg["content"].as_str(), Some("hello world"));
-        assert_eq!(msg["agent"].as_str(), Some("wolf"));
+        assert_eq!(msg.content.as_deref(), Some("hello world"));
+        assert_eq!(msg.agent.as_deref(), Some("wolf"));
     }
 
     #[test]
@@ -267,11 +297,9 @@ mod tests {
         log.flag_last("key insight").unwrap();
 
         let records = read_records(log.path());
-        let flagged = records
-            .iter()
-            .find(|r| r["important"].as_bool() == Some(true));
+        let flagged = records.iter().find(|r| r.is_important());
         assert!(flagged.is_some(), "should have a flagged record");
-        assert_eq!(flagged.unwrap()["note"].as_str(), Some("key insight"));
+        assert_eq!(flagged.unwrap().note.as_deref(), Some("key insight"));
     }
 
     #[test]
@@ -313,8 +341,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         // Create 3 session logs
         for i in 0..3 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            _ = make_log(tmp.path(), Some(&format!("proj{i}")));
+            drop(make_log(tmp.path(), Some(&format!("proj{i}"))));
         }
         let summaries = list_sessions(tmp.path(), 2).unwrap();
         assert_eq!(summaries.len(), 2);
@@ -334,7 +361,7 @@ mod tests {
 
         let results = search_logs(tmp.path(), "quick brown", 10).unwrap();
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0]["content"].as_str(), Some("the quick brown fox"));
+        assert_eq!(results[0].content.as_deref(), Some("the quick brown fox"));
     }
 
     #[test]
@@ -375,7 +402,7 @@ mod tests {
         let records = recall_session(tmp.path(), &sid).unwrap();
         let msg = records
             .iter()
-            .find(|r| r["content"].as_str() == Some("recalled content"));
+            .find(|r| r.content.as_deref() == Some("recalled content"));
         assert!(msg.is_some(), "should find appended message");
     }
 

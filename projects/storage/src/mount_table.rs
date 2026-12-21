@@ -61,12 +61,6 @@ pub enum MountHealth {
     Unknown,
 }
 
-/// What a [`MountHealth`] verdict means for a mount-recovery sweep — the single
-/// decision table every network-share backend (nfs, smb, and future s3) shares,
-/// so a newly added `MountHealth` variant is classified **once, here**, never in each
-/// plugin's sweep. Plugins keep only their fstype-specific *realization* of a
-/// recover (fstab re-attach, autofs retrigger, …); the "which states even need
-/// recovering" decision is not theirs to re-derive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryAction {
     /// Mounted and usable enough to leave in place — a remount would not help.
@@ -108,7 +102,7 @@ pub fn mount_table() -> std::io::Result<Vec<MountEntry>> {
     }
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("/sbin/mount").output()?;
+        let out = utils::command::new("/sbin/mount").output()?;
         if !out.status.success() {
             return Err(std::io::Error::other(format!(
                 "/sbin/mount exited {}: {}",
@@ -193,16 +187,15 @@ fn unescape_octal(s: &str) -> String {
             continue;
         }
         let mut digits = String::with_capacity(3);
-        for _ in 0..3 {
-            match chars.peek() {
-                Some(d) if d.is_ascii_digit() => digits.push(chars.next().unwrap()),
-                _ => break,
-            }
+        while digits.len() < 3
+            && let Some(d) = chars.next_if(char::is_ascii_digit)
+        {
+            digits.push(d);
         }
         if digits.len() == 3
             && let Ok(n) = u8::from_str_radix(&digits, 8)
         {
-            out.push(n as char);
+            out.push(char::from(n));
         } else {
             out.push('\\');
             out.push_str(&digits);
@@ -327,18 +320,18 @@ pub fn source_endpoint(source: &str, fstype: &str) -> Option<(String, u16)> {
 /// `host`. `None` for a source that is neither an authority nor `host:/path`
 /// form (e.g. a bare device path), or whose host is empty. Trims whitespace.
 fn parse_source_host(source: &str) -> Option<String> {
-    if let Some(rest) = source.strip_prefix("//") {
-        // Authority form (`//[user@]server/share`).
-        let authority = rest.split('/').next().unwrap_or("");
-        let host = authority.rsplit('@').next().unwrap_or("").trim();
-        (!host.is_empty()).then(|| host.to_owned())
-    } else if let Some((host, _rest)) = source.split_once(':') {
-        // `host:/path` form.
-        let host = host.trim();
-        (!host.is_empty()).then(|| host.to_owned())
-    } else {
-        None
-    }
+    let host = source
+        .strip_prefix("//")
+        .map_or_else(
+            || source.split_once(':').map(|(host, _)| host),
+            |rest| {
+                rest.split('/')
+                    .next()
+                    .and_then(|authority| authority.rsplit('@').next())
+            },
+        )?
+        .trim();
+    (!host.is_empty()).then(|| host.to_owned())
 }
 
 #[must_use]
@@ -395,7 +388,9 @@ pub fn probe_source_nfs(host: &str, timeout: Duration) -> bool {
     if stream.read_exact(&mut mark).is_err() {
         return false;
     }
-    let len = (u32::from_be_bytes(mark) & 0x7FFF_FFFF) as usize;
+    let Ok(len) = usize::try_from(u32::from_be_bytes(mark) & 0x7FFF_FFFF) else {
+        return false;
+    };
     if !(24..=4096).contains(&len) {
         return false; // too short to be a reply header, or implausibly large
     }
@@ -423,7 +418,7 @@ fn rpc_null_call(xid: u32) -> Vec<u8> {
     // NULL has no arguments.
 
     let mut framed = Vec::with_capacity(msg.len() + 4);
-    let mark = 0x8000_0000u32 | (msg.len() as u32); // last-fragment + length
+    let mark = 0x8000_0000u32 | u32::try_from(msg.len()).unwrap_or(0x7FFF_FFFF);
     framed.extend_from_slice(&mark.to_be_bytes());
     framed.extend_from_slice(&msg);
     framed
@@ -431,8 +426,7 @@ fn rpc_null_call(xid: u32) -> Vec<u8> {
 
 fn rpc_reply_is_success(xid: u32, body: &[u8]) -> bool {
     fn u32_at(b: &[u8], off: usize) -> Option<u32> {
-        b.get(off..off + 4)
-            .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+        b.get(off..off + 4)?.try_into().ok().map(u32::from_be_bytes)
     }
     if u32_at(body, 0) != Some(xid) {
         return false;
@@ -444,9 +438,8 @@ fn rpc_reply_is_success(xid: u32, body: &[u8]) -> bool {
         return false; // reply_stat must be MSG_ACCEPTED (0)
     }
     // verifier: flavor (off 12), length (off 16), then `length` opaque bytes.
-    let verf_len = match u32_at(body, 16) {
-        Some(n) => n as usize,
-        None => return false,
+    let Some(verf_len) = u32_at(body, 16).and_then(|n| usize::try_from(n).ok()) else {
+        return false;
     };
     let accept_off = 20 + verf_len;
     // accept_stat == SUCCESS (0)
@@ -702,10 +695,10 @@ no parens line
         // must classify it down.
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
         let addr = listener.local_addr().expect("addr");
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let handle = std::thread::spawn(move || {
             if let Ok((_sock, _)) = listener.accept() {
-                // Accept the connection, then just sit — never send an RPC reply.
-                std::thread::sleep(Duration::from_millis(300));
+                done_rx.recv().ok();
             }
         });
         // Point the probe at the stub's port by resolving the host:port pair
@@ -730,6 +723,7 @@ no parens line
             s.read_exact(&mut mark).is_ok()
         };
         assert!(!up_but_silent, "silent server must not yield an RPC reply");
+        done_tx.send(()).ok();
         handle.join().ok();
     }
 

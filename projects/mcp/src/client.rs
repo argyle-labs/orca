@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)] // MCP JSON-RPC protocol — opaque tool args/results
+#![expect(
+    clippy::disallowed_types,
+    reason = "MCP JSON-RPC envelopes and tool args/results are free-form JSON"
+)]
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -11,8 +14,8 @@ use std::sync::Arc;
 /// processes spawned by orca (MCP servers and their children) can find CLIs
 /// like `node`, `npx`, etc. even in minimal daemon environments.
 fn augmented_path() -> String {
-    let current = std::env::var("PATH").unwrap_or_default();
-    let home = std::env::var("HOME").unwrap_or_default();
+    let current = utils::env::var("PATH").unwrap_or_default();
+    let home = utils::env::var("HOME").unwrap_or_default();
 
     let mut extra: Vec<String> = vec![
         format!("{home}/.local/bin"),
@@ -61,7 +64,7 @@ fn resolve_command(command: &str) -> String {
         format!("/usr/bin/{command}"),
         format!("/bin/{command}"),
     ];
-    if let Ok(home) = std::env::var("HOME") {
+    if let Some(home) = utils::env::var("HOME") {
         // nvm: read the default alias to find the active version
         let nvm_default = format!("{home}/.nvm/alias/default");
         if let Ok(ver) = std::fs::read_to_string(&nvm_default) {
@@ -118,6 +121,7 @@ impl std::fmt::Debug for McpServerConfig {
 
 // ── Transport backends ────────────────────────────────────────────────────────
 
+#[derive(Debug)]
 enum Transport {
     Stdio {
         stdin: Mutex<ChildStdin>,
@@ -133,6 +137,7 @@ enum Transport {
 
 const SSE_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 
+#[derive(Debug)]
 struct SseHttp {
     client: utils::http::Client,
     token: Option<String>,
@@ -168,6 +173,7 @@ impl SseHttp {
     }
 }
 
+#[derive(Debug)]
 pub struct McpClient {
     transport: Transport,
     request_lock: Mutex<()>,
@@ -210,7 +216,7 @@ impl McpClient {
 
     async fn connect_stdio(cfg: &McpServerConfig) -> Result<Self> {
         let resolved = resolve_command(&cfg.command);
-        let mut cmd = tokio::process::Command::new(&resolved);
+        let mut cmd = tokio::process::Command::from(utils::command::new(&resolved));
         cmd.args(&cfg.args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -311,14 +317,24 @@ impl McpClient {
         self.notify("notifications/initialized", json!({})).await?;
 
         let tools_resp = self.request("tools/list", json!({})).await?;
-        let tools: Vec<McpTool> = tools_resp["result"]["tools"]
-            .as_array()
-            .unwrap_or(&vec![])
+        let tools: Vec<McpTool> = tools_resp
+            .get("result")
+            .and_then(|r| r.get("tools"))
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
             .iter()
-            .map(|t| McpTool {
-                name: t["name"].as_str().unwrap_or("").to_owned(),
-                description: t["description"].as_str().unwrap_or("").to_owned(),
-                input_schema: serde_json::from_value(t["inputSchema"].clone()).unwrap_or_default(),
+            .map(|t| {
+                let text = |key: &str| t.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+                McpTool {
+                    name: text("name"),
+                    description: text("description"),
+                    input_schema: t
+                        .get("inputSchema")
+                        .cloned()
+                        .and_then(|s| serde_json::from_value(s).ok())
+                        .unwrap_or_default(),
+                }
             })
             .collect();
         self.tools = tools;
@@ -346,104 +362,35 @@ impl McpClient {
         let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
 
         let _guard = self.request_lock.lock().await;
+        let timeout = std::time::Duration::from_secs(timeout_secs);
 
         match &self.transport {
             Transport::Stdio { stdin, stdout, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
                 utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
-                match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-                    loop {
-                        let mut buf = String::new();
-                        let n = {
-                            let mut stdout = stdout.lock().await;
-                            stdout.read_line(&mut buf).await?
-                        };
-                        if n == 0 {
-                            anyhow::bail!("MCP server closed");
-                        }
-                        let buf = buf.trim();
-                        if buf.is_empty() {
-                            continue;
-                        }
-                        let resp: Value = serde_json::from_str(buf)?;
-                        if resp["id"] == id {
-                            return Ok(resp);
-                        }
-                    }
-                    #[allow(unreachable_code)]
-                    Ok(Value::Null)
-                })
-                .await
-                {
-                    Ok(r) => r,
-                    Err(_) => anyhow::bail!("MCP server timed out"),
-                }
+                tokio::time::timeout(timeout, read_stdio_response(stdout, id))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("MCP server timed out"))?
             }
-
             Transport::Sse { base_url, http } => {
-                // Per-request SSE: open /sse, get session endpoint, POST request, read response.
-                // Each request gets its own isolated session so responses can't cross.
                 let sse_resp = http.open_sse(base_url).await?;
-
                 if !sse_resp.is_success() {
                     anyhow::bail!("SSE open failed: HTTP {}", sse_resp.status());
                 }
-
                 let mut stream = Box::pin(sse_resp.bytes_stream());
-                let mut buf = String::new();
-
-                // Read until we get the `data: /message?sessionId=…` endpoint line.
-                let session_post =
-                    match tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                        while let Some(Ok(chunk)) = stream.next().await {
-                            buf.push_str(&String::from_utf8_lossy(&chunk));
-                            for line in buf.lines() {
-                                if let Some(data) = line.strip_prefix("data: ") {
-                                    return Ok::<_, anyhow::Error>(data.trim().to_owned());
-                                }
-                            }
-                        }
-                        anyhow::bail!("SSE closed before endpoint event")
-                    })
-                    .await
-                    {
-                        Ok(Ok(path)) => path,
-                        Ok(Err(e)) => return Err(e),
-                        Err(_) => anyhow::bail!("SSE endpoint event timed out"),
-                    };
-
-                let post_url = if session_post.starts_with("http") {
-                    session_post
-                } else {
-                    format!("{base_url}{session_post}")
-                };
-
-                http.post(&post_url).json(&msg).send_raw().await?;
-
-                match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-                    let mut buf = String::new();
-                    while let Some(Ok(chunk)) = stream.next().await {
-                        buf.push_str(&String::from_utf8_lossy(&chunk));
-                        for line in buf.lines() {
-                            if let Some(data) = line.strip_prefix("data: ") {
-                                let data = data.trim();
-                                if data.is_empty() {
-                                    continue;
-                                }
-                                let resp: Value = serde_json::from_str(data)?;
-                                if resp["id"] == id {
-                                    return Ok(resp);
-                                }
-                            }
-                        }
-                    }
-                    anyhow::bail!("SSE stream closed before response")
-                })
+                let session_post = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    read_sse_endpoint(&mut stream),
+                )
                 .await
-                {
-                    Ok(r) => r,
-                    Err(_) => anyhow::bail!("MCP SSE request timed out"),
-                }
+                .map_err(|_| anyhow::anyhow!("SSE endpoint event timed out"))??;
+                http.post(session_url(base_url, session_post))
+                    .json(&msg)
+                    .send_raw()
+                    .await?;
+                tokio::time::timeout(timeout, read_sse_response(&mut stream, id))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("MCP SSE request timed out"))?
             }
         }
     }
@@ -457,35 +404,24 @@ impl McpClient {
                 utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
             }
             Transport::Sse { base_url, http } => {
-                // Notifications via SSE: open a session, POST the notification.
-                // The peer will ignore notifications that aren't JSON-RPC requests
-                // (no `id` field means no response expected). Fire and forget.
                 if let Ok(sse_resp) = http.open_sse(base_url).await
                     && sse_resp.is_success()
                 {
                     let mut stream = Box::pin(sse_resp.bytes_stream());
-                    let mut buf = String::new();
-                    // Read endpoint event.
-                    let mut session_post = String::new();
-                    _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                        while let Some(Ok(chunk)) = stream.next().await {
-                            buf.push_str(&String::from_utf8_lossy(&chunk));
-                            for line in buf.lines() {
-                                if let Some(data) = line.strip_prefix("data: ") {
-                                    data.trim().clone_into(&mut session_post);
-                                    return;
-                                }
-                            }
-                        }
-                    })
+                    let endpoint = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        read_sse_endpoint(&mut stream),
+                    )
                     .await;
-                    if !session_post.is_empty() {
-                        let post_url = if session_post.starts_with("http") {
-                            session_post
-                        } else {
-                            format!("{base_url}{session_post}")
-                        };
-                        _ = http.post(&post_url).json(&msg).send_raw().await;
+                    if let Ok(Ok(session_post)) = endpoint
+                        && !session_post.is_empty()
+                    {
+                        let sent = http
+                            .post(session_url(base_url, session_post))
+                            .json(&msg)
+                            .send_raw()
+                            .await;
+                        drop(sent);
                     }
                 }
             }
@@ -524,7 +460,7 @@ impl McpClient {
             anyhow::bail!("MCP error: {err}");
         }
 
-        let result = resp["result"].clone();
+        let result = resp.get("result").cloned().unwrap_or(Value::Null);
         tracing::trace!(
             correlation_id = %correlation_id,
             tool = %name,
@@ -536,12 +472,124 @@ impl McpClient {
     }
 }
 
+fn session_url(base_url: &str, session_post: String) -> String {
+    if session_post.starts_with("http") {
+        session_post
+    } else {
+        format!("{base_url}{session_post}")
+    }
+}
+
+fn is_response_to(resp: &Value, id: u64) -> bool {
+    resp.get("id").and_then(Value::as_u64) == Some(id)
+}
+
+async fn read_stdio_response(stdout: &Mutex<BufReader<ChildStdout>>, id: u64) -> Result<Value> {
+    loop {
+        let mut buf = String::new();
+        let n = stdout.lock().await.read_line(&mut buf).await?;
+        if n == 0 {
+            anyhow::bail!("MCP server closed");
+        }
+        let line = buf.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let resp: Value = serde_json::from_str(line)?;
+        if is_response_to(&resp, id) {
+            return Ok(resp);
+        }
+    }
+}
+
+fn sse_data_lines(buf: &str) -> impl Iterator<Item = &str> {
+    buf.lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(str::trim)
+}
+
+async fn read_sse_endpoint<S, B, E>(stream: &mut S) -> Result<String>
+where
+    S: futures_util::Stream<Item = std::result::Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    let mut buf = String::new();
+    while let Some(Ok(chunk)) = stream.next().await {
+        buf.push_str(&String::from_utf8_lossy(chunk.as_ref()));
+        if let Some(data) = sse_data_lines(&buf).next() {
+            return Ok(data.to_owned());
+        }
+    }
+    anyhow::bail!("SSE closed before endpoint event")
+}
+
+async fn read_sse_response<S, B, E>(stream: &mut S, id: u64) -> Result<Value>
+where
+    S: futures_util::Stream<Item = std::result::Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    let mut buf = String::new();
+    while let Some(Ok(chunk)) = stream.next().await {
+        buf.push_str(&String::from_utf8_lossy(chunk.as_ref()));
+        for data in sse_data_lines(&buf).filter(|d| !d.is_empty()) {
+            let resp: Value = serde_json::from_str(data)?;
+            if is_response_to(&resp, id) {
+                return Ok(resp);
+            }
+        }
+    }
+    anyhow::bail!("SSE stream closed before response")
+}
+
+fn universal_tool_name(name: &str, prefix: &str, inverse: &HashMap<String, String>) -> String {
+    if let Some(explicit) = inverse.get(name) {
+        explicit.clone()
+    } else {
+        name.strip_prefix(prefix).unwrap_or(name).to_owned()
+    }
+}
+
+fn plugin_server_config(
+    conn: &rusqlite::Connection,
+    p: db::plugins::PluginRow,
+) -> Option<(String, McpServerConfig)> {
+    if !p.enabled {
+        return None;
+    }
+    let (manifest, _) = db::plugin_manifest::parse_path(&p.manifest_path).ok()?;
+    let mcp = manifest.plugin.mcp?;
+    let mut urls = mcp.urls().into_iter();
+    let (command, fallback_urls) = match urls.next() {
+        Some(primary) => (primary, urls.collect::<Vec<_>>()),
+        None => (mcp.command_nonempty()?.to_owned(), vec![]),
+    };
+    let mut env = mcp.env;
+    let mut token: Option<String> = None;
+    for c in db::plugin_creds::list(conn, &p.id).unwrap_or_default() {
+        if mcp.token_env.as_deref() == Some(c.key.as_str()) {
+            token = Some(c.value.clone());
+        }
+        env.insert(c.key, c.value);
+    }
+    Some((
+        p.id,
+        McpServerConfig {
+            command,
+            args: mcp.args,
+            env,
+            token,
+            fallback_urls,
+        },
+    ))
+}
+
 /// Per-server hard deadline for federating one MCP server's tool list. A server
 /// that can't connect + hand back its tools within this window is silently
 /// dropped from the federation set so one unreachable server can't block the
 /// whole `tools/list` call.
 const DEFAULT_FEDERATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+#[derive(Debug)]
 pub struct McpPool {
     clients: Mutex<HashMap<String, Arc<McpClient>>>,
     db_path: Option<std::path::PathBuf>,
@@ -573,9 +621,7 @@ impl McpPool {
         }
     }
 
-    /// Override the per-server federation deadline. Tests that federate a real
-    /// subprocess server use a generous window so a cold-start handshake under
-    /// heavy parallel/coverage load can't be mistaken for an unreachable server.
+    #[must_use]
     pub const fn with_fed_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.fed_timeout = timeout;
         self
@@ -583,8 +629,6 @@ impl McpPool {
 
     pub fn read_configs(&self) -> HashMap<String, McpServerConfig> {
         let mut configs = Self::read_claude_configs();
-
-        // DB servers take precedence over ~/.claude.json
         if let Some(db_path) = &self.db_path
             && let Ok(conn) = db::open(db_path)
         {
@@ -602,63 +646,23 @@ impl McpPool {
                     );
                 }
             }
-            // Enabled plugins that declare an MCP server are auto-federated.
-            // Plugin entries take precedence over ~/.claude.json but not over explicit mcp_servers rows.
             if let Ok(plugins) = db::plugins::list(&conn) {
-                for p in plugins {
-                    if !p.enabled {
-                        continue;
-                    }
-
-                    // Transport lives in the manifest, not the row — re-parse on demand.
-                    let Ok((manifest, _)) = db::plugin_manifest::parse_path(&p.manifest_path)
-                    else {
-                        continue;
-                    };
-                    let Some(mcp) = manifest.plugin.mcp else {
-                        continue;
-                    };
-                    // urls (priority-ordered list) override stdio command.
-                    // All URLs are passed; connect() tries them in order.
-                    let urls = mcp.urls();
-                    let (cmd, fallback_urls) = if !urls.is_empty() {
-                        let mut it = urls.into_iter();
-                        let primary = it.next().unwrap();
-                        (primary, it.collect::<Vec<_>>())
-                    } else if let Some(c) = mcp.command_nonempty() {
-                        (c.to_owned(), vec![])
-                    } else {
-                        continue;
-                    };
-                    // Merge stored credentials (orca creds set) into env so the subprocess
-                    // receives them without requiring the caller to export them manually.
-                    let mut env = mcp.env;
-                    let mut token: Option<String> = None;
-                    if let Ok(creds) = db::plugin_creds::list(&conn, &p.id) {
-                        for c in creds {
-                            // If this credential matches token_env, use it as Bearer token.
-                            if mcp.token_env.as_deref() == Some(c.key.as_str()) {
-                                token = Some(c.value.clone());
-                            }
-                            env.insert(c.key, c.value);
-                        }
-                    }
-                    configs.entry(p.id).or_insert(McpServerConfig {
-                        command: cmd,
-                        args: mcp.args,
-                        env,
-                        token,
-                        fallback_urls,
-                    });
+                for (id, cfg) in plugins
+                    .into_iter()
+                    .filter_map(|p| plugin_server_config(&conn, p))
+                {
+                    configs.entry(id).or_insert(cfg);
                 }
             }
         }
-
         configs
     }
 
     fn read_claude_configs() -> HashMap<String, McpServerConfig> {
-        let home = std::env::var("HOME").unwrap_or_default();
+        Self::claude_configs_in(&utils::env::var("HOME").unwrap_or_default())
+    }
+
+    fn claude_configs_in(home: &str) -> HashMap<String, McpServerConfig> {
         let path = format!("{home}/.claude.json");
         let Ok(raw) = std::fs::read_to_string(&path) else {
             return HashMap::new();
@@ -666,21 +670,24 @@ impl McpPool {
         let Ok(json): Result<Value, _> = serde_json::from_str(&raw) else {
             return HashMap::new();
         };
-        let Some(servers) = json["mcpServers"].as_object() else {
+        let Some(servers) = json.get("mcpServers").and_then(Value::as_object) else {
             return HashMap::new();
         };
         servers
             .iter()
             .filter_map(|(k, v)| {
-                let command = v["command"].as_str()?.to_owned();
-                let args = v["args"]
-                    .as_array()
-                    .unwrap_or(&vec![])
+                let command = v.get("command")?.as_str()?.to_owned();
+                let args = v
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
                     .iter()
                     .filter_map(|a| a.as_str().map(ToOwned::to_owned))
                     .collect();
-                let env = v["env"]
-                    .as_object()
+                let env = v
+                    .get("env")
+                    .and_then(Value::as_object)
                     .map(|m| {
                         m.iter()
                             .filter_map(|(ek, ev)| ev.as_str().map(|s| (ek.clone(), s.to_owned())))
@@ -794,40 +801,23 @@ impl McpPool {
         let mut result = Vec::new();
         for (server_name, client) in &connected {
             let meta = plugin_meta.get(server_name.as_str());
-            {
-                for tool in &client.tools {
-                    let universal = if let Some(m) = meta {
-                        if let Some(explicit) = m.inverse.get(&tool.name) {
-                            // Explicit override wins
-                            explicit.clone()
-                        } else if let Some(stripped) = tool.name.strip_prefix(&m.prefix) {
-                            // Auto-strip plugin id prefix
-                            stripped.to_owned()
-                        } else {
-                            // No prefix match — pass through as-is
-                            tool.name.clone()
-                        }
-                    } else {
-                        tool.name.clone()
-                    };
-
-                    if universal == tool.name {
-                        result.push(json!({
-                            "server": server_name,
-                            "name": universal,
-                            "description": tool.description,
-                            "inputSchema": tool.input_schema,
-                        }));
-                    } else {
-                        result.push(json!({
-                            "server": server_name,
-                            "name": universal,
-                            "alias": tool.name,
-                            "description": tool.description,
-                            "inputSchema": tool.input_schema,
-                        }));
-                    }
+            for tool in &client.tools {
+                let universal = meta.map_or_else(
+                    || tool.name.clone(),
+                    |m| universal_tool_name(&tool.name, &m.prefix, &m.inverse),
+                );
+                let mut entry = json!({
+                    "server": server_name,
+                    "name": universal,
+                    "description": tool.description,
+                    "inputSchema": tool.input_schema,
+                });
+                if universal != tool.name
+                    && let Some(obj) = entry.as_object_mut()
+                {
+                    obj.insert("alias".to_owned(), Value::String(tool.name.clone()));
                 }
+                result.push(entry);
             }
         }
         result
@@ -920,24 +910,13 @@ mod tests {
 
     // ── kill_on_drop reaps the federated child ────────────────────────────────
 
-    // `kill(pid, 0)` — probe for process existence. Declared inline rather
-    // than pulling a `libc`/`nix` dep for one syscall, mirroring the
-    // reconciler's raw-ESTALE-constant convention. Returns 0 while the pid
-    // is live, -1 with errno=ESRCH once it's gone.
-    #[cfg(unix)]
-    unsafe extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-
     #[cfg(unix)]
     fn pid_is_gone(pid: u32) -> bool {
-        // SAFETY: kill(pid, 0) performs error checking only — no signal is
-        // delivered. errno is consulted via Error::last_os_error.
-        let rc = unsafe { kill(pid as i32, 0) };
-        if rc == 0 {
-            return false;
-        }
-        std::io::Error::last_os_error().raw_os_error() == Some(/* ESRCH */ 3)
+        !utils::command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
     }
 
     /// Dropping an `McpClient` whose stdio child was spawned with
@@ -949,7 +928,7 @@ mod tests {
         // `connect_stdio` uses (incl. `kill_on_drop(true)`). `cat` with a
         // piped stdin blocks forever waiting for input, so it can only exit
         // by being killed.
-        let mut cmd = tokio::process::Command::new("cat");
+        let mut cmd = tokio::process::Command::from(utils::command::new("cat"));
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -1584,7 +1563,7 @@ for line in sys.stdin:
 
     /// Serializes tests that mutate the process-global `HOME`, which
     /// `read_claude_configs` reads to locate `~/.claude.json`.
-    static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static HOME_LOCK: Mutex<()> = Mutex::const_new(());
 
     /// A uniquely-named temp dir (no `tempfile` dep in this crate). Reuses the
     /// pid + nanos + counter naming scheme the stdio fixtures already rely on.
@@ -1605,22 +1584,8 @@ for line in sys.stdin:
         dir
     }
 
-    /// Run `read_claude_configs` with `$HOME` pointed at `dir` for the duration,
-    /// serialized under `HOME_LOCK` and restored before returning so a panic in
-    /// the caller's assertions can't leak the override.
     fn configs_with_home(dir: &std::path::Path) -> HashMap<String, McpServerConfig> {
-        let _guard = HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let saved = std::env::var_os("HOME");
-        // SAFETY: serialized by HOME_LOCK.
-        unsafe { std::env::set_var("HOME", dir) };
-        let configs = McpPool::read_claude_configs();
-        match &saved {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
-        configs
+        McpPool::claude_configs_in(&dir.to_string_lossy())
     }
 
     #[test]
@@ -1726,7 +1691,7 @@ for line in sys.stdin:
 
     impl HomeEnvGuard {
         fn pin(home: &std::path::Path, orca_home: &std::path::Path) -> Self {
-            let g = Self(std::env::var_os("HOME"), std::env::var_os("ORCA_HOME"));
+            let g = Self(utils::env::var_os("HOME"), utils::env::var_os("ORCA_HOME"));
             // SAFETY: serialized by HOME_LOCK held by the caller.
             unsafe {
                 std::env::set_var("HOME", home);
@@ -1749,9 +1714,7 @@ for line in sys.stdin:
 
     #[test]
     fn read_configs_merges_db_servers_over_claude_json() {
-        let _guard = HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = HOME_LOCK.blocking_lock();
 
         // A ~/.claude.json with a "shared" (collides with DB) + "claudeonly".
         let home = unique_tmpdir();
@@ -1822,15 +1785,8 @@ for line in sys.stdin:
     /// the manually-seeded pool tests skip.
     #[cfg(unix)]
     #[tokio::test]
-    // HOME_LOCK spans the awaits below: it serializes process-global HOME/ORCA_HOME
-    // mutation against other tests in this (multi-threaded) test binary, and the
-    // env must stay pinned while the async connect/read runs. `#[tokio::test]` uses
-    // a current-thread runtime, so the guard never crosses a worker-thread hop.
-    #[allow(clippy::await_holding_lock)]
     async fn all_tools_and_find_ctx7_over_db_configured_server() {
-        let _guard = HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = HOME_LOCK.lock().await;
         let script = write_fake_server();
 
         // Empty HOME so ~/.claude.json contributes no (unreachable) servers.
@@ -1893,11 +1849,8 @@ for line in sys.stdin:
     /// pool tests skip.
     #[cfg(unix)]
     #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
     async fn all_tools_filtered_federates_and_passes_names_through() {
-        let _guard = HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = HOME_LOCK.lock().await;
         let script = write_fake_server();
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
@@ -1978,11 +1931,8 @@ for line in sys.stdin:
     /// carry an `alias` back to the internal name; pass-through tools do not.
     #[cfg(unix)]
     #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
     async fn all_tools_filtered_applies_plugin_command_map_and_prefix_strip() {
-        let _guard = HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = HOME_LOCK.lock().await;
         let script = write_prefixed_tools_server();
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
@@ -2062,11 +2012,8 @@ for line in sys.stdin:
     /// Skipping a server by name excludes it from federation entirely.
     #[cfg(unix)]
     #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
     async fn all_tools_filtered_honors_skip_list() {
-        let _guard = HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = HOME_LOCK.lock().await;
         let script = write_fake_server();
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
@@ -2105,7 +2052,7 @@ for line in sys.stdin:
     // `install_default` returns `Err`, which we intentionally ignore.
     #[cfg(unix)]
     fn ensure_crypto_provider() {
-        _ = rustls::crypto::ring::default_provider().install_default();
+        drop(rustls::crypto::ring::default_provider().install_default());
     }
 
     // A minimal, protocol-correct MCP-over-SSE server on a raw tokio TCP listener
@@ -2139,151 +2086,156 @@ for line in sys.stdin:
     }
 
     #[cfg(unix)]
+    type Sessions = Arc<Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<String>>>>;
+
+    #[cfg(unix)]
     async fn spawn_sse_server(healthy: bool) -> (String, tokio::task::JoinHandle<()>) {
-        use std::collections::HashMap as Map;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-        use tokio::net::TcpListener;
-        use tokio::sync::mpsc;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let base = format!("http://{addr}");
-
-        type Sessions = Arc<Mutex<Map<String, mpsc::UnboundedSender<String>>>>;
-        let sessions: Sessions = Arc::new(Mutex::new(Map::new()));
-        let seq = Arc::new(AtomicU64::new(0));
-
+        let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+        let seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let handle = tokio::spawn(async move {
-            loop {
-                let Ok((sock, _)) = listener.accept().await else {
-                    break;
-                };
-                let sessions = Arc::clone(&sessions);
-                let seq = Arc::clone(&seq);
-                tokio::spawn(async move {
-                    let (rd, mut wr) = sock.into_split();
-                    let mut reader = BufReader::new(rd);
-
-                    // Request line: "<METHOD> <PATH> HTTP/1.1"
-                    let mut req_line = String::new();
-                    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
-                        return;
-                    }
-                    let mut it = req_line.split_whitespace();
-                    let _method = it.next().unwrap_or("");
-                    let path = it.next().unwrap_or("").to_owned();
-
-                    // Headers (case-insensitive Content-Length).
-                    let mut content_length = 0usize;
-                    loop {
-                        let mut h = String::new();
-                        if reader.read_line(&mut h).await.unwrap_or(0) == 0 {
-                            break;
-                        }
-                        let t = h.trim_end();
-                        if t.is_empty() {
-                            break;
-                        }
-                        if let Some((k, v)) = t.split_once(':')
-                            && k.eq_ignore_ascii_case("content-length")
-                        {
-                            content_length = v.trim().parse().unwrap_or(0);
-                        }
-                    }
-
-                    if path.starts_with("/health") {
-                        let resp = if healthy {
-                            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
-                        } else {
-                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        };
-                        _ = wr.write_all(resp.as_bytes()).await;
-                        _ = wr.flush().await;
-                        return;
-                    }
-
-                    if path.starts_with("/sse") {
-                        let sid = format!("sess-{}", seq.fetch_add(1, Ordering::Relaxed));
-                        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-                        sessions.lock().await.insert(sid.clone(), tx);
-                        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n";
-                        if wr.write_all(head.as_bytes()).await.is_err() {
-                            return;
-                        }
-                        let endpoint = format!("data: /message?sessionId={sid}\n\n");
-                        if wr.write_all(endpoint.as_bytes()).await.is_err() {
-                            return;
-                        }
-                        _ = wr.flush().await;
-                        // Relay responses pushed for this session until the client
-                        // drops the stream (recv resolves None / write fails).
-                        while let Some(m) = rx.recv().await {
-                            if wr
-                                .write_all(format!("data: {m}\n\n").as_bytes())
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-                            _ = wr.flush().await;
-                        }
-                        return;
-                    }
-
-                    if path.starts_with("/message") {
-                        let mut body = vec![0u8; content_length];
-                        if content_length > 0 {
-                            _ = reader.read_exact(&mut body).await;
-                        }
-                        let sid = path
-                            .split_once("sessionId=")
-                            .map(|(_, s)| s.to_owned())
-                            .unwrap_or_default();
-                        if let Ok(msg) = serde_json::from_slice::<Value>(&body)
-                            && let Some(id) = msg.get("id").cloned()
-                        {
-                            let method = msg["method"].as_str().unwrap_or("");
-                            let reply = match method {
-                                "initialize" => json!({"jsonrpc":"2.0","id":id,
-                                    "result":{"protocolVersion":"2024-11-05","capabilities":{}}}),
-                                "tools/list" => json!({"jsonrpc":"2.0","id":id,"result":{"tools":[
-                                    {"name":"echo","description":"echo tool",
-                                     "inputSchema":{"type":"object"}},
-                                    {"name":"resolve-library-id","description":"ctx7",
-                                     "inputSchema":{"type":"object"}}]}}),
-                                "tools/call" => {
-                                    let p = &msg["params"];
-                                    if p["name"] == "boom" {
-                                        json!({"jsonrpc":"2.0","id":id,
-                                            "error":{"code":-32000,"message":"boom failed"}})
-                                    } else {
-                                        json!({"jsonrpc":"2.0","id":id,
-                                            "result":{"args":p["arguments"].clone()}})
-                                    }
-                                }
-                                _ => json!({"jsonrpc":"2.0","id":id,"result":{}}),
-                            };
-                            let line = serde_json::to_string(&reply).unwrap_or_default();
-                            if let Some(tx) = sessions.lock().await.get(&sid) {
-                                _ = tx.send(line);
-                            }
-                        }
-                        let ack = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        _ = wr.write_all(ack.as_bytes()).await;
-                        _ = wr.flush().await;
-                        return;
-                    }
-
-                    let nf =
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    _ = wr.write_all(nf.as_bytes()).await;
-                    _ = wr.flush().await;
-                });
+            while let Ok((sock, _)) = listener.accept().await {
+                tokio::spawn(serve_sse_conn(
+                    sock,
+                    Arc::clone(&sessions),
+                    Arc::clone(&seq),
+                    healthy,
+                ));
             }
         });
+        (format!("http://{addr}"), handle)
+    }
 
-        (base, handle)
+    #[cfg(unix)]
+    async fn read_request_head<R: tokio::io::AsyncBufRead + Unpin>(
+        reader: &mut R,
+    ) -> Option<(String, usize)> {
+        use tokio::io::AsyncBufReadExt as _;
+        let mut req_line = String::new();
+        if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+            return None;
+        }
+        let path = req_line.split_whitespace().nth(1).unwrap_or("").to_owned();
+        let mut content_length = 0usize;
+        loop {
+            let mut h = String::new();
+            if reader.read_line(&mut h).await.unwrap_or(0) == 0 {
+                break;
+            }
+            let t = h.trim_end();
+            if t.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = t.split_once(':')
+                && k.eq_ignore_ascii_case("content-length")
+            {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+        }
+        Some((path, content_length))
+    }
+
+    #[cfg(unix)]
+    async fn write_all_flush<W: tokio::io::AsyncWrite + Unpin>(wr: &mut W, bytes: &[u8]) -> bool {
+        use tokio::io::AsyncWriteExt as _;
+        let written = wr.write_all(bytes).await.is_ok();
+        drop(wr.flush().await);
+        written
+    }
+
+    #[cfg(unix)]
+    async fn serve_sse_conn(
+        sock: tokio::net::TcpStream,
+        sessions: Sessions,
+        seq: Arc<std::sync::atomic::AtomicU64>,
+        healthy: bool,
+    ) {
+        let (rd, mut wr) = sock.into_split();
+        let mut reader = tokio::io::BufReader::new(rd);
+        let Some((path, content_length)) = read_request_head(&mut reader).await else {
+            return;
+        };
+        if path.starts_with("/health") {
+            let resp = if healthy {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            } else {
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            };
+            write_all_flush(&mut wr, resp.as_bytes()).await;
+        } else if path.starts_with("/sse") {
+            let sid = format!(
+                "sess-{}",
+                seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            stream_session(&mut wr, &sessions, sid).await;
+        } else if path.starts_with("/message") {
+            let mut body = vec![0u8; content_length];
+            if content_length > 0 {
+                use tokio::io::AsyncReadExt as _;
+                drop(reader.read_exact(&mut body).await);
+            }
+            let sid = path
+                .split_once("sessionId=")
+                .map(|(_, s)| s.to_owned())
+                .unwrap_or_default();
+            if let Some(line) = sse_reply(&body)
+                && let Some(tx) = sessions.lock().await.get(&sid)
+            {
+                drop(tx.send(line));
+            }
+            let ack = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            write_all_flush(&mut wr, ack.as_bytes()).await;
+        } else {
+            let nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            write_all_flush(&mut wr, nf.as_bytes()).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn stream_session<W: tokio::io::AsyncWrite + Unpin>(
+        wr: &mut W,
+        sessions: &Sessions,
+        sid: String,
+    ) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        sessions.lock().await.insert(sid.clone(), tx);
+        let head =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n";
+        let endpoint = format!("data: /message?sessionId={sid}\n\n");
+        if !write_all_flush(wr, head.as_bytes()).await
+            || !write_all_flush(wr, endpoint.as_bytes()).await
+        {
+            return;
+        }
+        while let Some(m) = rx.recv().await {
+            if !write_all_flush(wr, format!("data: {m}\n\n").as_bytes()).await {
+                break;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn sse_reply(body: &[u8]) -> Option<String> {
+        let msg = serde_json::from_slice::<Value>(body).ok()?;
+        let id = msg.get("id").cloned()?;
+        let reply = match msg["method"].as_str().unwrap_or("") {
+            "initialize" => json!({"jsonrpc":"2.0","id":id,
+                "result":{"protocolVersion":"2024-11-05","capabilities":{}}}),
+            "tools/list" => json!({"jsonrpc":"2.0","id":id,"result":{"tools":[
+                {"name":"echo","description":"echo tool",
+                 "inputSchema":{"type":"object"}},
+                {"name":"resolve-library-id","description":"ctx7",
+                 "inputSchema":{"type":"object"}}]}}),
+            "tools/call" if msg["params"]["name"] == "boom" => json!({"jsonrpc":"2.0","id":id,
+                "error":{"code":-32000,"message":"boom failed"}}),
+            "tools/call" => json!({"jsonrpc":"2.0","id":id,
+                "result":{"args":msg["params"]["arguments"].clone()}}),
+            _ => json!({"jsonrpc":"2.0","id":id,"result":{}}),
+        };
+        Some(serde_json::to_string(&reply).unwrap_or_default())
     }
 
     /// Full SSE round trip: `connect` routes an `http://` command to `connect_sse`,

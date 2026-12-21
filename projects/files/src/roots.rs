@@ -2,6 +2,7 @@ use crate::ops::expand_tilde;
 use crate::tree::{NodeType, TreeNode, build_tree_raw};
 use contract::config::Config;
 use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -31,7 +32,11 @@ pub fn file_roots(_config: &Config) -> Vec<FileRoot> {
 }
 
 #[must_use]
-pub fn build_doc_tree(dir: &Path, root_dir: &Path, ignored: &HashSet<String>) -> Vec<TreeNode> {
+pub fn build_doc_tree<S: BuildHasher>(
+    dir: &Path,
+    root_dir: &Path,
+    ignored: &HashSet<String, S>,
+) -> Vec<TreeNode> {
     build_tree_raw(dir, root_dir, ignored)
 }
 
@@ -79,8 +84,9 @@ pub fn compact_doc_tree(nodes: Vec<TreeNode>) -> Vec<TreeNode> {
             continue;
         }
 
-        if children.len() == 1 && children[0].node_type == NodeType::Dir {
-            let child = &children[0];
+        if children.len() == 1
+            && let Some(child) = children.first().filter(|c| c.node_type == NodeType::Dir)
+        {
             let merged = format!("{}/{}", node.name, child.name);
             let mut n = child.clone();
             n.name = merged;

@@ -516,12 +516,14 @@ fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
         strategies: vec![contract::backup::BackupStrategy::Paths],
     });
     service::register_from_def(
-        def.name.clone(),
-        &def.kind,    // default port
-        &def.runtime, // modality CSV
-        def.endpoint.clone(),
-        &def.capabilities,
-        backup_spec,
+        service::ServiceSpec {
+            name: def.name.clone(),
+            default_port: &def.kind,
+            runtimes_csv: &def.runtime,
+            endpoint: def.endpoint.clone(),
+            capabilities: &def.capabilities,
+            backup_spec,
+        },
         thunk,
     )
     .map_err(|e| anyhow!("register service backend '{}': {e}", def.name))
@@ -557,17 +559,17 @@ fn register_deploy_target_backend(def: &BackendDef, invoke: BackendInvoke) -> Re
             Err(v) => Err(DeployError::Transport(contract::render_invoke_error(&v))),
         }
     });
-    deploy_target::register_from_def(
-        def.name.clone(), // host axis
-        &def.runtime,
-        &def.kind,
-        def.endpoint.clone(),
-        &def.capabilities,
-        def.provisioning.clone(),
-        def.data_roots.clone(),
-        thunk,
-    )
-    .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
+    let spec = deploy_target::BackendSpec {
+        host: def.name.clone(),
+        runtime: &def.runtime,
+        kind: &def.kind,
+        endpoint: def.endpoint.clone(),
+        capabilities: &def.capabilities,
+        provisioning: def.provisioning.clone(),
+        data_roots: def.data_roots.clone(),
+    };
+    deploy_target::register_from_def(spec, thunk)
+        .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
 }
 
 /// Notifications-domain entry in the dispatch table: register a `NotifyProxy`

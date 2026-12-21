@@ -112,14 +112,15 @@ pub(crate) fn build(
     if ::openapi::lower_31::is_31(&value) {
         ::openapi::lower_31::lower_to_30(&mut value)
             .with_context(|| format!("lower 3.1 -> 3.0 for {surface}"))?
-            .emit_cargo_warnings(surface);
+            .emit_cargo_warnings(surface, &mut std::io::stdout().lock())?;
     }
     let kinds = response_kinds(&value)?;
     let lowered = value.clone();
     let lowered_components = lowered.get("components").unwrap_or(&Value::Null);
     let mut typed: openapiv3::OpenAPI =
         serde_json::from_value(value).with_context(|| format!("parse {surface} as openapiv3"))?;
-    ::openapi::normalize::for_progenitor(&mut typed).emit_cargo_warnings(surface);
+    ::openapi::normalize::for_progenitor(&mut typed)
+        .emit_cargo_warnings(surface, &mut std::io::stdout().lock())?;
     let spec = serde_json::to_value(&typed).context("re-serialize normalized spec")?;
     let components = spec.get("components").cloned().unwrap_or(Value::Null);
 

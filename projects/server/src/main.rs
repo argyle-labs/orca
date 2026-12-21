@@ -808,7 +808,7 @@ async fn cmd_dev_action(
                     db::ports::http_port()
                 )
             });
-            dev::subscribe_tui::run(url, token).await
+            dev::subscribe_tui::run(url, token)
         }
     }
 }

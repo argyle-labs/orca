@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "MCP JSON-RPC envelopes and tool args/results are free-form JSON"
+)]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

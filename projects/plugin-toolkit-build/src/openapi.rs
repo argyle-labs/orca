@@ -194,7 +194,10 @@ pub(crate) fn codegen_one(
     if openapi::lower_31::is_31(&value) {
         let lowering = openapi::lower_31::lower_to_30(&mut value)
             .with_context(|| format!("lower 3.1 -> 3.0 for {flavor}"))?;
-        lowering.emit_cargo_warnings(&format!("{plugin_tag}::{flavor}"));
+        lowering.emit_cargo_warnings(
+            &format!("{plugin_tag}::{flavor}"),
+            &mut std::io::stdout().lock(),
+        )?;
     }
 
     if let Some(paths) = keep_paths {
@@ -211,7 +214,10 @@ pub(crate) fn codegen_one(
         .with_context(|| format!("parse {flavor} as openapiv3"))?;
 
     let report = openapi::normalize::for_progenitor(&mut spec);
-    report.emit_cargo_warnings(&format!("{plugin_tag}::{flavor}"));
+    report.emit_cargo_warnings(
+        &format!("{plugin_tag}::{flavor}"),
+        &mut std::io::stdout().lock(),
+    )?;
 
     let tokens = progenitor::Generator::default()
         .generate_tokens(&spec)

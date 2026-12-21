@@ -58,11 +58,7 @@ impl Session {
             }
 
             self.messages.push(Message::Assistant {
-                text: if response.text.is_empty() {
-                    None
-                } else {
-                    Some(response.text.clone())
-                },
+                text: (!response.text.is_empty()).then(|| response.text.clone()),
                 tool_calls: response.tool_calls.clone(),
             });
 
@@ -77,33 +73,7 @@ impl Session {
                 self.out_fmt(format!("  [round {}/{}]", round + 1, max_rounds).dimmed());
             }
 
-            let mut results: Vec<ToolResult> = Vec::new();
-            for tc in &response.tool_calls {
-                if cancel.is_cancelled() {
-                    self.out(&"\n[interrupted during tool execution]".yellow().to_string());
-                    break;
-                }
-
-                self.out_fmt(format!("  input: {}", tc.input).dimmed());
-
-                let mut r = if tc.name == "delegate" {
-                    self.execute_delegate(&tc.input).await
-                } else if tc.name == "confirm" {
-                    self.execute_confirm(&tc.input)
-                } else {
-                    self.tools.execute(tc.id.clone(), &tc.name, &tc.input).await
-                };
-                r.tool_use_id.clone_from(&tc.id);
-
-                let summary = util::summarize_result(&tc.name, &r.content, r.is_error);
-                if r.is_error {
-                    self.out(&summary.red().to_string());
-                } else {
-                    self.out(&summary.dimmed().to_string());
-                }
-
-                results.push(r);
-            }
+            let results = self.run_tool_calls(&response.tool_calls, &cancel).await;
 
             if cancel.is_cancelled() {
                 break;
@@ -118,6 +88,36 @@ impl Session {
         ctrl_c_task.abort();
 
         Ok(())
+    }
+
+    async fn run_tool_calls(
+        &mut self,
+        calls: &[contract::ToolCall],
+        cancel: &CancellationToken,
+    ) -> Vec<ToolResult> {
+        let mut results: Vec<ToolResult> = Vec::new();
+        for tc in calls {
+            if cancel.is_cancelled() {
+                self.out(&"\n[interrupted during tool execution]".yellow().to_string());
+                break;
+            }
+            self.out_fmt(format!("  input: {}", tc.input).dimmed());
+            let mut r = match tc.name.as_str() {
+                "delegate" => self.execute_delegate(&tc.input).await,
+                "confirm" => self.execute_confirm(&tc.input),
+                _ => self.tools.execute(tc.id.clone(), &tc.name, &tc.input).await,
+            };
+            r.tool_use_id.clone_from(&tc.id);
+
+            let summary = util::summarize_result(&tc.name, &r.content, r.is_error);
+            if r.is_error {
+                self.out(&summary.red().to_string());
+            } else {
+                self.out(&summary.dimmed().to_string());
+            }
+            results.push(r);
+        }
+        results
     }
 
     fn check_commit_status(&self) {

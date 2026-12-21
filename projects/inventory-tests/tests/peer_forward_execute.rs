@@ -16,15 +16,13 @@ use system_plugins as _;
 use system_services as _;
 use system_storage as _;
 
-/// Records every forwarded call and answers with a fixed body.
-#[allow(clippy::disallowed_types)]
+#[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
 struct SpyExec {
     calls: Mutex<Vec<(String, serde_json::Value)>>,
     reply: serde_json::Value,
 }
 
-// The trait's wire payload is untyped JSON by contract.
-#[allow(clippy::disallowed_types)]
+#[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
 #[async_trait::async_trait]
 impl RemoteExec for SpyExec {
     async fn exec(
@@ -35,14 +33,17 @@ impl RemoteExec for SpyExec {
         _caller: Option<CallerIdentity>,
         _cid: Option<String>,
     ) -> anyhow::Result<serde_json::Value> {
-        self.calls.lock().unwrap().push((tool.to_owned(), args));
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((tool.to_owned(), args));
         Ok(self.reply.clone())
     }
 }
 
-#[allow(clippy::disallowed_types)]
-fn peered_ctx(reply: serde_json::Value) -> (contract::ToolCtx, Arc<SpyExec>) {
-    let cfg = Arc::new(contract::config::Config::load().expect("config"));
+#[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
+fn peered_ctx(reply: serde_json::Value) -> anyhow::Result<(contract::ToolCtx, Arc<SpyExec>)> {
+    let cfg = Arc::new(contract::config::Config::load()?);
     let mut ctx = contract::ToolCtx::new(cfg);
     let spy = Arc::new(SpyExec {
         calls: Mutex::new(Vec::new()),
@@ -51,12 +52,12 @@ fn peered_ctx(reply: serde_json::Value) -> (contract::ToolCtx, Arc<SpyExec>) {
     let svc: Arc<dyn RemoteExec> = Arc::<SpyExec>::clone(&spy);
     ctx.register_service(svc);
     ctx.set_peer(Some("peer-under-test".into()));
-    (ctx, spy)
+    Ok((ctx, spy))
 }
 
 #[tokio::test]
 async fn a_gated_verb_executes_on_the_peer_by_default() {
-    let (ctx, spy) = peered_ctx(serde_json::json!({ "removed": true }));
+    let (ctx, spy) = peered_ctx(serde_json::json!({ "removed": true })).unwrap();
 
     let out = dispatch::dispatch(
         "config.delete",
@@ -81,7 +82,7 @@ async fn a_gated_verb_executes_on_the_peer_by_default() {
 
 #[tokio::test]
 async fn a_dry_run_plans_locally_and_never_forwards() {
-    let (ctx, spy) = peered_ctx(serde_json::json!({ "removed": true }));
+    let (ctx, spy) = peered_ctx(serde_json::json!({ "removed": true })).unwrap();
 
     let out = dispatch::dispatch(
         "config.delete",
@@ -97,7 +98,7 @@ async fn a_dry_run_plans_locally_and_never_forwards() {
 
 #[tokio::test]
 async fn an_unauthorized_call_is_refused_locally_and_never_forwards() {
-    let (mut ctx, spy) = peered_ctx(serde_json::json!({ "removed": true }));
+    let (mut ctx, spy) = peered_ctx(serde_json::json!({ "removed": true })).unwrap();
     ctx.set_caller(Some(CallerIdentity {
         user_id: "u_member".into(),
         username: "member".into(),
@@ -134,7 +135,7 @@ async fn config_reads_refuse_a_member_without_naming_a_role() {
         role: "member".into(),
         can_mutate: false,
     };
-    let (mut peered, spy) = peered_ctx(serde_json::json!({ "rows": [] }));
+    let (mut peered, spy) = peered_ctx(serde_json::json!({ "rows": [] })).unwrap();
     peered.set_caller(Some(member.clone()));
     let mut local =
         contract::ToolCtx::new(Arc::new(contract::config::Config::load().expect("config")));
@@ -163,7 +164,7 @@ async fn config_reads_refuse_a_member_without_naming_a_role() {
 
 #[tokio::test]
 async fn an_ungated_verb_forwards_without_execute() {
-    let (ctx, spy) = peered_ctx(serde_json::json!({ "rows": [] }));
+    let (ctx, spy) = peered_ctx(serde_json::json!({ "rows": [] })).unwrap();
 
     // Only the forwarded args matter; the canned reply need not decode.
     drop(dispatch::dispatch("service.instance.list", serde_json::json!({}), &ctx).await);
@@ -187,7 +188,8 @@ async fn plugin_create_invoke_runs_a_read_verb_without_execute() {
     assert!(!gated.contains(&"plugin.create"));
     assert!(!gated.contains(&"plugin.update"));
 
-    let (ctx, spy) = peered_ctx(serde_json::json!({ "tool": "docker.list", "result": [] }));
+    let (ctx, spy) =
+        peered_ctx(serde_json::json!({ "tool": "docker.list", "result": [] })).unwrap();
 
     let out = dispatch::dispatch(
         "plugin.create",
@@ -209,7 +211,8 @@ async fn plugin_create_invoke_runs_a_read_verb_without_execute() {
 /// plugin's gate (not orca's) decides between plan and apply.
 #[tokio::test]
 async fn plugin_create_invoke_forwards_the_inner_args_verbatim() {
-    let (ctx, spy) = peered_ctx(serde_json::json!({ "tool": "docker.stack_allow", "result": {} }));
+    let (ctx, spy) =
+        peered_ctx(serde_json::json!({ "tool": "docker.stack_allow", "result": {} })).unwrap();
 
     dispatch::dispatch(
         "plugin.create",
@@ -238,7 +241,8 @@ async fn plugin_create_install_without_execute_asks_the_peer_for_a_plan() {
     let (ctx, spy) = peered_ctx(serde_json::json!({
         "dryRun": true, "tool": "plugin.create", "summary": "s", "detailed": false,
         "inputs": {}, "howToExecute": "re-invoke plugin.create with `execute: true` to apply",
-    }));
+    }))
+    .unwrap();
 
     let out = dispatch::dispatch(
         "plugin.create",
@@ -282,7 +286,8 @@ async fn plugin_create_install_with_execute_forwards_the_opt_in() {
     let (ctx, spy) = peered_ctx(serde_json::json!({
         "software": "docker", "version": "1", "tools": [],
         "installedPath": "/x", "loadedLive": true,
-    }));
+    }))
+    .unwrap();
 
     dispatch::dispatch(
         "plugin.create",
@@ -322,7 +327,7 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
         ),
     ];
     for (tool, args) in cases {
-        let (ctx, spy) = peered_ctx(serde_json::json!({}));
+        let (ctx, spy) = peered_ctx(serde_json::json!({})).unwrap();
         // Only the forwarded args matter; the canned reply need not decode.
         drop(dispatch::dispatch(tool, args, &ctx).await);
 
@@ -346,7 +351,7 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
 /// plan nor a forward.
 #[tokio::test]
 async fn plugin_create_dry_run_is_admin_only() {
-    let (mut ctx, spy) = peered_ctx(serde_json::json!({}));
+    let (mut ctx, spy) = peered_ctx(serde_json::json!({})).unwrap();
     ctx.set_caller(Some(CallerIdentity {
         user_id: "u_member".into(),
         username: "member".into(),

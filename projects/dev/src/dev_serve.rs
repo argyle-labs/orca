@@ -9,9 +9,33 @@ use tokio::sync::RwLock;
 const DEFAULT_PORT: u16 = 12009;
 const DEFAULT_BINARY: &str = "target/x86_64-unknown-linux-gnu/release/orca";
 
+fn announce(
+    out: &mut impl std::io::Write,
+    binary_path: &Path,
+    len: usize,
+    sha_prefix: &str,
+    port: u16,
+) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "[orca dev serve] serving {} ({len} bytes, sha256={sha_prefix}...)",
+        binary_path.display(),
+    )?;
+    writeln!(out, "[orca dev serve] listening on http://0.0.0.0:{port}")?;
+    writeln!(
+        out,
+        "[orca dev serve]   GET /version.json  — sha256 of current build"
+    )?;
+    writeln!(out, "[orca dev serve]   GET /binary         — binary bytes")?;
+    writeln!(
+        out,
+        "[orca dev serve] On each peer: orca update --source http://<host-i-ip>:{port}"
+    )
+}
+
 #[derive(Clone)]
 struct Srv {
-    binary_path: Arc<PathBuf>,
+    binary_path: Arc<Path>,
     /// Cached (sha256, bytes) keyed by binary mtime. Refreshed on each request
     /// if the file has been touched since last read.
     cache: Arc<RwLock<BinaryCache>>,
@@ -36,13 +60,13 @@ impl BinaryCache {
 impl Srv {
     fn new(binary_path: PathBuf) -> Self {
         Self {
-            binary_path: Arc::new(binary_path),
+            binary_path: Arc::from(binary_path),
             cache: Arc::new(RwLock::new(BinaryCache::empty())),
         }
     }
 
     async fn ensure_fresh(&self) -> Result<()> {
-        let current_mtime = std::fs::metadata(&*self.binary_path)
+        let current_mtime = std::fs::metadata(&self.binary_path)
             .and_then(|m| m.modified())
             .ok();
 
@@ -53,7 +77,7 @@ impl Srv {
             }
         }
 
-        let bytes = std::fs::read(&*self.binary_path)
+        let bytes = std::fs::read(&self.binary_path)
             .with_context(|| format!("read {}", self.binary_path.display()))?;
         let sha256 = utils::hash::sha256_hex(&bytes);
         *self.cache.write().await = BinaryCache {
@@ -112,16 +136,18 @@ pub async fn cmd_dev_serve(binary: Option<&Path>, port: u16) -> Result<()> {
     srv.ensure_fresh().await?;
     let (len, sha_prefix) = {
         let c = srv.cache.read().await;
-        (c.bytes.len(), c.sha256[..12].to_owned())
+        (
+            c.bytes.len(),
+            c.sha256.get(..12).unwrap_or(&c.sha256).to_owned(),
+        )
     };
-    println!(
-        "[orca dev serve] serving {} ({len} bytes, sha256={sha_prefix}...)",
-        binary_path.display(),
-    );
-    println!("[orca dev serve] listening on http://0.0.0.0:{port}");
-    println!("[orca dev serve]   GET /version.json  — sha256 of current build");
-    println!("[orca dev serve]   GET /binary         — binary bytes");
-    println!("[orca dev serve] On each peer: orca update --source http://<host-i-ip>:{port}");
+    announce(
+        &mut std::io::stdout().lock(),
+        &binary_path,
+        len,
+        &sha_prefix,
+        port,
+    )?;
 
     let app = Router::new()
         .route("/version.json", get(version_handler))
