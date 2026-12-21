@@ -43,6 +43,7 @@ pub fn state_path_in(home: &Path) -> PathBuf {
     home.join("state.json")
 }
 
+#[must_use]
 pub fn state_path() -> PathBuf {
     state_path_in(
         &crate::home::HomeEnv::from_process()

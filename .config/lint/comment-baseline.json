@@ -395,7 +395,7 @@
   "projects/server/tests/integration/subscribe_fleet_update_ws.rs": 18,
   "projects/server/tests/integration/tools_test.rs": 41,
   "projects/service/Cargo.toml": 33,
-  "projects/service/src/lib.rs": 468,
+  "projects/service/src/lib.rs": 467,
   "projects/service/tests/docker_restore_roundtrip.rs": 23,
   "projects/spec/Cargo.toml": 3,
   "projects/spec/src/lib.rs": 34,

@@ -3596,6 +3596,38 @@ mod tests {
     }
 
     #[cfg(feature = "in-process")]
+    struct Capture(Arc<std::sync::Mutex<Vec<String>>>);
+
+    #[cfg(feature = "in-process")]
+    impl BackupMethod for Capture {
+        fn name(&self) -> &'static str {
+            "capture"
+        }
+        fn backup<'a>(
+            &'a self,
+            ctx: BackupContext<'a>,
+        ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
+            let seen = Arc::clone(&self.0);
+            Box::pin(async move {
+                *seen.lock().unwrap_or_else(PoisonError::into_inner) = ctx.exclude.to_vec();
+                Ok(BackupArtifact {
+                    service: ctx.provider.to_owned(),
+                    instance: ctx.instance.to_owned(),
+                    path: "captured".into(),
+                    ..Default::default()
+                })
+            })
+        }
+        fn restore<'a>(
+            &'a self,
+            _ctx: BackupContext<'a>,
+            _from: &'a BackupArtifact,
+        ) -> BoxFuture<'a, Result<(), ServiceError>> {
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn a_backends_declared_excludes_reach_the_method() {
         // The regression this closes: the generic path built its context from
@@ -3619,36 +3651,6 @@ mod tests {
                     exclude: vec!["/config/cache".to_owned()],
                     strategies: vec![BackupStrategy::Paths],
                 }
-            }
-        }
-
-        /// Captures the context it is handed instead of running anything.
-        struct Capture(Arc<std::sync::Mutex<Vec<String>>>);
-        impl BackupMethod for Capture {
-            fn name(&self) -> &'static str {
-                "capture"
-            }
-            fn backup<'a>(
-                &'a self,
-                ctx: BackupContext<'a>,
-            ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
-                let seen = Arc::clone(&self.0);
-                Box::pin(async move {
-                    *seen.lock().unwrap_or_else(PoisonError::into_inner) = ctx.exclude.to_vec();
-                    Ok(BackupArtifact {
-                        service: ctx.provider.to_owned(),
-                        instance: ctx.instance.to_owned(),
-                        path: "captured".into(),
-                        ..Default::default()
-                    })
-                })
-            }
-            fn restore<'a>(
-                &'a self,
-                _ctx: BackupContext<'a>,
-                _from: &'a BackupArtifact,
-            ) -> BoxFuture<'a, Result<(), ServiceError>> {
-                Box::pin(async move { Ok(()) })
             }
         }
 

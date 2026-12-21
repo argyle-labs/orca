@@ -121,7 +121,7 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
 
     #[cfg(target_os = "linux")]
     if system::update::is_unraid() {
-        let persist_dir = std::path::Path::new("/mnt/user/appdata/orca/bin");
+        let persist_dir = Path::new("/mnt/user/appdata/orca/bin");
         let persist_bin = persist_dir.join("orca");
         std::fs::create_dir_all(persist_dir)
             .with_context(|| format!("create unraid appdata dir {}", persist_dir.display()))?;
