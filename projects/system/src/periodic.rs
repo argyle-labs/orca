@@ -23,6 +23,7 @@ pub type TickFn = Box<
 >;
 
 /// Configure a periodic job.
+#[derive(Clone, Copy, Debug)]
 pub struct PeriodicSpec {
     /// Canonical job name (e.g. `mesh.scheduler.run`, `host.backup.run`).
     /// Used as the `scheduler_runs.job_name` key.
@@ -89,23 +90,17 @@ async fn run_one(name: &'static str, tick: &TickFn) {
     let outcome = tick().await;
 
     let finished_iso = utils::time::now_rfc3339();
-    let duration_ms = t0.elapsed().as_millis() as i64;
-    let (ok, error) = match &outcome {
-        Ok(()) => (true, None),
-        Err(e) => (false, Some(format!("{e:#}"))),
-    };
+    let duration_ms = i64::try_from(t0.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let error = outcome.as_ref().err().map(|e| format!("{e:#}"));
 
     if let Err(e) = &outcome {
         debug!("[{name}] tick: {e:#}");
     }
 
-    // Record run history. Failures here should not break the loop —
-    // observability is best-effort.
     if let Err(e) = record_run(
         name,
         &started_iso,
         &finished_iso,
-        ok,
         error.as_deref(),
         duration_ms,
     ) {
@@ -117,10 +112,10 @@ fn record_run(
     name: &str,
     started_at: &str,
     finished_at: &str,
-    ok: bool,
     error: Option<&str>,
     duration_ms: i64,
 ) -> anyhow::Result<()> {
+    let ok = error.is_none();
     db::pool::with_pooled_or_open(|conn| {
         db::scheduler_runs::record(conn, name, started_at, finished_at, ok, error, duration_ms)
     })?;

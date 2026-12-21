@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_types)]
 //! Slice-4 integration proof: the `plugin.*` install surface on top of the
 //! proven slice-3 cdylib loader.
 //!
@@ -16,150 +17,144 @@
 //!
 //! Gated on `JELLYFIN_CDYLIB` (absolute path to `libjellyfin.dylib`). When unset
 //! the test early-returns so CI without the artifact stays green.
-//
-// `dispatch::dispatch` is the type-erased tool seam: args + results cross it as
-// opaque JSON values, exactly as REST/MCP do. A test driving that seam works in
-// those values by necessity, so the workspace `disallowed_types` lint is
-// suppressed here (per its own guidance for genuinely free-form boundary data).
-#![allow(clippy::disallowed_types)]
 
+use std::path::Path;
 use std::sync::Arc;
 
+use anyhow::{Context, bail, ensure};
 use contract::ToolCtx;
 use serde_json::{Value, json};
 
-fn ctx() -> ToolCtx {
-    let config = contract::config::Config::load().expect("Config::load under temp ORCA_HOME");
-    ToolCtx::new(Arc::new(config))
+fn ctx() -> anyhow::Result<ToolCtx> {
+    let config = contract::config::Config::load().context("Config::load under temp ORCA_HOME")?;
+    Ok(ToolCtx::new(Arc::new(config)))
 }
 
 async fn call(name: &str, args: Value, ctx: &ToolCtx) -> anyhow::Result<Value> {
     dispatch::dispatch(name, args, ctx).await
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn plugin_install_surface_end_to_end() {
-    let Ok(cdylib) = std::env::var("JELLYFIN_CDYLIB") else {
-        eprintln!("JELLYFIN_CDYLIB unset — skipping plugin.* install-surface proof");
-        return;
-    };
+fn at<'a>(value: &'a Value, pointer: &str) -> &'a Value {
+    value.pointer(pointer).unwrap_or(&Value::Null)
+}
 
-    // Isolated state dir: Config::load + the install dir both resolve under it.
-    let tmp = tempfile::tempdir().expect("tempdir");
-    // SAFETY: single-threaded test setup before any concurrent access.
-    unsafe {
-        std::env::set_var("ORCA_HOME", tmp.path());
-        std::env::set_var("HOME", tmp.path());
-    }
-    let ctx = ctx();
-
-    // Wire the cdylib fallback exactly as the daemon does, so plugin tools are
-    // invocable through `dispatch::dispatch`.
-    dispatch::set_dynamic_dispatch(
-        Box::new(plugin_loader::invoke_plugin),
-        Box::new(plugin_loader::loaded_tool_defs),
-    );
-
-    // ── Proof (i): catalog lists jellyfin ────────────────────────────────────
-    let listed = call("plugin.list", json!({}), &ctx)
-        .await
-        .expect("plugin.list");
-    let plugins = listed["plugins"].as_array().expect("plugins array");
-    let jellyfin = plugins
+async fn listed_plugin(name: &str, ctx: &ToolCtx) -> anyhow::Result<Value> {
+    let listed = call("plugin.list", json!({}), ctx).await?;
+    at(&listed, "/plugins")
+        .as_array()
+        .context("plugins array")?
         .iter()
-        .find(|p| p["name"] == "jellyfin")
-        .expect("jellyfin must be in the catalog");
-    assert_eq!(jellyfin["catalog"]["targetSoftware"], "jellyfin");
-    assert_eq!(jellyfin["catalog"]["status"], "available");
-    // Not installed yet.
-    assert_eq!(jellyfin["status"], "notInstalled");
+        .find(|p| *at(p, "/name") == name)
+        .cloned()
+        .with_context(|| format!("{name} must be in the catalog"))
+}
 
-    // ── Proof (iii): a bogus file is REFUSED and NOT installed ────────────────
-    // (Run before the real install so a refused load can't poison the registry.)
-    let bogus = tmp.path().join("libbogus.dylib");
-    std::fs::write(&bogus, b"not a real cdylib, just bytes").unwrap();
-    let refused = call(
-        "plugin.install",
-        json!({ "file": bogus.to_str().unwrap() }),
-        &ctx,
-    )
-    .await;
-    let err = refused.expect_err("a non-cdylib must be refused");
+async fn the_catalog_lists_jellyfin_as_not_installed(ctx: &ToolCtx) -> anyhow::Result<()> {
+    let jellyfin = listed_plugin("jellyfin", ctx).await?;
+    ensure!(*at(&jellyfin, "/catalog/targetSoftware") == "jellyfin");
+    ensure!(*at(&jellyfin, "/catalog/status") == "available");
+    ensure!(*at(&jellyfin, "/status") == "notInstalled");
+    Ok(())
+}
+
+async fn a_bogus_file_is_refused_and_not_installed(
+    home: &Path,
+    ctx: &ToolCtx,
+) -> anyhow::Result<()> {
+    let bogus = home.join("libbogus.dylib");
+    std::fs::write(&bogus, b"not a real cdylib, just bytes")?;
+    let file = bogus.to_str().context("utf-8 temp path")?;
+    let Err(err) = call("plugin.install", json!({ "file": file }), ctx).await else {
+        bail!("a non-cdylib must be refused");
+    };
     let msg = format!("{err:#}");
-    eprintln!("refusal: {msg}");
-    assert!(
+    ensure!(
         msg.contains("compatibility gate failed") || msg.contains("ABI/layout"),
         "refusal must cite the compat gate: {msg}"
     );
-    // Nothing landed in the install dir under the canonical name.
-    let install_dir = system_plugins::plugin_manager::install_dir().unwrap();
-    assert!(
+    let install_dir = system_plugins::plugin_manager::install_dir().context("install dir")?;
+    ensure!(
         !install_dir.join("libjellyfin.dylib").exists(),
         "refused install must not have created a jellyfin artifact"
     );
+    Ok(())
+}
 
-    // ── Proof (ii): sideload passes the gate, lands, and tools are invocable ──
-    let installed = call("plugin.install", json!({ "file": cdylib }), &ctx)
+async fn a_sideload_lands_and_its_tools_are_invocable(
+    cdylib: &str,
+    ctx: &ToolCtx,
+) -> anyhow::Result<()> {
+    let installed = call("plugin.install", json!({ "file": cdylib }), ctx)
         .await
-        .expect("sideload install must pass the gate");
-    eprintln!("install result: {installed}");
-    assert_eq!(installed["software"], "jellyfin");
-    assert_eq!(installed["loadedLive"], true);
-    let landed = installed["installedPath"].as_str().unwrap();
-    assert!(
-        std::path::Path::new(landed).is_file(),
+        .context("sideload install must pass the gate")?;
+    ensure!(*at(&installed, "/software") == "jellyfin");
+    ensure!(*at(&installed, "/loadedLive") == true);
+    let landed = at(&installed, "/installedPath")
+        .as_str()
+        .context("installedPath")?;
+    ensure!(
+        Path::new(landed).is_file(),
         "cdylib must be copied into the install dir: {landed}"
     );
-    assert!(landed.ends_with("libjellyfin.dylib"));
+    ensure!(landed.ends_with("libjellyfin.dylib"));
 
-    // jellyfin.* tools are now invocable through the same dispatch entrypoint.
-    // The unregistered-endpoint body returns an error — proof the FFI invoke
-    // path executed inside the loaded library and marshalled the result back.
-    let invoke = call(
+    let Err(invoke_err) = call(
         "jellyfin.transcode_health",
         json!({ "endpoint": "nope" }),
-        &ctx,
+        ctx,
     )
-    .await;
-    let invoke_err = invoke.expect_err("unregistered endpoint surfaces as error");
+    .await
+    else {
+        bail!("unregistered endpoint surfaces as error");
+    };
     let invoke_msg = format!("{invoke_err:#}");
-    eprintln!("invoke round-trip: {invoke_msg}");
-    assert!(
+    ensure!(
         invoke_msg.contains("jellyfin.transcode_health"),
         "FFI error names the tool: {invoke_msg}"
     );
 
-    // plugin.list now reports jellyfin as loaded with its version + tools.
-    let listed2 = call("plugin.list", json!({}), &ctx)
-        .await
-        .expect("plugin.list after install");
-    let jf2 = listed2["plugins"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["name"] == "jellyfin")
-        .unwrap();
-    assert_eq!(jf2["status"], "loaded");
-    assert_eq!(jf2["installedVersion"], "0.1.0");
-    assert!(
-        jf2["tools"]
+    let jf2 = listed_plugin("jellyfin", ctx).await?;
+    ensure!(*at(&jf2, "/status") == "loaded");
+    ensure!(*at(&jf2, "/installedVersion") == "0.1.0");
+    ensure!(
+        at(&jf2, "/tools")
             .as_array()
-            .unwrap()
+            .context("tools array")?
             .iter()
             .any(|t| t == "jellyfin.transcode_health")
     );
+    Ok(())
+}
 
-    // ── Proof (iv): startup scan loads an already-installed plugin ────────────
-    // Unload from the live registry (leaving the file on disk), then re-scan —
-    // exactly what a fresh daemon boot does against a populated install dir.
+fn the_startup_scan_reloads_an_installed_plugin() -> anyhow::Result<()> {
     let removed = plugin_loader::unload_plugin("jellyfin");
-    assert_eq!(removed, 1, "jellyfin should have been loaded");
-    assert!(!plugin_loader::is_loaded("jellyfin"));
-    let (loaded, failed) = system_plugins::plugin_manager::scan_and_load();
-    eprintln!("startup scan: loaded={loaded:?} failed={failed:?}");
-    assert!(
+    ensure!(removed == 1, "jellyfin should have been loaded");
+    ensure!(!plugin_loader::is_loaded("jellyfin"));
+    let (loaded, _) = system_plugins::plugin_manager::scan_and_load();
+    ensure!(
         loaded.contains(&"jellyfin".to_owned()),
         "startup scan must reload the installed plugin"
     );
-    assert!(plugin_loader::is_loaded("jellyfin"));
+    ensure!(plugin_loader::is_loaded("jellyfin"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_install_surface_end_to_end() -> anyhow::Result<()> {
+    let Some(cdylib) = utils::env::var("JELLYFIN_CDYLIB") else {
+        eprintln!("JELLYFIN_CDYLIB unset — skipping plugin.* install-surface proof");
+        return Ok(());
+    };
+    let tmp = tempfile::tempdir()?;
+    system::test_env::set("ORCA_HOME", tmp.path());
+    system::test_env::set("HOME", tmp.path());
+    let ctx = ctx()?;
+    dispatch::set_dynamic_dispatch(
+        Box::new(plugin_loader::invoke_plugin),
+        Box::new(plugin_loader::loaded_tool_defs),
+    );
+    the_catalog_lists_jellyfin_as_not_installed(&ctx).await?;
+    a_bogus_file_is_refused_and_not_installed(tmp.path(), &ctx).await?;
+    a_sideload_lands_and_its_tools_are_invocable(&cdylib, &ctx).await?;
+    the_startup_scan_reloads_an_installed_plugin()
 }

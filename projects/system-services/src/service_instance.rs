@@ -78,7 +78,7 @@ pub fn instances_of(provider: &str) -> Result<Vec<EndpointRow>> {
         .collect())
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceView {
     pub id: String,
@@ -118,6 +118,7 @@ fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ServiceInstanceListArgs {
     #[arg(long)]
     #[orca(description = "Max instances to return this page (clamped to [1, 200]; default 50).")]
@@ -129,7 +130,7 @@ pub struct ServiceInstanceListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServiceInstanceListOutput {
     pub endpoints: Vec<ServiceInstanceView>,
@@ -144,7 +145,7 @@ pub struct ServiceInstanceListOutput {
     verb = "list",
     description = "List registered service instances with their typed endpoints."
 )]
-async fn service_instance_list(
+fn service_instance_list(
     args: ServiceInstanceListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<ServiceInstanceListOutput> {
@@ -161,7 +162,7 @@ async fn service_instance_list(
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceDetailArgs {
     #[arg(long)]
@@ -170,7 +171,7 @@ pub struct ServiceInstanceDetailArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceDetailOutput {
     pub endpoint: ServiceInstanceView,
@@ -181,25 +182,20 @@ pub struct ServiceInstanceDetailOutput {
     verb = "detail",
     description = "Show one service instance with its typed endpoints."
 )]
-async fn service_instance_detail(
+fn service_instance_detail(
     args: ServiceInstanceDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<ServiceInstanceDetailOutput> {
+    let ServiceInstanceDetailArgs { name } = args;
     let conn = db::open_default()?;
-    let key = args.name.trim();
+    let key = name.trim();
     let endpoint = views(&conn)?
         .into_iter()
         .find(|v| v.id == key || v.name == key)
-        .ok_or_else(|| {
-            plugin_toolkit::runtime::missing_row_error("service.instance", &args.name)
-        })?;
+        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("service.instance", &name))?;
     Ok(ServiceInstanceDetailOutput { endpoint })
 }
 
-/// Tombstones the endpoints of the instance `key` (its id or
-/// `<provider>/<instance>` name), then hard-deletes the instance row. Endpoints
-/// go first so a failure between the two leaves an instance without endpoints
-/// rather than endpoints without an instance.
 pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
     let Some((id, name)) = endpoint_db::find_key(key.trim())? else {
         return Ok(false);
@@ -208,7 +204,7 @@ pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
     endpoint_db::remove(&name)
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceDeleteArgs {
     #[arg(long)]
@@ -217,7 +213,7 @@ pub struct ServiceInstanceDeleteArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceDeleteOutput {
     pub name: String,
@@ -242,6 +238,7 @@ async fn service_instance_delete(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct ServiceInstanceAuditArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, PartialEq, Eq)]
@@ -274,7 +271,7 @@ fn loopback_fix(instance: &str, host: &str) -> Option<String> {
     ))
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceAuditOutput {
     pub loopback_upstreams: Vec<LoopbackUpstream>,
@@ -314,7 +311,7 @@ fn loopback_upstreams(views: &[ServiceInstanceView]) -> Vec<LoopbackUpstream> {
     role = "any",
     description = "Report the routes of orca-deployed service instances that point at loopback. Read-only: it changes no route and no workload."
 )]
-async fn service_instance_audit(
+fn service_instance_audit(
     _args: ServiceInstanceAuditArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<ServiceInstanceAuditOutput> {

@@ -1,12 +1,3 @@
-//! Human-readable labels for the canonical system_type, capability, and
-//! address-kind tags. Server-owned so every surface (UI, CLI, REST, MCP)
-//! renders identical text without re-implementing the switch per client.
-//!
-//! Pure functions over `&str`. Unknown tags fall back to the input — the
-//! UI then renders whatever the host advertised, which is the right
-//! behaviour for forward-compat (a peer on a newer release can introduce
-//! a new tag and older receivers still display it readably).
-
 /// Human label for a canonical `system_type` tag.
 #[must_use]
 pub fn system_type_label(t: &str) -> String {

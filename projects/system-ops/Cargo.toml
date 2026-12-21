@@ -28,6 +28,7 @@ secrets = { workspace = true }
 notifications = { workspace = true, default-features = true }
 url = { workspace = true }
 anyhow = { workspace = true }
+num-traits = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

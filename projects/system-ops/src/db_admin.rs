@@ -27,7 +27,7 @@ fn run_migrate(
 
 // ── Shared outputs ──────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct DbStatusReport {
     #[schemars(
         description = "Highest applied migration version (YYYYMMDDHHMMSS timestamp, or 0 if only the apply_schema baseline has run)."
@@ -39,7 +39,7 @@ pub struct DbStatusReport {
     pub pending: u32,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct DbMigrateReport {
     pub before: i64,
     pub after: i64,
@@ -64,6 +64,7 @@ pub enum DbDetailView {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct DbDetailArgs {
     #[arg(long, value_enum, default_value = "summary")]
     #[serde(default)]
@@ -71,7 +72,7 @@ pub struct DbDetailArgs {
     pub view: DbDetailView,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "`db.detail` payload — one variant per `view`.")]
 pub enum DbDetailOutput {
@@ -84,12 +85,12 @@ pub enum DbDetailOutput {
     verb = "detail",
     description = "Read-only DB detail. `view=summary` shows the current schema version and pending-migration count; `view=stats` returns per-table storage cost (bytes + row count) from the SQLite `dbstat` virtual table — use it to find which table drives db file growth."
 )]
-async fn db_detail(args: DbDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbDetailOutput> {
+fn db_detail(args: DbDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbDetailOutput> {
     let conn = db::open_default()?;
     match args.view {
         DbDetailView::Summary => {
             let current = db::schema_version(&conn)?;
-            let total = db::migration_count() as u32;
+            let total = u32::try_from(db::migration_count())?;
             let applied = db::applied_count(&conn)?;
             Ok(DbDetailOutput::Summary(DbStatusReport {
                 current,
@@ -133,7 +134,7 @@ pub enum DbUpdateAction {
     Compact,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DbUpdateArgs {
     #[arg(long, value_enum)]
@@ -174,7 +175,7 @@ const fn default_compact_pages() -> u32 {
     4096
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "`db.update` payload — one variant per `action`.")]
 pub enum DbUpdateOutput {
@@ -188,8 +189,15 @@ pub enum DbUpdateOutput {
     verb = "update",
     description = "[MUTATES STATE] Drive DB maintenance. `action`:\n- `migrate`: apply all pending migrations.\n- `up`: apply the next pending migration (one step).\n- `down`: revert the most recently applied migration (one step).\n- `sweep`: delete rows older than `days` from `table` (FTS5 mirrors cascade;\n  run `compact` afterwards to reclaim disk).\n- `compact`: reclaim disk space — full `VACUUM` (default) or `incremental`."
 )]
-async fn db_update(args: DbUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbUpdateOutput> {
-    match args.action {
+fn db_update(args: DbUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbUpdateOutput> {
+    let DbUpdateArgs {
+        action,
+        table,
+        days,
+        incremental,
+        pages,
+    } = args;
+    match action {
         DbUpdateAction::Migrate => Ok(DbUpdateOutput::Migrate(run_migrate(
             db::MigrateDirection::Up,
             usize::MAX,
@@ -205,37 +213,34 @@ async fn db_update(args: DbUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
             1,
             "down",
         )?)),
-        DbUpdateAction::Sweep => Ok(DbUpdateOutput::Sweep(db_sweep(args)?)),
-        DbUpdateAction::Compact => Ok(DbUpdateOutput::Compact(db_compact(args)?)),
+        DbUpdateAction::Sweep => Ok(DbUpdateOutput::Sweep(db_sweep(table.as_deref(), days)?)),
+        DbUpdateAction::Compact => Ok(DbUpdateOutput::Compact(db_compact(incremental, pages)?)),
     }
 }
 
-fn db_sweep(args: DbUpdateArgs) -> anyhow::Result<DbSweepReport> {
-    let table = args
-        .table
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("`table` is required for action=sweep"))?;
+fn db_sweep(table: Option<&str>, days: u32) -> anyhow::Result<DbSweepReport> {
+    let table = table.ok_or_else(|| anyhow::anyhow!("`table` is required for action=sweep"))?;
     let conn = db::open_default()?;
     let rows_removed = match table {
-        "session_events" => db::maintenance::sweep_session_events(&conn, args.days)?,
+        "session_events" => db::maintenance::sweep_session_events(&conn, days)?,
         other => anyhow::bail!("unknown sweep table '{other}' (supported: session_events)"),
     };
     Ok(DbSweepReport {
         table: table.to_owned(),
-        days: args.days,
+        days,
         rows_removed,
     })
 }
 
-fn db_compact(args: DbUpdateArgs) -> anyhow::Result<DbCompactReport> {
+fn db_compact(incremental: bool, pages: u32) -> anyhow::Result<DbCompactReport> {
     let conn = db::open_default()?;
     let bytes_before: i64 = conn.query_row(
         "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
         [],
         |r| r.get(0),
     )?;
-    let mode = if args.incremental {
-        db::maintenance::incremental_vacuum(&conn, args.pages)?;
+    let mode = if incremental {
+        db::maintenance::incremental_vacuum(&conn, pages)?;
         "incremental".to_owned()
     } else {
         db::maintenance::vacuum(&conn)?;
@@ -315,7 +320,7 @@ mod tests {
             app_dir: dir.clone(),
             memory_root: dir.clone(),
             db_path: dir.join("db-admin-test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
@@ -332,10 +337,6 @@ mod tests {
     #[tokio::test]
     async fn db_sweep_requires_table() {
         let ctx = empty_ctx();
-        assert!(
-            db_update(update_args(DbUpdateAction::Sweep), &ctx)
-                .await
-                .is_err()
-        );
+        assert!(db_update(update_args(DbUpdateAction::Sweep), &ctx).is_err());
     }
 }

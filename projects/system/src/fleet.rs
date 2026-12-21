@@ -99,22 +99,26 @@ pub struct FleetUpdateOutput {
     pub run_record: Option<String>,
 }
 
-/// What an operator asked a fleet roll to do. A struct rather than a widening
-/// argument list so adding a knob does not churn every implementor of
-/// [`FleetUpdateHook`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FleetLock {
+    #[default]
+    Respect,
+    Break,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FleetUpdateScope {
+    #[default]
+    DaemonsAndPlugins,
+    DaemonsOnly,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FleetUpdateRequest {
-    /// Apply. Without it the fan-out only probes (and takes no fleet lock:
-    /// a read-only probe is not a roll and must never block one).
     pub execute: bool,
-    /// Resolve plugins to their newest prerelease rather than newest stable.
     pub prerelease: bool,
-    /// Take the fleet lock even though another roll holds it. For a genuinely
-    /// stuck lock only — it defeats the single-flight guarantee (#616).
-    pub break_lock: bool,
-    /// Skip the plugin phase: daemon versions only. Makes the commonest
-    /// question of this verb cheap (#626).
-    pub daemons_only: bool,
+    pub lock: FleetLock,
+    pub scope: FleetUpdateScope,
 }
 
 /// Hook the server registers at startup so a fleet-wide `system.update` can

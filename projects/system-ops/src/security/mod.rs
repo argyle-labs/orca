@@ -81,7 +81,7 @@ fn require_verified_dispatch() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityScanArgs {
     #[arg(long)]
@@ -119,6 +119,7 @@ async fn security_scan(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct SecurityFindingsListArgs {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,7 +147,7 @@ pub struct SecurityFindingsListArgs {
     remote_admin = true,
     description = "Security findings recorded on this system, open by default, highest severity first."
 )]
-async fn security_findings_list(
+fn security_findings_list(
     args: SecurityFindingsListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Page<Finding>> {
@@ -163,7 +164,7 @@ async fn security_findings_list(
     store::FindingsStore::load(&store::store_path()?)?.list(&query)
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityFindingsDetailArgs {
     #[arg(long)]
@@ -183,7 +184,7 @@ pub struct SecurityFindingsDetailArgs {
     role = "admin",
     description = "One security finding by unit, scanner, CVE/check id and package."
 )]
-async fn security_findings_detail(
+fn security_findings_detail(
     args: SecurityFindingsDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Finding> {
@@ -279,7 +280,7 @@ mod tests {
             app_dir: dir.path().to_path_buf(),
             memory_root: dir.path().to_path_buf(),
             db_path: dir.path().join("t.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }));
         let plan = dispatch::dispatch(
             "security.scan",

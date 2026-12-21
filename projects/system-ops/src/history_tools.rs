@@ -15,6 +15,7 @@ use system::system_info_types::SystemHistoryPoint;
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct SystemHistoryArgs {
     #[arg(long)]
     #[orca(description = "Max samples to return (clamped to [1, 5000]; default 200).")]
@@ -31,7 +32,7 @@ pub struct SystemHistoryArgs {
     pub since: Option<i64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemHistoryOutput {
     #[schemars(description = "Samples, newest-first.")]
@@ -48,7 +49,7 @@ pub struct SystemHistoryOutput {
     verb = "history",
     description = "Read a cursor-paginated window of the host's `system` metric history."
 )]
-async fn system_history(
+fn system_history(
     args: SystemHistoryArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SystemHistoryOutput> {

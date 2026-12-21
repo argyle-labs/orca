@@ -14,6 +14,7 @@ use derive_tool::orca_tool;
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct SystemCertsListArgs {}
 
 #[orca_tool(
@@ -21,7 +22,7 @@ pub struct SystemCertsListArgs {}
     verb = "list",
     description = "Mesh cert inventory + trust/secrets status for the host this runs on. Pure filesystem read of the PKI dir, plus the DB-backed `secure` flag layered on top."
 )]
-async fn system_certs_list(
+fn system_certs_list(
     _args: SystemCertsListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<utils::pki::MeshCertStatus> {

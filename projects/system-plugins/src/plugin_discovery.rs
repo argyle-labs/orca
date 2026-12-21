@@ -178,14 +178,14 @@ pub fn dedupe_entries(entries: Vec<CatalogEntry>) -> Vec<CatalogEntry> {
             if claimants.len() == 1 {
                 return claimants.pop();
             }
-            let repos: Vec<&str> = claimants.iter().map(|e| e.repo_url.as_str()).collect();
-            if let Some(i) = claimants.iter().position(owns_name) {
-                tracing::warn!(plugin = %name, kept = %claimants[i].repo_url, claimants = ?repos, "plugin name published by more than one repo");
-                Some(claimants.swap_remove(i))
-            } else {
+            let repos: Vec<String> = claimants.iter().map(|e| e.repo_url.clone()).collect();
+            let Some(i) = claimants.iter().position(owns_name) else {
                 tracing::warn!(plugin = %name, claimants = ?repos, "plugin name claimed by several repos and none is named after it; dropping all");
-                None
-            }
+                return None;
+            };
+            let kept = claimants.swap_remove(i);
+            tracing::warn!(plugin = %name, kept = %kept.repo_url, claimants = ?repos, "plugin name published by more than one repo");
+            Some(kept)
         })
         .collect()
 }
@@ -213,6 +213,7 @@ async fn repo_entries(
     }
 }
 
+#[derive(Debug)]
 pub struct Discovery {
     pub entries: Vec<CatalogEntry>,
     pub complete: bool,

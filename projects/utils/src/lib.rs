@@ -7,6 +7,7 @@ pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a
 pub mod atomic;
 pub mod build_info;
 pub mod encoding;
+pub mod env;
 pub mod env_flag;
 #[cfg(feature = "xml")]
 pub use roxmltree;

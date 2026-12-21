@@ -107,6 +107,7 @@ impl From<store::Notification> for NotificationView {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct NotifyRaiseArgs {
     #[arg(long)]
     #[orca(
@@ -194,13 +195,14 @@ async fn fan_ephemeral(n: &store::Notification) {
     if let Some(url) = n.fix.as_ref().and_then(|f| f.url.clone()) {
         event = event.with_click(url);
     }
-    let _ = notifications::emit(&event).await;
+    drop(notifications::emit(&event).await);
 }
 
 // ── list ─────────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct NotifyListArgs {
     #[arg(long)]
     #[orca(
@@ -237,10 +239,7 @@ pub struct NotifyListOutput {
     verb = "list",
     description = "List dismissable notifications, newest first. Filters are ANDed."
 )]
-async fn notify_list(
-    args: NotifyListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<NotifyListOutput> {
+fn notify_list(args: NotifyListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<NotifyListOutput> {
     let filter = store::ListFilter {
         state: args.state.as_deref().map(State::parse).transpose()?,
         audience: args.audience.as_deref().map(Audience::parse).transpose()?,
@@ -263,6 +262,7 @@ async fn notify_list(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct NotifyKeyArgs {
     #[arg(long)]
     #[orca(description = "Key of the notification to act on.")]
@@ -338,7 +338,7 @@ async fn dismiss_at_source(n: &store::Notification) -> Option<SourceDismissResul
 /// Suppress a notification permanently ("ignore permanently"). Re-raises of the
 /// same key become no-ops until the row is deleted. Reached via
 /// `notify.update{action=suppress}`.
-async fn notify_suppress(args: NotifyKeyArgs) -> anyhow::Result<NotifyMutateOutput> {
+fn notify_suppress(args: &NotifyKeyArgs) -> anyhow::Result<NotifyMutateOutput> {
     let updated = store::suppress(&args.key)?;
     Ok(NotifyMutateOutput {
         notification: updated.map(Into::into),
@@ -363,6 +363,7 @@ pub enum NotifyCreateAction {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct NotifyCreateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which create action to run: `raise`, `ingest`, or `send`.")]
@@ -409,7 +410,7 @@ pub struct NotifyCreateArgs {
     pub click: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "`notify.create` payload — one variant per `action`.")]
 pub enum NotifyCreateOutput {
@@ -492,6 +493,7 @@ pub enum NotifyUpdateAction {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct NotifyUpdateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which update action to run.")]
@@ -501,7 +503,7 @@ pub struct NotifyUpdateArgs {
     pub key: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "`notify.update` payload — one variant per `action`.")]
 pub enum NotifyUpdateOutput {
@@ -536,9 +538,9 @@ async fn notify_update(
             let key = args
                 .key
                 .ok_or_else(|| anyhow::anyhow!("`key` is required for action=suppress"))?;
-            Ok(NotifyUpdateOutput::Mutate(Box::new(
-                notify_suppress(NotifyKeyArgs { key }).await?,
-            )))
+            Ok(NotifyUpdateOutput::Mutate(Box::new(notify_suppress(
+                &NotifyKeyArgs { key },
+            )?)))
         }
         NotifyUpdateAction::SyncDiagnostics => Ok(NotifyUpdateOutput::SyncDiagnostics(
             crate::notify_bridge::reconcile_diagnostics().await?,
@@ -629,7 +631,7 @@ mod tests {
             app_dir: dir.clone(),
             memory_root: dir.clone(),
             db_path: dir.join("notify-test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
@@ -997,14 +999,9 @@ mod tests {
     async fn notify_raise_user_audience_fans_through_backend() {
         let tmp = TmpDb::new();
         let path = tmp.path();
-        // A registered backend takes fan_ephemeral past its no-backend early
-        // return, exercising the event-build (body + fix click) path. Backends
-        // are process-global; nextest isolates each test in its own process,
-        // but deregister anyway to keep `cargo test` clean.
-        use std::sync::Arc;
         notifications::register_from_def(
             "test-sink".into(),
-            Arc::new(|_op: &str, _args: String, _call| {
+            std::sync::Arc::new(|_op: &str, _args: String, _call| {
                 Ok("{\"backend\":\"test-sink\",\"id\":\"m1\"}".to_owned())
             }),
         )
@@ -1057,9 +1054,7 @@ mod tests {
                 .expect("raise ok");
             }
             let ctx = empty_ctx();
-            let out = notify_list(NotifyListArgs::default(), &ctx)
-                .await
-                .expect("list ok");
+            let out = notify_list(NotifyListArgs::default(), &ctx).expect("list ok");
             assert_eq!(out.total, Some(2));
             assert_eq!(out.notifications.len(), 2);
 
@@ -1071,7 +1066,6 @@ mod tests {
                 },
                 &ctx,
             )
-            .await
             .expect("list ok");
             assert_eq!(filtered.total, Some(1));
             assert_eq!(filtered.notifications[0].key, "b");
@@ -1089,7 +1083,6 @@ mod tests {
             },
             &ctx,
         )
-        .await
         .expect_err("bad state must error");
         assert!(!err.to_string().is_empty());
     }
@@ -1148,9 +1141,7 @@ mod tests {
             })
             .await
             .expect("raise ok");
-            let out = notify_suppress(NotifyKeyArgs { key: "k2".into() })
-                .await
-                .expect("suppress ok");
+            let out = notify_suppress(&NotifyKeyArgs { key: "k2".into() }).expect("suppress ok");
             assert_eq!(out.notification.expect("row").state, "suppressed");
             assert!(out.source_dismiss.is_none());
 
@@ -1189,14 +1180,12 @@ mod tests {
             )
             .await
             .expect("create ok");
-            match out {
-                NotifyCreateOutput::Raise(v) => {
-                    assert_eq!(v.key, "ck");
-                    assert_eq!(v.state, "active");
-                    assert_eq!(v.audience, "system");
-                }
-                _ => panic!("expected Raise variant"),
-            }
+            let NotifyCreateOutput::Raise(v) = out else {
+                panic!("expected Raise variant");
+            };
+            assert_eq!(v.key, "ck");
+            assert_eq!(v.state, "active");
+            assert_eq!(v.audience, "system");
         })
         .await;
     }
@@ -1226,12 +1215,10 @@ mod tests {
             )
             .await
             .expect("update ok");
-            match out {
-                NotifyUpdateOutput::Mutate(m) => {
-                    assert_eq!(m.notification.expect("row").state, "dismissed");
-                }
-                _ => panic!("expected Mutate variant"),
-            }
+            let NotifyUpdateOutput::Mutate(m) = out else {
+                panic!("expected Mutate variant");
+            };
+            assert_eq!(m.notification.expect("row").state, "dismissed");
 
             let out = notify_update(
                 NotifyUpdateArgs {
@@ -1242,12 +1229,10 @@ mod tests {
             )
             .await
             .expect("update ok");
-            match out {
-                NotifyUpdateOutput::Mutate(m) => {
-                    assert_eq!(m.notification.expect("row").state, "suppressed");
-                }
-                _ => panic!("expected Mutate variant"),
-            }
+            let NotifyUpdateOutput::Mutate(m) = out else {
+                panic!("expected Mutate variant");
+            };
+            assert_eq!(m.notification.expect("row").state, "suppressed");
         })
         .await;
     }

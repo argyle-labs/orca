@@ -111,6 +111,13 @@ fn in_coverage(f: &ScannedFinding, coverage: &HashSet<&str>) -> bool {
         || f.file.as_deref().is_some_and(|p| coverage.contains(p))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ScanSource<'a> {
+    pub member_id: &'a str,
+    pub unit_id: &'a Id,
+    pub scanner: &'a str,
+}
+
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct FindingsStore {
     findings: Vec<Finding>,
@@ -124,13 +131,16 @@ impl FindingsStore {
 
     pub fn merge(
         &mut self,
-        member_id: &str,
-        unit_id: &Id,
-        scanner: &str,
+        source: ScanSource<'_>,
         report: ScanReport,
         now_ms: i64,
         retention: Retention,
     ) -> MergeCounts {
+        let ScanSource {
+            member_id,
+            unit_id,
+            scanner,
+        } = source;
         let mut index: BTreeMap<Key, usize> = self
             .findings
             .iter()
@@ -147,10 +157,11 @@ impl FindingsStore {
                 sf.id.clone(),
                 sf.package.clone(),
             );
-            match index.get(&k) {
-                Some(&i) if seen[i] => self.findings[i].finding = sf,
-                Some(&i) => {
-                    let f = &mut self.findings[i];
+            let existing = index.get(&k).copied();
+            let already_seen = existing.and_then(|i| seen.get(i).copied());
+            match existing.and_then(|i| self.findings.get_mut(i)) {
+                Some(f) if already_seen == Some(true) => f.finding = sf,
+                Some(f) => {
                     if f.resolved_ms.take().is_some() {
                         f.reopened_ms = Some(now_ms);
                         f.reopen_count += 1;
@@ -160,7 +171,9 @@ impl FindingsStore {
                     }
                     f.finding = sf;
                     f.last_seen_ms = now_ms;
-                    seen[i] = true;
+                    if let Some(slot) = existing.and_then(|i| seen.get_mut(i)) {
+                        *slot = true;
+                    }
                 }
                 None => {
                     index.insert(k, self.findings.len());
@@ -220,12 +233,13 @@ impl FindingsStore {
         for (k, mut times) in resolved {
             if times.len() > retention.max_resolved_per_unit {
                 times.sort_unstable_by(|a, b| b.cmp(a));
-                let edge = times[retention.max_resolved_per_unit - 1];
-                let at_edge = times[..retention.max_resolved_per_unit]
-                    .iter()
-                    .filter(|t| **t == edge)
-                    .count();
-                floor.insert(k, (edge, at_edge));
+                let kept = times
+                    .get(..retention.max_resolved_per_unit)
+                    .unwrap_or_default();
+                if let Some(&edge) = kept.last() {
+                    let at_edge = kept.iter().filter(|t| **t == edge).count();
+                    floor.insert(k, (edge, at_edge));
+                }
             }
         }
         if floor.is_empty() {
@@ -320,9 +334,7 @@ fn lock_path(path: &Path) -> PathBuf {
 
 pub fn record(
     path: &Path,
-    member_id: &str,
-    unit_id: &Id,
-    scanner: &str,
+    source: ScanSource<'_>,
     report: ScanReport,
     retention: Retention,
 ) -> Result<MergeCounts> {
@@ -343,9 +355,7 @@ pub fn record(
         .with_context(|| format!("lock findings store {}", path.display()))?;
     let mut store = FindingsStore::load(path)?;
     let counts = store.merge(
-        member_id,
-        unit_id,
-        scanner,
+        source,
         report,
         utils::time::now_millis_since_epoch(),
         retention,
@@ -396,7 +406,16 @@ pub async fn scan_into(
                     name.clone(),
                 );
                 tokio::task::spawn_blocking(move || {
-                    record(&path, &member_id, &unit_id, &name, report, retention)
+                    record(
+                        &path,
+                        ScanSource {
+                            member_id: &member_id,
+                            unit_id: &unit_id,
+                            scanner: &name,
+                        },
+                        report,
+                        retention,
+                    )
                 })
                 .await
                 .unwrap_or_else(|e| Err(anyhow!("record task failed: {e}")))
@@ -467,7 +486,15 @@ mod tests {
         r: ScanReport,
         now: i64,
     ) -> MergeCounts {
-        s.merge(M, &u(unit), scanner, r, now, Retention::default())
+        s.merge(source(M, &u(unit), scanner), r, now, Retention::default())
+    }
+
+    fn source<'a>(member_id: &'a str, unit_id: &'a Id, scanner: &'a str) -> ScanSource<'a> {
+        ScanSource {
+            member_id,
+            unit_id,
+            scanner,
+        }
     }
 
     fn temp_store() -> (tempfile::TempDir, PathBuf) {
@@ -574,9 +601,7 @@ mod tests {
             1,
         );
         s.merge(
-            "member-b",
-            &u(1),
-            "trivy",
+            source("member-b", &u(1), "trivy"),
             report(vec![sf("CVE-1", Some("a"), Severity::Low)], false),
             1,
             Retention::default(),
@@ -720,17 +745,27 @@ mod tests {
         let all: Vec<_> = (0..4)
             .map(|i| sf(&format!("CVE-{i}"), None, Severity::Low))
             .collect();
-        s.merge(M, &u(1), "trivy", report(all, true), 0, retention);
+        s.merge(source(M, &u(1), "trivy"), report(all, true), 0, retention);
         for (i, now) in [(0, 10), (1, 20), (2, 30), (3, 40)] {
             let keep: Vec<_> = (i + 1..4)
                 .map(|j| sf(&format!("CVE-{j}"), None, Severity::Low))
                 .collect();
-            s.merge(M, &u(1), "trivy", report(keep, true), now, retention);
+            s.merge(
+                source(M, &u(1), "trivy"),
+                report(keep, true),
+                now,
+                retention,
+            );
         }
         let ids: HashSet<_> = s.findings().iter().map(|f| f.finding.id.clone()).collect();
         assert_eq!(ids, HashSet::from(["CVE-2".to_owned(), "CVE-3".to_owned()]));
 
-        s.merge(M, &u(1), "trivy", report(vec![], false), 200, retention);
+        s.merge(
+            source(M, &u(1), "trivy"),
+            report(vec![], false),
+            200,
+            retention,
+        );
         assert!(s.findings().is_empty());
     }
 
@@ -799,9 +834,7 @@ mod tests {
         assert!(FindingsStore::load(&path).unwrap().findings().is_empty());
         record(
             &path,
-            M,
-            &u(1),
-            "trivy",
+            source(M, &u(1), "trivy"),
             report(vec![sf("CVE-1", Some("a"), Severity::High)], true),
             Retention::default(),
         )
@@ -820,9 +853,7 @@ mod tests {
                 std::thread::spawn(move || {
                     record(
                         &path,
-                        M,
-                        &u(i),
-                        "trivy",
+                        source(M, &u(i), "trivy"),
                         report(vec![sf("CVE-1", None, Severity::High)], true),
                         Retention::default(),
                     )
@@ -842,9 +873,7 @@ mod tests {
         let (_dir, path) = temp_store();
         record(
             &path,
-            M,
-            &u(1),
-            "trivy",
+            source(M, &u(1), "trivy"),
             report(vec![], true),
             Retention::default(),
         )

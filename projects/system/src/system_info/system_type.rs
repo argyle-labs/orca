@@ -29,6 +29,7 @@ pub trait HostFs {
     fn which(&self, name: &str) -> bool;
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct RealHostFs;
 
 impl HostFs for RealHostFs {
@@ -42,7 +43,7 @@ impl HostFs for RealHostFs {
         sysinfo::System::long_os_version().filter(|s| !s.is_empty())
     }
     fn which(&self, name: &str) -> bool {
-        let Some(path) = std::env::var_os("PATH") else {
+        let Some(path) = utils::env::var_os("PATH") else {
             return false;
         };
         std::env::split_paths(&path).any(|dir| dir.join(name).is_file())
@@ -138,11 +139,6 @@ pub fn detect<F: HostFs>(fs: &F) -> String {
     tag::LINUX.to_owned()
 }
 
-/// Expected capability profile for a system type. Used by the UI to compute
-/// anomaly badges: anything in `expected \ detected` is rendered as a
-/// `missing: <cap>` badge, anything in `detected \ expected` as
-/// `unexpected: <cap>`. Returns an empty slice for unknown tags so callers
-/// can blindly diff without a special case.
 #[must_use]
 pub fn expected_capabilities(system_type: &str) -> &'static [&'static str] {
     match system_type {
@@ -150,15 +146,6 @@ pub fn expected_capabilities(system_type: &str) -> &'static [&'static str] {
         tag::PROXMOX_VE => &[cap::VM_HOST, cap::LXC_HOST, cap::CLUSTER_MEMBER],
         tag::PROXMOX_BACKUP_SERVER => &[cap::BACKUP_TARGET],
         tag::MACOS => &[cap::LAUNCHD_SERVICES],
-        // Generic linux distros have no required capabilities — anything
-        // detected is just "this box happens to run X" rather than "should
-        // run X by definition of its role".
-        tag::DEBIAN
-        | tag::ALPINE
-        | tag::NIXOS
-        | tag::TRUENAS_SCALE
-        | tag::TRUENAS_CORE
-        | tag::LINUX => &[],
         _ => &[],
     }
 }
@@ -547,10 +534,7 @@ mod tests {
         // process PATH here can't race sibling tests.
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("orca-fake-bin"), b"").expect("write fake bin");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("PATH", dir.path());
-        }
+        crate::test_env::set("PATH", dir.path());
         let real = RealHostFs;
         assert!(real.which("orca-fake-bin"));
     }
@@ -570,8 +554,7 @@ mod tests {
 
     #[test]
     fn real_host_fs_os_long_is_some_or_none() {
-        // Field is allowed to be None; calling shouldn't panic.
         let real = RealHostFs;
-        let _ = real.os_long();
+        drop(real.os_long());
     }
 }

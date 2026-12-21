@@ -1,20 +1,5 @@
-//! Chart-ready typed point series for the host detail page — folded into
-//! `system.detail` as its optional `charts` section.
-//!
-//! Slice S5 moved chart-segmentation math off the client. The host detail
-//! page used to read raw `SystemHistoryPoint`s and run
-//! `chartSegments`/`xAxisLabels`/`relTime` in TypeScript to produce SVG paths.
-//! This module returns pre-scaled `(x,y)` points plus gap indices, so the
-//! SvelteKit UI and native iOS/Android clients all render the same data with
-//! their own primitives (5 lines of `M x y L x y` per segment).
-//!
-//! `system.detail` still returns the raw history for CLI / automation callers;
-//! when the caller passes `chartWidth`/`chartHeight` it *additionally* fills
-//! this projected `charts` section. The server scales `(timestamp, value)`
-//! into the client's SVG-space so the wire format is render-ready; native
-//! clients pass their own dimensions.
-
 use crate::system_info_types::SystemHistoryPoint;
+use num_traits::ToPrimitive;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +14,7 @@ pub(crate) const DEFAULT_POINTS: usize = 720;
 /// had when samples were sparse.
 const GAP_THRESHOLD_SECS: i64 = 8;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive(Copy, Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ChartPoint {
     pub x: f32,
     pub y: f32,
@@ -104,9 +89,7 @@ pub(crate) fn build_view(
     let mem_pairs: Vec<(i64, f32)> = history
         .iter()
         .filter_map(|p| match (p.mem_used_mb, p.mem_total_mb) {
-            (Some(used), Some(total)) if total > 0 => {
-                Some((p.ts, (used as f32 / total as f32) * 100.0))
-            }
+            (Some(used), Some(total)) if total > 0 => Some((p.ts, percent(used, total)?)),
             _ => None,
         })
         .collect();
@@ -137,7 +120,7 @@ pub(crate) fn build_view(
                     p.gpus.iter().find(|g| g.name == name).and_then(|g| {
                         match (g.vram_used_mb, g.vram_total_mb) {
                             (Some(used), Some(total)) if total > 0 => {
-                                Some((p.ts, (used as f32 / total as f32) * 100.0))
+                                Some((p.ts, percent(used, total)?))
                             }
                             _ => None,
                         }
@@ -162,6 +145,10 @@ pub(crate) fn build_view(
     }
 }
 
+fn percent(used: u64, total: u64) -> Option<f32> {
+    Some((used.to_f32()? / total.to_f32()?) * 100.0)
+}
+
 const fn empty_series() -> ChartSeries {
     ChartSeries {
         points: Vec::new(),
@@ -184,15 +171,14 @@ fn series_from_pairs(
     height: u32,
     vmax_floor: f32,
 ) -> ChartSeries {
-    if pairs.is_empty() {
+    let (Some(&(first_ts, _)), Some(&(last_ts, _)), Some(w), Some(h)) =
+        (pairs.first(), pairs.last(), width.to_f32(), height.to_f32())
+    else {
         return empty_series();
-    }
-    let w = width as f32;
-    let h = height as f32;
-
-    let earliest = history.first().map_or(pairs[0].0, |p| p.ts);
-    let latest = history.last().map_or(pairs[pairs.len() - 1].0, |p| p.ts);
-    let span = (latest - earliest).max(1) as f32;
+    };
+    let earliest = history.first().map_or(first_ts, |p| p.ts);
+    let latest = history.last().map_or(last_ts, |p| p.ts);
+    let span = (latest - earliest).max(1).to_f32().unwrap_or(1.0);
 
     let mut vmax: f32 = vmax_floor;
     for (_, v) in pairs {
@@ -207,7 +193,7 @@ fn series_from_pairs(
             let x = if pairs.len() == 1 {
                 w
             } else {
-                ((*ts - earliest) as f32 / span) * w
+                ((*ts - earliest).to_f32().unwrap_or_default() / span) * w
             };
             let clamped = v.clamp(0.0, vmax);
             let y = (clamped / vmax).mul_add(-h, h);
@@ -215,12 +201,12 @@ fn series_from_pairs(
         })
         .collect();
 
-    let mut gaps: Vec<usize> = Vec::new();
-    for i in 1..pairs.len() {
-        if pairs[i].0 - pairs[i - 1].0 > GAP_THRESHOLD_SECS {
-            gaps.push(i);
-        }
-    }
+    let gaps: Vec<usize> = pairs
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| matches!(w, [(a, _), (b, _)] if b - a > GAP_THRESHOLD_SECS))
+        .map(|(i, _)| i + 1)
+        .collect();
 
     let x_axis_labels = x_axis_labels(history);
     let last_value = pairs.last().map(|(_, v)| *v);
@@ -238,12 +224,16 @@ fn series_from_pairs(
 /// against the latest sample in `history`. Matches the old TS `relTime`
 /// + `xAxisLabels` pair.
 fn x_axis_labels(history: &[SystemHistoryPoint]) -> Vec<String> {
+    let (Some(first), Some(mid), Some(now)) = (
+        history.first().map(|p| p.ts),
+        history.get(history.len() / 2).map(|p| p.ts),
+        history.last().map(|p| p.ts),
+    ) else {
+        return Vec::new();
+    };
     if history.len() < 2 {
         return Vec::new();
     }
-    let now = history[history.len() - 1].ts;
-    let first = history[0].ts;
-    let mid = history[history.len() / 2].ts;
     vec![rel_time(first, now), rel_time(mid, now), "now".to_owned()]
 }
 
@@ -256,9 +246,9 @@ fn rel_time(target_ts: i64, now_ts: i64) -> String {
         return format!("-{dt}s");
     }
     if dt < 3600 {
-        return format!("-{}m", (dt as f32 / 60.0).round() as i64);
+        return format!("-{}m", (dt + 30) / 60);
     }
-    format!("-{:.1}h", dt as f32 / 3600.0)
+    format!("-{:.1}h", dt.to_f32().unwrap_or_default() / 3600.0)
 }
 
 #[cfg(test)]

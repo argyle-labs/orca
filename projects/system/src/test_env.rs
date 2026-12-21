@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 #[derive(Debug)]
 pub struct EnvSnapshot(Vec<(OsString, OsString)>);
@@ -10,16 +10,13 @@ pub fn snapshot() -> EnvSnapshot {
 
 impl Drop for EnvSnapshot {
     fn drop(&mut self) {
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            for (k, _) in std::env::vars_os() {
-                if !self.0.iter().any(|(sk, _)| *sk == k) {
-                    std::env::remove_var(k);
-                }
+        for (k, _) in std::env::vars_os() {
+            if !self.0.iter().any(|(sk, _)| *sk == k) {
+                remove(k);
             }
-            for (k, v) in &self.0 {
-                std::env::set_var(k, v);
-            }
+        }
+        for (k, v) in &self.0 {
+            set(k, v);
         }
     }
 }
@@ -40,4 +37,12 @@ pub fn pin_home(dir: &std::path::Path) -> EnvSnapshot {
     target.extend(pinned);
     drop(EnvSnapshot(target));
     restore
+}
+
+pub fn set(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
+    unsafe { std::env::set_var(key, value) }
+}
+
+pub fn remove(key: impl AsRef<OsStr>) {
+    unsafe { std::env::remove_var(key) }
 }

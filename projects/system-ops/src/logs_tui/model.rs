@@ -51,10 +51,7 @@ impl Record {
             }
             // Strings unquoted; everything else compact JSON. A nested span
             // object is more useful rendered than elided.
-            let rendered = match v {
-                serde_json::Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
+            let rendered = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
             fields.insert(k.clone(), rendered);
         }
         Self {
@@ -71,11 +68,15 @@ impl Record {
     /// Falls back to whatever is there when it does not look like RFC3339.
     #[must_use]
     pub fn short_time(&self) -> &str {
-        match &self.timestamp {
-            Some(t) if t.len() >= 19 && t.as_bytes()[10] == b'T' => &t[11..19],
-            Some(t) => t,
-            None => "",
+        let Some(t) = &self.timestamp else {
+            return "";
+        };
+        if t.as_bytes().get(10) == Some(&b'T')
+            && let Some(hms) = t.get(11..19)
+        {
+            return hms;
         }
+        t
     }
 }
 
@@ -179,9 +180,6 @@ pub fn visible(records: &[Record], f: &Filters) -> Vec<usize> {
         .collect()
 }
 
-/// Every target seen, with its line count — the menu the `t` panel renders.
-/// Sorted by count descending so the noisy targets an operator wants to mute
-/// are at the top, where they can be reached without scrolling.
 #[must_use]
 pub fn targets_by_volume(records: &[Record]) -> Vec<(String, usize)> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();

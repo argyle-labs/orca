@@ -42,7 +42,6 @@ pub async fn ask_owner<T: contract::OrcaToolDef>(
     ctx: &contract::ToolCtx,
 ) -> Option<T::Output> {
     let svc = ctx.service::<Arc<dyn contract::RemoteExec>>().ok()?;
-    #[allow(clippy::disallowed_types)]
     let args = serde_json::to_value(&args).ok()?;
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(OWNER_READ_TIMEOUT_SECS),
@@ -57,7 +56,6 @@ pub async fn ask_owner<T: contract::OrcaToolDef>(
     .await
     .ok()?
     .ok()?;
-    #[allow(clippy::disallowed_types)]
     serde_json::from_value(result).ok()
 }
 
@@ -112,7 +110,6 @@ pub async fn tell_owner<T: contract::OrcaToolDef>(
     let svc = ctx
         .service::<Arc<dyn contract::RemoteExec>>()
         .map_err(|e| NotDone::NotAttempted(format!("no mesh transport on this call: {e}")))?;
-    #[allow(clippy::disallowed_types)]
     let args = serde_json::to_value(&args)
         .map_err(|e| NotDone::NotAttempted(format!("could not encode args: {e}")))?;
     let sent = tokio::time::timeout(
@@ -144,7 +141,6 @@ pub async fn tell_owner<T: contract::OrcaToolDef>(
         }
         Ok(Ok(v)) => v,
     };
-    #[allow(clippy::disallowed_types)]
     serde_json::from_value(value).map_err(|e| {
         NotDone::OutcomeUnknown(format!(
             "`{}` on `{owner}` answered with something undecodable: {e}",

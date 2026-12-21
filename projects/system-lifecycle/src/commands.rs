@@ -667,8 +667,16 @@ async fn system_update(
                     // only opt-in to a preview.
                     execute: !ctx.dry_run(),
                     prerelease: args.prerelease,
-                    break_lock: args.break_lock,
-                    daemons_only: args.daemons_only,
+                    lock: if args.break_lock {
+                        system::fleet::FleetLock::Break
+                    } else {
+                        system::fleet::FleetLock::Respect
+                    },
+                    scope: if args.daemons_only {
+                        system::fleet::FleetUpdateScope::DaemonsOnly
+                    } else {
+                        system::fleet::FleetUpdateScope::DaemonsAndPlugins
+                    },
                 },
                 ctx,
             )

@@ -14,6 +14,7 @@ pub mod metrics;
 pub mod system_type;
 
 use crate::system_info_types::{GpuInfo, NetIfaceDto, SystemInfoReport};
+use num_traits::ToPrimitive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -27,11 +28,6 @@ use sysinfo::{Disks, Networks, Pid, ProcessRefreshKind, RefreshKind, System};
 /// runs on its own cadence — see `server::host_status_writer`.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Topology-claim refresh interval. Claims involve remote proxmox API
-/// fan-out (one call per guest) so they can't run at REFRESH_INTERVAL —
-/// that would hammer the API at ~20 calls/sec on a 40-guest fleet. VMs and
-/// LXCs don't churn fast enough to need 2s freshness; 15s keeps the
-/// inference tree fresh enough for the UI without overloading proxmox.
 const CLAIMS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Default ceiling (MiB) for this process's own RSS. A breach is logged at
@@ -53,8 +49,7 @@ static RSS_ABOVE_CEILING: AtomicBool = AtomicBool::new(false);
 /// Resolve the RSS ceiling, honoring `ORCA_RSS_CEILING_MB`. A value of `0`
 /// (default or override) means "no ceiling" and yields `None`.
 fn rss_ceiling_mb() -> Option<u64> {
-    let limit = std::env::var("ORCA_RSS_CEILING_MB")
-        .ok()
+    let limit = utils::env::var("ORCA_RSS_CEILING_MB")
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_RSS_CEILING_MB);
     (limit > 0).then_some(limit)
@@ -122,10 +117,6 @@ pub fn current() -> Option<Arc<SystemInfoReport>> {
     cache().lock().ok().and_then(|g| g.clone())
 }
 
-/// Cached snapshot if available; otherwise collect synchronously and cache.
-/// Use for short-lived processes (CLI invocations) that don't run the
-/// background refresher. Caches the first collection so repeated CLI calls
-/// in the same process don't re-pay the ~50-150ms scan.
 #[must_use]
 pub fn current_or_collect() -> Arc<SystemInfoReport> {
     if let Some(s) = current() {
@@ -133,7 +124,7 @@ pub fn current_or_collect() -> Arc<SystemInfoReport> {
     }
     let snap = Arc::new(collect_blocking());
     if let Ok(mut g) = cache().lock() {
-        *g = Some(snap.clone());
+        *g = Some(Arc::clone(&snap));
     }
     snap
 }
@@ -143,10 +134,10 @@ pub fn current_or_collect() -> Arc<SystemInfoReport> {
 /// Keeps a single `sysinfo::System` alive between ticks so CPU usage is
 /// measured as a delta between refreshes rather than always returning 0 %.
 pub fn spawn_refresher() {
+    static SPAWNED: OnceLock<()> = OnceLock::new();
     let Some(key) = crate::periodic::daemon_key() else {
         return;
     };
-    static SPAWNED: OnceLock<()> = OnceLock::new();
     if SPAWNED.set(()).is_err() {
         return;
     }
@@ -193,8 +184,8 @@ pub fn spawn_refresher() {
             }
             let mut snap = snapshot_from_sys(&sys, gpus);
             snap.amd_gpu_device_gids.clone_from(&cached_amd_gids);
-            snap.claims = cached_claims.clone();
-            snap.cluster = cached_facts.cluster.clone();
+            snap.claims.clone_from(&cached_claims);
+            snap.cluster.clone_from(&cached_facts.cluster);
             if let Some(limit) = rss_ceiling_mb() {
                 rss_ceiling_watch(snap.process_rss_mb, rss_exceeds(&snap, limit), limit);
             }
@@ -237,29 +228,45 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
         kernel_version: System::kernel_version(),
         distro: System::long_os_version().filter(|s| !s.is_empty()),
         hostname: System::host_name(),
-        boot_time_unix: Some(System::boot_time() as i64),
+        boot_time_unix: i64::try_from(System::boot_time()).ok(),
         system_uptime_secs: Some(System::uptime()),
         virtualization: virt,
         dmi_vendor,
         dmi_product,
-        // `cluster` is filled asynchronously in the refresher from registered
-        // host-fact providers (the proxmox plugin reports it via the API);
-        // core does not read proxmox-specific files. Defaults to None here.
         gpus,
         ..Default::default()
     };
+    fill_cpu(&mut report, sys);
+    fill_memory(&mut report, sys);
+    fill_load_average(&mut report);
+    fill_own_process(&mut report, sys);
+    report.top_processes = top_processes(sys);
+    fill_orca_dir(&mut report);
+    fill_system_type(&mut report);
+    report.mem_percent = metrics::mem_percent(&report);
+    report.load_percent = metrics::load_percent(&report);
+    if let Some(interfaces) = network_interfaces() {
+        report.primary_ipv4 = first_address(&interfaces, |i| &i.ipv4);
+        report.primary_ipv6 = first_address(&interfaces, |i| &i.ipv6);
+        report.interfaces = interfaces;
+    }
+    fill_mesh(&mut report);
+    report
+}
 
-    report.cpu_logical = Some(sys.cpus().len() as u32);
-    report.cpu_physical = System::physical_core_count().map(|c| c as u32);
+fn fill_cpu(report: &mut SystemInfoReport, sys: &System) {
+    report.cpu_logical = u32::try_from(sys.cpus().len()).ok();
+    report.cpu_physical = System::physical_core_count().and_then(|c| u32::try_from(c).ok());
     if let Some(c) = sys.cpus().first() {
         report.cpu_model = Some(c.brand().to_owned());
     }
-    // global_cpu_usage() requires two refreshes (delta); first call → 0.
     let usage = sys.global_cpu_usage();
     if usage > 0.0 {
         report.cpu_usage_percent = Some(usage);
     }
+}
 
+fn fill_memory(report: &mut SystemInfoReport, sys: &System) {
     let total_mem = sys.total_memory();
     let avail_mem = sys.available_memory();
     report.mem_total_mb = Some(total_mem / 1024 / 1024);
@@ -269,30 +276,30 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
     let total_swap = sys.total_swap();
     report.swap_total_mb = Some(total_swap / 1024 / 1024);
     report.swap_used_mb = Some(total_swap.saturating_sub(sys.free_swap()) / 1024 / 1024);
+}
 
+fn fill_load_average(report: &mut SystemInfoReport) {
     let la = System::load_average();
-    // Windows reports zeros for the load average; treat that as "absent".
     if la.one > 0.0 || la.five > 0.0 || la.fifteen > 0.0 {
         report.load_avg_1 = Some(la.one);
         report.load_avg_5 = Some(la.five);
         report.load_avg_15 = Some(la.fifteen);
     }
+}
 
+fn fill_own_process(report: &mut SystemInfoReport, sys: &System) {
     let pid = std::process::id();
     report.process_pid = Some(pid);
     if let Some(p) = sys.process(Pid::from_u32(pid)) {
-        let start = p.start_time() as i64;
-        report.process_started_at_unix = Some(start);
+        report.process_started_at_unix = i64::try_from(p.start_time()).ok();
         report.process_uptime_secs = Some(p.run_time());
         report.process_rss_mb = Some(p.memory() / 1024 / 1024);
-        report.process_threads = p.tasks().map(|t| t.len() as u32);
+        report.process_threads = p.tasks().and_then(|t| u32::try_from(t.len()).ok());
     }
+}
 
-    // Top 10 processes by CPU. sysinfo reports cpu_usage() as 0..=100 per
-    // logical core (i.e. up to 100*N_cores total) — normalise to a single
-    // 0..=100 scale for consistent rendering across hosts with different
-    // core counts.
-    let cores = sys.cpus().len().max(1) as f32;
+fn top_processes(sys: &System) -> Vec<crate::system_info_types::TopProcess> {
+    let cores = sys.cpus().len().max(1).to_f32().unwrap_or(1.0);
     let mut procs: Vec<crate::system_info_types::TopProcess> = sys
         .processes()
         .values()
@@ -309,23 +316,23 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     procs.truncate(10);
-    report.top_processes = procs;
+    procs
+}
 
-    let orca_dir = orca_dir();
-    if let Some(ref dir) = orca_dir {
-        report.orca_dir = Some(dir.display().to_string());
-        if let Some(d) = probe_disk(dir) {
-            report.orca_fs_total_gb = Some(d.total / GIB);
-            report.orca_fs_avail_gb = Some(d.avail / GIB);
-            report.orca_fs_total_mb = Some(d.total / MIB);
-            report.orca_fs_avail_mb = Some(d.avail / MIB);
-        }
+fn fill_orca_dir(report: &mut SystemInfoReport) {
+    let Some(dir) = orca_dir() else {
+        return;
+    };
+    report.orca_dir = Some(dir.display().to_string());
+    if let Some(d) = probe_disk(&dir) {
+        report.orca_fs_total_gb = Some(d.total / GIB);
+        report.orca_fs_avail_gb = Some(d.avail / GIB);
+        report.orca_fs_total_mb = Some(d.total / MIB);
+        report.orca_fs_avail_mb = Some(d.avail / MIB);
     }
+}
 
-    // Canonical system_type + observed capabilities. The detector takes the
-    // OS-name strings sysinfo already collected above so it sees the same
-    // values the rest of the report does, and probes the filesystem +
-    // PATH directly for capability markers.
+fn fill_system_type(report: &mut SystemInfoReport) {
     let host_fs = system_type::RealHostFs;
     let sys_type = system_type::detect(&host_fs);
     report.system_type_label = Some(labels::system_type_label(&sys_type));
@@ -333,96 +340,84 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
     let caps = system_type::detect_capabilities(&host_fs);
     report.capability_labels = caps.iter().map(|c| labels::capability_label(c)).collect();
     report.detected_capabilities = caps;
+}
 
-    // Precomputed percent triple — see `system_info::metrics` for semantics.
-    // Computed after the underlying fields are set so the math sees the same
-    // values clients would otherwise see.
-    report.mem_percent = metrics::mem_percent(&report);
-    report.load_percent = metrics::load_percent(&report);
-
-    // Network interfaces via if-addrs (already a dep). sysinfo exposes
-    // interface stats but not MAC + ip list cleanly.
-    if let Ok(ifs) = if_addrs::get_if_addrs() {
-        use std::collections::BTreeMap;
-        let mut by_name: BTreeMap<String, NetIfaceDto> = BTreeMap::new();
-        for i in ifs {
-            let entry = by_name
-                .entry(i.name.clone())
-                .or_insert_with(|| NetIfaceDto {
-                    name: i.name.clone(),
-                    mac: None,
-                    ipv4: Vec::new(),
-                    ipv6: Vec::new(),
-                    loopback: false,
-                });
-            entry.loopback = entry.loopback || i.is_loopback();
-            match i.ip() {
-                std::net::IpAddr::V4(v4) => entry.ipv4.push(v4.to_string()),
-                std::net::IpAddr::V6(v6) => entry.ipv6.push(v6.to_string()),
-            }
+fn network_interfaces() -> Option<Vec<NetIfaceDto>> {
+    use std::collections::BTreeMap;
+    let ifs = if_addrs::get_if_addrs().ok()?;
+    let mut by_name: BTreeMap<String, NetIfaceDto> = BTreeMap::new();
+    for i in ifs {
+        let entry = by_name
+            .entry(i.name.clone())
+            .or_insert_with(|| NetIfaceDto {
+                name: i.name.clone(),
+                mac: None,
+                ipv4: Vec::new(),
+                ipv6: Vec::new(),
+                loopback: false,
+            });
+        entry.loopback = entry.loopback || i.is_loopback();
+        match i.ip() {
+            std::net::IpAddr::V4(v4) => entry.ipv4.push(v4.to_string()),
+            std::net::IpAddr::V6(v6) => entry.ipv6.push(v6.to_string()),
         }
-        // Pull MACs from sysinfo's network view, then collapse.
-        let nets = Networks::new_with_refreshed_list();
-        for (name, n) in &nets {
-            if let Some(iface) = by_name.get_mut(name) {
-                let mac = n.mac_address();
-                if mac.0 != [0u8; 6] {
-                    iface.mac = Some(format!(
-                        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                        mac.0[0], mac.0[1], mac.0[2], mac.0[3], mac.0[4], mac.0[5]
-                    ));
-                }
-            }
-        }
-        // sysinfo returns all-zero MACs on alpine/musl LXC (e.g. bravo),
-        // leaving every iface unpinned. Fall back to /sys/class/net for any
-        // iface still missing a MAC.
-        #[cfg(target_os = "linux")]
-        for iface in by_name.values_mut() {
-            if iface.mac.is_some() || iface.loopback {
-                continue;
-            }
-            let path = format!("/sys/class/net/{}/address", iface.name);
-            if let Ok(s) = std::fs::read_to_string(&path) {
-                let trimmed = s.trim();
-                if !trimmed.is_empty() && trimmed != "00:00:00:00:00:00" {
-                    iface.mac = Some(trimmed.to_ascii_lowercase());
-                }
-            }
-        }
-        report.interfaces = by_name.into_values().collect();
-        // Primary IPs: first non-loopback v4/v6.
-        report.primary_ipv4 = report
-            .interfaces
-            .iter()
-            .find(|i| !i.loopback && !i.ipv4.is_empty())
-            .and_then(|i| i.ipv4.first().cloned());
-        report.primary_ipv6 = report
-            .interfaces
-            .iter()
-            .find(|i| !i.loopback && !i.ipv6.is_empty())
-            .and_then(|i| i.ipv6.first().cloned());
     }
+    let nets = Networks::new_with_refreshed_list();
+    for (name, n) in &nets {
+        if let Some(iface) = by_name.get_mut(name) {
+            let mac = n.mac_address();
+            if mac.0 != [0u8; 6] {
+                iface.mac = Some(
+                    mac.0
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<Vec<_>>()
+                        .join(":"),
+                );
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for iface in by_name.values_mut() {
+        if iface.mac.is_none() && !iface.loopback {
+            iface.mac = sysfs_mac(&iface.name);
+        }
+    }
+    Some(by_name.into_values().collect())
+}
 
-    // Mesh / paired counts straight from the DB. Best-effort: a DB error
-    // leaves the fields `None` rather than poisoning the whole snapshot.
+#[cfg(target_os = "linux")]
+fn sysfs_mac(iface: &str) -> Option<String> {
+    let s = std::fs::read_to_string(format!("/sys/class/net/{iface}/address")).ok()?;
+    let trimmed = s.trim();
+    (!trimmed.is_empty() && trimmed != "00:00:00:00:00:00").then(|| trimmed.to_ascii_lowercase())
+}
+
+fn first_address(
+    interfaces: &[NetIfaceDto],
+    addresses: impl Fn(&NetIfaceDto) -> &Vec<String>,
+) -> Option<String> {
+    interfaces
+        .iter()
+        .find(|i| !i.loopback && !addresses(i).is_empty())
+        .and_then(|i| addresses(i).first().cloned())
+}
+
+fn fill_mesh(report: &mut SystemInfoReport) {
     if let Ok(conn) = db::open_default()
         && let Ok(peers) = db::mesh::list_peer_summaries(&conn)
     {
-        report.mesh_peer_count = Some(peers.len() as u32);
+        report.mesh_peer_count = u32::try_from(peers.len()).ok();
         report.mesh_paired_count =
-            Some(peers.iter().filter(|p| p.status == "active").count() as u32);
+            u32::try_from(peers.iter().filter(|p| p.status == "active").count()).ok();
     }
     if let Ok(conn) = db::open_default()
         && let Ok(v) = db::mesh::get_secure(&conn)
     {
         report.secure = Some(v);
     }
-
     report.mesh_listening = Some(utils::mesh_status::is_listening());
     report.mesh_port = Some(db::ports::mesh_port());
-
-    report
 }
 
 /// Detect GPUs — NVIDIA via `nvidia-smi`, AMD via sysfs, Intel via sysfs.
@@ -465,7 +460,7 @@ const fn amd_gpu_device_gids() -> Vec<u32> {
 }
 
 async fn collect_nvidia_gpus() -> anyhow::Result<Vec<GpuInfo>> {
-    let out = tokio::process::Command::new("nvidia-smi")
+    let out = tokio::process::Command::from(utils::command::new("nvidia-smi"))
         .args([
             "--query-gpu=name,memory.total,memory.used,utilization.gpu,temperature.gpu",
             "--format=csv,noheader,nounits",
@@ -483,24 +478,24 @@ async fn collect_nvidia_gpus() -> anyhow::Result<Vec<GpuInfo>> {
 /// --format=csv,noheader,nounits`. One `GpuInfo` per well-formed line
 /// (`name,mem.total,mem.used,util,temp`); malformed lines are skipped.
 fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
-    let mut gpus = Vec::new();
-    for line in text.lines() {
-        let parts: Vec<&str> = line.splitn(5, ',').map(str::trim).collect();
-        if parts.len() < 5 {
-            continue;
-        }
-        gpus.push(GpuInfo {
-            name: parts[0].to_owned(),
-            vendor: "nvidia".to_owned(),
-            vram_total_mb: parts[1].parse::<u64>().ok(),
-            vram_used_mb: parts[2].parse::<u64>().ok(),
-            utilization_percent: parts[3].parse::<f32>().ok(),
-            temperature_c: parts[4].parse::<f32>().ok(),
-            driver_status: Some("ok".to_owned()),
-            driver_install_hint: None,
-        });
-    }
-    gpus
+    text.lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.splitn(5, ',').map(str::trim).collect();
+            let [name, total, used, util, temp] = parts.as_slice() else {
+                return None;
+            };
+            Some(GpuInfo {
+                name: (*name).to_owned(),
+                vendor: "nvidia".to_owned(),
+                vram_total_mb: total.parse::<u64>().ok(),
+                vram_used_mb: used.parse::<u64>().ok(),
+                utilization_percent: util.parse::<f32>().ok(),
+                temperature_c: temp.parse::<f32>().ok(),
+                driver_status: Some("ok".to_owned()),
+                driver_install_hint: None,
+            })
+        })
+        .collect()
 }
 
 /// Read AMD GPU info from sysfs under `/sys/class/drm/card*/device/`.
@@ -539,18 +534,18 @@ fn collect_amd_gpus() -> Vec<GpuInfo> {
             .map(|b| b / 1024 / 1024);
         let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
         let display_name = if card_name.trim().is_empty() {
-            format!("AMD GPU ({})", name)
+            format!("AMD GPU ({name})")
         } else {
-            card_name.trim().to_string()
+            card_name.trim().to_owned()
         };
         gpus.push(GpuInfo {
             name: display_name,
-            vendor: "amd".to_string(),
+            vendor: "amd".to_owned(),
             vram_total_mb: vram_total,
             vram_used_mb: vram_used,
             utilization_percent: busy,
             temperature_c: None,
-            driver_status: Some("ok".to_string()),
+            driver_status: Some("ok".to_owned()),
             driver_install_hint: None,
         });
     }
@@ -584,19 +579,19 @@ fn collect_intel_gpus() -> Vec<GpuInfo> {
         }
         let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
         let display_name = if card_name.trim().is_empty() {
-            format!("Intel GPU ({})", name)
+            format!("Intel GPU ({name})")
         } else {
-            card_name.trim().to_string()
+            card_name.trim().to_owned()
         };
         gpus.push(GpuInfo {
             name: display_name,
-            vendor: "intel".to_string(),
+            vendor: "intel".to_owned(),
             vram_total_mb: None,
             vram_used_mb: None,
             utilization_percent: None,
             temperature_c: None,
-            driver_status: Some("no_metrics".to_string()),
-            driver_install_hint: Some("intel-gpu-tools".to_string()),
+            driver_status: Some("no_metrics".to_owned()),
+            driver_install_hint: Some("intel-gpu-tools".to_owned()),
         });
     }
     gpus
@@ -645,7 +640,7 @@ pub fn probe_disk(dir: &Path) -> Option<DiskUsage> {
             read_only: d.is_read_only(),
         })
         .collect();
-    let d = &list[pick_mount(dir, &candidates)?];
+    let d = list.get(pick_mount(dir, &candidates)?)?;
     Some(DiskUsage {
         mount: d.mount_point().to_path_buf(),
         total: d.total_space(),
@@ -671,9 +666,9 @@ const fn detect_virtualization() -> (Option<String>, Option<String>, Option<Stri
 fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
     let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
     let vendor =
-        Some(read("/sys/class/dmi/id/sys_vendor").trim().to_string()).filter(|s| !s.is_empty());
+        Some(read("/sys/class/dmi/id/sys_vendor").trim().to_owned()).filter(|s| !s.is_empty());
     let product =
-        Some(read("/sys/class/dmi/id/product_name").trim().to_string()).filter(|s| !s.is_empty());
+        Some(read("/sys/class/dmi/id/product_name").trim().to_owned()).filter(|s| !s.is_empty());
     let virt = classify_virtualization(&ContainerSignals {
         init_environ: &read("/proc/1/environ"),
         systemd_container: &read("/run/systemd/container"),
@@ -688,7 +683,7 @@ fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
 
 /// Raw evidence for [`classify_virtualization`], kept separate from the reads
 /// so the classification is testable.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 struct ContainerSignals<'a> {
     /// `/proc/1/environ`: NUL-separated; LXC and most runtimes set `container=`.
     init_environ: &'a str,
@@ -701,28 +696,21 @@ struct ContainerSignals<'a> {
     product: Option<&'a str>,
 }
 
-/// Container signals are checked before DMI: inside a container DMI describes
-/// the host, so a Proxmox LXC would otherwise read as bare metal (`none`).
-/// cgroup v2 namespaces hide the `/lxc/` path, and Alpine (OpenRC) writes no
-/// `/run/systemd/container`, so the lxcfs mounts Proxmox puts over `/proc` are
-/// the signal that survives an unprivileged read.
-/// A Proxmox host mounts lxcfs too (at `/var/lib/lxcfs`); only a container
-/// has it mounted OVER `/proc`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 fn lxcfs_over_proc(mountinfo_line: &str) -> bool {
     let mount_point = mountinfo_line.split(' ').nth(4).unwrap_or_default();
     mount_point.starts_with("/proc/") && mountinfo_line.contains(" lxcfs ")
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn classify_virtualization(s: &ContainerSignals) -> Option<String> {
+#[cfg(any(target_os = "linux", test))]
+fn classify_virtualization(s: &ContainerSignals<'_>) -> Option<String> {
     let declared = s
         .init_environ
         .split('\0')
         .filter_map(|kv| kv.strip_prefix("container="))
         .map(str::trim)
         .find(|c| !c.is_empty())
-        .or(Some(s.systemd_container.trim()))
+        .or_else(|| Some(s.systemd_container.trim()))
         .filter(|c| !c.is_empty());
     if let Some(c) = declared {
         return Some(if c.starts_with("lxc") { "lxc" } else { c }.to_owned());
@@ -1081,43 +1069,24 @@ mod tests {
     #[serial_test::serial(env)]
     fn rss_ceiling_mb_honors_env_override() {
         let _env = crate::test_env::snapshot();
-        // `ORCA_RSS_CEILING_MB` is used only by this function, so mutating it
-        // in one serial test is safe. Save/restore to leave the env pristine.
-        let saved = std::env::var_os("ORCA_RSS_CEILING_MB");
-
         // A concrete positive override is parsed and returned.
-        unsafe {
-            std::env::set_var("ORCA_RSS_CEILING_MB", "2048");
-        }
+        crate::test_env::set("ORCA_RSS_CEILING_MB", "2048");
         assert_eq!(rss_ceiling_mb(), Some(2048));
 
         // Explicit `0` disables the ceiling → None.
-        unsafe {
-            std::env::set_var("ORCA_RSS_CEILING_MB", "0");
-        }
+        crate::test_env::set("ORCA_RSS_CEILING_MB", "0");
         assert_eq!(rss_ceiling_mb(), None);
 
         // Whitespace is trimmed before parsing.
-        unsafe {
-            std::env::set_var("ORCA_RSS_CEILING_MB", "  512  ");
-        }
+        crate::test_env::set("ORCA_RSS_CEILING_MB", "  512  ");
         assert_eq!(rss_ceiling_mb(), Some(512));
 
         // Unparseable → falls back to the default ceiling.
-        unsafe {
-            std::env::set_var("ORCA_RSS_CEILING_MB", "not-a-number");
-        }
+        crate::test_env::set("ORCA_RSS_CEILING_MB", "not-a-number");
         assert_eq!(rss_ceiling_mb(), Some(DEFAULT_RSS_CEILING_MB));
 
         // Absent → default.
-        unsafe {
-            std::env::remove_var("ORCA_RSS_CEILING_MB");
-        }
+        crate::test_env::remove("ORCA_RSS_CEILING_MB");
         assert_eq!(rss_ceiling_mb(), Some(DEFAULT_RSS_CEILING_MB));
-
-        match saved {
-            Some(v) => unsafe { std::env::set_var("ORCA_RSS_CEILING_MB", v) },
-            None => unsafe { std::env::remove_var("ORCA_RSS_CEILING_MB") },
-        }
     }
 }
