@@ -47,9 +47,6 @@ system-lifecycle = { workspace = true }
 notifications = { workspace = true, default-features = true }
 files = { workspace = true }
 orca-inventory = { workspace = true }
-# The rest of the tool-hosting crates. Needed so the OpenAPI shape guards in
-# tests/openapi_surface.rs walk the WHOLE surface — a bucket that isn't linked
-# here is silently exempt from them.
 db = { workspace = true, default-features = true }
 spec = { workspace = true }
 model = { workspace = true }

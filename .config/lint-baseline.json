@@ -2,962 +2,6 @@
   "linux": {
     "orca-auth": {
       "unsafe_code": {
-        "projects/auth/src/loopback_token.rs#07bb1287e659652a": 1,
-        "projects/auth/src/loopback_token.rs#4ce6ef93bd025f71": 1,
-        "projects/auth/src/loopback_token.rs#785e396726690a4f": 1,
-        "projects/auth/src/loopback_token.rs#aeab82b69e07cfcd": 1,
-        "projects/auth/src/secrets.rs#75bac5634a0c350c": 1,
-        "projects/auth/src/secrets.rs#ad7fc6c168274616": 1,
-        "projects/auth/src/secrets.rs#fb83c1ed0420b4c4": 1,
-        "projects/auth/tests/login_e2e.rs#e6bc29ea63ef81fd": 1
-      }
-    },
-    "orca-backup": {
-      "clippy::too_long_first_doc_paragraph": {
-        "projects/backup/src/backup/collision.rs#6f39d03a880b9855": 1,
-        "projects/backup/src/backup/host.rs#b04b3dc6c07dac4c": 1,
-        "projects/backup/src/backup/local.rs#31797b2aca4f510c": 1,
-        "projects/backup/src/backup/provider.rs#90d823ebda019794": 1,
-        "projects/backup/src/backup/provider.rs#ca05613b7a0ae91e": 1,
-        "projects/backup/src/backup/proxy.rs#68786b4d6ecdb4ae": 1,
-        "projects/backup/src/backup/proxy.rs#c510e3c36cd0a7c7": 1,
-        "projects/backup/src/backup/service_kind.rs#f798e3639562274b": 1,
-        "projects/backup/src/backup/store.rs#70d54ff3d9dc90d0": 1,
-        "projects/backup/src/backup/target.rs#6917041516591f52": 1,
-        "projects/backup/src/backup/tools.rs#d27656284d475b6f": 1
-      }
-    },
-    "orca-config-source": {
-      "clippy::allow_attributes_without_reason": {
-        "projects/config-source/src/reconcile.rs#05a7d8e12e191390": 1,
-        "projects/config-source/src/tools.rs#05a7d8e12e191390": 1,
-        "projects/config-source/tests/reconcile.rs#05a7d8e12e191390": 1
-      }
-    },
-    "orca-container-runtime": {
-      "clippy::allow_attributes_without_reason": {
-        "projects/container-runtime/src/lib.rs#05a7d8e12e191390": 1,
-        "projects/container-runtime/src/lib.rs#61fbe373952d3fe9": 1
-      }
-    },
-    "orca-containers": {
-      "clippy::too_long_first_doc_paragraph": {
-        "projects/containers/src/reconciler.rs#1a77d8d056ed42a1": 1,
-        "projects/containers/src/reconciler.rs#a11cb5ca345cc05f": 1,
-        "projects/containers/src/reconciler.rs#d96a651638223c50": 1,
-        "projects/containers/src/wedge.rs#1623f213b2ee690a": 1
-      }
-    },
-    "orca-conversation": {
-      "missing_copy_implementations": {
-        "projects/conversation/src/sessions/ledger.rs#49e858cb9082ff59": 1
-      }
-    },
-    "orca-db": {
-      "clippy::allow_attributes": {
-        "projects/db/src/config_store.rs#69cf87bb73bb55b2": 4,
-        "projects/db/src/mesh/peerdb.rs#69cf87bb73bb55b2": 3,
-        "projects/db/src/openapi_specs_registry.rs#69cf87bb73bb55b2": 3,
-        "projects/db/src/plugins.rs#69cf87bb73bb55b2": 1,
-        "projects/db/src/replication_ops.rs#69cf87bb73bb55b2": 2
-      },
-      "clippy::allow_attributes_without_reason": {
-        "projects/db/src/config_store.rs#2c4baf872b8a1b60": 1,
-        "projects/db/src/config_store.rs#ef5667a9609fd4c1": 3,
-        "projects/db/src/endpoints_replication.rs#05a7d8e12e191390": 1,
-        "projects/db/src/mesh/peerdb.rs#2c4baf872b8a1b60": 3,
-        "projects/db/src/openapi_specs_registry.rs#ef5667a9609fd4c1": 3,
-        "projects/db/src/plugin_manifest.rs#05a7d8e12e191390": 1,
-        "projects/db/src/plugins.rs#ef5667a9609fd4c1": 1,
-        "projects/db/src/replicate.rs#05a7d8e12e191390": 1,
-        "projects/db/src/replicate_engine.rs#05a7d8e12e191390": 1,
-        "projects/db/src/replication_ops.rs#05a7d8e12e191390": 1,
-        "projects/db/src/replication_ops.rs#ef5667a9609fd4c1": 2,
-        "projects/db/src/service_endpoints.rs#05a7d8e12e191390": 1
-      }
-    },
-    "orca-derive-support": {
-      "clippy::disallowed_methods": {
-        "projects/derive-support/src/lib.rs#6a488d6cc451b7a1": 1
-      }
-    },
-    "orca-dev": {
-      "clippy::disallowed_methods": {
-        "projects/dev/src/mode.rs#09e6997cd41bdc92": 1,
-        "projects/dev/src/mode.rs#23acc7e9da66b7b9": 3,
-        "projects/dev/src/mode.rs#31fcb575638c4450": 21,
-        "projects/dev/src/mode.rs#6a488d6cc451b7a1": 12,
-        "projects/dev/src/sweep.rs#31fcb575638c4450": 2,
-        "projects/dev/src/sweep.rs#ec55633db85a8ee2": 2
-      },
-      "clippy::undocumented_unsafe_blocks": {
-        "projects/dev/src/mode.rs#185a4110fd00536b": 2,
-        "projects/dev/src/mode.rs#b39c782a3ac501c8": 2
-      },
-      "unsafe_code": {
-        "projects/dev/src/mode.rs#185a4110fd00536b": 3,
-        "projects/dev/src/mode.rs#54ff6a6b28564e7a": 1,
-        "projects/dev/src/mode.rs#a49159653dce3ac5": 1,
-        "projects/dev/src/mode.rs#b39c782a3ac501c8": 2
-      }
-    },
-    "orca-dispatch": {
-      "clippy::type_complexity": {
-        "projects/dispatch/src/registry.rs#c66cda54b5ed6f6e": 1,
-        "projects/dispatch/src/registry.rs#c86940aaaf306e5d": 1
-      },
-      "clippy::undocumented_unsafe_blocks": {
-        "projects/dispatch/src/cli.rs#185a4110fd00536b": 1,
-        "projects/dispatch/src/cli.rs#2944683783674e0a": 5,
-        "projects/dispatch/src/cli.rs#935fcd76bdd8b742": 3,
-        "projects/dispatch/src/cli.rs#ad108ac4fc7f22fc": 3,
-        "projects/dispatch/src/cli.rs#b39c782a3ac501c8": 1
-      },
-      "unsafe_code": {
-        "projects/dispatch/src/cli.rs#06f56221724cbbcf": 1,
-        "projects/dispatch/src/cli.rs#185a4110fd00536b": 1,
-        "projects/dispatch/src/cli.rs#6abb2bfaa276aa87": 2,
-        "projects/dispatch/src/cli.rs#7a0955ca0dbbde77": 1,
-        "projects/dispatch/src/cli.rs#935fcd76bdd8b742": 3,
-        "projects/dispatch/src/cli.rs#ad108ac4fc7f22fc": 3,
-        "projects/dispatch/src/cli.rs#b39c782a3ac501c8": 1,
-        "projects/dispatch/src/cli.rs#b9e4a2eb89d838bc": 1,
-        "projects/dispatch/src/cli.rs#e157ae30dd9607b6": 1
-      }
-    },
-    "orca-graphql": {
-      "clippy::allow_attributes_without_reason": {
-        "projects/graphql/src/lib.rs#05a7d8e12e191390": 1,
-        "projects/graphql/src/shopify_proxy.rs#05a7d8e12e191390": 1
-      }
-    },
-    "orca-inventory": {
-      "clippy::multiple_crate_versions": {
-        "clippy.toml#0081927d6e7591ed": 1,
-        "clippy.toml#021b565ee5d87634": 1,
-        "clippy.toml#106561dedfb904b1": 1,
-        "clippy.toml#2760dbb900645dc2": 1,
-        "clippy.toml#27eaf5c58e2fa346": 1,
-        "clippy.toml#29810afa2c8a1672": 1,
-        "clippy.toml#2cf2ced60e487ffb": 1,
-        "clippy.toml#2ef35908fd04a87d": 1,
-        "clippy.toml#44bb006fd35829f7": 1,
-        "clippy.toml#52f7c32609cdece9": 1,
-        "clippy.toml#547ca6a4c92a0bd5": 1,
-        "clippy.toml#581388f7fd0b9e9d": 1,
-        "clippy.toml#5869dd49427debca": 1,
-        "clippy.toml#59f6d518c93b2ebe": 1,
-        "clippy.toml#5d35acf192288ea7": 1,
-        "clippy.toml#669dfc3f5f2c775b": 1,
-        "clippy.toml#76153fe0d75b346e": 1,
-        "clippy.toml#7b3fca5540ba22e5": 1,
-        "clippy.toml#7f59ca835e81632a": 1,
-        "clippy.toml#81443bce4e379961": 1,
-        "clippy.toml#8b1b642962751457": 1,
-        "clippy.toml#8bf50a63b0c9fb3e": 1,
-        "clippy.toml#8c099aede348349e": 1,
-        "clippy.toml#9e4f9404b0aab102": 1,
-        "clippy.toml#a196346ee9525d81": 1,
-        "clippy.toml#b1c0b089c958471c": 1,
-        "clippy.toml#bfd9219dbe2e9f13": 1,
-        "clippy.toml#c24fb0d5408f50b3": 1,
-        "clippy.toml#c626c48d12756d6f": 1,
-        "clippy.toml#ca3969ac10f7251c": 1,
-        "clippy.toml#ce2be41429090e72": 1,
-        "clippy.toml#d84cebadb4a512c2": 1,
-        "clippy.toml#dc7bf321dbb30e69": 1,
-        "clippy.toml#e279297891ec8da7": 1,
-        "clippy.toml#e925266717abd2f2": 1,
-        "clippy.toml#ebcd193a12d61f26": 1,
-        "clippy.toml#fd9c4c58ef0b2f0e": 1,
-        "clippy.toml#ff24cbbde755e7b0": 1
-      }
-    },
-    "orca-mcp": {
-      "clippy::undocumented_unsafe_blocks": {
-        "projects/mcp/src/client.rs#185a4110fd00536b": 1,
-        "projects/mcp/src/client.rs#88f214e8be305ceb": 1,
-        "projects/mcp/src/client.rs#b39c782a3ac501c8": 1,
-        "projects/mcp/src/client.rs#d70ee5fff825478f": 1
-      },
-      "unsafe_code": {
-        "projects/mcp/src/client.rs#185a4110fd00536b": 1,
-        "projects/mcp/src/client.rs#583fb8d18936155b": 1,
-        "projects/mcp/src/client.rs#7bc56e366a716ff3": 1,
-        "projects/mcp/src/client.rs#88f214e8be305ceb": 1,
-        "projects/mcp/src/client.rs#b39c782a3ac501c8": 1,
-        "projects/mcp/src/client.rs#d70ee5fff825478f": 1,
-        "projects/mcp/src/client.rs#da9393d3a3660883": 1,
-        "projects/mcp/src/client.rs#e7b90c9fad760200": 1
-      }
-    },
-    "orca-media": {
-      "missing_copy_implementations": {
-        "projects/media/src/search_driver.rs#3192e75312e4cb5f": 1,
-        "projects/media/src/search_driver.rs#9765e3adcffe998c": 1
-      }
-    },
-    "orca-mesh": {
-      "clippy::disallowed_methods": {
-        "projects/mesh/src/bootstrap.rs#09e6997cd41bdc92": 2,
-        "projects/mesh/src/cli.rs#09e6997cd41bdc92": 1,
-        "projects/mesh/src/lib.rs#09e6997cd41bdc92": 1,
-        "projects/mesh/src/mdns.rs#23acc7e9da66b7b9": 1
-      },
-      "clippy::unused_async": {
-        "projects/mesh/src/bootstrap.rs#c93a82df2614280a": 1,
-        "projects/mesh/src/exec.rs#53574ee92b19247c": 1,
-        "projects/mesh/src/exec.rs#944bac110772e2c7": 1,
-        "projects/mesh/src/power/mod.rs#c515974685fab805": 1,
-        "projects/mesh/src/power/policy.rs#4c2c91c8a1ed7f2d": 1,
-        "projects/mesh/src/roster_sync.rs#0af6dec52ea2b754": 1
-      }
-    },
-    "orca-model": {
-      "clippy::allow_attributes_without_reason": {
-        "projects/model/src/backend/claude.rs#05a7d8e12e191390": 1,
-        "projects/model/src/backend/lmstudio.rs#05a7d8e12e191390": 1,
-        "projects/model/src/backend/ollama.rs#05a7d8e12e191390": 1,
-        "projects/model/src/backend/serialize.rs#05a7d8e12e191390": 1,
-        "projects/model/src/local.rs#05a7d8e12e191390": 1,
-        "projects/model/src/tools/mod.rs#05a7d8e12e191390": 1
-      },
-      "clippy::as_conversions": {
-        "projects/model/src/backend/claude.rs#0c1139dc2eaab41b": 1,
-        "projects/model/src/backend/claude.rs#72f9e0d6b7c8874b": 3,
-        "projects/model/src/backend/claude.rs#d802a927a91d3ffc": 1,
-        "projects/model/src/backend/lmstudio.rs#0648492337a1e530": 1,
-        "projects/model/src/backend/lmstudio.rs#1eb2f3bd5a9ca9bf": 1,
-        "projects/model/src/backend/lmstudio.rs#48477ac89b312f0a": 1,
-        "projects/model/src/backend/ollama.rs#0648492337a1e530": 1,
-        "projects/model/src/backend/ollama.rs#1eb2f3bd5a9ca9bf": 1,
-        "projects/model/src/backend/ollama.rs#48477ac89b312f0a": 1,
-        "projects/model/src/models.rs#422cef6818e534fd": 1
-      },
-      "clippy::cast_possible_truncation": {
-        "projects/model/src/backend/claude.rs#0c1139dc2eaab41b": 1,
-        "projects/model/src/backend/claude.rs#72f9e0d6b7c8874b": 3,
-        "projects/model/src/backend/claude.rs#d802a927a91d3ffc": 1,
-        "projects/model/src/backend/lmstudio.rs#0648492337a1e530": 1,
-        "projects/model/src/backend/lmstudio.rs#1eb2f3bd5a9ca9bf": 1,
-        "projects/model/src/backend/lmstudio.rs#48477ac89b312f0a": 1,
-        "projects/model/src/backend/ollama.rs#0648492337a1e530": 1,
-        "projects/model/src/backend/ollama.rs#1eb2f3bd5a9ca9bf": 1,
-        "projects/model/src/backend/ollama.rs#48477ac89b312f0a": 1,
-        "projects/model/src/models.rs#422cef6818e534fd": 1
-      },
-      "clippy::disallowed_methods": {
-        "projects/model/src/local.rs#09e6997cd41bdc92": 2,
-        "projects/model/src/tools/bash.rs#23acc7e9da66b7b9": 1,
-        "projects/model/src/tools/bash.rs#31fcb575638c4450": 1
-      },
-      "clippy::excessive_nesting": {
-        "projects/model/src/backend/claude.rs#c8f8314bc97395ad": 1,
-        "projects/model/src/backend/claude.rs#dc966ea611547b66": 1,
-        "projects/model/src/backend/lmstudio.rs#bc418f4c759ac570": 1,
-        "projects/model/src/backend/lmstudio.rs#c8fe03f342d64482": 1,
-        "projects/model/src/backend/ollama.rs#bc418f4c759ac570": 1,
-        "projects/model/src/backend/ollama.rs#c8fe03f342d64482": 1,
-        "projects/model/src/local.rs#11a448127cc7a4d2": 1,
-        "projects/model/src/local.rs#674c5d642666f3a3": 1,
-        "projects/model/src/local.rs#7881d9f35706a7dd": 1,
-        "projects/model/src/local.rs#97fbcd5aeaa195a1": 1
-      },
-      "clippy::indexing_slicing": {
-        "projects/model/src/backend/claude.rs#406e290212f18b45": 1,
-        "projects/model/src/backend/claude.rs#d75d05352458d86a": 1,
-        "projects/model/src/backend/lmstudio.rs#02887f92a131ba04": 1,
-        "projects/model/src/backend/lmstudio.rs#2fe508fc23073376": 1,
-        "projects/model/src/backend/lmstudio.rs#3c02dfeefe31f538": 1,
-        "projects/model/src/backend/lmstudio.rs#5e9803eca914365d": 1,
-        "projects/model/src/backend/lmstudio.rs#7a496e2f602b4e5b": 1,
-        "projects/model/src/backend/lmstudio.rs#7afbdff573874381": 1,
-        "projects/model/src/backend/lmstudio.rs#8e4686e7db49e7dd": 1,
-        "projects/model/src/backend/lmstudio.rs#bde0b257c668ce7a": 1,
-        "projects/model/src/backend/lmstudio.rs#d75d05352458d86a": 1,
-        "projects/model/src/backend/ollama.rs#02887f92a131ba04": 1,
-        "projects/model/src/backend/ollama.rs#2fe508fc23073376": 1,
-        "projects/model/src/backend/ollama.rs#3c02dfeefe31f538": 1,
-        "projects/model/src/backend/ollama.rs#54abe802a2c9f4a7": 1,
-        "projects/model/src/backend/ollama.rs#5e9803eca914365d": 1,
-        "projects/model/src/backend/ollama.rs#7a496e2f602b4e5b": 1,
-        "projects/model/src/backend/ollama.rs#7afbdff573874381": 1,
-        "projects/model/src/backend/ollama.rs#8e4686e7db49e7dd": 1,
-        "projects/model/src/backend/ollama.rs#bde0b257c668ce7a": 1,
-        "projects/model/src/backend/ollama.rs#d75d05352458d86a": 1,
-        "projects/model/src/local.rs#1780feb8a8ffafc1": 1,
-        "projects/model/src/local.rs#3ca27b015bfc824e": 1,
-        "projects/model/src/local.rs#84c4d4df5fc25ca8": 1,
-        "projects/model/src/local.rs#9464700eaf80f950": 1,
-        "projects/model/src/local.rs#c7e1633fe85ffb7c": 1
-      },
-      "clippy::print_stdout": {
-        "projects/model/src/tools/bash.rs#20a6de40c94ccffb": 1,
-        "projects/model/src/tools/bash.rs#6456dab36a68aba3": 1,
-        "projects/model/src/tools/bash.rs#c498f1b3172210c0": 1,
-        "projects/model/src/tools/bash.rs#fb59b9184bf76add": 1
-      },
-      "clippy::string_slice": {
-        "projects/model/src/backend/claude.rs#af57ea5671723bcd": 1,
-        "projects/model/src/backend/claude.rs#d429963c6ba70fd1": 1,
-        "projects/model/src/backend/lmstudio.rs#af57ea5671723bcd": 1,
-        "projects/model/src/backend/lmstudio.rs#d429963c6ba70fd1": 1,
-        "projects/model/src/backend/ollama.rs#48cec8411a490c8e": 1,
-        "projects/model/src/backend/ollama.rs#6a0b2c37d149a1a4": 1,
-        "projects/model/src/backend/ollama.rs#8a065e173b311bb8": 1,
-        "projects/model/src/backend/ollama.rs#af57ea5671723bcd": 1,
-        "projects/model/src/backend/ollama.rs#d429963c6ba70fd1": 1,
-        "projects/model/src/backend/ollama.rs#dcf341ba3ececd98": 1,
-        "projects/model/src/backend/ollama.rs#e2a1b52dbbdd76a3": 1,
-        "projects/model/src/local.rs#a18be7bbe973ecec": 1
-      },
-      "clippy::struct_excessive_bools": {
-        "projects/model/src/models.rs#3f57f7bd631502de": 1
-      },
-      "clippy::too_many_arguments": {
-        "projects/model/src/backend/mod.rs#568e3006d5873205": 1
-      },
-      "clippy::too_many_lines": {
-        "projects/model/src/backend/claude.rs#14e388c08036c66f": 1,
-        "projects/model/src/backend/lmstudio.rs#707c42842fe738c6": 1,
-        "projects/model/src/backend/ollama.rs#06756b2899b3abcb": 1,
-        "projects/model/src/discovery.rs#3cde4d5200130300": 1,
-        "projects/model/src/tools/bash.rs#bcab93f4fe9dbfb6": 1
-      },
-      "clippy::undocumented_unsafe_blocks": {
-        "projects/model/src/local.rs#2944683783674e0a": 1
-      },
-      "clippy::unused_async": {
-        "projects/model/src/models.rs#2e7181e6b698042c": 1,
-        "projects/model/src/models.rs#35ca58dc2f19c297": 1,
-        "projects/model/src/models.rs#3cbbacb388a872a4": 1,
-        "projects/model/src/models.rs#71d117df504727ef": 1,
-        "projects/model/src/models.rs#a7cc89f218a11246": 1
-      },
-      "clippy::wildcard_enum_match_arm": {
-        "projects/model/src/resolve.rs#af64124c8602484e": 1
-      },
-      "let_underscore_drop": {
-        "projects/model/src/backend/claude.rs#43cc05b7d75c952b": 1,
-        "projects/model/src/backend/claude.rs#c0558ea46c548e04": 1,
-        "projects/model/src/backend/claude.rs#e510dcbb494d695c": 1,
-        "projects/model/src/backend/member.rs#4cd879bbb857c838": 1,
-        "projects/model/src/backend/mod.rs#08882992e4ed77dc": 1,
-        "projects/model/src/backend/mod.rs#3415691d8792cc2b": 2,
-        "projects/model/src/backend/mod.rs#569b6986ecc8e597": 2,
-        "projects/model/src/tools/bash.rs#f73235a9834fbb68": 1
-      },
-      "missing_debug_implementations": {
-        "projects/model/src/backend/member.rs#30e7894d8aef00e0": 1,
-        "projects/model/src/backend/member.rs#57bbb724a198cd85": 1,
-        "projects/model/src/tools/mod.rs#a7f5c00aa2e7f449": 1
-      },
-      "unsafe_code": {
-        "projects/model/src/local.rs#20267b171c619fb6": 1
-      }
-    },
-    "orca-plugin-abi": {
-      "clippy::struct_excessive_bools": {
-        "projects/plugin-abi/src/lib.rs#75da51e609343756": 1,
-        "projects/plugin-abi/src/lib.rs#bfe4e79b9e9e02f3": 1
-      }
-    },
-    "orca-plugin-proto": {
-      "clippy::struct_excessive_bools": {
-        "projects/plugin-proto/src/lib.rs#01ffb6b657ad93b2": 1
-      }
-    },
-    "orca-plugin-toolkit": {
-      "clippy::allow_attributes": {
-        "projects/plugin-toolkit/src/backup.rs#69cf87bb73bb55b2": 4,
-        "projects/plugin-toolkit/src/client.rs#69cf87bb73bb55b2": 2,
-        "projects/plugin-toolkit/src/delegated_http.rs#69cf87bb73bb55b2": 1,
-        "projects/plugin-toolkit/src/delegated_ws.rs#69cf87bb73bb55b2": 1,
-        "projects/plugin-toolkit/src/socketio.rs#69cf87bb73bb55b2": 1
-      },
-      "clippy::allow_attributes_without_reason": {
-        "projects/plugin-toolkit/src/api.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/backup.rs#ef5667a9609fd4c1": 4,
-        "projects/plugin-toolkit/src/client.rs#61fbe373952d3fe9": 2,
-        "projects/plugin-toolkit/src/delegated_http.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/delegated_http.rs#61fbe373952d3fe9": 1,
-        "projects/plugin-toolkit/src/delegated_ws.rs#ef5667a9609fd4c1": 1,
-        "projects/plugin-toolkit/src/descriptor.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/instrument.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/plugin.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/privileged.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/process.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/serde_ext.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/serve.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/socketio.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/socketio.rs#b283d507b5f0b71b": 1,
-        "projects/plugin-toolkit/src/tool_call.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/tool_manifest.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/tests/doc_authoring_anchor.rs#3bbd9d6fe5aff7e4": 1,
-        "projects/plugin-toolkit/tests/plugin_struct_enum.rs#22200037e5edfcda": 1
-      },
-      "clippy::undocumented_unsafe_blocks": {
-        "projects/plugin-toolkit/src/backend_def.rs#fb8122060f427f47": 1,
-        "projects/plugin-toolkit/src/logging.rs#bce1ffe55156bb2f": 1,
-        "projects/plugin-toolkit/src/process.rs#0375be7b4f0627ef": 1,
-        "projects/plugin-toolkit/src/process.rs#0e756320afbfcd7c": 1,
-        "projects/plugin-toolkit/src/process.rs#10a09cc0d04bb8a0": 2,
-        "projects/plugin-toolkit/src/process.rs#1931ae8dc4ae398a": 1,
-        "projects/plugin-toolkit/src/process.rs#2944683783674e0a": 3,
-        "projects/plugin-toolkit/src/process.rs#29fdd8545efbd45e": 1,
-        "projects/plugin-toolkit/src/process.rs#2ca01e626fb8f23d": 1,
-        "projects/plugin-toolkit/src/process.rs#3800e4fd530afa77": 1,
-        "projects/plugin-toolkit/src/process.rs#bec082312ca92d88": 1,
-        "projects/plugin-toolkit/src/process.rs#ccb65ad6304fbf7e": 1,
-        "projects/plugin-toolkit/src/process.rs#eb24dfe7232a582f": 1
-      },
-      "unsafe_code": {
-        "projects/plugin-toolkit/src/backend_def.rs#fb8122060f427f47": 1,
-        "projects/plugin-toolkit/src/logging.rs#bce1ffe55156bb2f": 1,
-        "projects/plugin-toolkit/src/privileged.rs#26ed8b2cc7c7c9e5": 1,
-        "projects/plugin-toolkit/src/process.rs#0375be7b4f0627ef": 1,
-        "projects/plugin-toolkit/src/process.rs#0e756320afbfcd7c": 1,
-        "projects/plugin-toolkit/src/process.rs#10a09cc0d04bb8a0": 2,
-        "projects/plugin-toolkit/src/process.rs#1931ae8dc4ae398a": 1,
-        "projects/plugin-toolkit/src/process.rs#29fdd8545efbd45e": 1,
-        "projects/plugin-toolkit/src/process.rs#2ca01e626fb8f23d": 1,
-        "projects/plugin-toolkit/src/process.rs#3800e4fd530afa77": 1,
-        "projects/plugin-toolkit/src/process.rs#8b3a88b771a8e9d7": 1,
-        "projects/plugin-toolkit/src/process.rs#a47bac35da38b3ee": 1,
-        "projects/plugin-toolkit/src/process.rs#bec082312ca92d88": 1,
-        "projects/plugin-toolkit/src/process.rs#cc748b9ac1002a13": 1,
-        "projects/plugin-toolkit/src/process.rs#ccb65ad6304fbf7e": 1,
-        "projects/plugin-toolkit/src/process.rs#eb24dfe7232a582f": 1
-      }
-    },
-    "orca-plugin-toolkit-build": {
-      "clippy::allow_attributes_without_reason": {
-        "projects/plugin-toolkit-build/src/descriptor.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit-build/src/openapi.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit-build/src/prune.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit-build/src/surface/openapi.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit-build/src/surface_table/golden.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit-build/src/surface_table/golden.rs#b0ae45c94aa2fcb4": 1,
-        "projects/plugin-toolkit-build/src/surface_table/graphql.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit-build/src/surface_table/openapi.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit-build/src/surface_table/openapi.rs#2138f3d834c16ae0": 1
-      }
-    },
-    "orca-plugins": {
-      "clippy::allow_attributes_without_reason": {
-        "projects/runtime/src/plugins.rs#05a7d8e12e191390": 1
-      }
-    },
-    "orca-server": {
-      "clippy::allow_attributes": {
-        "projects/server/src/daemon_client.rs#69cf87bb73bb55b2": 2,
-        "projects/server/src/main.rs#69cf87bb73bb55b2": 1,
-        "projects/server/src/mcp/mod.rs#69cf87bb73bb55b2": 1,
-        "projects/server/src/serve/middleware.rs#69cf87bb73bb55b2": 1,
-        "projects/server/src/serve/mod.rs#69cf87bb73bb55b2": 2,
-        "projects/server/tests/tools_test.rs#69cf87bb73bb55b2": 3
-      },
-      "clippy::allow_attributes_without_reason": {
-        "projects/server/src/daemon_client.rs#ef5667a9609fd4c1": 2,
-        "projects/server/src/main.rs#54f3a828d7261f50": 1,
-        "projects/server/src/mcp/mod.rs#05a7d8e12e191390": 1,
-        "projects/server/src/mcp/mod.rs#2c4baf872b8a1b60": 1,
-        "projects/server/src/mcp/tools.rs#05a7d8e12e191390": 1,
-        "projects/server/src/serve/middleware.rs#05a7d8e12e191390": 1,
-        "projects/server/src/serve/middleware.rs#e0b7f97fb0b4cd02": 1,
-        "projects/server/src/serve/mod.rs#ef5667a9609fd4c1": 2,
-        "projects/server/src/serve/openapi.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/http/mod.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/http_api_v1.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/lmstudio_smoke.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/lmstudio_smoke.rs#92e1966ae19534da": 1,
-        "projects/server/tests/tools_test.rs#ef5667a9609fd4c1": 3
-      },
-      "clippy::disallowed_methods": {
-        "projects/server/build.rs#31fcb575638c4450": 1,
-        "projects/server/build.rs#975f1bd4f8972d81": 3,
-        "projects/server/src/main.rs#09e6997cd41bdc92": 3,
-        "projects/server/src/main.rs#31fcb575638c4450": 4,
-        "projects/server/src/main.rs#ec55633db85a8ee2": 1,
-        "projects/server/src/mcp/mod.rs#09e6997cd41bdc92": 2,
-        "projects/server/src/serve/mod.rs#09e6997cd41bdc92": 3,
-        "projects/server/src/serve/mod.rs#6a488d6cc451b7a1": 1,
-        "projects/server/src/serve/mod.rs#ec55633db85a8ee2": 2,
-        "projects/server/tests/daemon_test.rs#23acc7e9da66b7b9": 2,
-        "projects/server/tests/daemon_test.rs#6a488d6cc451b7a1": 1,
-        "projects/server/tests/daemon_test.rs#ec55633db85a8ee2": 2,
-        "projects/server/tests/llm_integration.rs#09e6997cd41bdc92": 3,
-        "projects/server/tests/lmstudio_smoke.rs#09e6997cd41bdc92": 1,
-        "projects/server/tests/lmstudio_smoke.rs#31fcb575638c4450": 2
-      },
-      "clippy::items_after_statements": {
-        "projects/server/src/main.rs#ccb52ebd564e374b": 1,
-        "projects/server/src/serve/mod.rs#169ff5df73479ce5": 1,
-        "projects/server/src/serve/mod.rs#80233daae3f69be4": 1,
-        "projects/server/src/spec_detail.rs#4d054f34f6886535": 1,
-        "projects/server/tests/llm_integration.rs#5e3098fc5251f208": 1,
-        "projects/server/tests/lmstudio_smoke.rs#e192fbbf05aba17a": 2
-      },
-      "clippy::similar_names": {
-        "projects/server/src/serve/mod.rs#35ac006c72750920": 1,
-        "projects/server/src/serve/mod.rs#45f9f10b528e9238": 2,
-        "projects/server/src/serve/mod.rs#68cb4f01f7c252c1": 2,
-        "projects/server/src/serve/mod.rs#977dce0e3fa4deb8": 1
-      },
-      "clippy::used_underscore_binding": {
-        "projects/server/src/serve/middleware.rs#8c8b96b5a97a8aea": 5,
-        "projects/server/tests/llm_integration.rs#3e00dd68dd974eb7": 5
-      },
-      "clippy::wildcard_enum_match_arm": {
-        "projects/server/src/main.rs#af64124c8602484e": 1,
-        "projects/server/src/serve/auth_routes.rs#af64124c8602484e": 1,
-        "projects/server/src/serve/middleware.rs#af64124c8602484e": 2,
-        "projects/server/src/serve/pdf_gen.rs#af64124c8602484e": 1
-      },
-      "unsafe_code": {
-        "projects/server/src/main.rs#8976da4121a90c26": 1,
-        "projects/server/src/main.rs#8b401adc6c0461bd": 1,
-        "projects/server/src/main.rs#9eef42c79fffc2fd": 1,
-        "projects/server/src/mcp/mod.rs#03e098985419ac57": 1,
-        "projects/server/src/mcp/mod.rs#238494de3b21bb98": 1,
-        "projects/server/src/mcp/mod.rs#47b2142ed790c8e4": 1,
-        "projects/server/src/mcp/mod.rs#601eb309fe4685e4": 3,
-        "projects/server/src/mcp/mod.rs#7567d3499e3aadae": 1,
-        "projects/server/src/mcp/mod.rs#d5efbec14aaa913c": 1,
-        "projects/server/src/mcp/mod.rs#db415875f2ff6520": 1,
-        "projects/server/src/mcp/mod.rs#f2f395cf92b1e005": 3,
-        "projects/server/src/mcp/mod.rs#f7e20f07d659978b": 1,
-        "projects/server/src/serve/mod.rs#1573b0e0b2bb825a": 1,
-        "projects/server/src/serve/mod.rs#4ce6ef93bd025f71": 1,
-        "projects/server/tests/common/mod.rs#e6bc29ea63ef81fd": 1
-      }
-    },
-    "orca-service": {
-      "unsafe_code": {
-        "projects/service/src/lib.rs#7c7518e394db3fb3": 2
-      }
-    },
-    "orca-system": {
-      "clippy::branches_sharing_code": {
-        "projects/system/src/update.rs#6989c08725fe27e6": 1
-      },
-      "clippy::disallowed_methods": {
-        "projects/system/build.rs#975f1bd4f8972d81": 5,
-        "projects/system/src/host.rs#ec55633db85a8ee2": 1,
-        "projects/system/src/host_identity.rs#ec55633db85a8ee2": 1,
-        "projects/system/src/supervisor.rs#31fcb575638c4450": 2,
-        "projects/system/src/system_id.rs#6a488d6cc451b7a1": 1,
-        "projects/system/src/system_info.rs#09e6997cd41bdc92": 1,
-        "projects/system/src/system_info.rs#6a488d6cc451b7a1": 1,
-        "projects/system/src/system_info.rs#7884f5436b49220b": 1,
-        "projects/system/src/system_info/system_type.rs#6a488d6cc451b7a1": 1,
-        "projects/system/src/update.rs#09e6997cd41bdc92": 3,
-        "projects/system/src/update.rs#ec55633db85a8ee2": 2
-      },
-      "clippy::expect_used": {
-        "projects/system/src/host_identity.rs#0a8724cfde3cf9cc": 2,
-        "projects/system/src/host_identity.rs#82d83edeeeb1c592": 1,
-        "projects/system/src/host_identity.rs#d50d460ee22e96c7": 1
-      },
-      "clippy::map_unwrap_or": {
-        "projects/system/src/update.rs#b8f98edd0c14844b": 1
-      },
-      "clippy::missing_const_for_fn": {
-        "projects/system/src/update.rs#dc11736c64c30e5a": 1
-      },
-      "clippy::missing_panics_doc": {
-        "projects/system/src/host_identity.rs#0f281cccf1d018f3": 1,
-        "projects/system/src/host_identity.rs#751fb218e9bd7090": 1,
-        "projects/system/src/host_identity.rs#9fc07f6656f7829d": 1
-      },
-      "clippy::must_use_candidate": {
-        "projects/system/src/update.rs#369173faf1a03e29": 1
-      },
-      "clippy::unnecessary_wraps": {
-        "projects/system/src/update.rs#ee8444744c8b5f0a": 1
-      }
-    },
-    "orca-system-lifecycle": {
-      "clippy::doc_markdown": {
-        "projects/system-lifecycle/src/commands.rs#6c139f4c01d50bdb": 1,
-        "projects/system-lifecycle/src/daemon.rs#630c0ee138a3983b": 1,
-        "projects/system-lifecycle/src/diagnostic.rs#630c0ee138a3983b": 1,
-        "projects/system-lifecycle/src/fleet_update.rs#a36a58b7a454c1e3": 1,
-        "projects/system-lifecycle/src/install.rs#f3c7d81739b2e393": 4,
-        "projects/system-lifecycle/src/lxc_exec.rs#8ff735861f4c0b81": 1,
-        "projects/system-lifecycle/src/maintenance.rs#2068427335065cbf": 1,
-        "projects/system-lifecycle/src/maintenance.rs#ed7bcd7dbf444925": 1,
-        "projects/system-lifecycle/src/package.rs#8c00a16380fdce9d": 1,
-        "projects/system-lifecycle/src/package.rs#ce305402c6ea66c6": 1,
-        "projects/system-lifecycle/src/scheduler.rs#344fe4aac8761fa7": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#630c0ee138a3983b": 2,
-        "projects/system-lifecycle/src/system.rs#6462c0018e6bc77c": 1
-      },
-      "clippy::equatable_if_let": {
-        "projects/system-lifecycle/src/sysadmin.rs#ddbe433aa430bc75": 1
-      },
-      "clippy::fn_params_excessive_bools": {
-        "projects/system-lifecycle/src/daemon.rs#9cde2297a565c8ef": 1,
-        "projects/system-lifecycle/src/fleet_update.rs#08416ec8b6b7923d": 1,
-        "projects/system-lifecycle/src/fleet_update.rs#6f43246bbc86cf70": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#15fb9270a20972e9": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#5fb30c08ab32c753": 1
-      },
-      "clippy::indexing_slicing": {
-        "projects/system-lifecycle/src/cron.rs#075e4c20eb4de996": 3,
-        "projects/system-lifecycle/src/cron.rs#25d1221460df81b6": 1,
-        "projects/system-lifecycle/src/cron.rs#35d213837dfed72b": 3,
-        "projects/system-lifecycle/src/cron.rs#38d1b03c0e1ef25a": 2,
-        "projects/system-lifecycle/src/cron.rs#6ad128d3708206fc": 1,
-        "projects/system-lifecycle/src/cron.rs#76181804b45bfd69": 2,
-        "projects/system-lifecycle/src/cron.rs#767482a7d049f3c0": 1,
-        "projects/system-lifecycle/src/cron.rs#9080139cc6908697": 3,
-        "projects/system-lifecycle/src/cron.rs#d7114bab21acdbf6": 1,
-        "projects/system-lifecycle/src/cron.rs#e0398469a6b50cce": 2,
-        "projects/system-lifecycle/src/cron.rs#f0a86b302eab3678": 3,
-        "projects/system-lifecycle/src/csp.rs#ccd8cdf8cdbcd506": 1,
-        "projects/system-lifecycle/src/daemon.rs#4c3e8123415ab42f": 1,
-        "projects/system-lifecycle/src/daemon.rs#f51c8056e322ed2a": 1,
-        "projects/system-lifecycle/src/install.rs#094432428e3eafcd": 2,
-        "projects/system-lifecycle/src/install.rs#3853c53db12a750f": 1,
-        "projects/system-lifecycle/src/install.rs#8388bda9ef41d789": 1,
-        "projects/system-lifecycle/src/lxc_exec.rs#33cb79d32f4ba7cd": 1,
-        "projects/system-lifecycle/src/maintenance.rs#d697fbff7f330391": 1,
-        "projects/system-lifecycle/src/maintenance.rs#d69bf7ff7f36e59c": 1,
-        "projects/system-lifecycle/src/maintenance.rs#d69eb7ff7f38aeb3": 1,
-        "projects/system-lifecycle/src/maintenance.rs#d6a5bbff7f3ed42d": 1,
-        "projects/system-lifecycle/src/mcp_client_config.rs#b68b806d74a5671d": 1,
-        "projects/system-lifecycle/src/privilege_tools.rs#d694e26c4f11ab58": 2
-      },
-      "clippy::items_after_statements": {
-        "projects/system-lifecycle/src/commands.rs#100c4c0845b22ee2": 1,
-        "projects/system-lifecycle/src/daemon.rs#16d0aafd4101dada": 1,
-        "projects/system-lifecycle/src/dev.rs#ab8954b1d05c2b0b": 1,
-        "projects/system-lifecycle/src/install.rs#850d639fad518af9": 2
-      },
-      "clippy::map_unwrap_or": {
-        "projects/system-lifecycle/src/daemon.rs#2ad611504d1b4141": 1,
-        "projects/system-lifecycle/src/package.rs#a17cdabe1868fddd": 1,
-        "projects/system-lifecycle/src/package.rs#b88639dd4d30fa13": 1,
-        "projects/system-lifecycle/src/package.rs#d2ccd0d66d52ea7b": 1,
-        "projects/system-lifecycle/src/package.rs#eb3d6cdd5fb7c888": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#2577e3ea5ccfbd2c": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#43d880adecbfeabc": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#7a20b08435aa5ece": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#80f8c62032a4ae62": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#85177cce5aaa0e1e": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#89ab105805ea09d5": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#b0cbd65d3b0a7d60": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#f7647bd064b533ce": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#fd5da89fc15baaf4": 1
-      },
-      "clippy::redundant_closure_for_method_calls": {
-        "projects/system-lifecycle/src/daemon.rs#b2cf6a59607af91f": 1,
-        "projects/system-lifecycle/src/package.rs#d9defaabbcd48e06": 1
-      },
-      "clippy::similar_names": {
-        "projects/system-lifecycle/src/daemon.rs#89492d843ebc9863": 1
-      },
-      "clippy::str_to_string": {
-        "projects/system-lifecycle/src/daemon.rs#2eb1d57f31bd1553": 1,
-        "projects/system-lifecycle/src/daemon.rs#53d57947b7842d00": 1,
-        "projects/system-lifecycle/src/daemon.rs#953af7dc8078e53f": 1,
-        "projects/system-lifecycle/src/daemon.rs#97cbf8a93552e2b2": 1,
-        "projects/system-lifecycle/src/daemon.rs#bed8983ce5169a03": 1,
-        "projects/system-lifecycle/src/daemon.rs#bfa3c3e5e9505b2a": 1,
-        "projects/system-lifecycle/src/daemon.rs#c2efb0a0d79b635c": 1,
-        "projects/system-lifecycle/src/daemon.rs#f3353a50773b8bb8": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#8307e6134240ab14": 1
-      },
-      "clippy::struct_excessive_bools": {
-        "projects/system-lifecycle/src/commands.rs#ac42f61074156926": 1,
-        "projects/system-lifecycle/src/lxc_exec.rs#510cd029692c195a": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#c3660864b21252b9": 1
-      },
-      "clippy::too_many_lines": {
-        "projects/system-lifecycle/src/commands.rs#1b56c10684062fae": 1,
-        "projects/system-lifecycle/src/commands.rs#79cabc53f1067f70": 1,
-        "projects/system-lifecycle/src/diagnostic.rs#f2d30927c6c51df0": 1,
-        "projects/system-lifecycle/src/fleet_update.rs#30ba13a91713ac88": 1,
-        "projects/system-lifecycle/src/fleet_update.rs#6699dc413e42a542": 1,
-        "projects/system-lifecycle/src/hook.rs#b4edbf47b459c220": 1,
-        "projects/system-lifecycle/src/install.rs#5ff64007842bbbc5": 1,
-        "projects/system-lifecycle/src/install.rs#fd5f7299b5689b1d": 1,
-        "projects/system-lifecycle/src/lxc_exec.rs#9fbc2a3b4d22404f": 1,
-        "projects/system-lifecycle/src/maintenance.rs#4bf476c63cb9c20e": 1,
-        "projects/system-lifecycle/src/maintenance.rs#bdf5e21bd857f0d1": 1,
-        "projects/system-lifecycle/src/maintenance.rs#dcb5e32603cbf599": 1,
-        "projects/system-lifecycle/src/package.rs#b57e04e779c08181": 1,
-        "projects/system-lifecycle/src/privilege_tools.rs#7c78a453dba0a2f2": 1
-      },
-      "clippy::unused_async": {
-        "projects/system-lifecycle/src/commands.rs#4ad4b0afbe5cdadc": 1,
-        "projects/system-lifecycle/src/commands.rs#b4e507248402f7b0": 1,
-        "projects/system-lifecycle/src/config_tools.rs#62ece941b7d6f619": 1,
-        "projects/system-lifecycle/src/config_tools.rs#82c9940fbdea5da0": 1,
-        "projects/system-lifecycle/src/config_tools.rs#86976432ecfd50c2": 1,
-        "projects/system-lifecycle/src/config_tools.rs#bbd168e574b9b3bd": 1,
-        "projects/system-lifecycle/src/fleet_update.rs#476da8fd0d893bd5": 1,
-        "projects/system-lifecycle/src/package.rs#947e98e05f6b857b": 1,
-        "projects/system-lifecycle/src/privilege_tools.rs#8aebc92b9434713f": 1,
-        "projects/system-lifecycle/src/privilege_tools.rs#bc7a8b23fb013b69": 1,
-        "projects/system-lifecycle/src/schedule_tools.rs#2ce1b2532ca3dde6": 1,
-        "projects/system-lifecycle/src/schedule_tools.rs#4749e5b299f141ca": 1,
-        "projects/system-lifecycle/src/schedule_tools.rs#d7a57bf02df737b7": 1,
-        "projects/system-lifecycle/src/system.rs#ef01dd61240416b5": 1
-      },
-      "clippy::wildcard_enum_match_arm": {
-        "projects/system-lifecycle/src/commands.rs#af64124c8602484e": 3,
-        "projects/system-lifecycle/src/daemon.rs#af64124c8602484e": 1,
-        "projects/system-lifecycle/src/fleet_update.rs#c4d5696d6cc12c2f": 1,
-        "projects/system-lifecycle/src/guest_exec_provider.rs#af64124c8602484e": 1,
-        "projects/system-lifecycle/src/system.rs#af64124c8602484e": 1
-      },
-      "let_underscore_drop": {
-        "projects/system-lifecycle/src/daemon.rs#5c02339004aa3a9e": 1,
-        "projects/system-lifecycle/src/daemon.rs#62e6440b81d911e6": 1,
-        "projects/system-lifecycle/src/diagnostic.rs#79874377be2b91e3": 1,
-        "projects/system-lifecycle/src/hook.rs#28aa36d466424df9": 1,
-        "projects/system-lifecycle/src/install.rs#40737a445b12b97f": 1,
-        "projects/system-lifecycle/src/install.rs#4dc7c81e3811e64e": 1,
-        "projects/system-lifecycle/src/install.rs#ac22147b535a837f": 1,
-        "projects/system-lifecycle/src/install.rs#ad0222a3c0aef0d9": 1,
-        "projects/system-lifecycle/src/install.rs#e1f842668d0f412d": 1,
-        "projects/system-lifecycle/src/install.rs#eae01ee51b2c19fe": 1,
-        "projects/system-lifecycle/src/install.rs#fd7b964f0ea24051": 1,
-        "projects/system-lifecycle/src/lxc_exec.rs#648eb200f6ab82b1": 1,
-        "projects/system-lifecycle/src/maintenance.rs#2f64da8c06cbcc06": 1,
-        "projects/system-lifecycle/src/maintenance.rs#8a9bc3e728214a92": 1,
-        "projects/system-lifecycle/src/maintenance.rs#e5d7304a992a389b": 2,
-        "projects/system-lifecycle/src/scheduler.rs#be597bef3c0b679b": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#546ef5dbd2ec5ba8": 3,
-        "projects/system-lifecycle/src/sysadmin.rs#94bdcc4a4e4042c3": 1,
-        "projects/system-lifecycle/src/sysadmin.rs#e9eb8bf4ee97c5cc": 1
-      }
-    },
-    "orca-system-ops": {
-      "clippy::allow_attributes": {
-        "projects/system-ops/src/logs_tui/mod.rs#69cf87bb73bb55b2": 1,
-        "projects/system-ops/src/telemetry_tools.rs#69cf87bb73bb55b2": 1
-      },
-      "clippy::allow_attributes_without_reason": {
-        "projects/system-ops/src/action_items.rs#05a7d8e12e191390": 1,
-        "projects/system-ops/src/logs_tui/mod.rs#ef5667a9609fd4c1": 1,
-        "projects/system-ops/src/telemetry_tools.rs#ef5667a9609fd4c1": 1
-      },
-      "missing_copy_implementations": {
-        "projects/system-ops/src/action_items.rs#25cc7d56c3d85225": 1,
-        "projects/system-ops/src/action_items.rs#a862992e4265bdee": 1,
-        "projects/system-ops/src/capacity_diagnostics.rs#a5d6582b2eb7fea6": 1,
-        "projects/system-ops/src/certs_tools.rs#5b24c6468d1c31f0": 1,
-        "projects/system-ops/src/config_parse_diagnostics.rs#20720b332b734f21": 1,
-        "projects/system-ops/src/db_admin.rs#abc73c465ee343dc": 1,
-        "projects/system-ops/src/db_admin.rs#e22dd98590c6f836": 1,
-        "projects/system-ops/src/dns_diagnostics.rs#0c14aa0ec9b2a7d3": 1,
-        "projects/system-ops/src/history_tools.rs#1f27317870caf39f": 1,
-        "projects/system-ops/src/refusal_tools.rs#9e6495d2fa0c048b": 1,
-        "projects/system-ops/src/refusal_tools.rs#e6bf4daa2dafe622": 1,
-        "projects/system-ops/src/security/store.rs#fe556ce77e1433b4": 1
-      }
-    },
-    "orca-system-plugins": {
-      "clippy::allow_attributes_without_reason": {
-        "projects/system-plugins/src/plugin_apply.rs#05a7d8e12e191390": 1,
-        "projects/system-plugins/src/plugin_manager.rs#05a7d8e12e191390": 1,
-        "projects/system-plugins/tests/plugin_manager.rs#05a7d8e12e191390": 1
-      },
-      "clippy::struct_excessive_bools": {
-        "projects/system-plugins/src/plugin_manager.rs#0b45debb851b7eec": 1,
-        "projects/system-plugins/src/plugin_manager.rs#4a8e8f51117eee34": 1,
-        "projects/system-plugins/src/plugin_manager.rs#5d5227b70fc753d5": 1
-      },
-      "clippy::unreachable": {
-        "projects/system-plugins/src/plugin_apply.rs#5bfbc5354c01e2f3": 2
-      }
-    },
-    "orca-system-services": {
-      "clippy::allow_attributes": {
-        "projects/system-services/src/service_endpoint.rs#69cf87bb73bb55b2": 2
-      },
-      "clippy::allow_attributes_without_reason": {
-        "projects/system-services/src/service_endpoint.rs#ef5667a9609fd4c1": 2
-      }
-    },
-    "orca-system-storage": {
-      "clippy::allow_attributes": {
-        "projects/system-storage/src/ci_runner.rs#69cf87bb73bb55b2": 2,
-        "projects/system-storage/src/mounts.rs#69cf87bb73bb55b2": 2,
-        "projects/system-storage/src/storage_quota.rs#69cf87bb73bb55b2": 3,
-        "projects/system-storage/src/storage_tools.rs#69cf87bb73bb55b2": 3
-      },
-      "clippy::doc_markdown": {
-        "projects/system-storage/src/autofs.rs#ce305402c6ea66c6": 1,
-        "projects/system-storage/src/ci_runner.rs#23a5df94755c05e6": 7,
-        "projects/system-storage/src/managed_mounts.rs#ed7bcd7dbf444925": 1,
-        "projects/system-storage/src/mount_converge.rs#0f58b1a2b4d5588f": 2,
-        "projects/system-storage/src/mount_converge.rs#e3fe23af85908833": 1,
-        "projects/system-storage/src/mounts.rs#ed7bcd7dbf444925": 1,
-        "projects/system-storage/src/storage_permissions.rs#b2582419e20bf9c6": 2,
-        "projects/system-storage/src/storage_quota.rs#23a5df94755c05e6": 3,
-        "projects/system-storage/src/storage_tools.rs#5a5535d0277ef273": 1,
-        "projects/system-storage/src/storage_tools.rs#805d0931fbef16ab": 1
-      },
-      "clippy::fn_params_excessive_bools": {
-        "projects/system-storage/src/mount_converge.rs#ac84dc92e144f11d": 1,
-        "projects/system-storage/src/storage_tools.rs#f8bdc0fbef63ed78": 1
-      },
-      "clippy::indexing_slicing": {
-        "projects/system-storage/src/storage_quota.rs#0ddae393c63ddd5c": 5,
-        "projects/system-storage/src/storage_quota.rs#4c9ce6f066c8072b": 2,
-        "projects/system-storage/src/storage_tools.rs#87a45f36ddd6f0db": 1
-      },
-      "clippy::items_after_statements": {
-        "projects/system-storage/src/storage_tools.rs#02943c9189fd1611": 2
-      },
-      "clippy::missing_const_for_fn": {
-        "projects/system-storage/src/autofs.rs#3cdf118547a634ea": 1,
-        "projects/system-storage/src/autofs.rs#9de6a5939fc30641": 1,
-        "projects/system-storage/src/mount_converge.rs#2e267d350815185f": 1,
-        "projects/system-storage/src/storage_lease.rs#1b3242a1fee868df": 1,
-        "projects/system-storage/src/storage_lease.rs#3d174822824dfb0d": 1,
-        "projects/system-storage/src/storage_quota.rs#02cb210be426e8fb": 1,
-        "projects/system-storage/src/storage_quota.rs#20f6a2d5e3e3ff41": 1,
-        "projects/system-storage/src/storage_quota.rs#5aaa9ee2055c92dc": 1,
-        "projects/system-storage/src/storage_quota.rs#8311f78d514bac8b": 1,
-        "projects/system-storage/src/storage_tools.rs#c58aae6cbf40ab9c": 1
-      },
-      "clippy::must_use_candidate": {
-        "projects/system-storage/src/autofs.rs#45f7b57da2f1a0b6": 1,
-        "projects/system-storage/src/autofs.rs#736ee77f332ffd79": 1,
-        "projects/system-storage/src/autofs.rs#a7f9492b873a167e": 1,
-        "projects/system-storage/src/autofs.rs#cc339624f65d7335": 1,
-        "projects/system-storage/src/autofs.rs#e60f800473a4d921": 1,
-        "projects/system-storage/src/autofs.rs#ffd4946d49d75cf0": 1,
-        "projects/system-storage/src/ci_runner.rs#0b091d13c8d73684": 1,
-        "projects/system-storage/src/ci_runner.rs#5c4d273f147017f3": 1,
-        "projects/system-storage/src/ci_runner.rs#88567b3123990c48": 1,
-        "projects/system-storage/src/ci_runner.rs#8d0eda46ee5f73be": 1,
-        "projects/system-storage/src/ci_runner.rs#e6bfd9bbf771c68c": 1,
-        "projects/system-storage/src/ci_runner.rs#ec6b660341e814ff": 1,
-        "projects/system-storage/src/ci_runner.rs#fe18f37e4a0ddb1b": 1,
-        "projects/system-storage/src/mount_converge.rs#148f9b231b1d0a05": 1,
-        "projects/system-storage/src/mount_converge.rs#4328f78ab20e1f98": 1,
-        "projects/system-storage/src/mount_converge.rs#562a8b66235f996e": 1,
-        "projects/system-storage/src/mount_converge.rs#a5e84c0db713a4b2": 1,
-        "projects/system-storage/src/mount_exec.rs#3d93d22b06ac9680": 1,
-        "projects/system-storage/src/mount_exec.rs#64360135c436bd21": 1,
-        "projects/system-storage/src/mount_exec.rs#83b91414ad38676a": 1,
-        "projects/system-storage/src/shares.rs#9a84bef0e8b8498a": 1,
-        "projects/system-storage/src/shares.rs#a11b777c4a176297": 1,
-        "projects/system-storage/src/source_election.rs#7a663b5b9946c902": 1,
-        "projects/system-storage/src/storage_quota.rs#70d885806b56289e": 1,
-        "projects/system-storage/src/storage_quota.rs#7551945bf6834ccd": 1,
-        "projects/system-storage/src/storage_quota.rs#8edb563d0466d745": 1,
-        "projects/system-storage/src/storage_quota.rs#e8597dfa123e5b18": 1,
-        "projects/system-storage/src/userspace_mounts.rs#7728d00ba7a9de7b": 1
-      },
-      "clippy::similar_names": {
-        "projects/system-storage/src/mount_converge.rs#8bf75e81a1d248c8": 1,
-        "projects/system-storage/src/storage_quota.rs#165e508554701e55": 1,
-        "projects/system-storage/src/storage_quota.rs#fa4ab37a6b1df127": 3
-      },
-      "clippy::struct_excessive_bools": {
-        "projects/system-storage/src/mounts.rs#42582d843a034c7a": 1,
-        "projects/system-storage/src/storage_quota.rs#ac4a960617a2676b": 1,
-        "projects/system-storage/src/storage_tools.rs#492eee7cc2b65236": 1
-      },
-      "clippy::too_many_lines": {
-        "projects/system-storage/src/autofs.rs#5216cac8a81772d2": 1,
-        "projects/system-storage/src/mount_converge.rs#45e6ffee61129cc5": 1,
-        "projects/system-storage/src/mount_converge.rs#fa78a7d2633160af": 1,
-        "projects/system-storage/src/shared_endpoint_tests.rs#d1d0c925249e42e7": 1,
-        "projects/system-storage/src/storage_quota.rs#1d0028ef176c2e3f": 1,
-        "projects/system-storage/src/storage_quota.rs#9eda4395feffe406": 1,
-        "projects/system-storage/src/storage_quota.rs#fb8f67176aeec7f9": 1,
-        "projects/system-storage/src/storage_tools.rs#0905237e3ca6533f": 1,
-        "projects/system-storage/src/storage_tools.rs#a96e19c66ec0a080": 1
-      },
-      "clippy::unused_async": {
-        "projects/system-storage/src/storage_quota.rs#368c4e93b1ec1f72": 1,
-        "projects/system-storage/src/storage_tools.rs#5b32e7eae3552014": 1,
-        "projects/system-storage/src/storage_tools.rs#ad6ef1289baac755": 1,
-        "projects/system-storage/src/storage_tools.rs#c3fb867bd6622984": 1
-      }
-    },
-    "orca-thin-plugin-fixture": {
-      "clippy::disallowed_methods": {
-        "projects/thin-plugin-fixture/tests/thin_graph.rs#09e6997cd41bdc92": 1,
-        "projects/thin-plugin-fixture/tests/thin_graph.rs#31fcb575638c4450": 1
-      },
-      "clippy::multiple_crate_versions": {
-        "clippy.toml#0081927d6e7591ed": 1,
-        "clippy.toml#29810afa2c8a1672": 1,
-        "clippy.toml#7f59ca835e81632a": 1,
-        "clippy.toml#9e4f9404b0aab102": 1,
-        "clippy.toml#c24fb0d5408f50b3": 1,
-        "clippy.toml#ce2be41429090e72": 1,
-        "clippy.toml#e279297891ec8da7": 1,
-        "clippy.toml#ebcd193a12d61f26": 1
-      }
-    },
-    "orca-tool-registry": {
-      "clippy::disallowed_methods": {
-        "projects/tool-registry/src/cli.rs#09e6997cd41bdc92": 2
-      }
-    },
-    "orca-utils": {
-      "clippy::disallowed_methods": {
-        "projects/utils/src/atomic.rs#ec55633db85a8ee2": 1,
-        "projects/utils/src/command.rs#ec55633db85a8ee2": 1,
-        "projects/utils/src/env_flag.rs#6a488d6cc451b7a1": 1,
-        "projects/utils/src/home.rs#6a488d6cc451b7a1": 1,
-        "projects/utils/src/http/mod.rs#5c4da46b266d0c06": 1,
-        "projects/utils/src/path.rs#09e6997cd41bdc92": 3,
-        "projects/utils/src/path.rs#6a488d6cc451b7a1": 3,
-        "projects/utils/src/pki.rs#23acc7e9da66b7b9": 3,
-        "projects/utils/src/privileged.rs#23acc7e9da66b7b9": 2,
-        "projects/utils/src/privileged.rs#6a488d6cc451b7a1": 2,
-        "projects/utils/src/privileged.rs#7884f5436b49220b": 4,
-        "projects/utils/src/privileged.rs#ec55633db85a8ee2": 1,
-        "projects/utils/src/procs.rs#31fcb575638c4450": 1,
-        "projects/utils/src/state/mod.rs#6a488d6cc451b7a1": 2
-      },
-      "clippy::exit": {
-        "projects/utils/src/privileged.rs#758faa775e888925": 1
-      },
-      "clippy::expect_used": {
-        "projects/utils/src/capacity_trend.rs#aefe6309ca9c4faa": 1,
-        "projects/utils/src/hash.rs#1060079c18216352": 1,
-        "projects/utils/src/pki.rs#2738f80909e0343a": 1,
-        "projects/utils/src/pki.rs#513d3712a1e3db00": 1,
-        "projects/utils/src/reactor.rs#05acc024893f5fac": 1
-      },
-      "clippy::missing_const_for_fn": {
-        "projects/utils/src/procs.rs#95255dcdef9e3c2a": 1
-      },
-      "clippy::or_fun_call": {
-        "projects/utils/src/procs.rs#abb20f6c91dd115f": 1
-      },
-      "clippy::similar_names": {
-        "projects/utils/src/procs.rs#977dce0e3fa4deb8": 1
-      },
-      "clippy::str_to_string": {
-        "projects/utils/src/procs.rs#bae266d878946229": 1
-      },
-      "missing_copy_implementations": {
-        "projects/utils/src/invocation_scope.rs#2a2173bd87b16f0f": 1,
-        "projects/utils/src/invocation_scope.rs#3a950a05535f05dd": 1
-      }
-    },
-    "orca-wol": {
-      "clippy::wildcard_imports": {
-        "projects/wol/src/ethtool.rs#b470fd73c807bece": 1
-      }
-    }
-  },
-  "macos": {
-    "orca-auth": {
-      "unsafe_code": {
         "projects/auth/tests/login_e2e.rs#e6bc29ea63ef81fd": 1
       }
     },
@@ -976,6 +20,11 @@
     "orca-container-runtime": {
       "clippy::allow_attributes_without_reason": {
         "projects/container-runtime/src/lib.rs#05a7d8e12e191390": 1
+      }
+    },
+    "orca-containers": {
+      "clippy::too_long_first_doc_paragraph": {
+        "projects/containers/src/reconciler.rs#1a77d8d056ed42a1": 1
       }
     },
     "orca-conversation": {
@@ -1047,24 +96,6 @@
       "clippy::allow_attributes_without_reason": {
         "projects/graphql/src/lib.rs#05a7d8e12e191390": 1,
         "projects/graphql/src/shopify_proxy.rs#05a7d8e12e191390": 1
-      }
-    },
-    "orca-inventory": {
-      "clippy::multiple_crate_versions": {
-        "clippy.toml#0081927d6e7591ed": 1,
-        "clippy.toml#29810afa2c8a1672": 1,
-        "clippy.toml#59f6d518c93b2ebe": 1,
-        "clippy.toml#669dfc3f5f2c775b": 1,
-        "clippy.toml#7f59ca835e81632a": 1,
-        "clippy.toml#9e4f9404b0aab102": 1,
-        "clippy.toml#a196346ee9525d81": 1,
-        "clippy.toml#b1c0b089c958471c": 1,
-        "clippy.toml#c24fb0d5408f50b3": 1,
-        "clippy.toml#ce2be41429090e72": 1,
-        "clippy.toml#e279297891ec8da7": 1,
-        "clippy.toml#ebcd193a12d61f26": 1,
-        "clippy.toml#fd9c4c58ef0b2f0e": 1,
-        "clippy.toml#ff24cbbde755e7b0": 1
       }
     },
     "orca-mcp": {
@@ -1193,7 +224,8 @@
         "projects/plugin-toolkit/src/serde_ext.rs#05a7d8e12e191390": 1,
         "projects/plugin-toolkit/src/serve.rs#05a7d8e12e191390": 1,
         "projects/plugin-toolkit/src/socketio.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/tool_call.rs#05a7d8e12e191390": 1
+        "projects/plugin-toolkit/src/tool_call.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/tests/doc_authoring_anchor.rs#3bbd9d6fe5aff7e4": 1
       },
       "clippy::undocumented_unsafe_blocks": {
         "projects/plugin-toolkit/src/process.rs#2944683783674e0a": 1
@@ -1223,7 +255,7 @@
         "projects/server/src/daemon_client.rs#69cf87bb73bb55b2": 2,
         "projects/server/src/serve/middleware.rs#69cf87bb73bb55b2": 1,
         "projects/server/src/serve/mod.rs#69cf87bb73bb55b2": 2,
-        "projects/server/tests/tools_test.rs#69cf87bb73bb55b2": 3
+        "projects/server/tests/integration/tools_test.rs#69cf87bb73bb55b2": 3
       },
       "clippy::allow_attributes_without_reason": {
         "projects/server/src/daemon_client.rs#ef5667a9609fd4c1": 2,
@@ -1231,13 +263,524 @@
         "projects/server/src/mcp/tools.rs#05a7d8e12e191390": 1,
         "projects/server/src/serve/mod.rs#ef5667a9609fd4c1": 2,
         "projects/server/src/serve/openapi.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/http/mod.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/http_api_v1.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/tools_test.rs#ef5667a9609fd4c1": 3
+        "projects/server/tests/integration/http/mod.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/http_api_v1.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/tools_test.rs#ef5667a9609fd4c1": 3
       },
       "clippy::disallowed_methods": {
         "projects/server/build.rs#975f1bd4f8972d81": 2,
-        "projects/server/tests/daemon_test.rs#23acc7e9da66b7b9": 2
+        "projects/server/tests/integration/daemon_test.rs#23acc7e9da66b7b9": 2
+      },
+      "clippy::items_after_statements": {
+        "projects/server/src/serve/mod.rs#80233daae3f69be4": 1
+      },
+      "clippy::similar_names": {
+        "projects/server/src/serve/mod.rs#977dce0e3fa4deb8": 1
+      },
+      "clippy::used_underscore_binding": {
+        "projects/server/src/serve/middleware.rs#8c8b96b5a97a8aea": 5
+      },
+      "clippy::wildcard_enum_match_arm": {
+        "projects/server/src/serve/middleware.rs#af64124c8602484e": 2
+      },
+      "unsafe_code": {
+        "projects/server/src/main.rs#8b401adc6c0461bd": 1,
+        "projects/server/tests/integration/common/mod.rs#e6bc29ea63ef81fd": 1
+      }
+    },
+    "orca-service": {
+      "unsafe_code": {
+        "projects/service/src/lib.rs#7c7518e394db3fb3": 2
+      }
+    },
+    "orca-system": {
+      "clippy::branches_sharing_code": {
+        "projects/system/src/update.rs#6989c08725fe27e6": 1
+      },
+      "clippy::disallowed_methods": {
+        "projects/system/build.rs#975f1bd4f8972d81": 2
+      },
+      "clippy::expect_used": {
+        "projects/system/src/host_identity.rs#82d83edeeeb1c592": 1
+      },
+      "clippy::map_unwrap_or": {
+        "projects/system/src/update.rs#b8f98edd0c14844b": 1
+      },
+      "clippy::missing_const_for_fn": {
+        "projects/system/src/update.rs#dc11736c64c30e5a": 1
+      },
+      "clippy::missing_panics_doc": {
+        "projects/system/src/host_identity.rs#0f281cccf1d018f3": 1
+      },
+      "clippy::must_use_candidate": {
+        "projects/system/src/update.rs#369173faf1a03e29": 1
+      },
+      "clippy::unnecessary_wraps": {
+        "projects/system/src/update.rs#ee8444744c8b5f0a": 1
+      }
+    },
+    "orca-system-lifecycle": {
+      "clippy::doc_markdown": {
+        "projects/system-lifecycle/src/sysadmin.rs#630c0ee138a3983b": 1
+      },
+      "clippy::equatable_if_let": {
+        "projects/system-lifecycle/src/sysadmin.rs#ddbe433aa430bc75": 1
+      },
+      "clippy::fn_params_excessive_bools": {
+        "projects/system-lifecycle/src/daemon.rs#9cde2297a565c8ef": 1
+      },
+      "clippy::indexing_slicing": {
+        "projects/system-lifecycle/src/daemon.rs#4c3e8123415ab42f": 1,
+        "projects/system-lifecycle/src/daemon.rs#f51c8056e322ed2a": 1
+      },
+      "clippy::items_after_statements": {
+        "projects/system-lifecycle/src/daemon.rs#16d0aafd4101dada": 1
+      },
+      "clippy::map_unwrap_or": {
+        "projects/system-lifecycle/src/daemon.rs#2ad611504d1b4141": 1
+      },
+      "clippy::redundant_closure_for_method_calls": {
+        "projects/system-lifecycle/src/daemon.rs#b2cf6a59607af91f": 1
+      },
+      "clippy::similar_names": {
+        "projects/system-lifecycle/src/daemon.rs#89492d843ebc9863": 1
+      },
+      "clippy::str_to_string": {
+        "projects/system-lifecycle/src/daemon.rs#2eb1d57f31bd1553": 1,
+        "projects/system-lifecycle/src/daemon.rs#53d57947b7842d00": 1,
+        "projects/system-lifecycle/src/daemon.rs#953af7dc8078e53f": 1,
+        "projects/system-lifecycle/src/daemon.rs#97cbf8a93552e2b2": 1,
+        "projects/system-lifecycle/src/daemon.rs#bed8983ce5169a03": 1,
+        "projects/system-lifecycle/src/daemon.rs#bfa3c3e5e9505b2a": 1,
+        "projects/system-lifecycle/src/daemon.rs#c2efb0a0d79b635c": 1,
+        "projects/system-lifecycle/src/daemon.rs#f3353a50773b8bb8": 1,
+        "projects/system-lifecycle/src/sysadmin.rs#8307e6134240ab14": 1
+      },
+      "clippy::struct_excessive_bools": {
+        "projects/system-lifecycle/src/commands.rs#ac42f61074156926": 1,
+        "projects/system-lifecycle/src/lxc_exec.rs#510cd029692c195a": 1,
+        "projects/system-lifecycle/src/sysadmin.rs#c3660864b21252b9": 1
+      },
+      "clippy::too_many_lines": {
+        "projects/system-lifecycle/src/commands.rs#1b56c10684062fae": 1,
+        "projects/system-lifecycle/src/commands.rs#79cabc53f1067f70": 1,
+        "projects/system-lifecycle/src/diagnostic.rs#f2d30927c6c51df0": 1,
+        "projects/system-lifecycle/src/fleet_update.rs#30ba13a91713ac88": 1,
+        "projects/system-lifecycle/src/fleet_update.rs#6699dc413e42a542": 1,
+        "projects/system-lifecycle/src/hook.rs#b4edbf47b459c220": 1,
+        "projects/system-lifecycle/src/lxc_exec.rs#9fbc2a3b4d22404f": 1,
+        "projects/system-lifecycle/src/maintenance.rs#4bf476c63cb9c20e": 1,
+        "projects/system-lifecycle/src/maintenance.rs#bdf5e21bd857f0d1": 1,
+        "projects/system-lifecycle/src/maintenance.rs#dcb5e32603cbf599": 1,
+        "projects/system-lifecycle/src/privilege_tools.rs#7c78a453dba0a2f2": 1
+      },
+      "clippy::unused_async": {
+        "projects/system-lifecycle/src/commands.rs#4ad4b0afbe5cdadc": 1,
+        "projects/system-lifecycle/src/commands.rs#b4e507248402f7b0": 1,
+        "projects/system-lifecycle/src/config_tools.rs#62ece941b7d6f619": 1,
+        "projects/system-lifecycle/src/config_tools.rs#82c9940fbdea5da0": 1,
+        "projects/system-lifecycle/src/privilege_tools.rs#bc7a8b23fb013b69": 1,
+        "projects/system-lifecycle/src/schedule_tools.rs#2ce1b2532ca3dde6": 1,
+        "projects/system-lifecycle/src/schedule_tools.rs#4749e5b299f141ca": 1,
+        "projects/system-lifecycle/src/schedule_tools.rs#d7a57bf02df737b7": 1,
+        "projects/system-lifecycle/src/system.rs#ef01dd61240416b5": 1
+      },
+      "clippy::wildcard_enum_match_arm": {
+        "projects/system-lifecycle/src/daemon.rs#af64124c8602484e": 1
+      },
+      "let_underscore_drop": {
+        "projects/system-lifecycle/src/daemon.rs#5c02339004aa3a9e": 1,
+        "projects/system-lifecycle/src/daemon.rs#62e6440b81d911e6": 1,
+        "projects/system-lifecycle/src/sysadmin.rs#546ef5dbd2ec5ba8": 3,
+        "projects/system-lifecycle/src/sysadmin.rs#94bdcc4a4e4042c3": 1,
+        "projects/system-lifecycle/src/sysadmin.rs#e9eb8bf4ee97c5cc": 1
+      }
+    },
+    "orca-system-ops": {
+      "clippy::allow_attributes": {
+        "projects/system-ops/src/logs_tui/mod.rs#69cf87bb73bb55b2": 1,
+        "projects/system-ops/src/telemetry_tools.rs#69cf87bb73bb55b2": 1
+      },
+      "clippy::allow_attributes_without_reason": {
+        "projects/system-ops/src/action_items.rs#05a7d8e12e191390": 1,
+        "projects/system-ops/src/logs_tui/mod.rs#ef5667a9609fd4c1": 1,
+        "projects/system-ops/src/telemetry_tools.rs#ef5667a9609fd4c1": 1
+      },
+      "missing_copy_implementations": {
+        "projects/system-ops/src/security/store.rs#fe556ce77e1433b4": 1
+      }
+    },
+    "orca-system-plugins": {
+      "clippy::allow_attributes_without_reason": {
+        "projects/system-plugins/src/plugin_manager.rs#05a7d8e12e191390": 1,
+        "projects/system-plugins/tests/plugin_manager.rs#05a7d8e12e191390": 1
+      },
+      "clippy::struct_excessive_bools": {
+        "projects/system-plugins/src/plugin_manager.rs#0b45debb851b7eec": 1,
+        "projects/system-plugins/src/plugin_manager.rs#4a8e8f51117eee34": 1,
+        "projects/system-plugins/src/plugin_manager.rs#5d5227b70fc753d5": 1
+      },
+      "clippy::unreachable": {
+        "projects/system-plugins/src/plugin_apply.rs#5bfbc5354c01e2f3": 2
+      }
+    },
+    "orca-system-services": {
+      "clippy::allow_attributes": {
+        "projects/system-services/src/service_endpoint.rs#69cf87bb73bb55b2": 2
+      },
+      "clippy::allow_attributes_without_reason": {
+        "projects/system-services/src/service_endpoint.rs#ef5667a9609fd4c1": 2
+      }
+    },
+    "orca-system-storage": {
+      "clippy::allow_attributes": {
+        "projects/system-storage/src/storage_tools.rs#69cf87bb73bb55b2": 1
+      },
+      "clippy::doc_markdown": {
+        "projects/system-storage/src/ci_runner.rs#23a5df94755c05e6": 1
+      },
+      "clippy::fn_params_excessive_bools": {
+        "projects/system-storage/src/mount_converge.rs#ac84dc92e144f11d": 1
+      },
+      "clippy::indexing_slicing": {
+        "projects/system-storage/src/storage_tools.rs#87a45f36ddd6f0db": 1
+      },
+      "clippy::items_after_statements": {
+        "projects/system-storage/src/storage_tools.rs#02943c9189fd1611": 2
+      },
+      "clippy::must_use_candidate": {
+        "projects/system-storage/src/ci_runner.rs#fe18f37e4a0ddb1b": 1
+      },
+      "clippy::similar_names": {
+        "projects/system-storage/src/mount_converge.rs#8bf75e81a1d248c8": 1
+      },
+      "clippy::struct_excessive_bools": {
+        "projects/system-storage/src/mounts.rs#42582d843a034c7a": 1,
+        "projects/system-storage/src/storage_tools.rs#492eee7cc2b65236": 1
+      },
+      "clippy::too_many_lines": {
+        "projects/system-storage/src/autofs.rs#5216cac8a81772d2": 1,
+        "projects/system-storage/src/mount_converge.rs#fa78a7d2633160af": 1,
+        "projects/system-storage/src/shared_endpoint_tests.rs#d1d0c925249e42e7": 1,
+        "projects/system-storage/src/storage_quota.rs#1d0028ef176c2e3f": 1,
+        "projects/system-storage/src/storage_tools.rs#0905237e3ca6533f": 1,
+        "projects/system-storage/src/storage_tools.rs#a96e19c66ec0a080": 1
+      },
+      "clippy::unused_async": {
+        "projects/system-storage/src/storage_tools.rs#ad6ef1289baac755": 1,
+        "projects/system-storage/src/storage_tools.rs#c3fb867bd6622984": 1
+      }
+    },
+    "orca-thin-plugin-fixture": {
+      "clippy::disallowed_methods": {
+        "projects/thin-plugin-fixture/tests/thin_graph.rs#31fcb575638c4450": 1
+      }
+    },
+    "orca-tool-registry": {
+      "clippy::disallowed_methods": {
+        "projects/tool-registry/src/cli.rs#09e6997cd41bdc92": 2
+      }
+    },
+    "orca-utils": {
+      "clippy::disallowed_methods": {
+        "projects/utils/src/command.rs#ec55633db85a8ee2": 1,
+        "projects/utils/src/http/mod.rs#5c4da46b266d0c06": 1
+      },
+      "clippy::exit": {
+        "projects/utils/src/privileged.rs#758faa775e888925": 1
+      },
+      "clippy::expect_used": {
+        "projects/utils/src/reactor.rs#05acc024893f5fac": 1
+      },
+      "clippy::missing_const_for_fn": {
+        "projects/utils/src/procs.rs#95255dcdef9e3c2a": 1
+      },
+      "clippy::or_fun_call": {
+        "projects/utils/src/procs.rs#abb20f6c91dd115f": 1
+      },
+      "clippy::similar_names": {
+        "projects/utils/src/procs.rs#977dce0e3fa4deb8": 1
+      },
+      "clippy::str_to_string": {
+        "projects/utils/src/procs.rs#bae266d878946229": 1
+      },
+      "missing_copy_implementations": {
+        "projects/utils/src/invocation_scope.rs#2a2173bd87b16f0f": 1,
+        "projects/utils/src/invocation_scope.rs#3a950a05535f05dd": 1
+      }
+    },
+    "orca-wol": {
+      "clippy::wildcard_imports": {
+        "projects/wol/src/ethtool.rs#b470fd73c807bece": 1
+      }
+    }
+  },
+  "macos": {
+    "orca-auth": {
+      "unsafe_code": {
+        "projects/auth/tests/login_e2e.rs#e6bc29ea63ef81fd": 1
+      }
+    },
+    "orca-backup": {
+      "clippy::too_long_first_doc_paragraph": {
+        "projects/backup/src/backup/proxy.rs#c510e3c36cd0a7c7": 1
+      }
+    },
+    "orca-config-source": {
+      "clippy::allow_attributes_without_reason": {
+        "projects/config-source/src/reconcile.rs#05a7d8e12e191390": 1,
+        "projects/config-source/src/tools.rs#05a7d8e12e191390": 1,
+        "projects/config-source/tests/reconcile.rs#05a7d8e12e191390": 1
+      }
+    },
+    "orca-container-runtime": {
+      "clippy::allow_attributes_without_reason": {
+        "projects/container-runtime/src/lib.rs#05a7d8e12e191390": 1
+      }
+    },
+    "orca-conversation": {
+      "missing_copy_implementations": {
+        "projects/conversation/src/sessions/ledger.rs#49e858cb9082ff59": 1
+      }
+    },
+    "orca-db": {
+      "clippy::allow_attributes": {
+        "projects/db/src/config_store.rs#69cf87bb73bb55b2": 2,
+        "projects/db/src/openapi_specs_registry.rs#69cf87bb73bb55b2": 1,
+        "projects/db/src/replication_ops.rs#69cf87bb73bb55b2": 2
+      },
+      "clippy::allow_attributes_without_reason": {
+        "projects/db/src/config_store.rs#ef5667a9609fd4c1": 2,
+        "projects/db/src/endpoints_replication.rs#05a7d8e12e191390": 1,
+        "projects/db/src/openapi_specs_registry.rs#ef5667a9609fd4c1": 1,
+        "projects/db/src/replicate.rs#05a7d8e12e191390": 1,
+        "projects/db/src/replicate_engine.rs#05a7d8e12e191390": 1,
+        "projects/db/src/replication_ops.rs#05a7d8e12e191390": 1,
+        "projects/db/src/replication_ops.rs#ef5667a9609fd4c1": 2,
+        "projects/db/src/service_endpoints.rs#05a7d8e12e191390": 1
+      }
+    },
+    "orca-derive-support": {
+      "clippy::disallowed_methods": {
+        "projects/derive-support/src/lib.rs#6a488d6cc451b7a1": 1
+      }
+    },
+    "orca-dev": {
+      "clippy::disallowed_methods": {
+        "projects/dev/src/mode.rs#23acc7e9da66b7b9": 3
+      },
+      "clippy::undocumented_unsafe_blocks": {
+        "projects/dev/src/mode.rs#185a4110fd00536b": 2,
+        "projects/dev/src/mode.rs#b39c782a3ac501c8": 2
+      },
+      "unsafe_code": {
+        "projects/dev/src/mode.rs#185a4110fd00536b": 3,
+        "projects/dev/src/mode.rs#54ff6a6b28564e7a": 1,
+        "projects/dev/src/mode.rs#a49159653dce3ac5": 1,
+        "projects/dev/src/mode.rs#b39c782a3ac501c8": 2
+      }
+    },
+    "orca-dispatch": {
+      "clippy::type_complexity": {
+        "projects/dispatch/src/registry.rs#c66cda54b5ed6f6e": 1
+      },
+      "clippy::undocumented_unsafe_blocks": {
+        "projects/dispatch/src/cli.rs#185a4110fd00536b": 1,
+        "projects/dispatch/src/cli.rs#2944683783674e0a": 5,
+        "projects/dispatch/src/cli.rs#935fcd76bdd8b742": 3,
+        "projects/dispatch/src/cli.rs#ad108ac4fc7f22fc": 3,
+        "projects/dispatch/src/cli.rs#b39c782a3ac501c8": 1
+      },
+      "unsafe_code": {
+        "projects/dispatch/src/cli.rs#06f56221724cbbcf": 1,
+        "projects/dispatch/src/cli.rs#185a4110fd00536b": 1,
+        "projects/dispatch/src/cli.rs#6abb2bfaa276aa87": 2,
+        "projects/dispatch/src/cli.rs#7a0955ca0dbbde77": 1,
+        "projects/dispatch/src/cli.rs#935fcd76bdd8b742": 3,
+        "projects/dispatch/src/cli.rs#ad108ac4fc7f22fc": 3,
+        "projects/dispatch/src/cli.rs#b39c782a3ac501c8": 1,
+        "projects/dispatch/src/cli.rs#b9e4a2eb89d838bc": 1,
+        "projects/dispatch/src/cli.rs#e157ae30dd9607b6": 1
+      }
+    },
+    "orca-graphql": {
+      "clippy::allow_attributes_without_reason": {
+        "projects/graphql/src/lib.rs#05a7d8e12e191390": 1,
+        "projects/graphql/src/shopify_proxy.rs#05a7d8e12e191390": 1
+      }
+    },
+    "orca-mcp": {
+      "clippy::undocumented_unsafe_blocks": {
+        "projects/mcp/src/client.rs#185a4110fd00536b": 1,
+        "projects/mcp/src/client.rs#b39c782a3ac501c8": 1
+      },
+      "unsafe_code": {
+        "projects/mcp/src/client.rs#185a4110fd00536b": 1,
+        "projects/mcp/src/client.rs#b39c782a3ac501c8": 1,
+        "projects/mcp/src/client.rs#da9393d3a3660883": 1
+      }
+    },
+    "orca-media": {
+      "missing_copy_implementations": {
+        "projects/media/src/search_driver.rs#9765e3adcffe998c": 1
+      }
+    },
+    "orca-mesh": {
+      "clippy::disallowed_methods": {
+        "projects/mesh/src/cli.rs#09e6997cd41bdc92": 1
+      },
+      "clippy::unused_async": {
+        "projects/mesh/src/power/mod.rs#c515974685fab805": 1
+      }
+    },
+    "orca-model": {
+      "clippy::allow_attributes_without_reason": {
+        "projects/model/src/local.rs#05a7d8e12e191390": 1,
+        "projects/model/src/tools/mod.rs#05a7d8e12e191390": 1
+      },
+      "clippy::as_conversions": {
+        "projects/model/src/models.rs#422cef6818e534fd": 1
+      },
+      "clippy::cast_possible_truncation": {
+        "projects/model/src/models.rs#422cef6818e534fd": 1
+      },
+      "clippy::disallowed_methods": {
+        "projects/model/src/local.rs#09e6997cd41bdc92": 2,
+        "projects/model/src/tools/bash.rs#23acc7e9da66b7b9": 1,
+        "projects/model/src/tools/bash.rs#31fcb575638c4450": 1
+      },
+      "clippy::excessive_nesting": {
+        "projects/model/src/local.rs#11a448127cc7a4d2": 1,
+        "projects/model/src/local.rs#674c5d642666f3a3": 1,
+        "projects/model/src/local.rs#7881d9f35706a7dd": 1,
+        "projects/model/src/local.rs#97fbcd5aeaa195a1": 1
+      },
+      "clippy::indexing_slicing": {
+        "projects/model/src/local.rs#1780feb8a8ffafc1": 1,
+        "projects/model/src/local.rs#3ca27b015bfc824e": 1,
+        "projects/model/src/local.rs#84c4d4df5fc25ca8": 1,
+        "projects/model/src/local.rs#9464700eaf80f950": 1,
+        "projects/model/src/local.rs#c7e1633fe85ffb7c": 1
+      },
+      "clippy::print_stdout": {
+        "projects/model/src/tools/bash.rs#20a6de40c94ccffb": 1,
+        "projects/model/src/tools/bash.rs#6456dab36a68aba3": 1,
+        "projects/model/src/tools/bash.rs#c498f1b3172210c0": 1,
+        "projects/model/src/tools/bash.rs#fb59b9184bf76add": 1
+      },
+      "clippy::string_slice": {
+        "projects/model/src/local.rs#a18be7bbe973ecec": 1
+      },
+      "clippy::struct_excessive_bools": {
+        "projects/model/src/models.rs#3f57f7bd631502de": 1
+      },
+      "clippy::too_many_arguments": {
+        "projects/model/src/backend/mod.rs#568e3006d5873205": 1
+      },
+      "clippy::too_many_lines": {
+        "projects/model/src/discovery.rs#3cde4d5200130300": 1,
+        "projects/model/src/tools/bash.rs#bcab93f4fe9dbfb6": 1
+      },
+      "clippy::undocumented_unsafe_blocks": {
+        "projects/model/src/local.rs#2944683783674e0a": 1
+      },
+      "clippy::unused_async": {
+        "projects/model/src/models.rs#2e7181e6b698042c": 1,
+        "projects/model/src/models.rs#35ca58dc2f19c297": 1,
+        "projects/model/src/models.rs#3cbbacb388a872a4": 1,
+        "projects/model/src/models.rs#71d117df504727ef": 1,
+        "projects/model/src/models.rs#a7cc89f218a11246": 1
+      },
+      "clippy::wildcard_enum_match_arm": {
+        "projects/model/src/resolve.rs#af64124c8602484e": 1
+      },
+      "let_underscore_drop": {
+        "projects/model/src/backend/claude.rs#43cc05b7d75c952b": 1,
+        "projects/model/src/backend/claude.rs#c0558ea46c548e04": 1,
+        "projects/model/src/backend/claude.rs#e510dcbb494d695c": 1,
+        "projects/model/src/tools/bash.rs#f73235a9834fbb68": 1
+      },
+      "missing_debug_implementations": {
+        "projects/model/src/tools/mod.rs#a7f5c00aa2e7f449": 1
+      },
+      "unsafe_code": {
+        "projects/model/src/local.rs#20267b171c619fb6": 1
+      }
+    },
+    "orca-plugin-abi": {
+      "clippy::struct_excessive_bools": {
+        "projects/plugin-abi/src/lib.rs#75da51e609343756": 1
+      }
+    },
+    "orca-plugin-proto": {
+      "clippy::struct_excessive_bools": {
+        "projects/plugin-proto/src/lib.rs#01ffb6b657ad93b2": 1
+      }
+    },
+    "orca-plugin-toolkit": {
+      "clippy::allow_attributes": {
+        "projects/plugin-toolkit/src/backup.rs#69cf87bb73bb55b2": 4,
+        "projects/plugin-toolkit/src/delegated_ws.rs#69cf87bb73bb55b2": 1
+      },
+      "clippy::allow_attributes_without_reason": {
+        "projects/plugin-toolkit/src/api.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/backup.rs#ef5667a9609fd4c1": 4,
+        "projects/plugin-toolkit/src/delegated_http.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/delegated_ws.rs#ef5667a9609fd4c1": 1,
+        "projects/plugin-toolkit/src/descriptor.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/instrument.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/plugin.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/privileged.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/process.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/serde_ext.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/serve.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/socketio.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/src/tool_call.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/tests/doc_authoring_anchor.rs#3bbd9d6fe5aff7e4": 1
+      },
+      "clippy::undocumented_unsafe_blocks": {
+        "projects/plugin-toolkit/src/process.rs#2944683783674e0a": 1
+      },
+      "unsafe_code": {
+        "projects/plugin-toolkit/src/process.rs#8b3a88b771a8e9d7": 1
+      }
+    },
+    "orca-plugin-toolkit-build": {
+      "clippy::allow_attributes_without_reason": {
+        "projects/plugin-toolkit-build/src/descriptor.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit-build/src/openapi.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit-build/src/prune.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit-build/src/surface/openapi.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit-build/src/surface_table/golden.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit-build/src/surface_table/graphql.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit-build/src/surface_table/openapi.rs#05a7d8e12e191390": 1
+      }
+    },
+    "orca-plugins": {
+      "clippy::allow_attributes_without_reason": {
+        "projects/runtime/src/plugins.rs#05a7d8e12e191390": 1
+      }
+    },
+    "orca-server": {
+      "clippy::allow_attributes": {
+        "projects/server/src/daemon_client.rs#69cf87bb73bb55b2": 2,
+        "projects/server/src/serve/middleware.rs#69cf87bb73bb55b2": 1,
+        "projects/server/src/serve/mod.rs#69cf87bb73bb55b2": 2,
+        "projects/server/tests/integration/tools_test.rs#69cf87bb73bb55b2": 3
+      },
+      "clippy::allow_attributes_without_reason": {
+        "projects/server/src/daemon_client.rs#ef5667a9609fd4c1": 2,
+        "projects/server/src/mcp/mod.rs#05a7d8e12e191390": 1,
+        "projects/server/src/mcp/tools.rs#05a7d8e12e191390": 1,
+        "projects/server/src/serve/mod.rs#ef5667a9609fd4c1": 2,
+        "projects/server/src/serve/openapi.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/http/mod.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/http_api_v1.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/tools_test.rs#ef5667a9609fd4c1": 3
+      },
+      "clippy::disallowed_methods": {
+        "projects/server/build.rs#975f1bd4f8972d81": 2,
+        "projects/server/tests/integration/daemon_test.rs#23acc7e9da66b7b9": 2
       },
       "clippy::items_after_statements": {
         "projects/server/src/serve/mod.rs#80233daae3f69be4": 1
@@ -1250,7 +793,7 @@
       },
       "unsafe_code": {
         "projects/server/src/main.rs#8b401adc6c0461bd": 1,
-        "projects/server/tests/common/mod.rs#e6bc29ea63ef81fd": 1
+        "projects/server/tests/integration/common/mod.rs#e6bc29ea63ef81fd": 1
       }
     },
     "orca-service": {
@@ -1375,15 +918,6 @@
     "orca-thin-plugin-fixture": {
       "clippy::disallowed_methods": {
         "projects/thin-plugin-fixture/tests/thin_graph.rs#31fcb575638c4450": 1
-      },
-      "clippy::multiple_crate_versions": {
-        "clippy.toml#0081927d6e7591ed": 1,
-        "clippy.toml#29810afa2c8a1672": 1,
-        "clippy.toml#7f59ca835e81632a": 1,
-        "clippy.toml#9e4f9404b0aab102": 1,
-        "clippy.toml#c24fb0d5408f50b3": 1,
-        "clippy.toml#e279297891ec8da7": 1,
-        "clippy.toml#ebcd193a12d61f26": 1
       }
     },
     "orca-tool-registry": {

@@ -52,6 +52,19 @@ jobs:
           set -euo pipefail
           driver=$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)
           echo "RUSTC_WORKSPACE_WRAPPER=$driver" >> "$GITHUB_ENV"
+      - name: Size build parallelism
+        id: jobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cores=$(nproc)
+          mem=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)
+          [ "$mem" != max ] || mem=$(awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo)
+          jobs=$((mem / (2 * 1024 * 1024 * 1024)))
+          [ "$jobs" -ge 1 ] || jobs=1
+          [ "$jobs" -le "$cores" ] || jobs=$cores
+          echo "cores=$cores memory=$mem build-jobs=$jobs"
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
       - name: Build
         id: build
         timeout-minutes: 30
@@ -66,7 +79,7 @@ jobs:
           doctests: 'true'
           coverage: 'false'
           size-check: 'false'
-          build-jobs: '3'
+          build-jobs: ${{ steps.jobs.outputs.jobs }}
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -137,6 +150,12 @@ jobs:
           cat lint-baseline.patch
           echo "::endgroup::"
           exit 1
+      - name: Cargo manifest lints (clippy::cargo)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo clippy --locked --workspace --all-features -- \
+            -D clippy::cargo -A clippy::cargo_common_metadata -A clippy::multiple_crate_versions
       - name: Upload baseline patch
         if: ${{ failure() && hashFiles('lint-baseline.patch') != '' }}
         uses: actions/upload-artifact@v4
@@ -559,7 +578,6 @@ jobs:
         uses: argyle-labs/.github/.github/actions/job-lint-deny@main
       - name: Unused dependencies (cargo-machete)
         if: ${{ steps.pass.outputs.hit != 'true' }}
-        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
