@@ -1443,7 +1443,7 @@ mod tests {
             let dbp = tmp.path().join("orca.db");
             // SAFETY: sound under nextest's process-per-test; under threaded
             // cargo test, env readers outside serial(env) can still race.
-            system::test_env::remove("GITHUB_TOKEN");
+            utils::env::testing::unset("GITHUB_TOKEN");
             let got =
                 db::with_thread_db_path(&dbp, || {
                     let conn = db::open_default().expect("open temp canonical db");

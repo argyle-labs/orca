@@ -232,4 +232,18 @@ mod tests {
         assert_eq!(config.anthropic_api_key, None);
         assert!(!db_path.exists());
     }
+
+    #[test]
+    fn orca_db_path_env_reads_unencrypted_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        store_key(&db_path, "sk-env-path");
+        let _lock = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _env = utils::env::testing::snapshot();
+        utils::env::testing::set("ORCA_DB_PATH", &db_path);
+        let config = with_stored_api_key(config_with_key(None));
+        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env-path"));
+    }
 }

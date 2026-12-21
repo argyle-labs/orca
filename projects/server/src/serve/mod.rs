@@ -26,6 +26,25 @@ use utils::state::{DaemonMode, DaemonState};
 /// block a deploy.
 const GLOBAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
+pub const RESTART_EXIT_CODE: i32 = 75;
+
+fn restart_token() -> &'static tokio_util::sync::CancellationToken {
+    static TOKEN: std::sync::OnceLock<tokio_util::sync::CancellationToken> =
+        std::sync::OnceLock::new();
+    TOKEN.get_or_init(tokio_util::sync::CancellationToken::new)
+}
+
+#[must_use]
+pub fn restart_requested() -> bool {
+    restart_token().is_cancelled()
+}
+
+fn release_daemon_state() {
+    if !restart_requested() {
+        drop(utils::state::clear());
+    }
+}
+
 /// Drain background + in-flight tasks under the global timeout. Cancels the
 /// shutdown token, closes the tracker, and waits for tracked work (mesh
 /// in-flight peer tool-calls, etc.) to complete. Returns whether everything
@@ -133,6 +152,7 @@ async fn serve_until_shutdown(
         result = server => result?,
         _ = sigterm.recv() => shut_down_gracefully(&handle).await,
         _ = tokio::signal::ctrl_c() => shut_down_gracefully(&handle).await,
+        () = restart_token().cancelled() => shut_down_gracefully(&handle).await,
     }
     Ok(())
 }
@@ -300,6 +320,12 @@ async fn serve_dev_binary(app: Router, listen: &DaemonListen) -> Result<()> {
     tokio::select! {
         result = tls_serve => result?,
         result = plain_serve => result?,
+        () = restart_token().cancelled() => {
+            system::periodic::shutdown();
+            tls_handle.graceful_shutdown(Some(Duration::from_secs(1)));
+            plain_handle.graceful_shutdown(Some(Duration::from_secs(1)));
+            drain_with_timeout().await;
+        }
         _ = sigterm.recv() => {
             system::periodic::shutdown();
             tls_handle.graceful_shutdown(Some(Duration::from_secs(1)));
@@ -313,7 +339,7 @@ async fn serve_dev_binary(app: Router, listen: &DaemonListen) -> Result<()> {
 async fn shut_down_daemon() {
     system::periodic::shutdown();
     drain_with_timeout().await;
-    drop(utils::state::clear());
+    release_daemon_state();
 }
 
 fn dev_session_over() -> bool {
@@ -347,6 +373,10 @@ async fn wait_out_dev_session(
                 shut_down_daemon().await;
                 return Ok(ServeOutcome::ShutDown);
             }
+            () = restart_token().cancelled() => {
+                shut_down_daemon().await;
+                return Ok(ServeOutcome::ShutDown);
+            }
             () = tokio::time::sleep(Duration::from_secs(5)) => {
                 if dev_session_over() {
                     break;
@@ -367,7 +397,7 @@ async fn graceful_daemon_stop(
     tls_handle.graceful_shutdown(Some(Duration::from_secs(1)));
     plain_handle.graceful_shutdown(Some(Duration::from_secs(1)));
     drain_with_timeout().await;
-    drop(utils::state::clear());
+    release_daemon_state();
     ServeOutcome::ShutDown
 }
 
@@ -412,6 +442,7 @@ async fn serve_until_parked(
         }
         _ = sigterm.recv() => graceful_daemon_stop(&tls_handle, &plain_handle).await,
         _ = tokio::signal::ctrl_c() => graceful_daemon_stop(&tls_handle, &plain_handle).await,
+        () = restart_token().cancelled() => graceful_daemon_stop(&tls_handle, &plain_handle).await,
     })
 }
 
@@ -444,6 +475,11 @@ async fn wait_while_parked(
             }
             _ = sigterm.recv() => {
                 info!("[orca] daemon shutting down (while parked)");
+                shut_down_daemon().await;
+                return Ok(ServeOutcome::ShutDown);
+            }
+            () = restart_token().cancelled() => {
+                info!("[orca] daemon restarting (while parked)");
                 shut_down_daemon().await;
                 return Ok(ServeOutcome::ShutDown);
             }
@@ -522,7 +558,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
             return Ok(());
         }
     }
-    drop(utils::state::clear());
+    release_daemon_state();
     Ok(())
 }
 
@@ -1019,11 +1055,9 @@ async fn dev_source_auto_poll(src: String) {
                 tracing::info!("[dev] new build detected — applying and restarting");
                 if let Err(e) = system_lifecycle::dev::apply_update_dev(&src).await {
                     tracing::warn!("[dev] apply failed: {e}");
-                } else if let Err(e) = rustix::process::kill_process(
-                    rustix::process::getpid(),
-                    rustix::process::Signal::TERM,
-                ) {
-                    tracing::warn!("[dev] self-restart signal failed: {e}");
+                } else {
+                    restart_token().cancel();
+                    return;
                 }
             }
             Ok(None) => {}

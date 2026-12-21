@@ -1,48 +1,14 @@
-use std::ffi::{OsStr, OsString};
-
-#[derive(Debug)]
-pub struct EnvSnapshot(Vec<(OsString, OsString)>);
+pub use utils::env::testing::Snapshot as EnvSnapshot;
 
 #[must_use]
 pub fn snapshot() -> EnvSnapshot {
-    EnvSnapshot(std::env::vars_os().collect())
-}
-
-impl Drop for EnvSnapshot {
-    fn drop(&mut self) {
-        for (k, _) in std::env::vars_os() {
-            if !self.0.iter().any(|(sk, _)| *sk == k) {
-                remove(k);
-            }
-        }
-        for (k, v) in &self.0 {
-            set(k, v);
-        }
-    }
+    utils::env::testing::snapshot()
 }
 
 #[must_use]
 pub fn pin_home(dir: &std::path::Path) -> EnvSnapshot {
     let restore = snapshot();
-    let pinned = [
-        (OsString::from("HOME"), dir.as_os_str().to_owned()),
-        (
-            OsString::from(contract::config::paths::ENV_ORCA_HOME),
-            dir.join(".orca").into_os_string(),
-        ),
-    ];
-    let mut target: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(k, _)| !pinned.iter().any(|(p, _)| p == k))
-        .collect();
-    target.extend(pinned);
-    drop(EnvSnapshot(target));
+    utils::env::testing::set("HOME", dir);
+    utils::env::testing::set(contract::config::paths::ENV_ORCA_HOME, dir.join(".orca"));
     restore
-}
-
-pub fn set(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
-    unsafe { std::env::set_var(key, value) }
-}
-
-pub fn remove(key: impl AsRef<OsStr>) {
-    unsafe { std::env::remove_var(key) }
 }

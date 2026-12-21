@@ -16,7 +16,7 @@ impl Reconciled {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpEntry {
     #[serde(rename = "type")]
     pub transport: String,
@@ -25,10 +25,28 @@ pub struct McpEntry {
     pub headers: Option<McpHeaders>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpHeaders {
     #[serde(rename = "Authorization")]
     pub authorization: String,
+}
+
+impl std::fmt::Debug for McpEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpEntry")
+            .field("transport", &self.transport)
+            .field("url", &self.url)
+            .field("headers", &self.headers)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for McpHeaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpHeaders")
+            .field("authorization", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]

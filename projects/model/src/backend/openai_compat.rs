@@ -41,6 +41,14 @@ impl<T> Lenient<T> {
     }
 }
 
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Lenient::<T>::deserialize(deserializer)?.valid())
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ModelList {
@@ -67,46 +75,62 @@ impl ModelList {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ChatChunk {
+    #[serde(deserialize_with = "lenient")]
     pub choices: Option<Vec<Choice>>,
+    #[serde(deserialize_with = "lenient")]
     pub usage: Option<Usage>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Usage {
+    #[serde(deserialize_with = "lenient")]
     pub prompt_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
     pub completion_tokens: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Choice {
+    #[serde(deserialize_with = "lenient")]
     pub delta: Option<Delta>,
+    #[serde(deserialize_with = "lenient")]
     pub finish_reason: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Delta {
+    #[serde(deserialize_with = "lenient")]
     pub content: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     pub reasoning: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     pub thinking: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     pub reasoning_content: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     pub tool_calls: Option<Vec<ToolCallDelta>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ToolCallDelta {
+    #[serde(deserialize_with = "lenient")]
     pub index: Option<usize>,
+    #[serde(deserialize_with = "lenient")]
     pub id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     pub function: Option<FunctionDelta>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct FunctionDelta {
+    #[serde(deserialize_with = "lenient")]
     pub name: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     pub arguments: Option<String>,
 }
 

@@ -190,6 +190,7 @@ struct Inner {
     /// When set, the timeout handed to each redirect hop is recorded here.
     #[cfg(test)]
     hop_timeouts: Option<std::sync::Mutex<Vec<Option<Duration>>>>,
+    #[cfg(test)]
     skew: std::sync::Mutex<Duration>,
 }
 
@@ -297,6 +298,7 @@ impl ClientBuilder {
                 hop_cost: None,
                 #[cfg(test)]
                 hop_timeouts: None,
+                #[cfg(test)]
                 skew: std::sync::Mutex::default(),
             }),
         }
@@ -578,15 +580,21 @@ impl Drop for BuildGuard {
     }
 }
 
-impl Inner {
-    fn now(&self) -> std::time::Instant {
-        std::time::Instant::now()
-            + *self
-                .skew
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
+#[cfg(not(test))]
+fn clock_now(_inner: &Inner) -> std::time::Instant {
+    std::time::Instant::now()
+}
 
+#[cfg(test)]
+fn clock_now(inner: &Inner) -> std::time::Instant {
+    std::time::Instant::now()
+        + *inner
+            .skew
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Inner {
     fn pool(&self, tls: Tls, scope: &str) -> Arc<Pool> {
         match tls {
             Tls::Verify => Arc::clone(&self.secure),
@@ -901,7 +909,7 @@ impl RequestBuilder {
         apply_timeout: bool,
     ) -> Result<reqwest::Response, HttpError> {
         let deadline = apply_timeout
-            .then(|| self.client.inner.now().checked_add(self.timeout))
+            .then(|| clock_now(&self.client.inner).checked_add(self.timeout))
             .flatten();
         let attempts = if self.retry_enabled() {
             self.max_attempts
@@ -932,7 +940,7 @@ impl RequestBuilder {
                 Err(_) => return result,
             };
             if let Some(d) = deadline {
-                let left = d.saturating_duration_since(self.client.inner.now());
+                let left = d.saturating_duration_since(clock_now(&self.client.inner));
                 if delay >= left {
                     return result;
                 }
@@ -1091,7 +1099,7 @@ impl RequestBuilder {
         let Some(d) = deadline else {
             return Ok(None);
         };
-        let left = d.saturating_duration_since(self.client.inner.now());
+        let left = d.saturating_duration_since(clock_now(&self.client.inner));
         if left.is_zero() {
             return Err(HttpError::Redirect(format!(
                 "timeout of {:?} exhausted while following redirects",

@@ -55,6 +55,7 @@ struct HookInput {
     prompt: Option<String>,
     #[serde(deserialize_with = "string_or_none")]
     transcript_path: Option<String>,
+    #[serde(deserialize_with = "tool_input_or_default")]
     tool_input: ToolInput,
 }
 
@@ -78,6 +79,20 @@ fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::
     Ok(match Option::<StringOrOther>::deserialize(d)? {
         Some(StringOrOther::Text(s)) => Some(s),
         Some(StringOrOther::Other(_)) | None => None,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolInputOrOther {
+    Input(ToolInput),
+    Other(serde::de::IgnoredAny),
+}
+
+fn tool_input_or_default<'de, D: Deserializer<'de>>(d: D) -> Result<ToolInput, D::Error> {
+    Ok(match ToolInputOrOther::deserialize(d)? {
+        ToolInputOrOther::Input(input) => input,
+        ToolInputOrOther::Other(_) => ToolInput::default(),
     })
 }
 
@@ -779,6 +794,27 @@ mod tests {
             )),
             ""
         );
+    }
+
+    #[test]
+    fn non_object_tool_input_keeps_the_other_fields() {
+        for tool_input in [
+            serde_json::Value::Null,
+            serde_json::json!("ls"),
+            serde_json::json!([1, 2]),
+        ] {
+            let input = parse_hook_input(
+                &serde_json::json!({
+                    "session_id": "s1",
+                    "prompt": "hello",
+                    "tool_input": tool_input,
+                })
+                .to_string(),
+            );
+            assert_eq!(input.session_id.as_deref(), Some("s1"));
+            assert_eq!(input.prompt.as_deref(), Some("hello"));
+            assert_eq!(get_command(&input), "");
+        }
     }
 
     // ── opnsense_patterns_with ────────────────────────────────────────────────

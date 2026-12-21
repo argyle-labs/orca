@@ -1632,7 +1632,7 @@ mod tests {
     fn pending_restart_marker_round_trips() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
 
         assert!(read_pending_restart().is_none());
         write_pending_restart_marker("0.0.42");
@@ -1643,7 +1643,7 @@ mod tests {
         clear_pending_restart();
         assert!(read_pending_restart().is_none());
 
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
@@ -1651,13 +1651,13 @@ mod tests {
     fn read_pending_restart_none_on_malformed_marker() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
 
         // Single line — missing timestamp line → parse fails → None.
         std::fs::write(tmp.path().join("pending_restart"), "0.0.42\n").expect("write");
         assert!(read_pending_restart().is_none());
 
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── versions cache ────────────────────────────────────────────────────────
@@ -1667,7 +1667,7 @@ mod tests {
     fn versions_cache_round_trips_within_ttl() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
 
         // Cold: nothing cached yet.
         assert!(read_cached_versions(Channel::Beta).is_none());
@@ -1693,7 +1693,7 @@ mod tests {
         // Per-channel isolation: the stable cache is a separate file, untouched.
         assert!(read_cached_versions(Channel::Stable).is_none());
 
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
@@ -1733,14 +1733,14 @@ mod tests {
     fn write_cached_sha256_creates_file_at_expected_path() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
 
         let path = write_cached_sha256("0.0.7", b"deadbeef  orca\n").expect("write");
         let expected = tmp.path().join("cache").join("sha256").join("0.0.7.sha256");
         assert_eq!(path, expected);
         assert_eq!(std::fs::read(&path).unwrap(), b"deadbeef  orca\n");
 
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── verify_on_disk size guard (no exec needed) ────────────────────────────
@@ -1893,9 +1893,9 @@ mod tests {
     fn read_pending_restart_none_when_marker_absent() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         assert!(read_pending_restart().is_none());
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
@@ -1903,7 +1903,7 @@ mod tests {
     fn read_pending_restart_computes_age_from_past_timestamp() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         let ten_min_ago = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1917,7 +1917,7 @@ mod tests {
         let (target, age) = read_pending_restart().expect("marker");
         assert_eq!(target, "0.0.50");
         assert!((590..=610).contains(&age), "age ~600s, got {age}");
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
@@ -1925,10 +1925,10 @@ mod tests {
     fn read_pending_restart_none_on_non_numeric_timestamp() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         std::fs::write(tmp.path().join("pending_restart"), "0.0.50\nnotanumber\n").unwrap();
         assert!(read_pending_restart().is_none());
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
@@ -1936,14 +1936,14 @@ mod tests {
     fn write_pending_restart_marker_body_shape() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         write_pending_restart_marker("9.9.9");
         let body = std::fs::read_to_string(tmp.path().join("pending_restart")).unwrap();
         let mut lines = body.lines();
         assert_eq!(lines.next(), Some("9.9.9"));
         // Second line parses as a plausible unix timestamp.
         assert!(lines.next().unwrap().parse::<u64>().unwrap() > 1_600_000_000);
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── prune_check_cache: keeps fresh, drops stale ───────────────────────────
@@ -1953,7 +1953,7 @@ mod tests {
     fn prune_check_cache_keeps_fresh_and_drops_stale() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         let dir = check_cache_dir().expect("cache dir");
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -1975,7 +1975,7 @@ mod tests {
 
         assert!(fresh.exists(), "fresh entry kept");
         assert!(!stale.exists(), "stale entry pruned");
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
@@ -1983,10 +1983,10 @@ mod tests {
     fn prune_check_cache_no_dir_is_noop() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         // Cache dir never created — prune must not panic.
         prune_check_cache();
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── cached_sha256_path naming ─────────────────────────────────────────────
@@ -1996,13 +1996,13 @@ mod tests {
     fn cached_sha256_path_uses_version_filename() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         let p = cached_sha256_path("0.1.2").expect("path");
         assert_eq!(
             p,
             tmp.path().join("cache").join("sha256").join("0.1.2.sha256")
         );
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     /// A cached sha256 whose mtime is in the future by more than the TTL
@@ -2015,7 +2015,7 @@ mod tests {
     fn prune_check_cache_removes_future_mtime_past_ttl() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
 
         let dir = check_cache_dir().expect("cache dir resolves");
         std::fs::create_dir_all(&dir).expect("mkdir cache dir");
@@ -2040,7 +2040,7 @@ mod tests {
             "future-mtime entry past TTL should be pruned"
         );
 
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── verify_on_disk: full success + exec-branch failures ───────────────────
@@ -2192,11 +2192,11 @@ mod tests {
     #[serial_test::serial(env)]
     fn is_dev_true_when_orca_dev_env_set() {
         let _env = crate::test_env::snapshot();
-        crate::test_env::set("ORCA_DEV", "1");
+        utils::env::testing::set("ORCA_DEV", "1");
         assert!(is_dev(), "ORCA_DEV=1 must force dev state");
-        crate::test_env::set("ORCA_DEV", "true");
+        utils::env::testing::set("ORCA_DEV", "true");
         assert!(is_dev(), "ORCA_DEV=true must force dev state");
-        crate::test_env::remove("ORCA_DEV");
+        utils::env::testing::unset("ORCA_DEV");
     }
 
     #[test]
@@ -2352,12 +2352,12 @@ mod tests {
     fn write_cached_sha256_overwrites_existing_entry() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         let p1 = write_cached_sha256("0.2.0", b"aaaa  orca\n").expect("first write");
         let p2 = write_cached_sha256("0.2.0", b"bbbb  orca\n").expect("second write");
         assert_eq!(p1, p2, "same version → same path");
         assert_eq!(std::fs::read(&p2).unwrap(), b"bbbb  orca\n");
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── read_pending_restart ignores trailing lines beyond the two it needs ───
@@ -2367,7 +2367,7 @@ mod tests {
     fn read_pending_restart_ignores_extra_trailing_lines() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -2379,7 +2379,7 @@ mod tests {
         .unwrap();
         let (target, _age) = read_pending_restart().expect("marker parses");
         assert_eq!(target, "0.0.77");
-        crate::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── UpdateInfo is a plain data carrier ────────────────────────────────────
@@ -2412,8 +2412,8 @@ mod tests {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        crate::test_env::set("ORCA_DB_PATH", &dbp);
-        crate::test_env::set("GITHUB_TOKEN", "env-token");
+        utils::env::testing::set("ORCA_DB_PATH", &dbp);
+        utils::env::testing::set("GITHUB_TOKEN", "env-token");
         db::with_thread_db_path(&dbp, || {
             {
                 let conn = db::open_default().expect("open temp canonical db");
@@ -2434,8 +2434,8 @@ mod tests {
                 "db secret must win over $GITHUB_TOKEN"
             );
         });
-        crate::test_env::remove("ORCA_DB_PATH");
-        crate::test_env::remove("GITHUB_TOKEN");
+        utils::env::testing::unset("ORCA_DB_PATH");
+        utils::env::testing::unset("GITHUB_TOKEN");
     }
 
     #[test]
@@ -2444,8 +2444,8 @@ mod tests {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        crate::test_env::set("ORCA_DB_PATH", &dbp);
-        crate::test_env::set("GITHUB_TOKEN", "env-only-token");
+        utils::env::testing::set("ORCA_DB_PATH", &dbp);
+        utils::env::testing::set("GITHUB_TOKEN", "env-only-token");
         db::with_thread_db_path(&dbp, || {
             // Materialize an empty schema (no github_token secret row).
             db::open_default().expect("open temp canonical db");
@@ -2455,8 +2455,8 @@ mod tests {
                 "with no db secret, fall back to $GITHUB_TOKEN"
             );
         });
-        crate::test_env::remove("ORCA_DB_PATH");
-        crate::test_env::remove("GITHUB_TOKEN");
+        utils::env::testing::unset("ORCA_DB_PATH");
+        utils::env::testing::unset("GITHUB_TOKEN");
     }
 
     #[test]
@@ -2465,8 +2465,8 @@ mod tests {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        crate::test_env::set("ORCA_DB_PATH", &dbp);
-        crate::test_env::remove("GITHUB_TOKEN");
+        utils::env::testing::set("ORCA_DB_PATH", &dbp);
+        utils::env::testing::unset("GITHUB_TOKEN");
         db::with_thread_db_path(&dbp, || {
             db::open_default().expect("open temp canonical db");
             assert_eq!(
@@ -2475,7 +2475,7 @@ mod tests {
                 "no db secret and no env var → empty string"
             );
         });
-        crate::test_env::remove("ORCA_DB_PATH");
+        utils::env::testing::unset("ORCA_DB_PATH");
     }
 
     #[test]
@@ -2486,8 +2486,8 @@ mod tests {
         // the `!v.is_empty()` guard — the resolver falls through to the env var.
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        crate::test_env::set("ORCA_DB_PATH", &dbp);
-        crate::test_env::set("GITHUB_TOKEN", "fallback-token");
+        utils::env::testing::set("ORCA_DB_PATH", &dbp);
+        utils::env::testing::set("GITHUB_TOKEN", "fallback-token");
         db::with_thread_db_path(&dbp, || {
             {
                 let conn = db::open_default().expect("open temp canonical db");
@@ -2508,8 +2508,8 @@ mod tests {
                 "an empty db secret must not shadow a real env token"
             );
         });
-        crate::test_env::remove("ORCA_DB_PATH");
-        crate::test_env::remove("GITHUB_TOKEN");
+        utils::env::testing::unset("ORCA_DB_PATH");
+        utils::env::testing::unset("GITHUB_TOKEN");
     }
 
     // ── is_unraid: reads /etc/os-release, false on ordinary hosts ──────────────

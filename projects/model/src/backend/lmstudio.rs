@@ -440,6 +440,24 @@ mod tests {
     }
 
     #[test]
+    fn chat_keeps_valid_fields_when_siblings_have_the_wrong_type() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let url = rt.block_on(spawn_server(|_p| {
+            let body = sse(&[
+                r#"{"choices":[{"delta":{"content":"Hello","reasoning_content":5},"finish_reason":7}],"usage":"bogus"}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":"x","id":"c1","function":{"name":"t","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":"n","completion_tokens":3}}"#,
+            ]);
+            (200, body)
+        }));
+        let resp = run_chat(url).unwrap();
+        assert_eq!(resp.text, "Hello");
+        assert_eq!(resp.stop_reason, StopReason::ToolUse);
+        assert_eq!(resp.output_tokens, 3);
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].name, "t");
+    }
+
+    #[test]
     fn chat_reasoning_content_falls_back_to_text_when_content_empty() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let url = rt.block_on(spawn_server(|_p| {

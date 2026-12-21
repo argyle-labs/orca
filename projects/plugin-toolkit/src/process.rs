@@ -1363,17 +1363,14 @@ mod tests {
 
     #[cfg(unix)]
     fn block_until_exited(pid: libc::pid_t) {
-        use rustix::process::{WaitId, WaitIdOptions};
-        let target = rustix::process::Pid::from_raw(pid).expect("leader pid");
-        loop {
-            match rustix::process::waitid(
-                WaitId::Pid(target),
-                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-            ) {
-                Ok(_) | Err(rustix::io::Errno::CHILD) => return,
-                Err(rustix::io::Errno::INTR) => {}
-                Err(e) => panic!("waitid on leader {pid}: {e}"),
-            }
+        let pid = u32::try_from(pid).expect("leader pid");
+        let give_up = std::time::Instant::now() + Duration::from_secs(30);
+        while !leader_exited(pid).expect("waitid on leader") {
+            assert!(
+                std::time::Instant::now() < give_up,
+                "leader {pid} never exited"
+            );
+            std::thread::park_timeout(Duration::from_millis(1));
         }
     }
 

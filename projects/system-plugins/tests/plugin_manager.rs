@@ -146,8 +146,8 @@ async fn plugin_install_surface_end_to_end() -> anyhow::Result<()> {
         return Ok(());
     };
     let tmp = tempfile::tempdir()?;
-    system::test_env::set("ORCA_HOME", tmp.path());
-    system::test_env::set("HOME", tmp.path());
+    utils::env::testing::set("ORCA_HOME", tmp.path());
+    utils::env::testing::set("HOME", tmp.path());
     let ctx = ctx()?;
     dispatch::set_dynamic_dispatch(
         Box::new(plugin_loader::invoke_plugin),

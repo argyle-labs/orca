@@ -51,11 +51,6 @@ pub use derive_resource::endpoint_resource;
 #[cfg(feature = "tools")]
 pub use derive_tool::{endpoint_tool, orca_tool};
 
-// ── Deploy-lifecycle helpers ────────────────────────────────────────────
-// `lifecycle::{run, stdout_string, timestamp}` — the exec/stderr/backup-stamp
-// boilerplate every `*.install` / `*.backup` tool surface shared. Reached as
-// `lifecycle::run(&mut cmd)`. Runs on the shared reactor, so it is always
-// available — no reactor feature to gate on.
 pub use crate::lifecycle;
 pub use crate::validate;
 

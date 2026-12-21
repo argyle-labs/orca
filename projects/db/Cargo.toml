@@ -63,6 +63,7 @@ libsqlite3-sys = { workspace = true, features = ["bundled-sqlcipher-vendored-ope
 
 [dev-dependencies]
 tempfile = { workspace = true }
+utils = { workspace = true, features = ["test-scope"] }
 wiremock = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 rustls = { workspace = true }

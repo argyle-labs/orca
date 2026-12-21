@@ -1445,7 +1445,7 @@ mod tests {
     fn collect_runtime_status_defaults_when_no_state_file() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         // No state.json under ORCA_HOME → the not-installed default.
         let status = collect_runtime_status().expect("collect never errors on missing state");
         assert!(!status.running);
@@ -1459,7 +1459,7 @@ mod tests {
     fn collect_runtime_status_reports_running_for_live_pid() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         // Our own pid is alive, so a state file naming it reads as running with
         // the recorded port and a non-negative uptime.
         write_state(std::process::id(), DaemonMode::Daemon);
@@ -1475,7 +1475,7 @@ mod tests {
     fn stop_park_reclaim_error_without_state_file() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         // With no state file, every signal helper bails with the "not running"
         // message before attempting any kill.
         for res in [stop(), park(), reclaim()] {
@@ -1492,7 +1492,7 @@ mod tests {
     fn park_rejects_non_daemon_mode() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         // park requires Daemon mode; a Dev-mode state file is refused before any
         // signal is sent.
         write_state(std::process::id(), DaemonMode::Dev);
@@ -1508,7 +1508,7 @@ mod tests {
     fn reclaim_is_noop_when_already_daemon_mode() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         // reclaim on an already-Daemon-mode process short-circuits: it returns the
         // pid without sending USR2 (no signal to a possibly-foreign pid).
         let pid = std::process::id();
@@ -1521,7 +1521,7 @@ mod tests {
     fn collect_runtime_status_reports_not_running_for_dead_pid() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         // A state file naming an impossible pid still parses, but the liveness
         // probe (`kill -0`) fails, so running=false while pid/port are still
         // surfaced from the recorded state.

@@ -404,6 +404,27 @@ mod tests {
     }
 
     #[test]
+    fn deprecated_plugin_field_attr_maps_to_serde_and_flags_deprecation() {
+        let out = expand_str(
+            &PluginStructAttr::default(),
+            quote! {
+                #[serde(rename_all = "camelCase")]
+                pub struct LegacyAliasArgs {
+                    #[plugin(rename = "renamedField")]
+                    pub some_field: String,
+                }
+            },
+        );
+        assert!(out.contains("serde (rename = \"renamedField\")"), "{out}");
+        assert!(!out.contains("# [plugin"), "{out}");
+        assert!(out.contains("OrcaDeprecatedNaming"), "{out}");
+        assert!(
+            out.contains("`#[plugin(...)]` field attribute is deprecated"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn description_without_args_flavor_is_schema_only() {
         let out = expand_str(
             &PluginStructAttr::default(),

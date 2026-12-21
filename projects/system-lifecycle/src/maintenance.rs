@@ -1365,7 +1365,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
         let restore = system::test_env::snapshot();
-        system::test_env::set("ORCA_DB_PATH", &path);
+        utils::env::testing::set("ORCA_DB_PATH", &path);
         let out = f();
         drop(restore);
         out
@@ -1420,7 +1420,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
         let restore = system::test_env::snapshot();
-        system::test_env::set("ORCA_DB_PATH", &path);
+        utils::env::testing::set("ORCA_DB_PATH", &path);
         let out = f().await;
         drop(restore);
         out

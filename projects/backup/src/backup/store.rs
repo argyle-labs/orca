@@ -112,16 +112,12 @@ impl BackupStore {
     }
 
     async fn lock_within(&self, timeout: Duration) -> Result<StageLock> {
-        fs::create_dir_all(&self.root)
-            .with_context(|| format!("create backup store root {}", self.root.display()))?;
+        let root = self.root.clone();
         let path = self.root.join(STAGE_LOCK_FILE);
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .with_context(|| format!("open stage lock {}", path.display()))?;
+        let lock_path = path.clone();
+        let file = tokio::task::spawn_blocking(move || open_stage_lock(&root, &lock_path))
+            .await
+            .context("stage lock open task")??;
         let deadline = Instant::now() + timeout;
         loop {
             match file.try_lock() {
@@ -415,6 +411,18 @@ impl BackupStore {
 /// not removed — the inverse of #610's lie, and the one that loses data. A
 /// rename needs exactly the same parent-directory write permission as the final
 /// unlink, so a store we cannot prune fails here having changed nothing at all.
+fn open_stage_lock(root: &Path, path: &Path) -> Result<fs::File> {
+    fs::create_dir_all(root)
+        .with_context(|| format!("create backup store root {}", root.display()))?;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .with_context(|| format!("open stage lock {}", path.display()))
+}
+
 fn remove_slot(dir: &Path, id: &str) -> Result<()> {
     if !dir.exists() {
         return Ok(());

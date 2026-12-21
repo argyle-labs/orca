@@ -506,8 +506,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **security** scanner as `<plugin>/<scanner>`. Scanner names
-    /// must be unique within the plugin; a duplicate panics at startup.
     #[must_use]
     pub fn security<S: contract::security::SecurityScanner + 'static>(
         mut self,
@@ -736,8 +734,7 @@ impl Plugin {
     /// falls through to `#[orca_tool]` dispatch) and serializes all facet defs
     /// into one `backends_json`.
     pub fn serve(self, dispatcher: &'static tool_registry::ToolDispatcher) -> anyhow::Result<()> {
-        self.validate()?;
-        serve(self.into_spec(dispatcher))
+        serve(self.into_spec(dispatcher)?)
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -751,8 +748,11 @@ impl Plugin {
     /// Build the [`PluginSpec`] without serving — the composed dispatch + merged
     /// backends. Split out so a test can drive facet routing over an in-memory
     /// socket pair (see [`crate::serve::serve_on`]).
-    #[must_use]
-    pub fn into_spec(self, dispatcher: &'static tool_registry::ToolDispatcher) -> PluginSpec {
+    pub fn into_spec(
+        self,
+        dispatcher: &'static tool_registry::ToolDispatcher,
+    ) -> anyhow::Result<PluginSpec> {
+        self.validate()?;
         let prefixes = if self.prefixes.is_empty() {
             vec![format!("{}.", self.name)]
         } else {
@@ -766,7 +766,7 @@ impl Plugin {
                 dispatchers.iter().find_map(|d| d(tool, args.clone()))
             }))
         };
-        PluginSpec {
+        Ok(PluginSpec {
             name: self.name,
             version: self.version,
             prefixes,
@@ -778,7 +778,7 @@ impl Plugin {
             backend_dispatch,
             api_surfaces: self.api_surfaces,
             dispatcher,
-        }
+        })
     }
 }
 
@@ -838,6 +838,7 @@ mod tests {
         assert_eq!(
             Plugin::named("agents")
                 .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+                .unwrap()
                 .prefixes,
             ["agents."]
         );
@@ -847,7 +848,8 @@ mod tests {
     fn explicit_tools_override_the_default_prefix() {
         let spec = Plugin::named("arr")
             .tools(["sonarr.", "radarr."])
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         assert_eq!(spec.prefixes, ["sonarr.", "radarr."]);
     }
 
@@ -932,7 +934,8 @@ mod tests {
     fn runtime_capabilities(runtime: DemoRuntime) -> Vec<String> {
         let spec = Plugin::named("docker")
             .container_runtime(runtime)
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 1);
         defs.into_iter().next().unwrap().capabilities
@@ -988,7 +991,8 @@ mod tests {
     fn tools_accepts_dotted_namespaces() {
         let spec = Plugin::named("arr")
             .tools(["sonarr.", "media.sonarr.", "home_assistant.", "pocket-id."])
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         assert_eq!(
             spec.prefixes,
             ["sonarr.", "media.sonarr.", "home_assistant.", "pocket-id."]
@@ -1006,7 +1010,8 @@ mod tests {
             .media(DemoMedia {
                 media_type: MediaType::Podcasts,
             })
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
 
         // All three facets ride ONE backends array.
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
@@ -1030,7 +1035,8 @@ mod tests {
             .media(DemoMedia {
                 media_type: MediaType::Audiobooks,
             })
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         let dispatch = spec.backend_dispatch.expect("has a dispatcher");
         // The audiobooks media facet answers its `url` op.
         let got = dispatch(
@@ -1069,7 +1075,8 @@ mod tests {
         let spec = Plugin::named("sec")
             .security(DemoScanner("img"))
             .security(DemoScanner("img.x"))
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 2);
         assert_eq!(defs[0].domain, "security");
@@ -1113,7 +1120,8 @@ mod tests {
         let spec = Plugin::named("security")
             .tool_calls(&["guest.read_packages"])
             .security(DemoScanner("img"))
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].tool_calls, ["guest.read_packages"]);
@@ -1125,7 +1133,8 @@ mod tests {
             .security(DemoScanner("img"))
             .security(DemoScanner("os-pkg"))
             .tool_calls(&["system.topology", "guest.read_packages"])
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 2);
         for d in &defs {
@@ -1170,7 +1179,8 @@ mod tests {
         const VALUE: &str = "facet-s3cr3t-0123456789";
         let spec = Plugin::named("prowlarr")
             .account(DemoAccount)
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         let dispatch = spec.backend_dispatch.expect("has a dispatcher");
         let unit = crate::id::new();
         let out = dispatch(
@@ -1194,7 +1204,8 @@ mod tests {
     fn account_facet_advertises_and_routes_its_prefix() {
         let spec = Plugin::named("prowlarr")
             .account(DemoAccount)
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].domain, "account");
@@ -1263,7 +1274,8 @@ mod tests {
     fn template_kind_facet_advertises_and_routes_its_prefix() {
         let spec = Plugin::named("compose")
             .template_kind(DemoTemplateKind)
-            .into_spec(&tool_registry::INVENTORY_DISPATCHER);
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].domain, "template_kind");

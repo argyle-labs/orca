@@ -560,17 +560,17 @@ async fn run_staged(stage: &Stage, input: &[u8], caller_uid: u32) -> Result<Appl
         }
         Stage::Dir { .. } => None,
     };
-    let spawned = cmd.spawn();
-    #[cfg(target_os = "linux")]
-    if let Some(fd) = inherited {
-        rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)
-            .context("restore close-on-exec on the staged memfd")?;
-    }
-    let child = spawned.with_context(|| format!("spawn {}", bin.display()))?;
-    let mut running = GroupKill {
+    let spawned = cmd.spawn().map(|child| GroupKill {
         pgid: child.id().and_then(|p| i32::try_from(p).ok()),
         child,
-    };
+    });
+    #[cfg(target_os = "linux")]
+    if let Some(fd) = inherited
+        && let Err(e) = rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)
+    {
+        tracing::warn!("restore close-on-exec on the staged memfd: {e}");
+    }
+    let mut running = spawned.with_context(|| format!("spawn {}", bin.display()))?;
     let child = &mut running.child;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     if let Some(mut stdin) = stdin {
@@ -935,7 +935,7 @@ esac
     #[serial_test::serial(env)]
     fn a_sudo_uid_with_no_account_is_an_error() {
         let _env = system::test_env::snapshot();
-        system::test_env::set("SUDO_UID", "3999999999");
+        utils::env::testing::set("SUDO_UID", "3999999999");
         assert!(invoking_orca_home().is_err());
     }
 

@@ -71,6 +71,35 @@ pub mod testing {
             map.remove(key);
         }
     }
+
+    #[derive(Debug)]
+    pub struct Snapshot(Option<HashMap<String, Override>>);
+
+    #[must_use]
+    pub fn snapshot() -> Snapshot {
+        Snapshot(
+            OVERRIDES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
+    }
+
+    impl Drop for Snapshot {
+        fn drop(&mut self) {
+            *OVERRIDES.lock().unwrap_or_else(PoisonError::into_inner) = self.0.take();
+        }
+    }
+
+    pub fn apply_to(cmd: &mut std::process::Command) {
+        let guard = OVERRIDES.lock().unwrap_or_else(PoisonError::into_inner);
+        for (key, value) in guard.iter().flatten() {
+            match value {
+                Override::Set(value) => cmd.env(key, value),
+                Override::Unset => cmd.env_remove(key),
+            };
+        }
+    }
 }
 
 #[cfg(test)]
@@ -86,5 +115,29 @@ mod tests {
         testing::restore("PATH");
         testing::restore("ORCA_ENV_SEAM_TEST");
         assert_eq!(var("ORCA_ENV_SEAM_TEST"), None);
+    }
+
+    #[test]
+    fn snapshot_drop_restores_prior_overrides() {
+        testing::set("ORCA_ENV_SNAPSHOT_KEPT", "before");
+        let snap = testing::snapshot();
+        testing::set("ORCA_ENV_SNAPSHOT_KEPT", "after");
+        testing::set("ORCA_ENV_SNAPSHOT_NEW", "x");
+        drop(snap);
+        assert_eq!(var("ORCA_ENV_SNAPSHOT_KEPT").as_deref(), Some("before"));
+        assert_eq!(var("ORCA_ENV_SNAPSHOT_NEW"), None);
+        testing::restore("ORCA_ENV_SNAPSHOT_KEPT");
+    }
+
+    #[test]
+    fn overrides_reach_spawned_commands() {
+        let snap = testing::snapshot();
+        testing::set("ORCA_ENV_CHILD_TEST", "seen");
+        let out = crate::command::new("sh")
+            .args(["-c", "printf %s \"$ORCA_ENV_CHILD_TEST\""])
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, b"seen");
+        drop(snap);
     }
 }

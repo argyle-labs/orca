@@ -4862,7 +4862,7 @@ mod tests {
     fn ledger_file_resolves_managed_mounts_under_orca_home() {
         let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        system::test_env::set("ORCA_HOME", dir.path());
+        utils::env::testing::set("ORCA_HOME", dir.path());
         let path = ledger_file().expect("ledger path resolves from $ORCA_HOME");
         assert_eq!(path, dir.path().join("managed_mounts.json"));
     }
@@ -4872,7 +4872,7 @@ mod tests {
     fn save_ledger_then_load_ledger_round_trips_via_orca_home() {
         let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        system::test_env::set("ORCA_HOME", dir.path());
+        utils::env::testing::set("ORCA_HOME", dir.path());
         // A fresh state dir with no ledger file yet loads as empty.
         assert!(
             load_ledger().is_empty(),
@@ -4934,7 +4934,7 @@ mod tests {
     fn tick_no_desired_placements_is_ok_noop_and_persists_empty_ledger() {
         let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        system::test_env::set("ORCA_HOME", dir.path());
+        utils::env::testing::set("ORCA_HOME", dir.path());
         host_identity::init(dir.path()).ok();
         with_db("tick_noop.db", || {
             // A placement for a DIFFERENT host: desired_for_host(this_host) filters
@@ -4961,7 +4961,7 @@ mod tests {
     fn tick_under_acting_policy_runs_backend_sweep_still_noop() {
         let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        system::test_env::set("ORCA_HOME", dir.path());
+        utils::env::testing::set("ORCA_HOME", dir.path());
         host_identity::init(dir.path()).ok();
         with_db("tick_autofix.db", || {
             // Store an acting policy so `policy.acts()` is true and the backend

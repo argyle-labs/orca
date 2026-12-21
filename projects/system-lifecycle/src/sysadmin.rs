@@ -218,6 +218,8 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
     check_binary_trust(std::path::Path::new(&binary))?;
     let contents = sudoers_contents(user, &binary, &extras);
     install_sudoers_drop_in(&contents)?;
+    let cron = extras.contains(&ExtraGrant::Cron);
+    let is_proxmox = extras.contains(&ExtraGrant::Proxmox);
 
     if system::update::is_unraid()
         && let Err(e) = persist_sudoers_on_unraid(&contents)

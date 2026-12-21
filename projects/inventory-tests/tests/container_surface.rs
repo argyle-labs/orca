@@ -52,6 +52,10 @@ impl UnitProvider for Dockerman {
 
 #[tokio::test]
 async fn reconcile_actions_and_provider_verbs_share_one_container_surface() {
+    let home = tempfile::tempdir().expect("tempdir");
+    utils::env::testing::set("ORCA_HOME", home.path());
+    utils::env::testing::set("HOME", home.path());
+    utils::env::testing::set("ORCA_DB_PATH", home.path().join("orca.db"));
     contract::unit::register_provider(Arc::new(Dockerman));
 
     let ops = dispatch::unit_surface::unit_ops();

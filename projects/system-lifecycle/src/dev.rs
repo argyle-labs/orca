@@ -144,8 +144,8 @@ mod tests {
 
     fn isolated_orca_home(scenario: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        system::test_env::set("ORCA_HOME", dir.path());
-        system::test_env::set("ORCA_TEST_SCENARIO", scenario);
+        utils::env::testing::set("ORCA_HOME", dir.path());
+        utils::env::testing::set("ORCA_TEST_SCENARIO", scenario);
         dir
     }
 

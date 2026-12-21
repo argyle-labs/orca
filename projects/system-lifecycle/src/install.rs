@@ -1000,7 +1000,7 @@ mod tests {
     #[serial_test::serial(env)]
     fn home_dir_reads_home_env() {
         let _env = system::test_env::snapshot();
-        system::test_env::set("HOME", "/tmp/some-home");
+        utils::env::testing::set("HOME", "/tmp/some-home");
         assert_eq!(home_dir().unwrap(), PathBuf::from("/tmp/some-home"));
     }
 
@@ -2363,7 +2363,7 @@ mod tests {
     #[serial_test::serial(env)]
     fn cmd_install_report_errors_without_home() {
         let _env = system::test_env::snapshot();
-        system::test_env::remove("HOME");
+        utils::env::testing::unset("HOME");
         let r = cmd_install_report();
         assert!(!r.success());
         assert!(r.done.is_empty());
@@ -2378,7 +2378,7 @@ mod tests {
     #[serial_test::serial(env)]
     fn cmd_uninstall_report_errors_without_home() {
         let _env = system::test_env::snapshot();
-        system::test_env::remove("HOME");
+        utils::env::testing::unset("HOME");
         let r = cmd_uninstall_report();
         assert!(!r.success());
         assert!(
@@ -2440,7 +2440,7 @@ mod tests {
 
     fn with_empty_path<T>(f: impl FnOnce() -> T) -> T {
         let restore = system::test_env::snapshot();
-        system::test_env::set("PATH", "");
+        utils::env::testing::set("PATH", "");
         let out = f();
         drop(restore);
         out
@@ -2564,7 +2564,7 @@ mod tests {
         // cleared so the `claude mcp list` probe deterministically reports
         // "not registered" instead of touching the real machine.
         let home = tempfile::tempdir().unwrap();
-        system::test_env::set("HOME", home.path());
+        utils::env::testing::set("HOME", home.path());
         let report = with_empty_path(cmd_uninstall_report);
 
         assert!(

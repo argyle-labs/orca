@@ -1,5 +1,4 @@
 //! Every UUID-typed id argument refuses a non-id at dispatch (#783).
-//!
 
 #![expect(
     clippy::disallowed_types,
@@ -65,6 +64,10 @@ fn uuid_id_props() -> Vec<(String, String)> {
 /// same dispatch path REST and MCP take, with the error naming the argument.
 #[tokio::test]
 async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
+    let home = tempfile::tempdir().expect("tempdir");
+    utils::env::testing::set("ORCA_HOME", home.path());
+    utils::env::testing::set("HOME", home.path());
+    utils::env::testing::set("ORCA_DB_PATH", home.path().join("orca.db"));
     let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
     let mut ctx = contract::ToolCtx::new(cfg);
     ctx.set_second_factor(true);

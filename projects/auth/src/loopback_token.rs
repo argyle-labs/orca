@@ -149,7 +149,10 @@ mod tests {
     #[test]
     fn read_from_disk_returns_none_when_file_absent() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_token(&dir.path().join(TOKEN_FILENAME)), None);
+        let _env = utils::env::testing::snapshot();
+        utils::env::testing::set("HOME", dir.path());
+        utils::env::testing::set("ORCA_HOME", dir.path().join(".orca"));
+        assert_eq!(read_from_disk(), None);
     }
 
     #[test]
@@ -168,14 +171,18 @@ mod tests {
     #[test]
     fn token_path_honors_orca_home_override() {
         let orca = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
         let secrets = orca.path().join("secrets");
         std::fs::create_dir_all(&secrets).unwrap();
         write_secret_file(&secrets.join("loopback.token"), "orca_loopback_via_env").unwrap();
-        let resolved = secrets_dir_under(orca.path()).join(TOKEN_FILENAME);
-        assert_eq!(resolved, secrets.join("loopback.token"));
+        let _env = utils::env::testing::snapshot();
+        utils::env::testing::set("HOME", home.path());
+        utils::env::testing::set("ORCA_HOME", orca.path());
+        assert_eq!(token_path().unwrap(), secrets.join("loopback.token"));
         assert_eq!(
-            read_token(&resolved),
+            read_from_disk(),
             Some("orca_loopback_via_env".to_owned()),
+            "read_from_disk must resolve under $ORCA_HOME, not $HOME/.orca"
         );
     }
 

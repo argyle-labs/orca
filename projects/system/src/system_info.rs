@@ -1070,23 +1070,23 @@ mod tests {
     fn rss_ceiling_mb_honors_env_override() {
         let _env = crate::test_env::snapshot();
         // A concrete positive override is parsed and returned.
-        crate::test_env::set("ORCA_RSS_CEILING_MB", "2048");
+        utils::env::testing::set("ORCA_RSS_CEILING_MB", "2048");
         assert_eq!(rss_ceiling_mb(), Some(2048));
 
         // Explicit `0` disables the ceiling → None.
-        crate::test_env::set("ORCA_RSS_CEILING_MB", "0");
+        utils::env::testing::set("ORCA_RSS_CEILING_MB", "0");
         assert_eq!(rss_ceiling_mb(), None);
 
         // Whitespace is trimmed before parsing.
-        crate::test_env::set("ORCA_RSS_CEILING_MB", "  512  ");
+        utils::env::testing::set("ORCA_RSS_CEILING_MB", "  512  ");
         assert_eq!(rss_ceiling_mb(), Some(512));
 
         // Unparseable → falls back to the default ceiling.
-        crate::test_env::set("ORCA_RSS_CEILING_MB", "not-a-number");
+        utils::env::testing::set("ORCA_RSS_CEILING_MB", "not-a-number");
         assert_eq!(rss_ceiling_mb(), Some(DEFAULT_RSS_CEILING_MB));
 
         // Absent → default.
-        crate::test_env::remove("ORCA_RSS_CEILING_MB");
+        utils::env::testing::unset("ORCA_RSS_CEILING_MB");
         assert_eq!(rss_ceiling_mb(), Some(DEFAULT_RSS_CEILING_MB));
     }
 }

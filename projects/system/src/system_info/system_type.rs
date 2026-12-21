@@ -534,7 +534,7 @@ mod tests {
         // process PATH here can't race sibling tests.
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("orca-fake-bin"), b"").expect("write fake bin");
-        crate::test_env::set("PATH", dir.path());
+        utils::env::testing::set("PATH", dir.path());
         let real = RealHostFs;
         assert!(real.which("orca-fake-bin"));
     }

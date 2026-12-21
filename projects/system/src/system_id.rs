@@ -452,8 +452,8 @@ mod tests {
 
     fn files_left_in_an_empty_home(f: impl FnOnce()) -> Vec<std::ffi::OsString> {
         let home = tempfile::tempdir().expect("tempdir");
-        crate::test_env::set("ORCA_HOME", home.path());
-        crate::test_env::set("ORCA_DB_PATH", home.path().join("orca.db"));
+        utils::env::testing::set("ORCA_HOME", home.path());
+        utils::env::testing::set("ORCA_DB_PATH", home.path().join("orca.db"));
         f();
         let entries: Vec<_> = std::fs::read_dir(home.path())
             .expect("read home")

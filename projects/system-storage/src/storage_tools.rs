@@ -525,7 +525,6 @@ pub enum StorageShareAction {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
 pub struct StorageShareUpdateArgs {
     #[arg(long)]
     #[orca(description = "The share's canonical role label (the `shares` PK).")]
@@ -591,6 +590,33 @@ pub struct StorageShareUpdateArgs {
         description = "`action=reboot_source`: overall seconds to wait for the source's nfsd to answer again after the reboot before giving up. Defaults to 300."
     )]
     pub wait_secs: Option<u64>,
+}
+
+impl std::fmt::Debug for StorageShareUpdateArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageShareUpdateArgs")
+            .field("name", &self.name)
+            .field("action", &self.action)
+            .field("id", &self.id)
+            .field("backend", &self.backend)
+            .field("fstype", &self.fstype)
+            .field("options", &self.options)
+            .field("options_rendered", &self.options_rendered)
+            .field(
+                "credential",
+                &self.credential.as_ref().map(|_| "<redacted>"),
+            )
+            .field("replication", &self.replication)
+            .field("sync_targets", &self.sync_targets)
+            .field("fleet_export", &self.fleet_export)
+            .field("routes", &self.routes)
+            .field("enabled", &self.enabled)
+            .field("route", &self.route)
+            .field("source_peer", &self.source_peer)
+            .field("reboot_tool", &self.reboot_tool)
+            .field("wait_secs", &self.wait_secs)
+            .finish()
+    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]

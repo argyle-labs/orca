@@ -43,12 +43,22 @@ const fn valid_ca_holder_nonce(nonce: &str) -> bool {
     nonce.len() <= 64 && uuid::Uuid::try_parse(nonce).is_ok()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct CaKeyPayload {
     pub(crate) cert_pem: String,
     pub(crate) key_pem: String,
     #[serde(default)]
     pub(crate) grant_nonce: String,
+}
+
+impl std::fmt::Debug for CaKeyPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaKeyPayload")
+            .field("cert_pem", &self.cert_pem)
+            .field("key_pem", &"<redacted>")
+            .field("grant_nonce", &self.grant_nonce)
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -130,6 +130,12 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
     if matches!(args.session_events_days, Some(d) if d < 0) {
         anyhow::bail!("session-events-days must be zero or positive");
     }
+    if matches!(args.days, Some(d) if !d.is_finite() || d < 0.0) {
+        anyhow::bail!("days must be a finite number, zero or positive");
+    }
+    if matches!(args.max_mb, Some(m) if !m.is_finite() || m < 0.0) {
+        anyhow::bail!("max-mb must be a finite number, zero or positive");
+    }
 
     db::pool::with_pooled_or_open(|conn| {
         if args.unset {

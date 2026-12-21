@@ -31,7 +31,7 @@ fn hello_from(plugin: fn() -> Plugin) -> Result<Frame> {
     let served = thread::spawn(move || {
         serve_on(
             plugin_end,
-            plugin().into_spec(&tool_registry::INVENTORY_DISPATCHER),
+            plugin().into_spec(&tool_registry::INVENTORY_DISPATCHER)?,
         )
     });
     let hello = read_frame(&mut orca_end)?.context("peer closed")?;
@@ -88,7 +88,9 @@ fn uncovered_linked_tool_refuses_to_serve() {
     let (plugin_end, _orca_end) = UnixStream::pair().unwrap();
     let err = serve_on(
         plugin_end,
-        Plugin::named("other").into_spec(&tool_registry::INVENTORY_DISPATCHER),
+        Plugin::named("other")
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap(),
     )
     .unwrap_err();
     let uncovered = err.downcast_ref::<UncoveredTools>().expect("typed error");

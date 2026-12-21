@@ -16,7 +16,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use plugin_toolkit::abi::{
     AgentRegistration, DbOp, HttpRequest, HttpResponse, HttpStreamChunk, HttpStreamRequest,
     SecretOp, WsClose, WsOpen, WsRecv, WsSend,
@@ -57,16 +57,16 @@ pub fn is_streaming_cap(cap: &str) -> bool {
 /// on the supervisor's blocking invoke thread; work reaches this runtime only
 /// through [`run_on_cap_runtime`] / `spawn`, never `block_on`.
 pub(crate) fn cap_runtime() -> Result<&'static tokio::runtime::Runtime> {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    if let Some(rt) = RT.get() {
-        return Ok(rt);
-    }
-    let built = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .context("build capability I/O runtime")?;
-    Ok(RT.get_or_init(|| built))
+    static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("build capability I/O runtime: {e}"))
+    })
+    .as_ref()
+    .map_err(|e| anyhow!("{e}"))
 }
 
 /// Run `fut` on [`cap_runtime`] and wait for it on a std channel. Unlike

@@ -705,12 +705,22 @@ pub(crate) const CA_PUSH_TTL_SECS: i64 = 120;
 
 pub(crate) type CaPushAuth = utils::pki::BoundEnvelope;
 
-#[derive(Debug)]
 pub(crate) struct CaPush<'a, T> {
     pub(crate) method: &'a str,
     pub(crate) receiver: &'a str,
     pub(crate) sender: &'a str,
     pub(crate) payload: &'a T,
+}
+
+impl<T> std::fmt::Debug for CaPush<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaPush")
+            .field("method", &self.method)
+            .field("receiver", &self.receiver)
+            .field("sender", &self.sender)
+            .field("payload", &"<redacted>")
+            .finish()
+    }
 }
 
 pub(crate) fn ca_push_auth<T: serde::Serialize>(

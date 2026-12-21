@@ -1198,7 +1198,7 @@ pub struct MeshPendingListOutput(pub Vec<MeshPendingOfferDto>);
 // ── system.join --action offer ────────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshOfferOutput {
     #[schemars(
@@ -1213,8 +1213,22 @@ pub struct MeshOfferOutput {
     pub expires_at: i64,
 }
 
+impl std::fmt::Debug for MeshOfferOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MeshOfferOutput")
+            .field("code", &"<redacted>")
+            .field("joiner_hostname", &self.joiner_hostname)
+            .field("joiner_addr", &self.joiner_addr)
+            .field("joiner_port", &self.joiner_port)
+            .field("joiner_pubkey_fp", &self.joiner_pubkey_fp)
+            .field("offer_id", &self.offer_id)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshJoinTokenOutput {
     #[schemars(
@@ -1222,6 +1236,15 @@ pub struct MeshJoinTokenOutput {
     )]
     pub token: String,
     pub expires_at: i64,
+}
+
+impl std::fmt::Debug for MeshJoinTokenOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MeshJoinTokenOutput")
+            .field("token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 // ── system.mesh.delete (kick / leave / forget) ───────────────────────────────────────
@@ -2732,7 +2755,9 @@ pub fn pki_dir() -> PathBuf {
     if let Ok(dir) = contract::config::paths::pki_dir() {
         return dir;
     }
-    std::path::Path::new(APP_STATE_DIR).join(APP_PKI_DIR)
+    PathBuf::from(utils::env::var("HOME").unwrap_or_default())
+        .join(APP_STATE_DIR)
+        .join(APP_PKI_DIR)
 }
 
 /// Outcome of [`reconcile_mesh_leaf_identity`]. Distinguishes the paths so

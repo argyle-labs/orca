@@ -10,7 +10,7 @@ name = "system"
 path = "src/lib.rs"
 
 [features]
-test-util = []
+test-util = ["utils/test-scope"]
 
 [dependencies]
 # `db-incore`: `managed_mounts` uses `endpoint_resource!` compiled INTO the

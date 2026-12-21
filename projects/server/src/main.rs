@@ -371,6 +371,13 @@ impl std::fmt::Display for ExitWith {
 
 impl std::error::Error for ExitWith {}
 
+fn exit_for_requested_restart() -> Result<()> {
+    if serve::restart_requested() {
+        return Err(ExitWith(serve::RESTART_EXIT_CODE).into());
+    }
+    Ok(())
+}
+
 fn say(line: impl std::fmt::Display) -> Result<()> {
     writeln!(std::io::stdout().lock(), "{line}")?;
     Ok(())
@@ -540,11 +547,13 @@ async fn run() -> Result<()> {
         // Unset `--port` resolves per-instance (env > persisted DB port > const).
         Some(Command::Serve { dev, port }) => {
             let port = port.unwrap_or_else(db::ports::http_port);
-            serve::run(dev, port, config.db_path.clone()).await
+            serve::run(dev, port, config.db_path.clone()).await?;
+            exit_for_requested_restart()
         }
         Some(Command::Daemon { port }) => {
             let port = port.unwrap_or_else(db::ports::http_port);
-            serve::run_daemon(port, config.db_path.clone()).await
+            serve::run_daemon(port, config.db_path.clone()).await?;
+            exit_for_requested_restart()
         }
         Some(Command::Dev { action, port }) => cmd_dev_action(action, port, &config).await,
         Some(Command::Hook { action }) => hook_cmd::cmd_hook(action),

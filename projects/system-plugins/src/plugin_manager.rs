@@ -2341,7 +2341,7 @@ mod tests {
     fn install_dir_derives_from_orca_home() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         let dir = install_dir().expect("orca_home set");
         assert_eq!(dir, tmp.path().join("plugins"));
     }
@@ -2352,7 +2352,7 @@ mod tests {
     fn installed_software_on_disk_scans_executables_only() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         let plugins = tmp.path().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         // Executable plugin files are found by their bare name; a non-executable
@@ -2367,7 +2367,7 @@ mod tests {
         let mut found = installed_software_on_disk();
         found.sort();
         assert_eq!(found, vec!["jellyfin".to_owned(), "proxmox".to_owned()]);
-        system::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
@@ -2375,10 +2375,10 @@ mod tests {
     fn installed_software_on_disk_empty_when_no_dir() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         // plugins/ never created.
         assert!(installed_software_on_disk().is_empty());
-        system::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
@@ -2386,11 +2386,11 @@ mod tests {
     fn scan_and_load_empty_when_dir_absent() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         let (loaded, failed) = scan_and_load();
         assert!(loaded.is_empty());
         assert!(failed.is_empty());
-        system::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[cfg(unix)]
@@ -2572,8 +2572,8 @@ mod tests {
     // ── async guard branches (no side effects reached) ────────────────────────
 
     fn guard_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
-        system::test_env::set("ORCA_HOME", tmp.path());
-        system::test_env::set("HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("HOME", tmp.path());
         let config = contract::config::Config::load().expect("Config::load under temp ORCA_HOME");
         ToolCtx::new(Arc::new(config))
     }
@@ -3752,7 +3752,7 @@ mod tests {
         // README). `scan_and_load` must read the dir, skip the non-plugin file,
         // and return empty lists without ever attempting a spawn.
         let tmp = tempfile::TempDir::new().unwrap();
-        system::test_env::set("ORCA_HOME", tmp.path());
+        utils::env::testing::set("ORCA_HOME", tmp.path());
         let plugins = tmp.path().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(plugins.join("README.md"), b"not a plugin").unwrap();
@@ -3763,7 +3763,7 @@ mod tests {
             failed.is_empty(),
             "a non-executable file is skipped, not failed"
         );
-        system::test_env::remove("ORCA_HOME");
+        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[tokio::test]
@@ -3816,8 +3816,8 @@ mod tests {
             );
         })
         .await;
-        system::test_env::remove("ORCA_HOME");
-        system::test_env::remove("HOME");
+        utils::env::testing::unset("ORCA_HOME");
+        utils::env::testing::unset("HOME");
     }
 
     // ── apply_plugin_schema: real db materialization + no-op branch ────────────
@@ -3880,8 +3880,8 @@ mod tests {
                 "a freshly materialized table holds no rows"
             );
         });
-        system::test_env::remove("ORCA_HOME");
-        system::test_env::remove("HOME");
+        utils::env::testing::unset("ORCA_HOME");
+        utils::env::testing::unset("HOME");
     }
 
     #[test]
@@ -3906,8 +3906,8 @@ mod tests {
             .unwrap();
             assert_eq!(n, 0);
         });
-        system::test_env::remove("ORCA_HOME");
-        system::test_env::remove("HOME");
+        utils::env::testing::unset("ORCA_HOME");
+        utils::env::testing::unset("HOME");
     }
 
     #[test]
@@ -3936,8 +3936,8 @@ mod tests {
                 "empty declaration must materialize no plugin tables"
             );
         });
-        system::test_env::remove("ORCA_HOME");
-        system::test_env::remove("HOME");
+        utils::env::testing::unset("ORCA_HOME");
+        utils::env::testing::unset("HOME");
     }
 
     #[tokio::test]

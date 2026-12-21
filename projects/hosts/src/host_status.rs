@@ -51,25 +51,38 @@ fn parse_i64_json(json: &str) -> Option<i64> {
 }
 
 fn parse_mb_to_bytes(json: &str) -> Option<i64> {
-    parse_scaled_decimal(json, 1_048_576)
+    parse_non_negative(json)
+        .filter(|mb| mb.is_finite())
+        .map(|mb| scale_saturating(mb, 1_048_576))
 }
 
-fn parse_scaled_decimal(json: &str, unit: i64) -> Option<i64> {
-    let raw = json.trim_matches('"');
-    let (whole, frac) = raw.split_once('.').unwrap_or((raw, ""));
-    let whole: i64 = whole.parse().ok().filter(|&w| w >= 0)?;
-    if !frac.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+fn parse_non_negative(json: &str) -> Option<f64> {
+    json.trim_matches('"')
+        .parse::<f64>()
+        .ok()
+        .filter(|v| !v.is_nan() && *v >= 0.0)
+}
+
+fn scale_saturating(value: f64, unit: i64) -> i64 {
+    if value.is_infinite() {
+        return i64::MAX;
     }
+    let fixed = format!("{value:.12}");
+    let (whole, frac) = fixed.split_once('.').unwrap_or((&fixed, ""));
+    let Ok(whole) = whole.parse::<i64>() else {
+        return i64::MAX;
+    };
     let mut scale: i64 = 1;
     let mut frac_units: i64 = 0;
-    for digit in frac.bytes().take(12) {
-        scale *= 10;
-        frac_units = frac_units * 10 + i64::from(digit - b'0');
+    for digit in frac.bytes().filter(u8::is_ascii_digit) {
+        scale = scale.saturating_mul(10);
+        frac_units = frac_units
+            .saturating_mul(10)
+            .saturating_add(i64::from(digit - b'0'));
     }
     whole
-        .checked_mul(unit)?
-        .checked_add(frac_units.checked_mul(unit)? / scale)
+        .saturating_mul(unit)
+        .saturating_add(frac_units.saturating_mul(unit) / scale)
 }
 
 fn resolve_global<T>(
@@ -94,7 +107,7 @@ pub struct HostStatusRow {
 /// Parse a `retention_days` config row into a clamped seconds window.
 /// 0 = "no history"; negative is invalid and yields `None` (fall through).
 fn parse_retention_days(json: &str) -> Option<i64> {
-    parse_scaled_decimal(json, 86_400)
+    parse_non_negative(json).map(|days| scale_saturating(days, 86_400))
 }
 
 /// Read the retention window in seconds. Resolution order:
@@ -447,7 +460,11 @@ mod tests {
         assert_eq!(parse_retention_days("0"), Some(0));
         assert_eq!(parse_retention_days("0.5"), Some(43_200));
         assert_eq!(parse_retention_days("-1"), None);
+        assert_eq!(parse_retention_days("-0.5"), None);
         assert_eq!(parse_retention_days("nope"), None);
+        assert_eq!(parse_retention_days("inf"), Some(i64::MAX));
+        assert_eq!(parse_retention_days("1e15"), Some(i64::MAX));
+        assert_eq!(parse_retention_days("1e3"), Some(86_400_000));
     }
 
     #[test]
@@ -467,6 +484,9 @@ mod tests {
         assert_eq!(parse_mb_to_bytes("0"), Some(0));
         assert_eq!(parse_mb_to_bytes("-1"), None);
         assert_eq!(parse_mb_to_bytes("inf"), None);
+        assert_eq!(parse_mb_to_bytes("-0.5"), None);
+        assert_eq!(parse_mb_to_bytes("1e15"), Some(i64::MAX));
+        assert_eq!(parse_mb_to_bytes("0.5"), Some(524_288));
         assert_eq!(parse_mb_to_bytes("bad"), None);
     }
 

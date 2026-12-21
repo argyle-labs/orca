@@ -2691,8 +2691,8 @@ mod tests {
     /// attempt surfaces as a `dev-source check failed` error with no real fetch.
     fn unreachable_dev_source_home() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        system::test_env::set("ORCA_HOME", dir.path());
-        system::test_env::remove("ORCA_DEV");
+        utils::env::testing::set("ORCA_HOME", dir.path());
+        utils::env::testing::unset("ORCA_DEV");
         write_dev_source("http://127.0.0.1:1").expect("write dev source");
         dir
     }
