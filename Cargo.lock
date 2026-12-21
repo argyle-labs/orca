@@ -3454,6 +3454,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -4441,7 +4442,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "futures",
- "libc",
+ "nix",
  "orca-agents",
  "orca-containers",
  "orca-contract",
@@ -5011,7 +5012,7 @@ dependencies = [
  "futures-util",
  "glob",
  "libc",
- "nix 0.31.4",
+ "nix",
  "orca-derive",
  "rand 0.10.5",
  "rcgen",

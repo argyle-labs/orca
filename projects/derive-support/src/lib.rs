@@ -45,21 +45,25 @@ pub fn is_canonical_uuidv7(s: &str) -> bool {
             8 | 13 | 18 | 23 => *c == b'-',
             _ => matches!(c, b'0'..=b'9' | b'a'..=b'f'),
         })
-        && b[14] == b'7'
-        && matches!(b[19], b'8' | b'9' | b'a' | b'b')
+        && b.get(14) == Some(&b'7')
+        && matches!(b.get(19), Some(b'8' | b'9' | b'a' | b'b'))
 }
 
 pub fn lit_str(expr: &Expr) -> syn::Result<LitStr> {
-    match expr {
-        Expr::Lit(ExprLit {
-            lit: Lit::Str(s), ..
-        }) => Ok(s.clone()),
-        _ => Err(syn::Error::new_spanned(expr, "expected string literal")),
+    if let Expr::Lit(ExprLit {
+        lit: Lit::Str(s), ..
+    }) = expr
+    {
+        Ok(s.clone())
+    } else {
+        Err(syn::Error::new_spanned(expr, "expected string literal"))
     }
 }
 
+const TOOLKIT_LIB: &str = "plugin_toolkit";
+
 const MACRO_ANCHORS: [(&str, &str); 2] = [
-    ("orca-plugin-toolkit", "plugin_toolkit"),
+    ("orca-plugin-toolkit", TOOLKIT_LIB),
     ("orca-macro-runtime", "macro_runtime"),
 ];
 
@@ -67,7 +71,7 @@ const MACRO_ANCHORS: [(&str, &str); 2] = [
 pub fn default_crate_path() -> syn::Path {
     let extern_name = calling_manifest()
         .and_then(|manifest| anchor_extern_name(&manifest))
-        .unwrap_or_else(|| MACRO_ANCHORS[0].1.to_owned());
+        .unwrap_or_else(|| TOOLKIT_LIB.to_owned());
     let ident = syn::Ident::new(&extern_name, Span::call_site());
     syn::parse_quote!(::#ident)
 }
@@ -124,12 +128,13 @@ fn depends_on(key: &str, spec: &toml::Value, anchor: &str) -> bool {
 }
 
 pub fn parse_path(expr: &Expr) -> syn::Result<syn::Path> {
-    match expr {
-        Expr::Path(p) => Ok(p.path.clone()),
-        _ => Err(syn::Error::new_spanned(
+    if let Expr::Path(p) = expr {
+        Ok(p.path.clone())
+    } else {
+        Err(syn::Error::new_spanned(
             expr,
             "expected a path (e.g. `::plugin_toolkit` or `::macro_runtime`)",
-        )),
+        ))
     }
 }
 

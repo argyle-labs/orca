@@ -47,8 +47,7 @@ tokio-rustls = { workspace = true }
 rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 tracing = { workspace = true }
-# Peer credentials of the accepted plugin connection (SO_PEERCRED / LOCAL_PEERPID).
-libc = { workspace = true }
+nix = { workspace = true, features = ["socket", "user"] }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [features]

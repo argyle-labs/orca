@@ -85,7 +85,7 @@ impl Parse for EndpointResourceAttr {
     }
 }
 
-pub(crate) fn expand(attr: EndpointResourceAttr, item: ItemStruct) -> syn::Result<TokenStream2> {
+pub(crate) fn expand(attr: EndpointResourceAttr, item: &ItemStruct) -> syn::Result<TokenStream2> {
     let named = match &item.fields {
         Fields::Named(n) => &n.named,
         Fields::Unnamed(_) | Fields::Unit => {
@@ -152,6 +152,6 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: ItemStruct) -> syn::Resul
         quote! { pub type #struct_ident = EndpointRow; }
     };
 
-    let expanded = crate::endpoint_resource::expand(resource)?;
+    let expanded = crate::endpoint_resource::expand(&resource)?;
     Ok(quote! { #expanded #alias })
 }

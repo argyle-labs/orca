@@ -21,22 +21,45 @@ pub fn endpoint_tool(attr: TokenStream, item: TokenStream) -> TokenStream {
     endpoint_tool::expand(attr.into(), item.into()).into()
 }
 
+struct RemotePolicy {
+    ok: bool,
+    admin: bool,
+}
+
+impl Default for RemotePolicy {
+    fn default() -> Self {
+        Self {
+            ok: true,
+            admin: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct DryRunPolicy {
+    aware: bool,
+    neutralize: Option<syn::Path>,
+}
+
+#[derive(Default)]
+struct AuthPolicy {
+    role: Option<LitStr>,
+    second_factor: bool,
+}
+
 struct ToolAttr {
     domain: LitStr,
     verb: LitStr,
     cli_mode: Option<Ident>,
-    remote_ok: bool,
+    remote: RemotePolicy,
     refresh_runtime: bool,
     data_mutation: Option<bool>,
     execute_gated: Option<bool>,
-    dry_run_aware: bool,
-    dry_run_neutralize: Option<syn::Path>,
+    dry_run: DryRunPolicy,
     reaches: Vec<LitStr>,
     tool_calls: Vec<LitStr>,
     tool_callable: bool,
-    remote_admin: bool,
-    role: Option<LitStr>,
-    second_factor: bool,
+    auth: AuthPolicy,
     id: Option<LitStr>,
     risk: Option<&'static str>,
     title: Option<LitStr>,
@@ -44,341 +67,275 @@ struct ToolAttr {
     crate_path: syn::Path,
 }
 
-impl Parse for ToolAttr {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let items = Punctuated::<MetaNameValue, Token![,]>::parse_terminated(input)?;
-        let mut domain = None;
-        let mut verb = None;
-        let mut cli_mode = None;
-        let mut remote_ok = true;
-        let mut refresh_runtime = false;
-        let mut data_mutation: Option<bool> = None;
-        let mut execute_gated: Option<bool> = None;
-        let mut dry_run_aware = false;
-        let mut dry_run_neutralize: Option<syn::Path> = None;
-        let mut reaches: Vec<LitStr> = Vec::new();
-        let mut tool_calls: Vec<LitStr> = Vec::new();
-        let mut tool_callable = false;
-        let mut remote_admin = false;
-        let mut role: Option<LitStr> = None;
-        let mut second_factor = false;
-        let mut id: Option<LitStr> = None;
-        let mut risk: Option<&'static str> = None;
-        let mut title: Option<LitStr> = None;
-        let mut description: Option<LitStr> = None;
-        let mut crate_path: Option<syn::Path> = None;
-        for nv in items {
-            let key = nv
-                .path
-                .get_ident()
-                .ok_or_else(|| syn::Error::new_spanned(&nv.path, "expected ident"))?
-                .to_string();
-            match key.as_str() {
-                "domain" => {
-                    let d = lit_str(&nv.value)?;
-                    if d.value().trim().is_empty() {
-                        return Err(syn::Error::new_spanned(
-                            &d,
-                            "`domain` must not be empty — every tool belongs to a \
-                             domain. For a top-level CLI verb, add a \
-                             `dispatch::cli::CLI_ALIASES` entry instead; an empty \
-                             domain would mint a phantom top-level endpoint and \
-                             OpenAPI tag.",
-                        ));
-                    }
-                    domain = Some(d);
-                }
-                "verb" => verb = Some(lit_str(&nv.value)?),
-                "remote_ok" => {
-                    remote_ok = match &nv.value {
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Bool(b), ..
-                        }) => b.value,
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                "remote_ok expects a bool literal",
-                            ));
-                        }
-                    };
-                }
-                "local_only" => {
-                    let v = match &nv.value {
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Bool(b), ..
-                        }) => b.value,
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                "local_only expects a bool literal",
-                            ));
-                        }
-                    };
-                    if v {
-                        remote_ok = false;
-                    }
-                }
-                "refresh_runtime" => {
-                    refresh_runtime = match &nv.value {
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Bool(b), ..
-                        }) => b.value,
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                "refresh_runtime expects a bool literal",
-                            ));
-                        }
-                    };
-                }
-                "data_mutation" => {
-                    data_mutation = Some(match &nv.value {
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Bool(b), ..
-                        }) => b.value,
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                "data_mutation expects a bool literal",
-                            ));
-                        }
-                    });
-                }
-                "execute_gated" => {
-                    execute_gated = Some(match &nv.value {
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Bool(b), ..
-                        }) => b.value,
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                "execute_gated expects a bool literal",
-                            ));
-                        }
-                    });
-                }
-                "dry_run_aware" => {
-                    dry_run_aware = match &nv.value {
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Bool(b), ..
-                        }) => b.value,
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                "dry_run_aware expects a bool literal",
-                            ));
-                        }
-                    };
-                }
-                "dry_run_neutralize" => {
-                    dry_run_neutralize = Some(parse_path(&nv.value)?);
-                }
-                "reaches" => {
-                    let Expr::Array(arr) = &nv.value else {
-                        return Err(syn::Error::new_spanned(
-                            &nv.value,
-                            "reaches expects an array of string literals",
-                        ));
-                    };
-                    for e in &arr.elems {
-                        let s = lit_str(e)?;
-                        if s.value().trim().is_empty() {
-                            return Err(syn::Error::new_spanned(
-                                &s,
-                                "reaches entries must not be empty",
-                            ));
-                        }
-                        if reaches.iter().any(|r| r.value() == s.value()) {
-                            return Err(syn::Error::new_spanned(
-                                &s,
-                                format!("duplicate reaches entry {:?}", s.value()),
-                            ));
-                        }
-                        reaches.push(s);
-                    }
-                }
-                "tool_callable" => {
-                    tool_callable = match &nv.value {
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Bool(b), ..
-                        }) => b.value,
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                "tool_callable expects a bool literal",
-                            ));
-                        }
-                    };
-                }
-                "remote_admin" => {
-                    remote_admin = match &nv.value {
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Bool(b), ..
-                        }) => b.value,
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                "remote_admin expects a bool literal",
-                            ));
-                        }
-                    };
-                }
-                "tool_calls" => {
-                    let Expr::Array(arr) = &nv.value else {
-                        return Err(syn::Error::new_spanned(
-                            &nv.value,
-                            "tool_calls expects an array of string literals",
-                        ));
-                    };
-                    for e in &arr.elems {
-                        let s = lit_str(e)?;
-                        let v = s.value();
-                        let stem = v.strip_suffix(".*").unwrap_or(&v);
-                        if stem.trim().is_empty() || stem.contains('*') {
-                            return Err(syn::Error::new_spanned(
-                                &s,
-                                "tool_calls entries are tool names or `prefix.*` globs",
-                            ));
-                        }
-                        if tool_calls.iter().any(|r| r.value() == v) {
-                            return Err(syn::Error::new_spanned(
-                                &s,
-                                format!("duplicate tool_calls entry {v:?}"),
-                            ));
-                        }
-                        tool_calls.push(s);
-                    }
-                }
-                "role" => {
-                    let s = lit_str(&nv.value)?;
-                    match s.value().as_str() {
-                        "any" | "read" | "admin" | "super-admin" => {}
-                        other => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                format!(
-                                    "role must be \"any\", \"read\", \"admin\", or \"super-admin\", got {other:?}"
-                                ),
-                            ));
-                        }
-                    }
-                    role = Some(s);
-                }
-                "second_factor" => {
-                    second_factor = match &nv.value {
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Bool(b), ..
-                        }) => b.value,
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                "second_factor expects a bool literal",
-                            ));
-                        }
-                    };
-                }
-                "id" => {
-                    let s = lit_str(&nv.value)?;
-                    if !is_canonical_uuidv7(&s.value()) {
-                        return Err(syn::Error::new_spanned(
-                            &s,
-                            format!(
-                                "id must be a lowercase canonical UUIDv7, got {:?}",
-                                s.value()
-                            ),
-                        ));
-                    }
-                    id = Some(s);
-                }
-                "risk" => {
-                    let lit = lit_str(&nv.value)?;
-                    risk = Some(match lit.value().as_str() {
-                        "low" => "Low",
-                        "medium" => "Medium",
-                        "high" => "High",
-                        other => {
-                            return Err(syn::Error::new_spanned(
-                                &nv.value,
-                                format!(
-                                    "risk must be \"low\", \"medium\", or \"high\", got {other:?}"
-                                ),
-                            ));
-                        }
-                    });
-                }
-                "title" => {
-                    title = Some(lit_str(&nv.value)?);
-                }
-                "description" => {
-                    if description.is_some() {
-                        return Err(syn::Error::new_spanned(&nv.path, "duplicate `description`"));
-                    }
-                    let d = lit_str(&nv.value)?;
-                    if d.value().trim().is_empty() {
-                        return Err(syn::Error::new_spanned(
-                            &nv.value,
-                            "`description` must not be empty",
-                        ));
-                    }
-                    description = Some(d);
-                }
-                "crate" => {
-                    crate_path = Some(parse_path(&nv.value)?);
-                }
-                "cli" => {
-                    cli_mode = Some(match &nv.value {
-                        Expr::Path(p) => p
-                            .path
-                            .get_ident()
-                            .ok_or_else(|| syn::Error::new_spanned(&nv.value, "expected ident"))?
-                            .clone(),
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Str(s), ..
-                        }) => Ident::new(&s.value(), s.span()),
-                        _ => return Err(syn::Error::new_spanned(&nv.value, "expected ident")),
-                    });
-                }
-                other => {
-                    return Err(syn::Error::new_spanned(
-                        &nv.path,
-                        format!("unknown key: {other}"),
-                    ));
+#[derive(Default)]
+struct ToolAttrBuilder {
+    domain: Option<LitStr>,
+    verb: Option<LitStr>,
+    cli_mode: Option<Ident>,
+    remote: RemotePolicy,
+    refresh_runtime: bool,
+    data_mutation: Option<bool>,
+    execute_gated: Option<bool>,
+    dry_run: DryRunPolicy,
+    reaches: Vec<LitStr>,
+    tool_calls: Vec<LitStr>,
+    tool_callable: bool,
+    auth: AuthPolicy,
+    id: Option<LitStr>,
+    risk: Option<&'static str>,
+    title: Option<LitStr>,
+    description: Option<LitStr>,
+    crate_path: Option<syn::Path>,
+}
+
+impl ToolAttrBuilder {
+    fn apply(&mut self, nv: &MetaNameValue) -> syn::Result<()> {
+        let key = nv
+            .path
+            .get_ident()
+            .ok_or_else(|| syn::Error::new_spanned(&nv.path, "expected ident"))?
+            .to_string();
+        let value = &nv.value;
+        match key.as_str() {
+            "domain" => self.domain = Some(parse_domain(value)?),
+            "verb" => self.verb = Some(lit_str(value)?),
+            "remote_ok" => self.remote.ok = lit_bool(value, "remote_ok")?,
+            "local_only" => {
+                if lit_bool(value, "local_only")? {
+                    self.remote.ok = false;
                 }
             }
+            "refresh_runtime" => self.refresh_runtime = lit_bool(value, "refresh_runtime")?,
+            "data_mutation" => self.data_mutation = Some(lit_bool(value, "data_mutation")?),
+            "execute_gated" => self.execute_gated = Some(lit_bool(value, "execute_gated")?),
+            "dry_run_aware" => self.dry_run.aware = lit_bool(value, "dry_run_aware")?,
+            "dry_run_neutralize" => self.dry_run.neutralize = Some(parse_path(value)?),
+            "reaches" => push_reaches(&mut self.reaches, value)?,
+            "tool_callable" => self.tool_callable = lit_bool(value, "tool_callable")?,
+            "remote_admin" => self.remote.admin = lit_bool(value, "remote_admin")?,
+            "tool_calls" => push_tool_calls(&mut self.tool_calls, value)?,
+            "role" => self.auth.role = Some(parse_role(value)?),
+            "second_factor" => self.auth.second_factor = lit_bool(value, "second_factor")?,
+            "id" => self.id = Some(parse_id(value)?),
+            "risk" => self.risk = Some(parse_risk(value)?),
+            "title" => self.title = Some(lit_str(value)?),
+            "description" => {
+                if self.description.is_some() {
+                    return Err(syn::Error::new_spanned(&nv.path, "duplicate `description`"));
+                }
+                self.description = Some(parse_description(value)?);
+            }
+            "crate" => self.crate_path = Some(parse_path(value)?),
+            "cli" => self.cli_mode = Some(parse_cli_mode(value)?),
+            other => {
+                return Err(syn::Error::new_spanned(
+                    &nv.path,
+                    format!("unknown key: {other}"),
+                ));
+            }
         }
-        if remote_ok && role.as_ref().is_some_and(|r| r.value() == "super-admin") {
+        Ok(())
+    }
+
+    fn build(self) -> syn::Result<ToolAttr> {
+        if self.remote.ok
+            && self
+                .auth
+                .role
+                .as_ref()
+                .is_some_and(|r| r.value() == "super-admin")
+        {
             return Err(syn::Error::new(
                 Span::call_site(),
                 "role = \"super-admin\" requires local_only = true",
             ));
         }
-        Ok(Self {
-            domain: domain
+        Ok(ToolAttr {
+            domain: self
+                .domain
                 .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `domain = \"…\"`"))?,
-            verb: verb
+            verb: self
+                .verb
                 .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `verb = \"…\"`"))?,
-            cli_mode,
-            remote_ok,
-            refresh_runtime,
-            data_mutation,
-            execute_gated,
-            dry_run_aware,
-            dry_run_neutralize,
-            reaches,
-            tool_calls,
-            tool_callable,
-            remote_admin,
-            role,
-            second_factor,
-            id,
-            risk,
-            title,
-            description: description.ok_or_else(|| {
+            cli_mode: self.cli_mode,
+            remote: self.remote,
+            refresh_runtime: self.refresh_runtime,
+            data_mutation: self.data_mutation,
+            execute_gated: self.execute_gated,
+            dry_run: self.dry_run,
+            reaches: self.reaches,
+            tool_calls: self.tool_calls,
+            tool_callable: self.tool_callable,
+            auth: self.auth,
+            id: self.id,
+            risk: self.risk,
+            title: self.title,
+            description: self.description.ok_or_else(|| {
                 syn::Error::new(Span::call_site(), "missing `description = \"…\"`")
             })?,
-            crate_path: crate_path.unwrap_or_else(derive_support::default_crate_path),
+            crate_path: self
+                .crate_path
+                .unwrap_or_else(derive_support::default_crate_path),
         })
     }
+}
+
+impl Parse for ToolAttr {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let items = Punctuated::<MetaNameValue, Token![,]>::parse_terminated(input)?;
+        let mut builder = ToolAttrBuilder::default();
+        for nv in &items {
+            builder.apply(nv)?;
+        }
+        builder.build()
+    }
+}
+
+fn lit_bool(value: &Expr, key: &str) -> syn::Result<bool> {
+    if let Expr::Lit(ExprLit {
+        lit: Lit::Bool(b), ..
+    }) = value
+    {
+        Ok(b.value)
+    } else {
+        Err(syn::Error::new_spanned(
+            value,
+            format!("{key} expects a bool literal"),
+        ))
+    }
+}
+
+fn parse_domain(value: &Expr) -> syn::Result<LitStr> {
+    let d = lit_str(value)?;
+    if d.value().trim().is_empty() {
+        return Err(syn::Error::new_spanned(
+            &d,
+            "`domain` must not be empty — every tool belongs to a \
+             domain. For a top-level CLI verb, add a \
+             `dispatch::cli::CLI_ALIASES` entry instead; an empty \
+             domain would mint a phantom top-level endpoint and \
+             OpenAPI tag.",
+        ));
+    }
+    Ok(d)
+}
+
+fn lit_str_array<'a>(value: &'a Expr, key: &str) -> syn::Result<&'a syn::ExprArray> {
+    if let Expr::Array(arr) = value {
+        Ok(arr)
+    } else {
+        Err(syn::Error::new_spanned(
+            value,
+            format!("{key} expects an array of string literals"),
+        ))
+    }
+}
+
+fn push_reaches(reaches: &mut Vec<LitStr>, value: &Expr) -> syn::Result<()> {
+    for e in &lit_str_array(value, "reaches")?.elems {
+        let s = lit_str(e)?;
+        if s.value().trim().is_empty() {
+            return Err(syn::Error::new_spanned(
+                &s,
+                "reaches entries must not be empty",
+            ));
+        }
+        if reaches.iter().any(|r| r.value() == s.value()) {
+            return Err(syn::Error::new_spanned(
+                &s,
+                format!("duplicate reaches entry {:?}", s.value()),
+            ));
+        }
+        reaches.push(s);
+    }
+    Ok(())
+}
+
+fn push_tool_calls(tool_calls: &mut Vec<LitStr>, value: &Expr) -> syn::Result<()> {
+    for e in &lit_str_array(value, "tool_calls")?.elems {
+        let s = lit_str(e)?;
+        let v = s.value();
+        let stem = v.strip_suffix(".*").unwrap_or(&v);
+        if stem.trim().is_empty() || stem.contains('*') {
+            return Err(syn::Error::new_spanned(
+                &s,
+                "tool_calls entries are tool names or `prefix.*` globs",
+            ));
+        }
+        if tool_calls.iter().any(|r| r.value() == v) {
+            return Err(syn::Error::new_spanned(
+                &s,
+                format!("duplicate tool_calls entry {v:?}"),
+            ));
+        }
+        tool_calls.push(s);
+    }
+    Ok(())
+}
+
+fn parse_role(value: &Expr) -> syn::Result<LitStr> {
+    let s = lit_str(value)?;
+    match s.value().as_str() {
+        "any" | "read" | "admin" | "super-admin" => Ok(s),
+        other => Err(syn::Error::new_spanned(
+            value,
+            format!("role must be \"any\", \"read\", \"admin\", or \"super-admin\", got {other:?}"),
+        )),
+    }
+}
+
+fn parse_id(value: &Expr) -> syn::Result<LitStr> {
+    let s = lit_str(value)?;
+    if !is_canonical_uuidv7(&s.value()) {
+        return Err(syn::Error::new_spanned(
+            &s,
+            format!(
+                "id must be a lowercase canonical UUIDv7, got {:?}",
+                s.value()
+            ),
+        ));
+    }
+    Ok(s)
+}
+
+fn parse_risk(value: &Expr) -> syn::Result<&'static str> {
+    match lit_str(value)?.value().as_str() {
+        "low" => Ok("Low"),
+        "medium" => Ok("Medium"),
+        "high" => Ok("High"),
+        other => Err(syn::Error::new_spanned(
+            value,
+            format!("risk must be \"low\", \"medium\", or \"high\", got {other:?}"),
+        )),
+    }
+}
+
+fn parse_description(value: &Expr) -> syn::Result<LitStr> {
+    let d = lit_str(value)?;
+    if d.value().trim().is_empty() {
+        return Err(syn::Error::new_spanned(
+            value,
+            "`description` must not be empty",
+        ));
+    }
+    Ok(d)
+}
+
+fn parse_cli_mode(value: &Expr) -> syn::Result<Ident> {
+    if let Expr::Path(p) = value {
+        return p
+            .path
+            .get_ident()
+            .cloned()
+            .ok_or_else(|| syn::Error::new_spanned(value, "expected ident"));
+    }
+    if let Expr::Lit(ExprLit {
+        lit: Lit::Str(s), ..
+    }) = value
+    {
+        return Ok(Ident::new(&s.value(), s.span()));
+    }
+    Err(syn::Error::new_spanned(value, "expected ident"))
 }
 
 #[cfg(not(test))]
@@ -386,19 +343,40 @@ impl Parse for ToolAttr {
 pub fn orca_tool(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr = parse_macro_input!(attr as ToolAttr);
     let item = parse_macro_input!(item as ItemFn);
-    expand_to_tokens(attr, item).into()
+    expand_to_tokens(&attr, &item).into()
 }
 
-fn expand_to_tokens(attr: ToolAttr, item: ItemFn) -> TokenStream2 {
+fn expand_to_tokens(attr: &ToolAttr, item: &ItemFn) -> TokenStream2 {
     match expand(attr, item) {
         Ok(ts) => ts,
         Err(e) => e.to_compile_error(),
     }
 }
 
-fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
-    let crate_path = &attr.crate_path;
-    let call_await = item.sig.asyncness.map(|_| quote! { .await });
+struct ToolFn {
+    fn_ident: Ident,
+    zst_ident: Ident,
+    args_pat: Box<Pat>,
+    args_ty: Type,
+    output_ty: Type,
+}
+
+struct ToolFacts {
+    tool_name: String,
+    read_shaped: bool,
+    execute_gated: bool,
+}
+
+struct ArgsBinding {
+    param: TokenStream2,
+    forward: TokenStream2,
+}
+
+fn ctx_ident() -> Ident {
+    Ident::new("ctx", Span::call_site())
+}
+
+fn inspect_tool_fn(item: &ItemFn) -> syn::Result<ToolFn> {
     if let Some(doc) = item.attrs.iter().find(|a| is_doc_comment(a)) {
         return Err(syn::Error::new_spanned(
             doc,
@@ -406,164 +384,158 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
         ));
     }
     let fn_ident = item.sig.ident.clone();
-    let fn_name_str = fn_ident.to_string();
-    let zst_ident = Ident::new(&snake_to_pascal(&fn_name_str), fn_ident.span());
-
-    let mut sig_iter = item.sig.inputs.iter();
-    let (args_pat, args_ty) = match sig_iter.next() {
-        Some(FnArg::Typed(PatType { pat, ty, .. })) => (pat.clone(), (**ty).clone()),
-        _ => {
-            return Err(syn::Error::new_spanned(
-                &item.sig.inputs,
-                "expected first param `args: ArgsTy`",
-            ));
-        }
+    let zst_ident = Ident::new(&snake_to_pascal(&fn_ident.to_string()), fn_ident.span());
+    let Some(FnArg::Typed(PatType { pat, ty, .. })) = item.sig.inputs.first() else {
+        return Err(syn::Error::new_spanned(
+            &item.sig.inputs,
+            "expected first param `args: ArgsTy`",
+        ));
     };
-    let _ = sig_iter.next();
-
     let output_ty = extract_ok_ty(&item.sig.output).ok_or_else(|| {
         syn::Error::new_spanned(
             &item.sig.output,
             "expected `-> Result<OutputTy>` or `-> Result<OutputTy, _>`",
         )
     })?;
+    Ok(ToolFn {
+        fn_ident,
+        zst_ident,
+        args_pat: pat.clone(),
+        args_ty: (**ty).clone(),
+        output_ty,
+    })
+}
 
-    let description = &attr.description;
-
-    let title_tokens = if let Some(s) = attr.title.as_ref() {
-        quote! { ::core::option::Option::Some(#s) }
-    } else {
-        quote! { ::core::option::Option::None }
-    };
-
-    let domain = attr.domain;
-    let verb = attr.verb;
-    let tool_name = format!("{}.{}", domain.value(), verb.value());
-    let remote_ok_lit = attr.remote_ok;
-    let read_shaped = verb_shape::is_read_shaped(verb.value().as_str());
-    let data_mutation_lit = attr.data_mutation.unwrap_or(false);
-    let execute_gated_lit = attr.execute_gated.unwrap_or(!read_shaped);
-    let dry_run_aware_lit = attr.dry_run_aware;
-    let reaches = &attr.reaches;
-    let tool_calls = &attr.tool_calls;
-    let tool_callable_lit = attr.tool_callable;
-    let remote_admin_lit = attr.remote_admin;
-    let second_factor_lit = attr.second_factor;
-    let id_tokens = if let Some(id) = &attr.id {
-        quote! { ::core::option::Option::Some(#id) }
-    } else {
-        quote! { ::core::option::Option::None }
-    };
-    let risk_variant = Ident::new(
-        attr.risk
-            .unwrap_or(if read_shaped { "Low" } else { "Medium" }),
-        Span::call_site(),
-    );
-    let role_const = if let Some(s) = attr.role.as_ref() {
-        quote! { const REQUIRED_ROLE: &'static str = #s; }
-    } else {
-        let derived = if read_shaped { "any" } else { "admin" };
-        quote! { const REQUIRED_ROLE: &'static str = #derived; }
-    };
-
-    let needs_args_binding = match &*args_pat {
-        Pat::Ident(p) => !p.ident.to_string().starts_with('_'),
-        _ => true,
-    };
-    let args_param = if needs_args_binding {
-        quote! { #args_pat: #args_ty }
-    } else {
-        quote! { _args: #args_ty }
-    };
-    let args_forward = if needs_args_binding {
-        if let Pat::Ident(p) = &*args_pat {
-            let id = &p.ident;
-            quote! { #id }
-        } else {
-            quote! { __orca_args }
+fn args_binding(args_pat: &Pat, args_ty: &Type) -> ArgsBinding {
+    if let Pat::Ident(p) = args_pat {
+        if p.ident.to_string().starts_with('_') {
+            return ArgsBinding {
+                param: quote! { _args: #args_ty },
+                forward: quote! { _args },
+            };
         }
-    } else {
-        quote! { _args }
-    };
+        let id = &p.ident;
+        return ArgsBinding {
+            param: quote! { #args_pat: #args_ty },
+            forward: quote! { #id },
+        };
+    }
+    ArgsBinding {
+        param: quote! { #args_pat: #args_ty },
+        forward: quote! { __orca_args },
+    }
+}
 
-    let ctx_param_name = Ident::new("ctx", Span::call_site());
-    let ctx_param = quote! { #ctx_param_name: &#crate_path::contract::ToolCtx };
+fn optional_lit(lit: Option<&LitStr>) -> TokenStream2 {
+    lit.map_or_else(
+        || quote! { ::core::option::Option::None },
+        |s| quote! { ::core::option::Option::Some(#s) },
+    )
+}
 
-    let emit_peer_dispatch = attr.remote_ok;
-    if attr.refresh_runtime && !emit_peer_dispatch {
+fn expand(attr: &ToolAttr, item: &ItemFn) -> syn::Result<TokenStream2> {
+    let tool = inspect_tool_fn(item)?;
+    if attr.refresh_runtime && !attr.remote.ok {
         return Err(syn::Error::new_spanned(
             &item.sig.inputs,
             "refresh_runtime=true is meaningless on a local_only tool",
         ));
     }
-    let refresh_runtime_stanza = if attr.refresh_runtime {
-        quote! {
-            let __svc_refresh = ::std::sync::Arc::clone(&__svc);
-            let __peer_refresh = __peer_id.clone();
-            #crate_path::reactor::spawn_detached(async move {
-                for __delay_ms in [500u64, 2000, 5000, 10_000, 20_000] {
-                    #crate_path::time::sleep(
-                        ::std::time::Duration::from_millis(__delay_ms)
-                    ).await;
-                    if __svc_refresh
-                        .refresh_peer_runtime(&__peer_refresh)
-                        .await
-                        .is_ok()
-                    {
-                        return;
-                    }
-                }
-            });
-        }
-    } else {
-        quote! {}
+    let read_shaped = verb_shape::is_read_shaped(attr.verb.value().as_str());
+    let facts = ToolFacts {
+        tool_name: format!("{}.{}", attr.domain.value(), attr.verb.value()),
+        read_shaped,
+        execute_gated: attr.execute_gated.unwrap_or(!read_shaped),
     };
-    let local_only_reject_stanza = if emit_peer_dispatch {
-        quote! {}
-    } else {
-        quote! {
-            if let ::core::option::Option::Some(__peer) = #ctx_param_name.peer() {
-                return ::core::result::Result::Err(#crate_path::anyhow::anyhow!(
-                    "tool `{}` is local_only and cannot be dispatched to peer `{}`",
-                    #tool_name, __peer,
-                ));
+    let binding = args_binding(&tool.args_pat, &tool.args_ty);
+    let crate_path = &attr.crate_path;
+    let ToolFn {
+        fn_ident,
+        zst_ident,
+        output_ty,
+        ..
+    } = &tool;
+    let ArgsBinding { param, forward } = &binding;
+    let ctx = ctx_ident();
+    let call_await = item.sig.asyncness.map(|_| quote! { .await });
+    let tool_def = tool_def_impl(attr, &tool, &facts);
+    let local_only_reject = local_only_reject_stanza(attr, &facts);
+    let peer_dispatch = peer_dispatch_stanza(attr, &tool, &facts, forward);
+    let cli_block = cli_block(attr, zst_ident);
+    let domain = &attr.domain;
+    let verb = &attr.verb;
+    let title_tokens = optional_lit(attr.title.as_ref());
+
+    Ok(quote! {
+        #item
+
+        #[allow(non_camel_case_types)]
+        pub struct #zst_ident;
+
+        #tool_def
+
+        impl #crate_path::contract::OrcaOp for #zst_ident {
+            const DOMAIN: &'static str = #domain;
+            const VERB: &'static str = #verb;
+        }
+
+        #[#crate_path::async_trait::async_trait]
+        impl #crate_path::contract::OrcaTool for #zst_ident {
+            async fn run(
+                #param,
+                #ctx: &#crate_path::contract::ToolCtx,
+            ) -> #crate_path::anyhow::Result<#output_ty> {
+                #local_only_reject
+                #peer_dispatch
+                #fn_ident(#forward, #ctx) #call_await
             }
         }
-    };
-    let forward_dry_run_stanza = if execute_gated_lit || dry_run_aware_lit {
-        quote! {
-            if #ctx_param_name.dry_run() {
-                <#zst_ident as #crate_path::contract::OrcaToolDef>::neutralize_for_dry_run(&mut __fwd_args);
-            }
+
+        #crate_path::inventory::submit! {
+            #crate_path::tool_registry::ToolRegistration::of::<#zst_ident>()
         }
-    } else {
-        quote! {}
-    };
-    let forward_flag_stanza = if execute_gated_lit || dry_run_aware_lit {
-        let field = if execute_gated_lit {
-            quote! { if #ctx_param_name.dry_run() { #crate_path::contract::plan::DRY_RUN_FIELD } else { #crate_path::contract::plan::EXECUTE_FIELD } }
-        } else {
-            quote! { #crate_path::contract::plan::DRY_RUN_FIELD }
-        };
-        let guard = if execute_gated_lit {
-            quote! {}
-        } else {
-            quote! { #ctx_param_name.dry_run() && }
-        };
-        quote! {
-            let mut __args_value = __args_value;
-            if #guard let ::core::option::Option::Some(__obj) = __args_value.as_object_mut()
-            {
-                __obj.insert(
-                    ::std::string::ToString::to_string(#field),
-                    #crate_path::serde_json::Value::Bool(true),
-                );
-            }
+
+        #cli_block
+
+        #crate_path::inventory::submit! {
+            #crate_path::tool_registry::OpenApiToolRegistration::of::<#zst_ident>(#title_tokens, #domain)
         }
-    } else {
-        quote! {}
-    };
-    let neutralize_fn = attr.dry_run_neutralize.as_ref().map_or_else(
+    })
+}
+
+fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStream2 {
+    let crate_path = &attr.crate_path;
+    let ToolFn {
+        zst_ident,
+        args_ty,
+        output_ty,
+        ..
+    } = tool;
+    let tool_name = &facts.tool_name;
+    let execute_gated = facts.execute_gated;
+    let description = &attr.description;
+    let id_tokens = optional_lit(attr.id.as_ref());
+    let remote_ok = attr.remote.ok;
+    let remote_admin = attr.remote.admin;
+    let data_mutation = attr.data_mutation.unwrap_or(false);
+    let dry_run_aware = attr.dry_run.aware;
+    let tool_callable = attr.tool_callable;
+    let second_factor = attr.auth.second_factor;
+    let reaches = &attr.reaches;
+    let tool_calls = &attr.tool_calls;
+    let risk_variant = Ident::new(
+        attr.risk
+            .unwrap_or(if facts.read_shaped { "Low" } else { "Medium" }),
+        Span::call_site(),
+    );
+    let role_const = attr.auth.role.as_ref().map_or_else(
+        || {
+            let derived = if facts.read_shaped { "any" } else { "admin" };
+            quote! { const REQUIRED_ROLE: &'static str = #derived; }
+        },
+        |s| quote! { const REQUIRED_ROLE: &'static str = #s; },
+    );
+    let neutralize_fn = attr.dry_run.neutralize.as_ref().map_or_else(
         || quote! {},
         |path| {
             quote! {
@@ -574,134 +546,200 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
             }
         },
     );
-    let peer_dispatch_stanza = if emit_peer_dispatch {
-        quote! {
-            if let ::core::option::Option::Some(__peer_id) =
-                #ctx_param_name.peer().map(::std::string::ToString::to_string)
-            {
-                let __svc = #ctx_param_name
-                    .service::<::std::sync::Arc<dyn #crate_path::contract::RemoteExec>>()?;
-                #[allow(unused_mut)]
-                let mut __fwd_args = #args_forward;
-                #forward_dry_run_stanza
-                let __args_value = #crate_path::serde_json::to_value(&__fwd_args)
-                    .map_err(|e| #crate_path::anyhow::anyhow!("peer_dispatch: serialize args: {e}"))?;
-                #forward_flag_stanza
-                let __out_value = __svc
-                    .exec(&__peer_id, #tool_name, __args_value, #crate_path::contract::CallOrigin { caller: #ctx_param_name.relay_caller(), correlation_id: #ctx_param_name.correlation_id().map(::std::string::ToString::to_string) })
-                    .await?;
-                let __out: #output_ty = #crate_path::serde_json::from_value(__out_value)
-                    .map_err(|e| #crate_path::anyhow::anyhow!(
-                        "peer_dispatch: decode {} output from peer {}: {}",
-                        #tool_name, __peer_id, e,
-                    ))?;
-                #refresh_runtime_stanza
-                return ::core::result::Result::Ok(__out);
-            }
-        }
-    } else {
-        quote! {}
-    };
-
-    let inner_fn = item;
-
-    let cli_block = if let Some("manual" | "skip") =
-        attr.cli_mode.as_ref().map(ToString::to_string).as_deref()
-    {
-        quote! {}
-    } else {
-        quote! {
-            const _: () = {
-                #crate_path::tool_registry::register_op! {
-                    crate_path: #crate_path,
-                    tool: #zst_ident,
-                    domain: #domain,
-                    verb: #verb,
-                    summary: <#zst_ident as #crate_path::contract::OrcaToolDef>::DESCRIPTION,
-                }
-            };
-        }
-    };
-
-    let openapi_block = quote! {
-        #crate_path::inventory::submit! {
-            #crate_path::tool_registry::OpenApiToolRegistration::of::<#zst_ident>(#title_tokens, #domain)
-        }
-    };
-
-    let expanded = quote! {
-        #inner_fn
-
-        #[allow(non_camel_case_types)]
-        pub struct #zst_ident;
-
+    quote! {
         impl #crate_path::contract::OrcaToolDef for #zst_ident {
             const ID: ::core::option::Option<&'static str> = #id_tokens;
             const NAME: &'static str = #tool_name;
             const DESCRIPTION: &'static str = #description;
-            const REMOTE_OK: bool = #remote_ok_lit;
-            const LOCAL_ONLY: bool = !#remote_ok_lit;
-            const DATA_MUTATION: bool = #data_mutation_lit;
-            const EXECUTE_GATED: bool = #execute_gated_lit;
+            const REMOTE_OK: bool = #remote_ok;
+            const LOCAL_ONLY: bool = !#remote_ok;
+            const DATA_MUTATION: bool = #data_mutation;
+            const EXECUTE_GATED: bool = #execute_gated;
             const RISK: #crate_path::contract::Risk = #crate_path::contract::Risk::#risk_variant;
-            const DRY_RUN_AWARE: bool = #dry_run_aware_lit;
+            const DRY_RUN_AWARE: bool = #dry_run_aware;
             const REACHES: &'static [&'static str] = &[#(#reaches),*];
             const TOOL_CALLS: &'static [&'static str] = &[#(#tool_calls),*];
-            const TOOL_CALLABLE: bool = #tool_callable_lit;
-            const REMOTE_ADMIN: bool = #remote_admin_lit;
+            const TOOL_CALLABLE: bool = #tool_callable;
+            const REMOTE_ADMIN: bool = #remote_admin;
             #role_const
-            const REQUIRES_SECOND_FACTOR: bool = #second_factor_lit;
+            const REQUIRES_SECOND_FACTOR: bool = #second_factor;
             type Args = #args_ty;
             type Output = #output_ty;
             #neutralize_fn
         }
+    }
+}
 
-        impl #crate_path::contract::OrcaOp for #zst_ident {
-            const DOMAIN: &'static str = #domain;
-            const VERB: &'static str = #verb;
+fn local_only_reject_stanza(attr: &ToolAttr, facts: &ToolFacts) -> TokenStream2 {
+    if attr.remote.ok {
+        return quote! {};
+    }
+    let crate_path = &attr.crate_path;
+    let ctx = ctx_ident();
+    let tool_name = &facts.tool_name;
+    quote! {
+        if let ::core::option::Option::Some(__peer) = #ctx.peer() {
+            return ::core::result::Result::Err(#crate_path::anyhow::anyhow!(
+                "tool `{}` is local_only and cannot be dispatched to peer `{}`",
+                #tool_name, __peer,
+            ));
         }
+    }
+}
 
-        #[#crate_path::async_trait::async_trait]
-        impl #crate_path::contract::OrcaTool for #zst_ident {
-            async fn run(
-                #args_param,
-                #ctx_param,
-            ) -> #crate_path::anyhow::Result<#output_ty> {
-                #local_only_reject_stanza
-                #peer_dispatch_stanza
-                #fn_ident(#args_forward, #ctx_param_name) #call_await
+fn refresh_runtime_stanza(attr: &ToolAttr) -> TokenStream2 {
+    if !attr.refresh_runtime {
+        return quote! {};
+    }
+    let crate_path = &attr.crate_path;
+    quote! {
+        let __svc_refresh = ::std::sync::Arc::clone(&__svc);
+        let __peer_refresh = __peer_id.clone();
+        #crate_path::reactor::spawn_detached(async move {
+            for __delay_ms in [500u64, 2000, 5000, 10_000, 20_000] {
+                #crate_path::time::sleep(
+                    ::std::time::Duration::from_millis(__delay_ms)
+                ).await;
+                if __svc_refresh
+                    .refresh_peer_runtime(&__peer_refresh)
+                    .await
+                    .is_ok()
+                {
+                    return;
+                }
             }
-        }
+        });
+    }
+}
 
-        #crate_path::inventory::submit! {
-            #crate_path::tool_registry::ToolRegistration::of::<#zst_ident>()
+fn forward_dry_run_stanzas(
+    attr: &ToolAttr,
+    zst_ident: &Ident,
+    execute_gated: bool,
+) -> (TokenStream2, TokenStream2) {
+    if !execute_gated && !attr.dry_run.aware {
+        return (quote! {}, quote! {});
+    }
+    let crate_path = &attr.crate_path;
+    let ctx = ctx_ident();
+    let neutralize = quote! {
+        if #ctx.dry_run() {
+            <#zst_ident as #crate_path::contract::OrcaToolDef>::neutralize_for_dry_run(&mut __fwd_args);
         }
-
-        #cli_block
-        #openapi_block
     };
+    let field = if execute_gated {
+        quote! { if #ctx.dry_run() { #crate_path::contract::plan::DRY_RUN_FIELD } else { #crate_path::contract::plan::EXECUTE_FIELD } }
+    } else {
+        quote! { #crate_path::contract::plan::DRY_RUN_FIELD }
+    };
+    let guard = if execute_gated {
+        quote! {}
+    } else {
+        quote! { #ctx.dry_run() && }
+    };
+    let flag = quote! {
+        let mut __args_value = __args_value;
+        if #guard let ::core::option::Option::Some(__obj) = __args_value.as_object_mut()
+        {
+            __obj.insert(
+                ::std::string::ToString::to_string(#field),
+                #crate_path::serde_json::Value::Bool(true),
+            );
+        }
+    };
+    (neutralize, flag)
+}
 
-    Ok(expanded)
+fn peer_dispatch_stanza(
+    attr: &ToolAttr,
+    tool: &ToolFn,
+    facts: &ToolFacts,
+    args_forward: &TokenStream2,
+) -> TokenStream2 {
+    if !attr.remote.ok {
+        return quote! {};
+    }
+    let crate_path = &attr.crate_path;
+    let ctx = ctx_ident();
+    let tool_name = &facts.tool_name;
+    let output_ty = &tool.output_ty;
+    let (forward_dry_run, forward_flag) =
+        forward_dry_run_stanzas(attr, &tool.zst_ident, facts.execute_gated);
+    let refresh_runtime = refresh_runtime_stanza(attr);
+    quote! {
+        if let ::core::option::Option::Some(__peer_id) =
+            #ctx.peer().map(::std::string::ToString::to_string)
+        {
+            let __svc = #ctx
+                .service::<::std::sync::Arc<dyn #crate_path::contract::RemoteExec>>()?;
+            #[allow(unused_mut)]
+            let mut __fwd_args = #args_forward;
+            #forward_dry_run
+            let __args_value = #crate_path::serde_json::to_value(&__fwd_args)
+                .map_err(|e| #crate_path::anyhow::anyhow!("peer_dispatch: serialize args: {e}"))?;
+            #forward_flag
+            let __out_value = __svc
+                .exec(
+                    &__peer_id,
+                    #tool_name,
+                    __args_value,
+                    #crate_path::contract::CallOrigin {
+                        caller: #ctx.relay_caller(),
+                        correlation_id: #ctx.correlation_id().map(::std::string::ToString::to_string),
+                    },
+                )
+                .await?;
+            let __out: #output_ty = #crate_path::serde_json::from_value(__out_value)
+                .map_err(|e| #crate_path::anyhow::anyhow!(
+                    "peer_dispatch: decode {} output from peer {}: {}",
+                    #tool_name, __peer_id, e,
+                ))?;
+            #refresh_runtime
+            return ::core::result::Result::Ok(__out);
+        }
+    }
+}
+
+fn cli_block(attr: &ToolAttr, zst_ident: &Ident) -> TokenStream2 {
+    if let Some("manual" | "skip") = attr.cli_mode.as_ref().map(ToString::to_string).as_deref() {
+        return quote! {};
+    }
+    let crate_path = &attr.crate_path;
+    let domain = &attr.domain;
+    let verb = &attr.verb;
+    quote! {
+        const _: () = {
+            #crate_path::tool_registry::register_op! {
+                crate_path: #crate_path,
+                tool: #zst_ident,
+                domain: #domain,
+                verb: #verb,
+                summary: <#zst_ident as #crate_path::contract::OrcaToolDef>::DESCRIPTION,
+            }
+        };
+    }
 }
 
 fn extract_ok_ty(ret: &ReturnType) -> Option<Type> {
     let ReturnType::Type(_, ty) = ret else {
         return None;
     };
-    let path = match &**ty {
-        Type::Path(tp) => &tp.path,
-        _ => return None,
+    let Type::Path(tp) = &**ty else {
+        return None;
     };
-    let last = path.segments.last()?;
+    let last = tp.path.segments.last()?;
     if last.ident != "Result" {
         return None;
     }
     let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
         return None;
     };
-    args.args.iter().find_map(|a| match a {
-        syn::GenericArgument::Type(t) => Some(t.clone()),
-        _ => None,
+    args.args.iter().find_map(|a| {
+        if let syn::GenericArgument::Type(t) = a {
+            Some(t.clone())
+        } else {
+            None
+        }
     })
 }
 
@@ -836,9 +874,9 @@ mod tests {
         let attr = parse_attr(quote!(description = "d", domain = "host", verb = "info")).unwrap();
         assert_eq!(attr.domain.value(), "host");
         assert_eq!(attr.verb.value(), "info");
-        assert!(attr.remote_ok);
+        assert!(attr.remote.ok);
         assert!(attr.cli_mode.is_none());
-        assert!(attr.role.is_none());
+        assert!(attr.auth.role.is_none());
     }
 
     #[test]
@@ -850,7 +888,7 @@ mod tests {
             local_only = true
         ))
         .unwrap();
-        assert!(!attr.remote_ok);
+        assert!(!attr.remote.ok);
     }
 
     #[test]
@@ -862,7 +900,7 @@ mod tests {
             local_only = false
         ))
         .unwrap();
-        assert!(attr.remote_ok);
+        assert!(attr.remote.ok);
     }
 
     #[test]
@@ -876,9 +914,9 @@ mod tests {
             role = "admin"
         ))
         .unwrap();
-        assert!(attr.remote_ok);
+        assert!(attr.remote.ok);
         assert_eq!(attr.cli_mode.unwrap().to_string(), "manual");
-        assert_eq!(attr.role.unwrap().value(), "admin");
+        assert_eq!(attr.auth.role.unwrap().value(), "admin");
     }
 
     #[test]
@@ -916,7 +954,7 @@ mod tests {
             local_only = true
         ))
         .unwrap();
-        assert_eq!(attr.role.unwrap().value(), "super-admin");
+        assert_eq!(attr.auth.role.unwrap().value(), "super-admin");
         let err = parse_attr(quote!(
             description = "d",
             domain = "x",
@@ -1045,7 +1083,7 @@ mod tests {
 
     #[test]
     fn expand_emits_zst_and_orca_tool_def_for_minimal_input() {
-        let out = expand(attr_ok(), ok_fn()).unwrap().to_string();
+        let out = expand(&attr_ok(), &ok_fn()).unwrap().to_string();
         assert!(out.contains("pub struct HostInfo"), "got: {out}");
         assert!(out.contains("OrcaToolDef"), "got: {out}");
         assert!(out.contains("\"host.info\""), "got: {out}");
@@ -1064,13 +1102,13 @@ mod tests {
             remote_ok = true
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(out.contains("REMOTE_OK : bool = true"), "got: {out}");
     }
 
     #[test]
     fn dry_run_aware_defaults_off_and_is_settable() {
-        let out = expand(attr_ok(), ok_fn()).unwrap().to_string();
+        let out = expand(&attr_ok(), &ok_fn()).unwrap().to_string();
         assert!(out.contains("DRY_RUN_AWARE : bool = false"), "got: {out}");
         let attr = parse_attr(quote!(
             description = "d",
@@ -1079,7 +1117,7 @@ mod tests {
             dry_run_aware = true
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(out.contains("DRY_RUN_AWARE : bool = true"), "got: {out}");
     }
 
@@ -1092,7 +1130,7 @@ mod tests {
             role = "admin"
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(
             out.contains("REQUIRED_ROLE : & 'static str = \"admin\""),
             "got: {out}"
@@ -1102,7 +1140,7 @@ mod tests {
     #[test]
     fn expand_without_role_derives_required_role_from_verb() {
         let attr = parse_attr(quote!(description = "d", domain = "h", verb = "create")).unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(
             out.contains("REQUIRED_ROLE : & 'static str = \"admin\""),
             "got: {out}"
@@ -1112,7 +1150,7 @@ mod tests {
     #[test]
     fn a_write_shaped_verb_is_gated_and_admin_but_not_a_data_mutation() {
         let attr = parse_attr(quote!(description = "d", domain = "h", verb = "delete")).unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(out.contains("EXECUTE_GATED : bool = true"), "got: {out}");
         assert!(out.contains("DATA_MUTATION : bool = false"), "got: {out}");
         assert!(
@@ -1130,7 +1168,7 @@ mod tests {
             reaches = ["h.vm_list", "h.vm_get"]
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(
             out.contains("REACHES : & 'static [& 'static str] = & [\"h.vm_list\" , \"h.vm_get\"]"),
             "got: {out}"
@@ -1140,7 +1178,7 @@ mod tests {
     #[test]
     fn reaches_defaults_to_empty() {
         let attr = parse_attr(quote!(description = "d", domain = "h", verb = "list")).unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(
             out.contains("REACHES : & 'static [& 'static str] = & []"),
             "got: {out}"
@@ -1168,7 +1206,7 @@ mod tests {
             tool_calls = ["service.create", "docker.*"]
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(
             out.contains(
                 "TOOL_CALLS : & 'static [& 'static str] = & [\"service.create\" , \"docker.*\"]"
@@ -1180,21 +1218,21 @@ mod tests {
     #[test]
     fn tool_callable_defaults_off_and_is_emitted_when_set() {
         let off = expand(
-            parse_attr(quote!(description = "d", domain = "h", verb = "list")).unwrap(),
-            ok_fn(),
+            &parse_attr(quote!(description = "d", domain = "h", verb = "list")).unwrap(),
+            &ok_fn(),
         )
         .unwrap()
         .to_string();
         assert!(off.contains("TOOL_CALLABLE : bool = false"), "got: {off}");
         let on = expand(
-            parse_attr(quote!(
+            &parse_attr(quote!(
                 description = "d",
                 domain = "h",
                 verb = "list",
                 tool_callable = true
             ))
             .unwrap(),
-            ok_fn(),
+            &ok_fn(),
         )
         .unwrap()
         .to_string();
@@ -1213,21 +1251,21 @@ mod tests {
     #[test]
     fn remote_admin_defaults_off_and_is_emitted_when_set() {
         let off = expand(
-            parse_attr(quote!(description = "d", domain = "h", verb = "list")).unwrap(),
-            ok_fn(),
+            &parse_attr(quote!(description = "d", domain = "h", verb = "list")).unwrap(),
+            &ok_fn(),
         )
         .unwrap()
         .to_string();
         assert!(off.contains("REMOTE_ADMIN : bool = false"), "got: {off}");
         let on = expand(
-            parse_attr(quote!(
+            &parse_attr(quote!(
                 description = "d",
                 domain = "h",
                 verb = "list",
                 remote_admin = true
             ))
             .unwrap(),
-            ok_fn(),
+            &ok_fn(),
         )
         .unwrap()
         .to_string();
@@ -1266,7 +1304,7 @@ mod tests {
             data_mutation = true
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(out.contains("DATA_MUTATION : bool = true"), "got: {out}");
     }
 
@@ -1283,7 +1321,7 @@ mod tests {
     fn a_read_shaped_verb_is_none_of_those() {
         for verb in ["health", "status", "logs", "history", "info", "exports"] {
             let attr = parse_attr(quote!(description = "d", domain = "h", verb = #verb)).unwrap();
-            let out = expand(attr, ok_fn()).unwrap().to_string();
+            let out = expand(&attr, &ok_fn()).unwrap().to_string();
             assert!(
                 out.contains("EXECUTE_GATED : bool = false"),
                 "verb={verb} must not gate a read: {out}"
@@ -1308,7 +1346,7 @@ mod tests {
             verb = "profile"
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(out.contains("DATA_MUTATION : bool = false"), "got: {out}");
         assert!(
             out.contains("REQUIRED_ROLE : & 'static str = \"admin\""),
@@ -1333,7 +1371,7 @@ mod tests {
             ("create", "Medium"),
         ] {
             let attr = parse_attr(quote!(description = "d", domain = "h", verb = #verb)).unwrap();
-            let out = expand(attr, ok_fn()).unwrap().to_string();
+            let out = expand(&attr, &ok_fn()).unwrap().to_string();
             assert!(
                 out.contains(&format!("Risk :: {want} ;")),
                 "verb={verb} got: {out}"
@@ -1347,7 +1385,7 @@ mod tests {
             let attr =
                 parse_attr(quote!(description = "d", domain = "h", verb = "delete", risk = #lit))
                     .unwrap();
-            let out = expand(attr, ok_fn()).unwrap().to_string();
+            let out = expand(&attr, &ok_fn()).unwrap().to_string();
             assert!(
                 out.contains(&format!("Risk :: {want} ;")),
                 "risk={lit} got: {out}"
@@ -1377,7 +1415,7 @@ mod tests {
             execute_gated = false
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(out.contains("EXECUTE_GATED : bool = false"), "got: {out}");
     }
 
@@ -1390,7 +1428,7 @@ mod tests {
             data_mutation = false
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(out.contains("DATA_MUTATION : bool = false"), "got: {out}");
         assert!(out.contains("EXECUTE_GATED : bool = true"), "got: {out}");
     }
@@ -1399,7 +1437,7 @@ mod tests {
     fn expand_without_role_derives_any_for_read_verbs() {
         for verb in ["list", "detail", "search"] {
             let attr = parse_attr(quote!(description = "d", domain = "h", verb = #verb)).unwrap();
-            let out = expand(attr, ok_fn()).unwrap().to_string();
+            let out = expand(&attr, &ok_fn()).unwrap().to_string();
             assert!(
                 out.contains("REQUIRED_ROLE : & 'static str = \"any\""),
                 "verb={verb} got: {out}"
@@ -1416,7 +1454,7 @@ mod tests {
             cli = manual
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(!out.contains("register_op"), "got: {out}");
     }
 
@@ -1429,13 +1467,13 @@ mod tests {
             cli = skip
         ))
         .unwrap();
-        let out = expand(attr, ok_fn()).unwrap().to_string();
+        let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(!out.contains("register_op"), "got: {out}");
     }
 
     #[test]
     fn expand_default_cli_emits_register_op_block() {
-        let out = expand(attr_ok(), ok_fn()).unwrap().to_string();
+        let out = expand(&attr_ok(), &ok_fn()).unwrap().to_string();
         assert!(out.contains("register_op"), "got: {out}");
     }
 
@@ -1447,8 +1485,8 @@ mod tests {
         let async_fn: ItemFn = parse_quote! {
             async fn host_info(args: A, ctx: &ToolCtx) -> anyhow::Result<O> { unimplemented!() }
         };
-        let awaits = |item| {
-            expand(attr_ok(), item)
+        let awaits = |item: ItemFn| {
+            expand(&attr_ok(), &item)
                 .map(|t| t.to_string().matches(". await").count())
                 .unwrap_or_default()
         };
@@ -1460,7 +1498,7 @@ mod tests {
         let item: ItemFn = parse_quote! {
             async fn host_info() -> anyhow::Result<O> { unimplemented!() }
         };
-        let err = expand(attr_ok(), item).expect_err("expected parse error");
+        let err = expand(&attr_ok(), &item).expect_err("expected parse error");
         assert!(err.to_string().contains("expected first param"));
     }
 
@@ -1469,7 +1507,7 @@ mod tests {
         let item: ItemFn = parse_quote! {
             async fn host_info(args: A, ctx: &ToolCtx) -> Option<O> { unimplemented!() }
         };
-        let err = expand(attr_ok(), item).expect_err("expected parse error");
+        let err = expand(&attr_ok(), &item).expect_err("expected parse error");
         assert!(err.to_string().contains("Result"));
     }
 
@@ -1481,7 +1519,7 @@ mod tests {
                 unimplemented!()
             }
         };
-        let out = expand(attr_ok(), item).unwrap().to_string();
+        let out = expand(&attr_ok(), &item).unwrap().to_string();
         assert!(out.contains("_args"), "got: {out}");
     }
 
@@ -1493,13 +1531,13 @@ mod tests {
                 unimplemented!()
             }
         };
-        let out = expand(attr_ok(), item).unwrap().to_string();
+        let out = expand(&attr_ok(), &item).unwrap().to_string();
         assert!(out.contains("HostInfo"));
     }
 
     #[test]
     fn expand_to_tokens_ok_returns_expansion() {
-        let ts = expand_to_tokens(attr_ok(), ok_fn()).to_string();
+        let ts = expand_to_tokens(&attr_ok(), &ok_fn()).to_string();
         assert!(ts.contains("HostInfo"));
     }
 
@@ -1508,7 +1546,7 @@ mod tests {
         let item: ItemFn = parse_quote! {
             async fn host_info() -> anyhow::Result<O> { unimplemented!() }
         };
-        let ts = expand_to_tokens(attr_ok(), item).to_string();
+        let ts = expand_to_tokens(&attr_ok(), &item).to_string();
         assert!(ts.contains("compile_error"), "got: {ts}");
     }
 
@@ -1520,7 +1558,7 @@ mod tests {
                 unimplemented!()
             }
         };
-        let out = expand(attr_ok(), item).unwrap().to_string();
+        let out = expand(&attr_ok(), &item).unwrap().to_string();
         assert!(out.contains("__orca_args"), "got: {out}");
     }
 
@@ -1548,7 +1586,7 @@ mod tests {
                 unimplemented!()
             }
         };
-        let Err(err) = expand(attr_ok(), item) else {
+        let Err(err) = expand(&attr_ok(), &item) else {
             panic!("doc comment must be rejected");
         };
         assert!(
@@ -1609,7 +1647,7 @@ mod tests {
                 unimplemented!()
             }
         };
-        let out = expand(attr, item).unwrap().to_string();
+        let out = expand(&attr, &item).unwrap().to_string();
         assert!(out.contains("\"Host facts.\""), "got: {out}");
     }
 

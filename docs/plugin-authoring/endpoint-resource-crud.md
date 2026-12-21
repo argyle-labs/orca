@@ -21,8 +21,24 @@ row carries a built-in `routes` column; `Routes::resolve_reachable` (prelude)
 picks a live base URL per instance.
 
 - Attribute + `#[secret]`/`table` options:
-  [`../../projects/derive/src/lib.rs:127`](../../projects/derive/src/lib.rs)
+  [`../../projects/derive-resource/src/endpoint_resource_attr.rs`](../../projects/derive-resource/src/endpoint_resource_attr.rs)
 - Real usage: [`../../projects/system/src/unit_identity.rs:23`](../../projects/system/src/unit_identity.rs)
+
+## Generated `endpoint_db` module
+
+Next to the tools, the attribute emits `endpoint_db` with `list`, `get`,
+`insert`, `update`, `upsert`, `remove`, and `require(name)`. `require` returns
+the row only if it is registered and enabled, and errors otherwise.
+
+Without `table`, rows live in the shared `endpoints` table, and `endpoint_db`
+also has:
+
+- `list_with_ids()`, which pairs each row with its minted id, and `get_by_id(id)`,
+  which looks a row up by that id.
+- `find_key(key)`, which matches `key` against a row's id or name without
+  decoding its config, so a row with corrupt config can still be removed.
+- `list` and `list_with_ids` skip rows whose config does not decode, and log
+  them to the `audit` target.
 
 > CRUD-shaped stored resources only. Containers/VMs (`orca <kind> <verb>`) are
 > [unit-shaped](unit-provider.md), a different surface.

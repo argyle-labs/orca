@@ -70,6 +70,109 @@ fn take_variant_plugin(
     Ok(VariantPlugin { display, from })
 }
 
+#[derive(Default)]
+struct ErrorArms {
+    display: Vec<TokenStream2>,
+    from_impls: Vec<TokenStream2>,
+    source: Vec<TokenStream2>,
+}
+
+struct SingleField<'a> {
+    pattern: TokenStream2,
+    constructor: TokenStream2,
+    ty: &'a Type,
+}
+
+fn single_field_error(vident: &syn::Ident, message: &str) -> syn::Error {
+    syn::Error::new_spanned(vident, message)
+}
+
+fn expand_variant(
+    arms: &mut ErrorArms,
+    enum_ident: &syn::Ident,
+    generics: &syn::Generics,
+    variant: &mut syn::Variant,
+) -> syn::Result<()> {
+    let vident = variant.ident.clone();
+    let cfg = take_variant_plugin(&mut variant.attrs, &vident)?;
+    let display = &cfg.display;
+    let single = match &variant.fields {
+        Fields::Unit => {
+            arms.display.push(quote! {
+                Self::#vident => ::core::write!(f, #display),
+            });
+            if cfg.from {
+                return Err(single_field_error(
+                    &vident,
+                    "#[plugin(from)] needs a single-field variant",
+                ));
+            }
+            None
+        }
+        Fields::Named(named) => {
+            let binds: Vec<&syn::Ident> = named
+                .named
+                .iter()
+                .filter_map(|f| f.ident.as_ref())
+                .collect();
+            arms.display.push(quote! {
+                Self::#vident { #( #binds ),* } => ::core::write!(f, #display),
+            });
+            match (binds.as_slice(), named.named.first()) {
+                (&[field], Some(only)) => Some(SingleField {
+                    pattern: quote! { Self::#vident { #field: __src, .. } },
+                    constructor: quote! { Self::#vident { #field: __v } },
+                    ty: &only.ty,
+                }),
+                _ if cfg.from => {
+                    return Err(single_field_error(
+                        &vident,
+                        "#[plugin(from)] needs exactly one field",
+                    ));
+                }
+                _ => None,
+            }
+        }
+        Fields::Unnamed(unnamed) => {
+            let binds: Vec<syn::Ident> = (0..unnamed.unnamed.len())
+                .map(|i| syn::Ident::new(&format!("__{i}"), vident.span()))
+                .collect();
+            arms.display.push(quote! {
+                Self::#vident( #( #binds ),* ) => ::core::write!(f, #display, #( #binds ),* ),
+            });
+            match (unnamed.unnamed.len(), unnamed.unnamed.first()) {
+                (1, Some(only)) => Some(SingleField {
+                    pattern: quote! { Self::#vident(__src) },
+                    constructor: quote! { Self::#vident(__v) },
+                    ty: &only.ty,
+                }),
+                _ if cfg.from => {
+                    return Err(single_field_error(
+                        &vident,
+                        "#[plugin(from)] needs a single-field variant",
+                    ));
+                }
+                _ => None,
+            }
+        }
+    };
+    if cfg.from
+        && let Some(field) = single
+    {
+        arms.from_impls.push(from_impl(
+            enum_ident,
+            generics,
+            &field.constructor,
+            field.ty,
+        ));
+        let pattern = field.pattern;
+        arms.source.push(quote! {
+            #pattern => ::core::option::Option::Some(__src),
+        });
+    }
+    Ok(())
+}
+
 fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
     let Data::Enum(data) = &mut item.data else {
         return Err(syn::Error::new_spanned(
@@ -78,88 +181,16 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
         ));
     };
 
-    let mut display_arms: Vec<TokenStream2> = Vec::new();
-    let mut from_impls: Vec<TokenStream2> = Vec::new();
-    let mut source_arms: Vec<TokenStream2> = Vec::new();
+    let mut arms = ErrorArms::default();
     let enum_ident = item.ident.clone();
-
     for variant in &mut data.variants {
-        let vident = variant.ident.clone();
-        let cfg = take_variant_plugin(&mut variant.attrs, &vident)?;
-        let display = &cfg.display;
-
-        match &variant.fields {
-            Fields::Unit => {
-                display_arms.push(quote! {
-                    Self::#vident => ::core::write!(f, #display),
-                });
-                if cfg.from {
-                    return Err(syn::Error::new_spanned(
-                        &vident,
-                        "#[plugin(from)] needs a single-field variant",
-                    ));
-                }
-            }
-            Fields::Named(named) => {
-                let binds: Vec<&syn::Ident> = named
-                    .named
-                    .iter()
-                    .map(|f| f.ident.as_ref().expect("named field"))
-                    .collect();
-                display_arms.push(quote! {
-                    Self::#vident { #( #binds ),* } => ::core::write!(f, #display),
-                });
-                if cfg.from {
-                    if binds.len() != 1 {
-                        return Err(syn::Error::new_spanned(
-                            &vident,
-                            "#[plugin(from)] needs exactly one field",
-                        ));
-                    }
-                    let field = binds[0];
-                    let ty = &named.named[0].ty;
-                    from_impls.push(from_impl(
-                        &enum_ident,
-                        &item.generics,
-                        quote! {
-                            Self::#vident { #field: __v }
-                        },
-                        ty,
-                    ));
-                    source_arms.push(quote! {
-                        Self::#vident { #field: __src, .. } => ::core::option::Option::Some(__src),
-                    });
-                }
-            }
-            Fields::Unnamed(unnamed) => {
-                let n = unnamed.unnamed.len();
-                let binds: Vec<syn::Ident> = (0..n)
-                    .map(|i| syn::Ident::new(&format!("__{i}"), vident.span()))
-                    .collect();
-                display_arms.push(quote! {
-                    Self::#vident( #( #binds ),* ) => ::core::write!(f, #display, #( #binds ),* ),
-                });
-                if cfg.from {
-                    if n != 1 {
-                        return Err(syn::Error::new_spanned(
-                            &vident,
-                            "#[plugin(from)] needs a single-field variant",
-                        ));
-                    }
-                    let ty = &unnamed.unnamed[0].ty;
-                    from_impls.push(from_impl(
-                        &enum_ident,
-                        &item.generics,
-                        quote! { Self::#vident(__v) },
-                        ty,
-                    ));
-                    source_arms.push(quote! {
-                        Self::#vident(__src) => ::core::option::Option::Some(__src),
-                    });
-                }
-            }
-        }
+        expand_variant(&mut arms, &enum_ident, &item.generics, variant)?;
     }
+    let ErrorArms {
+        display: display_arms,
+        from_impls,
+        source: source_arms,
+    } = arms;
 
     ensure_debug_derive(&mut item.attrs);
 
@@ -203,7 +234,7 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
 fn from_impl(
     enum_ident: &syn::Ident,
     generics: &syn::Generics,
-    constructor: TokenStream2,
+    constructor: &TokenStream2,
     ty: &Type,
 ) -> TokenStream2 {
     let (impl_g, ty_g, where_g) = generics.split_for_impl();
