@@ -558,7 +558,7 @@
   "scripts/install.sh": 105,
   "scripts/linux-coverage.sh": 9,
   "scripts/macos-codesign-setup.sh": 1,
-  "scripts/publish-crates.sh": 25,
+  "scripts/publish-crates.sh": 18,
   "scripts/release-lib.sh": 109,
   "scripts/release-local.sh": 21,
   "scripts/scaffold-plugin.sh": 44,
