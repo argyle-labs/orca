@@ -1,14 +1,3 @@
-//! OpenAPI spec registry — higher-level operations that compose the raw
-//! [`openapi_specs`](crate::openapi_specs) CRUD with on-disk spec scanning
-//! and HTTP fetch. This is the db-side sync primitive for OpenAPI specs.
-//!
-//! Shared row shapes used by the namespace-level `#[orca_tool]` sites also
-//! live here — they describe rows owned by this crate.
-//!
-//! The scaffold builders and the public-spec filter construct dynamic
-//! OpenAPI documents, which justifies the scoped `serde_json::Value`
-//! escape hatch (documented opaque OpenAPI shape).
-
 use anyhow::{Context, Result, anyhow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -86,11 +75,18 @@ pub struct SyncMcpSpecsResult {
 
 #[must_use]
 pub fn specs_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("ORCA_SPECS_DIR") {
-        return PathBuf::from(custom);
+    #[cfg(test)]
+    if let Some(dir) = tests::SPECS_DIR_OVERRIDE.with(|d| d.borrow().clone()) {
+        return dir;
     }
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".orca/specs")
+    specs_dir_from(utils::env::var("ORCA_SPECS_DIR"), utils::env::var("HOME"))
+}
+
+fn specs_dir_from(custom: Option<String>, home: Option<String>) -> PathBuf {
+    custom.map_or_else(
+        || PathBuf::from(home.unwrap_or_default()).join(".orca/specs"),
+        PathBuf::from,
+    )
 }
 
 /// Registry entry for a tracked external API spec.
@@ -136,96 +132,171 @@ impl SpecRegistry {
     /// Register an entry and scaffold both spec files if they don't exist yet.
     /// Returns the path to the full spec file.
     pub fn add(&mut self, entry: SpecEntry) -> Result<PathBuf> {
+        let scaffold_full = scaffold::full_spec(&entry);
+        let scaffold_public = scaffold::public_spec(&entry);
+        let repo = entry.repo.clone();
         if let Some(existing) = self.entries.iter_mut().find(|e| e.repo == entry.repo) {
-            *existing = entry.clone();
+            *existing = entry;
         } else {
-            self.entries.push(entry.clone());
+            self.entries.push(entry);
         }
         self.save()?;
 
         let dir = specs_dir();
-        let full_path = dir.join(format!("{}.json", entry.repo));
-        let public_path = dir.join(format!("{}.public.json", entry.repo));
+        let full_path = dir.join(format!("{repo}.json"));
+        let public_path = dir.join(format!("{repo}.public.json"));
 
         if !full_path.exists() {
-            let scaffold = scaffold::full_spec(&entry);
-            std::fs::write(&full_path, serde_json::to_string_pretty(&scaffold)?)?;
+            std::fs::write(&full_path, serde_json::to_string_pretty(&scaffold_full)?)?;
         }
         if !public_path.exists() {
-            let scaffold = scaffold::public_spec(&entry);
-            std::fs::write(&public_path, serde_json::to_string_pretty(&scaffold)?)?;
+            std::fs::write(
+                &public_path,
+                serde_json::to_string_pretty(&scaffold_public)?,
+            )?;
         }
         Ok(full_path)
     }
 }
 
-// ── OpenAPI document builders + public-spec filter ────────────────────────
-// Dynamic JSON construction — scoped Value escape hatch.
-#[allow(clippy::disallowed_types)]
 pub mod scaffold {
     use super::SpecEntry;
-    use serde_json::{Value, json};
+    use serde::Serialize;
 
-    fn base_spec_info(entry: &SpecEntry, title_suffix: &str) -> Value {
-        let now = utils::time::now_rfc3339();
-        let captured = entry.captured_at.as_deref().unwrap_or(&now);
-        let servers = entry
-            .base_url
-            .as_ref()
-            .map(|u| json!([{ "url": u, "description": "Production" }]))
-            .unwrap_or(json!([]));
-        json!({
-            "openapi": "3.1.0",
-            "info": {
-                "title": format!("{}{}", entry.repo, title_suffix),
-                "version": "0.0.0",
-                "description": entry.description.as_deref().unwrap_or("")
-            },
-            "x-orca": {
-                "repo": entry.repo,
-                "project": entry.project,
-                "source": entry.source,
-                "baseUrl": entry.base_url,
-                "capturedAt": captured
-            },
-            "servers": servers,
-            "paths": {},
-            "components": { "schemas": {}, "securitySchemes": {} }
-        })
+    #[derive(Debug, Clone, Serialize)]
+    pub struct OpenApiScaffold {
+        pub openapi: &'static str,
+        pub info: ScaffoldInfo,
+        #[serde(rename = "x-orca")]
+        pub x_orca: ScaffoldOrigin,
+        pub servers: Vec<ScaffoldServer>,
+        pub paths: EmptyObject,
+        pub components: ScaffoldComponents,
+        pub tags: Vec<ScaffoldTag>,
     }
 
-    /// Full internal spec scaffold — all endpoints, internal + public.
-    #[must_use]
-    pub fn full_spec(entry: &SpecEntry) -> Value {
-        let mut spec = base_spec_info(entry, "");
-        spec["tags"] = json!([
-            { "name": "public",   "description": "Publicly accessible endpoints" },
-            { "name": "internal", "description": "Internal endpoints — not for external consumers" }
-        ]);
-        spec
+    #[derive(Debug, Clone, Serialize)]
+    pub struct ScaffoldInfo {
+        pub title: String,
+        pub version: &'static str,
+        pub description: String,
     }
 
-    /// Standalone public spec scaffold — complete, self-contained, public endpoints only.
+    #[derive(Debug, Clone, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ScaffoldOrigin {
+        pub repo: String,
+        pub project: String,
+        pub source: String,
+        pub base_url: Option<String>,
+        pub captured_at: String,
+    }
+
+    #[derive(Debug, Clone, Serialize)]
+    pub struct ScaffoldServer {
+        pub url: String,
+        pub description: &'static str,
+    }
+
+    #[derive(Debug, Clone, Copy, Default, Serialize)]
+    pub struct EmptyObject {}
+
+    #[derive(Debug, Clone, Copy, Default, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ScaffoldComponents {
+        pub schemas: EmptyObject,
+        pub security_schemes: EmptyObject,
+    }
+
+    #[derive(Debug, Clone, Copy, Serialize)]
+    pub struct ScaffoldTag {
+        pub name: &'static str,
+        pub description: &'static str,
+    }
+
+    const PUBLIC_TAG: ScaffoldTag = ScaffoldTag {
+        name: "public",
+        description: "Publicly accessible endpoints",
+    };
+
+    const INTERNAL_TAG: ScaffoldTag = ScaffoldTag {
+        name: "internal",
+        description: "Internal endpoints — not for external consumers",
+    };
+
+    fn base_spec(entry: &SpecEntry, title_suffix: &str, tags: Vec<ScaffoldTag>) -> OpenApiScaffold {
+        OpenApiScaffold {
+            openapi: "3.1.0",
+            info: ScaffoldInfo {
+                title: format!("{}{}", entry.repo, title_suffix),
+                version: "0.0.0",
+                description: entry.description.clone().unwrap_or_default(),
+            },
+            x_orca: ScaffoldOrigin {
+                repo: entry.repo.clone(),
+                project: entry.project.clone(),
+                source: entry.source.clone(),
+                base_url: entry.base_url.clone(),
+                captured_at: entry
+                    .captured_at
+                    .clone()
+                    .unwrap_or_else(utils::time::now_rfc3339),
+            },
+            servers: entry
+                .base_url
+                .iter()
+                .map(|url| ScaffoldServer {
+                    url: url.clone(),
+                    description: "Production",
+                })
+                .collect(),
+            paths: EmptyObject {},
+            components: ScaffoldComponents::default(),
+            tags,
+        }
+    }
+
     #[must_use]
-    pub fn public_spec(entry: &SpecEntry) -> Value {
-        let mut spec = base_spec_info(entry, " (Public API)");
-        spec["tags"] = json!([
-            { "name": "public", "description": "Publicly accessible endpoints" }
-        ]);
-        spec
+    pub fn full_spec(entry: &SpecEntry) -> OpenApiScaffold {
+        base_spec(entry, "", vec![PUBLIC_TAG, INTERNAL_TAG])
+    }
+
+    #[must_use]
+    pub fn public_spec(entry: &SpecEntry) -> OpenApiScaffold {
+        base_spec(entry, " (Public API)", vec![PUBLIC_TAG])
     }
 }
 
-// ── Registry-level operations ─────────────────────────────────────────────
-// `serde_json::Value` here is legitimate: spec_json blobs are arbitrary
-// upstream OpenAPI documents.
-#[allow(clippy::disallowed_types)]
 mod ops {
     use super::{
         Context, DbSpecRow, PathBuf, RegisterSpecResult, Result, SpecFilesPresence, SpecMetaRow,
         anyhow, openapi_specs, specs_dir,
     };
-    use serde_json::Value;
+    use serde::Deserialize;
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::path::Path;
+
+    #[derive(Deserialize)]
+    struct RegistryMeta {
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default, rename = "baseUrl")]
+        base_url: Option<String>,
+        #[serde(default)]
+        source: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct PathsOnly {
+        paths: BTreeMap<String, Option<serde::de::IgnoredAny>>,
+    }
+
+    pub(super) fn path_count(spec_json: &str) -> Option<u32> {
+        let doc: PathsOnly = serde_json::from_str(spec_json).ok()?;
+        u32::try_from(doc.paths.len()).ok()
+    }
 
     fn validate_repo(repo: &str) -> bool {
         !repo.is_empty()
@@ -234,155 +305,125 @@ mod ops {
                 .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.')
     }
 
-    pub async fn list_specs() -> Result<Vec<SpecMetaRow>> {
-        let dir = specs_dir();
-
-        let registry: Vec<Value> = std::fs::read_to_string(dir.join("registry.json")).map_or_else(
-            |_| Vec::new(),
-            |raw| serde_json::from_str(&raw).unwrap_or_default(),
-        );
-        let mut by_repo: std::collections::HashMap<String, Value> = registry
-            .into_iter()
-            .filter_map(|e| {
-                let repo = e.get("repo")?.as_str()?.to_owned();
-                Some((repo, e))
+    fn spec_stems(dir: &Path, include_registry: bool) -> Vec<String> {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut stems: Vec<String> = read
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !include_registry && name == "registry.json" {
+                    return None;
+                }
+                if let Some(stem) = name.strip_suffix(".json") {
+                    return (!stem.ends_with(".public")).then(|| stem.to_owned());
+                }
+                name.strip_suffix(".graphql").map(str::to_owned)
             })
             .collect();
+        stems.sort();
+        stems.dedup();
+        stems
+    }
 
-        let mut out: Vec<SpecMetaRow> = Vec::new();
+    fn files_row(dir: &Path, repo: &str) -> (bool, SpecFilesPresence) {
+        let files = SpecFilesPresence {
+            full: dir.join(format!("{repo}.json")).exists(),
+            public: dir.join(format!("{repo}.public.json")).exists(),
+        };
+        (dir.join(format!("{repo}.graphql")).exists(), files)
+    }
 
-        if let Ok(read) = std::fs::read_dir(&dir) {
-            let mut repos: Vec<String> = read
-                .flatten()
-                .filter_map(|entry| {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name == "registry.json" {
-                        return None;
-                    }
-                    if let Some(stem) = name.strip_suffix(".json") {
-                        if stem.ends_with(".public") {
-                            return None;
-                        }
-                        return Some(stem.to_owned());
-                    }
-                    if let Some(stem) = name.strip_suffix(".graphql") {
-                        return Some(stem.to_owned());
-                    }
-                    None
-                })
-                .collect();
-            repos.sort();
-            repos.dedup();
+    fn registry_by_repo(dir: &Path) -> HashMap<String, RegistryMeta> {
+        let registry: Vec<RegistryMeta> = std::fs::read_to_string(dir.join("registry.json"))
+            .map_or_else(
+                |_| Vec::new(),
+                |raw| serde_json::from_str(&raw).unwrap_or_default(),
+            );
+        registry
+            .into_iter()
+            .filter_map(|e| Some((e.repo.clone()?, e)))
+            .collect()
+    }
 
-            for repo in repos {
+    fn disk_spec_rows(dir: &Path) -> Vec<SpecMetaRow> {
+        if std::fs::read_dir(dir).is_err() {
+            return Vec::new();
+        }
+        let mut by_repo = registry_by_repo(dir);
+        spec_stems(dir, false)
+            .into_iter()
+            .map(|repo| {
                 let entry = by_repo.remove(&repo);
-                let project = entry
-                    .as_ref()
-                    .and_then(|v| v.get("project"))
-                    .and_then(|v| v.as_str())
-                    .map_or_else(|| repo.clone(), str::to_owned);
-                let base_url = entry
-                    .as_ref()
-                    .and_then(|v| v.get("baseUrl"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned);
-                let source = entry
-                    .as_ref()
-                    .and_then(|v| v.get("source"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("manual")
-                    .to_owned();
-                let has_full = dir.join(format!("{repo}.json")).exists();
-                let has_public = dir.join(format!("{repo}.public.json")).exists();
-                let has_graphql = dir.join(format!("{repo}.graphql")).exists();
-                out.push(SpecMetaRow {
+                let (has_graphql, files) = files_row(dir, &repo);
+                SpecMetaRow {
+                    project: entry
+                        .as_ref()
+                        .and_then(|e| e.project.clone())
+                        .unwrap_or_else(|| repo.clone()),
+                    base_url: entry.as_ref().and_then(|e| e.base_url.clone()),
+                    source: entry
+                        .and_then(|e| e.source)
+                        .unwrap_or_else(|| "manual".to_owned()),
                     repo,
-                    project,
-                    source,
                     namespace: "orca".to_owned(),
                     source_mcp: None,
-                    base_url,
                     captured_at: None,
                     path_count: None,
                     has_graphql,
-                    files: SpecFilesPresence {
-                        full: has_full,
-                        public: has_public,
-                    },
-                });
-            }
-        }
-
-        if let Ok(conn) = crate::open_default() {
-            if let Ok(db_specs) = openapi_specs::list(&conn) {
-                let disk_names: std::collections::HashSet<String> =
-                    out.iter().map(|r| r.repo.clone()).collect();
-                for s in db_specs {
-                    if disk_names.contains(&s.name) {
-                        continue;
-                    }
-                    let path_count = s
-                        .spec_json
-                        .as_deref()
-                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                        .and_then(|v| v["paths"].as_object().map(|p| p.len() as u32));
-                    let namespace = s.source_mcp.clone().unwrap_or_else(|| "orca".to_owned());
-                    let source = if s.source_mcp.is_some() { "mcp" } else { "url" };
-                    out.push(SpecMetaRow {
-                        repo: s.name.clone(),
-                        project: s.name,
-                        source: source.to_owned(),
-                        namespace,
-                        source_mcp: s.source_mcp,
-                        base_url: s.url,
-                        captured_at: s.cached_at,
-                        path_count,
-                        has_graphql: false,
-                        files: SpecFilesPresence {
-                            full: true,
-                            public: false,
-                        },
-                    });
+                    files,
                 }
-            }
+            })
+            .collect()
+    }
 
-            if let Ok(plugins) = crate::plugins::list(&conn) {
-                for plugin in plugins
-                    .iter()
-                    .filter(|p| p.specs_dir.is_some() && p.enabled)
-                {
-                    let plugin_dir = PathBuf::from(plugin.specs_dir.as_deref().unwrap());
-                    let Ok(read) = std::fs::read_dir(&plugin_dir) else {
-                        continue;
-                    };
-                    let mut seen: std::collections::HashSet<String> =
-                        std::collections::HashSet::new();
-                    let mut plugin_repos: Vec<String> = read
-                        .flatten()
-                        .filter_map(|entry| {
-                            let name = entry.file_name().to_string_lossy().to_string();
-                            if let Some(stem) = name.strip_suffix(".json") {
-                                if stem.ends_with(".public") {
-                                    return None;
-                                }
-                                return Some(stem.to_owned());
-                            }
-                            if let Some(stem) = name.strip_suffix(".graphql") {
-                                return Some(stem.to_owned());
-                            }
-                            None
-                        })
-                        .collect();
-                    plugin_repos.sort();
-                    plugin_repos.dedup();
-                    for repo in plugin_repos {
-                        if !seen.insert(repo.clone()) {
-                            continue;
-                        }
-                        let has_full = plugin_dir.join(format!("{repo}.json")).exists();
-                        let has_public = plugin_dir.join(format!("{repo}.public.json")).exists();
-                        let has_graphql = plugin_dir.join(format!("{repo}.graphql")).exists();
-                        out.push(SpecMetaRow {
+    fn db_spec_rows(conn: &crate::Conn, disk: &[SpecMetaRow]) -> Vec<SpecMetaRow> {
+        let Ok(db_specs) = openapi_specs::list(conn) else {
+            return Vec::new();
+        };
+        let disk_names: HashSet<&str> = disk.iter().map(|r| r.repo.as_str()).collect();
+        db_specs
+            .into_iter()
+            .filter(|s| !disk_names.contains(s.name.as_str()))
+            .map(|s| {
+                let path_count = s.spec_json.as_deref().and_then(path_count);
+                let namespace = s.source_mcp.clone().unwrap_or_else(|| "orca".to_owned());
+                let source = if s.source_mcp.is_some() { "mcp" } else { "url" };
+                SpecMetaRow {
+                    repo: s.name.clone(),
+                    project: s.name,
+                    source: source.to_owned(),
+                    namespace,
+                    source_mcp: s.source_mcp,
+                    base_url: s.url,
+                    captured_at: s.cached_at,
+                    path_count,
+                    has_graphql: false,
+                    files: SpecFilesPresence {
+                        full: true,
+                        public: false,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    fn plugin_spec_rows(conn: &crate::Conn) -> Vec<SpecMetaRow> {
+        let Ok(plugins) = crate::plugins::list(conn) else {
+            return Vec::new();
+        };
+        plugins
+            .iter()
+            .filter(|p| p.enabled)
+            .filter_map(|p| Some((p, PathBuf::from(p.specs_dir.as_deref()?))))
+            .filter(|(_, dir)| std::fs::read_dir(dir).is_ok())
+            .flat_map(|(plugin, dir)| {
+                spec_stems(&dir, true)
+                    .into_iter()
+                    .map(|repo| {
+                        let (has_graphql, files) = files_row(&dir, &repo);
+                        SpecMetaRow {
                             repo: repo.clone(),
                             project: repo,
                             source: "plugin".to_owned(),
@@ -392,16 +433,22 @@ mod ops {
                             captured_at: None,
                             path_count: None,
                             has_graphql,
-                            files: SpecFilesPresence {
-                                full: has_full,
-                                public: has_public,
-                            },
-                        });
-                    }
-                }
-            }
-        }
+                            files,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
 
+    pub async fn list_specs() -> Result<Vec<SpecMetaRow>> {
+        let dir = specs_dir();
+        let mut out = disk_spec_rows(&dir);
+        if let Ok(conn) = crate::open_default() {
+            let from_db = db_spec_rows(&conn, &out);
+            out.extend(from_db);
+            out.extend(plugin_spec_rows(&conn));
+        }
         Ok(out)
     }
 
@@ -410,37 +457,36 @@ mod ops {
         let rows = openapi_specs::list(&conn)?;
         Ok(rows
             .into_iter()
-            .map(|r| {
-                let path_count = r
-                    .spec_json
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                    .and_then(|v| v["paths"].as_object().map(|p| p.len() as u32));
-                DbSpecRow {
-                    name: r.name,
-                    url: r.url,
-                    source_mcp: r.source_mcp,
-                    path_count,
-                    cached_at: r.cached_at,
-                    enabled: r.enabled,
-                }
+            .map(|r| DbSpecRow {
+                path_count: r.spec_json.as_deref().and_then(path_count),
+                name: r.name,
+                url: r.url,
+                source_mcp: r.source_mcp,
+                cached_at: r.cached_at,
+                enabled: r.enabled,
             })
             .collect())
     }
 
-    pub async fn register_spec(name: &str, url: &str) -> Result<RegisterSpecResult> {
-        if name.is_empty() || url.is_empty() {
-            return Err(anyhow!("name and url are required"));
-        }
+    async fn fetch_spec(url: &str) -> Result<String> {
         let resp = reqwest::get(url)
             .await
             .with_context(|| format!("fetch {url}"))?;
         if !resp.status().is_success() {
             return Err(anyhow!("HTTP {} fetching {url}", resp.status()));
         }
-        let spec_json: Value = resp.json().await.context("invalid JSON from spec URL")?;
-        let spec_text = serde_json::to_string(&spec_json)?;
-        let path_count = spec_json["paths"].as_object().map(|p| p.len() as u32);
+        let text = resp.text().await.with_context(|| format!("fetch {url}"))?;
+        serde_json::from_str::<serde::de::IgnoredAny>(&text)
+            .context("invalid JSON from spec URL")?;
+        Ok(text)
+    }
+
+    pub async fn register_spec(name: &str, url: &str) -> Result<RegisterSpecResult> {
+        if name.is_empty() || url.is_empty() {
+            return Err(anyhow!("name and url are required"));
+        }
+        let spec_text = fetch_spec(url).await?;
+        let path_count = path_count(&spec_text);
         let cached_at = utils::time::now_rfc3339();
         let conn = crate::open_default()?;
         let row = openapi_specs::OpenApiSpecRow {
@@ -473,15 +519,8 @@ mod ops {
             .url
             .clone()
             .ok_or_else(|| anyhow!("spec '{name}' has no URL — cannot refresh"))?;
-        let resp = reqwest::get(&url)
-            .await
-            .with_context(|| format!("fetch {url}"))?;
-        if !resp.status().is_success() {
-            return Err(anyhow!("HTTP {} fetching {url}", resp.status()));
-        }
-        let spec_json: Value = resp.json().await.context("invalid JSON from spec URL")?;
-        let spec_text = serde_json::to_string(&spec_json)?;
-        let path_count = spec_json["paths"].as_object().map(|p| p.len() as u32);
+        let spec_text = fetch_spec(&url).await?;
+        let path_count = path_count(&spec_text);
         let cached_at = utils::time::now_rfc3339();
         let updated = openapi_specs::OpenApiSpecRow {
             name: row.name.clone(),
@@ -519,34 +558,26 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    use crate::TEST_ENV_LOCK as ENV_LOCK;
+    thread_local! {
+        pub(super) static SPECS_DIR_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
-    /// Point the specs dir + a fresh DB at temp dirs, then run `f`.
-    /// `f` receives the specs dir path. Async bodies are driven on a
-    /// current-thread runtime so the env guard is never held across `.await`.
     fn with_isolated_env<F, Fut, T>(f: F) -> T
     where
         F: FnOnce(PathBuf) -> Fut,
         Fut: Future<Output = T>,
     {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let specs = tempfile::tempdir().unwrap();
         let db = tempfile::tempdir().unwrap();
-        // SAFETY: set_var is single-threaded here — ENV_LOCK serializes callers.
-        unsafe {
-            std::env::set_var("ORCA_SPECS_DIR", specs.path());
-        }
+        SPECS_DIR_OVERRIDE.with(|d| *d.borrow_mut() = Some(specs.path().to_path_buf()));
         let db_path = db.path().join("orca.db");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let out = rt.block_on(crate::with_db_path(db_path, f(specs.path().to_path_buf())));
-        unsafe {
-            std::env::remove_var("ORCA_SPECS_DIR");
-        }
+        SPECS_DIR_OVERRIDE.with(|d| *d.borrow_mut() = None);
         out
     }
 
@@ -565,28 +596,21 @@ mod tests {
 
     #[test]
     fn specs_dir_honors_env_override() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        unsafe {
-            std::env::set_var("ORCA_SPECS_DIR", "/custom/specs/path");
-        }
-        assert_eq!(specs_dir(), PathBuf::from("/custom/specs/path"));
-        unsafe {
-            std::env::remove_var("ORCA_SPECS_DIR");
-        }
+        assert_eq!(
+            specs_dir_from(
+                Some("/custom/specs/path".into()),
+                Some("/home/tester".into())
+            ),
+            PathBuf::from("/custom/specs/path")
+        );
     }
 
     #[test]
     fn specs_dir_falls_back_to_home() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        unsafe {
-            std::env::remove_var("ORCA_SPECS_DIR");
-            std::env::set_var("HOME", "/home/tester");
-        }
-        assert_eq!(specs_dir(), PathBuf::from("/home/tester/.orca/specs"));
+        assert_eq!(
+            specs_dir_from(None, Some("/home/tester".into())),
+            PathBuf::from("/home/tester/.orca/specs")
+        );
     }
 
     // ── serde row shapes ───────────────────────────────────────────────────
@@ -686,7 +710,7 @@ mod tests {
 
     #[test]
     fn full_spec_has_expected_shape() {
-        let spec = scaffold::full_spec(&sample_entry());
+        let spec = serde_json::to_value(scaffold::full_spec(&sample_entry())).unwrap();
         assert_eq!(spec["openapi"], "3.1.0");
         assert_eq!(spec["info"]["title"], "myrepo");
         assert_eq!(spec["info"]["version"], "0.0.0");
@@ -716,7 +740,7 @@ mod tests {
             base_url: None,
             captured_at: None,
         };
-        let spec = scaffold::full_spec(&entry);
+        let spec = serde_json::to_value(scaffold::full_spec(&entry)).unwrap();
         assert_eq!(spec["info"]["description"], "");
         assert!(spec["servers"].as_array().unwrap().is_empty());
         // captured_at defaults to a generated timestamp (non-empty)
@@ -726,7 +750,7 @@ mod tests {
 
     #[test]
     fn public_spec_has_suffix_and_single_tag() {
-        let spec = scaffold::public_spec(&sample_entry());
+        let spec = serde_json::to_value(scaffold::public_spec(&sample_entry())).unwrap();
         assert_eq!(spec["info"]["title"], "myrepo (Public API)");
         let tags = spec["tags"].as_array().unwrap();
         assert_eq!(tags.len(), 1);

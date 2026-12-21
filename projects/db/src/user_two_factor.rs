@@ -58,7 +58,7 @@ mod tests {
 
     #[test]
     fn missing_row_is_unenrolled_default() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert_eq!(
             get(&conn, &utils::id::new()).unwrap(),
             UserTwoFactor::default()
@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn put_get_round_trips_and_overwrites() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let uid = utils::id::new();
         let mut s = UserTwoFactor {
             enrolled: true,

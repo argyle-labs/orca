@@ -282,9 +282,11 @@ fn write_retention_knob(
             db::config_store::set(
                 conn,
                 local_host,
-                local_host,
-                "host_status",
-                knob,
+                db::config_store::RowKey {
+                    host_owner: local_host,
+                    noun: "host_status",
+                    name: knob,
+                },
                 &v,
                 "system.retention.set",
             )?;
@@ -293,9 +295,11 @@ fn write_retention_knob(
             db::config_store::delete(
                 conn,
                 local_host,
-                local_host,
-                "host_status",
-                knob,
+                db::config_store::RowKey {
+                    host_owner: local_host,
+                    noun: "host_status",
+                    name: knob,
+                },
                 "system.retention.set",
             )?;
         }
@@ -458,7 +462,7 @@ mod tests {
 
     #[test]
     fn retention_defaults_when_unset() {
-        let conn = test_db();
+        let conn = test_db().unwrap();
         assert_eq!(retention_seconds(&conn), DEFAULT_RETENTION_SECS);
         assert_eq!(retention_max_bytes(&conn), DEFAULT_MAX_BYTES);
         assert_eq!(retention_max_rows(&conn), DEFAULT_MAX_ROWS);
@@ -466,7 +470,7 @@ mod tests {
 
     #[test]
     fn set_retention_days_overrides_default() {
-        let conn = test_db();
+        let conn = test_db().unwrap();
         set_retention_days(&conn, "host", Some(7.0)).unwrap();
         assert_eq!(retention_seconds(&conn), 7 * 86_400);
         // Clearing the override falls back to the built-in default.
@@ -476,7 +480,7 @@ mod tests {
 
     #[test]
     fn set_retention_max_mb_and_rows() {
-        let conn = test_db();
+        let conn = test_db().unwrap();
         set_retention_max_mb(&conn, "host", Some(3.0)).unwrap();
         assert_eq!(retention_max_bytes(&conn), Some(3 * 1_048_576));
         set_retention_max_rows(&conn, "host", Some(50)).unwrap();
@@ -485,7 +489,7 @@ mod tests {
 
     #[test]
     fn retention_for_bundles_three_caps() {
-        let conn = test_db();
+        let conn = test_db().unwrap();
         set_retention_days(&conn, "host", Some(2.0)).unwrap();
         set_retention_max_mb(&conn, "host", Some(1.0)).unwrap();
         set_retention_max_rows(&conn, "host", Some(99)).unwrap();

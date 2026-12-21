@@ -769,7 +769,7 @@ mod tests {
 
     #[test]
     fn detect_all_uses_manual_display_name_and_fqdn() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         db::settings::set(&conn, "host.display_name", "my-host").unwrap();
         db::settings::set(&conn, "host.fqdn", "my-host.example.com").unwrap();
 
@@ -795,7 +795,7 @@ mod tests {
         // autodetect source. init() populates HOSTNAME so hostname() is safe.
         let tmp = tempfile::tempdir().unwrap();
         init(tmp.path()).unwrap();
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         db::settings::set(&conn, "host.display_name", "   ").unwrap();
 
         let rows = detect_all(&conn);
@@ -815,7 +815,7 @@ mod tests {
     fn refresh_and_persist_stores_manual_rows() {
         let tmp = tempfile::tempdir().unwrap();
         init(tmp.path()).unwrap();
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         db::settings::set(&conn, "host.display_name", "persisted-host").unwrap();
 
         refresh_and_persist(&conn).unwrap();

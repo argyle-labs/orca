@@ -353,9 +353,11 @@ mod tests {
             db::config_store::set(
                 &conn,
                 "h",
-                "h",
-                "schedule",
-                "nightly",
+                db::config_store::RowKey {
+                    host_owner: "h",
+                    noun: "schedule",
+                    name: "nightly",
+                },
                 r#"{"job":"x.custody_job","cron":"@hourly"}"#,
                 "u",
             )

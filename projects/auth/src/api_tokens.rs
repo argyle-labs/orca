@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn insert_lookup_revoke_roundtrip() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert_user(&conn, "u_alice");
         let row = insert(
             &conn,
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn unique_name_and_hash() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(
             &conn,
             &NewApiToken {
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn token_of_a_deleted_user_no_longer_resolves() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert_user(&conn, "u_bob");
         insert(
             &conn,

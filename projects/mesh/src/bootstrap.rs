@@ -319,19 +319,21 @@ fn handle_offer(env: &SignedEnvelope, peer: std::net::SocketAddr) -> Result<Offe
     }
     pdb::insert_pending_offer(
         &conn,
-        &offer_id,
-        "in",
-        &signer_fp,
-        inviter_label,
-        inviter_addr,
-        body.inviter_port,
-        &body.code_hash,
-        Some(&body.mesh_ca_cert_pem),
-        Some(&body.inviter_peer_id),
-        Some(&body.mesh_id),
-        ttl,
-        None,
-        &candidate_addrs,
+        pdb::NewPendingOffer {
+            offer_id: &offer_id,
+            direction: "in",
+            peer_pubkey_fp: &signer_fp,
+            peer_hostname: inviter_label,
+            peer_addr: inviter_addr,
+            peer_port: body.inviter_port,
+            code_hash: &body.code_hash,
+            mesh_ca_cert_pem: Some(&body.mesh_ca_cert_pem),
+            inviter_peer_id: Some(&body.inviter_peer_id),
+            mesh_id: Some(&body.mesh_id),
+            ttl_secs: ttl,
+            code_plain: None,
+            candidate_addrs: &candidate_addrs,
+        },
     )?;
     info!(
         "[mesh-bootstrap] received offer from {} ({}, {}@{}:{}); run `orca mesh pending` to view",
@@ -374,10 +376,12 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
     let peer_label = select_peer_label(&body.joiner_hostname, body.joiner_display_name.as_deref());
     pdb::upsert_peer(
         &conn,
-        &joiner_peer_id,
-        peer_label,
-        &offer.peer_addr,
-        offer.peer_port,
+        pdb::PeerEndpoint {
+            peer_id: &joiner_peer_id,
+            hostname: peer_label,
+            addr: &offer.peer_addr,
+            port: offer.peer_port,
+        },
         Some(&signer_fp),
         &ca_cert_pem,
     )?;
@@ -523,10 +527,12 @@ fn handle_refresh_cert_bootstrap(
             refuse_unless!(
                 pdb::record_mesh_nonce(
                     &conn,
-                    MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-                    &peer.peer_id,
-                    &binding.nonce,
-                    binding.expires_at,
+                    pdb::MeshNonce {
+                        method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
+                        sender: &peer.peer_id,
+                        nonce: &binding.nonce,
+                        expires_at: binding.expires_at
+                    },
                     now
                 )?,
                 "refresh refused: envelope was already delivered (replay)"
@@ -626,13 +632,15 @@ fn handle_request_offer(
     let joiner_mesh_port = dialable_joiner_port(body.joiner_mesh_port);
     pdb::upsert_discovery(
         &conn,
-        &body.joiner_pubkey_fp,
-        Some(&body.joiner_peer_id),
-        joiner_label,
-        &peer.ip().to_string(),
-        joiner_mesh_port,
-        "unclaimed",
-        true,
+        pdb::DiscoveredPeer {
+            pubkey_fp: &body.joiner_pubkey_fp,
+            peer_id: Some(&body.joiner_peer_id),
+            hostname: joiner_label,
+            addr: &peer.ip().to_string(),
+            port: joiner_mesh_port,
+            state: "unclaimed",
+            can_invite: true,
+        },
     )?;
 
     let code = crate::scheduler::mint_pairing_code();
@@ -646,19 +654,21 @@ fn handle_request_offer(
     let inviter_peer_id = system::host_identity::machine_id().to_owned();
     pdb::insert_pending_offer(
         &conn,
-        &offer_id,
-        "out",
-        &body.joiner_pubkey_fp,
-        joiner_label,
-        &peer.ip().to_string(),
-        joiner_mesh_port,
-        &code_hash,
-        None,
-        Some(&inviter_peer_id),
-        None,
-        crate::scheduler::OFFER_TTL_SECS,
-        None,
-        &[], // outbound offer: the joiner dials us, not the reverse
+        pdb::NewPendingOffer {
+            offer_id: &offer_id,
+            direction: "out",
+            peer_pubkey_fp: &body.joiner_pubkey_fp,
+            peer_hostname: joiner_label,
+            peer_addr: &peer.ip().to_string(),
+            peer_port: joiner_mesh_port,
+            code_hash: &code_hash,
+            mesh_ca_cert_pem: None,
+            inviter_peer_id: Some(&inviter_peer_id),
+            mesh_id: None,
+            ttl_secs: crate::scheduler::OFFER_TTL_SECS,
+            code_plain: None,
+            candidate_addrs: &[],
+        },
     )?;
 
     info!(
@@ -675,7 +685,7 @@ fn handle_request_offer(
         inviter_pubkey_fp: inviter_fp,
         inviter_peer_id,
         inviter_hostname,
-        inviter_addr: String::new(), // joiner already knows our addr — it dialed us
+        inviter_addr: String::new(),
         inviter_port: db::ports::mesh_port(),
         mesh_ca_cert_pem,
         mesh_id,
@@ -1886,19 +1896,21 @@ mod tests {
                 let code_hash = pdb::hash_code(code);
                 pdb::insert_pending_offer(
                     &conn,
-                    &offer_id,
-                    "out",
-                    &fp,
-                    "Joiner Box",
-                    "192.0.2.87",
-                    12002,
-                    &code_hash,
-                    None,
-                    Some("inv-peer-id"),
-                    Some("mesh-z"),
-                    3600,
-                    None,
-                    &[],
+                    pdb::NewPendingOffer {
+                        offer_id: &offer_id,
+                        direction: "out",
+                        peer_pubkey_fp: &fp,
+                        peer_hostname: "Joiner Box",
+                        peer_addr: "192.0.2.87",
+                        peer_port: 12002,
+                        code_hash: &code_hash,
+                        mesh_ca_cert_pem: None,
+                        inviter_peer_id: Some("inv-peer-id"),
+                        mesh_id: Some("mesh-z"),
+                        ttl_secs: 3600,
+                        code_plain: None,
+                        candidate_addrs: &[],
+                    },
                 )
                 .unwrap();
 
@@ -1932,7 +1944,18 @@ mod tests {
             let active = utils::id::new();
             let departed = utils::id::new();
             for id in [&active, &departed] {
-                pdb::upsert_peer(&conn, id, "m", "10.0.0.2", 12002, Some("fp-other"), "").unwrap();
+                pdb::upsert_peer(
+                    &conn,
+                    pdb::PeerEndpoint {
+                        peer_id: id,
+                        hostname: "m",
+                        addr: "10.0.0.2",
+                        port: 12002,
+                    },
+                    Some("fp-other"),
+                    "",
+                )
+                .unwrap();
             }
             pdb::mark_peer_departed(&conn, &departed).unwrap();
 
@@ -1946,7 +1969,18 @@ mod tests {
                 );
             }
             let unpinned = utils::id::new();
-            pdb::upsert_peer(&conn, &unpinned, "m", "10.0.0.3", 12002, None, "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &unpinned,
+                    hostname: "m",
+                    addr: "10.0.0.3",
+                    port: 12002,
+                },
+                None,
+                "",
+            )
+            .unwrap();
             let err = refuse_taken_joiner_id(&conn, &unpinned, "fp-joiner", &own).unwrap_err();
             assert!(format!("{err}").contains("--action forget"), "got: {err}");
             refuse_taken_joiner_id(&conn, &active, "fp-other", &own).unwrap();
@@ -1993,19 +2027,21 @@ mod tests {
                 let code_hash = pdb::hash_code(code);
                 pdb::insert_pending_offer(
                     &conn,
-                    &offer_id,
-                    "out",
-                    &fp,
-                    "Joiner Box",
-                    "192.0.2.87",
-                    12002,
-                    &code_hash,
-                    None,
-                    Some("inv-peer-id"),
-                    Some("mesh-z"),
-                    3600,
-                    None,
-                    &[],
+                    pdb::NewPendingOffer {
+                        offer_id: &offer_id,
+                        direction: "out",
+                        peer_pubkey_fp: &fp,
+                        peer_hostname: "Joiner Box",
+                        peer_addr: "192.0.2.87",
+                        peer_port: 12002,
+                        code_hash: &code_hash,
+                        mesh_ca_cert_pem: None,
+                        inviter_peer_id: Some("inv-peer-id"),
+                        mesh_id: Some("mesh-z"),
+                        ttl_secs: 3600,
+                        code_plain: None,
+                        candidate_addrs: &[],
+                    },
                 )
                 .unwrap();
 
@@ -2095,10 +2131,12 @@ mod tests {
                 // whose pinned bootstrap fp matches the envelope signer.
                 pdb::upsert_peer(
                     &conn,
-                    JOINER_UUID,
-                    "Joiner",
-                    "192.0.2.87",
-                    12002,
+                    pdb::PeerEndpoint {
+                        peer_id: JOINER_UUID,
+                        hostname: "Joiner",
+                        addr: "192.0.2.87",
+                        port: 12002,
+                    },
                     Some(&fp),
                     "",
                 )
@@ -2151,10 +2189,12 @@ mod tests {
                 let conn = db::open_default().unwrap();
                 pdb::upsert_peer(
                     &conn,
-                    JOINER_UUID,
-                    "Joiner",
-                    "192.0.2.87",
-                    12002,
+                    pdb::PeerEndpoint {
+                        peer_id: JOINER_UUID,
+                        hostname: "Joiner",
+                        addr: "192.0.2.87",
+                        port: 12002,
+                    },
                     Some(&fp),
                     "",
                 )
@@ -2371,10 +2411,12 @@ mod tests {
                 // asks certs for → the CN-binding guard must fire.
                 pdb::upsert_peer(
                     &conn,
-                    other_uuid,
-                    "Other",
-                    "192.0.2.87",
-                    12002,
+                    pdb::PeerEndpoint {
+                        peer_id: other_uuid,
+                        hostname: "Other",
+                        addr: "192.0.2.87",
+                        port: 12002,
+                    },
                     Some(&fp),
                     "",
                 )

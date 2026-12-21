@@ -1,16 +1,12 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use std::io::Write as _;
 
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-// jemalloc runtime config, read before main. `background_thread:true` runs a
-// purge thread that returns freed pages to the OS; the decay windows bound how
-// long dirty/muzzy pages linger before being handed back — this is what keeps
-// daemon RSS from ballooning under the bursty JSON churn of periodic drivers.
-#[allow(non_upper_case_globals)]
 #[unsafe(export_name = "malloc_conf")]
-pub static malloc_conf: &[u8] =
+pub static MALLOC_CONF: &[u8] =
     b"background_thread:true,dirty_decay_ms:10000,muzzy_decay_ms:10000\0";
 use contract::config::Config;
 use dev::dev_serve as dev_serve_cmd;
@@ -351,7 +347,11 @@ enum AdminAction {
 /// can't be created, in which case logging falls back to stderr-only. Never a
 /// /tmp path — /tmp is RAM-backed on some hosts and grew unbounded on others.
 fn daemon_log_path() -> Option<String> {
-    let logs = contract::config::paths::orca_home()?.join("logs");
+    daemon_log_path_under(&contract::config::paths::orca_home()?)
+}
+
+fn daemon_log_path_under(orca_home: &std::path::Path) -> Option<String> {
+    let logs = orca_home.join("logs");
     std::fs::create_dir_all(&logs).ok()?;
     Some(
         logs.join(contract::config::APP_DAEMON_JSONL_FILE)
@@ -360,9 +360,120 @@ fn daemon_log_path() -> Option<String> {
     )
 }
 
-fn main() -> Result<()> {
+#[derive(Debug)]
+struct ExitWith(i32);
+
+impl std::fmt::Display for ExitWith {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "exit status {}", self.0)
+    }
+}
+
+impl std::error::Error for ExitWith {}
+
+fn say(line: impl std::fmt::Display) -> Result<()> {
+    writeln!(std::io::stdout().lock(), "{line}")?;
+    Ok(())
+}
+
+fn say_err(line: impl std::fmt::Display) -> Result<()> {
+    writeln!(std::io::stderr().lock(), "{line}")?;
+    Ok(())
+}
+
+fn prompt(text: &str) -> Result<()> {
+    let mut err = std::io::stderr().lock();
+    write!(err, "{text}")?;
+    err.flush()?;
+    Ok(())
+}
+
+fn main() -> Result<std::process::ExitCode> {
     utils::capabilities::clear_inherited_ambient();
-    run()
+    match run() {
+        Ok(()) => Ok(std::process::ExitCode::SUCCESS),
+        Err(e) => match e.downcast::<ExitWith>() {
+            Ok(ExitWith(code)) => Ok(std::process::ExitCode::from(
+                u8::try_from(code.rem_euclid(256)).unwrap_or(1),
+            )),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn log_tee_path() -> Option<String> {
+    if system::update::is_unraid() {
+        Some("/mnt/user/appdata/orca/.orca/logs/daemon.jsonl".to_owned())
+    } else {
+        daemon_log_path()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn log_tee_path() -> Option<String> {
+    daemon_log_path()
+}
+
+const BUILTIN_COMMANDS: &[&str] = &[
+    "logs",
+    "mcp-serve",
+    "serve",
+    "daemon",
+    "dev",
+    "dev-serve",
+    "mesh",
+    "openapi",
+    "admin",
+    "hook",
+    "help",
+];
+
+fn names_static_op(rest_args: &[String]) -> bool {
+    let Some(first) = rest_args.first() else {
+        return false;
+    };
+    let names_domain = (1..=rest_args.len()).any(|depth| {
+        let Some(domain_words) = rest_args.get(..depth) else {
+            return false;
+        };
+        let dom = domain_words.join(".");
+        let verb_opt = rest_args.get(depth);
+        let is_domain_help = matches!(verb_opt.map(String::as_str), Some("--help" | "-h"));
+        dispatch::cli::ops().any(|o| {
+            o.domain == dom
+                && (is_domain_help || verb_opt.is_none() || verb_opt.is_some_and(|v| o.verb == v))
+        })
+    });
+    names_domain || dispatch::cli::alias_target(first).is_some()
+}
+
+async fn names_registered_op(rest_args: &[String]) -> bool {
+    if names_static_op(rest_args) {
+        return true;
+    }
+    let Some(first) = rest_args.first() else {
+        return false;
+    };
+    !first.starts_with('-')
+        && !BUILTIN_COMMANDS.contains(&first.as_str())
+        && dispatch::cli::is_dynamic_domain(first).await
+}
+
+async fn route_registered_op() -> Option<Result<()>> {
+    let argv: Vec<String> = std::env::args().collect();
+    let rest_args = argv.get(1..).filter(|rest| !rest.is_empty())?;
+    if !names_registered_op(rest_args).await {
+        return None;
+    }
+    Some(run_registered_op(rest_args.to_vec()).await)
+}
+
+async fn run_registered_op(rest: Vec<String>) -> Result<()> {
+    let config = db::startup::load_config()?;
+    system::host_identity::init(&config.app_dir)?;
+    stamp_system_id_and_reconcile_config(&config);
+    dispatch_op(rest, std::sync::Arc::new(config)).await
 }
 
 #[tokio::main]
@@ -370,103 +481,21 @@ async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
     utils::privileged::ensure_shippable()?;
-    // Unified logging: JSON-line output, EnvFilter from `ORCA_LOG`, a
-    // ScrubWriter that redacts well-known sensitive patterns (PVE API
-    // tokens, Authorization headers, JSON secret fields) before they
-    // reach stderr or the tee'd dev log. See `plugin_toolkit::logging`.
-    // Structured JSON tee target. On Unraid the rootfs (and /tmp) is RAM-backed
-    // and wiped every boot, so a hardcoded /tmp path loses the daemon's logs;
-    // tee to persistent appdata instead. Every other platform tees under orca's
-    // own state dir (`$ORCA_HOME`/`$HOME/.orca`; the service runs with
-    // HOME=/var/lib/orca), never /tmp — a /tmp path both loses logs across
-    // reboots and grew to 145 MB unbounded on a live host. Distinct filename
-    // from the rc.orca wrapper's `daemon.log` (which captures stderr) so we
-    // don't double-write it — the tee mirrors those same lines. If the dir is
-    // missing/uncreatable the tee open falls back to stderr-only, so this never
-    // blocks startup.
-    #[cfg(target_os = "linux")]
-    let tee = if system::update::is_unraid() {
-        Some("/mnt/user/appdata/orca/.orca/logs/daemon.jsonl".to_string())
-    } else {
-        daemon_log_path()
-    };
-    #[cfg(not(target_os = "linux"))]
-    let tee = daemon_log_path();
-
+    let tee = log_tee_path();
     plugin_toolkit::logging::init(plugin_toolkit::logging::LogInit {
         env_var: "ORCA_LOG",
         default_filter: "warn,orca=info,tower_http=warn,axum=warn,mdns_sd=warn,mdns=warn",
         tee_path: tee.as_deref(),
-        // Defaults: rotate at 32 MiB, keep 5. #563 — this file reached 36 MB
-        // here and its launchd-captured twin 123 MB, neither ever pruned.
         tee_max_bytes: None,
         tee_keep: None,
     })?;
 
-    // Install the CLI→daemon HTTP transport. `dispatch` routes the local-daemon
-    // round-trip through the `DaemonClient` trait and links no HTTP client of
-    // its own; the reqwest impl lives here, in the binary. This keeps plugins
-    // (which link `dispatch` only for the tool surface) free of reqwest/rustls.
     orca::daemon_client::HttpDaemonClient::install();
     dispatch::init()?;
     system::init()?;
 
-    // Route registered `<domain> <verb>` ops (or `<domain> --help`) before the
-    // derive parser sees them. Try progressively longer domain prefixes so dotted sub-domains (e.g.
-    // "system.dev") work as space-separated CLI args (`orca system dev update`
-    // rather than requiring `orca system.dev update`).
-    {
-        let argv: Vec<String> = std::env::args().collect();
-        if argv.len() >= 2 {
-            let rest_args = &argv[1..];
-            let matched_static = (1..=rest_args.len()).any(|depth| {
-                let dom = rest_args[..depth].join(".");
-                let verb_opt = rest_args.get(depth);
-                let is_domain_help =
-                    matches!(verb_opt.map(String::as_str), Some("--help") | Some("-h"));
-                dispatch::cli::ops().any(|o| {
-                    o.domain == dom
-                        && (is_domain_help
-                            || verb_opt.is_none()
-                            || verb_opt.is_some_and(|v| o.verb == v))
-                })
-            })
-            // Top-level CLI aliases (`orca update` → `system update --scope
-            // fleet`) are a bare FIRST arg with no domain segment preceding it.
-            || dispatch::cli::alias_target(&rest_args[0]).is_some();
-            // Also route live dynamic domains — loaded-plugin verbs (`orca agents
-            // install`) and managed-unit kinds (`orca vm list`) — that aren't in
-            // the static inventory. Built-in commands (`serve`, `daemon`, `mesh`,
-            // …) have bespoke derive handling and must NOT be shadowed, so they're
-            // excluded before the (daemon-backed) dynamic lookup runs.
-            const BUILTIN_COMMANDS: &[&str] = &[
-                "logs",
-                "mcp-serve",
-                "serve",
-                "daemon",
-                "dev",
-                "dev-serve",
-                "mesh",
-                "openapi",
-                "admin",
-                "hook",
-                "help",
-            ];
-            let matched = matched_static
-                || (!rest_args[0].starts_with('-')
-                    && !BUILTIN_COMMANDS.contains(&rest_args[0].as_str())
-                    && dispatch::cli::is_dynamic_domain(&rest_args[0]).await);
-            if matched {
-                let config = db::startup::load_config()?;
-                // OrcaTool-routed CLI commands skip the init below; do it here so any tool that touches
-                // host_identity (e.g. system.join --action offer → push_offer) is safe, and so
-                // config-row ownership is reconciled on this path too.
-                system::host_identity::init(&config.app_dir)?;
-                stamp_system_id_and_reconcile_config(&config);
-                let rest = rest_args.to_vec();
-                return dispatch_op(rest, std::sync::Arc::new(config)).await;
-            }
-        }
+    if let Some(result) = route_registered_op().await {
+        return result;
     }
 
     let cli = Cli::parse();
@@ -516,78 +545,84 @@ async fn run() -> Result<()> {
         Some(Command::DevServe { binary, port }) => {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
-        Some(Command::Mesh { action }) => match action {
-            MeshAction::Init => {
-                let pki = mesh::pki_dir();
-                // CN = stable machine_id (display hostname is held separately).
-                let host = system::host_identity::machine_id().to_owned();
-                utils::pki::init_mesh_ca(&pki, &host)?;
-                // Ensure the bootstrap identity (Ed25519 key + self-signed
-                // cert) is present from the moment this host can join a mesh.
-                utils::pki::load_or_init_bootstrap_cert(&pki)?;
-                let conn = db::open_default()?;
-                db::mesh::set_secure(&conn, true)?;
-                // Mesh id is a persisted identity → full uuidv7, never a short
-                // handle (every orca identity is a full uuidv7; no truncation).
-                let mesh_id = utils::id::new();
-                db::mesh::set_mesh_id(&conn, &mesh_id)?;
-                println!("✓ mesh CA initialized at {}", pki.join("mesh").display());
-                println!("  mesh id: {mesh_id}");
-                println!(
-                    "  founder peer id: {host}  (machine_id; display: {})",
-                    system::host_identity::hostname()
-                );
-                println!("  tier: secure (may hold other members' secrets)");
-                println!(
-                    "  next: start the daemon, then admit a host with `orca mesh token` here + \
-                     `orca mesh join <this-host> --token <token>` on the joiner, or \
-                     `orca mesh offer <addr>` here + `orca mesh accept <code>` there."
-                );
-                Ok(())
-            }
-            MeshAction::Discover => mesh::cli::cmd_mesh_discover(),
-            MeshAction::Pending => mesh::cli::cmd_mesh_pending(),
-            MeshAction::Accept { code } => mesh::cli::cmd_mesh_accept(&code).await,
-            MeshAction::Connect { addr, token } => {
-                let token = mesh::cli::resolve_join_token(token.as_deref())?;
-                mesh::cli::cmd_mesh_connect(&addr, &token).await
-            }
-            MeshAction::Join { addr, token } => {
-                let token = mesh::cli::resolve_join_token(token.as_deref())?;
-                mesh::cli::cmd_mesh_join(&addr, &token).await
-            }
-            MeshAction::Token => {
-                let out = mesh::exec::issue_join_token()?;
-                println!("{}", out.token);
-                eprintln!(
-                    "  single-use; expires at {} — on the joiner run `orca mesh join <this-host> --token -` and paste it",
-                    out.expires_at
-                );
-                Ok(())
-            }
-            MeshAction::Offer { addr } => mesh::cli::cmd_mesh_offer(&addr).await,
-            MeshAction::Pair { addr } => mesh::cli::cmd_mesh_pair(&addr).await,
-            MeshAction::List => mesh::cli::cmd_mesh_list(),
-            MeshAction::CertStatus => mesh::cli::cmd_mesh_cert_status(),
-            MeshAction::CaRotate { overlap_days } => {
-                mesh::cli::cmd_mesh_ca_rotate(overlap_days).await
-            }
-            MeshAction::Leave {
-                wipe_secrets,
-                wipe_all,
-            } => mesh::cli::cmd_mesh_leave(wipe_secrets, wipe_all).await,
-        },
-        Some(Command::Openapi { action }) => match action {
-            OpenapiAction::Emit { plugin_manifests } => {
-                let mut spec = orca_spec_json();
-                inject_plugin_manifests(&mut spec, &plugin_manifests)?;
-                spec["info"]["version"] = utils::build_info::base_version().into();
-                println!("{}", serde_json::to_string_pretty(&spec)?);
-                Ok(())
-            }
-        },
-        None => unreachable!("arg_required_else_help prints help when no command is given"),
+        Some(Command::Mesh { action }) => cmd_mesh(action).await,
+        Some(Command::Openapi {
+            action: OpenapiAction::Emit { plugin_manifests },
+        }) => cmd_openapi_emit(&plugin_manifests),
+        None => anyhow::bail!("no command given; run `orca --help`"),
     }
+}
+
+async fn cmd_mesh(action: MeshAction) -> Result<()> {
+    match action {
+        MeshAction::Init => cmd_mesh_init(),
+        MeshAction::Discover => mesh::cli::cmd_mesh_discover(),
+        MeshAction::Pending => mesh::cli::cmd_mesh_pending(),
+        MeshAction::Accept { code } => mesh::cli::cmd_mesh_accept(&code).await,
+        MeshAction::Connect { addr, token } => {
+            let token = mesh::cli::resolve_join_token(token.as_deref())?;
+            mesh::cli::cmd_mesh_connect(&addr, &token).await
+        }
+        MeshAction::Join { addr, token } => {
+            let token = mesh::cli::resolve_join_token(token.as_deref())?;
+            mesh::cli::cmd_mesh_join(&addr, &token).await
+        }
+        MeshAction::Token => {
+            let out = mesh::exec::issue_join_token()?;
+            say(&out.token)?;
+            say_err(format_args!(
+                "  single-use; expires at {} — on the joiner run `orca mesh join <this-host> --token -` and paste it",
+                out.expires_at
+            ))
+        }
+        MeshAction::Offer { addr } => mesh::cli::cmd_mesh_offer(&addr).await,
+        MeshAction::Pair { addr } => mesh::cli::cmd_mesh_pair(&addr).await,
+        MeshAction::List => mesh::cli::cmd_mesh_list(),
+        MeshAction::CertStatus => mesh::cli::cmd_mesh_cert_status(),
+        MeshAction::CaRotate { overlap_days } => mesh::cli::cmd_mesh_ca_rotate(overlap_days).await,
+        MeshAction::Leave {
+            wipe_secrets,
+            wipe_all,
+        } => mesh::cli::cmd_mesh_leave(wipe_secrets, wipe_all).await,
+    }
+}
+
+fn cmd_mesh_init() -> Result<()> {
+    let pki = mesh::pki_dir();
+    let host = system::host_identity::machine_id().to_owned();
+    utils::pki::init_mesh_ca(&pki, &host)?;
+    utils::pki::load_or_init_bootstrap_cert(&pki)?;
+    let conn = db::open_default()?;
+    db::mesh::set_secure(&conn, true)?;
+    let mesh_id = utils::id::new();
+    db::mesh::set_mesh_id(&conn, &mesh_id)?;
+    say(format_args!(
+        "✓ mesh CA initialized at {}",
+        pki.join("mesh").display()
+    ))?;
+    say(format_args!("  mesh id: {mesh_id}"))?;
+    say(format_args!(
+        "  founder peer id: {host}  (machine_id; display: {})",
+        system::host_identity::hostname()
+    ))?;
+    say("  tier: secure (may hold other members' secrets)")?;
+    say(
+        "  next: start the daemon, then admit a host with `orca mesh token` here + \
+         `orca mesh join <this-host> --token <token>` on the joiner, or \
+         `orca mesh offer <addr>` here + `orca mesh accept <code>` there.",
+    )
+}
+
+fn cmd_openapi_emit(plugin_manifests: &[std::path::PathBuf]) -> Result<()> {
+    let mut spec = orca_spec_json();
+    inject_plugin_manifests(&mut spec, plugin_manifests)?;
+    if let Some(info) = spec.get_mut("info").and_then(|info| info.as_object_mut()) {
+        info.insert(
+            "version".to_owned(),
+            utils::build_info::base_version().into(),
+        );
+    }
+    say(serde_json::to_string_pretty(&spec)?)
 }
 
 #[expect(
@@ -688,8 +723,6 @@ fn unknown_command(name: &str) -> anyhow::Error {
     )
 }
 
-/// Route `orca dev [subcommand]`. No subcommand ⇒ the in-process parking
-/// dev server; subcommands drive the isolated working-checkout overlay.
 async fn cmd_dev_action(
     action: Option<DevAction>,
     port: Option<u16>,
@@ -700,107 +733,11 @@ async fn cmd_dev_action(
             let port = port.unwrap_or_else(db::ports::http_port);
             cmd_dev(port, config).await
         }
-        Some(DevAction::Enable { path }) => {
-            let r = dev_mode::cmd_dev_overlay_enable(path.as_deref())?;
-            let supervisor = if r.used_cargo_watch {
-                "cargo watch (hot reload)"
-            } else {
-                "cargo run (cargo-watch not found — no hot reload)"
-            };
-            println!("[orca] dev overlay up — prod daemon untouched");
-            println!("  checkout : {}", r.checkout);
-            println!(
-                "  dev home : {}{}",
-                r.dev_home,
-                if r.bootstrapped {
-                    " (fresh PKI/vault)"
-                } else {
-                    ""
-                }
-            );
-            println!("  port     : {} (dev)", r.http_port);
-            println!("  pid      : {}", r.pid);
-            println!("  builder  : {supervisor}");
-            println!(
-                "  drive it : orca dev exec -- <cmd>   (or export ORCA_HOME={} ORCA_HTTP_PORT={})",
-                r.dev_home, r.http_port
-            );
-            Ok(())
-        }
-        Some(DevAction::Disable { purge }) => {
-            let r = dev_mode::cmd_dev_overlay_disable(purge)?;
-            match r.dev_home {
-                None => println!("[orca] no dev overlay running"),
-                Some(home) => {
-                    println!(
-                        "[orca] dev overlay stopped{}",
-                        if r.stopped { "" } else { " (was not running)" }
-                    );
-                    if r.purged {
-                        println!("  purged dev home: {home}");
-                    } else {
-                        println!("  dev home preserved: {home} (use --purge to remove)");
-                    }
-                }
-            }
-            Ok(())
-        }
-        Some(DevAction::Status) => {
-            let s = dev_mode::cmd_dev_overlay_status()?;
-            if !s.running && s.pid.is_none() {
-                println!("[orca] dev overlay: not running");
-                return Ok(());
-            }
-            println!(
-                "[orca] dev overlay: {}",
-                if s.running {
-                    "running"
-                } else {
-                    "stopped (stale overlay)"
-                }
-            );
-            if let Some(c) = s.checkout {
-                let rev = s.git_rev.unwrap_or_else(|| "?".into());
-                let dirty = match s.dirty {
-                    Some(true) => " (dirty)",
-                    Some(false) | None => "",
-                };
-                println!("  checkout : {c} @ {rev}{dirty}");
-            }
-            if let Some(h) = s.dev_home {
-                println!("  dev home : {h}");
-            }
-            if let Some(p) = s.http_port {
-                println!("  port     : {p}");
-            }
-            if let Some(pid) = s.pid {
-                println!("  pid      : {pid}");
-            }
-            Ok(())
-        }
-        Some(DevAction::Exec { cmd }) => {
-            anyhow::ensure!(!cmd.is_empty(), "usage: orca dev exec -- <cmd> [args...]");
-            let env = dev_mode::dev_overlay_exec_env()?;
-            let mut c = std::process::Command::new(&cmd[0]);
-            c.args(&cmd[1..]);
-            for (k, v) in env {
-                c.env(k, v);
-            }
-            let status = c.status().context("spawn dev exec command")?;
-            std::process::exit(status.code().unwrap_or(1));
-        }
-        Some(DevAction::Sync) => {
-            let r = dev_mode::cmd_dev_sync()?;
-            if r.already_up_to_date {
-                println!("[orca] dev repo already up to date");
-            } else {
-                println!(
-                    "[orca] dev repo synced ({} commit(s))\n{}",
-                    r.commits_pulled, r.detail
-                );
-            }
-            Ok(())
-        }
+        Some(DevAction::Enable { path }) => cmd_dev_enable(path.as_deref()),
+        Some(DevAction::Disable { purge }) => cmd_dev_disable(purge),
+        Some(DevAction::Status) => cmd_dev_status(),
+        Some(DevAction::Exec { cmd }) => cmd_dev_exec(&cmd),
+        Some(DevAction::Sync) => cmd_dev_sync(),
         Some(DevAction::SubscribeTui { url, token }) => {
             let url = url.unwrap_or_else(|| {
                 format!(
@@ -813,9 +750,109 @@ async fn cmd_dev_action(
     }
 }
 
+fn cmd_dev_enable(path: Option<&std::path::Path>) -> Result<()> {
+    let r = dev_mode::cmd_dev_overlay_enable(path)?;
+    let supervisor = if r.used_cargo_watch {
+        "cargo watch (hot reload)"
+    } else {
+        "cargo run (cargo-watch not found — no hot reload)"
+    };
+    let fresh = if r.bootstrapped {
+        " (fresh PKI/vault)"
+    } else {
+        ""
+    };
+    say("[orca] dev overlay up — prod daemon untouched")?;
+    say(format_args!("  checkout : {}", r.checkout))?;
+    say(format_args!("  dev home : {}{fresh}", r.dev_home))?;
+    say(format_args!("  port     : {} (dev)", r.http_port))?;
+    say(format_args!("  pid      : {}", r.pid))?;
+    say(format_args!("  builder  : {supervisor}"))?;
+    say(format_args!(
+        "  drive it : orca dev exec -- <cmd>   (or export ORCA_HOME={} ORCA_HTTP_PORT={})",
+        r.dev_home, r.http_port
+    ))
+}
+
+fn cmd_dev_disable(purge: bool) -> Result<()> {
+    let r = dev_mode::cmd_dev_overlay_disable(purge)?;
+    let Some(home) = r.dev_home else {
+        return say("[orca] no dev overlay running");
+    };
+    say(format_args!(
+        "[orca] dev overlay stopped{}",
+        if r.stopped { "" } else { " (was not running)" }
+    ))?;
+    if r.purged {
+        say(format_args!("  purged dev home: {home}"))
+    } else {
+        say(format_args!(
+            "  dev home preserved: {home} (use --purge to remove)"
+        ))
+    }
+}
+
+fn cmd_dev_status() -> Result<()> {
+    let s = dev_mode::cmd_dev_overlay_status()?;
+    if !s.running && s.pid.is_none() {
+        return say("[orca] dev overlay: not running");
+    }
+    say(format_args!(
+        "[orca] dev overlay: {}",
+        if s.running {
+            "running"
+        } else {
+            "stopped (stale overlay)"
+        }
+    ))?;
+    if let Some(c) = s.checkout {
+        let rev = s.git_rev.unwrap_or_else(|| "?".into());
+        let dirty = match s.dirty {
+            Some(true) => " (dirty)",
+            Some(false) | None => "",
+        };
+        say(format_args!("  checkout : {c} @ {rev}{dirty}"))?;
+    }
+    if let Some(h) = s.dev_home {
+        say(format_args!("  dev home : {h}"))?;
+    }
+    if let Some(p) = s.http_port {
+        say(format_args!("  port     : {p}"))?;
+    }
+    if let Some(pid) = s.pid {
+        say(format_args!("  pid      : {pid}"))?;
+    }
+    Ok(())
+}
+
+fn cmd_dev_exec(cmd: &[String]) -> Result<()> {
+    let Some((program, args)) = cmd.split_first() else {
+        anyhow::bail!("usage: orca dev exec -- <cmd> [args...]");
+    };
+    let env = dev_mode::dev_overlay_exec_env()?;
+    let mut c = utils::command::new(program);
+    c.args(args);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let status = c.status().context("spawn dev exec command")?;
+    Err(ExitWith(status.code().unwrap_or(1)).into())
+}
+
+fn cmd_dev_sync() -> Result<()> {
+    let r = dev_mode::cmd_dev_sync()?;
+    if r.already_up_to_date {
+        say("[orca] dev repo already up to date")
+    } else {
+        say(format_args!(
+            "[orca] dev repo synced ({} commit(s))\n{}",
+            r.commits_pulled, r.detail
+        ))
+    }
+}
+
 /// Park the stable daemon (if running), start dev server, reclaim on exit.
 async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
-    use std::process::Command;
     use utils::state::DaemonMode;
 
     // The Vite dev server is no longer spawned here — the frontend lives in the
@@ -830,19 +867,21 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
             // Capture binary now — state file may be gone by the time we need it
             let binary = s.binary.clone();
             let pid = s.daemon_pid;
-            Command::new("kill")
+            utils::command::new("kill")
                 .args(["-USR1", &pid.to_string()])
                 .status()?;
             if let Err(e) = utils::state::wait_for_mode(DaemonMode::Parked, 5).await {
                 // Parking timed out — reclaim immediately so daemon isn't stuck parked
                 drop(
-                    Command::new("kill")
+                    utils::command::new("kill")
                         .args(["-USR2", &pid.to_string()])
                         .status(),
                 );
                 return Err(e.context("daemon did not park in time; reclaim sent"));
             }
-            println!("[orca] daemon parked — dev server taking port {port}");
+            say(format_args!(
+                "[orca] daemon parked — dev server taking port {port}"
+            ))?;
             (Some(pid), Some(binary))
         }
         _ => (None, None),
@@ -868,7 +907,7 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
 
         let reclaimed = current_pid
             .and_then(|pid| {
-                Command::new("kill")
+                utils::command::new("kill")
                     .args(["-USR2", &pid.to_string()])
                     .status()
                     .ok()
@@ -878,7 +917,7 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
             .is_some();
 
         if reclaimed {
-            println!("[orca] daemon reclaimed port {port}");
+            say(format_args!("[orca] daemon reclaimed port {port}"))?;
         } else {
             // Daemon is not alive and was not restarted by launchd — spawn fresh
             let binary = utils::state::read()
@@ -887,9 +926,9 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
                 .map(|s| s.binary)
                 .or(daemon_binary);
             if let Some(bin) = binary {
-                println!("[orca] daemon gone — respawning {bin}");
+                say(format_args!("[orca] daemon gone — respawning {bin}"))?;
                 drop(
-                    Command::new(&bin)
+                    utils::command::new(&bin)
                         .args(["daemon", "--port", &port.to_string()])
                         .spawn(),
                 );
@@ -939,8 +978,11 @@ fn parse_op(
     tree: clap::Command,
     argv: &[String],
 ) -> Result<std::result::Result<clap::ArgMatches, clap::Error>> {
-    if tree.find_subcommand(&argv[0]).is_none() {
-        return Err(unknown_command(&argv[0]));
+    let Some(first) = argv.first() else {
+        return Err(unknown_command(""));
+    };
+    if tree.find_subcommand(first).is_none() {
+        return Err(unknown_command(first));
     }
     let full = std::iter::once("orca".to_owned()).chain(argv.iter().cloned());
     Ok(tree.try_get_matches_from(full))
@@ -1013,7 +1055,7 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
 
     op_cli::try_dispatch(&matches, ctx)
         .await
-        .unwrap_or_else(|| Err(unknown_command(&argv[0])))
+        .unwrap_or_else(|| Err(unknown_command(argv.first().map_or("", String::as_str))))
 }
 
 async fn cmd_admin(action: AdminAction) -> Result<()> {
@@ -1072,7 +1114,14 @@ const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time:
             Some(("plugin-trust-signed", p::ROOT_PLUGIN_TRUST_TIMEOUT))
         }
         AdminAction::UnitMigrate => Some(("unit-migrate", p::ROOT_UNIT_MIGRATE_TIMEOUT)),
-        _ => None,
+        AdminAction::ResetPassword { .. }
+        | AdminAction::LxcExec
+        | AdminAction::CronApply
+        | AdminAction::PluginApply
+        | AdminAction::PluginTrust { .. }
+        | AdminAction::ListUsers
+        | AdminAction::PruneUser { .. }
+        | AdminAction::SetRole { .. } => None,
     }
 }
 
@@ -1080,9 +1129,9 @@ fn cmd_admin_list_users() -> Result<()> {
     let conn = db::open_default().context("open orca.db")?;
     let users = identities::users::list_full(&conn).context("list users")?;
     for (id, username, role, updated_at) in &users {
-        println!("{id}\t{username}\t{role}\t{updated_at}");
+        say(format_args!("{id}\t{username}\t{role}\t{updated_at}"))?;
     }
-    println!("{} user(s)", users.len());
+    say(format_args!("{} user(s)", users.len()))?;
     Ok(())
 }
 
@@ -1111,10 +1160,10 @@ fn cmd_admin_prune_user(id: &str, force: bool) -> Result<()> {
     let deleted = identities::users::delete_by_id(&conn, id).context("delete user")?;
     anyhow::ensure!(deleted, "user row vanished mid-operation");
 
-    println!(
+    say(format_args!(
         "pruned user {id} (username={}, role={})",
         target.username, target.role
-    );
+    ))?;
     Ok(())
 }
 
@@ -1126,10 +1175,10 @@ fn cmd_admin_set_role(id: &str, role: &str) -> Result<()> {
     let now = utils::time::now_rfc3339();
     let updated = identities::users::set_role(&conn, id, role, &now).context("set role")?;
     anyhow::ensure!(updated, "user row vanished mid-operation");
-    println!(
+    say(format_args!(
         "set role for {id} (username={}): {} -> {role}",
         target.username, target.role
-    );
+    ))?;
     Ok(())
 }
 
@@ -1147,10 +1196,10 @@ async fn cmd_admin_storage_apply() -> Result<()> {
     let op: system_storage::autofs::PrivilegedOp =
         serde_json::from_str(&buf).context("parse PrivilegedOp JSON")?;
     let result = system_storage::autofs::execute_privileged(op).await;
-    println!(
+    say(format_args!(
         "{}",
         serde_json::to_string(&result).context("serialize PrivilegedResult")?
-    );
+    ))?;
     Ok(())
 }
 
@@ -1168,10 +1217,10 @@ async fn cmd_admin_lxc_exec() -> Result<()> {
     let op: system_lifecycle::lxc_exec::LxcExecOp =
         serde_json::from_str(&buf).context("parse LxcExecOp JSON")?;
     let result = system_lifecycle::lxc_exec::execute_privileged_lxc(op).await;
-    println!(
+    say(format_args!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcExecResult")?
-    );
+    ))?;
     Ok(())
 }
 
@@ -1190,10 +1239,10 @@ async fn cmd_admin_lxc_push() -> Result<()> {
     let op: system_lifecycle::lxc_exec::LxcPushOp =
         serde_json::from_str(&buf).context("parse LxcPushOp JSON")?;
     let result = system_lifecycle::lxc_exec::execute_privileged_lxc_push(op).await;
-    println!(
+    say(format_args!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcPushResult")?
-    );
+    ))?;
     Ok(())
 }
 
@@ -1212,10 +1261,10 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
     let op: system_lifecycle::lxc_dev::LxcDevPassthroughOp =
         serde_json::from_str(&buf).context("parse LxcDevPassthroughOp JSON")?;
     let result = system_lifecycle::lxc_dev::execute_privileged_dev_passthrough(op).await;
-    println!(
+    say(format_args!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcDevPassthroughResult")?
-    );
+    ))?;
     Ok(())
 }
 
@@ -1227,7 +1276,7 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
 async fn cmd_admin_cron_apply() -> Result<()> {
     use std::io::Read;
     use system_lifecycle::cron::{CRON_OP_MAX_BYTES, CronOp, CronOpResult};
-    let caller_uid = std::env::var("SUDO_UID").unwrap_or_else(|_| "direct".into());
+    let caller_uid = utils::env::var("SUDO_UID").unwrap_or_else(|| "direct".into());
     let mut buf = String::new();
     std::io::stdin()
         .take(u64::try_from(CRON_OP_MAX_BYTES)?)
@@ -1267,10 +1316,10 @@ async fn cmd_admin_cron_apply() -> Result<()> {
             "cron-apply refused"
         );
     }
-    println!(
+    say(format_args!(
         "{}",
         serde_json::to_string(&result).context("serialize CronOpResult")?
-    );
+    ))?;
     Ok(())
 }
 
@@ -1279,9 +1328,9 @@ async fn cmd_admin_cron_apply() -> Result<()> {
 /// takes. Every invocation is audited (plugin, op, caller uid, outcome); the
 /// payload never is.
 async fn cmd_admin_plugin_apply() -> Result<()> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use system_plugins::plugin_apply::{self, SeamReply};
-    let caller_uid = std::env::var("SUDO_UID").unwrap_or_else(|_| "direct".into());
+    let caller_uid = utils::env::var("SUDO_UID").unwrap_or_else(|| "direct".into());
     let mut buf = String::new();
     let run = async {
         std::io::stdin()
@@ -1312,7 +1361,7 @@ async fn cmd_admin_plugin_apply() -> Result<()> {
             );
             std::io::stdout().write_all(&out.stdout)?;
             std::io::stderr().write_all(&out.stderr)?;
-            std::process::exit(out.exit_code);
+            Err(ExitWith(out.exit_code).into())
         }
         Err(e) => {
             // The raw request may carry the payload, so only its validated
@@ -1326,8 +1375,8 @@ async fn cmd_admin_plugin_apply() -> Result<()> {
                 error = %format!("{e:#}"),
                 "plugin-apply refused"
             );
-            println!("{}", serde_json::to_string(&SeamReply::refused(&e))?);
-            std::process::exit(1);
+            say(serde_json::to_string(&SeamReply::refused(&e))?)?;
+            Err(ExitWith(1).into())
         }
     }
 }
@@ -1365,15 +1414,18 @@ fn cmd_admin_plugin_trust(name: &str, unsigned: bool) -> Result<()> {
         plugin_apply::invoking_uid()?,
         signing,
     )?;
-    let caller_uid = std::env::var("SUDO_UID").unwrap_or_else(|_| "direct".into());
+    let caller_uid = utils::env::var("SUDO_UID").unwrap_or_else(|| "direct".into());
     let version = trusted.version.as_deref().unwrap_or("unsigned");
     tracing::info!(plugin = %name, sha256 = %trusted.sha256, version = %version, caller_uid = %caller_uid, "plugin-trust recorded");
-    println!("trusted {name} {version} sha256={}", trusted.sha256);
+    say(format_args!(
+        "trusted {name} {version} sha256={}",
+        trusted.sha256
+    ))?;
     Ok(())
 }
 
 fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()> {
-    use std::io::{IsTerminal, Read, Write};
+    use std::io::{IsTerminal, Read};
 
     let conn = db::open_default().context("open orca.db")?;
     let row = identities::users::find_auth_by_username(&conn, username)
@@ -1386,11 +1438,9 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
     // the secret lives in that flow).
     let mut new_pw = String::new();
     if std::io::stdin().is_terminal() {
-        eprint!("New password for {}: ", row.username);
-        std::io::stderr().flush().ok();
+        prompt(&format!("New password for {}: ", row.username))?;
         new_pw = rpassword::read_password().context("read password")?;
-        eprint!("Confirm: ");
-        std::io::stderr().flush().ok();
+        prompt("Confirm: ")?;
         let confirm = rpassword::read_password().context("read confirmation")?;
         if new_pw != confirm {
             anyhow::bail!("passwords do not match");
@@ -1415,10 +1465,10 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
         0
     };
 
-    println!(
+    say(format_args!(
         "password reset for {} (role={}, sessions_revoked={})",
         row.username, row.role, revoked
-    );
+    ))?;
     Ok(())
 }
 
@@ -1710,13 +1760,7 @@ mod tests {
     #[test]
     fn daemon_log_path_creates_logs_dir_under_orca_home() {
         let dir = tempfile::tempdir().unwrap();
-        unsafe {
-            std::env::set_var(contract::config::paths::ENV_ORCA_HOME, dir.path());
-        }
-        let path = daemon_log_path().expect("resolves under ORCA_HOME");
-        unsafe {
-            std::env::remove_var(contract::config::paths::ENV_ORCA_HOME);
-        }
+        let path = daemon_log_path_under(dir.path()).expect("resolves under ORCA_HOME");
         assert!(path.ends_with("logs/daemon.jsonl"), "got {path}");
         assert!(dir.path().join("logs").is_dir());
     }

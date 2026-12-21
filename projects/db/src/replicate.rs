@@ -59,7 +59,7 @@ pub fn export_all(conn: &Connection) -> Result<BTreeMap<String, Value>> {
     Ok(out)
 }
 
-pub fn merge_bundle(conn: &Connection, bundle: BTreeMap<String, Value>) -> Result<usize> {
+pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, Value>) -> Result<usize> {
     let rows: usize = bundle
         .values()
         .map(|v| v.as_array().map_or(0, Vec::len))
@@ -70,7 +70,7 @@ pub fn merge_bundle(conn: &Connection, bundle: BTreeMap<String, Value>) -> Resul
     }
     let mut total = 0;
 
-    if let Some(rows) = bundle.get(crate::replication_ops::ENTITY) {
+    if let Some(rows) = bundle.remove(crate::replication_ops::ENTITY) {
         for reg in registrations() {
             if reg.name == crate::replication_ops::ENTITY {
                 match (reg.merge)(conn, rows.clone()) {
@@ -202,14 +202,21 @@ fn cache_key(conn: &Connection) -> Option<String> {
 /// Drop one entity's cached root across all DBs (called on origin writes). In
 /// production there's one DB, so this clears exactly one entry.
 pub fn invalidate_root(entity: &str) {
-    for m in roots_cache().lock().unwrap().values_mut() {
+    for m in roots_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .values_mut()
+    {
         m.remove(entity);
     }
 }
 
 /// Drop the whole roots cache (called after a merge that changed local rows).
 pub fn invalidate_all_roots() {
-    roots_cache().lock().unwrap().clear();
+    roots_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
 }
 
 fn compute_root(conn: &Connection, reg: &ReplicatedRegistration) -> Result<String> {
@@ -218,7 +225,7 @@ fn compute_root(conn: &Connection, reg: &ReplicatedRegistration) -> Result<Strin
     let mut hasher = Sha256::new();
     hasher.update(&canonical);
     let digest = hasher.finalize();
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex::encode(digest))
 }
 
 /// Per-entity content hash of this host's view. Keyed by entity name. Served
@@ -231,7 +238,7 @@ pub fn roots(conn: &Connection) -> Result<BTreeMap<String, String>> {
         let cached = key.as_ref().and_then(|k| {
             roots_cache()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(k)
                 .and_then(|m| m.get(reg.name).cloned())
         });
@@ -242,7 +249,7 @@ pub fn roots(conn: &Connection) -> Result<BTreeMap<String, String>> {
             if let Some(k) = key.as_ref() {
                 roots_cache()
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .entry(k.clone())
                     .or_default()
                     .insert(reg.name, h.clone());
@@ -271,8 +278,8 @@ mod tests {
 
     #[test]
     fn roots_are_deterministic_for_identical_state() {
-        let a = test_conn();
-        let b = test_conn();
+        let a = test_conn().unwrap();
+        let b = test_conn().unwrap();
         fx_insert(&a, "u1", "scott", "h", "2026-01-01T00:00:00Z");
         fx_insert(&b, "u1", "scott", "h", "2026-01-01T00:00:00Z");
         assert_eq!(roots(&a).unwrap(), roots(&b).unwrap());
@@ -286,7 +293,7 @@ mod tests {
     /// there is still ONE row.
     #[test]
     fn merge_resolves_divergent_id_same_username_via_natural_key() {
-        let a = test_conn();
+        let a = test_conn().unwrap();
         // Local host has scott under id "u1".
         fx_insert(&a, "u1", "scott", "old-hash", "2026-01-01T00:00:00Z");
 
@@ -324,7 +331,7 @@ mod tests {
     /// even when it collides on the natural key.
     #[test]
     fn merge_skips_older_peer_row_on_natural_key_collision() {
-        let a = test_conn();
+        let a = test_conn().unwrap();
         fx_insert(&a, "u1", "scott", "keep-hash", "2026-03-01T00:00:00Z");
         let bundle: BTreeMap<String, Value> = std::iter::once((
             "replica_fixture".to_owned(),
@@ -351,8 +358,8 @@ mod tests {
     /// This is the guarantee the command-log exists to provide.
     #[test]
     fn delete_propagates_and_never_resurrects_under_mutual_merge() {
-        let a = test_conn();
-        let b = test_conn();
+        let a = test_conn().unwrap();
+        let b = test_conn().unwrap();
         fx_insert(&a, "u1", "scott", "h", "2026-01-01T00:00:00Z");
         fx_insert(&b, "u1", "scott", "h", "2026-01-01T00:00:00Z");
 
@@ -380,8 +387,8 @@ mod tests {
     /// `upsert` op out-votes the delete, so the re-created row survives fleet-wide.
     #[test]
     fn recreate_after_delete_propagates_and_survives() {
-        let a = test_conn();
-        let b = test_conn();
+        let a = test_conn().unwrap();
+        let b = test_conn().unwrap();
         fx_insert(&a, "u1", "scott", "h1", "2026-01-01T00:00:00Z");
         merge_bundle(&b, export_all(&a).unwrap()).unwrap();
 
@@ -402,8 +409,8 @@ mod tests {
 
     #[test]
     fn roots_change_when_rows_differ() {
-        let a = test_conn();
-        let b = test_conn();
+        let a = test_conn().unwrap();
+        let b = test_conn().unwrap();
         fx_insert(&a, "u1", "scott", "h", "2026-01-01T00:00:00Z");
         // b is empty -> different root
         assert_ne!(
@@ -414,7 +421,7 @@ mod tests {
 
     #[test]
     fn roots_cover_every_registered_entity() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let r = roots(&conn).unwrap();
         for reg in registrations() {
             assert!(
@@ -443,7 +450,7 @@ mod tests {
         let _g = notify_test_lock().lock().await;
         let mut rx = subscribe();
         while rx.try_recv().is_ok() {}
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         fx_insert(&conn, "u1", "alice", "h", "t0");
         let got = tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv())
             .await
@@ -463,7 +470,7 @@ mod tests {
 
     #[test]
     fn bundle_over_row_cap_is_rejected() {
-        let a = test_conn();
+        let a = test_conn().unwrap();
         let rows: Vec<Value> = (0..=::replicate::replicate_table::MAX_BUNDLE_ROWS)
             .map(|i| serde_json::json!({"id": i.to_string()}))
             .collect();

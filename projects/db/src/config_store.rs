@@ -241,15 +241,34 @@ pub fn get_local(conn: &Connection, noun: &str, name: &str) -> Result<Option<Con
     Ok(r)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RowKey<'a> {
+    pub host_owner: &'a str,
+    pub noun: &'a str,
+    pub name: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MeshRowUpdate<'a> {
+    pub payload_json: &'a str,
+    pub updated_at: &'a str,
+    pub updated_by: &'a str,
+    pub is_replica: bool,
+    pub uuidv7: &'a str,
+}
+
 pub fn set(
     conn: &Connection,
     local_host: &str,
-    host_owner: &str,
-    noun: &str,
-    name: &str,
+    key: RowKey<'_>,
     payload_json: &str,
     updated_by: &str,
 ) -> Result<bool> {
+    let RowKey {
+        host_owner,
+        noun,
+        name,
+    } = key;
     if host_owner != local_host {
         bail!(
             "refusing to write config row owned by '{host_owner}' from host '{local_host}' \
@@ -306,21 +325,23 @@ pub fn set(
 // Secrets never appear here — they live in the separate `secrets` table, which
 // is not registered for replication.
 
-#[allow(clippy::too_many_arguments)]
 pub fn upsert_mesh_row(
     conn: &Connection,
-    host_owner: &str,
-    noun: &str,
-    name: &str,
-    payload_json: &str,
-    updated_at: &str,
-    updated_by: &str,
-    is_replica: bool,
-    // Incoming passenger v7 id. Empty when the sending peer predates the uuidv7
-    // migration; in that case we leave the local value untouched (and the insert
-    // trigger mints one for a genuinely new row).
-    uuidv7: &str,
+    key: RowKey<'_>,
+    update: MeshRowUpdate<'_>,
 ) -> Result<bool> {
+    let RowKey {
+        host_owner,
+        noun,
+        name,
+    } = key;
+    let MeshRowUpdate {
+        payload_json,
+        updated_at,
+        updated_by,
+        is_replica,
+        uuidv7,
+    } = update;
     serde_json::from_str::<serde::de::IgnoredAny>(payload_json)
         .with_context(|| format!("mesh payload for {noun}/{name} is not valid JSON"))?;
     if let Err(reason) = ::replicate::replicate_table::check_incoming_lww(updated_at) {
@@ -371,21 +392,21 @@ pub fn upsert_mesh_row(
     // fleet settles on ONE id per logical row even where each minted its own
     // (during backfill `updated_at` never changes and LWW is a no-op). The natural
     // key addresses the row here, since the id is the value being converged.
-    let mut converged = 0;
-    if !uuidv7.is_empty()
+    let converged = if !uuidv7.is_empty()
         && let Some(local) = get_owned(conn, host_owner, noun, name)?
         && uuidv7 < local.id.as_str()
     {
-        // History is addressed by the row's id, so it moves with it.
         conn.execute(
             "UPDATE config_history SET row_id = ?2 WHERE row_id = ?1",
             params![local.id, uuidv7],
         )?;
-        converged = conn.execute(
+        conn.execute(
             "UPDATE config_rows SET id = ?2, uuidv7 = ?2 WHERE id = ?1",
             params![local.id, uuidv7],
-        )?;
-    }
+        )?
+    } else {
+        0
+    };
     Ok(n > 0 || converged > 0)
 }
 
@@ -427,7 +448,7 @@ fn replicate_merge(conn: &Connection, rows: serde_json::Value) -> Result<usize> 
     // else lands as a replica. An unresolvable local id treats all as replicas
     // (safe; restore needs the id stamped).
     let local = local_system_id(conn);
-    let arr = rows.as_array().cloned().unwrap_or_default();
+    let arr: Vec<serde_json::Value> = serde_json::from_value(rows).unwrap_or_default();
     let mut merged = 0usize;
     for row in arr {
         let field = |k: &str| {
@@ -470,14 +491,18 @@ fn replicate_merge(conn: &Connection, rows: serde_json::Value) -> Result<usize> 
         let is_replica = local.is_empty() || host_owner != local;
         if upsert_mesh_row(
             conn,
-            &host_owner,
-            &noun,
-            &name,
-            &json,
-            &updated_at,
-            &updated_by,
-            is_replica,
-            &uuidv7,
+            RowKey {
+                host_owner: &host_owner,
+                noun: &noun,
+                name: &name,
+            },
+            MeshRowUpdate {
+                payload_json: &json,
+                updated_at: &updated_at,
+                updated_by: &updated_by,
+                is_replica,
+                uuidv7: &uuidv7,
+            },
         )? {
             merged += 1;
         }
@@ -513,11 +538,14 @@ fn peer_may_delete(conn: &Connection, row_id: &str) -> bool {
 pub fn delete(
     conn: &Connection,
     local_host: &str,
-    host_owner: &str,
-    noun: &str,
-    name: &str,
+    key: RowKey<'_>,
     deleted_by: &str,
 ) -> Result<bool> {
+    let RowKey {
+        host_owner,
+        noun,
+        name,
+    } = key;
     if host_owner != local_host {
         bail!(
             "refusing to delete config row owned by '{host_owner}' from host '{local_host}' \
@@ -612,22 +640,36 @@ mod tests {
     const LOCAL: &str = "host-g";
 
     fn set_local(conn: &Connection, noun: &str, name: &str, json: &str) -> Result<bool> {
-        set(conn, LOCAL, LOCAL, noun, name, json, "test")
+        set(
+            conn,
+            LOCAL,
+            RowKey {
+                host_owner: LOCAL,
+                noun,
+                name,
+            },
+            json,
+            "test",
+        )
     }
 
     #[test]
     fn get_local_never_falls_back_to_a_replica() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert_mesh_row(
             &conn,
-            "host-b",
-            "backup",
-            "targets",
-            r#"{"targets":[]}"#,
-            "2026-01-01T00:00:00Z",
-            "host-b",
-            true,
-            "",
+            RowKey {
+                host_owner: "host-b",
+                noun: "backup",
+                name: "targets",
+            },
+            MeshRowUpdate {
+                payload_json: r#"{"targets":[]}"#,
+                updated_at: "2026-01-01T00:00:00Z",
+                updated_by: "host-b",
+                is_replica: true,
+                uuidv7: "",
+            },
         )
         .unwrap();
         assert!(get(&conn, "backup", "targets").unwrap().is_some());
@@ -641,7 +683,11 @@ mod tests {
 
     #[test]
     fn set_get_round_trip() {
-        let conn = test_conn();
+        #[derive(serde::Deserialize)]
+        struct Stored {
+            runtime: String,
+        }
+        let conn = test_conn().unwrap();
         let created = set_local(&conn, "service", "plex", r#"{"runtime":"lxc:110"}"#).unwrap();
         assert!(created);
 
@@ -650,16 +696,13 @@ mod tests {
         assert_eq!(r.name, "plex");
         assert_eq!(r.host_owner, "host-g");
         assert!(!r.is_replica);
-        // Test-only: parse stored JSON to index into a field. Value is the
-        // right tool here — we're asserting on a runtime-shaped tree.
-        #[allow(clippy::disallowed_types)]
-        let v: serde_json::Value = serde_json::from_str(&r.json).unwrap();
-        assert_eq!(v["runtime"], "lxc:110");
+        let v: Stored = serde_json::from_str(&r.json).unwrap();
+        assert_eq!(v.runtime, "lxc:110");
     }
 
     #[test]
     fn set_records_history_on_update() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_local(&conn, "service", "plex", r#"{"v":1}"#).unwrap();
         let created = set_local(&conn, "service", "plex", r#"{"v":2}"#).unwrap();
         assert!(!created, "second set should be an update");
@@ -672,9 +715,17 @@ mod tests {
 
     #[test]
     fn cross_host_write_refused() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let err = set(
-            &conn, "host-g", "host-b", "service", "jellyfin", "{}", "test",
+            &conn,
+            "host-g",
+            RowKey {
+                host_owner: "host-b",
+                noun: "service",
+                name: "jellyfin",
+            },
+            "{}",
+            "test",
         )
         .unwrap_err();
         assert!(err.to_string().contains("refusing to write"), "got: {err}");
@@ -682,10 +733,20 @@ mod tests {
 
     #[test]
     fn delete_records_history_and_removes() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_local(&conn, "schedule", "host.backup", r#"{"cron":"0 * * * *"}"#).unwrap();
         let row_id = get(&conn, "schedule", "host.backup").unwrap().unwrap().id;
-        let removed = delete(&conn, LOCAL, LOCAL, "schedule", "host.backup", "test").unwrap();
+        let removed = delete(
+            &conn,
+            LOCAL,
+            RowKey {
+                host_owner: LOCAL,
+                noun: "schedule",
+                name: "host.backup",
+            },
+            "test",
+        )
+        .unwrap();
         assert!(removed);
         assert!(get(&conn, "schedule", "host.backup").unwrap().is_none());
 
@@ -696,10 +757,20 @@ mod tests {
 
     #[test]
     fn delete_records_a_replication_op() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_local(&conn, "schedule", "host.backup", r#"{"cron":"@daily"}"#).unwrap();
         let row_id = get(&conn, "schedule", "host.backup").unwrap().unwrap().id;
-        delete(&conn, LOCAL, LOCAL, "schedule", "host.backup", "test").unwrap();
+        delete(
+            &conn,
+            LOCAL,
+            RowKey {
+                host_owner: LOCAL,
+                noun: "schedule",
+                name: "host.backup",
+            },
+            "test",
+        )
+        .unwrap();
         let op: String = conn
             .query_row(
                 "SELECT op FROM replication_ops WHERE entity='config_rows' AND key_val=?1",
@@ -715,10 +786,20 @@ mod tests {
         // Each row instance carries its own id, so a re-created row and the
         // tombstone for the deleted one address different rows: the pending delete
         // sweeps what it named and leaves the new row standing.
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_local(&conn, "service", "plex", r#"{"v":1}"#).unwrap();
         let gone = get(&conn, "service", "plex").unwrap().unwrap().id;
-        delete(&conn, LOCAL, LOCAL, "service", "plex", "test").unwrap();
+        delete(
+            &conn,
+            LOCAL,
+            RowKey {
+                host_owner: LOCAL,
+                noun: "service",
+                name: "plex",
+            },
+            "test",
+        )
+        .unwrap();
 
         set_local(&conn, "service", "plex", r#"{"v":2}"#).unwrap();
         let live = get(&conn, "service", "plex").unwrap().unwrap().id;
@@ -741,7 +822,7 @@ mod tests {
 
     #[test]
     fn the_id_is_a_uuidv7_not_a_rebuilt_key() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_local(&conn, "host_status", "retention_max_mb", "25").unwrap();
         let row = get(&conn, "host_status", "retention_max_mb")
             .unwrap()
@@ -761,7 +842,7 @@ mod tests {
     fn an_id_outlives_a_restatement_of_its_owner() {
         // The id stops moving when ownership is restated, which is what let a
         // machine_id owner leave a row no writer could reach.
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_local(&conn, "host_status", "retention_days", "2").unwrap();
         let before = get(&conn, "host_status", "retention_days")
             .unwrap()
@@ -790,7 +871,7 @@ mod tests {
     #[test]
     fn a_row_owned_by_a_dead_identity_comes_back_under_this_system() {
         // locally owned yet refused by `set`.
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         stray_owned_row(
             &conn,
             "019e710a-b21c-79e0-bb76-2563af169c1c",
@@ -818,7 +899,7 @@ mod tests {
 
     #[test]
     fn a_stray_row_gives_way_to_the_one_this_system_already_holds() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_local(&conn, "host_status", "retention_days", "2").unwrap();
         stray_owned_row(&conn, "dead-id", "host_status", "retention_days", "0.5");
 
@@ -831,7 +912,7 @@ mod tests {
 
     #[test]
     fn a_replica_of_a_system_still_in_the_roster_is_kept() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         conn.execute(
             "INSERT INTO mesh_peers (peer_id, peer_hostname, peer_port,
                                     ca_cert_pem, first_seen_at, last_seen_at)
@@ -841,17 +922,21 @@ mod tests {
         .unwrap();
         merge_remote(
             &conn,
-            "peer-b",
-            "graphics",
-            "prefs",
+            RowKey {
+                host_owner: "peer-b",
+                noun: "graphics",
+                name: "prefs",
+            },
             "{}",
             "2026-07-05T10:00:00Z",
         );
         merge_remote(
             &conn,
-            "gone-id",
-            "display",
-            "target",
+            RowKey {
+                host_owner: "gone-id",
+                noun: "display",
+                name: "target",
+            },
             "{}",
             "2026-07-05T10:00:00Z",
         );
@@ -864,7 +949,7 @@ mod tests {
 
     #[test]
     fn reconcile_is_idempotent() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         stray_owned_row(&conn, "dead-id", "host_status", "retention_days", "0.5");
         assert_eq!(reconcile_ownership(&conn, LOCAL).unwrap(), 1);
         assert_eq!(reconcile_ownership(&conn, LOCAL).unwrap(), 0);
@@ -874,12 +959,14 @@ mod tests {
     fn get_prefers_the_row_this_system_owns_over_a_replica() {
         // Two rows for one (noun, name) — one owned, one a replica. Without an
         // order the winner is whichever the query happens to return first.
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         merge_remote(
             &conn,
-            "peer-b",
-            "host_status",
-            "retention_days",
+            RowKey {
+                host_owner: "peer-b",
+                noun: "host_status",
+                name: "retention_days",
+            },
             "9",
             "2027-01-01T00:00:00Z",
         );
@@ -893,14 +980,14 @@ mod tests {
 
     #[test]
     fn invalid_json_rejected() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let err = set_local(&conn, "service", "plex", "not-json").unwrap_err();
         assert!(err.to_string().contains("not valid JSON"), "got: {err}");
     }
 
     #[test]
     fn list_filters_by_noun_and_owner() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_local(&conn, "service", "plex", "{}").unwrap();
         set_local(&conn, "service", "immich", "{}").unwrap();
         set_local(&conn, "schedule", "host.backup", "{}").unwrap();
@@ -917,7 +1004,7 @@ mod tests {
 
     #[test]
     fn schema_register_and_get() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         register_schema(
             &conn,
             "service",
@@ -932,17 +1019,19 @@ mod tests {
     }
 
     // A remote-owned row arriving via mesh → stored as a replica, origin ts kept.
-    fn merge_remote(
-        conn: &Connection,
-        owner: &str,
-        noun: &str,
-        name: &str,
-        json: &str,
-        ts: &str,
-    ) -> bool {
-        // Empty uuidv7 → the insert trigger mints one locally (these tests don't
-        // exercise convergence; see uuidv7_converges_to_min_across_peers).
-        upsert_mesh_row(conn, owner, noun, name, json, ts, "mesh", true, "").unwrap()
+    fn merge_remote(conn: &Connection, key: RowKey<'_>, json: &str, ts: &str) -> bool {
+        upsert_mesh_row(
+            conn,
+            key,
+            MeshRowUpdate {
+                payload_json: json,
+                updated_at: ts,
+                updated_by: "mesh",
+                is_replica: true,
+                uuidv7: "",
+            },
+        )
+        .unwrap()
     }
 
     #[test]
@@ -951,32 +1040,40 @@ mod tests {
         // backfilled uuidv7s (the pre-existing-row case, where updated_at is
         // unchanged so payload LWW is a no-op). After exchanging exports in EITHER
         // order, both must settle on MIN — a deterministic, order-independent id.
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let ts = "2026-07-05T10:00:00Z";
         // Local row with the LARGER id; a smaller id arrives from a peer.
         upsert_mesh_row(
             &conn,
-            "host-b",
-            "display",
-            "t",
-            r#"{"v":1}"#,
-            ts,
-            "mesh",
-            true,
-            "ffff",
+            RowKey {
+                host_owner: "host-b",
+                noun: "display",
+                name: "t",
+            },
+            MeshRowUpdate {
+                payload_json: r#"{"v":1}"#,
+                updated_at: ts,
+                updated_by: "mesh",
+                is_replica: true,
+                uuidv7: "ffff",
+            },
         )
         .unwrap();
         assert!(
             upsert_mesh_row(
                 &conn,
-                "host-b",
-                "display",
-                "t",
-                r#"{"v":1}"#,
-                ts,
-                "mesh",
-                true,
-                "0000"
+                RowKey {
+                    host_owner: "host-b",
+                    noun: "display",
+                    name: "t"
+                },
+                MeshRowUpdate {
+                    payload_json: r#"{"v":1}"#,
+                    updated_at: ts,
+                    updated_by: "mesh",
+                    is_replica: true,
+                    uuidv7: "0000"
+                }
             )
             .unwrap(),
             "adopting a smaller incoming id is a change"
@@ -991,14 +1088,18 @@ mod tests {
         assert!(
             !upsert_mesh_row(
                 &conn,
-                "host-b",
-                "display",
-                "t",
-                r#"{"v":1}"#,
-                ts,
-                "mesh",
-                true,
-                "eeee"
+                RowKey {
+                    host_owner: "host-b",
+                    noun: "display",
+                    name: "t"
+                },
+                MeshRowUpdate {
+                    payload_json: r#"{"v":1}"#,
+                    updated_at: ts,
+                    updated_by: "mesh",
+                    is_replica: true,
+                    uuidv7: "eeee"
+                }
             )
             .unwrap(),
             "a larger id must not change the converged minimum"
@@ -1012,12 +1113,14 @@ mod tests {
 
     #[test]
     fn mesh_row_stamps_is_replica_and_preserves_updated_at() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(merge_remote(
             &conn,
-            "host-b",
-            "display",
-            "target",
+            RowKey {
+                host_owner: "host-b",
+                noun: "display",
+                name: "target"
+            },
             r#"{"refresh":120}"#,
             "2026-07-05T10:00:00Z"
         ));
@@ -1036,7 +1139,7 @@ mod tests {
 
     #[test]
     fn peer_merge_drops_local_only_nouns() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let rows = serde_json::json!([
             {"host_owner": "host-b", "noun": "backup", "name": "targets", "json": "{}", "updated_at": "2026-07-05T10:00:00Z", "updated_by": "peer"},
             {"host_owner": "host-b", "noun": "ports", "name": "p", "json": "{}", "updated_at": "2026-07-05T10:00:00Z", "updated_by": "peer"},
@@ -1052,12 +1155,14 @@ mod tests {
 
     #[test]
     fn mesh_row_lww_compares_instants_not_strings() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         merge_remote(
             &conn,
-            "host-b",
-            "display",
-            "target",
+            RowKey {
+                host_owner: "host-b",
+                noun: "display",
+                name: "target",
+            },
             r#"{"v":1}"#,
             "2026-07-05T10:00:00Z",
         );
@@ -1068,7 +1173,16 @@ mod tests {
             "2026-07-05T11:00:00.5Z",
         ] {
             assert!(
-                !merge_remote(&conn, "host-b", "display", "target", r#"{"v":9}"#, bad),
+                !merge_remote(
+                    &conn,
+                    RowKey {
+                        host_owner: "host-b",
+                        noun: "display",
+                        name: "target"
+                    },
+                    r#"{"v":9}"#,
+                    bad
+                ),
                 "{bad}"
             );
         }
@@ -1076,21 +1190,25 @@ mod tests {
 
     #[test]
     fn mesh_row_rejects_future_and_unparseable_lww() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         merge_remote(
             &conn,
-            "host-b",
-            "display",
-            "target",
+            RowKey {
+                host_owner: "host-b",
+                noun: "display",
+                name: "target",
+            },
             r#"{"v":1}"#,
             "2026-07-05T10:00:00Z",
         );
         for bad in ["9999-01-01T00:00:00Z", "zzzz"] {
             assert!(!merge_remote(
                 &conn,
-                "host-b",
-                "display",
-                "target",
+                RowKey {
+                    host_owner: "host-b",
+                    noun: "display",
+                    name: "target"
+                },
                 r#"{"v":9}"#,
                 bad
             ));
@@ -1106,21 +1224,25 @@ mod tests {
 
     #[test]
     fn mesh_row_is_last_write_wins() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         merge_remote(
             &conn,
-            "host-b",
-            "display",
-            "target",
+            RowKey {
+                host_owner: "host-b",
+                noun: "display",
+                name: "target",
+            },
             r#"{"v":1}"#,
             "2026-07-05T10:00:00Z",
         );
         assert!(
             !merge_remote(
                 &conn,
-                "host-b",
-                "display",
-                "target",
+                RowKey {
+                    host_owner: "host-b",
+                    noun: "display",
+                    name: "target"
+                },
                 r#"{"v":0}"#,
                 "2026-07-05T09:00:00Z"
             ),
@@ -1135,9 +1257,11 @@ mod tests {
         );
         assert!(merge_remote(
             &conn,
-            "host-b",
-            "display",
-            "target",
+            RowKey {
+                host_owner: "host-b",
+                noun: "display",
+                name: "target"
+            },
             r#"{"v":2}"#,
             "2026-07-05T11:00:00Z"
         ));
@@ -1152,13 +1276,15 @@ mod tests {
 
     #[test]
     fn replicate_export_includes_owned_and_replicas() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_local(&conn, "display", "target", r#"{"mine":true}"#).unwrap(); // owned
         merge_remote(
             &conn,
-            "host-b",
-            "graphics",
-            "prefs",
+            RowKey {
+                host_owner: "host-b",
+                noun: "graphics",
+                name: "prefs",
+            },
             r#"{"theirs":true}"#,
             "2026-07-05T10:00:00Z",
         ); // replica
@@ -1173,7 +1299,7 @@ mod tests {
 
     #[test]
     fn peer_rows_must_be_owned_by_the_sender() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         crate::settings::set(&conn, LOCAL_SYSTEM_ID_SETTING, LOCAL).unwrap();
         let bundle = serde_json::json!([
             {"host_owner": LOCAL, "noun": "display", "name": "target", "json": "{\"restored\":true}", "updated_at": "2026-07-05T10:00:00Z", "updated_by": "peer"},

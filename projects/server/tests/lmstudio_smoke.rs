@@ -1,11 +1,5 @@
-#![allow(clippy::disallowed_types)]
-// test harness — Value used for flexible response assertions
-// Serializes concurrent test execution with a std::Mutex held across await — intentional.
-#![allow(clippy::await_holding_lock)]
-
 use ::model::backend::{LMStudioBackend, ModelBackend, buffer_sink};
 use ::model::{Message, StopReason};
-use contract::ToolDef;
 /// LM Studio smoke tests — validate end-to-end communication with local models.
 ///
 /// Each test owns the model lifecycle: unload everything, load its model, run,
@@ -17,20 +11,16 @@ use contract::ToolDef;
 /// Requirements: LM Studio running on localhost:1234, `lms` CLI on PATH,
 /// and the models referenced below available on disk.
 use contract::config::Ports;
+use contract::{ToolDef, ToolResult};
 use serde_json::json;
-use std::process::Command;
-use std::sync::{Mutex, MutexGuard, OnceLock};
 use tokio_util::sync::CancellationToken;
 
 // Serialize all live tests within a single test-binary run — prevents concurrent
 // load/unload calls when multiple test names are matched by a broad filter.
-static LMS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static LMS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn acquire_lms() -> MutexGuard<'static, ()> {
-    LMS_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+async fn acquire_lms() -> tokio::sync::MutexGuard<'static, ()> {
+    LMS_LOCK.lock().await
 }
 
 // ── Model identifiers ─────────────────────────────────────────────────────────
@@ -43,19 +33,19 @@ const LMS_URL: &str = "http://localhost:1234";
 // ── Lifecycle helpers ─────────────────────────────────────────────────────────
 
 fn unload_all() {
-    let status = Command::new("lms")
+    let unloaded = utils::command::new("lms")
         .args(["unload", "--all"])
         .status()
-        .expect("lms unload --all failed");
-    assert!(status.success(), "lms unload --all exited non-zero");
+        .is_ok_and(|status| status.success());
+    assert!(unloaded, "lms unload --all failed");
 }
 
 fn load_model(id: &str) {
-    let status = Command::new("lms")
+    let loaded = utils::command::new("lms")
         .args(["load", id, "--context-length", "4096"])
         .status()
-        .expect("lms load failed");
-    assert!(status.success(), "lms load {id} exited non-zero");
+        .is_ok_and(|status| status.success());
+    assert!(loaded, "lms load {id} failed");
 }
 
 fn setup(model_id: &str) -> LMStudioBackend {
@@ -72,9 +62,9 @@ fn teardown() {
 
 /// Basic round-trip: send a simple question, expect a non-empty text response.
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_basic_chat() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     let backend = setup(FAST_MODEL);
     let (sink, buf) = buffer_sink();
 
@@ -108,9 +98,9 @@ async fn lmstudio_basic_chat() {
 
 /// Multi-turn: second message should reference context from the first.
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_multi_turn_context() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     let backend = setup(FAST_MODEL);
     let (sink, _buf) = buffer_sink();
 
@@ -144,9 +134,9 @@ async fn lmstudio_multi_turn_context() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_tool_call() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     let backend = setup(TOOL_MODEL);
     let (sink, _buf) = buffer_sink();
 
@@ -197,9 +187,9 @@ async fn lmstudio_tool_call() {
 /// Tool call + result → follow-up: model receives tool result and produces a
 /// final text answer without requesting more tools.
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_tool_call_then_answer() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     let backend = setup(TOOL_MODEL);
     let (sink, _buf) = buffer_sink();
 
@@ -234,7 +224,6 @@ async fn lmstudio_tool_call_then_answer() {
     let tc = &r1.tool_calls[0];
 
     // Round 2: provide tool result, expect final text answer
-    use contract::ToolResult;
     let round2_messages = vec![
         Message::user("What is the capital of France? Use the lookup_capital tool."),
         Message::Assistant {
@@ -275,9 +264,9 @@ async fn lmstudio_tool_call_then_answer() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_thinking_model() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     let backend = setup(THINK_MODEL);
     let (sink, buf) = buffer_sink();
 
@@ -314,9 +303,9 @@ async fn lmstudio_thinking_model() {
 /// Cancellation: cancel the token mid-stream; should return partial (possibly
 /// empty) result without error, and the interrupt marker should appear in output.
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_cancellation() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     let backend = setup(FAST_MODEL);
     let (sink, buf) = buffer_sink();
     let cancel = CancellationToken::new();
@@ -360,7 +349,6 @@ fn serialize_tool_call_content_is_null() {
     use ::model::Message;
     use ::model::backend::serialize::openai_messages;
     use contract::ToolCall;
-    use serde_json::Value;
 
     let messages = vec![Message::Assistant {
         text: None,
@@ -376,9 +364,8 @@ fn serialize_tool_call_content_is_null() {
     let msg = &arr[0];
 
     // content must be null, not ""
-    assert_eq!(
-        msg["content"],
-        Value::Null,
+    assert!(
+        msg["content"].is_null(),
         "expected null content alongside tool_calls; got: {:?}",
         msg["content"]
     );
@@ -437,7 +424,6 @@ fn serialize_empty_system_prompt_omitted() {
 #[test]
 fn serialize_tool_results_role_and_id() {
     use ::model::backend::serialize::openai_messages;
-    use contract::ToolResult;
 
     let messages = vec![Message::ToolResults(vec![
         ToolResult {
@@ -523,9 +509,9 @@ fn serialize_conversation_order() {
 
 /// System prompt is respected: model should follow the constraint in the system prompt.
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_system_prompt_respected() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     let backend = setup(FAST_MODEL);
     let (sink, _buf) = buffer_sink();
 
@@ -553,9 +539,9 @@ async fn lmstudio_system_prompt_respected() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_tool_error_handled() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     let backend = setup(TOOL_MODEL);
     let (sink, _buf) = buffer_sink();
 
@@ -593,7 +579,6 @@ async fn lmstudio_tool_error_handled() {
     }
 
     let tc = &r1.tool_calls[0];
-    use contract::ToolResult;
 
     // Round 2: return an error result
     let (sink2, _buf2) = buffer_sink();
@@ -640,15 +625,15 @@ async fn lmstudio_tool_error_handled() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_mcp_run_agent_offload() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     unload_all();
     load_model(FAST_MODEL);
 
     // Build a Config that points at LM Studio and has no Anthropic key — ensures
     // build_backend can only produce an LMStudioBackend.
-    let home = std::env::var("HOME").expect("HOME not set");
+    let home = utils::env::var("HOME").expect("HOME not set");
     let config = contract::config::Config {
         anthropic_api_key: None,
         lmstudio_url: LMS_URL.to_owned(),
@@ -692,9 +677,9 @@ async fn lmstudio_mcp_run_agent_offload() {
 /// Concurrent context windows: two independent backends hitting the same model
 /// should each return correct, independent responses.
 #[tokio::test]
-#[ignore]
+#[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_independent_contexts() {
-    let _lock = acquire_lms();
+    let _lock = acquire_lms().await;
     let backend = setup(FAST_MODEL);
 
     let (sink_a, _buf_a) = buffer_sink();

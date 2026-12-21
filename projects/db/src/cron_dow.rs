@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn migration_rewrites_and_flags_stored_schedules() {
-        let conn = crate::testing::test_conn();
+        let conn = crate::testing::test_conn().unwrap();
         for (name, cron) in [
             ("weekly", "0 4 * * 1"),
             ("both", "0 4 13 * 6"),

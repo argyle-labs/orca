@@ -366,7 +366,7 @@ mod tests {
     use super::*;
 
     fn mem() -> Connection {
-        db::testing::test_conn()
+        db::testing::test_conn().unwrap()
     }
 
     fn input(key: &str, sev: Severity, actionable: bool) -> RaiseInput {

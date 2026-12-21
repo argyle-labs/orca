@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn insert_refuses_an_invalid_username() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(insert(&conn, "u1", "\u{430}lice", "h", "user", "t0").is_err());
         assert!(insert(&conn, "u1", "al ice", "h", "user", "t0").is_err());
         assert_eq!(count(&conn).unwrap(), 0);
@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn case_insensitive_unique_and_lookup() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "Scott", "h1", "admin", "t0").unwrap();
         // Same username different case — must reject.
         assert!(insert(&conn, "u2", "scott", "h2", "member", "t0").is_err());
@@ -403,8 +403,8 @@ mod tests {
     }
 
     fn two_hosts() -> (Connection, Connection) {
-        let src = test_conn();
-        let dst = test_conn();
+        let src = test_conn().unwrap();
+        let dst = test_conn().unwrap();
         for c in [&src, &dst] {
             insert(
                 c,
@@ -446,8 +446,8 @@ mod tests {
 
     #[test]
     fn refused_last_admin_delete_never_fires_later() {
-        let src = test_conn();
-        let dst = test_conn();
+        let src = test_conn().unwrap();
+        let dst = test_conn().unwrap();
         for c in [&src, &dst] {
             insert(c, "root", "root", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
         }
@@ -470,9 +470,9 @@ mod tests {
 
     #[test]
     fn peer_cannot_introduce_a_new_user() {
-        let src = test_conn();
+        let src = test_conn().unwrap();
         insert(&src, "u9", "mallory", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
-        let dst = test_conn();
+        let dst = test_conn().unwrap();
         let n =
             db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap();
         assert_eq!(n, 0);
@@ -539,12 +539,12 @@ mod tests {
 
     #[test]
     fn cross_row_unique_poison_is_skipped_not_fatal() {
-        let dst = test_conn();
+        let dst = test_conn().unwrap();
         insert(&dst, "X", "scott", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
         insert(&dst, "Y", "bob", "h", "member", "2026-01-01T00:00:00Z").unwrap();
         insert(&dst, "Z", "carol", "h", "member", "2026-01-01T00:00:00Z").unwrap();
 
-        let src = test_conn();
+        let src = test_conn().unwrap();
         insert(&src, "Y", "scott", "h", "admin", "2026-03-01T00:00:00Z").unwrap();
         insert(&src, "Z", "carol", "h", "member", "2026-03-01T00:00:00Z").unwrap();
         let bundle = db::replicate::export_all(&src).unwrap();
@@ -560,7 +560,7 @@ mod tests {
 
     #[test]
     fn delete_records_op_keyed_by_username_lower() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "Scott", "h", "admin", "t0").unwrap();
         assert!(delete_by_id(&conn, "u1").unwrap());
         assert!(find_by_id(&conn, "u1").unwrap().is_none(), "row is gone");
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn recreate_after_delete_supersedes_the_delete_op() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "scott", "h1", "admin", "t0").unwrap();
         delete_by_id(&conn, "u1").unwrap();
         // Same username, fresh id — divergent-id re-create.
@@ -608,7 +608,7 @@ mod tests {
 
     #[test]
     fn set_email_round_trips_and_validates() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "example", "h", "member", "t0").unwrap();
         // No email set yet.
         assert_eq!(find_by_id(&conn, "u1").unwrap().unwrap().email, None);
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn set_role_round_trips_and_rejects_unknown_roles() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "alice", "h", "admin", "t0").unwrap();
 
         assert!(set_role(&conn, "u1", "super-admin", "t1").unwrap());
@@ -656,7 +656,7 @@ mod tests {
 
     #[test]
     fn set_role_refuses_to_demote_the_last_super_admin() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "alice", "h", "super-admin", "t0").unwrap();
         insert(&conn, "u2", "bob", "h", "admin", "t0").unwrap();
 
@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn demotion_deletes_admin_tokens_and_revokes_sessions() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "alice", "h", "admin", "t0").unwrap();
         seed_credentials(&conn, "u1");
         assert!(set_role(&conn, "u1", "user", "t1").unwrap());
@@ -714,7 +714,7 @@ mod tests {
 
     #[test]
     fn demotion_within_admin_tier_keeps_admin_tokens_but_revokes_sessions() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u0", "root", "h", "super-admin", "t0").unwrap();
         insert(&conn, "u1", "alice", "h", "super-admin", "t0").unwrap();
         seed_credentials(&conn, "u1");
@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn promotion_leaves_tokens_and_sessions_alone() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "alice", "h", "user", "t0").unwrap();
         seed_credentials(&conn, "u1");
         assert!(set_role(&conn, "u1", "admin", "t1").unwrap());
@@ -757,11 +757,11 @@ mod tests {
 
     #[test]
     fn demotion_trigger_ranks_match_role_rank() {
-        let roles = allowed_roles(&test_conn());
+        let roles = allowed_roles(&test_conn().unwrap());
         assert!(roles.len() > 1);
         for from in &roles {
             for to in &roles {
-                let conn = test_conn();
+                let conn = test_conn().unwrap();
                 insert(&conn, "u1", "alice", "h", from, "t0").unwrap();
                 seed_credentials(&conn, "u1");
                 conn.execute("UPDATE users SET role = ?1 WHERE id = 'u1'", params![to])
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn replicated_role_write_applies_the_same_revocation() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "alice", "h", "admin", "t0").unwrap();
         seed_credentials(&conn, "u1");
         conn.execute(
@@ -803,7 +803,7 @@ mod tests {
 
     #[test]
     fn password_update_bumps_timestamp() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         insert(&conn, "u1", "alice", "h1", "member", "t0").unwrap();
         assert!(set_password_hash(&conn, "u1", "h2", "t1").unwrap());
         let u = find_by_id(&conn, "u1").unwrap().unwrap();
@@ -823,8 +823,8 @@ mod tests {
 
     #[test]
     fn replicated_delete_never_removes_the_last_admin() {
-        let src = test_conn();
-        let dst = test_conn();
+        let src = test_conn().unwrap();
+        let dst = test_conn().unwrap();
         for c in [&src, &dst] {
             insert(c, "a1", "root", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
         }

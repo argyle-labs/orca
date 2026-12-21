@@ -38,14 +38,8 @@ impl RuntimeKind {
         }
     }
 
-    /// Parse the stable short string back into a [`RuntimeKind`]. Inverse of
-    /// [`RuntimeKind::as_str`]; used by the FFI seam to reconstruct a plugin
-    /// backend's runtime kind from its `BackendDef::kind`.
-    // Inherent constructor mirroring `as_str`; returns `Option` (not `Result`),
-    // so the `FromStr` trait is a poor fit — keep the symmetric inherent name.
-    #[allow(clippy::should_implement_trait)]
     #[must_use]
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "docker" => Some(Self::Docker),
             "lxc" => Some(Self::Lxc),
@@ -513,32 +507,32 @@ pub trait WedgeRecoverer: Send + Sync {
 
 pub fn local_hostname() -> &'static str {
     static HOSTNAME: LazyLock<String> = LazyLock::new(|| {
-        let raw = std::process::Command::new("hostname")
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "unknown".to_owned());
-        // macOS appends `-2`, `-3`, ... on mDNS name collisions. Strip the
-        // numeric suffix so the display name stays stable across flaps.
-        let trimmed = raw.trim_end_matches('.');
-        if let Some(idx) = trimmed.rfind('-') {
-            let (head, tail) = trimmed.split_at(idx);
-            let tail_digits = &tail[1..];
-            if !tail_digits.is_empty() && tail_digits.chars().all(|c| c.is_ascii_digit()) {
-                return head.to_owned();
-            }
-        }
-        trimmed.to_owned()
+        let raw = rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .trim()
+            .to_owned();
+        let raw = if raw.is_empty() {
+            "unknown".to_owned()
+        } else {
+            raw
+        };
+        strip_mdns_collision_suffix(&raw).to_owned()
     });
     HOSTNAME.as_str()
 }
 
-/// Per-tick observation captured by the caller. Runtime-specific signals
-/// the classifier can't synthesize from a single `Container` row land
-/// here. Optional fields stay `None` when the runtime doesn't have a
-/// corresponding signal cheap enough to gather every tick.
+fn strip_mdns_collision_suffix(name: &str) -> &str {
+    let trimmed = name.trim_end_matches('.');
+    if let Some((head, tail_digits)) = trimmed.rsplit_once('-')
+        && !tail_digits.is_empty()
+        && tail_digits.chars().all(|c| c.is_ascii_digit())
+    {
+        return head;
+    }
+    trimmed
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct HostObservation {
     /// Raw output of `journalctl -u pve-container@<vmid>.service
@@ -605,116 +599,68 @@ pub async fn dispatch_op(
     op: &str,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, serde_json::Value> {
-    fn dec<T: DeserializeOwned>(op: &str, args: serde_json::Value) -> Result<T, serde_json::Value> {
-        serde_json::from_value(args)
-            .map_err(|e| enc_err(&AdapterError::Malformed(format!("decode {op} args: {e}"))))
-    }
-    fn enc<T: Serialize>(v: &T) -> Result<serde_json::Value, serde_json::Value> {
-        serde_json::to_value(v)
-            .map_err(|e| serde_json::Value::String(format!("encode result: {e}")))
-    }
-    fn enc_err(e: &AdapterError) -> serde_json::Value {
-        serde_json::to_value(e).unwrap_or_else(|_| serde_json::Value::String(e.to_string()))
-    }
-
     match op {
-        "list" => {
-            let filter: ListFilter = dec(op, args)?;
-            adapter
-                .list(&filter)
-                .await
-                .map_err(|e| enc_err(&e))
-                .and_then(|v| enc(&v))
-        }
-        "inspect" => {
-            let a: IdArg = dec(op, args)?;
-            adapter
-                .inspect(&a.id)
-                .await
-                .map_err(|e| enc_err(&e))
-                .and_then(|v| enc(&v))
-        }
-        "start" => {
-            let a: IdArg = dec(op, args)?;
-            adapter
-                .start(&a.id)
-                .await
-                .map_err(|e| enc_err(&e))
-                .and_then(|()| enc(&()))
-        }
-        "stop" => {
-            let a: IdArg = dec(op, args)?;
-            adapter
-                .stop(&a.id)
-                .await
-                .map_err(|e| enc_err(&e))
-                .and_then(|()| enc(&()))
-        }
-        "restart" => {
-            let a: IdArg = dec(op, args)?;
-            adapter
-                .restart(&a.id)
-                .await
-                .map_err(|e| enc_err(&e))
-                .and_then(|()| enc(&()))
-        }
+        "list" => respond(adapter.list(&decode(op, args)?).await),
+        "inspect" => respond(adapter.inspect(&decode::<IdArg>(op, args)?.id).await),
+        "start" => respond(adapter.start(&decode::<IdArg>(op, args)?.id).await),
+        "stop" => respond(adapter.stop(&decode::<IdArg>(op, args)?.id).await),
+        "restart" => respond(adapter.restart(&decode::<IdArg>(op, args)?.id).await),
         "logs" => {
-            let a: LogsArg = dec(op, args)?;
-            adapter
-                .logs(&a.id, a.tail)
-                .await
-                .map_err(|e| enc_err(&e))
-                .and_then(|v| enc(&v))
+            let a: LogsArg = decode(op, args)?;
+            respond(adapter.logs(&a.id, a.tail).await)
         }
         "exec" => {
-            let a: ExecArg = dec(op, args)?;
-            adapter
-                .exec(&a.id, &a.cmd, a.stdin)
-                .await
-                .map_err(|e| enc_err(&e))
-                .and_then(|v| enc(&v))
+            let a: ExecArg = decode(op, args)?;
+            respond(adapter.exec(&a.id, &a.cmd, a.stdin).await)
         }
         "prune_build_cache" => {
-            let a: PruneBuildCacheArg = dec(op, args)?;
-            adapter
-                .prune_build_cache(a.keep_bytes, a.dry_run)
-                .await
-                .map_err(|e| enc_err(&e))
-                .and_then(|v| enc(&v))
+            let a: PruneBuildCacheArg = decode(op, args)?;
+            respond(adapter.prune_build_cache(a.keep_bytes, a.dry_run).await)
         }
         "prune_dangling_images" => {
-            let a: PruneDanglingImagesArg = dec(op, args)?;
-            adapter
-                .prune_dangling_images(a.dry_run)
-                .await
-                .map_err(|e| enc_err(&e))
-                .and_then(|v| enc(&v))
+            let a: PruneDanglingImagesArg = decode(op, args)?;
+            respond(adapter.prune_dangling_images(a.dry_run).await)
         }
-        "observe" => {
-            let c: Container = dec(op, args)?;
-            enc(&adapter.observe(&c).await)
-        }
-        "probe_liveness" => {
-            let c: Container = dec(op, args)?;
-            enc(&adapter.probe_liveness(&c).await)
-        }
-        "attempt_unwedge" => {
-            let c: Container = dec(op, args)?;
-            match adapter.wedge_recoverer() {
-                Some(r) => r
-                    .attempt_unwedge(&c)
-                    .await
-                    .map_err(|e| enc_err(&e))
-                    .and_then(|()| enc(&())),
-                None => Err(enc_err(&AdapterError::Refused(
-                    "wedge recovery not supported by this runtime adapter".into(),
-                ))),
-            }
-        }
-        other => Err(enc_err(&AdapterError::Refused(format!(
+        "observe" => encode(&adapter.observe(&decode(op, args)?).await),
+        "probe_liveness" => encode(&adapter.probe_liveness(&decode(op, args)?).await),
+        "attempt_unwedge" => attempt_unwedge(adapter, decode(op, args)?).await,
+        other => Err(encode_error(&AdapterError::Refused(format!(
             "unknown container_runtime op: {other}"
         )))),
     }
+}
+
+async fn attempt_unwedge(
+    adapter: &dyn RuntimeAdapter,
+    container: Container,
+) -> Result<serde_json::Value, serde_json::Value> {
+    match adapter.wedge_recoverer() {
+        Some(r) => respond(r.attempt_unwedge(&container).await),
+        None => Err(encode_error(&AdapterError::Refused(
+            "wedge recovery not supported by this runtime adapter".into(),
+        ))),
+    }
+}
+
+fn decode<T: DeserializeOwned>(op: &str, args: serde_json::Value) -> Result<T, serde_json::Value> {
+    serde_json::from_value(args)
+        .map_err(|e| encode_error(&AdapterError::Malformed(format!("decode {op} args: {e}"))))
+}
+
+fn encode<T: Serialize>(v: &T) -> Result<serde_json::Value, serde_json::Value> {
+    serde_json::to_value(v).map_err(|e| serde_json::Value::String(format!("encode result: {e}")))
+}
+
+fn encode_error(e: &AdapterError) -> serde_json::Value {
+    serde_json::to_value(e).unwrap_or_else(|_| serde_json::Value::String(e.to_string()))
+}
+
+fn respond<T: Serialize>(
+    result: Result<T, AdapterError>,
+) -> Result<serde_json::Value, serde_json::Value> {
+    result
+        .map_err(|e| encode_error(&e))
+        .and_then(|v| encode(&v))
 }
 
 #[cfg(test)]
@@ -755,10 +701,10 @@ mod tests {
             RuntimeKind::Podman,
             RuntimeKind::Nspawn,
         ] {
-            assert_eq!(RuntimeKind::from_str(k.as_str()), Some(k));
+            assert_eq!(RuntimeKind::parse(k.as_str()), Some(k));
         }
-        assert_eq!(RuntimeKind::from_str("qemu"), None);
-        assert_eq!(RuntimeKind::from_str(""), None);
+        assert_eq!(RuntimeKind::parse("qemu"), None);
+        assert_eq!(RuntimeKind::parse(""), None);
     }
 
     #[test]

@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn mints_once_and_is_stable() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let a = resolve_or_mint(&conn, "docker", "local", "container", "abc123").unwrap();
         let b = resolve_or_mint(&conn, "docker", "local", "container", "abc123").unwrap();
         assert_eq!(a, b, "same natural key resolves to the same id");

@@ -90,7 +90,7 @@ async fn sync_with(client: &utils::http::Client, plugin_id: &str) -> Result<()> 
     })
     .await?;
     let Some((creds, plugin)) = loaded else {
-        println!("no credentials to sync for plugin '{plugin_id}'");
+        tracing::info!("no credentials to sync for plugin '{plugin_id}'");
         return Ok(());
     };
 
@@ -128,7 +128,7 @@ async fn sync_with(client: &utils::http::Client, plugin_id: &str) -> Result<()> 
         match client.put(&url).bearer(&bearer).json(&body).send().await {
             Ok(_) => synced += 1,
             Err(e) => {
-                eprintln!("  failed {}: {}", cred.key, push_error_text(&e));
+                tracing::warn!("failed {}: {}", cred.key, push_error_text(&e));
                 failed += 1;
             }
         }
@@ -137,9 +137,9 @@ async fn sync_with(client: &utils::http::Client, plugin_id: &str) -> Result<()> 
     if failed == 0 {
         let id = plugin_id.to_owned();
         with_conn(db_path, move |conn| mark_synced(conn, &id)).await?;
-        println!("synced {synced} credential(s) to plugin '{plugin_id}'");
+        tracing::info!("synced {synced} credential(s) to plugin '{plugin_id}'");
     } else {
-        println!("synced {synced}, failed {failed} — credentials NOT marked as synced");
+        tracing::warn!("synced {synced}, failed {failed} — credentials NOT marked as synced");
     }
 
     Ok(())
@@ -167,7 +167,14 @@ fn push_error_text(e: &utils::http::HttpError) -> String {
     match e {
         utils::http::HttpError::Status { status, .. } => format!("HTTP {status}"),
         utils::http::HttpError::Redirect(_) => "redirect refused".to_owned(),
-        other => other.to_string(),
+        other @ (utils::http::HttpError::InvalidUrl(_)
+        | utils::http::HttpError::Timeout { .. }
+        | utils::http::HttpError::PinMismatch(_)
+        | utils::http::HttpError::Connect(_)
+        | utils::http::HttpError::Request(_)
+        | utils::http::HttpError::Decode(_)
+        | utils::http::HttpError::Build(_)
+        | utils::http::HttpError::ResponseTooLarge { .. }) => other.to_string(),
     }
 }
 
@@ -179,7 +186,7 @@ mod tests {
 
     #[test]
     fn set_list_delete() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set(&conn, "acme", "API_KEY", "secret-val").unwrap();
         set(&conn, "acme", "OTHER", "other-val").unwrap();
 
@@ -208,7 +215,7 @@ mod tests {
 
     #[test]
     fn synced_at_set_after_mark() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set(&conn, "p", "K", "V").unwrap();
         let before = list(&conn, "p").unwrap();
         assert!(before[0].synced_at.is_none());

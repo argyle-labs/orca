@@ -134,10 +134,10 @@ pub fn secret_restore_marker_delete(conn: &Connection, name: &str) -> Result<boo
 /// Mask an API key for display: first 8 chars + ellipsis + last 4. Short keys (≤12) are fully masked.
 #[must_use]
 pub fn mask_key(key: &str) -> String {
-    let chars: Vec<char> = key.chars().collect();
-    if chars.len() > 12 {
-        let prefix: String = chars[..8].iter().collect();
-        let suffix: String = chars[chars.len() - 4..].iter().collect();
+    let count = key.chars().count();
+    if count > 12 {
+        let prefix: String = key.chars().take(8).collect();
+        let suffix: String = key.chars().skip(count - 4).collect();
         format!("{prefix}…{suffix}")
     } else {
         "****".to_owned()
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn get_set_delete() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(get(&conn, "my.flag").unwrap().is_none());
 
         set(&conn, "my.flag", "enabled").unwrap();
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn list_prefix_filters() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set(&conn, "foo.a", "1").unwrap();
         set(&conn, "foo.b", "2").unwrap();
         set(&conn, "bar.c", "3").unwrap();
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn secret_uses_settings_prefix() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         secret_set(&conn, "ANTHROPIC_KEY", "sk-ant-test").unwrap();
         let all = list_prefix(&conn, "secrets.").unwrap();
         assert!(all.iter().any(|(k, _)| k == "secrets.ANTHROPIC_KEY"));
@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn secret_previous_and_marker_live_under_the_secret_prefix() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         secret_previous_set(&conn, "k", "old").unwrap();
         secret_restore_marker_set(&conn, "k", "m").unwrap();
         let all = list_prefix(&conn, "secrets.").unwrap();
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn legacy_and_canonical_both_work() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_legacy(&conn, "x", "42").unwrap();
         assert_eq!(get_legacy(&conn, "x").unwrap().as_deref(), Some("42"));
         assert_eq!(get(&conn, "x").unwrap().as_deref(), Some("42"));

@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn crud() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(list(&conn).unwrap().is_empty());
 
         let spec = OpenApiSpecRow {
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn get_returns_none_for_missing() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(get(&conn, "ghost").unwrap().is_none());
     }
 }

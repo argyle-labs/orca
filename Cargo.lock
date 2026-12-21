@@ -3968,6 +3968,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "orca-contract",
  "orca-derive",
+ "rustix",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -4051,6 +4052,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "getrandom 0.4.4",
+ "hex",
  "include_dir",
  "inventory",
  "libsqlite3-sys",
@@ -4705,6 +4707,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -4790,6 +4793,7 @@ dependencies = [
  "orca-workspace-hack",
  "pulldown-cmark",
  "rpassword",
+ "rustix",
  "schemars 1.2.3",
  "serde",
  "serde_json",

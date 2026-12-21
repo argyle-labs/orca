@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn set_get_delete_roundtrip() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let owner = ScheduleOwner {
             name: "nightly".into(),
             user_id: "u".into(),

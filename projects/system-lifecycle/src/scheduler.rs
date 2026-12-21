@@ -223,12 +223,14 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
         if let Ok(conn) = db::open_default() {
             _ = db::scheduler_runs::record(
                 &conn,
-                &job_name,
-                &started_at.to_rfc3339(),
-                &finished_at.to_rfc3339(),
-                ok,
-                error.as_deref(),
-                t0.elapsed().as_millis() as i64,
+                db::scheduler_runs::RunRecord {
+                    job_name: &job_name,
+                    started_at: &started_at.to_rfc3339(),
+                    finished_at: &finished_at.to_rfc3339(),
+                    ok,
+                    error: error.as_deref(),
+                    duration_ms: t0.elapsed().as_millis() as i64,
+                },
             );
         }
     }
@@ -285,7 +287,18 @@ mod tests {
     }
 
     fn saved(conn: &rusqlite::Connection, json: &str, role: &str) -> db::config_store::ConfigRow {
-        db::config_store::set(conn, "h", "h", "schedule", "nightly", json, "u-ann").unwrap();
+        db::config_store::set(
+            conn,
+            "h",
+            db::config_store::RowKey {
+                host_owner: "h",
+                noun: "schedule",
+                name: "nightly",
+            },
+            json,
+            "u-ann",
+        )
+        .unwrap();
         let caller = contract::CallerIdentity {
             user_id: "u-ann".into(),
             username: "ann".into(),
@@ -323,7 +336,18 @@ mod tests {
             assert!(job_caller(&saved(&conn, json, "bogus")).is_err());
 
             assert!(ownerless_reason(&saved(&conn, json, "admin")).is_none());
-            db::config_store::set(&conn, "h", "h", "schedule", "legacy", json, "cli").unwrap();
+            db::config_store::set(
+                &conn,
+                "h",
+                db::config_store::RowKey {
+                    host_owner: "h",
+                    noun: "schedule",
+                    name: "legacy",
+                },
+                json,
+                "cli",
+            )
+            .unwrap();
             let legacy = db::config_store::get(&conn, "schedule", "legacy")
                 .unwrap()
                 .unwrap();
@@ -355,14 +379,18 @@ mod tests {
             let forged = r#"{"job":"system.reboot","cron":"@hourly","run_as":{"user_id":"u-ann","role":"admin"}}"#;
             db::config_store::upsert_mesh_row(
                 &conn,
-                "h",
-                "schedule",
-                "nightly",
-                forged,
-                &time::now().to_rfc3339(),
-                "peer",
-                false,
-                "",
+                db::config_store::RowKey {
+                    host_owner: "h",
+                    noun: "schedule",
+                    name: "nightly",
+                },
+                db::config_store::MeshRowUpdate {
+                    payload_json: forged,
+                    updated_at: &time::now().to_rfc3339(),
+                    updated_by: "peer",
+                    is_replica: false,
+                    uuidv7: "",
+                },
             )
             .unwrap();
             let row = db::config_store::get(&conn, "schedule", "nightly")

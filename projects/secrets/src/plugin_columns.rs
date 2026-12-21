@@ -133,7 +133,7 @@ mod tests {
     }
 
     fn seeded() -> Connection {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         db::plugin_tables::apply_decl(&conn, "acme", &decl()).unwrap();
         conn.execute_batch(
             "INSERT INTO plug__acme__endpoints (name, token) VALUES \

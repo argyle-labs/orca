@@ -3012,7 +3012,7 @@ mod tests {
 
     #[test]
     fn uninstall_purge_touches_only_that_exact_id() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         secrets::upsert(&conn, "shared.token", "inline", "", None).unwrap();
         for holder in ["foo", "foo_bar", "foox"] {
             secrets::grant(&conn, holder, "shared.token", "admin").unwrap();
@@ -3042,7 +3042,7 @@ mod tests {
 
     #[test]
     fn uninstall_purge_rolls_back_as_a_unit() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         secrets::upsert(&conn, "shared.token", "inline", "", None).unwrap();
         secrets::grant(&conn, "foo", "shared.token", "admin").unwrap();
         conn.execute_batch(
@@ -3765,10 +3765,12 @@ mod tests {
                 let conn = db::open_default().expect("open pinned orca.db");
                 db::mesh::peerdb::upsert_peer(
                     &conn,
-                    &peer_id,
-                    "member-host",
-                    "10.0.0.11",
-                    9443,
+                    db::mesh::peerdb::PeerEndpoint {
+                        peer_id: &peer_id,
+                        hostname: "member-host",
+                        addr: "10.0.0.11",
+                        port: 9443,
+                    },
                     None,
                     "",
                 )

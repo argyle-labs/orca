@@ -2608,9 +2608,11 @@ async fn storage_quota_config_upsert(
         db::config_store::set(
             conn,
             &local,
-            &local,
-            CONFIG_NOUN,
-            &token,
+            db::config_store::RowKey {
+                host_owner: &local,
+                noun: CONFIG_NOUN,
+                name: &token,
+            },
             &json,
             &updated_by,
         )?;
@@ -5053,8 +5055,18 @@ mod tests {
             identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
                 .unwrap();
             let local = system::host_identity::machine_id().to_owned();
-            db::config_store::set(&conn, &local, &local, CONFIG_NOUN, "class:x", "{}", "u-bob")
-                .unwrap();
+            db::config_store::set(
+                &conn,
+                &local,
+                db::config_store::RowKey {
+                    host_owner: &local,
+                    noun: CONFIG_NOUN,
+                    name: "class:x",
+                },
+                "{}",
+                "u-bob",
+            )
+            .unwrap();
             let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(Config {
                 anthropic_api_key: None,
                 lmstudio_url: String::new(),

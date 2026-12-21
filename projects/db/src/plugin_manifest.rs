@@ -1,20 +1,16 @@
-//! Plugin manifest (`orca-plugin.toml`) — canonical source of transport, surface,
-//! and per-plugin metadata. The host reads this on disk (path stored in
-//! `plugins.manifest_path`) every time it needs to dial a plugin instead of
-//! caching transport in DB columns.
-//!
-//! Lives in `db` so both `plugins/runtime/install` (registration time) and the
-//! dial-time consumers (`mcp::client`, `db::plugin_creds::sync`) can share one
-//! parser without crossing crate-graph constraints. The SDK ships its own
-//! strict v0 [`sdk::manifest::Manifest`]; reconciling the two is the next wave
-//! after this column-removal pass.
-#![allow(clippy::disallowed_types)] // nav_links is plugin-defined free-form JSON
-
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::PluginSearchTool;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct NavLink {
+    pub href: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
@@ -33,7 +29,7 @@ pub struct PluginSection {
     #[serde(default)]
     pub commands: HashMap<String, String>,
     #[serde(default)]
-    pub nav_links: Vec<serde_json::Value>,
+    pub nav_links: Vec<NavLink>,
     #[serde(default)]
     pub search_tools: Vec<PluginSearchTool>,
     #[serde(default)]

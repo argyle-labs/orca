@@ -707,10 +707,12 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
                 &conn,
-                &utils::id::new(),
-                "peer-host",
-                "127.0.0.1",
-                1,
+                pdb::PeerEndpoint {
+                    peer_id: &utils::id::new(),
+                    hostname: "peer-host",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
                 Some("fp-1"),
                 "",
             )
@@ -735,13 +737,26 @@ mod tests {
             let own = system::host_identity::machine_id().to_owned();
             let departed = utils::id::new();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &own, "me", "127.0.0.1", 1, Some("fp-self"), "").unwrap();
             pdb::upsert_peer(
                 &conn,
-                &departed,
-                "gone",
-                "127.0.0.1",
-                1,
+                pdb::PeerEndpoint {
+                    peer_id: &own,
+                    hostname: "me",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-self"),
+                "",
+            )
+            .unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &departed,
+                    hostname: "gone",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
                 Some("fp-gone"),
                 "",
             )
@@ -766,7 +781,18 @@ mod tests {
             system::host_identity::init(dir.path()).unwrap();
             let own = system::host_identity::machine_id().to_owned();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &own, "me", "127.0.0.1", 1, Some("fp-self"), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &own,
+                    hostname: "me",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-self"),
+                "",
+            )
+            .unwrap();
             drop(conn);
             let err = refresh_via_peer_bootstrap(test_policy()).await.unwrap_err();
             assert!(
@@ -788,10 +814,12 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
                 &conn,
-                &utils::id::new(),
-                "peer-host",
-                "127.0.0.1",
-                1,
+                pdb::PeerEndpoint {
+                    peer_id: &utils::id::new(),
+                    hostname: "peer-host",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
                 Some("boot-fp-1"),
                 "",
             )
@@ -825,10 +853,12 @@ mod tests {
             let peer_id = utils::id::new();
             pdb::upsert_peer(
                 &conn,
-                &peer_id,
-                "peer-host",
-                "127.0.0.1",
-                1,
+                pdb::PeerEndpoint {
+                    peer_id: &peer_id,
+                    hostname: "peer-host",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
                 Some("fp-1"),
                 "",
             )
@@ -911,10 +941,12 @@ mod tests {
             let peer_id = utils::id::new();
             pdb::upsert_peer(
                 &conn,
-                &peer_id,
-                "peer-host",
-                "127.0.0.1",
-                1,
+                pdb::PeerEndpoint {
+                    peer_id: &peer_id,
+                    hostname: "peer-host",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
                 Some("boot-fp-1"),
                 "",
             )
@@ -1212,10 +1244,12 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
                 &conn,
-                &utils::id::new(),
-                "stall",
-                "127.0.0.1",
-                port,
+                pdb::PeerEndpoint {
+                    peer_id: &utils::id::new(),
+                    hostname: "stall",
+                    addr: "127.0.0.1",
+                    port,
+                },
                 Some("fp"),
                 "",
             )
@@ -1275,8 +1309,30 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
             let signer = utils::id::new();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &signer, "signer", "127.0.0.1", port, Some(&fp), "").unwrap();
-            pdb::upsert_peer(&conn, &own, "me", "127.0.0.1", port, Some(&fp), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &signer,
+                    hostname: "signer",
+                    addr: "127.0.0.1",
+                    port,
+                },
+                Some(&fp),
+                "",
+            )
+            .unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &own,
+                    hostname: "me",
+                    addr: "127.0.0.1",
+                    port,
+                },
+                Some(&fp),
+                "",
+            )
+            .unwrap();
             conn.execute(
                 "UPDATE mesh_peers SET last_seen_at = last_seen_at + 100 WHERE peer_id = ?",
                 [&own],

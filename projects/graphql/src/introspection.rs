@@ -303,17 +303,20 @@ mod tests {
         assert_eq!(info.inputs.len(), 1);
         assert_eq!(info.enums.len(), 1);
 
-        let user_q = info.queries.iter().find(|o| o.name == "user").unwrap();
-        assert_eq!(user_q.description.as_deref(), Some("Look up a user by id."));
-        assert_eq!(user_q.returns, "User");
-        assert_eq!(user_q.args.len(), 1);
-        assert_eq!(user_q.args[0].name, "id");
-        assert_eq!(user_q.args[0].type_name, "ID");
-        assert!(user_q.args[0].required);
+        let single_user = info.queries.iter().find(|o| o.name == "user").unwrap();
+        assert_eq!(
+            single_user.description.as_deref(),
+            Some("Look up a user by id.")
+        );
+        assert_eq!(single_user.returns, "User");
+        assert_eq!(single_user.args.len(), 1);
+        assert_eq!(single_user.args[0].name, "id");
+        assert_eq!(single_user.args[0].type_name, "ID");
+        assert!(single_user.args[0].required);
 
-        let users_q = info.queries.iter().find(|o| o.name == "users").unwrap();
+        let user_list = info.queries.iter().find(|o| o.name == "users").unwrap();
         // NonNull list of NonNull strings: outer type renders as "[User]" (NonNull peels into list).
-        assert_eq!(users_q.returns, "[User]");
+        assert_eq!(user_list.returns, "[User]");
 
         let mutation = &info.mutations[0];
         assert!(mutation.deprecated);

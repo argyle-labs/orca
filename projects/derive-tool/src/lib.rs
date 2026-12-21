@@ -398,18 +398,17 @@ fn expand_to_tokens(attr: ToolAttr, item: ItemFn) -> TokenStream2 {
 
 fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
     let crate_path = &attr.crate_path;
-    if item.sig.asyncness.is_none() {
-        return Err(syn::Error::new_spanned(
-            item.sig.fn_token,
-            "`#[orca_tool]` requires `async fn`",
-        ));
-    }
     if let Some(doc) = item.attrs.iter().find(|a| is_doc_comment(a)) {
         return Err(syn::Error::new_spanned(
             doc,
             "doc comments are not descriptions; use `#[orca_tool(..., description = \"...\")]`",
         ));
     }
+    let await_suffix = if item.sig.asyncness.is_some() {
+        quote! { .await }
+    } else {
+        quote! {}
+    };
     let fn_ident = item.sig.ident.clone();
     let fn_name_str = fn_ident.to_string();
     let zst_ident = Ident::new(&snake_to_pascal(&fn_name_str), fn_ident.span());
@@ -680,7 +679,7 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
             ) -> #crate_path::anyhow::Result<#output_ty> {
                 #local_only_reject_stanza
                 #peer_dispatch_stanza
-                #fn_ident(#args_forward, #ctx_param_name).await
+                #fn_ident(#args_forward, #ctx_param_name)#await_suffix
             }
         }
 

@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn insecure_member_holds_and_resolves_its_own_plugins_secrets() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         join_with_tier(&conn, false);
         install_plugin(&conn, "opnsense");
         upsert(&conn, "opnsense.opnsense.api_key", "inline", "", None).unwrap();
@@ -600,7 +600,7 @@ mod tests {
 
     #[test]
     fn insecure_member_refuses_secrets_that_are_not_its_own() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         join_with_tier(&conn, false);
         install_plugin(&conn, "opnsense");
         for name in [
@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn insecure_member_refuses_disabled_and_reserved_plugin_namespaces() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         join_with_tier(&conn, false);
         install_plugin(&conn, "opnsense");
         conn.execute("UPDATE plugins SET enabled = 0 WHERE id = 'opnsense'", [])
@@ -638,7 +638,7 @@ mod tests {
 
     #[test]
     fn a_member_that_left_the_mesh_is_not_gated() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         join_with_tier(&conn, false);
         db::mesh::wipe_mesh_membership(&conn).unwrap();
         upsert(&conn, "orca.github_token", "inline", "", None).unwrap();
@@ -647,7 +647,7 @@ mod tests {
 
     #[test]
     fn secure_member_holds_other_members_secrets() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         join_with_tier(&conn, true);
         upsert(&conn, "proxmox.delta.api_token", "inline", "", None).unwrap();
         write_inline_value(&conn, "proxmox.delta.api_token", "t").unwrap();
@@ -661,7 +661,7 @@ mod tests {
 
     #[test]
     fn restore_applies_previous_once_then_fails() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
         write_inline_value(&conn, "app.pw", "one").unwrap();
         put_inline_value(&conn, "app.pw", "two").unwrap();
@@ -691,7 +691,7 @@ mod tests {
 
     #[test]
     fn upsert_clears_the_previous_value() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
         write_inline_value(&conn, "app.pw", "one").unwrap();
         put_inline_value(&conn, "app.pw", "two").unwrap();
@@ -706,7 +706,7 @@ mod tests {
 
     #[test]
     fn writes_are_refused_on_a_non_secure_mesh_member() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
         write_inline_value(&conn, "app.pw", "one").unwrap();
         put_inline_value(&conn, "app.pw", "two").unwrap();
@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn external_restore_is_armed_once_by_put_and_cleared_by_upsert_and_delete() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "ext", "fake-959", "fake://a", None).unwrap();
         let rec = get(&conn, "ext").unwrap().unwrap();
         assert!(ensure_external_restore_armed(&conn, &rec, "e1").is_err());
@@ -757,7 +757,7 @@ mod tests {
 
     #[test]
     fn upsert_rejects_names_outside_the_allowed_charset() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         for bad in ["x#restore", "x#previous", "", "a b", "a/b", "a:b"] {
             assert!(upsert(&conn, bad, "inline", "", None).is_err(), "{bad:?}");
         }
@@ -768,7 +768,7 @@ mod tests {
 
     #[test]
     fn restore_without_a_previous_value_errors() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "fresh", "inline", "", None).unwrap();
         put_inline_value(&conn, "fresh", "first").unwrap();
         let err = restore_inline_value(&conn, "fresh").unwrap_err();
@@ -777,7 +777,7 @@ mod tests {
 
     #[test]
     fn checked_grant_allows_holder_read_until_revoked() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "gitea.api.token", "inline", "", None).unwrap();
         write_inline_value(&conn, "gitea.api.token", "tok").unwrap();
         let holder = Principal::Plugin("mylar".into());
@@ -812,7 +812,7 @@ mod tests {
     #[test]
     fn get_resolves_external_backend_for_granted_holder() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(
             &conn,
             "pve.token",
@@ -846,7 +846,7 @@ mod tests {
     #[test]
     fn get_errors_for_unregistered_or_failing_backend() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "a.tok", "absent-959", "x://y", None).unwrap();
         upsert(&conn, "b.tok", "fake-959", "fake://other", None).unwrap();
         for name in ["a.tok", "b.tok"] {
@@ -859,7 +859,7 @@ mod tests {
     #[tokio::test]
     async fn get_resolves_from_inside_a_runtime() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(
             &conn,
             "c.tok",
@@ -878,7 +878,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn get_resolves_from_inside_a_multi_thread_runtime() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(
             &conn,
             "d.tok",
@@ -895,7 +895,7 @@ mod tests {
     }
 
     static ONE_CONN: std::sync::LazyLock<std::sync::Mutex<Connection>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(test_conn()));
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(test_conn().unwrap()));
 
     struct CallsBackIntoDb;
 
@@ -939,7 +939,7 @@ mod tests {
 
     #[test]
     fn deleting_a_secret_drops_its_grants() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "anthropic_api_key", "inline", "", None).unwrap();
         assert!(grant_checked(&conn, "mylar", "anthropic_api_key", "a").unwrap());
         assert!(delete(&conn, "anthropic_api_key").unwrap());
@@ -949,7 +949,7 @@ mod tests {
 
     #[test]
     fn checked_grant_refuses_missing_redundant_and_invalid() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "gitea.api.token", "inline", "", None).unwrap();
         assert!(grant_checked(&conn, "mylar", "nope.token", "a").is_err());
         assert!(grant_checked(&conn, "gitea", "gitea.api.token", "a").is_err());
@@ -963,7 +963,7 @@ mod tests {
 
     #[test]
     fn upsert_and_get_round_trip() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(get(&conn, "github_token").unwrap().is_none());
 
         let created = upsert(
@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn list_returns_sorted() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "zeta", "inline", "", None).unwrap();
         upsert(&conn, "alpha", "inline", "", None).unwrap();
         upsert(&conn, "mike", "inline", "", None).unwrap();
@@ -1000,7 +1000,7 @@ mod tests {
 
     #[test]
     fn delete_removes_inline_value_too() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "k", "inline", "", None).unwrap();
         write_inline_value(&conn, "k", "v").unwrap();
         assert_eq!(read_inline_value(&conn, "k").unwrap().as_deref(), Some("v"));
@@ -1013,7 +1013,7 @@ mod tests {
 
     #[test]
     fn list_provider_instances_groups_by_instance() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, "proxmox.delta.api_url", "inline", "", None).unwrap();
         write_inline_value(&conn, "proxmox.delta.api_url", "https://delta:8006").unwrap();
         upsert(&conn, "proxmox.delta.api_token", "inline", "", None).unwrap();
@@ -1041,7 +1041,7 @@ mod tests {
 
     #[test]
     fn list_provider_instances_skips_flat_legacy_keys() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         // `github_token` (no dots) must not be misread as a github instance.
         upsert(&conn, "github_token", "inline", "", None).unwrap();
         write_inline_value(&conn, "github_token", "tok").unwrap();
@@ -1055,7 +1055,7 @@ mod tests {
 
     #[test]
     fn delete_missing_returns_false() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(!delete(&conn, "nope").unwrap());
     }
 
@@ -1082,7 +1082,7 @@ mod tests {
 
     #[test]
     fn plugin_reads_own_namespace() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         seed(&conn, "s3.main.key", "v");
         let r = exec_secret_op(&conn, &plugin("s3"), &get_op("s3.main.key")).unwrap();
         assert_eq!(r.value.as_deref(), Some("v"));
@@ -1090,7 +1090,7 @@ mod tests {
 
     #[test]
     fn plugin_reads_granted_ref() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         seed(&conn, "gitea.token", "t");
         assert!(grant(&conn, "zot", "gitea.token", "operator").unwrap());
         let r = exec_secret_op(&conn, &plugin("zot"), &get_op("gitea.token")).unwrap();
@@ -1103,7 +1103,7 @@ mod tests {
 
     #[test]
     fn plugin_denied_other_plugins_secret() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         seed(&conn, "gitea.token", "t");
         assert!(denied(exec_secret_op(
             &conn,
@@ -1114,7 +1114,7 @@ mod tests {
 
     #[test]
     fn lookalike_prefix_denied() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         seed(&conn, "s3x.main.key", "v");
         assert!(denied(exec_secret_op(
             &conn,
@@ -1125,7 +1125,7 @@ mod tests {
 
     #[test]
     fn revoke_removes_access() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         seed(&conn, "gitea.token", "t");
         grant(&conn, "zot", "gitea.token", "operator").unwrap();
         assert!(revoke(&conn, "zot", "gitea.token").unwrap());
@@ -1139,7 +1139,7 @@ mod tests {
 
     #[test]
     fn core_principal_unrestricted() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         seed(&conn, "gitea.token", "t");
         let r = exec_secret_op(&conn, &Principal::Core, &get_op("gitea.token")).unwrap();
         assert_eq!(r.value.as_deref(), Some("t"));
@@ -1154,7 +1154,7 @@ mod tests {
 
     #[test]
     fn invalid_principal_denied() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         seed(&conn, "gitea.home.token", "t");
         seed(&conn, ".x", "t");
         for p in ["", "gitea.home", "Gitea", "gitea.", ".", "g\u{e9}"] {
@@ -1170,7 +1170,7 @@ mod tests {
 
     #[test]
     fn grant_does_not_permit_writes_or_exists_leak_beyond_grant() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         seed(&conn, "gitea.token", "t");
         grant(&conn, "zot", "gitea.token", "operator").unwrap();
         let set = plugin_abi::SecretOp::Set {

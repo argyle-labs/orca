@@ -250,8 +250,18 @@ mod tests {
             let peer = utils::id::new();
             {
                 let conn = db::open_default().unwrap();
-                db::mesh::peerdb::upsert_peer(&conn, &peer, "p", "10.0.0.12", 9443, None, "")
-                    .unwrap();
+                db::mesh::peerdb::upsert_peer(
+                    &conn,
+                    db::mesh::peerdb::PeerEndpoint {
+                        peer_id: &peer,
+                        hostname: "p",
+                        addr: "10.0.0.12",
+                        port: 9443,
+                    },
+                    None,
+                    "",
+                )
+                .unwrap();
             }
             for id in [&unit, &member, &peer] {
                 require_known_unit(id, Some(&member)).unwrap();

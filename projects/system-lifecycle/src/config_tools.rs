@@ -266,7 +266,15 @@ async fn config_set(
         "config server/csp can only be set on the local host"
     );
     let created = db::config_store::set(
-        &conn, &local, &owner, &args.noun, &args.name, &args.json, updated_by,
+        &conn,
+        &local,
+        db::config_store::RowKey {
+            host_owner: &owner,
+            noun: &args.noun,
+            name: &args.name,
+        },
+        &args.json,
+        updated_by,
     )?;
     if args.noun == "schedule"
         && let Some(caller) = verified
@@ -300,8 +308,16 @@ async fn config_delete(
     let local = native_support::local_system(&conn);
     let owner = args.host.unwrap_or_else(|| local.clone());
     let deleted_by = ctx.verified_caller().map_or("cli", |c| c.user_id.as_str());
-    let removed =
-        db::config_store::delete(&conn, &local, &owner, &args.noun, &args.name, deleted_by)?;
+    let removed = db::config_store::delete(
+        &conn,
+        &local,
+        db::config_store::RowKey {
+            host_owner: &owner,
+            noun: &args.noun,
+            name: &args.name,
+        },
+        deleted_by,
+    )?;
     if removed && args.noun == "schedule" {
         db::schedule_owners::delete(&conn, &args.name)?;
     }
@@ -374,9 +390,11 @@ mod tests {
             db::config_store::set(
                 &conn,
                 "h",
-                "h",
-                "server",
-                "csp",
+                db::config_store::RowKey {
+                    host_owner: "h",
+                    noun: "server",
+                    name: "csp",
+                },
                 r#"{"img-src":["https://img.example"]}"#,
                 "test",
             )
@@ -567,9 +585,11 @@ mod tests {
             db::config_store::set(
                 &conn,
                 "h",
-                "h",
-                "service",
-                "plex",
+                db::config_store::RowKey {
+                    host_owner: "h",
+                    noun: "service",
+                    name: "plex",
+                },
                 r#"{"url":"http://plex","apiKey":"hunter2","auth":{"password":"pw"}}"#,
                 "test",
             )

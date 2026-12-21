@@ -1120,10 +1120,12 @@ mod tests {
             let node_12 = utils::id::new();
             db::mesh::peerdb::upsert_peer(
                 conn,
-                &node_12,
-                "node-12",
-                "node-12.example",
-                8099,
+                db::mesh::peerdb::PeerEndpoint {
+                    peer_id: &node_12,
+                    hostname: "node-12",
+                    addr: "node-12.example",
+                    port: 8099,
+                },
                 None,
                 "",
             )

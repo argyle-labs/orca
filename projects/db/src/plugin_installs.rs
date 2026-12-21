@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn upsert_get_list_delete() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
 
         upsert(&conn, LOCAL_SYSTEM, "dockge", "latest", None).unwrap();
         upsert(
@@ -198,14 +198,14 @@ mod tests {
 
     #[test]
     fn rejects_invalid_channel() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let err = upsert(&conn, LOCAL_SYSTEM, "dockge", "stable", None).unwrap_err();
         assert!(err.to_string().contains("channel"));
     }
 
     #[test]
     fn locked_requires_version() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let err = upsert(&conn, LOCAL_SYSTEM, "dockge", "locked", None).unwrap_err();
         assert!(err.to_string().contains("locked_version"));
     }

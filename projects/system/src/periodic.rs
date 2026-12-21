@@ -122,7 +122,17 @@ fn record_run(
     duration_ms: i64,
 ) -> anyhow::Result<()> {
     db::pool::with_pooled_or_open(|conn| {
-        db::scheduler_runs::record(conn, name, started_at, finished_at, ok, error, duration_ms)
+        db::scheduler_runs::record(
+            conn,
+            db::scheduler_runs::RunRecord {
+                job_name: name,
+                started_at,
+                finished_at,
+                ok,
+                error,
+                duration_ms,
+            },
+        )
     })?;
     Ok(())
 }

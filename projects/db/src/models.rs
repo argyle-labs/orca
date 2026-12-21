@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn model_crud() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         assert!(list(&conn).unwrap().is_empty());
 
         insert(&mut conn, &row("a", false)).unwrap();

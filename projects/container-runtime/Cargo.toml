@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 contract = { workspace = true }
 derive = { workspace = true }
+rustix = { workspace = true, features = ["system"] }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

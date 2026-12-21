@@ -100,7 +100,7 @@ pub fn list_peer_summaries(conn: &Connection) -> Result<Vec<PeerSummary>> {
                 // Derived from the peer's primary route below (peer_addr is no
                 // longer a `mesh_peers` column).
                 addr: String::new(),
-                port: r.get::<_, i64>(2)? as u16,
+                port: u16::try_from(r.get::<_, i64>(2)?).unwrap_or_default(),
                 last_seen_at: r.get::<_, i64>(3)?,
                 status,
                 routes: Routes::new(),

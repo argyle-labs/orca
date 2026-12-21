@@ -198,9 +198,11 @@ async fn system_power_config_upsert(
         db::config_store::set(
             conn,
             &local,
-            &local,
-            CONFIG_NOUN,
-            &token,
+            db::config_store::RowKey {
+                host_owner: &local,
+                noun: CONFIG_NOUN,
+                name: &token,
+            },
             &json,
             &updated_by,
         )

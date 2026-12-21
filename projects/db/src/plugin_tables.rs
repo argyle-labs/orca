@@ -540,6 +540,46 @@ mod tests {
         assert_eq!(n, 1);
     }
 
+    fn is_ident(c: char) -> bool {
+        c.is_ascii_alphanumeric() || c == '_'
+    }
+
+    fn mentions(body: &str, needle: &str) -> bool {
+        body.match_indices(needle).any(|(i, _)| {
+            let before = body.get(..i).and_then(|s| s.chars().next_back());
+            let after = body.get(i + needle.len()..).and_then(|s| s.chars().next());
+            !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+        })
+    }
+
+    fn rust_sources(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut stack = vec![root.to_path_buf()];
+        let mut files = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for path in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()) {
+                let skipped = path
+                    .file_name()
+                    .is_some_and(|n| n == "target" || n == "node_modules" || n == ".git");
+                if path.is_dir() && !skipped {
+                    stack.push(path);
+                } else if !path.is_dir() && path.extension().is_some_and(|x| x == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+
+    fn non_test_body(src: &str) -> String {
+        src.rfind("#[cfg(test)]\nmod tests")
+            .and_then(|i| src.get(..i))
+            .unwrap_or(src)
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     #[test]
     fn plugin_table_entry_points_are_bound_to_a_principal() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -549,49 +589,20 @@ mod tests {
             ("system-plugins/src/plugin_manager.rs", "apply_decl"),
         ];
         let needles = ["exec_db_op", "exec_db_op_pooled", "apply_decl"];
-        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let mentions = |body: &str, n: &str| {
-            body.match_indices(n).any(|(i, _)| {
-                !body[..i].chars().next_back().is_some_and(is_ident)
-                    && !body[i + n.len()..].chars().next().is_some_and(is_ident)
-            })
-        };
-        let mut stack = vec![root.clone()];
         let mut bad = Vec::new();
-        while let Some(dir) = stack.pop() {
-            for e in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = e.path();
-                let name = e.file_name();
-                if path.is_dir() {
-                    if name != "target" && name != "node_modules" && name != ".git" {
-                        stack.push(path);
-                    }
-                    continue;
-                }
-                if path.extension().is_none_or(|x| x != "rs") {
-                    continue;
-                }
-                let rel = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if rel.contains("/tests/") || rel == "db/src/plugin_tables.rs" {
-                    continue;
-                }
-                let src = std::fs::read_to_string(&path).unwrap();
-                let body = src
-                    .rfind("#[cfg(test)]\nmod tests")
-                    .map_or(src.as_str(), |i| &src[..i]);
-                let body: String = body
-                    .lines()
-                    .filter(|l| !l.trim_start().starts_with("//"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                for n in needles {
-                    if mentions(&body, n) && !allowed.contains(&(rel.as_str(), n)) {
-                        bad.push(format!("{rel}: {n}"));
-                    }
+        for path in rust_sources(&root) {
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.contains("/tests/") || rel == "db/src/plugin_tables.rs" {
+                continue;
+            }
+            let body = non_test_body(&std::fs::read_to_string(&path).unwrap());
+            for n in needles {
+                if mentions(&body, n) && !allowed.contains(&(rel.as_str(), n)) {
+                    bad.push(format!("{rel}: {n}"));
                 }
             }
         }
@@ -720,8 +731,10 @@ fn ensure_table_for_row(
         let pk = if row.contains_key("name") {
             "name"
         } else {
-            // Non-empty: write_row bails on an empty row before calling this.
-            row.keys().next().expect("non-empty row").as_str()
+            let Some(first) = row.keys().next() else {
+                bail!("cannot create `{physical}` from an empty row");
+            };
+            first.as_str()
         };
         let mut defs = Vec::with_capacity(row.len());
         for (k, v) in row {
@@ -818,7 +831,7 @@ fn write_row(
     }
     Ok(DbReply {
         rows: Vec::new(),
-        affected: n as u64,
+        affected: u64::try_from(n)?,
     })
 }
 
@@ -865,7 +878,7 @@ fn update_row(
     }
     Ok(DbReply {
         rows: Vec::new(),
-        affected: n as u64,
+        affected: u64::try_from(n)?,
     })
 }
 
@@ -896,41 +909,13 @@ fn table_pk_col(conn: &Connection, physical: &str) -> Option<String> {
 
 pub fn exec_db_op(conn: &Connection, op: &DbOp) -> Result<DbReply> {
     match op {
-        DbOp::List { namespace, table } => {
-            let physical = resolve_op_table(namespace, table)?;
-            // Core owns every table and materializes it on first write. Reading a
-            // table that has never been written yet yields [], consistent with the
-            // write-side auto-materialize.
-            if existing_columns(conn, &physical)?.is_empty() {
-                return Ok(DbReply {
-                    rows: Vec::new(),
-                    affected: 0,
-                });
-            }
-            let mut stmt = conn.prepare(&format!("SELECT * FROM \"{physical}\""))?;
-            let rows = collect_rows(&mut stmt, [])?;
-            Ok(DbReply { rows, affected: 0 })
-        }
+        DbOp::List { namespace, table } => list_rows(conn, namespace, table),
         DbOp::Get {
             namespace,
             table,
             key_col,
             key,
-        } => {
-            let physical = resolve_op_table(namespace, table)?;
-            validate_ident("column", key_col)?;
-            if existing_columns(conn, &physical)?.is_empty() {
-                return Ok(DbReply {
-                    rows: Vec::new(),
-                    affected: 0,
-                });
-            }
-            let mut stmt = conn.prepare(&format!(
-                "SELECT * FROM \"{physical}\" WHERE \"{key_col}\" = ?1"
-            ))?;
-            let rows = collect_rows(&mut stmt, rusqlite::params![key])?;
-            Ok(DbReply { rows, affected: 0 })
-        }
+        } => get_rows(conn, &resolve_op_table(namespace, table)?, key_col, key),
         DbOp::Insert {
             namespace,
             table,
@@ -952,42 +937,59 @@ pub fn exec_db_op(conn: &Connection, op: &DbOp) -> Result<DbReply> {
             table,
             key_col,
             key,
-        } => {
-            let physical = resolve_op_table(namespace, table)?;
-            validate_ident("column", key_col)?;
-            let n = conn.execute(
-                &format!("DELETE FROM \"{physical}\" WHERE \"{key_col}\" = ?1"),
-                rusqlite::params![key],
-            )?;
-            // Command-log the deletion for replicated endpoint tables so it
-            // propagates and cannot be resurrected by a peer (see replication_ops).
-            if n > 0
-                && crate::replicate::is_registered(&physical)
-                && let Err(e) = crate::replication_ops::note_delete(
-                    conn,
-                    &physical,
-                    key_col,
-                    key,
-                    utils::time::now_millis_since_epoch(),
-                )
-            {
-                tracing::warn!("[replication_ops] note_delete {physical} failed: {e}");
-            }
-            // Origin delete on a replicated table — invalidate the content-root
-            // memo + wake push-on-write for the entity itself. `note_delete`
-            // above only propagates the tombstone via the `replication_ops`
-            // entity; the endpoint's own root would otherwise stay stale.
-            if n > 0
-                && let Some(entity) = crate::replicate::registered_entity(&physical)
-            {
-                crate::replicate::notify_write(entity);
-            }
-            Ok(DbReply {
-                rows: Vec::new(),
-                affected: n as u64,
-            })
-        }
+        } => delete_row(conn, &resolve_op_table(namespace, table)?, key_col, key),
     }
+}
+
+fn list_rows(conn: &Connection, namespace: &str, table: &str) -> Result<DbReply> {
+    let physical = resolve_op_table(namespace, table)?;
+    if existing_columns(conn, &physical)?.is_empty() {
+        return Ok(DbReply::default());
+    }
+    let mut stmt = conn.prepare(&format!("SELECT * FROM \"{physical}\""))?;
+    let rows = collect_rows(&mut stmt, [])?;
+    Ok(DbReply { rows, affected: 0 })
+}
+
+fn get_rows(conn: &Connection, physical: &str, key_col: &str, key: &str) -> Result<DbReply> {
+    validate_ident("column", key_col)?;
+    if existing_columns(conn, physical)?.is_empty() {
+        return Ok(DbReply::default());
+    }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT * FROM \"{physical}\" WHERE \"{key_col}\" = ?1"
+    ))?;
+    let rows = collect_rows(&mut stmt, rusqlite::params![key])?;
+    Ok(DbReply { rows, affected: 0 })
+}
+
+fn delete_row(conn: &Connection, physical: &str, key_col: &str, key: &str) -> Result<DbReply> {
+    validate_ident("column", key_col)?;
+    let n = conn.execute(
+        &format!("DELETE FROM \"{physical}\" WHERE \"{key_col}\" = ?1"),
+        rusqlite::params![key],
+    )?;
+    if n > 0
+        && crate::replicate::is_registered(physical)
+        && let Err(e) = crate::replication_ops::note_delete(
+            conn,
+            physical,
+            key_col,
+            key,
+            utils::time::now_millis_since_epoch(),
+        )
+    {
+        tracing::warn!("[replication_ops] note_delete {physical} failed: {e}");
+    }
+    if n > 0
+        && let Some(entity) = crate::replicate::registered_entity(physical)
+    {
+        crate::replicate::notify_write(entity);
+    }
+    Ok(DbReply {
+        rows: Vec::new(),
+        affected: u64::try_from(n)?,
+    })
 }
 
 pub fn exec_db_op_pooled(op: &DbOp) -> Result<DbReply> {
@@ -1320,110 +1322,90 @@ mod exec_db_op_tests {
         assert_eq!(g.affected, 0);
     }
 
+    const ROUNDTRIP_TABLE: &str = "proxmox_endpoints";
+
+    fn insert_endpoint(conn: &Connection, name: &str, url: &str, insecure: bool) -> DbReply {
+        exec_db_op(
+            conn,
+            &DbOp::Insert {
+                namespace: String::new(),
+                table: ROUNDTRIP_TABLE.into(),
+                row: row(name, url, insecure),
+            },
+        )
+        .unwrap()
+    }
+
+    fn get_endpoint(conn: &Connection, name: &str) -> DbReply {
+        exec_db_op(
+            conn,
+            &DbOp::Get {
+                namespace: String::new(),
+                table: ROUNDTRIP_TABLE.into(),
+                key_col: "name".into(),
+                key: name.into(),
+            },
+        )
+        .unwrap()
+    }
+
+    fn list_endpoints(conn: &Connection) -> DbReply {
+        exec_db_op(
+            conn,
+            &DbOp::List {
+                namespace: String::new(),
+                table: ROUNDTRIP_TABLE.into(),
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn insert_get_list_update_delete_roundtrip() {
         let conn = setup();
-        let ns = String::new();
-        let table = "proxmox_endpoints".to_owned();
 
-        // Insert
-        let r = exec_db_op(
-            &conn,
-            &DbOp::Insert {
-                namespace: ns.clone(),
-                table: table.clone(),
-                row: row("host-c", "https://10.0.0.7:8006", true),
-            },
-        )
-        .unwrap();
-        assert_eq!(r.affected, 1);
+        let inserted = insert_endpoint(&conn, "host-c", "https://10.0.0.7:8006", true);
+        assert_eq!(inserted.affected, 1);
 
-        // Get → one row, values round-trip (bool stored as int comes back Int)
-        let g = exec_db_op(
-            &conn,
-            &DbOp::Get {
-                namespace: ns.clone(),
-                table: table.clone(),
-                key_col: "name".into(),
-                key: "host-c".into(),
-            },
-        )
-        .unwrap();
-        assert_eq!(g.rows.len(), 1);
+        let fetched = get_endpoint(&conn, "host-c");
+        assert_eq!(fetched.rows.len(), 1);
         assert_eq!(
-            g.rows[0].get("base_url"),
+            fetched.rows[0].get("base_url"),
             Some(&DbValue::Text("https://10.0.0.7:8006".into()))
         );
-        assert_eq!(g.rows[0].get("insecure"), Some(&DbValue::Int(1)));
+        assert_eq!(fetched.rows[0].get("insecure"), Some(&DbValue::Int(1)));
 
-        // Insert a second, List returns both
-        exec_db_op(
-            &conn,
-            &DbOp::Insert {
-                namespace: ns.clone(),
-                table: table.clone(),
-                row: row("host-b", "https://10.0.0.9:8006", false),
-            },
-        )
-        .unwrap();
-        let l = exec_db_op(
-            &conn,
-            &DbOp::List {
-                namespace: ns.clone(),
-                table: table.clone(),
-            },
-        )
-        .unwrap();
-        assert_eq!(l.rows.len(), 2);
+        insert_endpoint(&conn, "host-b", "https://10.0.0.9:8006", false);
+        assert_eq!(list_endpoints(&conn).rows.len(), 2);
 
-        // Update host-c's url
-        let u = exec_db_op(
+        let updated = exec_db_op(
             &conn,
             &DbOp::Update {
-                namespace: ns.clone(),
-                table: table.clone(),
+                namespace: String::new(),
+                table: ROUNDTRIP_TABLE.into(),
                 key_col: "name".into(),
                 row: row("host-c", "https://new:8006", true),
             },
         )
         .unwrap();
-        assert_eq!(u.affected, 1);
-        let g2 = exec_db_op(
-            &conn,
-            &DbOp::Get {
-                namespace: ns.clone(),
-                table: table.clone(),
-                key_col: "name".into(),
-                key: "host-c".into(),
-            },
-        )
-        .unwrap();
+        assert_eq!(updated.affected, 1);
         assert_eq!(
-            g2.rows[0].get("base_url"),
+            get_endpoint(&conn, "host-c").rows[0].get("base_url"),
             Some(&DbValue::Text("https://new:8006".into()))
         );
 
-        // Delete host-b
-        let d = exec_db_op(
+        let deleted = exec_db_op(
             &conn,
             &DbOp::Delete {
-                namespace: ns.clone(),
-                table: table.clone(),
+                namespace: String::new(),
+                table: ROUNDTRIP_TABLE.into(),
                 key_col: "name".into(),
                 key: "host-b".into(),
             },
         )
         .unwrap();
-        assert_eq!(d.affected, 1);
-        let l2 = exec_db_op(
-            &conn,
-            &DbOp::List {
-                namespace: ns,
-                table,
-            },
-        )
-        .unwrap();
-        assert_eq!(l2.rows.len(), 1);
+        assert_eq!(deleted.affected, 1);
+        assert_eq!(list_endpoints(&conn).rows.len(), 1);
     }
 
     // Regression guard: a write to a mesh-replicated table via the generic CRUD
