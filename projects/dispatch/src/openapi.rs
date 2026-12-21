@@ -112,7 +112,7 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
                     .cloned()
                     .unwrap_or_else(|| json!({ "type": "object" })),
                 output_schema: def.get("output_schema").cloned().unwrap_or(json!({})),
-                dry_run: flag("execute_gated") || flag("dry_run_aware"),
+                dry_run: !flag("ungated") || flag("dry_run_aware"),
                 cli_args: TOOL_CLI_ARGS,
                 responses: TOOL_RESPONSES,
             },
@@ -954,7 +954,7 @@ mod tests {
                 "type": "object",
                 "properties": { "kind": { "$ref": "#/$defs/WidgetKind" } }
             },
-            "flags": ["execute_gated"],
+            "flags": [],
         })
     }
 

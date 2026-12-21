@@ -419,8 +419,8 @@ fn check_binary_trust(binary: &std::path::Path) -> Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum Freshness {
-    #[default]
     Current,
+    #[default]
     Stale,
 }
 
@@ -1270,7 +1270,13 @@ mod sudoers_tests {
             }),
             true,
         );
-        assert_eq!(ok.unraid, Some(UnraidPersistence::default()));
+        assert_eq!(
+            ok.unraid,
+            Some(UnraidPersistence {
+                flash_copy: Freshness::Current,
+                go_block: Freshness::Current,
+            })
+        );
         assert!(!ok.needs_repair());
 
         let missing = plan_sudoers(

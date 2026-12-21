@@ -495,10 +495,10 @@ pub fn with_id(mut def: Value, id: Option<impl serde::Serialize>) -> Value {
 fn tool_flags(t: &dyn ErasedTool) -> Vec<plugin_abi::ToolFlag> {
     use plugin_abi::ToolFlag;
     [
-        (t.execute_gated(), ToolFlag::ExecuteGated),
+        (!t.execute_gated(), ToolFlag::Ungated),
         (t.dry_run_aware(), ToolFlag::DryRunAware),
         (t.data_mutation(), ToolFlag::DataMutation),
-        (!t.remote_ok(), ToolFlag::LocalOnly),
+        (t.remote_ok(), ToolFlag::RemoteDispatchable),
         (t.tool_callable(), ToolFlag::ToolCallable),
         (t.remote_admin(), ToolFlag::RemoteAdmin),
     ]

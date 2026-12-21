@@ -1567,11 +1567,6 @@ async fn run_os_package_update() -> Result<String> {
             tail = run(cmd, args)?;
         }
         if mgr.stages_only() {
-            // The image is immutable: `upgrade` writes a NEW deployment that
-            // only becomes live on reboot. Saying "updated" here would claim
-            // currency the running system does not have — and rebooting is an
-            // explicit operator act, never implied by `--os-packages`
-            // ([[orca-must-never-bring-down-host]]).
             tail = format!(
                 "{tail}\n\n[staged] {} wrote a new deployment. The running system is UNCHANGED \
                  until it is rebooted; orca does not reboot a host to finish an OS update.",

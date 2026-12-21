@@ -348,11 +348,7 @@ mod tests {
             output_schema: json!({"type": "object"}),
             role: plugin_abi::ToolRole::Admin,
             risk: "medium".into(),
-            flags: vec![
-                plugin_abi::ToolFlag::ExecuteGated,
-                plugin_abi::ToolFlag::DataMutation,
-                plugin_abi::ToolFlag::LocalOnly,
-            ],
+            flags: vec![plugin_abi::ToolFlag::DataMutation],
             reaches: vec!["proxmox.vm_stop".into()],
             tool_calls: Vec::new(),
         }

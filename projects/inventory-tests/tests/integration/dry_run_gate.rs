@@ -386,7 +386,7 @@ fn the_plugin_manifest_carries_each_tools_policy() {
     let gated = dispatch::execute_gated_names();
     let mutations = dispatch::data_mutation_names();
     let local_only = dispatch::local_only_names();
-    assert!(manifest.iter().any(|e| e.has("local_only")));
+    assert!(manifest.iter().any(|e| !e.has("remote_dispatchable")));
     for e in &manifest {
         let name = e.name.as_str();
         assert_eq!(
@@ -394,9 +394,13 @@ fn the_plugin_manifest_carries_each_tools_policy() {
             dispatch::required_role(name),
             "{name}"
         );
-        assert_eq!(e.has("execute_gated"), gated.contains(&name), "{name}");
+        assert_eq!(!e.has("ungated"), gated.contains(&name), "{name}");
         assert_eq!(e.has("data_mutation"), mutations.contains(&name), "{name}");
-        assert_eq!(e.has("local_only"), local_only.contains(&name), "{name}");
+        assert_eq!(
+            !e.has("remote_dispatchable"),
+            local_only.contains(&name),
+            "{name}"
+        );
     }
 }
 

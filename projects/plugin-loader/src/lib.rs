@@ -1400,6 +1400,20 @@ fn evict_surfaces(software: &str) {
         .retain(|(s, _), _| s != software);
 }
 
+fn policy_flags(policy: dispatch::tool_roles::PluginToolPolicy) -> Vec<ToolFlag> {
+    [
+        (!policy.is_execute_gated(), ToolFlag::Ungated),
+        (policy.is_dry_run_aware(), ToolFlag::DryRunAware),
+        (policy.is_data_mutation(), ToolFlag::DataMutation),
+        (!policy.is_local_only(), ToolFlag::RemoteDispatchable),
+        (policy.is_tool_callable(), ToolFlag::ToolCallable),
+        (policy.is_remote_admin(), ToolFlag::RemoteAdmin),
+    ]
+    .into_iter()
+    .filter_map(|(on, flag)| on.then_some(flag))
+    .collect()
+}
+
 #[derive(Debug, Clone)]
 struct SurfaceTool {
     name: String,
@@ -1484,7 +1498,7 @@ fn check_remote_admin(software: &str, tools: &HashMap<String, ToolDef>) -> Resul
         let read_role = d.role <= ToolRole::Read;
         if !read_role
             || d.has(ToolFlag::DataMutation)
-            || d.has(ToolFlag::ExecuteGated)
+            || !d.has(ToolFlag::Ungated)
             || d.has(ToolFlag::DryRunAware)
         {
             bail!(
@@ -1505,7 +1519,7 @@ fn tool_policies(
     defs.sort_by(|a, b| a.name.cmp(&b.name));
     defs.into_iter()
         .map(|d| {
-            if d.role == ToolRole::Any && !d.has(ToolFlag::ExecuteGated) {
+            if d.role == ToolRole::Any && d.has(ToolFlag::Ungated) {
                 if d.has(ToolFlag::DataMutation) {
                     bail!(
                         "plugin '{software}' tool '{}' has role 'any' and opts out of the \
@@ -1522,9 +1536,9 @@ fn tool_policies(
                 }
             }
             let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(d.role)
-                .execute_gated(d.has(ToolFlag::ExecuteGated))
+                .execute_gated(!d.has(ToolFlag::Ungated))
                 .data_mutation(d.has(ToolFlag::DataMutation))
-                .local_only(d.has(ToolFlag::LocalOnly))
+                .local_only(!d.has(ToolFlag::RemoteDispatchable))
                 .tool_callable(d.has(ToolFlag::ToolCallable))
                 .remote_admin(d.has(ToolFlag::RemoteAdmin))
                 .dry_run_aware(d.has(ToolFlag::DryRunAware));
@@ -1593,6 +1607,7 @@ pub fn loaded_tool_defs() -> Vec<JsonRpcValue> {
                     "name": d.name,
                     "description": d.description,
                     "input_schema": d.input_schema,
+                    "flags": d.flags,
                 })
             });
             let derived = p.surface_tools.iter().map(|t| {
@@ -1601,6 +1616,7 @@ pub fn loaded_tool_defs() -> Vec<JsonRpcValue> {
                     "name": t.name,
                     "description": t.description,
                     "input_schema": t.input_schema,
+                    "flags": policy_flags(t.policy),
                 })
             });
             declared.chain(derived).collect::<Vec<_>>()
@@ -2065,26 +2081,29 @@ fn test_tool_def(name: &str, overrides: &JsonRpcValue) -> ToolDef {
         "reaches": [],
         "tool_calls": [],
     });
-    let flag_names = [
-        "execute_gated",
-        "dry_run_aware",
-        "data_mutation",
-        "local_only",
-        "tool_callable",
-        "remote_admin",
-    ];
-    let mut flags = Vec::new();
+    let mut flags = vec!["ungated", "remote_dispatchable"];
     for (key, value) in overrides.as_object().unwrap() {
-        if flag_names.contains(&key.as_str()) {
-            if value.as_bool().unwrap() {
-                flags.push(JsonRpcValue::from(key.as_str()));
-            }
-        } else {
-            def[key] = value.clone();
+        let on = value.as_bool();
+        match (key.as_str(), on) {
+            ("execute_gated", Some(gated)) => set_flag(&mut flags, "ungated", !gated),
+            ("local_only", Some(local)) => set_flag(&mut flags, "remote_dispatchable", !local),
+            (
+                flag @ ("dry_run_aware" | "data_mutation" | "tool_callable" | "remote_admin"),
+                Some(set),
+            ) => set_flag(&mut flags, flag, set),
+            _ => def[key] = value.clone(),
         }
     }
-    def["flags"] = JsonRpcValue::Array(flags);
+    def["flags"] = sj::json!(flags);
     sj::from_value(def).unwrap()
+}
+
+#[cfg(test)]
+fn set_flag<'a>(flags: &mut Vec<&'a str>, flag: &'a str, on: bool) {
+    flags.retain(|f| *f != flag);
+    if on {
+        flags.push(flag);
+    }
 }
 
 #[cfg(test)]
@@ -2545,6 +2564,19 @@ mod extra_domain_tests {
             &sj::json!({ "role": "any", "execute_gated": true }),
         ))
         .unwrap();
+    }
+
+    #[test]
+    fn a_tool_with_no_flags_is_local_only_and_execute_gated() {
+        let mut def = test_tool_def("policyprobe.bare", &sj::json!({ "role": "admin" }));
+        def.flags.clear();
+        let policies = policies_for(def).expect("a flagless admin tool loads");
+        let (_, policy) = policies.first().expect("one policy");
+        assert!(policy.is_execute_gated());
+        assert!(policy.is_local_only());
+        assert!(!policy.is_dry_run_aware());
+        assert!(!policy.is_remote_admin());
+        assert!(!policy.is_tool_callable());
     }
 
     #[test]
@@ -3790,7 +3822,7 @@ mod loader_tests {
             output_schema: sj::json!({ "type": "object" }),
             role: ToolRole::Admin,
             risk: "medium".into(),
-            flags: Vec::new(),
+            flags: vec![ToolFlag::Ungated, ToolFlag::RemoteDispatchable],
             reaches: Vec::new(),
             tool_calls: Vec::new(),
         }
@@ -3804,7 +3836,7 @@ mod loader_tests {
             version: "9.9.9".into(),
             manifest: vec![
                 plugin_proto::ToolDef {
-                    flags: vec![ToolFlag::DataMutation, ToolFlag::LocalOnly],
+                    flags: vec![ToolFlag::DataMutation, ToolFlag::Ungated],
                     ..fake_tool_def(
                         "019a5c1e-7b3a-7c4d-8e2f-0123456789ab",
                         "loaderfakeplugin.ping",

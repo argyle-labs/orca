@@ -165,7 +165,7 @@ fn lock_refusal(rec: &LockRecord) -> String {
         "a fleet roll is already in flight (started by {host}{pid} at {started}) — \
          the fleet must never be updated concurrently, because each run's health gate \
          would be judging a version the other run is changing underneath it. Wait for \
-         it, or pass `--break-lock` if that run is genuinely stuck."
+         it, or pass `--fleet-option break-lock` if that run is genuinely stuck."
     )
 }
 
@@ -756,7 +756,7 @@ async fn roll_plugins(
 ) {
     if plan.daemons_only {
         run.out.notes.push(
-            "plugin phase SKIPPED (--daemons-only): no plugin was probed or \
+            "plugin phase SKIPPED (--fleet-option daemons-only): no plugin was probed or \
                    updated on any host"
                 .to_owned(),
         );
@@ -1070,7 +1070,7 @@ mod tests {
         let src = include_str!("fleet_update.rs");
         assert!(
             src.contains("plugin phase SKIPPED"),
-            "`--daemons-only` must record that it skipped the phase"
+            "`--fleet-option daemons-only` must record that it skipped the phase"
         );
     }
 
@@ -1182,12 +1182,11 @@ mod tests {
             "the plugin phase must complete BEFORE the local apply: applying \
              locally schedules a 2s detached restart, so anything after it is a race"
         );
-        assert!(
-            !body
-                .get(local..)
-                .expect("local phase in range")
-                .contains("roll_plugins("),
-            "no plugin work may follow the local apply"
+        let after_local = body.get(local..).expect("local phase in range");
+        assert_eq!(
+            calls_in(after_local),
+            ["roll_local_daemon", "Ok"],
+            "nothing but the local apply may follow it in fleet_update"
         );
         let local_body = fn_body(src, "async fn roll_local_daemon(");
         let apply = local_body
@@ -1200,6 +1199,42 @@ mod tests {
                 .contains("run.checkpoint()"),
             "the local apply must be preceded by a flush of the run record"
         );
+        let after_apply = local_body.get(apply..).expect("local apply in range");
+        assert!(
+            calls_in(after_apply).iter().all(|c| [
+                "run_system",
+                "note_system_progress",
+                "push",
+                "checkpoint"
+            ]
+            .contains(c)),
+            "no plugin or other work may follow the local apply inside roll_local_daemon: {:?}",
+            calls_in(after_apply)
+        );
+        assert!(
+            !local_body.to_ascii_lowercase().contains("plugin"),
+            "roll_local_daemon must not touch plugins"
+        );
+    }
+
+    fn calls_in(src: &str) -> Vec<&str> {
+        let bytes = src.as_bytes();
+        let mut calls = Vec::new();
+        for (open, _) in src.match_indices('(') {
+            let ident_start = src
+                .get(..open)
+                .and_then(|head| head.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
+                .map_or(0, |i| i + 1);
+            let ident = src.get(ident_start..open).unwrap_or_default();
+            let is_macro = ident_start > 0 && bytes.get(ident_start - 1) == Some(&b'!');
+            if !ident.is_empty()
+                && !is_macro
+                && ident.chars().next().is_some_and(char::is_alphabetic)
+            {
+                calls.push(ident);
+            }
+        }
+        calls
     }
 
     #[test]
@@ -1227,8 +1262,6 @@ mod tests {
         assert!(lock_is_stale(start, &at("2026-09-26T06:00:00Z")));
     }
 
-    /// An unreadable timestamp must read as HELD, not free. Refusing a second
-    /// roll is recoverable (`--break-lock`); two concurrent rolls are not.
     #[test]
     fn an_unparseable_lock_timestamp_is_treated_as_held() {
         let now = utils::time::now();
@@ -1249,7 +1282,7 @@ mod tests {
         assert!(msg.contains("harlo"), "{msg}");
         assert!(msg.contains("4242"), "{msg}");
         assert!(msg.contains("2026-09-26T04:05:54Z"), "{msg}");
-        assert!(msg.contains("--break-lock"), "{msg}");
+        assert!(msg.contains("--fleet-option break-lock"), "{msg}");
     }
 
     /// A lock file missing its fields must still produce a usable refusal
@@ -1258,7 +1291,7 @@ mod tests {
     fn lock_refusal_degrades_without_fields() {
         let msg = lock_refusal(&LockRecord::default());
         assert!(msg.contains("unknown"), "{msg}");
-        assert!(msg.contains("--break-lock"), "{msg}");
+        assert!(msg.contains("--fleet-option break-lock"), "{msg}");
     }
 
     #[test]

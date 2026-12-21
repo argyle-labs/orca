@@ -97,10 +97,10 @@ impl ToolDef {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolFlag {
-    ExecuteGated,
+    Ungated,
     DryRunAware,
     DataMutation,
-    LocalOnly,
+    RemoteDispatchable,
     ToolCallable,
     RemoteAdmin,
 }

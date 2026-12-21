@@ -7,7 +7,7 @@ fn main() {
 }
 
 fn resolve_build_target() -> String {
-    if let Some(t) = utils::env::var("TARGET")
+    if let Some(t) = build_env("TARGET")
         && !t.trim().is_empty()
     {
         return t;
@@ -32,7 +32,7 @@ fn resolve_build_target() -> String {
 }
 
 fn cargo_cfg(name: &str) -> Option<String> {
-    utils::env::var(&format!("CARGO_CFG_TARGET_{name}")).filter(|s| !s.is_empty())
+    build_env(&format!("CARGO_CFG_TARGET_{name}")).filter(|s| !s.is_empty())
 }
 
 fn reconstruct_target_triple() -> Option<String> {
@@ -48,4 +48,9 @@ fn reconstruct_target_triple() -> Option<String> {
         || format!("{arch}-{vendor}-{os}"),
         |e| format!("{arch}-{vendor}-{os}-{e}"),
     ))
+}
+
+#[expect(clippy::disallowed_methods, reason = "cargo build-script env")]
+fn build_env(key: &str) -> Option<String> {
+    std::env::var(key).ok()
 }

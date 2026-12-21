@@ -161,7 +161,7 @@ fn check_signature_under(
         }
         None => bail!(
             "plugin '{name}' release has no .minisig signature; refusing to install it \
-             (signature policy: enforce; pass --allow-unsigned only for a development build)"
+             (signature policy: enforce; pass --unsigned allow only for a development build)"
         ),
     }
     Ok(())
