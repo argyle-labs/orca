@@ -116,7 +116,7 @@ fn resolve_host_operator() -> Option<contract::CallerIdentity> {
         return None;
     }
     let new_exp = now.plus(std::time::Duration::from_secs(
-        ::auth::auth::CLI_SESSION_TTL_SECS as u64,
+        ::auth::auth::CLI_SESSION_TTL_SECS,
     ));
     auth::sessions::touch(&conn, sid, &now.to_rfc3339(), &new_exp.to_rfc3339()).ok();
     Some(contract::CallerIdentity {

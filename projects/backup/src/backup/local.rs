@@ -1,14 +1,3 @@
-//! The built-in `local` backup target — the ONLY target kind core owns
-//! ([[orca-core-generic-plugins-expose-functionality]]). A plain directory on
-//! the host filesystem; always available, needs no network, and is the fallback
-//! when no plugin target is configured.
-//!
-//! Config-driven ([[orca-must-be-declarative-config-driven]]): a target instance
-//! `name` reads its root path from the `backup`/`target:local:<name>` config row.
-//! With no row (or an empty path) it resolves to the default store
-//! (`~/.orca/backups`), so a bare host always has a usable local target.
-//! `sync`/`refresh` are no-ops — a local path is already durable.
-
 use anyhow::{Context, Result};
 use contract::{BoxFuture, ToolCtx};
 use serde::{Deserialize, Serialize};
@@ -26,7 +15,7 @@ pub struct LocalTargetConfig {
 }
 
 /// The `local` target provider.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct LocalTarget;
 
 impl LocalTarget {

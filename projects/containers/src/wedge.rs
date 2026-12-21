@@ -41,7 +41,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use utils::time::Timestamp;
 
@@ -139,10 +139,15 @@ impl WedgeRecord {
     /// event payloads.
     #[must_use]
     pub fn wedged_duration_secs(&self, now: Timestamp) -> f64 {
-        self.first_wedged_at.map_or(0.0, |t| {
-            (now.unix_millis() - t.unix_millis()) as f64 / 1_000.0
-        })
+        self.first_wedged_at
+            .map_or(0.0, |t| millis_as_secs(now.unix_millis() - t.unix_millis()))
     }
+}
+
+fn millis_as_secs(millis: i64) -> f64 {
+    let whole = i32::try_from(millis / 1_000).unwrap_or(i32::MAX);
+    let fraction = i32::try_from(millis % 1_000).unwrap_or(0);
+    f64::from(whole) + f64::from(fraction) / 1_000.0
 }
 
 // ── Storage trait ─────────────────────────────────────────────────────────
@@ -252,7 +257,7 @@ impl FileStore {
     /// Construct a store rooted at `dir`. Directory is created on first
     /// save; load is lazy.
     #[must_use]
-    pub fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: &Path) -> Self {
         let path = dir.join("wedge_state.json");
         Self {
             path,
@@ -526,13 +531,13 @@ pub async fn attempt_unwedge(
     let post_probe = adapter.probe_liveness(container).await;
     let elapsed = started.elapsed().as_secs_f64();
 
-    let (recovered, error) = match call_result {
+    let (live_again, error) = match call_result {
         Ok(()) => (matches!(post_probe, Liveness::Live), None),
         Err(e) => (false, Some(e.to_string())),
     };
 
     Ok(UnwedgeOutcome {
-        recovered,
+        recovered: live_again,
         attempt_duration_secs: elapsed,
         post_probe,
         error,
@@ -541,11 +546,6 @@ pub async fn attempt_unwedge(
 
 // ── State-machine events ──────────────────────────────────────────────────
 
-/// Transport-agnostic event the state machine asks the caller to
-/// emit. The reconciler maps each variant to a `notifications::Event`;
-/// keeping the enum here means `wedge.rs` doesn't depend on the
-/// notifications crate and the state machine stays unit-testable in
-/// isolation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WedgeEvent {
     /// First `Wedged` observation for a streak. Emitted exactly once
@@ -1066,7 +1066,7 @@ mod tests {
         assert!(!rec.backoff_satisfied(now.plus(std::time::Duration::from_secs(5))));
         assert!(
             rec.backoff_satisfied(now.plus(std::time::Duration::from_secs(
-                (MIN_BACKOFF_BETWEEN_ATTEMPTS_SECS) as u64
+                u64::try_from(MIN_BACKOFF_BETWEEN_ATTEMPTS_SECS).unwrap()
             )))
         );
     }
@@ -1078,7 +1078,7 @@ mod tests {
         let later = now.plus(std::time::Duration::from_secs(42));
         assert!((rec.wedged_duration_secs(later) - 42.0).abs() < 0.001);
         rec.first_wedged_at = None;
-        assert_eq!(rec.wedged_duration_secs(later), 0.0);
+        assert_eq!(rec.wedged_duration_secs(later).to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]
@@ -1138,10 +1138,11 @@ mod tests {
         );
         assert!(matches!(r2.next_action, NextAction::AttemptRecovery(_)));
         assert_eq!(r2.events.len(), 1);
-        match &r2.events[0] {
-            WedgeEvent::RecoveryAttempted { attempt_number, .. } => assert_eq!(*attempt_number, 1),
-            other => panic!("expected RecoveryAttempted, got {other:?}"),
-        }
+        let actual = &r2.events[0];
+        let WedgeEvent::RecoveryAttempted { attempt_number, .. } = actual else {
+            panic!("expected RecoveryAttempted, got {actual:?}")
+        };
+        assert_eq!(*attempt_number, 1);
     }
 
     #[test]
@@ -1196,7 +1197,7 @@ mod tests {
                 current,
                 &outcome,
                 &c,
-                now.plus(std::time::Duration::from_secs((i64::from(i) * 60) as u64)),
+                now.plus(std::time::Duration::from_secs(u64::from(i) * 60)),
             );
             last_events = r.events.clone();
             match r.next_action {
@@ -1302,17 +1303,17 @@ mod tests {
         );
         assert_eq!(r.next_action, NextAction::Delete);
         assert_eq!(r.events.len(), 1);
-        match &r.events[0] {
-            WedgeEvent::Recovered {
-                attempts,
-                total_wedged_duration_secs,
-                ..
-            } => {
-                assert_eq!(*attempts, 1);
-                assert!((*total_wedged_duration_secs - 30.0).abs() < 0.1);
-            }
-            other => panic!("expected Recovered, got {other:?}"),
-        }
+        let actual = &r.events[0];
+        let WedgeEvent::Recovered {
+            attempts,
+            total_wedged_duration_secs,
+            ..
+        } = actual
+        else {
+            panic!("expected Recovered, got {actual:?}")
+        };
+        assert_eq!(*attempts, 1);
+        assert!((*total_wedged_duration_secs - 30.0).abs() < 0.1);
     }
 
     #[test]
@@ -1397,10 +1398,10 @@ mod tests {
         let anchor = Timestamp::parse_rfc3339("2026-06-12T18:30:00Z").unwrap();
         let rec = WedgeRecord::new("h", RuntimeKind::Lxc, "113", anchor);
         {
-            let s = FileStore::new(dir.path().to_path_buf());
+            let s = FileStore::new(dir.path());
             s.save(&rec).unwrap();
         }
-        let s2 = FileStore::new(dir.path().to_path_buf());
+        let s2 = FileStore::new(dir.path());
         let loaded = s2.load("h", RuntimeKind::Lxc, "113").unwrap().unwrap();
         assert_eq!(loaded, rec);
     }
@@ -1458,7 +1459,7 @@ mod tests {
     fn retain_active_persists_eviction_in_file_store() {
         let dir = tempfile::tempdir().unwrap();
         {
-            let s = FileStore::new(dir.path().to_path_buf());
+            let s = FileStore::new(dir.path());
             s.save(&WedgeRecord::new(
                 "h",
                 RuntimeKind::Lxc,
@@ -1468,7 +1469,7 @@ mod tests {
             .unwrap();
             s.retain_active(&live_set(&[])).unwrap();
         }
-        let s2 = FileStore::new(dir.path().to_path_buf());
+        let s2 = FileStore::new(dir.path());
         assert!(s2.list().unwrap().is_empty());
     }
 }

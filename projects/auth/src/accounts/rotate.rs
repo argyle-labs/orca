@@ -310,7 +310,9 @@ async fn ensure_rotatable(account: &Account, targets: &[RotationTarget]) -> Resu
     if account.state != AccountState::Active {
         bail!("account {} is still pending creation", account.id);
     }
-    let owner = &targets[0];
+    let Some((owner, consumers)) = targets.split_first() else {
+        bail!("account {} has no rotation targets", account.id);
+    };
     let decl = owner.provider.decl().await?;
     decl.validate().map_err(anyhow::Error::msg)?;
     let caps = decl.capabilities_for(account.kind);
@@ -321,7 +323,7 @@ async fn ensure_rotatable(account: &Account, targets: &[RotationTarget]) -> Resu
             account.kind
         );
     }
-    if let Some(t) = targets[1..]
+    if let Some(t) = consumers
         .iter()
         .find(|t| t.holding.as_ref().is_some_and(|h| !h.supports_rotation()))
     {
@@ -347,7 +349,9 @@ pub fn generate(policy: SecretPolicy) -> Secret<String> {
             if out.len() == policy.length {
                 break;
             }
-            out.push(alphabet[b % n] as char);
+            if let Some(&symbol) = alphabet.get(b % n) {
+                out.push(char::from(symbol));
+            }
         }
     }
     Secret::new(out)
@@ -358,9 +362,14 @@ fn now() -> i64 {
 }
 
 fn journal(rotation: &Id, step: JournalStep, status: JournalStatus, error: Option<&str>) {
-    if let Err(e) = db::pool::Db::process()
-        .write(|c| store::record_rotation(c, rotation, step, status, error, now()))
-    {
+    if let Err(e) = db::pool::Db::process().write(|c| {
+        let entry = store::JournalEntry {
+            step,
+            status,
+            error,
+        };
+        store::record_rotation(c, rotation, entry, now())
+    }) {
         tracing::error!(target: "audit", rotation_id = %rotation, error = %e, "account rotation journal write failed");
     }
 }
@@ -430,6 +439,15 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
     };
     let generated = generate(policy);
     let scrub = Scrub::of([&previous, &generated]);
+    let run = RotationRun {
+        rotation: &rotation.id,
+        account,
+        owner: &owner,
+        targets: &targets,
+        previous: &previous,
+        generated: &generated,
+        scrub: &scrub,
+    };
 
     if let Err(e) = crate::secrets::put_secret(&account.secret_ref, generated.expose_secret()).await
     {
@@ -455,33 +473,8 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
         None,
     );
 
-    for (i, target) in targets.iter().enumerate() {
-        if let Err(e) = target.apply(&owner, &generated, false).await {
-            let step = match target.role() {
-                HolderRole::Owner => RotateStep::ApplyOwner,
-                HolderRole::Consumer => RotateStep::ApplyConsumer,
-            };
-            report.failure = Some(RotateFailure {
-                step,
-                unit_id: Some(target.unit_id.clone()),
-                error: scrub.error(&e),
-            });
-            roll_back(
-                &mut report,
-                RollBack {
-                    rotation: &rotation.id,
-                    touched: &targets[..=i],
-                    account,
-                    owner: &owner,
-                    previous: &previous,
-                    scrub: &scrub,
-                    restore_vault: true,
-                },
-            )
-            .await;
-            return Ok(report);
-        }
-        report.targets[i].applied = true;
+    if !run.apply_all(&mut report).await {
+        return Ok(report);
     }
     journal(
         &rotation.id,
@@ -489,35 +482,8 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
         JournalStatus::Running,
         None,
     );
-
-    for (i, target) in targets.iter().enumerate() {
-        let failed = match target.verify(&owner, &generated).await {
-            Ok(out) if out.matches => None,
-            Ok(_) => Some("the live value does not match the stored value".to_owned()),
-            Err(e) => Some(scrub.error(&e)),
-        };
-        if let Some(error) = failed {
-            report.failure = Some(RotateFailure {
-                step: RotateStep::Verify,
-                unit_id: Some(target.unit_id.clone()),
-                error,
-            });
-            roll_back(
-                &mut report,
-                RollBack {
-                    rotation: &rotation.id,
-                    touched: &targets,
-                    account,
-                    owner: &owner,
-                    previous: &previous,
-                    scrub: &scrub,
-                    restore_vault: true,
-                },
-            )
-            .await;
-            return Ok(report);
-        }
-        report.targets[i].verified = true;
+    if !run.verify_all(&mut report).await {
+        return Ok(report);
     }
 
     journal(
@@ -528,6 +494,81 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
     );
     report.status = RotateStatus::Rotated;
     Ok(report)
+}
+
+#[derive(Clone, Copy)]
+struct RotationRun<'a> {
+    rotation: &'a Id,
+    account: &'a Account,
+    owner: &'a AccountRef,
+    targets: &'a [RotationTarget],
+    previous: &'a Secret<String>,
+    generated: &'a Secret<String>,
+    scrub: &'a Scrub,
+}
+
+impl RotationRun<'_> {
+    async fn apply_all(self, report: &mut AccountRotateReport) -> bool {
+        for (i, target) in self.targets.iter().enumerate() {
+            if let Err(e) = target.apply(self.owner, self.generated, false).await {
+                let step = match target.role() {
+                    HolderRole::Owner => RotateStep::ApplyOwner,
+                    HolderRole::Consumer => RotateStep::ApplyConsumer,
+                };
+                report.failure = Some(RotateFailure {
+                    step,
+                    unit_id: Some(target.unit_id.clone()),
+                    error: self.scrub.error(&e),
+                });
+                let touched = self.targets.get(..=i).unwrap_or(self.targets);
+                self.roll_back(report, touched).await;
+                return false;
+            }
+            if let Some(row) = report.targets.get_mut(i) {
+                row.applied = true;
+            }
+        }
+        true
+    }
+
+    async fn verify_all(self, report: &mut AccountRotateReport) -> bool {
+        for (i, target) in self.targets.iter().enumerate() {
+            let failed = match target.verify(self.owner, self.generated).await {
+                Ok(out) if out.matches => None,
+                Ok(_) => Some("the live value does not match the stored value".to_owned()),
+                Err(e) => Some(self.scrub.error(&e)),
+            };
+            if let Some(error) = failed {
+                report.failure = Some(RotateFailure {
+                    step: RotateStep::Verify,
+                    unit_id: Some(target.unit_id.clone()),
+                    error,
+                });
+                self.roll_back(report, self.targets).await;
+                return false;
+            }
+            if let Some(row) = report.targets.get_mut(i) {
+                row.verified = true;
+            }
+        }
+        true
+    }
+
+    async fn roll_back(self, report: &mut AccountRotateReport, touched: &[RotationTarget]) {
+        roll_back(
+            report,
+            RollBack {
+                rotation: self.rotation,
+                touched,
+                account: self.account,
+                owner: self.owner,
+                previous: self.previous,
+                scrub: self.scrub,
+                restore_vault: true,
+            },
+        )
+        .await;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -546,10 +587,10 @@ async fn roll_back(report: &mut AccountRotateReport, roll_back: RollBack<'_>) {
         rotation,
         touched,
         account,
+        owner,
         previous,
         scrub,
         restore_vault,
-        ..
     } = roll_back;
     let failure = report.failure.as_ref().map(|f| f.error.clone());
     journal(
@@ -559,7 +600,12 @@ async fn roll_back(report: &mut AccountRotateReport, roll_back: RollBack<'_>) {
         failure.as_deref(),
     );
     for (i, target) in touched.iter().enumerate().rev() {
-        restore_target(report, i, target, roll_back).await;
+        let (restored, confirmed) =
+            restore_target(target, owner, previous, scrub, &mut report.rollback_errors).await;
+        if let Some(row) = report.targets.get_mut(i) {
+            row.rolled_back = Some(restored);
+            row.restore_verified = Some(confirmed);
+        }
     }
     let vault_restored = if restore_vault {
         match restore_vault_to(&account.secret_ref, previous).await {
@@ -577,6 +623,52 @@ async fn roll_back(report: &mut AccountRotateReport, roll_back: RollBack<'_>) {
         true
     };
     report.vault_restored = Some(vault_restored);
+    finish_roll_back(report, rotation, vault_restored);
+}
+
+async fn restore_target(
+    target: &RotationTarget,
+    owner: &AccountRef,
+    previous: &Secret<String>,
+    scrub: &Scrub,
+    errors: &mut Vec<String>,
+) -> (bool, bool) {
+    let restored = match target.apply(owner, previous, true).await {
+        Ok(out) => {
+            if out.restored != Some(true) {
+                errors.push(format!(
+                    "{}: provider did not report the value restored",
+                    target.label()
+                ));
+            }
+            out.restored == Some(true)
+        }
+        Err(e) => {
+            errors.push(format!("{}: {}", target.label(), scrub.error(&e)));
+            false
+        }
+    };
+    let confirmed = match target.verify(owner, previous).await {
+        Ok(out) => out.matches,
+        Err(e) => {
+            errors.push(format!(
+                "{} verify after rollback: {}",
+                target.label(),
+                scrub.error(&e)
+            ));
+            false
+        }
+    };
+    if !confirmed {
+        errors.push(format!(
+            "{}: the previous value is not live after rollback",
+            target.label()
+        ));
+    }
+    (restored, confirmed)
+}
+
+fn finish_roll_back(report: &mut AccountRotateReport, rotation: &Id, vault_restored: bool) {
     let complete = vault_restored
         && report
             .targets
@@ -599,60 +691,6 @@ async fn roll_back(report: &mut AccountRotateReport, roll_back: RollBack<'_>) {
         status,
         (!errors.is_empty()).then_some(errors.as_str()),
     );
-}
-
-async fn restore_target(
-    report: &mut AccountRotateReport,
-    i: usize,
-    target: &RotationTarget,
-    roll_back: RollBack<'_>,
-) {
-    let RollBack {
-        owner,
-        previous,
-        scrub,
-        ..
-    } = roll_back;
-    let restored = match target.apply(owner, previous, true).await {
-        Ok(out) => {
-            if out.restored != Some(true) {
-                report.rollback_errors.push(format!(
-                    "{}: provider did not report the value restored",
-                    target.label()
-                ));
-            }
-            out.restored == Some(true)
-        }
-        Err(e) => {
-            report
-                .rollback_errors
-                .push(format!("{}: {}", target.label(), scrub.error(&e)));
-            false
-        }
-    };
-    if let Some(row) = report.targets.get_mut(i) {
-        row.rolled_back = Some(restored);
-    }
-    let confirmed = match target.verify(owner, previous).await {
-        Ok(out) => out.matches,
-        Err(e) => {
-            report.rollback_errors.push(format!(
-                "{} verify after rollback: {}",
-                target.label(),
-                scrub.error(&e)
-            ));
-            false
-        }
-    };
-    if !confirmed {
-        report.rollback_errors.push(format!(
-            "{}: the previous value is not live after rollback",
-            target.label()
-        ));
-    }
-    if let Some(row) = report.targets.get_mut(i) {
-        row.restore_verified = Some(confirmed);
-    }
 }
 
 async fn restore_vault_to(secret_ref: &str, previous: &Secret<String>) -> Result<()> {

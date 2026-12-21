@@ -41,7 +41,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use container_runtime::{
     AdapterError, Container, ContainerExecOutput, ContainerState, HostObservation, ListFilter,
@@ -57,99 +57,33 @@ pub mod wedge;
 
 // ── Runtime detection ──────────────────────────────────────────────────────
 
-/// Probe the local host for which runtimes are usable. Returns one entry per
-/// runtime whose probe succeeded, in declaration order
-/// (`Docker`, `Lxc`, `Podman`, `Nspawn`).
-///
-/// Probe signals — runtime is included when **any** is true and at least one
-/// "executable" signal is true (binary on PATH or socket present):
-///
-/// - **Docker**: `docker` binary on PATH **and** a docker socket exists at
-///   one of the known locations (`/var/run/docker.sock`,
-///   `$HOME/.colima/default/docker.sock`).
-/// - **Lxc**: `pct` (Proxmox) **or** `lxc-ls` binary on PATH.
-/// - **Podman**: `podman` binary on PATH.
-/// - **Nspawn**: `machinectl` **or** `systemd-nspawn` binary on PATH.
-///
-/// This is intentionally a cheap PATH/socket check, not a "make a real RPC"
-/// liveness check. Liveness lives in the reconciler loop; detection is just
-/// "should we wire this adapter at all on this host?".
-///
-/// Errors propagate from filesystem reads; we do not swallow them with
-/// `.ok()` — a failure to read `$PATH` or `/var/run` is a real problem the
-/// operator needs to see.
-pub fn detect_available_runtimes() -> Result<Vec<RuntimeKind>, std::io::Error> {
-    let mut out = Vec::new();
-
-    if probe_docker()? {
-        out.push(RuntimeKind::Docker);
-    }
-    if probe_lxc()? {
-        out.push(RuntimeKind::Lxc);
-    }
-    if probe_podman()? {
-        out.push(RuntimeKind::Podman);
-    }
-    if probe_nspawn()? {
-        out.push(RuntimeKind::Nspawn);
-    }
-
-    Ok(out)
+pub fn detect_available_runtimes() -> Vec<RuntimeKind> {
+    [
+        (RuntimeKind::Docker, probe_docker()),
+        (RuntimeKind::Lxc, on_path("pct") || on_path("lxc-ls")),
+        (RuntimeKind::Podman, on_path("podman")),
+        (
+            RuntimeKind::Nspawn,
+            on_path("machinectl") || on_path("systemd-nspawn"),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(kind, present)| present.then_some(kind))
+    .collect()
 }
 
-fn probe_docker() -> Result<bool, std::io::Error> {
-    if !binary_on_path("docker")? {
-        return Ok(false);
+fn probe_docker() -> bool {
+    if !on_path("docker") {
+        return false;
     }
-    let candidates = ["/var/run/docker.sock", "/run/docker.sock"];
-    for c in &candidates {
-        if std::path::Path::new(c).exists() {
-            return Ok(true);
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let colima = format!("{home}/.colima/default/docker.sock");
-        if std::path::Path::new(&colima).exists() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let colima = utils::path::expand_tilde("~/.colima/default/docker.sock");
+    ["/var/run/docker.sock", "/run/docker.sock", colima.as_str()]
+        .iter()
+        .any(|socket| std::path::Path::new(socket).exists())
 }
 
-fn probe_lxc() -> Result<bool, std::io::Error> {
-    Ok(binary_on_path("pct")? || binary_on_path("lxc-ls")?)
-}
-
-fn probe_podman() -> Result<bool, std::io::Error> {
-    binary_on_path("podman")
-}
-
-fn probe_nspawn() -> Result<bool, std::io::Error> {
-    Ok(binary_on_path("machinectl")? || binary_on_path("systemd-nspawn")?)
-}
-
-/// Walks `$PATH` checking whether `name` resolves to an executable file. We
-/// implement this rather than shelling out to `which` because (a) `which`
-/// isn't guaranteed on minimal Unraid hosts and (b) we don't want to fork
-/// a process just to answer a question we can answer with `stat()`.
-pub(crate) fn binary_on_path(name: &str) -> Result<bool, std::io::Error> {
-    let Some(path) = std::env::var_os("PATH") else {
-        return Ok(false);
-    };
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        match std::fs::metadata(&candidate) {
-            Ok(meta) if meta.is_file() => return Ok(true),
-            Ok(_) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            // `PermissionDenied` reading a $PATH entry is normal on locked-
-            // down systems; treat it as "not here, keep looking" rather than
-            // aborting the probe.
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(false)
+pub(crate) fn on_path(name: &str) -> bool {
+    utils::path::which(name).is_some()
 }
 
 // ── Adapter registry ───────────────────────────────────────────────────────
@@ -169,9 +103,7 @@ pub fn register_adapter(adapter: Arc<dyn RuntimeAdapter>) {
 }
 
 fn register_entry(name: Option<String>, adapter: Arc<dyn RuntimeAdapter>) {
-    let mut reg = REGISTRY
-        .write()
-        .expect("containers adapter registry poisoned");
+    let mut reg = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
     let kind = adapter.kind();
     // One adapter per runtime kind. A re-register (hot-reload, daemon
     // restart-of-bootstrap) replaces the old entry instead of stacking
@@ -190,7 +122,7 @@ fn register_entry(name: Option<String>, adapter: Arc<dyn RuntimeAdapter>) {
 pub fn registered_adapters() -> Vec<Arc<dyn RuntimeAdapter>> {
     REGISTRY
         .read()
-        .expect("containers adapter registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|e| Arc::clone(&e.adapter))
         .collect()
@@ -200,9 +132,7 @@ pub fn registered_adapters() -> Vec<Arc<dyn RuntimeAdapter>> {
 /// an entry was removed. Called by the loader when a container-runtime plugin
 /// unloads.
 pub fn deregister_adapter(name: &str) -> bool {
-    let mut reg = REGISTRY
-        .write()
-        .expect("containers adapter registry poisoned");
+    let mut reg = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
     let before = reg.len();
     reg.retain(|e| e.name.as_deref() != Some(name));
     let removed = before != reg.len();
@@ -212,9 +142,7 @@ pub fn deregister_adapter(name: &str) -> bool {
 }
 
 pub fn replace_registry(adapters: Vec<Arc<dyn RuntimeAdapter>>) {
-    let mut g = REGISTRY
-        .write()
-        .expect("containers adapter registry poisoned");
+    let mut g = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
     *g = adapters
         .into_iter()
         .map(|adapter| AdapterEntry {
@@ -228,7 +156,7 @@ pub fn replace_registry(adapters: Vec<Arc<dyn RuntimeAdapter>>) {
 pub fn reset_registry() {
     REGISTRY
         .write()
-        .expect("containers adapter registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clear();
     LOCAL_LISTING.expire();
 }
@@ -839,7 +767,7 @@ async fn collect_locally(args: &ContainersListArgs) -> anyhow::Result<LocalListi
 
 /// This system's containers, unpaged and sorted by `(host, name)`.
 async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<LocalListing> {
-    let detected = detect_available_runtimes()?;
+    let detected = detect_available_runtimes();
 
     // Resolve the adapter set. Tests / bootstraps that called
     // [`register_adapter`] keep their wiring; otherwise fall back to the
@@ -889,7 +817,7 @@ async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<Local
 /// so the target is unambiguous (the caller passes a runtime when several are
 /// present). Mirrors `containers.list`'s registry-then-builtin fallback.
 fn adapter_for(runtime: Option<&str>) -> anyhow::Result<Arc<dyn RuntimeAdapter>> {
-    let detected = detect_available_runtimes()?;
+    let detected = detect_available_runtimes();
     let mut adapters = registered_adapters();
     if adapters.is_empty() {
         adapters = builtin_adapters_for(&detected);
@@ -901,10 +829,11 @@ fn adapter_for(runtime: Option<&str>) -> anyhow::Result<Arc<dyn RuntimeAdapter>>
             .find(|a| a.kind().as_str() == want)
             .ok_or_else(|| anyhow::anyhow!("no adapter for runtime `{want}` on this host"));
     }
-    match adapters.len() {
-        1 => Ok(adapters.into_iter().next().expect("len checked")),
-        0 => Err(anyhow::anyhow!("no container runtime adapters available")),
-        _ => Err(anyhow::anyhow!(
+    let mut candidates = adapters.into_iter();
+    match (candidates.next(), candidates.next()) {
+        (Some(only), None) => Ok(only),
+        (None, _) => Err(anyhow::anyhow!("no container runtime adapters available")),
+        (Some(_), Some(_)) => Err(anyhow::anyhow!(
             "multiple runtimes present; pass --runtime to disambiguate"
         )),
     }
@@ -1049,7 +978,7 @@ async fn tail_container_logs(
         // it says what actually went wrong here, where a generic "not found"
         // would bury an adapter error behind a search result.
         owner::Found::Locally | owner::Found::Missing { .. } => Err(local_err),
-        other => Err(owner::unresolved(&id, &other)),
+        other @ owner::Found::Ambiguous { .. } => Err(owner::unresolved(&id, &other)),
     }
 }
 
@@ -1260,7 +1189,7 @@ mod tests {
             }])
         }
 
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
@@ -1346,7 +1275,7 @@ mod tests {
             }])
         }
 
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
@@ -1428,7 +1357,7 @@ mod tests {
                 .collect())
         }
 
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
@@ -1491,7 +1420,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl contract::RemoteExec for Recording {
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             _peer: &str,
@@ -1606,7 +1535,7 @@ mod tests {
 
     #[test]
     fn detect_available_runtimes_is_pure_probe() {
-        let detected = detect_available_runtimes().expect("probe should not fail");
+        let detected = detect_available_runtimes();
         for k in &detected {
             assert!(!k.as_str().is_empty());
         }
@@ -1869,7 +1798,7 @@ mod tests {
     impl SpyMesh {
         fn ctx(self) -> contract::ToolCtx {
             let mut ctx = fleet_ctx();
-            ctx.register_service(Arc::new(self) as Arc<dyn contract::RemoteExec>);
+            ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(self));
             ctx
         }
     }
@@ -1880,7 +1809,7 @@ mod tests {
             Ok(self.peers.clone())
         }
 
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             peer: &str,

@@ -209,10 +209,7 @@ pub struct AccountRotationListOutput {
     role = "admin",
     description = "List accounts on every unit, filtered by unit, kind or tag. Never returns a credential value."
 )]
-async fn account_list(
-    args: AccountListArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<AccountListOutput> {
+fn account_list(args: AccountListArgs, _ctx: &contract::ToolCtx) -> Result<AccountListOutput> {
     let accounts = db::pool::Db::process().read(|c| {
         store::list(
             c,
@@ -243,7 +240,7 @@ async fn account_list(
     role = "admin",
     description = "One account by id. Never returns a credential value."
 )]
-async fn account_detail(args: AccountIdArgs, _ctx: &contract::ToolCtx) -> Result<Account> {
+fn account_detail(args: AccountIdArgs, _ctx: &contract::ToolCtx) -> Result<Account> {
     load(&args.id)
 }
 
@@ -559,7 +556,7 @@ async fn account_verify(
     role = "admin",
     description = "The rotation journal of one account, newest first: each rotation's last step and outcome."
 )]
-async fn account_rotation_list(
+fn account_rotation_list(
     args: AccountHolderListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<AccountRotationListOutput> {
@@ -574,7 +571,7 @@ async fn account_rotation_list(
     role = "admin",
     description = "The units recorded as holding an account's credential, with the provider and setting each holds it in."
 )]
-async fn account_holder_list(
+fn account_holder_list(
     args: AccountHolderListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<AccountHolderListOutput> {
@@ -631,7 +628,7 @@ async fn account_holder_create(
     data_mutation = false,
     description = "[MUTATES STATE] Forget that a unit holds an account's credential. The unit's setting is not changed."
 )]
-async fn account_holder_delete(
+fn account_holder_delete(
     args: AccountHolderArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<AccountHolderDeleteOutput> {

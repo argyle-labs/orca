@@ -64,13 +64,13 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 /// A provider's instances, enumerated off the async workers.
 async fn instances_of(p: &Arc<dyn BackupProvider>) -> anyhow::Result<Vec<String>> {
-    let p = p.clone();
+    let p = Arc::clone(p);
     blocking(move || p.instances()).await?
 }
 
 /// A provider's layout for `instance`, computed off the async workers.
 async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
-    let (p2, i) = (p.clone(), instance.to_owned());
+    let (p2, i) = (Arc::clone(p), instance.to_owned());
     blocking(move || p2.layout(&i)).await.unwrap_or_else(|e| {
         tracing::warn!("[backup] {}: layout: {e:#}; using flat layout", p.kind());
         vec![p.kind().to_owned(), instance.to_owned()]
@@ -107,6 +107,7 @@ pub enum BackupDetailView {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Copy)]
 pub struct BackupDetailArgs {
     #[arg(long, value_enum, default_value = "providers")]
     #[serde(default)]
@@ -239,7 +240,7 @@ async fn backup_providers_fleetwide(ctx: &ToolCtx) -> ProvidersOutput {
         // Stamp the owner on arrival: the remote reports its own rows with an
         // empty system (it is local to itself), which would read as ours.
         for r in &mut rows {
-            r.system = id.clone();
+            r.system.clone_from(&id);
         }
         Ok(rows)
     })
@@ -349,7 +350,7 @@ async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
             Vec::new()
         });
         let fits_here = {
-            let (t, placement) = (t.clone(), placement.clone());
+            let (t, placement) = (Arc::clone(&t), placement.clone());
             blocking(move || t.fits(&placement)).await?
         };
         registered.push(TargetInfo {
@@ -381,7 +382,7 @@ async fn backup_targets_fleetwide(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput
     let gathered = gather_cached(ctx, cache, "", local.registered, |id, ctx| async move {
         let mut rows = exec_targets_at(&id, &ctx).await?.registered;
         for r in &mut rows {
-            r.system = id.clone();
+            r.system.clone_from(&id);
         }
         Ok(rows)
     })
@@ -418,6 +419,7 @@ async fn exec_targets_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<TargetsOut
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct BackupListArgs {
     #[arg(long)]
     #[orca(description = "Restrict to one kind (e.g. `host`). Omit for every kind.")]
@@ -491,7 +493,7 @@ async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<Back
                 .await?
                 .backups;
             for r in &mut rows {
-                r.system = id.clone();
+                r.system.clone_from(&id);
             }
             Ok(rows)
         }
@@ -615,6 +617,7 @@ pub struct BackupRunOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct BackupRunArgs {
     #[arg(long)]
     #[orca(description = "Kind to back up (e.g. `host`).")]
@@ -690,13 +693,13 @@ async fn backup_run_fleetwide(
 
     for (system, mut got) in gathered.rows {
         for r in &mut got.produced {
-            r.system = system.clone();
+            r.system.clone_from(&system);
         }
         for e in &mut got.errors {
-            e.system = system.clone();
+            e.system.clone_from(&system);
         }
         for u in &mut got.unchanged {
-            u.system = system.clone();
+            u.system.clone_from(&system);
         }
         out.produced.append(&mut got.produced);
         out.errors.append(&mut got.errors);
@@ -722,7 +725,6 @@ fn clone_run_args(a: &BackupRunArgs) -> BackupRunArgs {
     }
 }
 
-/// Back up what THIS system advertises.
 async fn run_here(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRunOutput> {
     let providers = resolve_run_providers(args.kind.as_deref(), args.all)?;
     if args.kind.is_none() && args.all {
@@ -743,68 +745,94 @@ async fn run_here(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRu
             continue;
         }
         placed.extend(bound.iter().map(|p| p.kind().to_owned()));
-        // Resolve THIS target's retention once (its declared default, else the
-        // built-in) and apply it when pruning each committed backup below.
         let retention = target_retention(&r).await;
         let mut sub = match store.lock_async().await {
-            Ok(_lock) => {
-                let run = run_backups(&store, &bound, args.instance.as_deref(), &retention, ctx);
-                match args.kind.as_deref() {
-                    Some(kind) => {
-                        utils::invocation_scope::targeting("backup_kind", kind, run).await
-                    }
-                    None => run.await,
-                }
-            }
+            Ok(_lock) => run_bound(&store, &bound, &args, &retention, ctx).await,
             Err(e) => {
                 tracing::warn!("[backup] target {label}: {e:#}");
-                out.errors.push(BackupError {
-                    system: String::new(),
-                    kind: r.kind.clone(),
-                    instance: String::new(),
-                    target: Some(label.clone()),
-                    error: format!("{e:#}"),
-                });
+                out.errors
+                    .push(target_error(&r.kind, &label, format!("{e:#}")));
                 continue;
             }
         };
-        // Tag this target's failures so a fan-out failure is attributable.
-        for e in &mut sub.errors {
-            e.target.get_or_insert_with(|| label.clone());
-        }
-        for u in &mut sub.unchanged {
-            u.target.get_or_insert_with(|| label.clone());
-        }
+        tag_with_target(&mut sub, &label);
         let wrote_something = !sub.produced.is_empty();
         out.produced.append(&mut sub.produced);
         out.errors.append(&mut sub.errors);
         out.unchanged.append(&mut sub.unchanged);
 
-        // Reconcile the remote backing (git push / s3 upload) after committing.
-        if wrote_something
-            && let Some(tp) = target::target(&r.kind)
-            && let Err(e) =
-                utils::invocation_scope::targeting("backup_target", &r.kind, tp.sync(&r.name, ctx))
-                    .await
-        {
-            tracing::warn!("[backup] target {label} sync failed: {e:#}");
-            out.errors.push(BackupError {
-                system: String::new(),
-                kind: r.kind.clone(),
-                instance: String::new(),
-                target: Some(label.clone()),
-                error: format!("sync: {e:#}"),
-            });
+        if wrote_something {
+            sync_target(&r, &label, ctx, &mut out).await;
         }
         out.targets.push(label);
     }
 
-    for p in &providers {
+    report_unplaced(&providers, &placed, args.kind.is_some(), &mut out);
+
+    if let Err(e) = refresh_and_check_collisions(ctx).await {
+        tracing::warn!("[backup] collision check failed: {e:#}");
+    }
+    Ok(out)
+}
+
+async fn run_bound(
+    store: &BackupStore,
+    bound: &[Arc<dyn BackupProvider>],
+    args: &BackupRunArgs,
+    retention: &Retention,
+    ctx: &ToolCtx,
+) -> BackupRunOutput {
+    let run = run_backups(store, bound, args.instance.as_deref(), retention, ctx);
+    match args.kind.as_deref() {
+        Some(kind) => utils::invocation_scope::targeting("backup_kind", kind, run).await,
+        None => run.await,
+    }
+}
+
+fn target_error(kind: &str, label: &str, error: String) -> BackupError {
+    BackupError {
+        system: String::new(),
+        kind: kind.to_owned(),
+        instance: String::new(),
+        target: Some(label.to_owned()),
+        error,
+    }
+}
+
+fn tag_with_target(sub: &mut BackupRunOutput, label: &str) {
+    for e in &mut sub.errors {
+        e.target.get_or_insert_with(|| label.to_owned());
+    }
+    for u in &mut sub.unchanged {
+        u.target.get_or_insert_with(|| label.to_owned());
+    }
+}
+
+async fn sync_target(r: &BackupTargetRef, label: &str, ctx: &ToolCtx, out: &mut BackupRunOutput) {
+    let Some(tp) = target::target(&r.kind) else {
+        return;
+    };
+    if let Err(e) =
+        utils::invocation_scope::targeting("backup_target", &r.kind, tp.sync(&r.name, ctx)).await
+    {
+        tracing::warn!("[backup] target {label} sync failed: {e:#}");
+        out.errors
+            .push(target_error(&r.kind, label, format!("sync: {e:#}")));
+    }
+}
+
+fn report_unplaced(
+    providers: &[Arc<dyn BackupProvider>],
+    placed: &HashSet<String>,
+    kind_requested: bool,
+    out: &mut BackupRunOutput,
+) {
+    for p in providers {
         if placed.contains(p.kind()) {
             continue;
         }
         tracing::warn!("[backup] no configured target receives kind `{}`", p.kind());
-        if args.kind.is_some() {
+        if kind_requested {
             out.errors.push(BackupError {
                 system: String::new(),
                 kind: p.kind().to_owned(),
@@ -814,19 +842,13 @@ async fn run_here(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRu
             });
         }
     }
-
-    // Self-report destinations and check the fleet for same-folder collisions.
-    // Best-effort: a check failure must never fail the backup that succeeded.
-    if let Err(e) = refresh_and_check_collisions(ctx).await {
-        tracing::warn!("[backup] collision check failed: {e:#}");
-    }
-    Ok(out)
 }
 
 // ── check (fleet-wide collisions) ──────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Copy)]
 pub struct BackupCheckArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -878,6 +900,7 @@ async fn backup_check(_args: BackupCheckArgs, ctx: &ToolCtx) -> anyhow::Result<B
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct BackupRestoreArgs {
     #[arg(long)]
     #[orca(description = "Kind to restore (e.g. `host`).")]
@@ -1068,6 +1091,7 @@ async fn resolve_backup_holder(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct BackupSyncArgs {
     #[arg(long)]
     #[orca(
@@ -1166,7 +1190,7 @@ async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<Back
         }
         for (r, store) in &opened {
             match store.list(Some(&kind), None) {
-                Ok(recs) => all.extend(recs.into_iter().map(|r| r.instance)),
+                Ok(records) => all.extend(records.into_iter().map(|r| r.instance)),
                 Err(e) => out
                     .errors
                     .push(format!("list target {}/{}: {e:#}", r.kind, r.name)),
@@ -1176,9 +1200,15 @@ async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<Back
     };
 
     let me = store::local_writer();
+    let scope = SyncScope {
+        provider: &p,
+        opened: &opened,
+        me: &me,
+        ctx,
+    };
     let mut changed: HashSet<usize> = HashSet::new();
     for instance in instances {
-        let io = sync_instance(&p, &opened, &instance, &me, &mut changed, ctx).await;
+        let io = sync_instance(&scope, &instance, &mut changed).await;
         for e in &io.errors {
             tracing::warn!("[backup] sync {kind}/{instance}: {e}");
         }
@@ -1222,32 +1252,41 @@ fn sync_provider(kind: &str) -> anyhow::Result<Arc<dyn BackupProvider>> {
 /// Restoring only a FOREIGN newest backup means a host never overwrites its
 /// live state with its own older backup. A failed restore skips the backup, so
 /// a half-restored state is never published as the newest.
+struct SyncScope<'a> {
+    provider: &'a Arc<dyn BackupProvider>,
+    opened: &'a [(BackupTargetRef, BackupStore)],
+    me: &'a BackupWriter,
+    ctx: &'a ToolCtx,
+}
+
 async fn sync_instance(
-    p: &Arc<dyn BackupProvider>,
-    opened: &[(BackupTargetRef, BackupStore)],
+    scope: &SyncScope<'_>,
     instance: &str,
-    me: &BackupWriter,
     changed: &mut HashSet<usize>,
-    ctx: &ToolCtx,
 ) -> SyncInstanceOutcome {
+    let SyncScope {
+        provider: p,
+        opened,
+        me,
+        ctx,
+    } = *scope;
     let kind = p.kind();
     let mut io = SyncInstanceOutcome {
         instance: instance.to_owned(),
         ..Default::default()
     };
 
-    let mut newest: Option<(usize, BackupRecord)> = None;
-    for (i, (_, store)) in opened.iter().enumerate() {
-        if let Ok(rec) = store.resolve(kind, instance, &BackupSelector::Latest)
+    let mut newest: Option<(&(BackupTargetRef, BackupStore), BackupRecord)> = None;
+    for target in opened {
+        if let Ok(rec) = target.1.resolve(kind, instance, &BackupSelector::Latest)
             && newest.as_ref().is_none_or(|(_, b)| rec.id > b.id)
         {
-            newest = Some((i, rec));
+            newest = Some((target, rec));
         }
     }
-    if let Some((i, rec)) = newest
+    if let Some(((r, store), rec)) = newest
         && !rec.writer.as_ref().is_some_and(|w| w.same_host(me))
     {
-        let (r, store) = &opened[i];
         match restore_from(p, store, instance, &rec.id, ctx).await {
             Ok(rec) => io.restored = Some(rec),
             Err(e) => {
@@ -1263,7 +1302,19 @@ async fn sync_instance(
         let retention = target_retention(r).await;
         let mut sub = BackupRunOutput::default();
         match store.lock_async().await {
-            Ok(_lock) => run_one(store, p, instance, &retention, ctx, &mut sub).await,
+            Ok(_lock) => {
+                run_one(
+                    InstanceRun {
+                        store,
+                        provider: p,
+                        instance,
+                        retention: &retention,
+                    },
+                    ctx,
+                    &mut sub,
+                )
+                .await;
+            }
             Err(e) => {
                 io.errors.push(format!("{label}: {e:#}"));
                 continue;
@@ -1405,7 +1456,17 @@ async fn run_backups(
             },
         };
         for instance in instances {
-            run_one(store, p, &instance, retention, ctx, &mut out).await;
+            run_one(
+                InstanceRun {
+                    store,
+                    provider: p,
+                    instance: &instance,
+                    retention,
+                },
+                ctx,
+                &mut out,
+            )
+            .await;
         }
     }
     out
@@ -1414,27 +1475,38 @@ async fn run_backups(
 /// Back up a single (provider, instance): allocate a slot, let the provider write
 /// it, commit or abort, then prune old backups. A backup that reports nothing
 /// changed discards its slot and skips the prune, leaving the store untouched.
-async fn run_one(
-    store: &BackupStore,
-    p: &Arc<dyn BackupProvider>,
-    instance: &str,
-    retention: &Retention,
-    ctx: &ToolCtx,
-    out: &mut BackupRunOutput,
-) {
+struct InstanceRun<'a> {
+    store: &'a BackupStore,
+    provider: &'a Arc<dyn BackupProvider>,
+    instance: &'a str,
+    retention: &'a Retention,
+}
+
+fn instance_error(kind: &str, instance: &str, error: String) -> BackupError {
+    BackupError {
+        system: String::new(),
+        kind: kind.to_owned(),
+        instance: instance.to_owned(),
+        target: None,
+        error,
+    }
+}
+
+async fn run_one(job: InstanceRun<'_>, ctx: &ToolCtx, out: &mut BackupRunOutput) {
+    let InstanceRun {
+        store,
+        provider: p,
+        instance,
+        retention,
+    } = job;
     let kind = p.kind();
     let collection = layout_of(p, instance).await;
     let slot = match store.new_slot(&collection, kind, instance) {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("[backup] {kind}/{instance}: cannot allocate slot: {e:#}");
-            out.errors.push(BackupError {
-                system: String::new(),
-                kind: kind.to_owned(),
-                instance: instance.to_owned(),
-                target: None,
-                error: format!("{e:#}"),
-            });
+            out.errors
+                .push(instance_error(kind, instance, format!("{e:#}")));
             return;
         }
     };
@@ -1457,13 +1529,8 @@ async fn run_one(
             Ok(rec) => out.produced.push(rec),
             Err(e) => {
                 tracing::warn!("[backup] {kind}/{instance}: commit failed: {e:#}");
-                out.errors.push(BackupError {
-                    system: String::new(),
-                    kind: kind.to_owned(),
-                    instance: instance.to_owned(),
-                    target: None,
-                    error: format!("{e:#}"),
-                });
+                out.errors
+                    .push(instance_error(kind, instance, format!("{e:#}")));
             }
         },
         Err(e) => {
@@ -1471,13 +1538,8 @@ async fn run_one(
             if let Err(abort_err) = slot.abort() {
                 tracing::warn!("[backup] {kind}/{instance}: slot cleanup failed: {abort_err:#}");
             }
-            out.errors.push(BackupError {
-                system: String::new(),
-                kind: kind.to_owned(),
-                instance: instance.to_owned(),
-                target: None,
-                error: format!("{e:#}"),
-            });
+            out.errors
+                .push(instance_error(kind, instance, format!("{e:#}")));
         }
     }
     // Prune to the retention this target resolved to (its declared
@@ -1500,23 +1562,19 @@ async fn run_one(
                 "[backup] {kind}/{instance}: prune incomplete ({}): {detail}",
                 report.summary()
             );
-            out.errors.push(BackupError {
-                system: String::new(),
-                kind: kind.to_owned(),
-                instance: instance.to_owned(),
-                target: None,
-                error: format!("prune incomplete ({}): {detail}", report.summary()),
-            });
+            out.errors.push(instance_error(
+                kind,
+                instance,
+                format!("prune incomplete ({}): {detail}", report.summary()),
+            ));
         }
         Err(e) => {
             tracing::error!("[backup] {kind}/{instance}: prune failed: {e:#}");
-            out.errors.push(BackupError {
-                system: String::new(),
-                kind: kind.to_owned(),
-                instance: instance.to_owned(),
-                target: None,
-                error: format!("prune failed: {e:#}"),
-            });
+            out.errors.push(instance_error(
+                kind,
+                instance,
+                format!("prune failed: {e:#}"),
+            ));
         }
     }
 }
@@ -1830,9 +1888,6 @@ fn reconcile_collision_notifications(collisions: &[collision::Collision]) -> any
     Ok(())
 }
 
-/// Register the built-in (core-owned) backup KINDS and the built-in `local`
-/// TARGET. Called once at daemon startup, alongside service-backend registration.
-/// Core owns only `local`; plugins register additional target kinds.
 pub fn register_builtin_providers() {
     provider::register_provider(Arc::new(HostBackupProvider::new()));
     provider::register_provider(Arc::new(ServiceKindProvider::new()));
@@ -1862,7 +1917,7 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
@@ -2005,7 +2060,7 @@ mod tests {
         let p: Arc<dyn BackupProvider> = Arc::new(StubProvider {
             kind: "stub2".into(),
         });
-        provider::register_provider(p.clone());
+        provider::register_provider(Arc::clone(&p));
 
         // restore_one uses the DEFAULT store, so this asserts the *gate* logic
         // (no id, no approve_all): it must return AwaitingSelection, never Restored.
@@ -2209,7 +2264,6 @@ mod tests {
             &BackupListArgs::default(),
         );
         assert_eq!(out.system_errors, vec!["mossa: unreachable"]);
-        #[allow(clippy::disallowed_types)]
         let json = serde_json::to_string(&out).unwrap();
         assert!(
             json.contains("systemErrors"),
@@ -2265,7 +2319,7 @@ mod tests {
             .split_once("pub local_only: bool")
             .expect("field present")
             .0;
-        let attrs = &decl[decl.len().saturating_sub(400)..];
+        let attrs = decl.get(decl.len().saturating_sub(400)..).unwrap_or(decl);
         assert!(
             attrs.contains("#[arg(skip)]"),
             "local_only must be #[arg(skip)] — it is under-the-hood routing, not a flag"
@@ -3240,7 +3294,7 @@ mod tests {
             }])
         }
 
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             peer: &str,
@@ -3259,7 +3313,9 @@ mod tests {
         // A plain top-level call with no peer still fans out to the mesh.
         let rec = Arc::new(RecordingRemoteExec(Mutex::new(Vec::new())));
         let mut top_level = ctx();
-        top_level.register_service::<Arc<dyn contract::RemoteExec>>(rec.clone());
+        top_level.register_service::<Arc<dyn contract::RemoteExec>>(
+            Arc::<RecordingRemoteExec>::clone(&rec),
+        );
         backup_run(
             BackupRunArgs {
                 local_only: false,
@@ -3277,7 +3333,9 @@ mod tests {
         // set), must terminate here instead of re-broadcasting from peer-a.
         rec.0.lock().unwrap().clear();
         let mut relayed = ctx();
-        relayed.register_service::<Arc<dyn contract::RemoteExec>>(rec.clone());
+        relayed.register_service::<Arc<dyn contract::RemoteExec>>(
+            Arc::<RecordingRemoteExec>::clone(&rec),
+        );
         relayed.register_service(mesh::RelayingPeer("caller-host".into()));
         backup_run(
             BackupRunArgs {
@@ -3435,7 +3493,7 @@ mod tests {
                 kind: kind.into(),
                 unchanged,
                 syncable: true,
-                restored: restored.clone(),
+                restored: Arc::clone(&restored),
             }),
             restored,
         )
@@ -3495,8 +3553,8 @@ mod tests {
             1,
             "no new slot, and keep_last(0) was not applied"
         );
-        let leftovers = std::fs::read_dir(tmp.path().join("b/unch-kind/local-game"))
-            .map_or(0, std::iter::Iterator::count);
+        let leftovers =
+            std::fs::read_dir(tmp.path().join("b/unch-kind/local-game")).map_or(0, Iterator::count);
         assert_eq!(leftovers, 1, "the discarded slot is gone");
     }
 
@@ -3667,28 +3725,35 @@ mod tests {
 
     #[test]
     fn the_same_shared_backup_seen_by_several_systems_has_one_holder() {
-        let w = |h: &str| {
+        let writer = |h: &str| {
             Some(BackupWriter {
                 host: h.into(),
                 machine_id: format!("{h}-id"),
             })
         };
-        let mut a = rec("20260101-000000-brisk", "eskar");
-        a.writer = w("brisk");
-        let mut b = rec("20260101-000000-brisk", "");
-        b.writer = w("brisk");
-        assert_eq!(backup_holders(&[&a, &b]), vec![String::new()], "local wins");
-        let mut c = rec("20260101-000000-brisk", "mossa");
-        c.writer = w("brisk");
-        assert_eq!(backup_holders(&[&a, &c]), vec!["eskar".to_owned()]);
+        let mut on_eskar = rec("20260101-000000-brisk", "eskar");
+        on_eskar.writer = writer("brisk");
+        let mut on_local = rec("20260101-000000-brisk", "");
+        on_local.writer = writer("brisk");
+        assert_eq!(
+            backup_holders(&[&on_eskar, &on_local]),
+            vec![String::new()],
+            "local wins"
+        );
+        let mut on_mossa = rec("20260101-000000-brisk", "mossa");
+        on_mossa.writer = writer("brisk");
+        assert_eq!(
+            backup_holders(&[&on_eskar, &on_mossa]),
+            vec!["eskar".to_owned()]
+        );
 
         // Different writers, or no writer, stay ambiguous.
-        let mut d = rec("20260101-000000", "mossa");
-        d.writer = w("other");
-        let mut e = rec("20260101-000000", "corvo");
-        e.writer = w("brisk");
-        assert_eq!(backup_holders(&[&d, &e]).len(), 2);
-        let (f, g) = (rec("x", "mossa"), rec("x", "corvo"));
-        assert_eq!(backup_holders(&[&f, &g]).len(), 2);
+        let mut by_other = rec("20260101-000000", "mossa");
+        by_other.writer = writer("other");
+        let mut by_brisk = rec("20260101-000000", "corvo");
+        by_brisk.writer = writer("brisk");
+        assert_eq!(backup_holders(&[&by_other, &by_brisk]).len(), 2);
+        let (unsigned_mossa, unsigned_corvo) = (rec("x", "mossa"), rec("x", "corvo"));
+        assert_eq!(backup_holders(&[&unsigned_mossa, &unsigned_corvo]).len(), 2);
     }
 }

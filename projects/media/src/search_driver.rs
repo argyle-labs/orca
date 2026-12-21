@@ -124,7 +124,7 @@ impl Budget {
 
 /// Persisted pacing state for one requester/provider. Epoch seconds; the caller
 /// stamps `now` and stores this between runs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateState {
     /// When the last search burst fired.
     #[serde(default)]
@@ -245,13 +245,11 @@ mod tests {
             &RateState::default(),
             &SearchPolicy::default(),
         );
-        match d {
-            SearchDecision::Search { global, items } => {
-                assert!(global);
-                assert_eq!(items.len(), 2);
-            }
-            other => panic!("expected Search, got {other:?}"),
-        }
+        let SearchDecision::Search { global, items } = &d else {
+            panic!("expected Search, got {d:?}")
+        };
+        assert!(*global);
+        assert_eq!(items.len(), 2);
     }
 
     #[test]

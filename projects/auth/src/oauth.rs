@@ -9,6 +9,8 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
 
+use crate::auth::say;
+
 // ── DB token helpers ──────────────────────────────────────────────────────────
 
 fn open_db() -> Result<rusqlite::Connection> {
@@ -37,7 +39,7 @@ fn load_oauth(service: &str) -> Option<crate::oauth_store::TokenRow> {
 
 fn delete_oauth(service: &str) {
     if let Ok(conn) = open_db() {
-        _ = crate::oauth_store::delete(&conn, service);
+        drop(crate::oauth_store::delete(&conn, service));
     }
 }
 
@@ -93,7 +95,7 @@ struct DeviceTokenResponse {
 }
 
 pub async fn cmd_oauth_github() -> Result<()> {
-    let client_id = std::env::var("GITHUB_OAUTH_CLIENT_ID")
+    let client_id = utils::env::var("GITHUB_OAUTH_CLIENT_ID")
         .context("GITHUB_OAUTH_CLIENT_ID not set — add to .env.orca.tpl and 1Password")?;
 
     let client = utils::http::shared();
@@ -111,11 +113,10 @@ pub async fn cmd_oauth_github() -> Result<()> {
         .json()
         .context("failed to parse device code response")?;
 
-    println!();
-    println!("  Open:  {}", resp.verification_uri);
-    println!("  Code:  {}", resp.user_code);
-    println!();
-    println!("Waiting for authorization...");
+    say(&format!(
+        "\n  Open:  {}\n  Code:  {}\n\nWaiting for authorization...",
+        resp.verification_uri, resp.user_code
+    ))?;
 
     open_browser(&resp.verification_uri);
 
@@ -148,19 +149,20 @@ pub async fn cmd_oauth_github() -> Result<()> {
         match (token_resp.access_token, token_resp.error.as_deref()) {
             (Some(token), _) => {
                 store_oauth("github", &token, None)?;
-                println!("GitHub token stored in orca.db.");
+                say("GitHub token stored in orca.db.")?;
                 return Ok(());
             }
-            (_, Some("authorization_pending" | "slow_down")) => continue,
-            (_, Some(err)) => bail!("authorization failed: {err}"),
-            _ => continue,
+            (_, Some(err)) if err != "authorization_pending" && err != "slow_down" => {
+                bail!("authorization failed: {err}")
+            }
+            _ => {}
         }
     }
 }
 
 pub fn cmd_logout_github() -> Result<()> {
     delete_oauth("github");
-    println!("GitHub token removed from orca.db.");
+    say("GitHub token removed from orca.db.")?;
     Ok(())
 }
 
@@ -177,9 +179,9 @@ struct AtlassianTokenResponse {
 }
 
 pub async fn cmd_oauth_atlassian() -> Result<()> {
-    let client_id = std::env::var("ATLASSIAN_OAUTH_CLIENT_ID")
+    let client_id = utils::env::var("ATLASSIAN_OAUTH_CLIENT_ID")
         .context("ATLASSIAN_OAUTH_CLIENT_ID not set — add to .env.orca.tpl and 1Password")?;
-    let client_secret = std::env::var("ATLASSIAN_OAUTH_CLIENT_SECRET")
+    let client_secret = utils::env::var("ATLASSIAN_OAUTH_CLIENT_SECRET")
         .context("ATLASSIAN_OAUTH_CLIENT_SECRET not set")?;
 
     let listener = TcpListener::bind("127.0.0.1:0").context("failed to bind callback port")?;
@@ -206,11 +208,12 @@ pub async fn cmd_oauth_atlassian() -> Result<()> {
             url::form_urlencoded::byte_serialize(redirect_uri.as_bytes()).collect::<String>(),
     );
 
-    println!("\nOpening browser for Atlassian authorization...");
-    println!("If the browser doesn't open, visit:\n  {auth_url}\n");
+    say(&format!(
+        "\nOpening browser for Atlassian authorization...\nIf the browser doesn't open, visit:\n  {auth_url}\n"
+    ))?;
     open_browser(&auth_url);
 
-    let code = receive_callback(listener, &state)?;
+    let code = receive_callback(&listener, &state)?;
 
     let token_resp: AtlassianTokenResponse = utils::http::shared()
         .post(ATLASSIAN_TOKEN_URL)
@@ -233,13 +236,13 @@ pub async fn cmd_oauth_atlassian() -> Result<()> {
         &token_resp.access_token,
         token_resp.refresh_token.as_deref(),
     )?;
-    println!("Atlassian tokens stored in orca.db.");
+    say("Atlassian tokens stored in orca.db.")?;
     Ok(())
 }
 
 pub fn cmd_logout_atlassian() -> Result<()> {
     delete_oauth("atlassian");
-    println!("Atlassian tokens removed from orca.db.");
+    say("Atlassian tokens removed from orca.db.")?;
     Ok(())
 }
 
@@ -265,21 +268,21 @@ fn random_hex(bytes: usize) -> String {
 
 // ── Callback server ───────────────────────────────────────────────────────────
 
-fn receive_callback(listener: TcpListener, expected_state: &str) -> Result<String> {
+fn receive_callback(listener: &TcpListener, expected_state: &str) -> Result<String> {
     listener.set_nonblocking(false)?;
     let (mut stream, _) = listener.accept().context("failed to accept callback")?;
 
     let mut buf = [0u8; 8192];
     let n = stream.read(&mut buf).context("failed to read callback")?;
-    let request = String::from_utf8_lossy(&buf[..n]);
+    let request = String::from_utf8_lossy(buf.get(..n).unwrap_or_default());
 
     let body = b"<html><body><h2>Authorized!</h2><p>You can close this tab.</p></body></html>";
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    _ = stream.write_all(response.as_bytes());
-    _ = stream.write_all(body);
+    stream.write_all(response.as_bytes()).ok();
+    stream.write_all(body).ok();
 
     let first_line = request.lines().next().unwrap_or("");
     let path = first_line.split_whitespace().nth(1).unwrap_or("");
@@ -454,7 +457,7 @@ mod tests {
             stream.flush().ok();
             // Drain the server's HTTP response so its write side does not error.
             let mut sink = Vec::new();
-            _ = stream.read_to_end(&mut sink);
+            stream.read_to_end(&mut sink).ok();
         })
     }
 
@@ -466,7 +469,7 @@ mod tests {
             port,
             "GET /callback?code=the-code&state=st8 HTTP/1.1\r\nHost: localhost\r\n\r\n".into(),
         );
-        let code = receive_callback(listener, "st8").unwrap();
+        let code = receive_callback(&listener, "st8").unwrap();
         assert_eq!(code, "the-code");
         client.join().unwrap();
     }
@@ -479,7 +482,7 @@ mod tests {
             port,
             "GET /callback?code=x&state=wrong HTTP/1.1\r\n\r\n".into(),
         );
-        let err = receive_callback(listener, "expected").unwrap_err();
+        let err = receive_callback(&listener, "expected").unwrap_err();
         assert!(err.to_string().contains("state mismatch"));
         client.join().unwrap();
     }
@@ -490,7 +493,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let client =
             spawn_callback_client(port, "GET /callback?state=only HTTP/1.1\r\n\r\n".into());
-        let err = receive_callback(listener, "only").unwrap_err();
+        let err = receive_callback(&listener, "only").unwrap_err();
         assert!(err.to_string().contains("no code"));
         client.join().unwrap();
     }
@@ -503,7 +506,7 @@ mod tests {
             port,
             "GET /callback?state=ord&code=late HTTP/1.1\r\n\r\n".into(),
         );
-        let code = receive_callback(listener, "ord").unwrap();
+        let code = receive_callback(&listener, "ord").unwrap();
         assert_eq!(code, "late");
         client.join().unwrap();
     }

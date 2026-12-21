@@ -12,11 +12,10 @@
 //! `dyn RuntimeAdapter` without hand-writing the match, symmetric with
 //! `storage::dispatch_op`.
 
-// The erased-invoke boundary (host `InvokeThunk` + plugin-side `dispatch_op`)
-// carries args/results/errors as `serde_json::Value` — the wire already produces
-// a parsed value, so there is no String hop. This module names that type at that
-// seam — the sanctioned opaque boundary, scoped here.
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "erased-invoke FFI seam: InvokeThunk and dispatch_op carry plugin wire JSON"
+)]
 
 use std::sync::Arc;
 
@@ -45,19 +44,17 @@ pub type InvokeThunk = Arc<
 
 // ── Host-side proxy ──────────────────────────────────────────────────────────
 
-/// A [`RuntimeAdapter`] backed by a plugin across the FFI boundary. Each async
-/// method serializes its args, calls the sync `invoke` on a blocking thread
-/// (like `StorageProxy`), and deserializes the result. `kind` is fixed at
-/// registration; `wedge_capable` reflects the backend's advertised capability.
 struct ContainerRuntimeProxy {
     kind: RuntimeKind,
-    wedge_capable: bool,
-    build_cache_prune: bool,
-    dangling_image_prune: bool,
+    capabilities: Vec<String>,
     invoke: InvokeThunk,
 }
 
 impl ContainerRuntimeProxy {
+    fn advertises(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
+    }
+
     /// Serialize `args`, run the sync thunk off the async runtime, decode the
     /// result. FFI transport/decode failures and plugin-reported errors both
     /// map back into [`AdapterError`] — a plugin error is a JSON-encoded
@@ -158,7 +155,7 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
     }
 
     fn supports_build_cache_prune(&self) -> bool {
-        self.build_cache_prune
+        self.advertises(CAP_BUILD_CACHE_PRUNE)
     }
 
     async fn prune_build_cache(
@@ -166,7 +163,7 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
         keep_bytes: u64,
         dry_run: bool,
     ) -> Result<PruneReport, AdapterError> {
-        if !self.build_cache_prune {
+        if !self.supports_build_cache_prune() {
             return Err(AdapterError::Refused(
                 "build-cache prune not supported by this runtime adapter".into(),
             ));
@@ -182,11 +179,11 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
     }
 
     fn supports_dangling_image_prune(&self) -> bool {
-        self.dangling_image_prune
+        self.advertises(CAP_DANGLING_IMAGE_PRUNE)
     }
 
     async fn prune_dangling_images(&self, dry_run: bool) -> Result<PruneReport, AdapterError> {
-        if !self.dangling_image_prune {
+        if !self.supports_dangling_image_prune() {
             return Err(AdapterError::Refused(
                 "dangling-image prune not supported by this runtime adapter".into(),
             ));
@@ -209,7 +206,7 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
         // The proxy itself performs recovery over FFI, but only when the backend
         // advertised the capability — otherwise the reconciler escalates rather
         // than round-tripping an op the plugin doesn't implement.
-        self.wedge_capable.then_some(self as &dyn WedgeRecoverer)
+        self.advertises(CAP_WEDGE_RECOVER).then_some(self)
     }
 }
 
@@ -221,23 +218,18 @@ impl WedgeRecoverer for ContainerRuntimeProxy {
 }
 
 pub fn register_from_def(
-    _name: String,
+    name: String,
     kind: &str,
     capabilities: &[String],
     invoke: InvokeThunk,
 ) -> Result<(), String> {
     let kind = RuntimeKind::from_str(kind)
         .ok_or_else(|| format!("unknown container runtime kind '{kind}'"))?;
-    let wedge_capable = capabilities.iter().any(|c| c == CAP_WEDGE_RECOVER);
-    let build_cache_prune = capabilities.iter().any(|c| c == CAP_BUILD_CACHE_PRUNE);
-    let dangling_image_prune = capabilities.iter().any(|c| c == CAP_DANGLING_IMAGE_PRUNE);
     register_entry(
-        Some(_name),
+        Some(name),
         Arc::new(ContainerRuntimeProxy {
             kind,
-            wedge_capable,
-            build_cache_prune,
-            dangling_image_prune,
+            capabilities: capabilities.to_vec(),
             invoke,
         }),
     );
@@ -251,9 +243,7 @@ mod tests {
     fn proxy() -> ContainerRuntimeProxy {
         ContainerRuntimeProxy {
             kind: RuntimeKind::Docker,
-            wedge_capable: false,
-            build_cache_prune: false,
-            dangling_image_prune: false,
+            capabilities: Vec::new(),
             invoke: Arc::new(|op, _, _| match op {
                 "logs" => Ok(serde_json::json!("")),
                 _ => Ok(serde_json::Value::Null),

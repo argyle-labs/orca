@@ -18,7 +18,7 @@
 //! No `async_trait` macro ([[no-async-trait-macro]]): async methods return the
 //! hand-desugared [`contract::BoxFuture`], as the sibling registries do.
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use contract::backup::{BackupSchedule, Placement, Retention};
@@ -32,10 +32,6 @@ use super::store::BackupStore;
 /// re-exported here for the in-crate target API.
 pub use contract::backup::TargetLocation;
 
-/// One backup TARGET kind. `open` resolves a named target instance to a store
-/// (provisioning the directory / mount / clone as needed); `sync`/`refresh` are
-/// the post-write / pre-read reconciliation hooks a remote backing needs (git
-/// push/pull, s3 upload/download) — no-ops for a plain local path.
 pub trait BackupTargetProvider: Send + Sync {
     /// Target kind name (`"local"`, `"nfs"`, …). Unique across the registry; it
     /// is the [`BackupTargetRef::kind`](contract::backup::BackupTargetRef::kind).
@@ -152,7 +148,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupTargetProvider>>>> =
 
 /// Register (or replace, by kind name) a backup target provider.
 pub fn register_target(target: Arc<dyn BackupTargetProvider>) {
-    let mut g = GLOBAL.write().expect("backup target registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let kind = target.kind().to_owned();
     if let Some(slot) = g.iter_mut().find(|t| t.kind() == kind) {
         *slot = target;
@@ -165,7 +161,7 @@ pub fn register_target(target: Arc<dyn BackupTargetProvider>) {
 pub fn targets() -> Vec<Arc<dyn BackupTargetProvider>> {
     GLOBAL
         .read()
-        .expect("backup target registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
@@ -173,7 +169,7 @@ pub fn targets() -> Vec<Arc<dyn BackupTargetProvider>> {
 pub fn target(kind: &str) -> Option<Arc<dyn BackupTargetProvider>> {
     GLOBAL
         .read()
-        .expect("backup target registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|t| t.kind() == kind)
         .cloned()
@@ -182,7 +178,7 @@ pub fn target(kind: &str) -> Option<Arc<dyn BackupTargetProvider>> {
 /// Remove the target provider for `kind`, so the surfaces stop offering it.
 /// Returns true if one was removed.
 pub fn deregister_target(kind: &str) -> bool {
-    let mut g = GLOBAL.write().expect("backup target registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|t| t.kind() != kind);
     before != g.len()
@@ -211,10 +207,9 @@ mod tests {
             Box::pin(async { Ok(BackupStore::new("/tmp/fake")) })
         }
         fn fits(&self, placement: &Placement) -> bool {
-            match &self.required_label {
-                Some(l) => placement.has(l),
-                None => true,
-            }
+            self.required_label
+                .as_ref()
+                .is_none_or(|l| placement.has(l))
         }
     }
 

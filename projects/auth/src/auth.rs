@@ -81,7 +81,7 @@ pub struct AuthLoginOutput {
     verb = "detail",
     description = "Snapshot every configured credential the host knows about (Anthropic key + OAuth tokens)."
 )]
-async fn auth_session_detail(
+fn auth_session_detail(
     _args: AuthStatusArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<AuthStatusReport> {
@@ -116,7 +116,7 @@ async fn auth_session_detail(
     data_mutation = false,
     description = "[MUTATES STATE] Remove a stored credential. `removed=false` if nothing was stored."
 )]
-async fn auth_session_delete(
+fn auth_session_delete(
     args: AuthLogoutArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<AuthLogoutOutput> {
@@ -314,10 +314,11 @@ fn mint_token(raw: &[u8]) -> (String, String) {
 /// `None` days = never expires. Extracted from [`auth_token_create`] so the
 /// expiry math is testable with an injected `base` instead of `now()`.
 fn compute_expires_at(base: utils::time::Timestamp, days: Option<u32>) -> Option<String> {
-    days.map(|d| {
-        base.plus(std::time::Duration::from_secs(d as u64 * 86_400))
-            .to_rfc3339()
-    })
+    let days = days?;
+    Some(
+        base.plus(std::time::Duration::from_secs(u64::from(days) * 86_400))
+            .to_rfc3339(),
+    )
 }
 
 /// A caller may only mint tokens at or below its own tier, otherwise a token
@@ -386,7 +387,7 @@ fn auth_token_create(
     verb = "list",
     description = "List all REST/MCP bearer tokens registered on this host. Token hashes are not returned."
 )]
-async fn auth_token_list(
+fn auth_token_list(
     args: TokenListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TokenListOutput> {
@@ -423,7 +424,7 @@ async fn auth_token_list(
     data_mutation = false,
     description = "[MUTATES STATE] Revoke a token by id. Returns `revoked=false` if the id wasn't found."
 )]
-async fn auth_token_delete(
+fn auth_token_delete(
     args: TokenRevokeArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TokenRevokeOutput> {
@@ -442,7 +443,7 @@ async fn auth_token_delete(
 // record lives in the existing `sessions` table so revoke / password-reset
 // flows work uniformly. 24h sliding expiry — see `resolve_host_operator` in
 // `server/src/mcp/mod.rs`, which slides on each authenticated call.
-pub const CLI_SESSION_TTL_SECS: i64 = 24 * 60 * 60;
+pub const CLI_SESSION_TTL_SECS: u64 = 24 * 60 * 60;
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct LoginArgs {
@@ -502,7 +503,7 @@ pub struct LoginOutput {
     execute_gated = false,
     description = "[MUTATES STATE] Authenticate the operator on THIS host and persist a CLI session at `$ORCA_HOME/session` (mode 0600). Replaces the legacy `first_admin` ambient-identity fallback on CLI + MCP-stdio. Omitting `username`/`password` is reserved for the CLI's browser flow; the daemon body refuses missing creds so an unauth'd REST caller can't trip the side effect.",
 )]
-async fn auth_login(args: LoginArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LoginOutput> {
+fn auth_login(args: LoginArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LoginOutput> {
     let username = args.username.as_deref().ok_or_else(|| {
         anyhow::anyhow!(
             "username required (or run `orca auth login` with no args to use the browser flow)"
@@ -542,7 +543,7 @@ async fn auth_login(args: LoginArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     rand::rng().fill_bytes(&mut sid_bytes);
     let sid = hash::hex_encode(&sid_bytes);
     let now = utils::time::now();
-    let exp = now.plus(std::time::Duration::from_secs(CLI_SESSION_TTL_SECS as u64));
+    let exp = now.plus(std::time::Duration::from_secs(CLI_SESSION_TTL_SECS));
     crate::sessions::insert(&conn, &sid, &row.id, &now.to_rfc3339(), &exp.to_rfc3339())?;
 
     if let Some(parent) = session_path.parent() {
@@ -571,7 +572,7 @@ const _: () = {
     use ::contract::{OrcaTool, OrcaToolDef};
     use ::std::sync::Arc;
     use ::tool_registry::ToolDispatcher;
-    use ::tool_registry::cli::{CliBuildFn, CliOp, CliRunFn, CliRunFuture};
+    use ::tool_registry::cli::{CliOp, CliRunFuture};
 
     fn build() -> ::clap::Command {
         let cmd = ::clap::Command::new("login").about(<AuthLogin as OrcaToolDef>::DESCRIPTION);
@@ -613,7 +614,7 @@ const _: () = {
             };
             let s = ::serde_json::to_string_pretty(&out)
                 .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
-            println!("{s}");
+            say(&s)?;
             Ok(())
         })
     }
@@ -623,8 +624,8 @@ const _: () = {
             domain: "auth",
             verb: "login",
             summary: <AuthLogin as OrcaToolDef>::DESCRIPTION,
-            build: build as CliBuildFn,
-            run: run as CliRunFn,
+            build,
+            run,
         }
     }
 };
@@ -633,10 +634,21 @@ const _: () = {
 /// terminal. Used by `orca auth login` with no args when stdin is a TTY, so the
 /// CLI works without a browser / web UI plugin. The password is read with echo
 /// disabled via `rpassword`.
+pub(crate) fn say(line: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    writeln!(std::io::stdout().lock(), "{line}")
+}
+
+fn prompt(label: &str) {
+    use std::io::Write as _;
+    let mut stdout = std::io::stdout().lock();
+    if write!(stdout, "{label}").is_ok() {
+        stdout.flush().ok();
+    }
+}
+
 fn prompt_login_credentials() -> anyhow::Result<(String, String)> {
-    use std::io::Write;
-    print!("Username: ");
-    std::io::stdout().flush().ok();
+    prompt("Username: ");
     let mut username = String::new();
     std::io::stdin()
         .read_line(&mut username)
@@ -645,8 +657,7 @@ fn prompt_login_credentials() -> anyhow::Result<(String, String)> {
     if username.is_empty() {
         anyhow::bail!("username required");
     }
-    print!("Password: ");
-    std::io::stdout().flush().ok();
+    prompt("Password: ");
     let password = rpassword::read_password().map_err(|e| anyhow::anyhow!("read password: {e}"))?;
     if password.is_empty() {
         anyhow::bail!("password required");
@@ -672,7 +683,7 @@ async fn browser_login_flow() -> anyhow::Result<()> {
         .map(|s| s.trim().to_owned());
 
     let url = format!("{}/signin", local_daemon_url());
-    println!("Opening {url} in your browser …");
+    say(&format!("Opening {url} in your browser …"))?;
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(target_os = "windows") {
@@ -681,10 +692,12 @@ async fn browser_login_flow() -> anyhow::Result<()> {
         "xdg-open"
     };
     if let Err(e) = utils::command::new(opener).arg(&url).spawn() {
-        println!("  (couldn't launch `{opener}`: {e}) — open the URL manually.");
+        say(&format!(
+            "  (couldn't launch `{opener}`: {e}) — open the URL manually."
+        ))?;
     }
 
-    println!("Waiting for sign-in …");
+    say("Waiting for sign-in …")?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_mins(5);
     loop {
         if std::time::Instant::now() >= deadline {
@@ -701,7 +714,7 @@ async fn browser_login_flow() -> anyhow::Result<()> {
         if prior.as_deref() == Some(cur.as_str()) {
             continue;
         }
-        println!("Signed in — session mirrored to $ORCA_HOME/session.");
+        say("Signed in — session mirrored to $ORCA_HOME/session.")?;
         return Ok(());
     }
 }
@@ -723,7 +736,7 @@ pub struct LogoutOutput {
     data_mutation = false,
     description = "[MUTATES STATE] Revoke the on-disk CLI session and remove `$ORCA_HOME/session`. Idempotent — `revoked=false` means there was no active session to clear."
 )]
-async fn auth_logout(_args: LogoutArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LogoutOutput> {
+fn auth_logout(_args: LogoutArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LogoutOutput> {
     let session_path = files::ops::orca_home().map(|d| d.join("session"));
     let mut revoked = false;
     if let Some(ref path) = session_path
@@ -1169,7 +1182,7 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 

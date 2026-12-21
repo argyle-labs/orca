@@ -118,26 +118,17 @@ fn components(subpath: &str) -> Vec<&str> {
 /// `None` when they are disjoint.
 fn overlap(a: &str, b: &str) -> Option<bool> {
     let (ca, cb) = (components(a), components(b));
-    let shorter = ca.len().min(cb.len());
-    if ca[..shorter] != cb[..shorter] {
+    if ca.iter().zip(&cb).any(|(x, y)| x != y) {
         return None;
     }
     Some(ca.len() != cb.len())
 }
 
-/// Every collision among `dests` (fleet-wide). A collision is any two DISTINCT
-/// destination entries sharing a `backing_key` whose sub-paths overlap. Distinct
-/// entries with the same identity (e.g. one workload configured to write the same
-/// place twice) still collide — writing a folder twice is itself the bug. The
-/// exception is a shared pool: two destinations of the same kind that are both
-/// on `shared` targets write the same folder by design (their slot ids carry the
-/// writer), so they never collide.
 #[must_use]
 pub fn detect_collisions(dests: &[OwnedDestination]) -> Vec<Collision> {
     let mut out = Vec::new();
-    for i in 0..dests.len() {
-        for j in (i + 1)..dests.len() {
-            let (a, b) = (&dests[i], &dests[j]);
+    for (i, a) in dests.iter().enumerate() {
+        for b in dests.iter().skip(i + 1) {
             if a.dest.backing_key != b.dest.backing_key {
                 continue;
             }

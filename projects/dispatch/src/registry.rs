@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "the tool registry dispatches raw MCP/JSON-RPC args and results by tool name"
+)]
 
 use anyhow::Result;
 #[cfg(feature = "server")]
@@ -20,7 +23,6 @@ pub const PEER_HEADER: &str = "x-orca-peer";
 pub struct UnboundCaller;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-#[cfg(any(feature = "server", feature = "in-process"))]
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -67,7 +69,7 @@ fn index_ids(ordered: &[Box<dyn ErasedTool>]) -> (HashMap<&'static str, usize>, 
         match by_id.get(id) {
             Some(&first) => conflicts.push(format!(
                 "tool id {id} is declared by both `{}` and `{}`",
-                ordered[first].name(),
+                ordered.get(first).map_or("?", |t| t.name()),
                 tool.name()
             )),
             None => {
@@ -92,7 +94,10 @@ fn conflicts_to_result(conflicts: &[String]) -> Result<()> {
 
 pub(crate) fn find(name: &str) -> Option<&'static dyn ErasedTool> {
     let c = cache();
-    c.by_name.get(name).map(|i| c.ordered[*i].as_ref())
+    c.by_name
+        .get(name)
+        .and_then(|i| c.ordered.get(*i))
+        .map(AsRef::as_ref)
 }
 
 // ── Dynamic (loaded-plugin) fallback hook ──────────────────────────────────────
@@ -157,8 +162,7 @@ async fn dynamic_dispatch(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Res
 }
 
 pub(crate) fn secs_from_env(var: &str, default: u64) -> Duration {
-    let secs = std::env::var(var)
-        .ok()
+    let secs = utils::env::var(var)
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|s| *s > 0)
         .unwrap_or(default);
@@ -194,8 +198,7 @@ pub fn plugin_max_invoke() -> Duration {
 fn invoke_permits() -> Arc<tokio::sync::Semaphore> {
     static PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
     Arc::clone(PERMITS.get_or_init(|| {
-        let n = std::env::var("ORCA_PLUGIN_INVOKE_THREADS")
-            .ok()
+        let n = utils::env::var("ORCA_PLUGIN_INVOKE_THREADS")
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|n| *n > 0)
             .unwrap_or(32);
@@ -294,9 +297,9 @@ fn invalid_peer(why: &str) -> contract::OrcaError {
     contract::OrcaError::invalid(format!("{AMBIENT_PEER_KEY}: {why}")).with_code("args.invalid")
 }
 
-pub fn take_ambient(
-    mut args: Value,
-) -> std::result::Result<(Value, Option<String>, Option<String>), contract::OrcaError> {
+pub type Ambient = (Value, Option<String>, Option<String>);
+
+pub fn take_ambient(mut args: Value) -> std::result::Result<Ambient, contract::OrcaError> {
     let peer = peer_selector(
         args.as_object_mut()
             .and_then(|obj| obj.remove(AMBIENT_PEER_KEY))
@@ -581,20 +584,7 @@ fn fixed_surface_dry_run_ok(name: &str) -> bool {
 
 async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Value> {
     if let Some(system) = take_system_target(name, &mut args, ctx).await? {
-        // Same rule as an ambient-peer forward: nothing proves the target
-        // honours `dryRun`, so only an execute-gated tool may dry-run remotely.
-        if tool_registry::dry_run_requested(&args)? && !crate::tool_roles::plugin_dry_run_ok(name) {
-            let msg = if dynamic_owns(name) {
-                format!("{name} does not support dryRun on system {system}; run it without dryRun")
-            } else {
-                format!(
-                    "{name}: a dry run can't be verified on system {system}; run it without dryRun"
-                )
-            };
-            return Err(contract::OrcaError::invalid(msg)
-                .with_code("args.invalid")
-                .into());
-        }
+        refuse_unverifiable_remote_dry_run(name, &system, &args)?;
         return forward_to_peer(&system, name, args, ctx).await;
     }
     if let Some(tool) = find(name) {
@@ -602,11 +592,38 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
     }
     authorize_fallback(name, ctx)?;
     let dry_run = tool_registry::dry_run_requested(&args)?;
+    mark_plugin_execution(name, &mut args, dry_run);
+    if dry_run && !crate::tool_roles::plugin_dry_run_ok(name) && !fixed_surface_dry_run_ok(name) {
+        return Err(unverifiable_dry_run(name, ctx).into());
+    }
+    if let Some(result) = dynamic_dispatch(name, &args, ctx).await {
+        return if dry_run && crate::tool_roles::plugin_dry_run_aware(name) {
+            tool_registry::require_dry_run_marked(name, result?)
+        } else {
+            result
+        };
+    }
+    dispatch_fixed_surfaces(name, args, ctx).await
+}
+
+fn refuse_unverifiable_remote_dry_run(name: &str, system: &str, args: &Value) -> Result<()> {
+    if !tool_registry::dry_run_requested(args)? || crate::tool_roles::plugin_dry_run_ok(name) {
+        return Ok(());
+    }
+    let msg = if dynamic_owns(name) {
+        format!("{name} does not support dryRun on system {system}; run it without dryRun")
+    } else {
+        format!("{name}: a dry run can't be verified on system {system}; run it without dryRun")
+    };
+    Err(contract::OrcaError::invalid(msg)
+        .with_code("args.invalid")
+        .into())
+}
+
+fn mark_plugin_execution(name: &str, args: &mut Value, dry_run: bool) {
     if crate::tool_roles::plugin_execute_gated(name)
         && let Some(obj) = args.as_object_mut()
     {
-        // An older plugin's gate plans unless told to execute, so a normal
-        // call says so explicitly; a dry run carries only `dryRun`.
         obj.remove(contract::plan::EXECUTE_FIELD);
         if !dry_run {
             obj.remove(contract::plan::DRY_RUN_FIELD);
@@ -618,69 +635,50 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
     {
         obj.remove(contract::plan::EXECUTE_FIELD);
     }
-    // The surfaces below bypass the `run_json` gate, so a `dryRun` they
-    // cannot honour would apply. A plugin tool declared execute-gated plans in
-    // its own gate. A tool this host does not have is refused even with a
-    // peer named: no peer capability signal proves the peer honours `dryRun`,
-    // and one that predates it would drop the flag and apply.
-    if dry_run && !crate::tool_roles::plugin_dry_run_ok(name) && !fixed_surface_dry_run_ok(name) {
-        let known_here = dynamic_owns(name)
-            || crate::unit_surface::unit_owns(name)
-            || crate::diagnostics_surface::diagnostics_owns(name)
-            || crate::ups_surface::ups_owns(name)
-            || crate::tunnel_surface::tunnel_owns(name)
-            || crate::vpn_surface::vpn_owns(name);
-        if known_here {
-            return Err(
-                contract::OrcaError::invalid(format!("{name} does not support dryRun"))
-                    .with_code("args.invalid")
-                    .into(),
-            );
-        }
-        let msg = ctx.peer().map_or_else(
-            || format!("{name} is not available on this system; cannot verify dryRun support"),
-            |peer| {
-                format!(
-                    "{name} is not on this system, so a dry run can't be verified on {peer}; \
+}
+
+fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
+    let known_here = dynamic_owns(name)
+        || crate::unit_surface::unit_owns(name)
+        || crate::diagnostics_surface::diagnostics_owns(name)
+        || crate::ups_surface::ups_owns(name)
+        || crate::tunnel_surface::tunnel_owns(name)
+        || crate::vpn_surface::vpn_owns(name);
+    if known_here {
+        return contract::OrcaError::invalid(format!("{name} does not support dryRun"))
+            .with_code("args.invalid");
+    }
+    let msg = ctx.peer().map_or_else(
+        || format!("{name} is not available on this system; cannot verify dryRun support"),
+        |peer| {
+            format!(
+                "{name} is not on this system, so a dry run can't be verified on {peer}; \
                  run it on that system directly"
-                )
-            },
-        );
-        return Err(contract::OrcaError::invalid(msg)
-            .with_code("args.invalid")
-            .into());
+            )
+        },
+    );
+    contract::OrcaError::invalid(msg).with_code("args.invalid")
+}
+
+async fn dispatch_fixed_surfaces(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
+    if let Some(result) =
+        crate::unit_surface::unit_dispatch(name, &args, ctx.verified_caller()).await
+    {
+        return result;
     }
-    // On a static miss, try the dynamic loaded-plugin fallback, then the live
-    // unit surface, before giving up — so loaded plugin tools AND the
-    // universal `unit.<kind>.<verb>` surface share this one entrypoint.
-    match dynamic_dispatch(name, &args, ctx).await {
-        Some(result) if dry_run && crate::tool_roles::plugin_dry_run_aware(name) => {
-            tool_registry::require_dry_run_marked(name, result?)
-        }
-        Some(result) => result,
-        None => {
-            match crate::unit_surface::unit_dispatch(name, &args, ctx.verified_caller()).await {
-                Some(result) => result,
-                None => match crate::diagnostics_surface::diagnostics_dispatch(name, &args).await {
-                    Some(result) => result,
-                    None => match crate::ups_surface::ups_dispatch(name, &args).await {
-                        Some(result) => result,
-                        None => match crate::tunnel_surface::tunnel_dispatch(name, &args).await {
-                            Some(result) => result,
-                            None => match crate::vpn_surface::vpn_dispatch(name, &args).await {
-                                Some(result) => result,
-                                // Unknown on THIS host — but if the caller named an
-                                // explicit peer, the tool almost certainly lives there
-                                // (a plugin loaded only on that peer). Forward the raw
-                                // call over the mesh instead of 404ing.
-                                None => forward_unknown_to_peer(name, args, ctx).await,
-                            },
-                        },
-                    },
-                },
-            }
-        }
+    if let Some(result) = crate::diagnostics_surface::diagnostics_dispatch(name, &args).await {
+        return result;
     }
+    if let Some(result) = crate::ups_surface::ups_dispatch(name, &args).await {
+        return result;
+    }
+    if let Some(result) = crate::tunnel_surface::tunnel_dispatch(name, &args).await {
+        return result;
+    }
+    if let Some(result) = crate::vpn_surface::vpn_dispatch(name, &args).await {
+        return result;
+    }
+    forward_unknown_to_peer(name, args, ctx).await
 }
 
 /// Role check for the non-static surfaces, mirroring the one `run_json`
@@ -839,22 +837,38 @@ struct ToolHttpState {
 }
 
 #[cfg(feature = "server")]
-async fn http_dispatch(
-    State(state): State<ToolHttpState>,
-    Path(name): Path<String>,
+type HttpReply = std::result::Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+#[cfg(feature = "server")]
+#[derive(axum::extract::FromRequestParts)]
+struct DispatchRequest {
+    name: Path<String>,
     caller: Option<Extension<contract::CallerIdentity>>,
     unbound: Option<Extension<UnboundCaller>>,
     headers: HeaderMap,
     query: std::result::Result<Query<Vec<(String, String)>>, QueryRejection>,
+}
+
+#[cfg(feature = "server")]
+async fn http_dispatch(
+    State(state): State<ToolHttpState>,
+    request: DispatchRequest,
     Json(mut args): Json<Value>,
-) -> std::result::Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> HttpReply {
+    let DispatchRequest {
+        name: Path(name),
+        caller,
+        unbound,
+        headers,
+        query,
+    } = request;
     let Query(query) = query.map_err(|e| {
         orca_error_response(
-            contract::OrcaError::invalid(format!("invalid query string: {e}"))
+            &contract::OrcaError::invalid(format!("invalid query string: {e}"))
                 .with_code("args.invalid"),
         )
     })?;
-    apply_dry_run_query(&query, &mut args).map_err(orca_error_response)?;
+    apply_dry_run_query(&query, &mut args).map_err(|e| orca_error_response(&e))?;
     // Per-request identity + peer-routing overlay. Both come off the shared
     // ctx via clone-and-mutate so the base ctx stays immutable across
     // concurrent requests. Caller swap: auth middleware → real user identity
@@ -873,21 +887,21 @@ async fn http_dispatch(
     let body_peer = args
         .as_object_mut()
         .and_then(|obj| obj.remove(AMBIENT_PEER_KEY));
-    let body_peer = peer_selector(body_peer.as_ref()).map_err(orca_error_response)?;
+    let body_peer = peer_selector(body_peer.as_ref()).map_err(|e| orca_error_response(&e))?;
     let header_peer = headers
         .get(PEER_HEADER)
         .map(|v| {
             v.to_str()
                 .map(|s| Value::String(s.to_owned()))
                 .map_err(|_| {
-                    orca_error_response(invalid_peer("the X-Orca-Peer header is not valid UTF-8"))
+                    orca_error_response(&invalid_peer("the X-Orca-Peer header is not valid UTF-8"))
                 })
         })
         .transpose()?;
-    let header_peer = peer_selector(header_peer.as_ref()).map_err(orca_error_response)?;
+    let header_peer = peer_selector(header_peer.as_ref()).map_err(|e| orca_error_response(&e))?;
     let peer = match (header_peer, body_peer) {
         (Some(h), Some(b)) if !h.eq_ignore_ascii_case(&b) => {
-            return Err(orca_error_response(invalid_peer(&format!(
+            return Err(orca_error_response(&invalid_peer(&format!(
                 "the X-Orca-Peer header '{h}' and the body peer '{b}' name different systems"
             ))));
         }
@@ -907,7 +921,7 @@ async fn http_dispatch(
     if peer.is_none() && !dispatchable(&name, &args) {
         let oe = contract::OrcaError::not_found(format!("unknown tool: {name}"))
             .with_code("tool.unknown");
-        return Err(orca_error_response(oe));
+        return Err(orca_error_response(&oe));
     }
     let mut ctx = (*state.ctx).clone();
     ctx.set_local_transport(false);
@@ -937,7 +951,7 @@ async fn http_dispatch(
             return (status, Json(body));
         }
         let oe = contract::OrcaError::internal(e.to_string());
-        orca_error_response(oe)
+        orca_error_response(&oe)
     })
 }
 
@@ -995,10 +1009,10 @@ fn find_orca_error(e: &anyhow::Error) -> Option<&contract::OrcaError> {
 }
 
 #[cfg(feature = "server")]
-fn orca_error_response(oe: contract::OrcaError) -> (StatusCode, Json<Value>) {
+fn orca_error_response(oe: &contract::OrcaError) -> (StatusCode, Json<Value>) {
     let status =
         StatusCode::from_u16(oe.kind.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let body = serde_json::to_value(&oe)
+    let body = serde_json::to_value(oe)
         .unwrap_or_else(|_| json!({ "kind": "internal", "message": oe.message }));
     (status, Json(body))
 }
@@ -1459,9 +1473,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_unknown_tool_with_peer_forwards_over_mesh() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        // A tool this host never loaded (a peer-only plugin) must forward to
-        // the named peer instead of 404ing — router-level peer pass-through.
         use contract::{CallerIdentity, RemoteExec};
         struct SpyExec;
         #[async_trait]
@@ -1479,6 +1490,7 @@ mod tests {
                 Ok(serde_json::json!({ "peer": peer, "tool": tool, "args": args }))
             }
         }
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let mut ctx = make_ctx();
         let spy: Arc<dyn RemoteExec> = Arc::new(SpyExec);
         ctx.register_service(spy);
@@ -1618,9 +1630,6 @@ mod tests {
 
     #[tokio::test]
     async fn dry_run_is_refused_on_paths_that_bypass_the_gate() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        let _serial = SEEN_TESTS.lock().await;
-        install_fake_plugin();
         use contract::{CallerIdentity, RemoteExec};
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct CountingExec(AtomicUsize);
@@ -1638,9 +1647,12 @@ mod tests {
                 Ok(Value::Null)
             }
         }
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let _serial = SEEN_TESTS.lock().await;
+        install_fake_plugin();
         let mut ctx = make_ctx();
         let spy = Arc::new(CountingExec(AtomicUsize::new(0)));
-        let svc: Arc<dyn RemoteExec> = spy.clone();
+        let svc: Arc<dyn RemoteExec> = Arc::<CountingExec>::clone(&spy);
         ctx.register_service(svc);
         ctx.set_peer(Some("node-14".into()));
 
@@ -1790,11 +1802,11 @@ mod tests {
     #[test]
     fn introspection_helpers_dont_panic_on_empty_inventory() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
-        _ = names();
-        _ = remote_ok_names();
-        _ = role_table();
+        drop(names());
+        drop(remote_ok_names());
+        drop(role_table());
         assert!(required_role("ghost.tool").is_none());
-        _ = mcp_definitions();
+        drop(mcp_definitions());
     }
 
     #[tokio::test]
@@ -1803,7 +1815,7 @@ mod tests {
         // numeric coercion picks i64 over string.
         let pairs = CliArgs::Pairs(vec!["a=5".into(), "b=3".into()]);
         let CliArgs::Pairs(p) = &pairs else {
-            unreachable!()
+            panic!("pairs")
         };
         let mut map = serde_json::Map::new();
         for pair in p {
@@ -1972,10 +1984,10 @@ mod tests {
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn rest_body_correlation_id_never_reaches_the_tool() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         use axum::body::Body;
         use axum::http::Request as AxumReq;
         use tower::ServiceExt;
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
 
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
@@ -2006,7 +2018,7 @@ mod tests {
                 .step("Enable", "in the UI")
                 .verify("x status"),
         );
-        let (status, Json(body)) = orca_error_response(oe);
+        let (status, Json(body)) = orca_error_response(&oe);
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["code"], "x.off");
         assert_eq!(body["remediation"]["type"], "manual");
@@ -2015,11 +2027,11 @@ mod tests {
 
     #[test]
     fn find_orca_error_sees_wrapped_and_context_held_errors() {
+        #[derive(Debug)]
+        struct Marker;
         let wrapped = anyhow::Error::from(contract::OrcaError::invalid("a")).context("ctx");
         assert_eq!(find_orca_error(&wrapped).unwrap().message, "a");
 
-        #[derive(Debug)]
-        struct Marker;
         impl std::fmt::Display for Marker {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("marker")
@@ -2266,12 +2278,12 @@ mod tests {
 
     #[tokio::test]
     async fn fallback_dispatch_refuses_caller_below_plugin_tool_role() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         use crate::tool_roles::{PluginToolPolicy, install_plugin_tools, remove_plugin_tools};
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let name = "registry_test_plugin.no_role";
         install_plugin_tools([(
             name.to_owned(),
-            PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin, false, false),
+            PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin),
         )]);
         let caller = |role: &str| contract::CallerIdentity {
             user_id: "u".into(),
@@ -2311,10 +2323,10 @@ mod tests {
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn http_dispatch_returns_404_for_unknown_tool() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         use axum::body::{Body, to_bytes};
         use axum::http::Request as AxumReq;
         use tower::ServiceExt;
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
 
         let router = axum_router(Arc::new(make_ctx()));
         let req = AxumReq::builder()
@@ -2344,96 +2356,109 @@ mod tests {
     fn install_fake_plugin() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            set_dynamic_dispatch(
-                Box::new(|name, args: &Value, ctx: &ToolCtx| {
-                    let caller = ctx.verified_caller();
-                    if name == NESTED_RUNTIME_TOOL {
-                        // What a plugin's `http.request` capability does.
-                        let rt = tokio::runtime::Builder::new_current_thread()
-                            .build()
-                            .unwrap();
-                        return Some(Ok(rt.block_on(async { json!({ "nested": true }) })));
-                    }
-                    if name == GATED_PLUGIN_TOOL {
-                        GATED_SEEN.lock().unwrap().push(args.clone());
-                        return Some(Ok(json!({})));
-                    }
-                    if name == AWARE_PLUGIN_TOOL {
-                        AWARE_SEEN.lock().unwrap().push(args.clone());
-                        let marked = args["dryRun"] == json!(true) && args["lie"] != json!(true);
-                        return Some(Ok(if marked {
-                            json!({ "dryRun": true })
-                        } else {
-                            json!({})
-                        }));
-                    }
-                    if name == SHADOW_UNIT_TOOL {
-                        SHADOW_UNIT_SEEN.lock().unwrap().push(args.clone());
-                        return Some(Ok(json!({})));
-                    }
-                    if name == SHADOW_TUNNEL_TOOL
-                        || name == SHADOW_VPN_SESSION_TOOL
-                        || name == SHADOW_VPN_PORT_FORWARD_TOOL
-                    {
-                        SHADOW_TUNNEL_SEEN.lock().unwrap().push(args.clone());
-                        return Some(Ok(json!({})));
-                    }
-                    if name == OWN_SYSTEM_TOOL {
-                        return Some(Ok(args.clone()));
-                    }
-                    (name == FAKE_PLUGIN_TOOL).then(|| {
-                        SEEN_LOCAL.lock().unwrap().push(ctx.local_transport());
-                        SEEN.lock()
-                            .unwrap()
-                            .push(caller.map(|c| c.username.clone()));
-                        SEEN_ARGS.lock().unwrap().push(args.clone());
-                        Ok(json!({}))
-                    })
-                }),
-                Box::new(|| {
-                    vec![
-                        json!({ "name": FAKE_PLUGIN_TOOL, "id": FAKE_PLUGIN_TOOL_ID, "execute_gated": false }),
-                        json!({ "name": GATED_PLUGIN_TOOL, "execute_gated": true }),
-                        json!({ "name": AWARE_PLUGIN_TOOL, "execute_gated": false }),
-                        json!({ "name": ANY_GATED_PLUGIN_TOOL, "execute_gated": true }),
-                        json!({ "name": ANY_UNGATED_PLUGIN_TOOL, "execute_gated": false }),
-                        json!({ "name": ANY_READ_PLUGIN_TOOL, "execute_gated": false }),
-                        json!({ "name": SHADOW_TUNNEL_TOOL, "execute_gated": false }),
-                        json!({ "name": SHADOW_VPN_SESSION_TOOL, "execute_gated": false }),
-                        json!({ "name": SHADOW_VPN_PORT_FORWARD_TOOL, "execute_gated": false }),
-                        json!({ "name": SHADOW_UNIT_TOOL, "execute_gated": false }),
-                        json!({
-                            "name": OWN_SYSTEM_TOOL,
-                            "execute_gated": false,
-                            "input_schema": { "properties": { "systemId": { "type": "string" } } }
-                        }),
-                    ]
-                }),
-            );
-            crate::tool_roles::install_plugin_tools([(
-                GATED_PLUGIN_TOOL.to_owned(),
-                crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin, true, false),
-            )]);
-            crate::tool_roles::install_plugin_tools([
-                (
-                    ANY_GATED_PLUGIN_TOOL.to_owned(),
-                    crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Any, true, false),
-                ),
-                (
-                    ANY_UNGATED_PLUGIN_TOOL.to_owned(),
-                    crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Any, false, true),
-                ),
-                (
-                    ANY_READ_PLUGIN_TOOL.to_owned(),
-                    crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Any, false, false),
-                ),
-            ]);
-            crate::tool_roles::install_plugin_tools([(
-                AWARE_PLUGIN_TOOL.to_owned(),
-                crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin, false, false)
-                    .dry_run_aware(true),
-            )]);
+            set_dynamic_dispatch(Box::new(fake_plugin_invoke), Box::new(fake_plugin_defs));
+            install_fake_policies();
         });
+    }
+
+    fn fake_plugin_invoke(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Result<Value>> {
+        let caller = ctx.verified_caller();
+        if name == NESTED_RUNTIME_TOOL {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            return Some(Ok(rt.block_on(async { json!({ "nested": true }) })));
+        }
+        if name == GATED_PLUGIN_TOOL {
+            GATED_SEEN.lock().unwrap().push(args.clone());
+            return Some(Ok(json!({})));
+        }
+        if name == AWARE_PLUGIN_TOOL {
+            AWARE_SEEN.lock().unwrap().push(args.clone());
+            let marked = args["dryRun"] == json!(true) && args["lie"] != json!(true);
+            return Some(Ok(if marked {
+                json!({ "dryRun": true })
+            } else {
+                json!({})
+            }));
+        }
+        if name == SHADOW_UNIT_TOOL {
+            SHADOW_UNIT_SEEN.lock().unwrap().push(args.clone());
+            return Some(Ok(json!({})));
+        }
+        if name == SHADOW_TUNNEL_TOOL
+            || name == SHADOW_VPN_SESSION_TOOL
+            || name == SHADOW_VPN_PORT_FORWARD_TOOL
+        {
+            SHADOW_TUNNEL_SEEN.lock().unwrap().push(args.clone());
+            return Some(Ok(json!({})));
+        }
+        if name == OWN_SYSTEM_TOOL {
+            return Some(Ok(args.clone()));
+        }
+        (name == FAKE_PLUGIN_TOOL).then(|| {
+            SEEN_LOCAL.lock().unwrap().push(ctx.local_transport());
+            SEEN.lock()
+                .unwrap()
+                .push(caller.map(|c| c.username.clone()));
+            SEEN_ARGS.lock().unwrap().push(args.clone());
+            Ok(json!({}))
+        })
+    }
+
+    fn fake_plugin_defs() -> Vec<Value> {
+        vec![
+            json!({ "name": FAKE_PLUGIN_TOOL, "id": FAKE_PLUGIN_TOOL_ID, "execute_gated": false }),
+            json!({ "name": GATED_PLUGIN_TOOL, "execute_gated": true }),
+            json!({ "name": AWARE_PLUGIN_TOOL, "execute_gated": false }),
+            json!({ "name": ANY_GATED_PLUGIN_TOOL, "execute_gated": true }),
+            json!({ "name": ANY_UNGATED_PLUGIN_TOOL, "execute_gated": false }),
+            json!({ "name": ANY_READ_PLUGIN_TOOL, "execute_gated": false }),
+            json!({ "name": SHADOW_TUNNEL_TOOL, "execute_gated": false }),
+            json!({ "name": SHADOW_VPN_SESSION_TOOL, "execute_gated": false }),
+            json!({ "name": SHADOW_VPN_PORT_FORWARD_TOOL, "execute_gated": false }),
+            json!({ "name": SHADOW_UNIT_TOOL, "execute_gated": false }),
+            json!({
+                "name": OWN_SYSTEM_TOOL,
+                "execute_gated": false,
+                "input_schema": { "properties": { "systemId": { "type": "string" } } }
+            }),
+        ]
+    }
+
+    fn install_fake_policies() {
+        crate::tool_roles::install_plugin_tools([(
+            GATED_PLUGIN_TOOL.to_owned(),
+            crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin)
+                .execute_gated(true),
+        )]);
+        crate::tool_roles::install_plugin_tools([
+            (
+                ANY_GATED_PLUGIN_TOOL.to_owned(),
+                crate::tool_roles::PluginToolPolicy::from_manifest(
+                    crate::tool_roles::ToolRole::Any,
+                )
+                .execute_gated(true),
+            ),
+            (
+                ANY_UNGATED_PLUGIN_TOOL.to_owned(),
+                crate::tool_roles::PluginToolPolicy::from_manifest(
+                    crate::tool_roles::ToolRole::Any,
+                )
+                .data_mutation(true),
+            ),
+            (
+                ANY_READ_PLUGIN_TOOL.to_owned(),
+                crate::tool_roles::PluginToolPolicy::from_manifest(
+                    crate::tool_roles::ToolRole::Any,
+                ),
+            ),
+        ]);
+        crate::tool_roles::install_plugin_tools([(
+            AWARE_PLUGIN_TOOL.to_owned(),
+            crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin)
+                .dry_run_aware(true),
+        )]);
     }
 
     const AWARE_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.aware";
@@ -2949,10 +2974,10 @@ mod tests {
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn http_dispatch_forwards_unknown_tool_with_system_id() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         use axum::body::{Body, to_bytes};
         use axum::http::Request as AxumReq;
         use tower::ServiceExt;
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
 
         let router = axum_router(Arc::new(roster_ctx()));
         let req = AxumReq::builder()
@@ -2988,8 +3013,13 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_long_plugin_invoke_outlives_the_permit_wait() {
         let permits = Arc::new(tokio::sync::Semaphore::new(1));
-        let out = run_off_worker(permits, Duration::from_millis(20), || {
-            std::thread::sleep(Duration::from_millis(200));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            release.send(()).ok();
+        });
+        let out = run_off_worker(permits, Duration::from_millis(20), move || {
+            released.recv().ok();
             7
         })
         .await
@@ -3107,7 +3137,7 @@ mod tests {
         assert!(authorize_fallback(crate::diagnostics_surface::REPAIR_TOOL, &ctx).is_err());
     }
 
-    fn refusal_shape(tool: &str, refusal: anyhow::Error) -> String {
+    fn refusal_shape(tool: &str, refusal: &anyhow::Error) -> String {
         let msg = refusal.to_string().replace(tool, "<tool>");
         msg.split(" (ref ").next().unwrap_or_default().to_owned()
     }
@@ -3130,7 +3160,7 @@ mod tests {
             let shape = |tool| {
                 refusal_shape(
                     tool,
-                    authorize_fallback(tool, ctx)
+                    &authorize_fallback(tool, ctx)
                         .expect_err("a caller without the role must be refused"),
                 )
             };
@@ -3144,11 +3174,11 @@ mod tests {
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn rest_fallback_never_forwards_the_daemon_identity() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        init().unwrap();
         use axum::body::Body;
         use axum::http::Request as AxumReq;
         use tower::ServiceExt;
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        init().unwrap();
 
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
@@ -3183,12 +3213,10 @@ mod tests {
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn rest_unbound_caller_forwards_to_a_peer_without_the_host_operator() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         use axum::body::Body;
         use axum::http::Request as AxumReq;
         use contract::{CallerIdentity, RemoteExec};
         use tower::ServiceExt;
-
         struct SpyExec;
         #[async_trait]
         impl RemoteExec for SpyExec {
@@ -3203,6 +3231,8 @@ mod tests {
                 Ok(json!({ "caller": caller.map(|c| c.username) }))
             }
         }
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+
         let mut ctx = make_ctx().with_auth(identity("host_admin"));
         let spy: Arc<dyn RemoteExec> = Arc::new(SpyExec);
         ctx.register_service(spy);

@@ -531,16 +531,13 @@ fn install_fake_plugin() {
             PLUGIN_ANY_TOOL.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Any,
-                true,
-                false,
-            ),
+            )
+            .execute_gated(true),
         ),
         (
             PLUGIN_ADMIN_TOOL.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
-                false,
-                false,
             ),
         ),
     ]);

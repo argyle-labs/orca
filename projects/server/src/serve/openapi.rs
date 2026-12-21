@@ -256,11 +256,11 @@ mod tests {
         dispatch::tool_roles::install_plugin_tools([
             (
                 "filtgizmo.read.get".to_owned(),
-                PluginToolPolicy::from_manifest(ToolRole::Read, false, false),
+                PluginToolPolicy::from_manifest(ToolRole::Read),
             ),
             (
                 "filtsecret.vault.get".to_owned(),
-                PluginToolPolicy::from_manifest(ToolRole::Admin, false, false),
+                PluginToolPolicy::from_manifest(ToolRole::Admin),
             ),
         ]);
         spec
