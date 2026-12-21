@@ -5098,6 +5098,7 @@ dependencies = [
  "memchr",
  "mime_guess",
  "mio",
+ "nix",
  "num-integer",
  "num-traits",
  "objc2-core-foundation",

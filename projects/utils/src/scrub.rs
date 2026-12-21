@@ -42,7 +42,6 @@
 //! makes a plan unreadable without protecting anything.
 
 use std::borrow::Cow;
-#[cfg(feature = "scrub_text")]
 use std::fmt::Write as _;
 
 pub const REDACTED: &str = "***";
