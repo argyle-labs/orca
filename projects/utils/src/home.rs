@@ -23,7 +23,9 @@ impl HomeEnv {
     #[must_use]
     pub fn from_process() -> Self {
         Self {
-            orca_home: crate::env::var_os(ENV_ORCA_HOME).map(PathBuf::from),
+            orca_home: crate::env::var_os(ENV_ORCA_HOME)
+                .filter(|_| !is_cargo_test_binary())
+                .map(PathBuf::from),
             home: crate::env::var_os("HOME").map(PathBuf::from),
         }
     }

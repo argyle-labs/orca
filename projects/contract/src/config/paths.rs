@@ -148,6 +148,10 @@ mod tests {
         };
         let real = process.home_state_dir().expect("HOME set");
         assert_ne!(env.orca_home().unwrap(), real);
+        assert!(
+            process.orca_home.is_none(),
+            "an ambient $ORCA_HOME is ignored"
+        );
     }
 
     #[test]
