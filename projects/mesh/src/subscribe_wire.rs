@@ -1,6 +1,3 @@
-// JSON-RPC envelopes are opaque Value at the wire — mirroring the sibling allows.
-#![allow(clippy::disallowed_types)]
-
 //! Wire protocol for `mesh/subscribe` (slice B).
 //!
 //! Pure framing/serialization layer. Works over any
@@ -21,7 +18,6 @@
 use super::refusal::{PeerRefusal, peer_facing_message, refuse};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
@@ -92,7 +88,6 @@ pub fn host_status_topic(peer_id: &str) -> String {
     format!("host:{peer_id}:status")
 }
 
-/// Parse a host-status topic and return the owner peer_id.
 pub fn parse_host_status_topic(topic: &str) -> Result<&str> {
     let rest = topic
         .strip_prefix("host:")
@@ -104,11 +99,6 @@ pub fn parse_host_status_topic(topic: &str) -> Result<&str> {
     Ok(peer_id)
 }
 
-/// Server-side session: read the subscribe request, validate that the
-/// requested topic is owned by this daemon, then bidirectionally forward
-/// matching bus events as Notifications while processing client
-/// heartbeats. Takes the stream by value so [`tokio::io::split`] can be
-/// applied for the bidirectional phase.
 pub async fn serve_session<S>(mut stream: S, own_peer_id: &str) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -117,11 +107,8 @@ where
         .await
         .context("read subscribe request")?;
     let msg: Message = serde_json::from_slice(&raw).context("parse subscribe request")?;
-    let request = match msg {
-        Message::Request(r) => r,
-        _ => {
-            anyhow::bail!("first frame must be a Request");
-        }
+    let Message::Request(request) = msg else {
+        anyhow::bail!("first frame must be a Request");
     };
     serve_session_with_request(stream, request, own_peer_id).await
 }
@@ -147,7 +134,7 @@ where
                 ErrorObject::invalid_params(&peer_facing_message(METHOD, &e)),
             );
             let bytes = serde_json::to_vec(&resp).context("serialize error response")?;
-            _ = write_frame(&mut stream, &bytes).await;
+            drop(write_frame(&mut stream, &bytes).await);
             return Err(e);
         }
     };
@@ -214,8 +201,6 @@ pub fn is_heartbeat_frame(bytes: &[u8]) -> bool {
     )
 }
 
-/// Validate a subscribe Request and return the topic's peer_id.
-/// Pure helper, no I/O — easy to test branch-by-branch.
 fn validate_subscribe(request: &Request, own_peer_id: &str) -> Result<String> {
     check_subscribe(request, own_peer_id)
         .map_err(|e| anyhow::Error::new(PeerRefusal(format!("{e:#}"))))
@@ -240,10 +225,6 @@ fn check_subscribe(request: &Request, own_peer_id: &str) -> Result<String> {
     Ok(peer_id)
 }
 
-/// Client-side: send the subscribe request, await the ack, then forward
-/// streamed events into `tx` while a background task sends heartbeats at
-/// [`HEARTBEAT_INTERVAL`]. Exits cleanly when the consumer drops `tx` or
-/// the server closes the stream; the heartbeat task is aborted on exit.
 pub async fn run_client<S>(
     mut stream: S,
     topic_peer_id: &str,
@@ -266,9 +247,8 @@ where
         .await
         .context("read subscribe ack")?;
     let msg: Message = serde_json::from_slice(&raw).context("parse subscribe ack")?;
-    let response = match msg {
-        Message::Response(r) => r,
-        _ => anyhow::bail!("expected Response ack, got another frame type"),
+    let Message::Response(response) = msg else {
+        anyhow::bail!("expected Response ack, got another frame type");
     };
     if let Some(err) = response.error {
         anyhow::bail!("subscribe rejected: {}", err.message);
@@ -289,9 +269,8 @@ where
     W: AsyncWrite + Unpin,
 {
     let notif = Notification::new(HEARTBEAT_METHOD_WIRE, None);
-    let bytes = match serde_json::to_vec(&notif) {
-        Ok(b) => b,
-        Err(_) => return,
+    let Ok(bytes) = serde_json::to_vec(&notif) else {
+        return;
     };
     loop {
         tokio::time::sleep(interval).await;
@@ -306,19 +285,17 @@ where
     R: AsyncRead + Unpin,
 {
     loop {
-        let raw = match read_frame(read_half).await {
-            Ok(r) => r,
-            Err(_) => return Ok(()),
+        let Ok(raw) = read_frame(read_half).await else {
+            return Ok(());
         };
         let msg: Message = serde_json::from_slice(&raw).context("parse event frame")?;
-        let notif = match msg {
-            Message::Notification(n) => n,
-            _ => continue,
+        let Message::Notification(notif) = msg else {
+            continue;
         };
         if !is_event_method(&notif.method) {
             continue;
         }
-        let params = notif.params.unwrap_or(Value::Null);
+        let params = notif.params.unwrap_or(serde_json::Value::Null);
         let frame: EventFrame = serde_json::from_value(params).context("parse EventFrame")?;
         let ev = HostStatusEvent {
             peer_id: frame.peer_id,
@@ -332,23 +309,34 @@ where
 }
 
 #[cfg(test)]
-#[allow(unused_mut)]
 mod tests {
-    // `unused_mut` is allowed because several duplex bindings need `mut` only
-    // inside a `tokio::spawn`-moved closure; clippy can't see across the move.
     use super::*;
     use crate::subscribe::publish_host_status;
     use std::time::Duration;
 
-    fn req(method: &str, params: Option<Value>) -> Request {
-        Request::new(1, method, params)
+    fn req<P: Serialize>(method: &str, params: Option<P>) -> Request {
+        Request::new(1, method, params.map(|p| serde_json::to_value(p).unwrap()))
     }
 
-    fn subscribe_params_value(topic: &str) -> Value {
-        serde_json::to_value(SubscribeParams {
+    fn subscribe_params(topic: &str) -> SubscribeParams {
+        SubscribeParams {
             topic: topic.into(),
-        })
-        .unwrap()
+        }
+    }
+
+    async fn ack_subscribe(server_io: &mut tokio::io::DuplexStream, topic_peer: &str) {
+        let raw = read_frame(server_io).await.unwrap();
+        let msg: Message = serde_json::from_slice(&raw).unwrap();
+        let Message::Request(req) = msg else {
+            panic!("expected request");
+        };
+        let ok = SubscribeOk {
+            topic: host_status_topic(topic_peer),
+        };
+        let resp = Response::ok(req.id, serde_json::to_value(&ok).unwrap());
+        write_frame(server_io, &serde_json::to_vec(&resp).unwrap())
+            .await
+            .unwrap();
     }
 
     #[test]
@@ -378,38 +366,35 @@ mod tests {
 
     #[test]
     fn validate_rejects_wrong_method() {
-        let r = req(
-            "mesh/ping",
-            Some(subscribe_params_value("host:peer.x:status")),
-        );
+        let r = req("mesh/ping", Some(subscribe_params("host:peer.x:status")));
         let e = validate_subscribe(&r, "x").unwrap_err();
         assert!(e.to_string().contains("unexpected method"));
     }
 
     #[test]
     fn validate_rejects_missing_params() {
-        let r = req(METHOD, None);
+        let r = req(METHOD, None::<SubscribeParams>);
         let e = validate_subscribe(&r, "x").unwrap_err();
         assert!(e.to_string().contains("requires params"));
     }
 
     #[test]
     fn validate_rejects_unparseable_params() {
-        let r = req(METHOD, Some(Value::String("not an object".into())));
+        let r = req(METHOD, Some("not an object"));
         let e = validate_subscribe(&r, "x").unwrap_err();
         assert!(e.to_string().contains("SubscribeParams"));
     }
 
     #[test]
     fn validate_rejects_bad_topic() {
-        let r = req(METHOD, Some(subscribe_params_value("not-a-topic")));
+        let r = req(METHOD, Some(subscribe_params("not-a-topic")));
         let e = validate_subscribe(&r, "x").unwrap_err();
         assert!(e.to_string().contains("'host:' prefix"));
     }
 
     #[test]
     fn validate_rejects_foreign_peer_id() {
-        let r = req(METHOD, Some(subscribe_params_value("host:other:status")));
+        let r = req(METHOD, Some(subscribe_params("host:other:status")));
         let e = validate_subscribe(&r, "self").unwrap_err();
         assert!(e.to_string().contains("not owned by this daemon"));
     }
@@ -439,27 +424,24 @@ mod tests {
 
     #[test]
     fn validate_accepts_matching_topic() {
-        let r = req(METHOD, Some(subscribe_params_value("host:self:status")));
+        let r = req(METHOD, Some(subscribe_params("host:self:status")));
         let p = validate_subscribe(&r, "self").unwrap();
         assert_eq!(p, "self");
     }
 
-    /// Drive serve_session + run_client over an in-memory duplex pipe.
-    /// Covers: handshake, event forwarding, foreign-peer filter (`continue`
-    /// branch), and the run_client → tx happy path.
     #[tokio::test]
     async fn end_to_end_subscribe_streams_matching_events() {
         let own = "e2e-happy";
-        let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (tx, mut rx) = mpsc::channel::<HostStatusEvent>(8);
 
         let own_for_server = own.to_owned();
         let server = tokio::spawn(async move {
-            _ = serve_session(server_io, &own_for_server).await;
+            drop(serve_session(server_io, &own_for_server).await);
         });
         let own_for_client = own.to_owned();
         let client = tokio::spawn(async move {
-            _ = run_client(client_io, &own_for_client, tx).await;
+            drop(run_client(client_io, &own_for_client, tx).await);
         });
 
         // Let the handshake (subscribe → ack) complete before publishing.
@@ -489,8 +471,8 @@ mod tests {
         // Dropping the receiver makes run_client exit; dropping that side of
         // the duplex makes serve_session's next write fail and exit.
         drop(rx);
-        _ = tokio::time::timeout(Duration::from_secs(2), client).await;
-        _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+        drop(tokio::time::timeout(Duration::from_secs(2), client).await);
+        drop(tokio::time::timeout(Duration::from_secs(2), server).await);
     }
 
     /// End-to-end: client's auto-heartbeat reaches the server. Drive the
@@ -498,12 +480,12 @@ mod tests {
     #[tokio::test]
     async fn server_observes_client_heartbeats() {
         let own = "e2e-heartbeat";
-        let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
         let own_for_server = own.to_owned();
         let server = tokio::spawn(async move {
-            _ = serve_session(server_io, &own_for_server).await;
+            drop(serve_session(server_io, &own_for_server).await);
         });
         // Manually drive the subscribe handshake on the client side, then
         // inject a heartbeat frame so the test doesn't have to wait for
@@ -514,13 +496,13 @@ mod tests {
             let req = Request::new(
                 1,
                 METHOD,
-                Some(subscribe_params_value("host:e2e-heartbeat:status")),
+                Some(serde_json::to_value(subscribe_params("host:e2e-heartbeat:status")).unwrap()),
             );
             write_frame(&mut s, &serde_json::to_vec(&req).unwrap())
                 .await
                 .unwrap();
             // Read ack.
-            let _ = read_frame(&mut s).await.unwrap();
+            drop(read_frame(&mut s).await.unwrap());
             // Send a single heartbeat.
             let hb = Notification::new(HEARTBEAT_METHOD, None);
             write_frame(&mut s, &serde_json::to_vec(&hb).unwrap())
@@ -543,14 +525,12 @@ mod tests {
         );
 
         drop(tx);
-        _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+        drop(tokio::time::timeout(Duration::from_secs(2), server).await);
     }
 
-    /// Server rejects a bad subscribe → client surfaces the rejection.
-    /// Covers serve_session's error path AND run_client's `response.error` path.
     #[tokio::test]
     async fn end_to_end_subscribe_rejected_when_topic_invalid() {
-        let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
         let server = tokio::spawn(async move {
@@ -571,10 +551,9 @@ mod tests {
         assert!(server_res.unwrap().is_err(), "server should report error");
     }
 
-    /// First frame from client is not a Request → serve_session bails.
     #[tokio::test]
     async fn serve_session_rejects_non_request_first_frame() {
-        let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (mut client_io, server_io) = tokio::io::duplex(64 * 1024);
         let notif = Notification::new("mesh/ping", None);
         let bytes = serde_json::to_vec(&notif).unwrap();
         write_frame(&mut client_io, &bytes).await.unwrap();
@@ -582,30 +561,15 @@ mod tests {
         assert!(err.to_string().contains("first frame must be a Request"));
     }
 
-    /// Server sends a Notification with the correct method but a payload that
-    /// doesn't deserialize as `EventFrame` → run_client surfaces the error.
-    /// Covers the `parse EventFrame` failure branch.
     #[tokio::test]
     async fn run_client_errors_on_malformed_event_payload() {
-        let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
         let server = tokio::spawn(async move {
-            let raw = read_frame(&mut server_io).await.unwrap();
-            let msg: Message = serde_json::from_slice(&raw).unwrap();
-            let req = match msg {
-                Message::Request(r) => r,
-                _ => panic!("expected request"),
-            };
-            let ok = SubscribeOk {
-                topic: host_status_topic("bad-payload"),
-            };
-            let resp = Response::ok(req.id, serde_json::to_value(&ok).unwrap());
-            write_frame(&mut server_io, &serde_json::to_vec(&resp).unwrap())
-                .await
-                .unwrap();
+            ack_subscribe(&mut server_io, "bad-payload").await;
             // Correct method, wrong shape (number where EventFrame expected).
-            let notif = Notification::new(EVENT_METHOD, Some(Value::Number(7.into())));
+            let notif = Notification::new(EVENT_METHOD, Some(serde_json::json!(7)));
             write_frame(&mut server_io, &serde_json::to_vec(&notif).unwrap())
                 .await
                 .unwrap();
@@ -615,30 +579,16 @@ mod tests {
             .await
             .expect_err("expected EventFrame parse error");
         assert!(err.to_string().contains("EventFrame"), "got: {err}");
-        _ = server.await;
+        drop(server.await);
     }
 
-    /// Notification with no params → `unwrap_or(Value::Null)` branch, followed
-    /// by EventFrame parse error.
     #[tokio::test]
     async fn run_client_handles_event_notification_with_no_params() {
-        let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
         let server = tokio::spawn(async move {
-            let raw = read_frame(&mut server_io).await.unwrap();
-            let msg: Message = serde_json::from_slice(&raw).unwrap();
-            let req = match msg {
-                Message::Request(r) => r,
-                _ => panic!("expected request"),
-            };
-            let ok = SubscribeOk {
-                topic: host_status_topic("no-params"),
-            };
-            let resp = Response::ok(req.id, serde_json::to_value(&ok).unwrap());
-            write_frame(&mut server_io, &serde_json::to_vec(&resp).unwrap())
-                .await
-                .unwrap();
+            ack_subscribe(&mut server_io, "no-params").await;
             let notif = Notification::new(EVENT_METHOD, None);
             write_frame(&mut server_io, &serde_json::to_vec(&notif).unwrap())
                 .await
@@ -649,29 +599,16 @@ mod tests {
             .await
             .expect_err("expected EventFrame parse error from Null");
         assert!(err.to_string().contains("EventFrame"), "got: {err}");
-        _ = server.await;
+        drop(server.await);
     }
 
-    /// Garbage bytes mid-stream → run_client surfaces the parse error.
     #[tokio::test]
     async fn run_client_errors_on_invalid_event_frame_bytes() {
-        let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
         let server = tokio::spawn(async move {
-            let raw = read_frame(&mut server_io).await.unwrap();
-            let msg: Message = serde_json::from_slice(&raw).unwrap();
-            let req = match msg {
-                Message::Request(r) => r,
-                _ => panic!("expected request"),
-            };
-            let ok = SubscribeOk {
-                topic: host_status_topic("garbage"),
-            };
-            let resp = Response::ok(req.id, serde_json::to_value(&ok).unwrap());
-            write_frame(&mut server_io, &serde_json::to_vec(&resp).unwrap())
-                .await
-                .unwrap();
+            ack_subscribe(&mut server_io, "garbage").await;
             // Not valid JSON.
             write_frame(&mut server_io, b"not json").await.unwrap();
         });
@@ -680,19 +617,18 @@ mod tests {
             .await
             .expect_err("expected parse error");
         assert!(err.to_string().contains("parse event frame"), "got: {err}");
-        _ = server.await;
+        drop(server.await);
     }
 
-    /// Client receives a non-Response first frame → run_client bails.
     #[tokio::test]
     async fn run_client_rejects_non_response_ack() {
-        let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
         // Client side will send subscribe request first; we read & discard,
         // then send a Notification back (wrong type for ack).
         let server = tokio::spawn(async move {
-            let _ = read_frame(&mut server_io).await.unwrap();
+            drop(read_frame(&mut server_io).await.unwrap());
             let notif = Notification::new("mesh/ping", None);
             let bytes = serde_json::to_vec(&notif).unwrap();
             write_frame(&mut server_io, &bytes).await.unwrap();
@@ -700,33 +636,16 @@ mod tests {
 
         let err = run_client(client_io, "x", tx).await.unwrap_err();
         assert!(err.to_string().contains("expected Response ack"));
-        _ = server.await;
+        drop(server.await);
     }
 
-    /// run_client must ignore Notifications whose method isn't EVENT_METHOD,
-    /// and ignore non-Notification frames mid-stream, then process the next
-    /// valid event.
     #[tokio::test]
     async fn run_client_skips_unrelated_frames_then_processes_event() {
-        let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
         let (tx, mut rx) = mpsc::channel::<HostStatusEvent>(8);
 
         let server = tokio::spawn(async move {
-            // Read subscribe request.
-            let raw = read_frame(&mut server_io).await.unwrap();
-            let msg: Message = serde_json::from_slice(&raw).unwrap();
-            let req = match msg {
-                Message::Request(r) => r,
-                _ => panic!("expected request"),
-            };
-            // Send ack.
-            let ok = SubscribeOk {
-                topic: host_status_topic("skip-test"),
-            };
-            let resp = Response::ok(req.id, serde_json::to_value(&ok).unwrap());
-            write_frame(&mut server_io, &serde_json::to_vec(&resp).unwrap())
-                .await
-                .unwrap();
+            ack_subscribe(&mut server_io, "skip-test").await;
             // Send a non-Notification frame (a Request) → client should skip.
             let stray = Request::new(2, "mesh/ping", None);
             write_frame(&mut server_io, &serde_json::to_vec(&stray).unwrap())
@@ -753,7 +672,7 @@ mod tests {
         });
 
         let client = tokio::spawn(async move {
-            _ = run_client(client_io, "skip-test", tx).await;
+            drop(run_client(client_io, "skip-test", tx).await);
         });
 
         let got = tokio::time::timeout(Duration::from_secs(2), rx.recv())
@@ -763,8 +682,8 @@ mod tests {
         assert_eq!(got.snapshot_at_unix, 7);
         assert_eq!(got.payload, "yes");
 
-        _ = tokio::time::timeout(Duration::from_secs(2), server).await;
-        _ = tokio::time::timeout(Duration::from_secs(2), client).await;
+        drop(tokio::time::timeout(Duration::from_secs(2), server).await);
+        drop(tokio::time::timeout(Duration::from_secs(2), client).await);
     }
 
     // ── frame-name compat direction (see the constants' rationale) ─────────

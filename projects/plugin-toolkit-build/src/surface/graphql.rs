@@ -815,7 +815,10 @@ mod tests {
     fn authorize(caller: &str, can_mutate: bool, is_mutation: bool, m: Markers) -> bool {
         let (role, dm) = tool_policy(is_mutation, m);
         let role = if role.is_empty() { "any" } else { role };
-        dispatch::tool_roles::authorize(caller, can_mutate, role, dm)
+        dispatch::tool_roles::authorize(
+            dispatch::tool_roles::CallerGrant::new(caller, can_mutate),
+            dispatch::tool_roles::ToolRequirement::new(role, dm),
+        )
     }
 
     #[test]

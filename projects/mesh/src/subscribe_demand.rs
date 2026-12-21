@@ -15,9 +15,6 @@
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
-/// Maximum age of the most recent heartbeat for demand to count as live.
-/// Sized to comfortably outlive 1–2 heartbeats at the client-side cadence
-/// (5s) without being so generous that a dead session keeps cadence fast.
 pub const DEMAND_WINDOW: Duration = Duration::from_secs(15);
 
 /// Fast emit cadence used when demand is live. Memo target is "1–5s".
@@ -30,10 +27,6 @@ pub const SLOW_CADENCE: Duration = Duration::from_secs(30);
 static LAST_HEARTBEAT_UNIX: AtomicI64 = AtomicI64::new(0);
 static HEARTBEATS_SEEN: AtomicU64 = AtomicU64::new(0);
 
-/// Record a heartbeat at the current wall-clock time. Bumps the
-/// global "anyone watching?" timestamp AND a monotonic counter; the
-/// counter is useful for tests that need to assert progress without
-/// racing other concurrent tests.
 pub fn touch() {
     touch_at(utils::time::now().unix_seconds());
 }
@@ -58,7 +51,7 @@ pub fn is_live_at(now_unix: i64, window: Duration) -> bool {
         return false;
     }
     let age = now_unix.saturating_sub(last);
-    age >= 0 && (age as u64) <= window.as_secs()
+    u64::try_from(age).is_ok_and(|age| age <= window.as_secs())
 }
 
 /// Snapshot the current "is anyone watching me?" answer.

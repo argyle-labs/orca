@@ -706,7 +706,7 @@ fn active_user_alerts() -> u32 {
         state: Some(notifications::dismissable::State::Active),
         audience: Some(notifications::dismissable::Audience::User),
     };
-    notifications::dismissable::list(&filter)
+    notifications::dismissable::list(filter)
         .map_or(0, |rows| u32::try_from(rows.len()).unwrap_or(u32::MAX))
 }
 

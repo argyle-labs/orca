@@ -575,7 +575,16 @@ async fn run() -> Result<()> {
             MeshAction::Leave {
                 wipe_secrets,
                 wipe_all,
-            } => mesh::cli::cmd_mesh_leave(wipe_secrets, wipe_all).await,
+            } => {
+                let wipe = if wipe_all {
+                    mesh::cli::LeaveWipe::All
+                } else if wipe_secrets {
+                    mesh::cli::LeaveWipe::Secrets
+                } else {
+                    mesh::cli::LeaveWipe::Membership
+                };
+                mesh::cli::cmd_mesh_leave(wipe).await
+            }
         },
         Some(Command::Openapi { action }) => match action {
             OpenapiAction::Emit { plugin_manifests } => {

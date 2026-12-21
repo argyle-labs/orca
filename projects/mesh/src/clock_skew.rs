@@ -64,9 +64,10 @@ mod tests {
             seen.lock().unwrap().push(now);
             async move {
                 let receiver_now = utils::time::now().unix_seconds() + receiver_skew;
-                if (receiver_now - now).abs() > 30 {
-                    anyhow::bail!(utils::pki::with_receiver_time("expired", receiver_now));
-                }
+                anyhow::ensure!(
+                    (receiver_now - now).abs() <= 30,
+                    utils::pki::with_receiver_time("expired", receiver_now)
+                );
                 Ok(())
             }
         })

@@ -22,7 +22,7 @@ fn now_ms() -> i64 {
 
 /// Raise (create or reactivate) a notification. Idempotent on `input.key`.
 pub fn raise(input: RaiseInput) -> Result<Notification> {
-    Db::process().write(|c| row::raise(c, input, now_ms()))
+    Db::process().write(|c| row::raise(c, &input, now_ms()))
 }
 
 /// Dismiss a notification by key. Returns the updated row, or `None` if absent.
@@ -41,6 +41,6 @@ pub fn get(key: &str) -> Result<Option<Notification>> {
 }
 
 /// List notifications matching `filter`, newest first.
-pub fn list(filter: &ListFilter) -> Result<Vec<Notification>> {
+pub fn list(filter: ListFilter) -> Result<Vec<Notification>> {
     Db::process().read(|c| row::list(c, filter))
 }

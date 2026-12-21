@@ -1,7 +1,3 @@
-//! A member's power state as the rest of the mesh sees it. A member announces
-//! `asleep` before it suspends and `awake` when it resumes; while it is asleep
-//! every dial to it is refused before a packet leaves this host.
-
 #[cfg(not(test))]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -33,8 +29,6 @@ const SELF_FENCE_TTL_SECS: i64 = 60;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelfFence {
     pub set_at_unix: i64,
-    /// CLOCK_BOOTTIME minus CLOCK_MONOTONIC when the fence went up. It grows by
-    /// exactly the time spent suspended, so any growth means a resume.
     pub suspend_drift_ms: i64,
 }
 
@@ -43,7 +37,9 @@ static SELF_FENCE: Mutex<Option<SelfFence>> = Mutex::new(None);
 
 #[cfg(not(test))]
 fn with_self_fence<T>(f: impl FnOnce(&mut Option<SelfFence>) -> T) -> T {
-    f(&mut SELF_FENCE.lock().unwrap_or_else(|e| e.into_inner()))
+    f(&mut SELF_FENCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 // Per test thread, so one test's fence never refuses another test's dials.
@@ -69,16 +65,12 @@ pub const fn fence_holds(fence: SelfFence, now_unix: i64, drift_now_ms: i64) -> 
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn suspend_drift_ms() -> i64 {
+    use rustix::time::{ClockId, clock_gettime};
     let read = |clock| {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `ts` is a valid, writable timespec.
-        unsafe { libc::clock_gettime(clock, &mut ts) };
+        let ts = clock_gettime(clock);
         ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000
     };
-    read(libc::CLOCK_BOOTTIME) - read(libc::CLOCK_MONOTONIC)
+    read(ClockId::Boottime) - read(ClockId::Monotonic)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -164,7 +156,7 @@ impl std::fmt::Display for PeerAsleep {
 
 impl std::error::Error for PeerAsleep {}
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct SelfAsleep;
 
 impl std::fmt::Display for SelfAsleep {
@@ -204,10 +196,6 @@ pub fn apply_announcement(peer_id: &str, params: &PowerStateParams) -> Result<()
     }
 }
 
-/// The announcing peer controls its MAC list, so it is parsed and capped. Its
-/// broadcast addresses come from what this host already knows of the peer's
-/// private LAN, never from the announcement: a peer must not steer this host's
-/// magic packets at another network.
 pub fn sanitize_wake(asserted: &WakeTarget, known_lan_v4: &[String]) -> WakeTarget {
     let mut macs: Vec<String> = Vec::new();
     for mac in &asserted.macs {
@@ -429,8 +417,6 @@ pub struct AnnounceResult {
 
 /// Tell every member this one is going to sleep or has woken. Members already
 /// asleep are not contacted.
-// `call_mesh_method_pub` takes the JSON-RPC params opaque at the wire boundary.
-#[allow(clippy::disallowed_types)]
 pub async fn announce(state: PowerState, wake: WakeTarget) -> Result<Vec<AnnounceResult>> {
     let _turn = ANNOUNCE.lock().await;
     if state == PowerState::Awake {
@@ -443,7 +429,6 @@ pub async fn announce(state: PowerState, wake: WakeTarget) -> Result<Vec<Announc
     results
 }
 
-#[allow(clippy::disallowed_types)]
 async fn send_announcement(state: PowerState, wake: WakeTarget) -> Result<Vec<AnnounceResult>> {
     let own = system::host_identity::try_machine_id().unwrap_or_default();
     let params = serde_json::to_value(PowerStateParams { state, wake })?;

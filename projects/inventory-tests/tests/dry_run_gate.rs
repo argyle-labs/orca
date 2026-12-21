@@ -112,10 +112,11 @@ fn cron_verbs_are_admin_and_only_update_is_gated() {
         );
         assert!(
             !dispatch::tool_roles::authorize(
-                "member",
-                true,
-                dispatch::required_role(tool).unwrap_or("any"),
-                mutations.contains(&tool),
+                dispatch::tool_roles::CallerGrant::new("member", true),
+                dispatch::tool_roles::ToolRequirement::new(
+                    dispatch::required_role(tool).unwrap_or("any"),
+                    mutations.contains(&tool),
+                ),
             ),
             "{tool}: a non-admin with can_mutate must be refused"
         );

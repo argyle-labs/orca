@@ -126,7 +126,7 @@ async fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<Sourc
     // Auto-dismiss this source's still-active rows that the source no longer
     // reports. Scope strictly to `source` so we never touch another source's
     // rows; leave user dismissed/suppressed rows alone.
-    let active = store::list(&store::ListFilter {
+    let active = store::list(store::ListFilter {
         state: Some(State::Active),
         audience: None,
     })?;

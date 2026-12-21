@@ -14,8 +14,6 @@
 //! CA into place) take effect without a daemon restart — `atomic_write_pem`
 //! does a tmp-write + rename so reads only ever see the old or new file.
 
-#![allow(clippy::disallowed_types)] // wire-layer JSON + rustls trait objects
-
 use anyhow::{Context, Result};
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
@@ -27,15 +25,6 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
-/// Bind the mesh listener and spawn its accept loop. Returns the spawned
-/// task's `JoinHandle` so the caller can park it for the daemon's lifetime
-/// (dropping the handle does NOT abort the task — `tokio::spawn` detaches —
-/// but parking matches the convention used by the sibling `scheduler`,
-/// `cert_rotation`, and `roster_sync` spawners).
-///
-/// Errors surface synchronously when the TLS material on disk is missing or
-/// the port is already bound, so the caller can downgrade to a warn without
-/// burying the failure inside a detached task.
 pub async fn spawn(pki_dir: &Path) -> Result<tokio::task::JoinHandle<()>> {
     let acceptor = build_acceptor(pki_dir).context("build mesh TLS acceptor")?;
     let port = db::ports::mesh_port();
@@ -324,7 +313,10 @@ impl HotReloadClientVerifier {
         let prev_mtime = std::fs::metadata(utils::pki::mesh_ca_previous_cert_path(&self.pki_dir))
             .and_then(|m| m.modified())
             .ok();
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.mesh_mtime != mesh_mtime || state.prev_mtime != prev_mtime {
             match Self::build(&self.pki_dir) {
                 Ok(v) => {
@@ -336,7 +328,7 @@ impl HotReloadClientVerifier {
                 Err(e) => warn!("[mesh] mesh CA reload failed: {e:#}; using cached verifier"),
             }
         }
-        state.inner.clone()
+        Arc::clone(&state.inner)
     }
 }
 
@@ -474,13 +466,6 @@ mod tests {
             .expect("tracker drains once the in-flight connection completes");
     }
 
-    /// Regression: on a fresh, pre-pair node (no mesh CA on disk) the inner
-    /// verifier is rustls' `NoClientAuth`, whose `supported_verify_schemes()`
-    /// is `unimplemented!()`. Because we always `offer_client_auth`, rustls
-    /// calls THIS method while building the CertificateRequest on every
-    /// incoming handshake — so it must NOT delegate to the inner verifier, or
-    /// pairing panics and the node can never join. Must return a non-empty
-    /// scheme list without panicking.
     #[test]
     fn supported_verify_schemes_pre_pair_does_not_panic() {
         if rustls::crypto::ring::default_provider()
@@ -509,9 +494,6 @@ mod tests {
         }
     }
 
-    /// After `init_mesh_ca` the resolver can load the mesh-server CertifiedKey
-    /// from disk (cert chain non-empty), and `build_acceptor` materializes a
-    /// bootstrap cert the resolver can also load. Both paths feed `build_ck`.
     #[test]
     fn resolver_loads_server_and_bootstrap_certified_keys() {
         install_provider();
@@ -626,7 +608,7 @@ mod tests {
             .expect("der");
         let days = utils::pki::cert_days_remaining(&client_pem).expect("days");
         let after_expiry = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(
-            (utils::time::now().unix_seconds() + (days + 2) * 86_400) as u64,
+            u64::try_from(utils::time::now().unix_seconds() + (days + 2) * 86_400).unwrap(),
         ));
         let rejected = rustls::server::danger::ClientCertVerifier::verify_client_cert(
             &verifier,
@@ -642,9 +624,9 @@ mod tests {
     /// bootstrap SNI without a client cert is admitted).
     #[test]
     fn verifier_static_policy() {
+        use rustls::server::danger::ClientCertVerifier;
         install_provider();
         let pki = tempfile::tempdir().expect("tempdir");
-        use rustls::server::danger::ClientCertVerifier;
         let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
         assert!(verifier.root_hint_subjects().is_empty());
         assert!(verifier.offer_client_auth());

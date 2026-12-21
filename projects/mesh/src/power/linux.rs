@@ -43,7 +43,7 @@ trait Login1Manager {
     fn idle_action_usec(&self) -> zbus::Result<u64>;
 }
 
-pub struct LinuxPower;
+pub(crate) struct LinuxPower;
 
 async fn logind() -> Result<Login1ManagerProxy<'static>> {
     let bus = zbus::Connection::system()
@@ -105,8 +105,6 @@ async fn read_through_helper(iface: &str) -> Result<(String, String)> {
     parse_helper_read(&String::from_utf8_lossy(&stdout))
 }
 
-/// The daemon holds no capability; `orca-wol` holds CAP_NET_ADMIN as a file
-/// capability and does nothing but set magic-packet wake on a listed NIC.
 async fn arm_through_helper(iface: &str) -> Result<()> {
     super::grants::wol_helper_ready(Path::new(super::grants::WOL_HELPER_PATH))?;
     plugin_toolkit::process::Command::host(super::grants::WOL_HELPER_PATH)?
@@ -116,8 +114,6 @@ async fn arm_through_helper(iface: &str) -> Result<()> {
     Ok(())
 }
 
-/// `orca-wol persist` runs as root through sudo and renders the root-owned
-/// `.link` file; the daemon only supplies the MACs.
 async fn persist_with_systemd_link(nics: &[Ethernet]) -> Result<()> {
     let macs: Vec<&str> = nics
         .iter()
@@ -185,7 +181,7 @@ impl PowerProvider for LinuxPower {
                 report.live_error = Some(format!("{err:#}"));
             }
             match &persisted {
-                Ok(()) => report.persisted_by = Some("systemd-link".to_string()),
+                Ok(()) => report.persisted_by = Some("systemd-link".to_owned()),
                 Err(err) => report.persist_error = Some(format!("{err:#}")),
             }
             match read_modes(&e.iface).await {

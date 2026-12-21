@@ -107,13 +107,17 @@ fn replicate_merge_mounts(
 ) -> plugin_toolkit::anyhow::Result<usize> {
     plugin_toolkit::replicate_table::merge_table_natural(
         conn,
-        TABLE,
-        REPLICATED_COLS,
-        "id",
-        &["host", "name"],
-        "updated_at",
-        LOCAL_ONLY_COLS,
-        &[],
+        plugin_toolkit::replicate_table::TableShape {
+            table: TABLE,
+            columns: REPLICATED_COLS,
+            pk: "id",
+            lww: "updated_at",
+            peer_writable: &[],
+        },
+        plugin_toolkit::replicate_table::NaturalKey {
+            columns: &["host", "name"],
+            preserve: LOCAL_ONLY_COLS,
+        },
         rows,
     )
 }

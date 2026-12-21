@@ -144,6 +144,22 @@ insecure endpoints.
 `db.op` is the same seam established for DB ([[plugin-db-through-core-design]]),
 generalized to every heavy capability and carried on the socket.
 
+### Capability payload contracts
+
+- `http.request` returns the response for any status. Core does not treat
+  4xx/5xx as an error; the plugin's client applies its own status semantics.
+- `http.stream` never buffers the body host-side. The first chunk (`seq == 0`)
+  is always `HttpStreamChunk::Head` with the status and headers; body slices
+  follow in wire order (`seq >= 1`), then a `CapStreamEnd`.
+- `db.op` addresses a table inside the plugin's own `namespace`. Core resolves
+  it to `plug__<namespace>__<table>` and refuses any other table. `DbValue` maps
+  1:1 to `rusqlite::types::Value`: `Bool` binds and reads as `INTEGER 0/1`,
+  `Blob` JSON-encodes as a byte array. `ColumnDef::sql_type` is a SQLite storage
+  class (`TEXT`, `INTEGER`, `REAL`, `BLOB`, `NUMERIC`).
+- `agents.register` carries each registry vec as a pre-serialized JSON array
+  string, so `plugin-abi` does not depend on the `agents` crate. Re-registering
+  the same `name` replaces the provider in place.
+
 ## Plugin runtime harness (`plugin-toolkit`)
 
 Authoring is declarative. A plugin declares its tools with `#[orca_tool]` and

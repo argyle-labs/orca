@@ -198,10 +198,11 @@ pub(crate) fn prepare(
     }
     let caller = inv.caller().clone();
     if !dispatch::tool_roles::authorize(
-        &caller.role,
-        caller.can_mutate,
-        required,
-        dispatch::tool_roles::is_data_mutation(&call.tool),
+        dispatch::tool_roles::CallerGrant::new(&caller.role, caller.can_mutate),
+        dispatch::tool_roles::ToolRequirement::new(
+            required,
+            dispatch::tool_roles::is_data_mutation(&call.tool),
+        ),
     ) {
         return Err(forbidden(
             principal,

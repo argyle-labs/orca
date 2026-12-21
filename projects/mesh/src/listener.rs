@@ -1,13 +1,7 @@
-// JSON-RPC envelopes are inherently opaque at the wire boundary; mirroring
-// the allow in projects/sdk/rust/src/jsonrpc.rs.
-#![allow(clippy::disallowed_types)]
-
-//! Server-side handler for SNI=mesh.orca.local connections.
-//!
-//! Every method on this surface requires a verified mesh-CA-signed client
-//! cert (the plugin host's TLS layer rejects connections without one). The
-//! pre-join methods (mesh/offer, mesh/join-confirm) live on a separate SNI
-//! (mesh-bootstrap.orca.local) — see super::bootstrap.
+#![expect(
+    clippy::disallowed_types,
+    reason = "the mesh JSON-RPC server reads raw envelope ids, params, and relayed tool args"
+)]
 
 use super::refusal::{PeerRefusal, denial, deny_unless, peer_facing_error, refuse, refuse_unless};
 use anyhow::{Context, Result};
@@ -85,9 +79,12 @@ pub(crate) struct RefreshCsrs {
 
 #[derive(Debug, Serialize)]
 struct RefreshCertResult {
-    client_cert_pem: String,
-    server_cert_pem: String,
-    ca_cert_pem: String,
+    #[serde(rename = "client_cert_pem")]
+    client: String,
+    #[serde(rename = "server_cert_pem")]
+    server: String,
+    #[serde(rename = "ca_cert_pem")]
+    ca: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,39 +137,73 @@ pub async fn handle_mesh_connection(
     Ok(())
 }
 
+fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {
+    let (departed, forgotten) = db::pool::with_pooled_or_open(|conn| {
+        Ok((
+            pdb::is_peer_departed(conn, peer_cn).unwrap_or(false),
+            pdb::is_peer_forgotten(conn, peer_cn).unwrap_or(false),
+        ))
+    })
+    .unwrap_or((false, false));
+    if forgotten {
+        return Some(ErrorObject::method_not_found(&format!(
+            "peer {peer_cn} is not a member of this mesh; re-pair to re-establish it"
+        )));
+    }
+    departed.then(|| {
+        ErrorObject::method_not_found(&format!(
+            "peer {peer_cn} has departed this mesh; re-pair to re-establish trust"
+        ))
+    })
+}
+
+fn respond<T: Serialize>(id: Value, method: &str, result: Result<T>) -> Response {
+    match result {
+        Ok(r) => value_response(id, &r),
+        Err(e) => Response::err(id, peer_facing_error(method, &e)),
+    }
+}
+
+fn has_ca_key_response(id: Value, method: &str, request: &Request) -> Response {
+    let pki = pki_dir();
+    let nonce = request
+        .params
+        .as_ref()
+        .and_then(|p| p.get("nonce"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if !nonce.is_empty() && !valid_ca_holder_nonce(nonce) {
+        return Response::err(
+            id,
+            peer_facing_error(method, &anyhow::anyhow!("invalid nonce")),
+        );
+    }
+    let has_key = utils::pki::has_mesh_ca_key(&pki);
+    let proof = (has_key && !nonce.is_empty())
+        .then(|| crate::exec::ca_holder_proof(&pki, system::host_identity::machine_id(), nonce))
+        .flatten();
+    value_response(id, &HasCaKeyResult { has_key, proof })
+}
+
+fn ping_result(peer_cn: &str) -> MeshPingResult {
+    MeshPingResult {
+        peer_id: peer_cn.to_owned(),
+        version: utils::build_info::version().to_owned(),
+        hostname: system::host_identity::hostname().to_owned(),
+        camel_wire: true,
+        bound_envelopes: true,
+        addressing: build_addressing_snapshot(),
+    }
+}
+
 async fn dispatch(request: Request, peer_cn: &str) -> Response {
     let method = request.method.clone();
     let id = request.id.clone();
 
-    // Departed peers are rejected at the gate — they need to re-pair before
-    // we'll talk to them again. mesh/peer-leaving is the one exception: a
-    // peer that's already departed can re-send leaving without harm.
-    if method != MESH_PEER_LEAVING_METHOD {
-        // DB unavailable (fallback open error) or a query error falls through to
-        // the method handlers, which will fail with a clearer error.
-        let (departed, forgotten) = db::pool::with_pooled_or_open(|conn| {
-            Ok((
-                pdb::is_peer_departed(conn, peer_cn).unwrap_or(false),
-                pdb::is_peer_forgotten(conn, peer_cn).unwrap_or(false),
-            ))
-        })
-        .unwrap_or((false, false));
-        if forgotten {
-            return Response::err(
-                id,
-                ErrorObject::method_not_found(&format!(
-                    "peer {peer_cn} is not a member of this mesh; re-pair to re-establish it"
-                )),
-            );
-        }
-        if departed {
-            return Response::err(
-                id,
-                ErrorObject::method_not_found(&format!(
-                    "peer {peer_cn} has departed this mesh; re-pair to re-establish trust"
-                )),
-            );
-        }
+    if method != MESH_PEER_LEAVING_METHOD
+        && let Some(refusal) = refuse_departed(peer_cn)
+    {
+        return Response::err(id, refusal);
     }
 
     crate::power_state::observe_inbound(peer_cn, &method);
@@ -180,102 +211,40 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
         crate::power::keep_awake::touch();
     }
 
-    match method.as_str() {
-        MESH_PING_METHOD => {
-            let result = MeshPingResult {
-                peer_id: peer_cn.to_owned(),
-                version: utils::build_info::version().to_owned(),
-                hostname: system::host_identity::hostname().to_owned(),
-                camel_wire: true,
-                bound_envelopes: true,
-                addressing: build_addressing_snapshot(),
-            };
-            value_response(id, &result)
-        }
-        MESH_DEV_SYNC_METHOD => match handle_dev_sync().await {
-            Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
-        MESH_DEV_ENABLE_METHOD => match handle_dev_enable().await {
-            Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
-        MESH_DEV_DISABLE_METHOD => match handle_dev_disable().await {
-            Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
+    let m = method.as_str();
+    match m {
+        MESH_PING_METHOD => value_response(id, &ping_result(peer_cn)),
+        MESH_DEV_SYNC_METHOD => respond(id, m, handle_dev_sync().await),
+        MESH_DEV_ENABLE_METHOD => respond(id, m, handle_dev_enable().await),
+        MESH_DEV_DISABLE_METHOD => respond(id, m, handle_dev_disable().await),
         MESH_EXEC_METHOD => match handle_exec(request, peer_cn).await {
             Ok(r) => value_response(id, &r),
             Err(e) => Response::err(id, exec_error_object(&e)),
         },
-        MESH_REPLICATE_EXPORT_METHOD => match handle_replicate_export(peer_cn, request) {
-            Ok(env) => value_response(id, &env),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
-        MESH_REPLICATE_PUSH_METHOD => match handle_replicate_push(peer_cn, request) {
-            Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
-        MESH_REPLICATE_ROOTS_METHOD => match handle_replicate_roots() {
-            Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
-        MESH_HAS_CA_KEY_METHOD => {
-            let pki = pki_dir();
-            let nonce = request
-                .params
-                .as_ref()
-                .and_then(|p| p.get("nonce"))
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            if !nonce.is_empty() && !valid_ca_holder_nonce(nonce) {
-                return Response::err(
-                    id,
-                    peer_facing_error(&method, &anyhow::anyhow!("invalid nonce")),
-                );
-            }
-            let has_key = utils::pki::has_mesh_ca_key(&pki);
-            let proof = (has_key && !nonce.is_empty())
-                .then(|| {
-                    crate::exec::ca_holder_proof(&pki, system::host_identity::machine_id(), nonce)
-                })
-                .flatten();
-            value_response(id, &HasCaKeyResult { has_key, proof })
+        MESH_REPLICATE_EXPORT_METHOD => respond(id, m, handle_replicate_export(peer_cn, request)),
+        MESH_REPLICATE_PUSH_METHOD => respond(id, m, handle_replicate_push(peer_cn, request)),
+        MESH_REPLICATE_ROOTS_METHOD => respond(id, m, handle_replicate_roots()),
+        MESH_HAS_CA_KEY_METHOD => has_ca_key_response(id, m, &request),
+        MESH_PUSH_CA_KEY_METHOD => respond(id, m, handle_push_ca_key(peer_cn, request)),
+        crate::power_state::MESH_POWER_STATE_METHOD => {
+            respond(id, m, handle_power_state(peer_cn, request))
         }
-        MESH_PUSH_CA_KEY_METHOD => match handle_push_ca_key(peer_cn, request) {
-            Ok(()) => Response::ok(id, Value::Null),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
-        crate::power_state::MESH_POWER_STATE_METHOD => match handle_power_state(peer_cn, request) {
-            Ok(()) => Response::ok(id, Value::Null),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
         crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD => {
-            match handle_keep_awake(peer_cn, request) {
-                Ok(()) => Response::ok(id, Value::Null),
-                Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-            }
+            respond(id, m, handle_keep_awake(peer_cn, request))
         }
-        MESH_PEER_LEAVING_METHOD => match handle_peer_leaving(peer_cn) {
-            Ok(()) => Response::ok(id, Value::Null),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
+        MESH_PEER_LEAVING_METHOD => respond(id, m, handle_peer_leaving(peer_cn)),
         MESH_PEER_REMOVED_METHOD => {
             tracing::info!("[mesh] peer {peer_cn} removed us from their mesh");
             Response::ok(id, Value::Null)
         }
-        MESH_PEER_FORGET_METHOD => match handle_peer_forget(peer_cn, request) {
-            Ok(removed) => value_response(id, &serde_json::json!({ "rows_removed": removed })),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
-        MESH_REFRESH_CERT_METHOD => match handle_refresh_cert(peer_cn, request) {
-            Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
-        MESH_PUSH_CA_STATE_METHOD => match handle_push_ca_state(peer_cn, request) {
-            Ok(()) => Response::ok(id, Value::Null),
-            Err(e) => Response::err(id, peer_facing_error(&method, &e)),
-        },
+        MESH_PEER_FORGET_METHOD => respond(
+            id,
+            m,
+            handle_peer_forget(peer_cn, request)
+                .map(|removed| serde_json::json!({ "rows_removed": removed })),
+        ),
+        MESH_REFRESH_CERT_METHOD => respond(id, m, handle_refresh_cert(peer_cn, request)),
+        MESH_PUSH_CA_STATE_METHOD => respond(id, m, handle_push_ca_state(peer_cn, request)),
         other => Response::err(
             id,
             ErrorObject::method_not_found(&format!("mesh method '{other}' not supported")),
@@ -290,14 +259,13 @@ fn handle_push_ca_key(peer_cn: &str, request: Request) -> Result<()> {
     };
     let pki = pki_dir();
     db::pool::with_pooled_or_open(|conn| {
-        admit_ca_push(
-            conn,
-            &pki,
-            MESH_PUSH_CA_KEY_METHOD,
-            peer_cn,
-            &params.payload,
-            params.auth.as_ref(),
-        )?;
+        let push = crate::exec::CaPush {
+            method: MESH_PUSH_CA_KEY_METHOD,
+            receiver: system::host_identity::machine_id(),
+            sender: peer_cn,
+            payload: &params.payload,
+        };
+        admit_ca_push(conn, &pki, &push, params.auth.as_ref())?;
         refuse_unless!(
             pdb::consumed_promotion_from(conn, peer_cn, &params.payload.grant_nonce)?,
             "mesh/push-ca-key refused: the key push does not answer a promotion grant {peer_cn} \
@@ -317,11 +285,11 @@ fn handle_push_ca_key(peer_cn: &str, request: Request) -> Result<()> {
 fn admit_ca_push<T: Serialize>(
     conn: &rusqlite::Connection,
     pki: &std::path::Path,
-    method: &str,
-    peer_cn: &str,
-    payload: &T,
+    push: &crate::exec::CaPush<'_, T>,
     auth: Option<&crate::exec::CaPushAuth>,
 ) -> Result<()> {
+    let method = push.method;
+    let peer_cn = push.sender;
     refuse_unless!(
         pdb::is_active_member(conn, peer_cn)?,
         "{method} refused: peer {peer_cn} is not a verified member of this mesh"
@@ -331,16 +299,7 @@ fn admit_ca_push<T: Serialize>(
         "{method} refused: this member is insecure and never holds the mesh CA key"
     );
     let now = utils::time::now().unix_seconds();
-    let auth = crate::exec::verify_ca_push(
-        pki,
-        method,
-        system::host_identity::machine_id(),
-        peer_cn,
-        payload,
-        auth,
-        now,
-    )
-    .map_err(|e| {
+    let auth = crate::exec::verify_ca_push(pki, push, auth, now).map_err(|e| {
         PeerRefusal(utils::pki::with_receiver_time(
             &format!(
                 "{method} refused: {}",
@@ -425,10 +384,6 @@ fn check_peer_forget(peer_cn: &str, target: &str, own_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Handle `mesh/dev-sync`: if this host is in dev mode, run `cmd_dev_sync`
-/// (git pull of the dev checkout). Cargo-watch picks up the new commits and
-/// rebuilds. Skipped silently when the host isn't running a dev binary —
-/// dev_sync is a no-op on production-only peers, not an error.
 async fn handle_dev_sync() -> Result<MeshDevSyncResult> {
     let in_dev_mode = utils::state::read()
         .ok()
@@ -522,10 +477,6 @@ async fn handle_dev_disable() -> Result<MeshDevDisableResult> {
     }
 }
 
-/// Whether `tool` is callable at all over `mesh/exec` (i.e. not `local_only`)
-/// and whether it needs an authenticated caller (role-gated). Everything is
-/// REMOTE_OK by default; only `local_only` opt-outs are refused. Pure so the
-/// gate logic is unit-testable without a DB or PKI.
 fn remote_ok_gate(tool: &str, remote_ok: bool, required_role: &str) -> Result<bool> {
     deny_unless!(remote_ok, tool, "local_only on this peer");
     // "any" tools are authorized by mesh membership alone (the mTLS chain already
@@ -631,34 +582,25 @@ struct Presented<'a> {
     ca_proof: Option<&'a str>,
 }
 
-/// Zero-trust authorization gate for a role-gated `mesh/exec` call.
-///
-/// The mTLS chain proves which *peer* is on the wire; this proves which *user*
-/// the call acts for and that the executing host independently agrees they may.
-/// Nothing the caller asserts is trusted — every decision is re-derived here:
-///   1. the caller token signature verifies AND covers this exact tool + args,
-///      and has not expired (`caller_token::verify`);
-///   2. the token's signer fingerprint equals the authenticated peer's *pinned*
-///      `mesh_peers.pubkey_fp` (a valid sig from an unpinned key is rejected);
-///   3. the token nonce has not been seen before (replay guard);
-///   4. the effective role is the LOWER of this host's own (replicated) `users`
-///      row for `caller_user_id` and the token's signed `role`: the user row
-///      caps a forged-high claim, the token role caps a narrowly-scoped API
-///      token issued by an admin. Unknown user or insufficient role → refuse.
-///
-/// Returns that locally-resolved user, the only identity a mesh call may hand
-/// on to a plugin.
-///
-/// See feedback_zero_trust_no_blind_trust.md + project_remote_exec_full_fix.md.
+#[derive(Debug, Clone, Copy)]
+struct RoleGate<'a> {
+    tool: &'a str,
+    args: &'a Value,
+    required_role: &'a str,
+}
+
 fn authorize_role_gated(
     conn: &rusqlite::Connection,
     peer_cn: &str,
-    tool: &str,
-    args: &Value,
-    required_role: &str,
+    gate: RoleGate<'_>,
     presented: Presented<'_>,
     now: i64,
 ) -> Result<contract::CallerIdentity> {
+    let RoleGate {
+        tool,
+        args,
+        required_role,
+    } = gate;
     let Presented {
         caller_token,
         ca_proof,
@@ -672,10 +614,11 @@ fn authorize_role_gated(
 
     let verified = crate::caller_token::verify(
         env,
-        tool,
-        args,
-        peer_cn,
-        system::host_identity::machine_id(),
+        crate::caller_token::ExecCall { tool, args },
+        crate::caller_token::Hop {
+            sender: peer_cn,
+            receiver: system::host_identity::machine_id(),
+        },
         now,
         crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn),
     )
@@ -816,11 +759,6 @@ impl std::fmt::Display for RelayedToolFailed {
 
 impl std::error::Error for RelayedToolFailed {}
 
-/// Handle `mesh/exec`: dispatch an allowlisted local tool on this peer's behalf.
-/// The mesh mTLS chain proves the caller is a paired peer; the REMOTE_OK
-/// allowlist guards which tools are reachable, and role-gated tools require a
-/// verified caller token bound to a replicated user (zero-trust, no asserted
-/// role). Dispatch is direct in-process through the shared registry.
 async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> {
     let params: MeshExecParams = match request.params {
         Some(v) => serde_json::from_value(v).context("parse mesh/exec params")?,
@@ -851,9 +789,11 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
             authorize_role_gated(
                 conn,
                 peer_cn,
-                &params.tool,
-                &params.args,
-                required_role,
+                RoleGate {
+                    tool: &params.tool,
+                    args: &params.args,
+                    required_role,
+                },
                 Presented {
                     caller_token: params.caller_token.as_ref(),
                     ca_proof: params.ca_proof.as_deref(),
@@ -866,16 +806,15 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
     };
 
     let ca_proven = caller.is_some() && dispatch::tool_roles::is_custody(&params.tool);
-    let result = crate::dispatcher::dispatch_proven(
-        &params.tool,
-        params.args.clone(),
-        params.correlation_id.clone(),
+    let relay = crate::dispatcher::Relay {
+        correlation_id: params.correlation_id.clone(),
         caller,
-        peer_cn,
+        relaying_peer: peer_cn,
         ca_proven,
-    )
-    .await
-    .map_err(|e| relayed_tool_error(&params.tool, e))?;
+    };
+    let result = crate::dispatcher::dispatch_proven(&params.tool, params.args.clone(), relay)
+        .await
+        .map_err(|e| relayed_tool_error(&params.tool, e))?;
 
     Ok(MeshExecResult {
         tool: params.tool,
@@ -963,14 +902,13 @@ fn handle_push_ca_state(peer_cn: &str, request: Request) -> Result<()> {
     };
     db::pool::with_pooled_or_open(|conn| {
         let pki_d = pki_dir();
-        admit_ca_push(
-            conn,
-            &pki_d,
-            MESH_PUSH_CA_STATE_METHOD,
-            peer_cn,
-            &params.payload,
-            params.auth.as_ref(),
-        )?;
+        let push = crate::exec::CaPush {
+            method: MESH_PUSH_CA_STATE_METHOD,
+            receiver: system::host_identity::machine_id(),
+            sender: peer_cn,
+            payload: &params.payload,
+        };
+        admit_ca_push(conn, &pki_d, &push, params.auth.as_ref())?;
         let local_current = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))
             .context("mesh/push-ca-state: read local mesh CA cert")?;
         let local_previous =
@@ -1136,9 +1074,9 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
         PeerRole::Server,
     )?;
     Ok(RefreshCertResult {
-        client_cert_pem,
-        server_cert_pem,
-        ca_cert_pem,
+        client: client_cert_pem,
+        server: server_cert_pem,
+        ca: ca_cert_pem,
     })
 }
 
@@ -1237,7 +1175,7 @@ mod tests {
             .context("dispatch mesh-relayed tool 't'");
         let obj = exec_error_object(&e);
         assert_eq!(obj.code, -32602);
-        let back = crate::peer_error("10.0.0.1", obj);
+        let back = crate::peer_error("10.0.0.1", &obj);
         let oe = back
             .downcast_ref::<contract::OrcaError>()
             .expect("re-raised as an OrcaError");
@@ -1250,7 +1188,7 @@ mod tests {
 
         let plain = exec_error_object(&anyhow::anyhow!("boom"));
         assert_eq!(plain.code, -32603);
-        let plain = crate::peer_error("10.0.0.1", plain);
+        let plain = crate::peer_error("10.0.0.1", &plain);
         assert!(plain.downcast_ref::<contract::OrcaError>().is_none());
         assert!(plain.downcast_ref::<crate::PeerAnswered>().is_some());
     }
@@ -1259,7 +1197,7 @@ mod tests {
     fn a_remote_refusal_keeps_its_kind_and_only_its_message_across_the_wire() {
         let e = anyhow::Error::from(contract::OrcaError::forbidden("requires role admin"))
             .context("dispatch mesh-relayed tool 'container.list'");
-        let back = crate::peer_error("10.0.0.1", exec_error_object(&e));
+        let back = crate::peer_error("10.0.0.1", &exec_error_object(&e));
         let oe = back.downcast_ref::<contract::OrcaError>().unwrap();
         assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
         assert_eq!(oe.message, "requires role admin");
@@ -1639,9 +1577,11 @@ mod tests {
         let err = authorize_role_gated(
             &conn,
             "peer-a",
-            "test.gate.probe",
-            &serde_json::json!({}),
-            "admin",
+            RoleGate {
+                tool: "test.gate.probe",
+                args: &serde_json::json!({}),
+                required_role: "admin",
+            },
             Presented {
                 caller_token: Some(&env),
                 ca_proof: None,
@@ -1960,12 +1900,18 @@ mod tests {
                 crate::caller_token::mint(
                     signer.path(),
                     &claimed,
-                    tool,
-                    &serde_json::json!({}),
-                    ROLE_PEER,
-                    system::host_identity::machine_id(),
-                    utils::time::now().unix_seconds(),
-                    60,
+                    crate::caller_token::ExecCall {
+                        tool,
+                        args: &serde_json::json!({}),
+                    },
+                    crate::caller_token::Hop {
+                        sender: ROLE_PEER,
+                        receiver: system::host_identity::machine_id(),
+                    },
+                    crate::caller_token::Lifetime {
+                        now: utils::time::now().unix_seconds(),
+                        ttl_secs: 60,
+                    },
                 )
                 .unwrap()
             };
@@ -2002,7 +1948,7 @@ mod tests {
 
     const DENIED: &str = "permission denied (ref ";
 
-    fn without_ref(err: anyhow::Error) -> String {
+    fn without_ref(err: &anyhow::Error) -> String {
         err.to_string()
             .split(" (ref ")
             .next()
@@ -2018,9 +1964,11 @@ mod tests {
             let no_token = authorize_role_gated(
                 conn,
                 ROLE_PEER,
-                tool,
-                &serde_json::json!({}),
-                "admin",
+                RoleGate {
+                    tool,
+                    args: &serde_json::json!({}),
+                    required_role: "admin",
+                },
                 Presented::default(),
                 utils::time::now().unix_seconds(),
             )
@@ -2037,9 +1985,9 @@ mod tests {
             let unknown_user =
                 authorize_as_peer(conn, tool, "admin", &env, Some(&proof_for(&env))).unwrap_err();
             for refusal in [local_only, no_ca_proof, role, unknown_user] {
-                assert_eq!(without_ref(refusal), "system.update: permission denied");
+                assert_eq!(without_ref(&refusal), "system.update: permission denied");
             }
-            assert_eq!(without_ref(no_token), "system.update: permission denied");
+            assert_eq!(without_ref(&no_token), "system.update: permission denied");
         });
     }
 
@@ -2053,9 +2001,11 @@ mod tests {
         authorize_role_gated(
             conn,
             ROLE_PEER,
-            tool,
-            &serde_json::json!({}),
-            required,
+            RoleGate {
+                tool,
+                args: &serde_json::json!({}),
+                required_role: required,
+            },
             Presented {
                 caller_token: Some(env),
                 ca_proof: proof,
@@ -2237,12 +2187,18 @@ mod tests {
             let token = crate::caller_token::mint(
                 signer.path(),
                 &caller,
-                "plugin.create",
-                &args,
-                ROLE_PEER,
-                system::host_identity::machine_id(),
-                utils::time::now().unix_seconds(),
-                60,
+                crate::caller_token::ExecCall {
+                    tool: "plugin.create",
+                    args: &args,
+                },
+                crate::caller_token::Hop {
+                    sender: ROLE_PEER,
+                    receiver: system::host_identity::machine_id(),
+                },
+                crate::caller_token::Lifetime {
+                    now: utils::time::now().unix_seconds(),
+                    ttl_secs: 60,
+                },
             )
             .unwrap();
             let params = serde_json::json!({
@@ -2332,18 +2288,24 @@ mod tests {
                 role: "admin".into(),
                 can_mutate: true,
             };
-            const CUSTODY: &str = "system.update";
+            let custody = "system.update";
             let args = serde_json::json!({});
             let params = || {
                 let token = crate::caller_token::mint(
                     &pki,
                     &caller,
-                    CUSTODY,
-                    &args,
-                    me,
-                    me,
-                    utils::time::now().unix_seconds(),
-                    crate::caller_token::DEFAULT_TTL_SECS,
+                    crate::caller_token::ExecCall {
+                        tool: custody,
+                        args: &args,
+                    },
+                    crate::caller_token::Hop {
+                        sender: me,
+                        receiver: me,
+                    },
+                    crate::caller_token::Lifetime {
+                        now: utils::time::now().unix_seconds(),
+                        ttl_secs: crate::caller_token::DEFAULT_TTL_SECS,
+                    },
                 )
                 .unwrap();
                 let nonce = token.binding.as_ref().unwrap().nonce.clone();
@@ -2354,9 +2316,11 @@ mod tests {
                 authorize_role_gated(
                     &conn,
                     me,
-                    CUSTODY,
-                    &args,
-                    "admin",
+                    RoleGate {
+                        tool: custody,
+                        args: &args,
+                        required_role: "admin",
+                    },
                     Presented {
                         caller_token: Some(token),
                         ca_proof: proof,
@@ -2385,11 +2349,11 @@ mod tests {
         let _home = system::test_env::pin_home(home.path());
         let pki = pki_dir();
         utils::pki::init_mesh_ca(&pki, "founder").unwrap();
-        const PEER: &str = "019e7105-0000-7000-8000-0000000abc11";
+        let peer = "019e7105-0000-7000-8000-0000000abc11";
         let nonce = "n-1";
         let ok = |reply: Value| {
             let reply: crate::exec::CaHolderReply = serde_json::from_value(reply).unwrap();
-            crate::exec::reply_proves_ca_possession(&pki, PEER, nonce, &reply)
+            crate::exec::reply_proves_ca_possession(&pki, peer, nonce, &reply)
         };
         assert!(!ok(serde_json::json!({ "has_key": true })));
         assert!(!ok(
@@ -2404,11 +2368,11 @@ mod tests {
             serde_json::json!({ "has_key": true, "proof": other_peer })
         ));
         let stale =
-            utils::pki::sign_with_mesh_ca(&pki, &crate::exec::ca_holder_message(PEER, "old"))
+            utils::pki::sign_with_mesh_ca(&pki, &crate::exec::ca_holder_message(peer, "old"))
                 .unwrap();
         assert!(!ok(serde_json::json!({ "has_key": true, "proof": stale })));
         let good =
-            utils::pki::sign_with_mesh_ca(&pki, &crate::exec::ca_holder_message(PEER, nonce))
+            utils::pki::sign_with_mesh_ca(&pki, &crate::exec::ca_holder_message(peer, nonce))
                 .unwrap();
         assert!(ok(serde_json::json!({ "has_key": true, "proof": good })));
     }
@@ -2421,9 +2385,11 @@ mod tests {
         let err = authorize_role_gated(
             &conn,
             "peer-a",
-            "test.gate.probe",
-            &serde_json::json!({}),
-            "admin",
+            RoleGate {
+                tool: "test.gate.probe",
+                args: &serde_json::json!({}),
+                required_role: "admin",
+            },
             Presented::default(),
             0,
         )
@@ -2738,12 +2704,9 @@ mod tests {
             );
             let res = handle_refresh_cert(&cn, req_with_params(MESH_REFRESH_CERT_METHOD, params))
                 .unwrap();
+            assert_eq!(utils::pki::cert_summary(&res.client).unwrap().cn, cn);
             assert_eq!(
-                utils::pki::cert_summary(&res.client_cert_pem).unwrap().cn,
-                cn
-            );
-            assert_eq!(
-                utils::pki::cert_summary(&res.server_cert_pem).unwrap().cn,
+                utils::pki::cert_summary(&res.server).unwrap().cn,
                 "orca-mesh-server"
             );
         });
@@ -2881,7 +2844,7 @@ mod tests {
         old_key: String,
         new_cert: String,
         new_key: String,
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
     }
 
     fn ca_fixture() -> CaFixture {
@@ -2895,7 +2858,7 @@ mod tests {
             old_key,
             new_cert,
             new_key,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -3014,7 +2977,7 @@ mod tests {
     #[test]
     fn ca_rotation_to_a_non_ca_cert_is_refused() {
         let f = ca_fixture();
-        let (leaf, leaf_key) = utils::pki::load_or_init_bootstrap_cert(f._dir.path()).unwrap();
+        let (leaf, leaf_key) = utils::pki::load_or_init_bootstrap_cert(f.dir.path()).unwrap();
         let mut p = rotation(&f, &f.old_key, Some(NOW + 86_400));
         p.current_cert_pem = leaf;
         p.current_key_pem = leaf_key;
@@ -3081,10 +3044,12 @@ mod tests {
     fn key_auth(sender: &str, p: &CaKeyPayload, signer: &str) -> crate::exec::CaPushAuth {
         crate::exec::ca_push_auth(
             signer,
-            MESH_PUSH_CA_KEY_METHOD,
-            system::host_identity::machine_id(),
-            sender,
-            p,
+            &crate::exec::CaPush {
+                method: MESH_PUSH_CA_KEY_METHOD,
+                receiver: system::host_identity::machine_id(),
+                sender,
+                payload: p,
+            },
             utils::time::now().unix_seconds(),
         )
         .unwrap()
@@ -3093,10 +3058,12 @@ mod tests {
     fn state_auth(sender: &str, p: &CaStatePayload, signer: &str) -> crate::exec::CaPushAuth {
         crate::exec::ca_push_auth(
             signer,
-            MESH_PUSH_CA_STATE_METHOD,
-            system::host_identity::machine_id(),
-            sender,
-            p,
+            &crate::exec::CaPush {
+                method: MESH_PUSH_CA_STATE_METHOD,
+                receiver: system::host_identity::machine_id(),
+                sender,
+                payload: p,
+            },
             utils::time::now().unix_seconds(),
         )
         .unwrap()
@@ -3348,7 +3315,13 @@ mod tests {
         receiver: &str,
         now: i64,
     ) -> utils::pki::SignedEnvelope {
-        bound_bundle_with(key, sender, receiver, now, Default::default())
+        bound_bundle_with(
+            key,
+            sender,
+            receiver,
+            now,
+            std::collections::BTreeMap::new(),
+        )
     }
 
     fn bound_bundle_with(
@@ -3649,10 +3622,12 @@ mod tests {
             let p = key_payload(&f.new_cert, &f.new_key);
             let auth = crate::exec::ca_push_auth(
                 &f.new_key,
-                MESH_PUSH_CA_KEY_METHOD,
-                &utils::id::new(),
-                &cn,
-                &p,
+                &crate::exec::CaPush {
+                    method: MESH_PUSH_CA_KEY_METHOD,
+                    receiver: &utils::id::new(),
+                    sender: &cn,
+                    payload: &p,
+                },
                 utils::time::now().unix_seconds(),
             )
             .unwrap();
@@ -3685,10 +3660,12 @@ mod tests {
             let state = state_payload(&f);
             let key_proof = crate::exec::ca_push_auth(
                 &f.old_key,
-                MESH_PUSH_CA_KEY_METHOD,
-                system::host_identity::machine_id(),
-                &cn,
-                &state,
+                &crate::exec::CaPush {
+                    method: MESH_PUSH_CA_KEY_METHOD,
+                    receiver: system::host_identity::machine_id(),
+                    sender: &cn,
+                    payload: &state,
+                },
                 utils::time::now().unix_seconds(),
             )
             .unwrap();
@@ -3713,10 +3690,12 @@ mod tests {
             let p = key_payload(&f.new_cert, &f.new_key);
             let auth = crate::exec::ca_push_auth(
                 &f.new_key,
-                MESH_PUSH_CA_KEY_METHOD,
-                system::host_identity::machine_id(),
-                &cn,
-                &p,
+                &crate::exec::CaPush {
+                    method: MESH_PUSH_CA_KEY_METHOD,
+                    receiver: system::host_identity::machine_id(),
+                    sender: &cn,
+                    payload: &p,
+                },
                 utils::time::now().unix_seconds() + 60,
             )
             .unwrap();
@@ -3741,10 +3720,12 @@ mod tests {
             let p = key_payload(&f.new_cert, &f.new_key);
             let auth = crate::exec::ca_push_auth(
                 &f.new_key,
-                MESH_PUSH_CA_KEY_METHOD,
-                system::host_identity::machine_id(),
-                &cn,
-                &p,
+                &crate::exec::CaPush {
+                    method: MESH_PUSH_CA_KEY_METHOD,
+                    receiver: system::host_identity::machine_id(),
+                    sender: &cn,
+                    payload: &p,
+                },
                 utils::time::now().unix_seconds() - 3_600,
             )
             .unwrap();
@@ -3817,10 +3798,12 @@ mod tests {
             let p = key_payload(&f.new_cert, &f.new_key);
             let auth = crate::exec::ca_push_auth(
                 &f.new_key,
-                MESH_PUSH_CA_KEY_METHOD,
-                system::host_identity::machine_id(),
-                &cn,
-                &p,
+                &crate::exec::CaPush {
+                    method: MESH_PUSH_CA_KEY_METHOD,
+                    receiver: system::host_identity::machine_id(),
+                    sender: &cn,
+                    payload: &p,
+                },
                 utils::time::now().unix_seconds() - 3_600,
             )
             .unwrap();

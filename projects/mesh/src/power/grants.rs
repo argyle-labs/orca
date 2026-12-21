@@ -4,8 +4,6 @@
 
 pub const POLKIT_RULE_PATH: &str = "/etc/polkit-1/rules.d/50-orca-power.rules";
 
-/// The only binary on the host holding CAP_NET_ADMIN for orca: a file
-/// capability on `orca-wol`, runnable by root and the service user's group.
 pub const WOL_HELPER_PATH: &str = "/usr/local/libexec/orca-wol";
 pub const SEAT0_PATH: &str = "/run/systemd/seats/seat0";
 pub const WORKSTATION_CLASS: &str = "workstation";
@@ -86,10 +84,11 @@ pub const POLKIT_ACTIONS: &[&str] = &[
 /// JavaScript.
 #[must_use]
 pub fn polkit_rule(user: &str) -> String {
-    let cases: String = POLKIT_ACTIONS
+    let cases = POLKIT_ACTIONS
         .iter()
         .map(|a| format!("    case \"{a}\":\n"))
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     format!(
         "// Managed by orca — do not edit.\n\
          // Workstation power for the orca service user only.\n\
@@ -120,6 +119,7 @@ pub fn wol_helper_ready(path: &std::path::Path) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("refusing {}: {e}", path.display()))
 }
 
+#[derive(Debug)]
 pub struct Grants {
     pub granted: Vec<String>,
     pub not_granted: Vec<String>,
@@ -183,22 +183,13 @@ fn grant_wol_helper(user: &str) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 fn set_file_capability(path: &std::path::Path, value: &[u8]) -> anyhow::Result<()> {
     use anyhow::Context;
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: both strings are NUL-terminated and `value` is valid for its length.
-    let set = unsafe {
-        libc::setxattr(
-            path.as_ptr(),
-            c"security.capability".as_ptr(),
-            value.as_ptr().cast(),
-            value.len(),
-            0,
-        )
-    };
-    if set != 0 {
-        return Err(std::io::Error::last_os_error()).context("set cap_net_admin on orca-wol");
-    }
-    Ok(())
+    rustix::fs::setxattr(
+        path,
+        "security.capability",
+        value,
+        rustix::fs::XattrFlags::empty(),
+    )
+    .context("set cap_net_admin on orca-wol")
 }
 
 #[cfg(test)]

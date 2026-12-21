@@ -1,14 +1,3 @@
-//! Read-time `parent_peer_id` inference from TopologyClaims.
-//!
-//! Every host's topology facts carry `macs` plus a `claims` list describing
-//! children it runs (VMs, LXCs, containers). The claim is the join key: when
-//! peer A claims child C with MAC `aa:bb:cc:…` and peer B reports that same
-//! MAC, B is the child — B's `parent_peer_id` = A.peer_id.
-//!
-//! Pure function, no IO. Called from `exec::list_enriched_impl`
-//! after `system` fields are hydrated so the topology tree falls out of
-//! a single locally-mirrored read.
-
 use crate::MeshPeerDto;
 use std::collections::HashMap;
 
@@ -56,7 +45,7 @@ pub fn infer(peers: &mut [MeshPeerDto]) {
     }
 
     for (idx, parent_id, kind) in assignments {
-        let Some(sys) = peers[idx].system.as_mut() else {
+        let Some(sys) = peers.get_mut(idx).and_then(|p| p.system.as_mut()) else {
             continue;
         };
         if sys.parent_peer_id.is_none() {
@@ -69,7 +58,6 @@ pub fn infer(peers: &mut [MeshPeerDto]) {
 fn parent_kind_for(claim_kind: &str) -> &'static str {
     match claim_kind {
         "vm" | "lxc" => "hypervisor",
-        "container" => "host",
         _ => "host",
     }
 }
@@ -92,9 +80,9 @@ mod tests {
             addr: String::new(),
             port: 0,
             last_seen_at: 0,
-            trust_wire: Default::default(),
+            trust_wire: None,
             status: "active".into(),
-            routes: Default::default(),
+            routes: crate::Routes::new(),
             local: false,
             reachable: None,
             latency_ms: None,

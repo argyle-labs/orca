@@ -964,10 +964,8 @@ fn role_decision(
     // require admin, but never control-plane admin tools.
     let is_data_mutation = dispatch::tool_roles::is_data_mutation(tool);
     if dispatch::tool_roles::authorize(
-        caller_role.unwrap_or(""),
-        can_mutate,
-        required,
-        is_data_mutation,
+        dispatch::tool_roles::CallerGrant::new(caller_role.unwrap_or(""), can_mutate),
+        dispatch::tool_roles::ToolRequirement::new(required, is_data_mutation),
     ) {
         return ToolRoleCheck::Pass;
     }
@@ -978,7 +976,10 @@ fn role_decision(
 }
 
 pub(crate) fn below_admin(caller_role: Option<&str>) -> bool {
-    !dispatch::tool_roles::authorize(caller_role.unwrap_or(""), false, "admin", false)
+    !dispatch::tool_roles::authorize(
+        dispatch::tool_roles::CallerGrant::new(caller_role.unwrap_or(""), false),
+        dispatch::tool_roles::ToolRequirement::new("admin", false),
+    )
 }
 
 /// Role gate for the HTTP MCP endpoint (`/api/mcp`). That single route hides

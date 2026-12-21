@@ -52,6 +52,7 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 libc = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["time"] }
 zbus = { workspace = true }
 
 [dev-dependencies]

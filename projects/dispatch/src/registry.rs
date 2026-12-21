@@ -691,12 +691,10 @@ fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
     authorize_fallback_role(name, ctx)?;
     // After the role check, so only a caller who already holds the role can
     // learn that a second factor is what stands between them and the tool.
-    if !ctx.owner_cli()
-        && !crate::tool_roles::second_factor_ok(
-            crate::tool_roles::requires_fresh_second_factor(name),
-            ctx.second_factor(),
-        )
-    {
+    if crate::tool_roles::second_factor_missing(
+        crate::tool_roles::requires_fresh_second_factor(name),
+        ctx,
+    ) {
         return Err(contract::OrcaError::forbidden(utils::refusal::deny(
             name,
             "requires a verified second factor",
@@ -722,10 +720,11 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
         return Ok(());
     };
     if crate::tool_roles::authorize(
-        &caller.role,
-        caller.can_mutate,
-        required,
-        crate::tool_roles::is_data_mutation(name),
+        crate::tool_roles::CallerGrant::new(&caller.role, caller.can_mutate),
+        crate::tool_roles::ToolRequirement::new(
+            required,
+            crate::tool_roles::is_data_mutation(name),
+        ),
     ) {
         return Ok(());
     }
@@ -1070,9 +1069,6 @@ pub fn data_mutation_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Names of every registered tool that requires a verified second factor.
-/// Used to install the process-global lookup `tool_roles::second_factor_ok`
-/// consults, sibling to [`data_mutation_names`].
 #[must_use]
 pub fn second_factor_names() -> Vec<&'static str> {
     cache()

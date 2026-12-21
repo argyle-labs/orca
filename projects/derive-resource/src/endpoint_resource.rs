@@ -499,7 +499,15 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 rows: #crate_path::serde_json::Value,
             ) -> #crate_path::anyhow::Result<usize> {
                 #crate_path::replicate_table::merge_table(
-                    conn, #table, &[#(#col_literals),*], "name", #lww_lit, &[#(#writable_literals),*], rows,
+                    conn,
+                    #crate_path::replicate_table::TableShape {
+                        table: #table,
+                        columns: &[#(#col_literals),*],
+                        pk: "name",
+                        lww: #lww_lit,
+                        peer_writable: &[#(#writable_literals),*],
+                    },
+                    rows,
                 )
             }
             #crate_path::inventory::submit! {

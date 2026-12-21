@@ -124,7 +124,7 @@ fn reconcile_with(findings: Vec<Finding>) -> Result<BridgeReport> {
     // Auto-dismiss diagnostics notifications whose finding cleared. Only touch
     // still-active rows owned by this bridge — a user-dismissed or suppressed
     // row must stay as the user left it.
-    let active = store::list(&store::ListFilter {
+    let active = store::list(store::ListFilter {
         state: Some(State::Active),
         audience: None,
     })?;

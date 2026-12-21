@@ -69,6 +69,18 @@ plugin_runtime::serve(
 )
 ```
 
+## `BackendDef` identity and capabilities
+
+- `kind` is domain-interpreted. Storage uses `network_share`, `disk_storage`, or
+  `object`. For `deploy_target` it is the kind axis: how orca manages the
+  workload on its runtime (`cli`, `dockge`, `compose`, `proxmox`, `quadlet`).
+- `runtime` is the `deploy_target` runtime axis: what executes the workload
+  (`docker`, `podman`, `lxc`, `vm`). With the host (`name`) and `kind` it forms
+  the `(host, runtime, kind)` identity. Domains that don't use it leave it empty.
+- `capabilities` is domain-interpreted. Storage: `list`, `mount`, `unmount`,
+  `usage`, `recover_stale`. `deploy_target`: `launch`, `stop`, `restart`, `logs`,
+  `shell`, `metrics`, `snapshot`, `migrate`.
+
 Backup-kind / backup-target backends have **no dedicated facet method yet** —
 they wire through the generic `.backend(def, dispatcher)` escape hatch on the
 builder until typed facets land.
