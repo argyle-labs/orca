@@ -1,8 +1,17 @@
 disallowed-types = [
-    { path = "serde_json::Value", reason = "no opaque JSON anywhere in the workspace — model the payload as a typed struct deriving serde + schemars. If the data is genuinely free-form upstream, add a #[allow(clippy::disallowed_types)] with a justifying comment." },
+    { path = "serde_json::Value", reason = "no opaque JSON anywhere in the workspace — model the payload as a typed struct deriving serde + schemars. If the data is genuinely free-form upstream, add a #[expect(clippy::disallowed_types, reason = \"...\")]." },
     { path = "orca_contract::JsonAny", reason = "JsonAny is the same escape hatch as serde_json::Value — replace with a typed struct. Only legitimate for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent passthrough)." },
 ]
 disallowed-methods = [
+    { path = "std::process::Command::new", reason = "spawn processes through the core process runner" },
+    { path = "tokio::process::Command::new", reason = "spawn processes through the core process runner" },
+    { path = "reqwest::Client::new", reason = "build HTTP clients through the network seam" },
+    { path = "reqwest::Client::builder", reason = "build HTTP clients through the network seam" },
+    { path = "reqwest::ClientBuilder::new", reason = "build HTTP clients through the network seam" },
+    { path = "std::env::var", reason = "read environment through config" },
+    { path = "std::env::var_os", reason = "read environment through config" },
+    { path = "std::env::vars", reason = "read environment through config" },
+    { path = "std::thread::sleep", reason = "blocks the async runtime; tests wait on signals, never timeouts" },
     { path = "secrets::get", reason = "unscoped: plugin-facing code must go through secrets::exec_secret_op_pooled with a Principal" },
     { path = "secrets::list", reason = "unscoped: plugin-facing code must go through secrets::exec_secret_op_pooled with a Principal" },
     { path = "secrets::read_inline_value", reason = "unscoped: plugin-facing code must go through secrets::exec_secret_op_pooled with a Principal" },
@@ -14,3 +23,17 @@ disallowed-methods = [
     { path = "secrets::revoke", reason = "grants are core/operator only" },
     { path = "db::settings::secret_get", reason = "unscoped: plugin-facing code must go through secrets::exec_secret_op_pooled with a Principal" },
 ]
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+cognitive-complexity-threshold = 15
+too-many-lines-threshold = 80
+too-many-arguments-threshold = 5
+type-complexity-threshold = 200
+max-struct-bools = 2
+max-fn-params-bools = 1
+enum-variant-size-threshold = 200
+excessive-nesting-threshold = 5

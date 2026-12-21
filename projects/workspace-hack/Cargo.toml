@@ -36,7 +36,7 @@ hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 idna = { version = "1" }
 if-addrs = { version = "0.15", default-features = false, features = ["link-local"] }
 indexmap = { version = "2", features = ["serde"] }
-libc = { version = "0.2" }
+libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
@@ -121,7 +121,7 @@ hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 idna = { version = "1" }
 if-addrs = { version = "0.15", default-features = false, features = ["link-local"] }
 indexmap = { version = "2", features = ["serde"] }
-libc = { version = "0.2" }
+libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
@@ -181,8 +181,8 @@ zerovec = { version = "0.11", default-features = false, features = ["alloc", "de
 [target.x86_64-unknown-linux-gnu.dependencies]
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system"] }
-libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "ioctl", "poll", "signal", "socket", "term", "user"] }
 rustix = { version = "1", features = ["fs", "net", "process", "stdio", "termios", "thread"] }
 tokio = { version = "1", default-features = false, features = ["tracing"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
@@ -191,8 +191,8 @@ tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system"] }
-libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "ioctl", "poll", "signal", "socket", "term", "user"] }
 rustix = { version = "1", features = ["fs", "net", "process", "stdio", "termios", "thread"] }
 tokio = { version = "1", default-features = false, features = ["tracing"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
@@ -202,7 +202,7 @@ tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }
 errno = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system"] }
-libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "ioctl", "poll", "signal", "socket", "term", "user"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFDate", "CFDictionary", "CFError", "CFRunLoop", "CFString", "CFURL", "CFUUID", "std"] }
 rustix = { version = "1", features = ["fs", "stdio", "termios"] }
 tempfile = { version = "3" }
@@ -213,7 +213,7 @@ tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }
 errno = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system"] }
-libc = { version = "0.2", default-features = false, features = ["extra_traits"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "ioctl", "poll", "signal", "socket", "term", "user"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFDate", "CFDictionary", "CFError", "CFRunLoop", "CFString", "CFURL", "CFUUID", "std"] }
 rustix = { version = "1", features = ["fs", "stdio", "termios"] }
 tempfile = { version = "3" }

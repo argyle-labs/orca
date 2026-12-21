@@ -1,26 +1,3 @@
-//! `#[orca_async]` — orca's native sugar for async traits.
-//!
-//! This is *the* way to write an async trait or impl in orca: annotate it and
-//! write plain `async fn` methods. A plugin author (or core) never touches
-//! `Box::pin`, future pinning, lifetime bookkeeping, or a runtime — orca owns
-//! all of that behind this one attribute. It works on `dyn`-dispatched traits
-//! (`Arc<dyn StorageBackend>`, the whole plug-in registry model), which native
-//! `async fn`-in-trait still can't express.
-//!
-//! ```text
-//! #[orca_async]
-//! impl StorageBackend for MyBackend {
-//!     async fn mount(&self, id: &str) -> Result<MountOutcome> { /* just await */ }
-//! }
-//! ```
-//!
-//! Scope: `&self` / `&mut self` / by-value `self` receivers, reference and value
-//! parameters (elided borrows are threaded through automatically so a method may
-//! borrow across its await points), required and provided trait methods, and
-//! impl methods. Non-`async fn` items are left exactly as written. Method-level
-//! generics and `impl Trait` arguments aren't handled yet — no orca trait needs
-//! them — and would be added here when one does.
-
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::punctuated::Punctuated;
@@ -38,7 +15,6 @@ pub(crate) fn expand(item: TokenStream2) -> TokenStream2 {
                     && rewrite_async_sig(&mut f.sig)
                     && let Some(block) = f.default.take()
                 {
-                    // Provided trait method: wrap its body.
                     f.default = Some(parse_quote!({ Box::pin(async move #block) }));
                 }
             }
@@ -64,9 +40,6 @@ pub(crate) fn expand(item: TokenStream2) -> TokenStream2 {
     }
 }
 
-/// Rewrite one signature in place if it is `async fn`. Returns whether it was
-/// async (i.e. whether a body needs wrapping). Non-async signatures are left
-/// untouched and return `false`.
 fn rewrite_async_sig(sig: &mut Signature) -> bool {
     if sig.asyncness.take().is_none() {
         return false;
@@ -75,20 +48,11 @@ fn rewrite_async_sig(sig: &mut Signature) -> bool {
     let mut fresh: Vec<Lifetime> = Vec::new();
     let mut counter = 0usize;
 
-    // Assign a fresh lifetime to the receiver and to every elided reference
-    // parameter, tying each to `'async_trait` so the returned future may borrow.
     for arg in &mut sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
                 if let ReceiverKind::Reference(_amp, lt, _mut) = &mut r.kind {
-                    if let Some(existing) = lt {
-                        fresh.push(existing.clone());
-                    } else {
-                        let l = new_lt(counter);
-                        *lt = Some(l.clone());
-                        fresh.push(l);
-                        counter += 1;
-                    }
+                    assign_receiver_lifetime(lt, &mut counter, &mut fresh);
                 }
             }
             FnArg::Typed(pt) => assign_ref_lifetimes(&mut pt.ty, &mut counter, &mut fresh, false),
@@ -100,7 +64,6 @@ fn rewrite_async_sig(sig: &mut Signature) -> bool {
         ReturnType::Type(_, t) => (**t).clone(),
     };
 
-    // Prepend the fresh param lifetimes and `'async_trait` to the generics.
     let mut params: Punctuated<GenericParam, Comma> = Punctuated::new();
     for l in &fresh {
         params.push(GenericParam::Lifetime(LifetimeParam::new(l.clone())));
@@ -127,12 +90,6 @@ fn rewrite_async_sig(sig: &mut Signature) -> bool {
     true
 }
 
-/// Give every elided reference in `ty` a fresh lifetime, recursing through nested
-/// references (`&&T`) and generic type args (`Option<&str>`). An explicit
-/// lifetime inside generic args (`Option<&'a str>`, `Cow<'a, str>`) is the
-/// caller's to declare and is not collected. References in other positions
-/// (tuples, arrays, slices, `impl Trait<&T>`, `dyn Trait<&T>`) are not rewritten
-/// and fail to compile with a missing-lifetime error.
 fn assign_ref_lifetimes(
     ty: &mut Type,
     counter: &mut usize,
@@ -140,13 +97,18 @@ fn assign_ref_lifetimes(
     in_generic: bool,
 ) {
     if let Type::Path(tp) = ty {
-        for seg in &mut tp.path.segments {
-            if let syn::PathArguments::AngleBracketed(ab) = &mut seg.arguments {
-                for arg in &mut ab.args {
-                    if let syn::GenericArgument::Type(t) = arg {
-                        assign_ref_lifetimes(t, counter, out, true);
-                    }
-                }
+        let generic_types = tp
+            .path
+            .segments
+            .iter_mut()
+            .filter_map(|seg| match &mut seg.arguments {
+                syn::PathArguments::AngleBracketed(ab) => Some(ab.args.iter_mut()),
+                syn::PathArguments::None | syn::PathArguments::Parenthesized(_) => None,
+            })
+            .flatten();
+        for arg in generic_types {
+            if let syn::GenericArgument::Type(t) = arg {
+                assign_ref_lifetimes(t, counter, out, true);
             }
         }
         return;
@@ -163,6 +125,21 @@ fn assign_ref_lifetimes(
             }
         }
         assign_ref_lifetimes(&mut r.elem, counter, out, in_generic);
+    }
+}
+
+fn assign_receiver_lifetime(
+    lt: &mut Option<Lifetime>,
+    counter: &mut usize,
+    fresh: &mut Vec<Lifetime>,
+) {
+    if let Some(existing) = lt {
+        fresh.push(existing.clone());
+    } else {
+        let l = new_lt(*counter);
+        *lt = Some(l.clone());
+        fresh.push(l);
+        *counter += 1;
     }
 }
 

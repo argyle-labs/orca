@@ -166,6 +166,7 @@ if-addrs = "0.15"
 include_dir = "0.7"
 indexmap = "2"
 libc = "0.2"
+nix = { version = "0.31", default-features = false }
 wol = { path = "projects/wol", package = "orca-wol" }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 rustix = { version = "1", features = ["fs"] }

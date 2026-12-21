@@ -9,25 +9,6 @@ use syn::parse_macro_input;
 
 mod orca_async;
 
-/// `#[orca_async]` — orca's native sugar for async traits.
-///
-/// The one attribute a plugin (or core) writes to make an async trait or impl
-/// `dyn`-compatible: annotate it, write plain `async fn` methods, and orca owns
-/// the boxing, pinning, lifetimes, and runtime behind it. Used on the core
-/// domain traits (`StorageBackend`, `RuntimeAdapter`, notifications `Backend`,
-/// …) and every plugin's impl of them.
-///
-/// ```text
-/// #[orca_async]
-/// pub trait StorageBackend: Send + Sync {
-///     async fn mount(&self, id: &str) -> Result<MountOutcome, StorageError>;
-/// }
-///
-/// #[orca_async]
-/// impl StorageBackend for NfsBackend {
-///     async fn mount(&self, id: &str) -> Result<MountOutcome, StorageError> { /* just await */ }
-/// }
-/// ```
 #[cfg(not(test))]
 #[proc_macro_attribute]
 pub fn orca_async(_attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -53,7 +34,7 @@ pub fn camel_aliases(_attr: TokenStream, item: TokenStream) -> TokenStream {
 pub fn orca_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr = parse_macro_input!(attr as plugin_struct::PluginStructAttr);
     let item = parse_macro_input!(item as DeriveInput);
-    plugin_struct::expand(attr, item).into()
+    plugin_struct::expand(&attr, item).into()
 }
 
 #[cfg(not(test))]
@@ -69,7 +50,7 @@ pub fn plugin_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr = parse_macro_input!(attr as plugin_struct::PluginStructAttr);
     let item = parse_macro_input!(item as DeriveInput);
     let span = item.ident.span();
-    let mut out = plugin_struct::expand(attr, item);
+    let mut out = plugin_struct::expand(&attr, item);
     out.extend(deprecation_shim(
         span,
         "`#[plugin_struct]` is deprecated — rename it to `#[orca_struct]` (and any `#[plugin(...)]` field attributes to `#[orca(...)]`) as soon as possible as this will go away in a near-term release.",
@@ -105,16 +86,12 @@ mod tests {
             }
         })
         .to_string();
-        // The sync method is untouched.
         assert!(out.contains("fn name"));
-        // async fns lose `async` and gain a boxed Send future return.
         assert!(!out.contains("async fn"));
         assert!(out.contains("Pin") && out.contains("dyn") && out.contains("Future"));
         assert!(out.contains("Send"));
-        // Borrowed params/receiver get lifetimes tied to 'async_trait.
         assert!(out.contains("'async_trait"));
         assert!(out.contains("Self : 'async_trait") || out.contains("Self: 'async_trait"));
-        // The provided method's body is wrapped in a pinned async block.
         assert!(out.contains("Box :: pin") || out.contains("Box::pin"));
     }
 
@@ -129,7 +106,6 @@ mod tests {
         .to_string();
         assert!(!out.contains("async fn"));
         assert!(out.contains("Box :: pin") || out.contains("Box::pin"));
-        // The non-async accessor body is unchanged (not wrapped).
         assert!(out.contains("& self . name"));
     }
 

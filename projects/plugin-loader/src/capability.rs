@@ -16,7 +16,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use plugin_toolkit::abi::{
     AgentRegistration, DbOp, HttpRequest, HttpResponse, HttpStreamChunk, HttpStreamRequest,
     SecretOp, WsClose, WsOpen, WsRecv, WsSend,
@@ -56,15 +56,17 @@ pub fn is_streaming_cap(cap: &str) -> bool {
 /// capability HTTP off the main scheduler. `handle_cap` is synchronous and runs
 /// on the supervisor's blocking invoke thread; work reaches this runtime only
 /// through [`run_on_cap_runtime`] / `spawn`, never `block_on`.
-pub(crate) fn cap_runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn cap_runtime() -> Result<&'static tokio::runtime::Runtime> {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("build capability I/O runtime")
-    })
+    if let Some(rt) = RT.get() {
+        return Ok(rt);
+    }
+    let built = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .context("build capability I/O runtime")?;
+    Ok(RT.get_or_init(|| built))
 }
 
 /// Run `fut` on [`cap_runtime`] and wait for it on a std channel. Unlike
@@ -76,7 +78,7 @@ where
     F::Output: Send + 'static,
 {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    cap_runtime().spawn(
+    cap_runtime()?.spawn(
         async move {
             tx.send(fut.await).ok();
         }
@@ -181,17 +183,17 @@ fn api_call_reply(outcome: spec::surfaces::Outcome) -> Result<Value> {
 
 const MAX_BODY_CEILING: u64 = 64 * 1024 * 1024;
 
-fn clamp_max_body(requested: Option<u64>) -> Option<usize> {
-    requested.map(|n| n.min(MAX_BODY_CEILING) as usize)
+fn clamp_max_body(requested: u64) -> usize {
+    usize::try_from(requested.min(MAX_BODY_CEILING)).unwrap_or(usize::MAX)
 }
 
-const BODY_BUDGET_BYTES: u32 = 256 * 1024 * 1024;
+const BODY_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 const BODY_BUDGET_WAIT: Duration = Duration::from_secs(30);
-const PLUGIN_BODY_SHARE_BYTES: u32 = MAX_BODY_CEILING as u32;
+const PLUGIN_BODY_SHARE_BYTES: usize = 64 * 1024 * 1024;
 
 fn body_budget() -> Arc<Semaphore> {
     static BUDGET: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    Arc::clone(BUDGET.get_or_init(|| Arc::new(Semaphore::new(BODY_BUDGET_BYTES as usize))))
+    Arc::clone(BUDGET.get_or_init(|| Arc::new(Semaphore::new(BODY_BUDGET_BYTES))))
 }
 
 fn plugin_body_share(principal: &str) -> Arc<Semaphore> {
@@ -203,7 +205,7 @@ fn plugin_body_share(principal: &str) -> Arc<Semaphore> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(principal.to_owned())
-            .or_insert_with(|| Arc::new(Semaphore::new(PLUGIN_BODY_SHARE_BYTES as usize))),
+            .or_insert_with(|| Arc::new(Semaphore::new(PLUGIN_BODY_SHARE_BYTES))),
     )
 }
 
@@ -213,7 +215,7 @@ async fn reserve_body_budget(
     wait: Duration,
 ) -> Result<OwnedSemaphorePermit> {
     let total = u32::try_from(budget.available_permits()).unwrap_or(u32::MAX);
-    let bytes = bytes.min(BODY_BUDGET_BYTES as usize) as u32;
+    let bytes = u32::try_from(bytes.min(BODY_BUDGET_BYTES)).unwrap_or(u32::MAX);
     match tokio::time::timeout(wait, budget.acquire_many_owned(bytes)).await {
         Ok(Ok(permit)) => Ok(permit),
         Ok(Err(_)) => Err(anyhow!("http.request: in-flight body budget closed")),
@@ -231,7 +233,7 @@ async fn reserve_plugin_body_budget(
     wait: Duration,
 ) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
     let deadline = tokio::time::Instant::now() + wait;
-    let bytes = bytes.min(PLUGIN_BODY_SHARE_BYTES as usize);
+    let bytes = bytes.min(PLUGIN_BODY_SHARE_BYTES);
     let own = reserve_body_budget(share, bytes, wait).await?;
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
     let all = reserve_body_budget(global, bytes, left).await?;
@@ -240,85 +242,9 @@ async fn reserve_plugin_body_budget(
 
 pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
     match cap {
-        "db.op" => {
-            let op: DbOp =
-                serde_json::from_value(args).map_err(|e| anyhow!("db.op: bad op payload: {e}"))?;
-            let reply = db::pool::with_pooled_or_open(|conn| {
-                db::plugin_db_policy::exec_db_op_policed(conn, &op, principal)
-            })?;
-            Ok(serde_json::to_value(reply)?)
-        }
-        "secret.op" => {
-            let op: SecretOp = serde_json::from_value(args)
-                .map_err(|e| anyhow!("secret.op: bad op payload: {e}"))?;
-            let reply = secrets::exec_secret_op_pooled(
-                &secrets::Principal::Plugin(principal.to_owned()),
-                &op,
-            )?;
-            Ok(serde_json::to_value(reply)?)
-        }
-        "http.request" => {
-            let req: HttpRequest = serde_json::from_value(args)
-                .map_err(|e| anyhow!("http.request: bad request payload: {e}"))?;
-            let max_body = clamp_max_body(req.max_body_bytes);
-            let reserve = max_body.unwrap_or(utils::http::MAX_RESPONSE_BYTES);
-            let share = plugin_body_share(principal);
-            let pin = req
-                .pin_sha256
-                .as_deref()
-                .map(utils::tls_pin::Fingerprint::parse)
-                .transpose()
-                .map_err(|e| anyhow!("http.request: {e}"))?;
-            if pin.is_some() {
-                if req.insecure {
-                    return Err(anyhow!(
-                        "http.request: pin_sha256 and insecure are mutually exclusive"
-                    ));
-                }
-                if !req
-                    .url
-                    .get(..8)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
-                {
-                    return Err(anyhow!("http.request: pin_sha256 requires an https URL"));
-                }
-            }
-            let insecure =
-                crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
-            let mut builder = utils::http::shared()
-                .raw_request(utils::http::RawRequest {
-                    method: req.method,
-                    url: req.url,
-                    headers: req.headers,
-                    body: req.body,
-                    timeout_ms: req.timeout_ms,
-                    insecure,
-                    retry: req.retry,
-                    connect_timeout_ms: req.connect_timeout_ms,
-                    pin,
-                    pool_scope: pin.map(|_| principal.to_owned()),
-                })
-                .map_err(|e| anyhow!("http.request: {e}"))?;
-            if let Some(n) = max_body {
-                builder = builder.max_body(n);
-            }
-            builder = builder.follow_redirects(req.follow_redirects && !insecure);
-            let resp = run_on_cap_runtime(async move {
-                let _permits =
-                    reserve_plugin_body_budget(share, body_budget(), reserve, BODY_BUDGET_WAIT)
-                        .await?;
-                builder
-                    .send_raw()
-                    .await
-                    .map_err(|e| anyhow::Error::new(HttpCapError::from(e)))
-            })??;
-            let reply = HttpResponse {
-                status: resp.status,
-                headers: resp.header_pairs,
-                body: resp.body,
-            };
-            Ok(serde_json::to_value(reply)?)
-        }
+        "db.op" => cap_db_op(args, principal),
+        "secret.op" => cap_secret_op(args, principal),
+        "http.request" => cap_http_request(args, principal),
         "ws.open" => {
             let req: WsOpen = serde_json::from_value(args)
                 .map_err(|e| anyhow!("ws.open: bad request payload: {e}"))?;
@@ -341,27 +267,112 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
             crate::ws::close(req, principal)?;
             Ok(Value::Null)
         }
-        "agents.register" => {
-            let reg: AgentRegistration = serde_json::from_value(args)
-                .map_err(|e| anyhow!("agents.register: bad payload: {e}"))?;
-            if !agent_provider_owned(&reg.name, principal) {
-                return Err(anyhow!(
-                    "agents.register: plugin '{principal}' may not register provider '{}'; the provider name must be '{principal}' or '<owner>/{principal}'",
-                    reg.name
-                ));
-            }
-            agents::register_from_json(
-                reg.name,
-                &reg.agents_json,
-                &reg.hooks_json,
-                &reg.skills_json,
-                &reg.commands_json,
-                &reg.prompt_fragments_json,
-            );
-            Ok(Value::Null)
-        }
+        "agents.register" => cap_agents_register(args, principal),
         other => Err(anyhow!("unknown capability '{other}'")),
     }
+}
+
+fn cap_db_op(args: Value, principal: &str) -> Result<Value> {
+    let op: DbOp =
+        serde_json::from_value(args).map_err(|e| anyhow!("db.op: bad op payload: {e}"))?;
+    let reply = db::pool::with_pooled_or_open(|conn| {
+        db::plugin_db_policy::exec_db_op_policed(conn, &op, principal)
+    })?;
+    Ok(serde_json::to_value(reply)?)
+}
+
+fn cap_secret_op(args: Value, principal: &str) -> Result<Value> {
+    let op: SecretOp =
+        serde_json::from_value(args).map_err(|e| anyhow!("secret.op: bad op payload: {e}"))?;
+    let reply =
+        secrets::exec_secret_op_pooled(&secrets::Principal::Plugin(principal.to_owned()), &op)?;
+    Ok(serde_json::to_value(reply)?)
+}
+
+fn request_pin(req: &HttpRequest) -> Result<Option<utils::tls_pin::Fingerprint>> {
+    let pin = req
+        .pin_sha256
+        .as_deref()
+        .map(utils::tls_pin::Fingerprint::parse)
+        .transpose()
+        .map_err(|e| anyhow!("http.request: {e}"))?;
+    if pin.is_some() {
+        if req.insecure {
+            return Err(anyhow!(
+                "http.request: pin_sha256 and insecure are mutually exclusive"
+            ));
+        }
+        if !req
+            .url
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        {
+            return Err(anyhow!("http.request: pin_sha256 requires an https URL"));
+        }
+    }
+    Ok(pin)
+}
+
+fn cap_http_request(args: Value, principal: &str) -> Result<Value> {
+    let req: HttpRequest = serde_json::from_value(args)
+        .map_err(|e| anyhow!("http.request: bad request payload: {e}"))?;
+    let max_body = req.max_body_bytes.map(clamp_max_body);
+    let reserve = max_body.unwrap_or(utils::http::MAX_RESPONSE_BYTES);
+    let share = plugin_body_share(principal);
+    let pin = request_pin(&req)?;
+    let insecure = crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
+    let mut builder = utils::http::shared()
+        .raw_request(utils::http::RawRequest {
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            body: req.body,
+            timeout_ms: req.timeout_ms,
+            insecure,
+            retry: req.retry,
+            connect_timeout_ms: req.connect_timeout_ms,
+            pin,
+            pool_scope: pin.map(|_| principal.to_owned()),
+        })
+        .map_err(|e| anyhow!("http.request: {e}"))?;
+    if let Some(n) = max_body {
+        builder = builder.max_body(n);
+    }
+    builder = builder.follow_redirects(req.follow_redirects && !insecure);
+    let resp = run_on_cap_runtime(async move {
+        let _permits =
+            reserve_plugin_body_budget(share, body_budget(), reserve, BODY_BUDGET_WAIT).await?;
+        builder
+            .send_raw()
+            .await
+            .map_err(|e| anyhow::Error::new(HttpCapError::from(e)))
+    })??;
+    let reply = HttpResponse {
+        status: resp.status,
+        headers: resp.header_pairs,
+        body: resp.body,
+    };
+    Ok(serde_json::to_value(reply)?)
+}
+
+fn cap_agents_register(args: Value, principal: &str) -> Result<Value> {
+    let reg: AgentRegistration =
+        serde_json::from_value(args).map_err(|e| anyhow!("agents.register: bad payload: {e}"))?;
+    if !agent_provider_owned(&reg.name, principal) {
+        return Err(anyhow!(
+            "agents.register: plugin '{principal}' may not register provider '{}'; the provider name must be '{principal}' or '<owner>/{principal}'",
+            reg.name
+        ));
+    }
+    agents::register_from_json(
+        reg.name,
+        &reg.agents_json,
+        &reg.hooks_json,
+        &reg.skills_json,
+        &reg.commands_json,
+        &reg.prompt_fragments_json,
+    );
+    Ok(Value::Null)
 }
 
 pub fn handle_cap_stream(
@@ -411,7 +422,7 @@ fn exec_http_stream(
     let send_timeout = dispatch::plugin_idle_timeout();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Value>>(16);
     let deadline = crate::ws::invoke_deadline();
-    cap_runtime().spawn(
+    cap_runtime()?.spawn(
         async move {
             let send = |item| send_within(&tx, item, send_timeout);
             let relay = async {
@@ -987,11 +998,10 @@ mod tests {
 
     #[test]
     fn http_request_max_body_clamped_to_ceiling() {
-        assert_eq!(clamp_max_body(None), None);
-        assert_eq!(clamp_max_body(Some(16)), Some(16));
+        assert_eq!(clamp_max_body(16), 16);
         assert_eq!(
-            clamp_max_body(Some(MAX_BODY_CEILING * 4)),
-            Some(MAX_BODY_CEILING as usize)
+            clamp_max_body(MAX_BODY_CEILING * 4),
+            usize::try_from(MAX_BODY_CEILING).unwrap()
         );
     }
 
@@ -1102,15 +1112,20 @@ mod tests {
         }
         let url = oneshot_http(oversized_response(9 * 1024 * 1024));
         handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p").unwrap_err();
-        let full = BODY_BUDGET_BYTES as usize;
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while body_budget().available_permits() < full && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(body_budget().available_permits(), full);
+        let full = u32::try_from(BODY_BUDGET_BYTES).unwrap();
+        let released = run_on_cap_runtime(async move {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                body_budget().acquire_many_owned(full),
+            )
+            .await
+        })
+        .unwrap();
+        drop(released);
+        assert_eq!(body_budget().available_permits(), BODY_BUDGET_BYTES);
         assert_eq!(
             plugin_body_share("p").available_permits(),
-            PLUGIN_BODY_SHARE_BYTES as usize
+            PLUGIN_BODY_SHARE_BYTES
         );
     }
 

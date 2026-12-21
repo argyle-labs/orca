@@ -28,8 +28,8 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -124,7 +124,7 @@ pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Resu
         .context("reading plugin Hello")?
         .ok_or_else(|| {
             crate::HandshakeReason::CrashedOnStart
-                .tag(anyhow!("plugin closed the socket before Hello"))
+                .tag(&anyhow!("plugin closed the socket before Hello"))
         })?;
     let Frame::Hello {
         protocol,
@@ -138,11 +138,11 @@ pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Resu
     } = hello
     else {
         return Err(crate::HandshakeReason::ProtocolMismatch
-            .tag(anyhow!("first plugin frame was not Hello")));
+            .tag(&anyhow!("first plugin frame was not Hello")));
     };
     if let Err(incompatible) = check_protocol(&protocol) {
         return Err(crate::HandshakeReason::ProtocolMismatch
-            .tag(anyhow!(incompatible).context(format!("plugin '{plugin}'"))));
+            .tag(&anyhow!(incompatible).context(format!("plugin '{plugin}'"))));
     }
     if inventory_count != manifest.len() {
         bail!(
@@ -186,8 +186,16 @@ impl std::fmt::Display for ToolFailed {
 
 impl std::error::Error for ToolFailed {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.error.as_ref().map(|e| e as _)
+        self.error
+            .as_ref()
+            .map(|e| -> &(dyn std::error::Error + 'static) { e })
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CapCaller<'a> {
+    pub principal: &'a str,
+    pub inv: Option<&'a spec::surfaces::Invocation>,
 }
 
 pub fn invoke_on<S: Read + Write>(
@@ -195,9 +203,9 @@ pub fn invoke_on<S: Read + Write>(
     id: u64,
     tool: &str,
     args: Value,
-    inv: Option<&spec::surfaces::Invocation>,
-    principal: &str,
+    caller: CapCaller<'_>,
 ) -> Result<Value> {
+    let inv = caller.inv;
     write_frame(
         stream,
         &Frame::Invoke {
@@ -223,19 +231,7 @@ pub fn invoke_on<S: Read + Write>(
                 value,
                 error,
                 error_kind,
-            } if rid == id => {
-                return if ok {
-                    Ok(value)
-                } else {
-                    Err(ToolFailed {
-                        message: error.unwrap_or_else(|| "unknown error".into()),
-                        kind: error_kind
-                            .and_then(|k| serde_json::from_value(Value::String(k)).ok()),
-                        error: serde_json::from_value(value).ok(),
-                    }
-                    .into())
-                };
-            }
+            } if rid == id => return tool_result(ok, value, error, error_kind),
             Frame::Cap {
                 invoke: Some(other),
                 cap,
@@ -249,53 +245,7 @@ pub fn invoke_on<S: Read + Write>(
                 args,
                 ..
             } if capability::is_streaming_cap(&cap) => {
-                // Streaming capability: relay each chunk as a CapStreamChunk as it
-                // is produced, then terminate with a CapStreamEnd. The chunk sink
-                // writes directly to the socket, so a write failure aborts the
-                // stream (propagated out of handle_cap_stream as an Err).
-                let mut sink_err: Option<anyhow::Error> = None;
-                let result = {
-                    let sink_err = &mut sink_err;
-                    capability::handle_cap_stream(&cap, args, principal, &mut |seq, data| {
-                        write_frame(
-                            stream,
-                            &Frame::CapStreamChunk {
-                                id: cap_id,
-                                seq,
-                                data,
-                            },
-                        )
-                        .map_err(|e| {
-                            let msg = anyhow!("streaming capability '{cap}': write chunk: {e}");
-                            *sink_err = Some(anyhow::Error::from(e).context("write chunk"));
-                            msg
-                        })
-                    })
-                };
-                // A socket-write failure in the sink means we cannot signal the
-                // end either — surface it as the invoke error.
-                if let Some(e) = sink_err {
-                    return Err(e).with_context(|| format!("streaming capability '{cap}'"));
-                }
-                let end = match result {
-                    // The ceiling ends the invoke itself, so the supervisor kills
-                    // the plugin rather than relaying it as a cap failure.
-                    Err(e) if is_ceiling(&e) => {
-                        return Err(e).with_context(|| format!("streaming capability '{cap}'"));
-                    }
-                    Ok(()) => Frame::CapStreamEnd {
-                        id: cap_id,
-                        ok: true,
-                        error: None,
-                    },
-                    Err(e) => Frame::CapStreamEnd {
-                        id: cap_id,
-                        ok: false,
-                        error: Some(e.to_string()),
-                    },
-                };
-                write_frame(stream, &end)
-                    .with_context(|| format!("ending streaming capability '{cap}'"))?;
+                relay_streaming_cap(stream, cap_id, &cap, args, caller.principal)?;
             }
             Frame::Cap {
                 id: cap_id,
@@ -303,58 +253,146 @@ pub fn invoke_on<S: Read + Write>(
                 args,
                 ..
             } => {
-                let result = if cap == capability::API_CALL {
-                    capability::handle_api_call(args, principal, inv)
-                } else if cap == plugin_toolkit::abi::TOOL_CALL {
-                    crate::tool_call::handle(args, principal, inv)
-                } else if crate::privileged::is_privileged_cap(&cap) {
-                    crate::privileged::handle_privileged(&cap, args, principal, inv)
-                } else {
-                    capability::handle_cap(&cap, args, principal)
-                };
-                let reply = match result {
-                    Ok(value) => Frame::CapResult {
-                        id: cap_id,
-                        ok: true,
-                        value,
-                        error: None,
-                        error_kind: None,
-                    },
-                    Err(e) => match e.downcast::<capability::PlannedCall>() {
-                        Ok(planned) => Frame::CapResult {
-                            id: cap_id,
-                            ok: false,
-                            value: serde_json::to_value(&planned.0)?,
-                            error: Some(planned.to_string()),
-                            error_kind: Some(plugin_proto::API_CALL_PLANNED.into()),
-                        },
-                        Err(e) => Frame::CapResult {
-                            id: cap_id,
-                            ok: false,
-                            value: Value::Null,
-                            error: Some(e.to_string()),
-                            error_kind: e
-                                .downcast_ref::<capability::HttpCapError>()
-                                .and_then(|h| h.kind)
-                                .map(Into::into),
-                        },
-                    },
-                };
+                let reply = cap_reply(cap_id, run_cap(&cap, args, caller))?;
                 write_frame(stream, &reply)
                     .with_context(|| format!("answering capability '{cap}'"))?;
             }
-            Frame::Log { msg, .. } if msg == HEARTBEAT_MSG => {}
-            Frame::Log { level, msg, .. } => match level.as_str() {
-                "error" => tracing::error!(target: "plugin", "{msg}"),
-                "warn" => tracing::warn!(target: "plugin", "{msg}"),
-                "debug" | "trace" => tracing::debug!(target: "plugin", "{msg}"),
-                _ => tracing::info!(target: "plugin", "{msg}"),
-            },
-            // Serial contract: a stray Result for another id, or any other frame,
-            // shouldn't arrive mid-invoke. Ignore defensively rather than wedge.
-            _ => {}
+            Frame::Log { level, msg, .. } => forward_plugin_log(&level, &msg),
+            Frame::Result { .. }
+            | Frame::Hello { .. }
+            | Frame::Welcome { .. }
+            | Frame::Invoke { .. }
+            | Frame::CapResult { .. }
+            | Frame::CapStreamChunk { .. }
+            | Frame::CapStreamEnd { .. }
+            | Frame::SurfaceGet { .. }
+            | Frame::Surface { .. }
+            | Frame::Shutdown => {}
         }
     }
+}
+
+fn tool_result(
+    ok: bool,
+    value: Value,
+    error: Option<String>,
+    error_kind: Option<String>,
+) -> Result<Value> {
+    if ok {
+        return Ok(value);
+    }
+    Err(ToolFailed {
+        message: error.unwrap_or_else(|| "unknown error".into()),
+        kind: error_kind.and_then(|k| serde_json::from_value(Value::String(k)).ok()),
+        error: serde_json::from_value(value).ok(),
+    }
+    .into())
+}
+
+fn forward_plugin_log(level: &str, msg: &str) {
+    if msg == HEARTBEAT_MSG {
+        return;
+    }
+    match level {
+        "error" => tracing::error!(target: "plugin", "{msg}"),
+        "warn" => tracing::warn!(target: "plugin", "{msg}"),
+        "debug" | "trace" => tracing::debug!(target: "plugin", "{msg}"),
+        _ => tracing::info!(target: "plugin", "{msg}"),
+    }
+}
+
+fn relay_streaming_cap<S: Read + Write>(
+    stream: &mut S,
+    cap_id: u64,
+    cap: &str,
+    args: Value,
+    principal: &str,
+) -> Result<()> {
+    let mut sink_err: Option<anyhow::Error> = None;
+    let result = {
+        let sink_err = &mut sink_err;
+        capability::handle_cap_stream(cap, args, principal, &mut |seq, data| {
+            write_frame(
+                stream,
+                &Frame::CapStreamChunk {
+                    id: cap_id,
+                    seq,
+                    data,
+                },
+            )
+            .map_err(|e| {
+                let msg = anyhow!("streaming capability '{cap}': write chunk: {e}");
+                *sink_err = Some(anyhow::Error::from(e).context("write chunk"));
+                msg
+            })
+        })
+    };
+    if let Some(e) = sink_err {
+        return Err(e).with_context(|| format!("streaming capability '{cap}'"));
+    }
+    let end = match result {
+        Err(e) if is_ceiling(&e) => {
+            return Err(e).with_context(|| format!("streaming capability '{cap}'"));
+        }
+        Ok(()) => Frame::CapStreamEnd {
+            id: cap_id,
+            ok: true,
+            error: None,
+        },
+        Err(e) => Frame::CapStreamEnd {
+            id: cap_id,
+            ok: false,
+            error: Some(e.to_string()),
+        },
+    };
+    write_frame(stream, &end).with_context(|| format!("ending streaming capability '{cap}'"))
+}
+
+fn run_cap(cap: &str, args: Value, caller: CapCaller<'_>) -> Result<Value> {
+    let CapCaller { principal, inv } = caller;
+    if cap == capability::API_CALL {
+        capability::handle_api_call(args, principal, inv)
+    } else if cap == plugin_toolkit::abi::TOOL_CALL {
+        crate::tool_call::handle(args, principal, inv)
+    } else if crate::privileged::is_privileged_cap(cap) {
+        crate::privileged::handle_privileged(cap, args, principal, inv)
+    } else {
+        capability::handle_cap(cap, args, principal)
+    }
+}
+
+fn cap_reply(cap_id: u64, result: Result<Value>) -> Result<Frame> {
+    let e = match result {
+        Ok(value) => {
+            return Ok(Frame::CapResult {
+                id: cap_id,
+                ok: true,
+                value,
+                error: None,
+                error_kind: None,
+            });
+        }
+        Err(e) => e,
+    };
+    Ok(match e.downcast::<capability::PlannedCall>() {
+        Ok(planned) => Frame::CapResult {
+            id: cap_id,
+            ok: false,
+            value: serde_json::to_value(&planned.0)?,
+            error: Some(planned.to_string()),
+            error_kind: Some(plugin_proto::API_CALL_PLANNED.into()),
+        },
+        Err(e) => Frame::CapResult {
+            id: cap_id,
+            ok: false,
+            value: Value::Null,
+            error: Some(e.to_string()),
+            error_kind: e
+                .downcast_ref::<capability::HttpCapError>()
+                .and_then(|h| h.kind)
+                .map(Into::into),
+        },
+    })
 }
 
 pub fn surface_get_on<S: Read + Write>(stream: &mut S, id: u64, name: &str) -> Result<String> {
@@ -387,7 +425,17 @@ pub fn surface_get_on<S: Read + Write>(stream: &mut S, id: u64, name: &str) -> R
                 };
             }
             Frame::Log { .. } => {}
-            other => bail!("api surface '{name}': unexpected frame {other:?}"),
+            other @ (Frame::Surface { .. }
+            | Frame::Hello { .. }
+            | Frame::Welcome { .. }
+            | Frame::Invoke { .. }
+            | Frame::Result { .. }
+            | Frame::Cap { .. }
+            | Frame::CapResult { .. }
+            | Frame::CapStreamChunk { .. }
+            | Frame::CapStreamEnd { .. }
+            | Frame::SurfaceGet { .. }
+            | Frame::Shutdown) => bail!("api surface '{name}': unexpected frame {other:?}"),
         }
     }
 }
@@ -407,7 +455,7 @@ fn resolve_principal(expected_id: &str, declared: &str) -> Result<String> {
         bail!("refusing to load plugin as '{expected_id}': id is reserved for orca core");
     }
     if declared != expected_id {
-        return Err(crate::HandshakeReason::IdMismatch.tag(anyhow!(
+        return Err(crate::HandshakeReason::IdMismatch.tag(&anyhow!(
             "plugin declared id '{declared}' but orca is loading it as '{expected_id}' \
              — refusing (id mismatch or tampering)"
         )));
@@ -420,6 +468,7 @@ fn resolve_principal(expected_id: &str, declared: &str) -> Result<String> {
 /// Drops send `Shutdown` (best-effort) and reap the child; a plugin crash is
 /// isolated to this process — the daemon logs it and can respawn, never dies
 /// with the plugin.
+#[derive(Debug)]
 pub struct PluginProcess {
     pub software: String,
     pub semver: String,
@@ -429,6 +478,7 @@ pub struct PluginProcess {
     pub api_surfaces: Vec<ApiSurfaceRef>,
     exe: PathBuf,
     session: Mutex<Session>,
+    gate: SessionGate,
     idle_timeout: Duration,
     max_invoke: Duration,
     session_wait: Duration,
@@ -440,7 +490,49 @@ pub struct PluginProcess {
 /// before giving up on the session.
 const DRAIN_GRACE: Duration = Duration::from_secs(10);
 
-/// The live child + its socket.
+#[derive(Debug, Default)]
+struct SessionGate {
+    busy: Mutex<bool>,
+    freed: Condvar,
+}
+
+struct SessionGuard<'a> {
+    session: MutexGuard<'a, Session>,
+    gate: &'a SessionGate,
+}
+
+impl std::ops::Deref for SessionGuard<'_> {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+impl std::ops::DerefMut for SessionGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+}
+
+impl Drop for SessionGuard<'_> {
+    fn drop(&mut self) {
+        *self
+            .gate
+            .busy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = false;
+        self.gate.freed.notify_one();
+    }
+}
+
+fn log_teardown_failure<T, E: std::fmt::Display>(step: &str, result: std::result::Result<T, E>) {
+    if let Err(e) = result {
+        tracing::debug!(step, "plugin teardown step failed: {e}");
+    }
+}
+
+#[derive(Debug)]
 struct Session {
     child: Child,
     stream: std::os::unix::net::UnixStream,
@@ -459,9 +551,9 @@ enum SessionState {
 
 impl Session {
     fn stop(&mut self) {
-        _ = write_frame(&mut self.stream, &Frame::Shutdown);
-        _ = self.child.kill();
-        _ = self.child.wait();
+        log_teardown_failure("shutdown", write_frame(&mut self.stream, &Frame::Shutdown));
+        log_teardown_failure("kill", self.child.kill());
+        log_teardown_failure("wait", self.child.wait());
     }
 }
 
@@ -498,6 +590,7 @@ impl PluginProcess {
                 stream,
                 state: SessionState::Healthy,
             }),
+            gate: SessionGate::default(),
             idle_timeout: dispatch::plugin_idle_timeout(),
             max_invoke: dispatch::plugin_max_invoke(),
             session_wait: dispatch::plugin_permit_wait(),
@@ -521,7 +614,7 @@ impl PluginProcess {
         &self,
         tool: &str,
         args: Value,
-        inv: Option<spec::surfaces::Invocation>,
+        inv: Option<&spec::surfaces::Invocation>,
     ) -> Result<Value> {
         let mut session = self.lock_session()?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -548,7 +641,16 @@ impl PluginProcess {
         };
         let deadline = stream.deadline;
         let result = crate::ws::with_invoke_deadline(deadline, || {
-            invoke_on(&mut stream, id, tool, args, inv.as_ref(), &self.software)
+            invoke_on(
+                &mut stream,
+                id,
+                tool,
+                args,
+                CapCaller {
+                    principal: &self.software,
+                    inv,
+                },
+            )
         });
         // A tool error arrives as a well-formed `Result` frame; an idle timeout
         // may still be followed by one; anything else (including the ceiling)
@@ -589,31 +691,36 @@ impl PluginProcess {
         result
     }
 
-    /// Take the session lock, polling for at most `session_wait`. A poisoned
-    /// lock is recovered with the session marked broken.
-    fn lock_session(&self) -> Result<std::sync::MutexGuard<'_, Session>> {
-        let deadline = Instant::now() + self.session_wait;
-        loop {
-            match self.session.try_lock() {
-                Ok(session) => return Ok(session),
-                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
-                    self.session.clear_poison();
-                    let mut session = poisoned.into_inner();
-                    session.state = SessionState::Broken;
-                    return Ok(session);
-                }
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    if Instant::now() >= deadline {
-                        bail!(
-                            "plugin '{}' busy: timed out after {:?} waiting for its session",
-                            self.software,
-                            self.session_wait
-                        );
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
+    fn lock_session(&self) -> Result<SessionGuard<'_>> {
+        let busy = self
+            .gate
+            .busy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (mut busy, waited) = self
+            .gate
+            .freed
+            .wait_timeout_while(busy, self.session_wait, |busy| *busy)
+            .unwrap_or_else(PoisonError::into_inner);
+        if waited.timed_out() && *busy {
+            bail!(
+                "plugin '{}' busy: timed out after {:?} waiting for its session",
+                self.software,
+                self.session_wait
+            );
         }
+        *busy = true;
+        drop(busy);
+        let session = self.session.lock().unwrap_or_else(|poisoned| {
+            self.session.clear_poison();
+            let mut session = poisoned.into_inner();
+            session.state = SessionState::Broken;
+            session
+        });
+        Ok(SessionGuard {
+            session,
+            gate: &self.gate,
+        })
     }
 
     fn respawn(&self, session: &mut Session) -> Result<()> {
@@ -645,7 +752,7 @@ impl PluginProcess {
             // this invoke can run under the registry lock (a backend constructor
             // calling into the plugin during load).
             let software = self.software.clone();
-            let addr = std::ptr::from_ref(self) as usize;
+            let addr = std::ptr::from_ref(self).addr();
             std::thread::spawn(move || crate::unload_if_backed_by(&software, addr));
             bail!(
                 "plugin '{}' binary changed since load ({} -> {}); reload the plugin",
@@ -740,26 +847,25 @@ impl Write for Ceiling<'_> {
     }
 }
 
-/// Whether `e` came from the invoke ceiling.
+fn io_error_of<'a>(c: &'a (dyn std::error::Error + 'static)) -> Option<&'a std::io::Error> {
+    if let Some(ProtoError::Io(io)) = c.downcast_ref::<ProtoError>() {
+        Some(io)
+    } else {
+        c.downcast_ref::<std::io::Error>()
+    }
+}
+
 fn is_ceiling(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
-        let io = match c.downcast_ref::<ProtoError>() {
-            Some(ProtoError::Io(io)) => Some(io),
-            _ => c.downcast_ref::<std::io::Error>(),
-        };
-        io.and_then(|io| io.get_ref())
+        io_error_of(c)
+            .and_then(|io| io.get_ref())
             .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<CeilingHit>)
     })
 }
 
-/// Whether `e` is a socket read/write that hit its timeout.
 fn is_idle_timeout(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
-        let io = match c.downcast_ref::<ProtoError>() {
-            Some(ProtoError::Io(io)) => Some(io),
-            _ => c.downcast_ref::<std::io::Error>(),
-        };
-        io.is_some_and(|io| {
+        io_error_of(c).is_some_and(|io| {
             matches!(
                 io.kind(),
                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
@@ -781,7 +887,17 @@ fn drain(stream: &mut std::os::unix::net::UnixStream, stale: u64, grace: Duratio
         match read_frame(stream)?.ok_or_else(|| anyhow!("plugin closed the socket"))? {
             Frame::Result { id, .. } if id == stale => return Ok(()),
             Frame::Cap { cap, .. } => bail!("abandoned invoke {stale} requested '{cap}'"),
-            _ => {}
+            Frame::Result { .. }
+            | Frame::Hello { .. }
+            | Frame::Welcome { .. }
+            | Frame::Invoke { .. }
+            | Frame::CapResult { .. }
+            | Frame::CapStreamChunk { .. }
+            | Frame::CapStreamEnd { .. }
+            | Frame::SurfaceGet { .. }
+            | Frame::Surface { .. }
+            | Frame::Log { .. }
+            | Frame::Shutdown => {}
         }
     }
 }
@@ -813,14 +929,14 @@ fn start(
 
     let bound = handshake(&mut stream, CAPABILITIES).and_then(|hs| {
         let principal = resolve_principal(expected_id, &hs.software)
-            .with_context(|| format!("plugin binary {exe:?} handshake identity"))?;
+            .with_context(|| format!("plugin binary {} handshake identity", exe.display()))?;
         Ok((hs, principal))
     });
     let (hs, principal) = match bound {
         Ok(b) => b,
         Err(e) => {
-            _ = child.kill();
-            _ = child.wait();
+            log_teardown_failure("kill", child.kill());
+            log_teardown_failure("wait", child.wait());
             return Err(e);
         }
     };
@@ -830,9 +946,9 @@ fn start(
 pub fn probe(exe: &Path) -> Result<Handshake> {
     let (mut child, mut stream) = launch(exe, |_| {})?;
     let hs = handshake(&mut stream, &[]);
-    _ = write_frame(&mut stream, &Frame::Shutdown);
-    _ = child.kill();
-    _ = child.wait();
+    log_teardown_failure("shutdown", write_frame(&mut stream, &Frame::Shutdown));
+    log_teardown_failure("kill", child.kill());
+    log_teardown_failure("wait", child.wait());
     hs
 }
 
@@ -851,30 +967,30 @@ fn launch(
     // default, but the plugin runs as the daemon's uid — it can still read
     // anything the daemon can (e.g. `~/.orca/.db_key`, mode 0600). That is
     // not an isolation boundary; installed plugins are trusted code.
-    let mut cmd = Command::new(exe);
+    let mut cmd = utils::command::new(exe);
     cmd.env_clear();
     cmd.envs(inherited_env(std::env::vars_os()));
     cmd.env(SOCKET_ENV, &sock_path);
     configure(&mut cmd);
     let spawned = cmd
         .spawn()
-        .with_context(|| format!("spawning plugin executable {exe:?}"));
+        .with_context(|| format!("spawning plugin executable {}", exe.display()));
     let accepted = spawned.and_then(|mut child| {
         // The child connects back; accept its single session connection.
         let stream = listener
             .accept()
             .map(|(stream, _addr)| stream)
-            .with_context(|| format!("accepting connection from plugin {exe:?}"))
+            .with_context(|| format!("accepting connection from plugin {}", exe.display()))
             .and_then(|stream| {
                 verify_peer(&stream, child.id())
-                    .with_context(|| format!("plugin {exe:?} session peer"))?;
+                    .with_context(|| format!("plugin {} session peer", exe.display()))?;
                 Ok(stream)
             });
         match stream {
             Ok(stream) => Ok((child, stream)),
             Err(e) => {
-                _ = child.kill();
-                _ = child.wait();
+                log_teardown_failure("kill", child.kill());
+                log_teardown_failure("wait", child.wait());
                 Err(e)
             }
         }
@@ -910,17 +1026,21 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e).with_context(|| format!("creating plugin socket dir {dir:?}")),
+        Err(e) => {
+            return Err(e).with_context(|| format!("creating plugin socket dir {}", dir.display()));
+        }
     }
     let meta = std::fs::symlink_metadata(dir)
-        .with_context(|| format!("inspecting plugin socket dir {dir:?}"))?;
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let euid = unsafe { libc::geteuid() };
+        .with_context(|| format!("inspecting plugin socket dir {}", dir.display()))?;
+    let euid = nix::unistd::geteuid().as_raw();
     if !meta.file_type().is_dir()
         || meta.uid() != euid
         || meta.permissions().mode() & 0o777 != 0o700
     {
-        bail!("plugin socket dir {dir:?} is not a 0700 directory owned by uid {euid} — refusing");
+        bail!(
+            "plugin socket dir {} is not a 0700 directory owned by uid {euid} — refusing",
+            dir.display()
+        );
     }
     Ok(())
 }
@@ -934,8 +1054,8 @@ struct Rendezvous {
 
 impl Drop for Rendezvous {
     fn drop(&mut self) {
-        _ = std::fs::remove_file(&self.sock);
-        _ = std::fs::remove_dir(&self.dir);
+        log_teardown_failure("remove socket", std::fs::remove_file(&self.sock));
+        log_teardown_failure("remove socket dir", std::fs::remove_dir(&self.dir));
     }
 }
 
@@ -949,74 +1069,37 @@ fn bind_rendezvous(
         sock: dir.join(name),
         dir,
     };
-    _ = std::fs::remove_file(&rendezvous.sock);
+    log_teardown_failure(
+        "remove stale socket",
+        std::fs::remove_file(&rendezvous.sock),
+    );
     let listener = std::os::unix::net::UnixListener::bind(&rendezvous.sock)
-        .with_context(|| format!("binding plugin socket {:?}", rendezvous.sock))?;
+        .with_context(|| format!("binding plugin socket {}", rendezvous.sock.display()))?;
     Ok((rendezvous, listener))
 }
 
-/// Refuse a session connection that did not come from the spawned child.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn verify_peer(stream: &std::os::unix::net::UnixStream, child_pid: u32) -> Result<()> {
-    use std::os::fd::AsRawFd;
-
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred`/`len` are valid for the ucred-sized write SO_PEERCRED does.
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &raw mut len,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error()).context("SO_PEERCRED");
-    }
-    check_peer_pid(cred.pid as u32, child_pid)
+    let cred = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
+        .context("SO_PEERCRED")?;
+    check_peer_pid(cred.pid(), child_pid)
 }
 
-/// Refuse a session connection that did not come from the spawned child.
 #[cfg(target_vendor = "apple")]
 fn verify_peer(stream: &std::os::unix::net::UnixStream, child_pid: u32) -> Result<()> {
-    use std::os::fd::AsRawFd;
-
-    let mut pid: libc::pid_t = 0;
-    let mut len = size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: `pid`/`len` are valid for the pid_t-sized write LOCAL_PEERPID does.
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&raw mut pid).cast(),
-            &raw mut len,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error()).context("LOCAL_PEERPID");
-    }
-    check_peer_pid(pid as u32, child_pid)
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)
+        .context("LOCAL_PEERPID")?;
+    check_peer_pid(pid, child_pid)
 }
 
-/// Platforms without a peer-pid query rely on the 0700 socket dir alone.
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
 fn verify_peer(_stream: &std::os::unix::net::UnixStream, _child_pid: u32) -> Result<()> {
     Ok(())
 }
 
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "android", target_vendor = "apple")),
-    allow(dead_code)
-)]
-fn check_peer_pid(peer_pid: u32, child_pid: u32) -> Result<()> {
-    if peer_pid != child_pid {
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn check_peer_pid(peer_pid: i32, child_pid: u32) -> Result<()> {
+    if u32::try_from(peer_pid).ok() != Some(child_pid) {
         bail!("connection came from pid {peer_pid}, not the spawned plugin pid {child_pid}");
     }
     Ok(())
@@ -1045,12 +1128,10 @@ mod tests {
 
     #[test]
     fn private_socket_dir_is_owner_only() {
-        // Skip inside the spawned plugin child: it is killed mid-run and
-        // would leak the dir.
-        if std::env::var_os(SOCKET_ENV).is_some() {
+        use std::os::unix::fs::PermissionsExt;
+        if crate::fake_plugin_socket().is_some() {
             return;
         }
-        use std::os::unix::fs::PermissionsExt;
         let dir = private_socket_dir().unwrap();
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         std::fs::remove_dir(&dir).unwrap();
@@ -1061,7 +1142,7 @@ mod tests {
     fn bind_failure_removes_socket_dir() {
         // Skip inside the spawned plugin child: it is killed mid-run and
         // would leak the dir.
-        if std::env::var_os(SOCKET_ENV).is_some() {
+        if crate::fake_plugin_socket().is_some() {
             return;
         }
         let dir = private_socket_dir().unwrap();
@@ -1075,7 +1156,7 @@ mod tests {
     fn rendezvous_drop_removes_socket_and_dir() {
         // Skip inside the spawned plugin child: it is killed mid-run and
         // would leak the dir.
-        if std::env::var_os(SOCKET_ENV).is_some() {
+        if crate::fake_plugin_socket().is_some() {
             return;
         }
         let dir = private_socket_dir().unwrap();
@@ -1148,16 +1229,16 @@ mod tests {
         assert_eq!(hs.software, "fake");
         assert_eq!(hs.semver, "0.1.0");
 
-        match plugin.join().unwrap() {
-            Frame::Welcome {
-                protocol,
-                capabilities,
-            } => {
-                assert_eq!(protocol, PROTOCOL_VERSION);
-                assert!(capabilities.contains(&"db.op".to_owned()));
-            }
-            f => panic!("expected Welcome, got {f:?}"),
-        }
+        let f = plugin.join().unwrap();
+        let Frame::Welcome {
+            protocol,
+            capabilities,
+        } = &f
+        else {
+            panic!("expected Welcome, got {f:?}");
+        };
+        assert_eq!(protocol, PROTOCOL_VERSION);
+        assert!(capabilities.contains(&"db.op".to_owned()));
     }
 
     #[test]
@@ -1211,7 +1292,7 @@ mod tests {
                 ..
             } = fake_hello()
             else {
-                unreachable!()
+                panic!("fake_hello is a Hello");
             };
             let refs = vec![ApiSurfaceRef {
                 name: "main".into(),
@@ -1309,7 +1390,7 @@ mod tests {
         hello.as_object_mut().unwrap().remove("inventory_count");
         let body = serde_json::to_vec(&hello).unwrap();
         plugin_end
-            .write_all(&(body.len() as u32).to_le_bytes())
+            .write_all(&u32::try_from(body.len()).unwrap().to_le_bytes())
             .unwrap();
         plugin_end.write_all(&body).unwrap();
         let err = handshake(&mut orca_end, CAPABILITIES).unwrap_err();
@@ -1339,12 +1420,31 @@ mod tests {
         let hs = handshake(&mut orca_end, CAPABILITIES).unwrap();
         assert_eq!(hs.software, "fake");
 
-        let out = invoke_on(&mut orca_end, 1, "echo", json!({"n": 7}), None, "fake").unwrap();
+        let out = invoke_on(
+            &mut orca_end,
+            1,
+            "echo",
+            json!({"n": 7}),
+            CapCaller {
+                principal: "fake",
+                inv: None,
+            },
+        )
+        .unwrap();
         assert_eq!(out, json!({"n": 7}));
 
-        let err = invoke_on(&mut orca_end, 2, "missing", Value::Null, None, "fake")
-            .unwrap_err()
-            .to_string();
+        let err = invoke_on(
+            &mut orca_end,
+            2,
+            "missing",
+            Value::Null,
+            CapCaller {
+                principal: "fake",
+                inv: None,
+            },
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("no such tool"), "got: {err}");
 
         write_frame(&mut orca_end, &Frame::Shutdown).unwrap();
@@ -1362,14 +1462,12 @@ mod tests {
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
             // Read the Invoke the supervisor writes.
-            let inv = read_frame(&mut s).unwrap().unwrap();
-            let inv_id = match inv {
-                Frame::Invoke { id, tool, .. } => {
-                    assert_eq!(tool, "work");
-                    id
-                }
-                f => panic!("expected Invoke, got {f:?}"),
+            let f = read_frame(&mut s).unwrap().unwrap();
+            let Frame::Invoke { id, tool, .. } = &f else {
+                panic!("expected Invoke, got {f:?}");
             };
+            assert_eq!(tool, "work");
+            let inv_id = *id;
             // Log lines at each level exercise all match arms.
             for level in ["error", "warn", "debug", "trace", "info", "other"] {
                 write_frame(
@@ -1395,14 +1493,12 @@ mod tests {
             )
             .unwrap();
             let reply = read_frame(&mut s).unwrap().unwrap();
-            match reply {
-                Frame::CapResult { id, ok, error, .. } => {
-                    assert_eq!(id, 99);
-                    assert!(!ok);
-                    assert!(error.unwrap().contains("unknown capability"));
-                }
-                f => panic!("expected CapResult, got {f:?}"),
-            }
+            let Frame::CapResult { id, ok, error, .. } = &reply else {
+                panic!("expected CapResult, got {reply:?}");
+            };
+            assert_eq!(*id, 99);
+            assert!(!ok);
+            assert!(error.as_ref().unwrap().contains("unknown capability"));
             // Finally the tool Result.
             write_frame(
                 &mut s,
@@ -1417,7 +1513,17 @@ mod tests {
             .unwrap();
         });
 
-        let out = invoke_on(&mut orca_end, 42, "work", Value::Null, None, "p").unwrap();
+        let out = invoke_on(
+            &mut orca_end,
+            42,
+            "work",
+            Value::Null,
+            CapCaller {
+                principal: "p",
+                inv: None,
+            },
+        )
+        .unwrap();
         assert_eq!(out, json!({"done": true}));
         plugin.join().unwrap();
     }
@@ -1427,7 +1533,7 @@ mod tests {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
-            _ = read_frame(&mut s).unwrap().unwrap();
+            drop(read_frame(&mut s).unwrap().unwrap());
             write_frame(
                 &mut s,
                 &Frame::Cap {
@@ -1440,7 +1546,17 @@ mod tests {
             .unwrap();
             s
         });
-        let err = invoke_on(&mut orca_end, 42, "work", Value::Null, None, "p").unwrap_err();
+        let err = invoke_on(
+            &mut orca_end,
+            42,
+            "work",
+            Value::Null,
+            CapCaller {
+                principal: "p",
+                inv: None,
+            },
+        )
+        .unwrap_err();
         assert!(!err.is::<ToolFailed>(), "session must not stay healthy");
         assert!(err.to_string().contains("for invoke 41"), "{err:#}");
         drop(plugin.join().unwrap());
@@ -1456,10 +1572,11 @@ mod tests {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
-            let (id, caller) = match read_frame(&mut s).unwrap().unwrap() {
-                Frame::Invoke { id, caller, .. } => (id, caller),
-                f => panic!("expected Invoke, got {f:?}"),
+            let f = read_frame(&mut s).unwrap().unwrap();
+            let Frame::Invoke { id, caller, .. } = &f else {
+                panic!("expected Invoke, got {f:?}");
             };
+            let (id, caller) = (*id, caller.clone());
             write_frame(
                 &mut s,
                 &Frame::Result {
@@ -1473,7 +1590,17 @@ mod tests {
             .unwrap();
         });
         let alice = invocation("alice", "admin");
-        let out = invoke_on(&mut orca_end, 1, "who", Value::Null, Some(&alice), "p").unwrap();
+        let out = invoke_on(
+            &mut orca_end,
+            1,
+            "who",
+            Value::Null,
+            CapCaller {
+                principal: "p",
+                inv: Some(&alice),
+            },
+        )
+        .unwrap();
         assert_eq!(out["username"], "alice");
         plugin.join().unwrap();
     }
@@ -1524,7 +1651,17 @@ mod tests {
             .unwrap();
             (ok, error.unwrap_or_default())
         });
-        invoke_on(&mut orca_end, 1, "apip.tool", Value::Null, inv, "apip").unwrap();
+        invoke_on(
+            &mut orca_end,
+            1,
+            "apip.tool",
+            Value::Null,
+            CapCaller {
+                principal: "apip",
+                inv,
+            },
+        )
+        .unwrap();
         plugin.join().unwrap()
     }
 
@@ -1576,10 +1713,11 @@ mod tests {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
-            let inv_id = match read_frame(&mut s).unwrap().unwrap() {
-                Frame::Invoke { id, .. } => id,
-                f => panic!("expected Invoke, got {f:?}"),
+            let f = read_frame(&mut s).unwrap().unwrap();
+            let Frame::Invoke { id: inv_id, .. } = &f else {
+                panic!("expected Invoke, got {f:?}");
             };
+            let inv_id = *inv_id;
             write_frame(
                 &mut s,
                 &Frame::Cap {
@@ -1591,14 +1729,13 @@ mod tests {
                 },
             )
             .unwrap();
-            match read_frame(&mut s).unwrap().unwrap() {
-                Frame::CapStreamEnd { id, ok, error } => {
-                    assert_eq!(id, 7);
-                    assert!(!ok);
-                    assert!(error.unwrap().contains("http.stream"));
-                }
-                f => panic!("expected CapStreamEnd, got {f:?}"),
-            }
+            let f = read_frame(&mut s).unwrap().unwrap();
+            let Frame::CapStreamEnd { id, ok, error } = &f else {
+                panic!("expected CapStreamEnd, got {f:?}");
+            };
+            assert_eq!(*id, 7);
+            assert!(!ok);
+            assert!(error.as_ref().unwrap().contains("http.stream"));
             write_frame(
                 &mut s,
                 &Frame::Result {
@@ -1612,9 +1749,18 @@ mod tests {
             .unwrap();
         });
 
-        let err = invoke_on(&mut orca_end, 1, "streamy", Value::Null, None, "p")
-            .unwrap_err()
-            .to_string();
+        let err = invoke_on(
+            &mut orca_end,
+            1,
+            "streamy",
+            Value::Null,
+            CapCaller {
+                principal: "p",
+                inv: None,
+            },
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("boom"), "got: {err}");
         plugin.join().unwrap();
     }
@@ -1630,7 +1776,7 @@ mod tests {
         let value = serde_json::to_value(&oe).unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
-            _ = read_frame(&mut s).unwrap();
+            drop(read_frame(&mut s).unwrap());
             write_frame(
                 &mut s,
                 &Frame::Result {
@@ -1643,7 +1789,17 @@ mod tests {
             )
             .unwrap();
         });
-        let err = invoke_on(&mut orca_end, 3, "work", Value::Null, None, "p").unwrap_err();
+        let err = invoke_on(
+            &mut orca_end,
+            3,
+            "work",
+            Value::Null,
+            CapCaller {
+                principal: "p",
+                inv: None,
+            },
+        )
+        .unwrap_err();
         assert!(err.is::<ToolFailed>(), "session stays healthy");
         let back = err
             .chain()
@@ -1660,12 +1816,21 @@ mod tests {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
-            _ = read_frame(&mut s).unwrap();
+            drop(read_frame(&mut s).unwrap());
             // drop `s` -> EOF on the orca side.
         });
-        let err = invoke_on(&mut orca_end, 5, "work", Value::Null, None, "p")
-            .unwrap_err()
-            .to_string();
+        let err = invoke_on(
+            &mut orca_end,
+            5,
+            "work",
+            Value::Null,
+            CapCaller {
+                principal: "p",
+                inv: None,
+            },
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("closed the socket"), "got: {err}");
         plugin.join().unwrap();
     }
@@ -1698,7 +1863,7 @@ mod tests {
     fn private_socket_dir_names_by_pid() {
         // Skip inside the spawned plugin child: it is killed mid-run and
         // would leak the dir.
-        if std::env::var_os(SOCKET_ENV).is_some() {
+        if crate::fake_plugin_socket().is_some() {
             return;
         }
         let p = private_socket_dir().unwrap();
@@ -1755,7 +1920,7 @@ mod tests {
     /// `plugin_child_serve_entrypoint` in lib.rs). `None` only inside that
     /// child, which re-runs every test; in the parent a failed spawn panics.
     fn spawn_fake_plugin() -> Option<PluginProcess> {
-        if std::env::var(SOCKET_ENV).is_ok() {
+        if crate::fake_plugin_socket().is_some() {
             return None;
         }
         let exe = std::env::current_exe().expect("test binary path");
@@ -1873,10 +2038,10 @@ mod tests {
         thread::spawn(move || {
             let (mut conn, _) = http.accept().unwrap();
             let mut req = [0u8; 1024];
-            _ = conn.read(&mut req);
+            drop(conn.read(&mut req));
             // No response head: no chunk ever reaches the socket, so only the
             // relay's own deadline can end the cap. Hold until the relay hangs up.
-            _ = conn.read_to_end(&mut Vec::new());
+            drop(conn.read_to_end(&mut Vec::new()));
         });
 
         let (mut plugin_end, mut orca_end) = UnixStream::pair().unwrap();
@@ -1906,7 +2071,16 @@ mod tests {
         let deadline = stream.deadline;
         let started = Instant::now();
         let err = crate::ws::with_invoke_deadline(deadline, || {
-            invoke_on(&mut stream, 7, "fake.stream", json!({}), None, "fake")
+            invoke_on(
+                &mut stream,
+                7,
+                "fake.stream",
+                json!({}),
+                CapCaller {
+                    principal: "fake",
+                    inv: None,
+                },
+            )
         })
         .unwrap_err();
         assert!(is_ceiling(&err), "got: {err:#}");
@@ -1926,7 +2100,7 @@ mod tests {
         wedged.session_wait = Duration::from_millis(200);
         let wedged = &wedged;
         thread::scope(|s| {
-            let _held = wedged.session.lock().unwrap();
+            let _held = wedged.lock_session().unwrap();
             let queued = s.spawn(|| {
                 let started = Instant::now();
                 let err = wedged
@@ -2016,7 +2190,7 @@ mod tests {
         {
             let mut reg = crate::registry()
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(PoisonError::into_inner);
             let backing = crate::Backing::Process(std::sync::Arc::clone(&proc));
             crate::attach_plugin(
                 &mut reg,
@@ -2038,14 +2212,7 @@ mod tests {
         proc.session.lock().unwrap().state = SessionState::Broken;
         proc.invoke("loaderfakeplugin.ping", json!({}), None)
             .unwrap_err();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while crate::is_loaded("loaderfakeplugin") && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            !crate::is_loaded("loaderfakeplugin"),
-            "unloaded after a permanent respawn failure"
-        );
+        crate::poll_until(|| !crate::is_loaded("loaderfakeplugin"));
     }
 
     #[test]
