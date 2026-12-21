@@ -6,8 +6,8 @@
 //! binds a real loopback listener and drives it with a real `tokio-tungstenite`
 //! client, proving the wire format end to end rather than in-process.
 
-mod common;
-mod member_session;
+use crate::common;
+use crate::member_session;
 
 use common::{mint_admin_token, oneshot_with_headers, with_isolated_env};
 use futures_util::StreamExt;

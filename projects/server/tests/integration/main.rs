@@ -1,0 +1,12 @@
+mod common;
+mod daemon_test;
+mod http;
+mod http_api_v1;
+mod http_open_endpoints;
+mod invite_global_cap;
+mod llm_integration;
+mod lmstudio_smoke;
+mod member_session;
+mod openapi_emit;
+mod subscribe_fleet_update_ws;
+mod tools_test;

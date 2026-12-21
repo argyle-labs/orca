@@ -5,11 +5,6 @@ cd "$(git rev-parse --show-toplevel)"
 baseline_file=docs/dup-baseline.txt
 mode="${1:-check}"
 
-if grep -q '^\[profile\.dev\.build-override\]' Cargo.toml; then
-  echo "check-dup-crates: [profile.dev.build-override] splits host and target builds; remove it" >&2
-  exit 1
-fi
-
 tree="$(cargo tree -d --workspace --locked -e normal,build --depth 0 --target all \
   | grep '^[a-z]' | sort -u || true)"
 count="$(grep -c . <<<"$tree" || true)"

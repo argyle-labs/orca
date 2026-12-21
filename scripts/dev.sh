@@ -146,14 +146,12 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 . scripts/sccache-env.sh
 DEV_LINUX_TARGET=x86_64-unknown-linux-gnu
 CARGO_TARGET="$(scripts/target-dir.sh)" || exit 1
-DEV_BINARY=${CARGO_TARGET}/${DEV_LINUX_TARGET}/release/orca
+DEV_BINARY=${CARGO_TARGET}/${DEV_LINUX_TARGET}/rc/orca
 export ORCA_LOG=${ORCA_LOG:-info,orca=debug,hyper=warn,mio=warn,h2=warn,reqwest=warn,rustls=warn,tower_http=warn,tungstenite=warn,mdns_sd=warn,mdns=warn}
 DEV_SERVER_CMD='while true; do "'"$CARGO_TARGET"'"/debug/orca serve --dev; echo "  [server exited — respawning in 1s]"; sleep 1; done'
 
 if [[ $SERVE_BINARY -eq 1 ]]; then
-  # Linux release build runs as a background -s step after the debug build so
-  # both share one cargo-watch process and avoid fighting over the Cargo lock.
-  DEV_LINUX_BUILD_CMD="cargo build --release --target ${DEV_LINUX_TARGET} -p orca-server 2>&1 | sed 's/^/[linux]    /' &"
+  DEV_LINUX_BUILD_CMD="cargo build --profile rc --target ${DEV_LINUX_TARGET} -p orca-server 2>&1 | sed 's/^/[linux]    /' &"
   # Watch every workspace crate, not just projects/server — editing a shared
   # type in projects/system/ (or any other crate the server depends on) must
   # trigger a rebuild + daemon respawn. Without -w on each, cargo-watch

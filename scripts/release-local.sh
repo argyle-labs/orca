@@ -97,6 +97,7 @@ cmd_rc() {
   write_cargo_version "$RC"
 
   run_release_checks
+  RELEASE_PROFILE=rc
   build_orca_targets "${TARGETS[@]}"
   build_os_packages
   log "release build complete"

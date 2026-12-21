@@ -3,8 +3,8 @@
 //! Drives the real axum router in-process and asserts status + body shape for
 //! every route that `require_auth` lets through without a credential.
 
-mod common;
-mod http;
+use crate::common;
+use crate::http;
 
 use axum::http::StatusCode;
 use common::with_isolated_env;
