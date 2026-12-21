@@ -7,9 +7,11 @@ use plugin_toolkit::prelude::*;
 use plugin_toolkit::serve::{UncoveredTools, serve_on};
 
 #[orca_struct(args)]
+#[derive(Debug, Clone, Copy)]
 pub struct PingArgs {}
 
 #[orca_struct]
+#[derive(Debug, Clone, Copy)]
 pub struct PingOut {
     pub ok: bool,
 }
@@ -21,18 +23,18 @@ pub struct PingOut {
     description = "Ping."
 )]
 async fn ping(_args: PingArgs, _ctx: &ToolCtx) -> Result<PingOut> {
-    Ok(PingOut { ok: true })
+    std::future::ready(Ok(PingOut { ok: true })).await
 }
 
-fn hello_from(plugin: fn() -> Plugin) -> Frame {
-    let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
+fn hello_from(plugin: fn() -> Plugin) -> Result<Frame> {
+    let (plugin_end, mut orca_end) = UnixStream::pair()?;
     let served = thread::spawn(move || {
         serve_on(
             plugin_end,
             plugin().into_spec(&tool_registry::INVENTORY_DISPATCHER),
         )
     });
-    let hello = read_frame(&mut orca_end).unwrap().unwrap();
+    let hello = read_frame(&mut orca_end)?.context("peer closed")?;
     write_frame(
         &mut orca_end,
         &Frame::Welcome {
@@ -42,40 +44,43 @@ fn hello_from(plugin: fn() -> Plugin) -> Frame {
                 .map(ToString::to_string)
                 .collect(),
         },
-    )
-    .unwrap();
-    write_frame(&mut orca_end, &Frame::Shutdown).unwrap();
+    )?;
+    write_frame(&mut orca_end, &Frame::Shutdown)?;
     drop(orca_end);
-    served.join().unwrap().unwrap();
-    hello
+    served
+        .join()
+        .map_err(|_| anyhow::anyhow!("serve thread panicked"))??;
+    Ok(hello)
 }
 
-fn tool_names(hello: &Frame) -> (Vec<String>, usize) {
+fn tool_names(hello: &Frame) -> Result<(Vec<String>, usize)> {
     let Frame::Hello {
         manifest,
         inventory_count,
         ..
     } = hello
     else {
-        panic!("expected Hello, got {hello:?}");
+        anyhow::bail!("expected Hello, got {hello:?}");
     };
-    (
+    Ok((
         manifest.iter().map(|d| d.name.clone()).collect(),
         *inventory_count,
-    )
+    ))
 }
 
 #[test]
-fn plugin_without_tools_call_advertises_its_own_namespace() {
-    let (names, count) = tool_names(&hello_from(|| Plugin::named("dflt")));
+fn plugin_without_tools_call_advertises_its_own_namespace() -> Result<()> {
+    let (names, count) = tool_names(&hello_from(|| Plugin::named("dflt"))?)?;
     assert_eq!(names, ["dflt.ping"]);
     assert_eq!(count, 1);
+    Ok(())
 }
 
 #[test]
-fn explicit_prefix_overrides_the_default() {
-    let (names, _) = tool_names(&hello_from(|| Plugin::named("other").tools(["dflt."])));
+fn explicit_prefix_overrides_the_default() -> Result<()> {
+    let (names, _) = tool_names(&hello_from(|| Plugin::named("other").tools(["dflt."]))?)?;
     assert_eq!(names, ["dflt.ping"]);
+    Ok(())
 }
 
 #[test]

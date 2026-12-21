@@ -30,10 +30,10 @@ struct Param {
 
 /// Generate `<out_dir>/<flavor>_descriptors.rs` from `<specs_dir>/<flavor>.openapi.*`.
 pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
-    println!("cargo:rerun-if-changed={}", specs_dir.display());
+    crate::cargo_out::rerun_if_changed(specs_dir)?;
     let spec_path = find_spec(specs_dir, flavor)
         .with_context(|| format!("no {flavor}.openapi.* under {}", specs_dir.display()))?;
-    println!("cargo:rerun-if-changed={}", spec_path.display());
+    crate::cargo_out::rerun_if_changed(&spec_path)?;
     let raw = std::fs::read_to_string(&spec_path)
         .with_context(|| format!("read {}", spec_path.display()))?;
     let spec: Value = if raw.trim_start().starts_with('{') {
@@ -52,11 +52,11 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     let src = emit(&descriptors, &defs, flavor)?;
     let out = out_dir.join(format!("{flavor}_descriptors.rs"));
     std::fs::write(&out, src).with_context(|| format!("write {}", out.display()))?;
-    println!(
-        "cargo:warning=descriptor[{flavor}]: {} operation(s) emitted as data, {} shared schema(s)",
+    crate::cargo_out::warning(format_args!(
+        "descriptor[{flavor}]: {} operation(s) emitted as data, {} shared schema(s)",
         descriptors.len(),
         defs.as_object().map_or(0, serde_json::Map::len),
-    );
+    ))?;
     Ok(())
 }
 
@@ -83,31 +83,96 @@ fn collect(spec: &Value, flavor: &str) -> Vec<Descriptor> {
         for &method in METHODS {
             let Some(op) = item.get(method) else { continue };
             let name = tool_name(flavor, method, path, op, &mut used);
-            out.push(build(flavor, &name, method, path, op, &shared_params));
+            out.push(build(&name, method, path, op, &shared_params));
         }
     }
     out
 }
 
-fn build(
-    _flavor: &str,
-    name: &str,
-    method: &str,
-    path: &str,
-    op: &Value,
-    shared_params: &Value,
-) -> Descriptor {
-    let mut params = Vec::new();
-    // Args-schema properties: `endpoint` is always present.
-    let mut props = serde_json::Map::new();
-    props.insert(
-        "endpoint".into(),
-        serde_json::json!({ "type": "string", "description": "Configured endpoint name." }),
-    );
-    let mut required = vec![Value::String("endpoint".into())];
+fn build(name: &str, method: &str, path: &str, op: &Value, shared_params: &Value) -> Descriptor {
+    let mut args = ArgsSchema::new();
+    args.add_parameters(shared_params);
+    args.add_parameters(op.get("parameters").unwrap_or(&Value::Null));
+    if let Some(body_schema) = request_body_schema(op) {
+        args.add_body(body_schema);
+    }
 
-    for src in [shared_params, op.get("parameters").unwrap_or(&Value::Null)] {
-        let Some(list) = src.as_array() else { continue };
+    let output_schema = response_schema(op)
+        .unwrap_or_else(|| serde_json::json!({}))
+        .to_string();
+
+    let mutation = method != "get";
+    let (input_schema, params) = args.finish();
+    Descriptor {
+        name: name.to_owned(),
+        description: summary_line(op),
+        method: method.to_ascii_uppercase(),
+        path_template: path.to_owned(),
+        input_schema,
+        params,
+        output_schema,
+        role: role_for(op, mutation),
+        data_mutation: mutation,
+    }
+}
+
+fn role_for(op: &Value, mutation: bool) -> &'static str {
+    let user_callable = op
+        .get("x-orca-user-callable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !mutation || user_callable {
+        "read"
+    } else {
+        "admin"
+    }
+}
+
+fn summary_line(op: &Value) -> String {
+    op.get("summary")
+        .or_else(|| op.get("description"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
+struct ArgsSchema {
+    props: serde_json::Map<String, Value>,
+    required: Vec<Value>,
+    params: Vec<Param>,
+}
+
+impl ArgsSchema {
+    fn new() -> Self {
+        let mut props = serde_json::Map::new();
+        props.insert(
+            "endpoint".into(),
+            serde_json::json!({ "type": "string", "description": "Configured endpoint name." }),
+        );
+        Self {
+            props,
+            required: vec![Value::String("endpoint".into())],
+            params: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, name: &str, loc: &'static str, schema: Value, required: bool) {
+        self.props.insert(name.to_owned(), schema);
+        if required {
+            self.required.push(Value::String(name.to_owned()));
+        }
+        self.params.push(Param {
+            name: name.to_owned(),
+            loc,
+            required,
+        });
+    }
+
+    fn add_parameters(&mut self, list: &Value) {
+        let Some(list) = list.as_array() else { return };
         for p in list {
             let (Some(pname), Some(loc)) = (
                 p.get("name").and_then(Value::as_str),
@@ -119,101 +184,49 @@ fn build(
                 "path" => "Path",
                 "query" => "Query",
                 "header" => "Header",
-                _ => continue, // cookie params unsupported
+                _ => continue,
             };
-            let req = p
+            let required = p
                 .get("required")
                 .and_then(Value::as_bool)
                 .unwrap_or(loc == "path");
             let schema = p.get("schema").cloned().unwrap_or(serde_json::json!({}));
-            props.insert(
-                pname.to_owned(),
+            self.push(
+                pname,
+                loc_tag,
                 with_description(schema, p.get("description")),
+                required,
             );
-            if req {
-                required.push(Value::String(pname.to_owned()));
-            }
-            params.push(Param {
-                name: pname.to_owned(),
-                loc: loc_tag,
-                required: req,
-            });
         }
     }
 
-    // Request body → body params. Expand object properties into individual body
-    // members when the schema is a concrete object; otherwise fall back to a
-    // single `body` member carrying the whole payload.
-    if let Some(body_schema) = request_body_schema(op) {
-        if let Some(bprops) = body_schema.get("properties").and_then(Value::as_object) {
-            let breq: std::collections::HashSet<&str> = body_schema
-                .get("required")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            for (bname, bschema) in bprops {
-                let req = breq.contains(bname.as_str());
-                props.insert(bname.clone(), bschema.clone());
-                if req {
-                    required.push(Value::String(bname.clone()));
-                }
-                params.push(Param {
-                    name: bname.clone(),
-                    loc: "Body",
-                    required: req,
-                });
-            }
-        } else {
-            props.insert("body".into(), body_schema.clone());
-            params.push(Param {
-                name: "body".into(),
-                loc: "Body",
-                required: true,
-            });
-            required.push(Value::String("body".into()));
+    fn add_body(&mut self, body_schema: &Value) {
+        let Some(bprops) = body_schema.get("properties").and_then(Value::as_object) else {
+            self.push("body", "Body", body_schema.clone(), true);
+            return;
+        };
+        let breq: std::collections::HashSet<&str> = body_schema
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        for (bname, bschema) in bprops {
+            self.push(
+                bname,
+                "Body",
+                bschema.clone(),
+                breq.contains(bname.as_str()),
+            );
         }
     }
 
-    let input_schema = serde_json::json!({
-        "type": "object",
-        "properties": Value::Object(props),
-        "required": required,
-    })
-    .to_string();
-
-    let output_schema = response_schema(op)
-        .unwrap_or_else(|| serde_json::json!({}))
-        .to_string();
-
-    let mutation = method != "get";
-    let user_callable = op
-        .get("x-orca-user-callable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let role = if !mutation || user_callable {
-        "read"
-    } else {
-        "admin"
-    };
-
-    Descriptor {
-        name: name.to_owned(),
-        description: op
-            .get("summary")
-            .or_else(|| op.get("description"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .lines()
-            .next()
-            .unwrap_or("")
-            .to_owned(),
-        method: method.to_ascii_uppercase(),
-        path_template: path.to_owned(),
-        params,
-        input_schema,
-        output_schema,
-        role,
-        data_mutation: mutation,
+    fn finish(self) -> (String, Vec<Param>) {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": Value::Object(self.props),
+            "required": self.required,
+        });
+        (schema.to_string(), self.params)
     }
 }
 
@@ -435,34 +448,6 @@ mod tests {
                 .iter()
                 .any(|p| p.name == "name" && p.loc == "Body" && !p.required)
         );
-    }
-
-    /// Measurement harness against a real spec. Run with:
-    /// `PROXMOX_SPEC=/abs/path/proxmox.openapi.json cargo test -p orca-plugin-toolkit-build \
-    ///   descriptor::tests::measure_real_spec -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn measure_real_spec() {
-        let path = std::env::var("PROXMOX_SPEC").expect("set PROXMOX_SPEC");
-        let raw = std::fs::read_to_string(&path).unwrap();
-        let spec: Value = serde_json::from_str(&raw).unwrap();
-        let defs = spec
-            .get("components")
-            .and_then(|c| c.get("schemas"))
-            .cloned()
-            .unwrap_or(json!({}));
-        let ds = collect(&spec, "proxmox");
-        let src = emit(&ds, &defs, "proxmox").unwrap();
-        syn2::parse_file(&src).expect("real emitted table must be valid Rust");
-        let defs_json = serde_json::to_string(&defs).unwrap();
-        eprintln!("operations:        {}", ds.len());
-        eprintln!(
-            "shared schemas:    {}",
-            defs.as_object().map_or(0, serde_json::Map::len)
-        );
-        eprintln!("DEFS blob bytes:   {}", defs_json.len());
-        eprintln!("generated .rs KB:  {}", src.len() / 1024);
-        std::fs::write("/tmp/proxmox_descriptors.rs", &src).unwrap();
     }
 
     #[test]

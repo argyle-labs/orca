@@ -190,11 +190,7 @@ impl ByteStream {
 
     /// The next body byte-slice in wire order, or `None` once the body ends.
     /// The orca-owned equivalent of draining reqwest's `bytes_stream()`.
-    // Deliberately not `Iterator::next`: implementing `Iterator` would leak a
-    // std/futures streaming abstraction to plugins, which is exactly what this
-    // orca-owned seam exists to prevent. The name is intentional.
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<Vec<u8>> {
+    pub fn next_chunk(&mut self) -> Option<Vec<u8>> {
         self.chunks.pop_front()
     }
 }
@@ -223,15 +219,12 @@ impl EventStream {
 
     /// The next parsed SSE event, or `None` once the stream ends. Accumulates
     /// byte chunks until a complete `\n\n`-terminated record is available.
-    // Deliberately not `Iterator::next`: see `ByteStream::next` — the orca-owned
-    // stream surface must not expose a std/futures trait to plugins.
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<Event> {
+    pub fn next_event(&mut self) -> Option<Event> {
         loop {
             if let Some(evt) = parse_one_event(&mut self.buf) {
                 return Some(evt);
             }
-            if let Some(bytes) = self.inner.next() {
+            if let Some(bytes) = self.inner.next_chunk() {
                 self.buf.push_str(&String::from_utf8_lossy(&bytes));
             } else {
                 if !self.buf.trim().is_empty()
@@ -293,7 +286,7 @@ impl Client {
 
     /// Convenience: a buffered `GET`.
     pub fn get(&self, url: impl Into<String>) -> Result<Response> {
-        self.send(Request::new("GET", url))
+        self.send(&Request::new("GET", url))
     }
 
     /// Convenience: a buffered `POST` with a JSON body.
@@ -302,13 +295,13 @@ impl Client {
         url: impl Into<String>,
         body: &T,
     ) -> Result<Response> {
-        self.send(Request::new("POST", url).json(body)?)
+        self.send(&Request::new("POST", url).json(body)?)
     }
 
     /// Send a request and buffer the whole response. Routes over the
     /// `http.request` capability; errors if no capability sink is installed
     /// (i.e. not running as an orca subprocess).
-    pub fn send(&self, req: Request) -> Result<Response> {
+    pub fn send(&self, req: &Request) -> Result<Response> {
         let wire = capsink::http_request(&req.to_wire())?;
         Ok(Response::from_wire(wire))
     }
@@ -317,7 +310,7 @@ impl Client {
     /// body — the body is NOT buffered host-side. Routes over the `http.stream`
     /// capability. Use for large downloads and long-lived feeds. Errors if no
     /// streaming capability sink is installed.
-    pub fn stream(&self, req: Request) -> Result<ByteStream> {
+    pub fn stream(&self, req: &Request) -> Result<ByteStream> {
         let op = serde_json::to_string(&req.to_stream_wire())?;
         let mut status: u16 = 0;
         let mut headers: Vec<(String, String)> = Vec::new();
@@ -357,7 +350,7 @@ impl Client {
 
     /// Send a request and return an orca-owned [`EventStream`] that parses the
     /// response body as Server-Sent Events. Layered over [`stream`](Client::stream).
-    pub fn events(&self, req: Request) -> Result<EventStream> {
+    pub fn events(&self, req: &Request) -> Result<EventStream> {
         Ok(EventStream {
             inner: self.stream(req)?,
             buf: String::new(),
@@ -404,9 +397,9 @@ mod tests {
             headers: vec![],
             chunks: VecDeque::from(vec![vec![1u8], vec![2u8]]),
         };
-        assert_eq!(s.next(), Some(vec![1u8]));
-        assert_eq!(s.next(), Some(vec![2u8]));
-        assert_eq!(s.next(), None);
+        assert_eq!(s.next_chunk(), Some(vec![1u8]));
+        assert_eq!(s.next_chunk(), Some(vec![2u8]));
+        assert_eq!(s.next_chunk(), None);
     }
 
     #[test]
@@ -421,8 +414,8 @@ mod tests {
             inner,
             buf: String::new(),
         };
-        assert_eq!(es.next().unwrap().data, "hello");
-        assert!(es.next().is_none());
+        assert_eq!(es.next_event().unwrap().data, "hello");
+        assert!(es.next_event().is_none());
     }
 
     #[test]
@@ -692,18 +685,18 @@ mod tests {
             },
         );
         let mut bs = capsink::with_cap_stream_sink(sink, || {
-            Client::new().stream(Request::new("GET", "http://h/"))
+            Client::new().stream(&Request::new("GET", "http://h/"))
         })
         .unwrap();
         assert_eq!(bs.status(), 200);
         assert_eq!(bs.headers(), &[("ct".to_owned(), "text/plain".to_owned())]);
-        assert_eq!(bs.next(), Some(b"chunk".to_vec()));
-        assert_eq!(bs.next(), None);
+        assert_eq!(bs.next_chunk(), Some(b"chunk".to_vec()));
+        assert_eq!(bs.next_chunk(), None);
     }
 
     #[test]
     fn stream_without_sink_errors() {
-        let result = Client::new().stream(Request::new("GET", "http://h/"));
+        let result = Client::new().stream(&Request::new("GET", "http://h/"));
         assert!(result.is_err_and(|e| e.to_string().contains("not running as an orca subprocess")));
     }
 
@@ -717,7 +710,7 @@ mod tests {
             },
         );
         let result = capsink::with_cap_stream_sink(sink, || {
-            Client::new().stream(Request::new("GET", "http://h/"))
+            Client::new().stream(&Request::new("GET", "http://h/"))
         });
         assert!(result.is_err_and(|e| e.to_string().contains("ended before a head chunk")));
     }
@@ -732,7 +725,7 @@ mod tests {
             },
         );
         let result = capsink::with_cap_stream_sink(sink, || {
-            Client::new().stream(Request::new("GET", "http://h/"))
+            Client::new().stream(&Request::new("GET", "http://h/"))
         });
         assert!(result.is_err_and(|e| e.to_string().contains("bad chunk")));
     }
@@ -758,13 +751,13 @@ mod tests {
             },
         );
         let mut es = capsink::with_cap_stream_sink(sink, || {
-            Client::new().events(Request::new("GET", "http://h/"))
+            Client::new().events(&Request::new("GET", "http://h/"))
         })
         .unwrap();
         assert_eq!(es.status(), 200);
-        let evt = es.next().unwrap();
+        let evt = es.next_event().unwrap();
         assert_eq!(evt.event, "token");
         assert_eq!(evt.data, "hi");
-        assert!(es.next().is_none());
+        assert!(es.next_event().is_none());
     }
 }

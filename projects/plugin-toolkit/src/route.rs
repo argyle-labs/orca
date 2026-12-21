@@ -28,7 +28,12 @@ pub fn parse_route(s: &str) -> Result<Route, String> {
         .ok_or_else(|| {
             format!("expected `kind=scheme://value[:port]` or a JSON object, got `{s}`")
         })?;
-    let (scheme, value, port, path) = split_url(url.trim())
+    let UrlParts {
+        scheme,
+        host: value,
+        port,
+        path,
+    } = split_url(url.trim())
         .ok_or_else(|| format!("route `{}` is not `scheme://value[:port]`", url.trim()))?;
     Ok(Route {
         path,
@@ -44,7 +49,14 @@ pub fn parse_route(s: &str) -> Result<Route, String> {
 /// [`crate::route`]'s `source_of_route` renders back to `host:/export`. Any
 /// `?query`/`#fragment` is dropped. [`Route::base_url`] stays path-free — its
 /// callers append their own suffix.
-fn split_url(url: &str) -> Option<(String, String, Option<u16>, Option<String>)> {
+struct UrlParts {
+    scheme: String,
+    host: String,
+    port: Option<u16>,
+    path: Option<String>,
+}
+
+fn split_url(url: &str) -> Option<UrlParts> {
     let (scheme, rest) = url.split_once("://")?;
     if scheme.is_empty() || rest.is_empty() {
         return None;
@@ -52,7 +64,7 @@ fn split_url(url: &str) -> Option<(String, String, Option<u16>, Option<String>)>
     // Split the authority from the export path, dropping any query/fragment.
     let (authority, tail) = rest
         .find(['/', '?', '#'])
-        .map_or((rest, ""), |i| (&rest[..i], &rest[i..]));
+        .map_or((rest, ""), |i| rest.split_at(i));
     // The export path is the leading-`/` portion before any `?`/`#`; a bare
     // authority (no `/…`) has no path.
     let path = tail.strip_prefix('/').map(|_| {
@@ -74,7 +86,12 @@ fn split_url(url: &str) -> Option<(String, String, Option<u16>, Option<String>)>
     } else {
         (authority.to_owned(), None)
     };
-    Some((scheme.to_owned(), host, port, path))
+    Some(UrlParts {
+        scheme: scheme.to_owned(),
+        host,
+        port,
+        path,
+    })
 }
 
 #[cfg(feature = "http")]
@@ -242,7 +259,12 @@ mod tests {
             .respond_with(wiremock::ResponseTemplate::new(404))
             .mount(&server)
             .await;
-        let (scheme, value, port, _path) = split_url(&server.uri()).unwrap();
+        let UrlParts {
+            scheme,
+            host: value,
+            port,
+            ..
+        } = split_url(&server.uri()).unwrap();
         let routes = vec![
             Route::new("lan_v4", "http", "127.0.0.1", Some(1)),
             Route::new("fqdn", scheme, value, port),

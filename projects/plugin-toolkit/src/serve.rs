@@ -19,7 +19,7 @@
 // tools against their schemas. Sanctioned escape hatch, scoped to this seam.
 #![allow(clippy::disallowed_types)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,6 +62,21 @@ pub struct PluginSpec {
     /// the Hello and served on `SurfaceGet`.
     pub api_surfaces: Vec<(String, &'static [u8])>,
     pub dispatcher: &'static tool_registry::ToolDispatcher,
+}
+
+impl std::fmt::Debug for PluginSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginSpec")
+            .field("name", &self.name)
+            .field("version", &self.version)
+            .field("prefixes", &self.prefixes)
+            .field("backend_dispatch", &self.backend_dispatch.is_some())
+            .field(
+                "api_surfaces",
+                &self.api_surfaces.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 /// Hybrid backend dispatch: `(tool, args) -> Option<Result<result, error>>`,
@@ -243,24 +258,24 @@ pub fn serve(spec: PluginSpec) -> Result<()> {
     (spec.dispatcher.init)()?;
     // Off-orca introspection: dump the manifest and exit before touching a
     // socket. The CI gate (and local validation) drives this path.
-    if std::env::var_os(DUMP_MANIFEST_ENV).is_some() {
+    if crate::process_env::var_os(DUMP_MANIFEST_ENV).is_some() {
         let manifest = derive_manifest(&spec)?;
-        println!(
-            "{}",
-            serde_json::to_string(&manifest).context("serialize manifest")?
-        );
-        return Ok(());
+        return print_line(&serde_json::to_string(&manifest).context("serialize manifest")?);
     }
-    if std::env::var_os(DUMP_SURFACE_ENV).is_some() {
-        println!("{}", serde_json::to_string(&declared_surface(&spec)?)?);
-        return Ok(());
+    if crate::process_env::var_os(DUMP_SURFACE_ENV).is_some() {
+        return print_line(&serde_json::to_string(&declared_surface(&spec)?)?);
     }
-    let path = std::env::var(SOCKET_ENV)
+    let path = crate::process_env::var(SOCKET_ENV)
         .with_context(|| format!("{SOCKET_ENV} not set — this binary must be run by orca"))?;
     let stream = std::os::unix::net::UnixStream::connect(&path)
         .with_context(|| format!("connect plugin socket {path}"))?;
     let beat = stream.try_clone().context("clone plugin socket")?;
     serve_session(stream, spec, Some((Box::new(beat), HEARTBEAT_EVERY)))
+}
+
+fn print_line(line: &str) -> Result<()> {
+    writeln!(std::io::stdout().lock(), "{line}")?;
+    Ok(())
 }
 
 /// Serve over an already-connected stream. Split from [`serve`] so the loop is
@@ -300,31 +315,34 @@ fn shared_provider_mismatches<'a>(
 /// default idle timeout.
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 
-/// `heartbeat`: a second writer onto the same socket plus its period.
 fn serve_session<S: Read + Write + 'static>(
     stream: S,
     spec: PluginSpec,
     heartbeat: Option<(Box<dyn Write + Send>, Duration)>,
 ) -> Result<()> {
     let write_lock = Arc::new(Mutex::new(()));
-    let stream = Rc::new(std::cell::RefCell::new(FrameWriter {
+    let stream = Rc::new(RefCell::new(FrameWriter {
         inner: stream,
         pending: Vec::new(),
         lock: Arc::clone(&write_lock),
     }));
     let heartbeat = heartbeat.map(|(writer, every)| Heartbeat::start(writer, write_lock, every));
+    handshake(&mut *stream.borrow_mut(), &spec)?;
+    Session {
+        stream,
+        spec,
+        heartbeat,
+        base_ctx: minimal_ctx(),
+        cap_id: Rc::new(Cell::new(0)),
+        desync: Rc::new(Cell::new(false)),
+    }
+    .serve()
+}
 
-    // ── Handshake: Hello → Welcome (major-compatible). ──
-    let manifest: Vec<ToolDef> = derive_manifest(&spec)?;
-    // Verbatim passthrough: the daemon parses each element into its own richer
-    // `BackendDef`, so we must not narrow it through a proto struct here.
+fn handshake(stream: &mut (impl Read + Write), spec: &PluginSpec) -> Result<()> {
+    let manifest: Vec<ToolDef> = derive_manifest(spec)?;
     let mut backends: Vec<Value> =
         serde_json::from_str(&spec.backends_json).context("parse backends json")?;
-    // Opt-in auto-diagnostics: ONLY when the parent activated instrumentation
-    // (ORCA_PLUGIN_INSTRUMENT=1) do we advertise the built-in `diagnostics`
-    // provider, so a stock plugin registers nothing extra. Core installs its
-    // proxy for this backend and calls `<plugin>.__orca_diag.*` back — answered
-    // in the serve loop below.
     if crate::instrument::enabled() {
         backends.push(crate::instrument::diag::backend_def(&spec.name));
     }
@@ -339,124 +357,129 @@ fn serve_session<S: Read + Write + 'static>(
         api_surfaces: surface_refs(&spec.api_surfaces)?,
         inventory_count: linked_tool_names(spec.dispatcher)?.len(),
     };
-    write_frame(&mut *stream.borrow_mut(), &hello)?;
+    write_frame(stream, &hello)?;
 
-    match read_frame(&mut *stream.borrow_mut())? {
+    match read_frame(stream)? {
         Some(Frame::Welcome {
             protocol,
             capabilities,
         }) => {
             check_protocol(&protocol)?;
             check_capabilities(&capabilities)?;
+            Ok(())
         }
         Some(other) => bail!("expected Welcome, got {other:?}"),
         None => bail!("daemon closed before Welcome"),
     }
+}
 
-    // ── Serve loop. Each dispatch is driven to completion via the shared,
-    // orca-owned reactor (`reactor::block_on`) on the socket-owning thread, honoring
-    // the cap-sink thread-affinity contract: the future runs to completion on
-    // this thread, so `db_op`/`secret_op` reach the thread-local sink. ──
-    let base_ctx = minimal_ctx();
-    let cap_id = Rc::new(Cell::new(0u64));
-    let desync = Rc::new(Cell::new(false));
+struct Session<S> {
+    stream: Rc<RefCell<FrameWriter<S>>>,
+    spec: PluginSpec,
+    heartbeat: Option<Heartbeat>,
+    base_ctx: ToolCtx,
+    cap_id: Rc<Cell<u64>>,
+    desync: Rc<Cell<bool>>,
+}
 
-    loop {
-        if desync.get() {
-            bail!("protocol desync: a capability round-trip read a non-capability frame");
-        }
-        let frame = read_frame(&mut *stream.borrow_mut())?;
-        let Some(frame) = frame else { break }; // clean EOF
-        match frame {
-            Frame::Invoke {
-                id,
-                tool,
-                args,
-                caller,
-                call_chain,
-            } => {
-                let beating = heartbeat.as_ref().map(Heartbeat::busy);
-                let ctx = invoke_ctx(&base_ctx, caller, call_chain);
-                let cap = CapScope {
-                    invoke: id,
-                    live: Rc::new(Cell::new(true)),
-                    desync: Rc::clone(&desync),
-                };
-                let sink = cap_sink(&stream, &cap_id, &cap);
-                let stream_sink = cap_stream_sink(&stream, &cap_id, &cap);
-                let result = with_cap_sink(sink, || {
-                    with_cap_stream_sink(stream_sink, || {
-                        // Hybrid arm first (mirrors the cdylib `invoke`): a bespoke
-                        // backend op (e.g. `proxmox.__unit.*`) is handled by
-                        // `backend_dispatch`; anything it declines falls through to
-                        // the `#[orca_tool]` dispatch surface. Args/results cross as
-                        // `Value` (the wire's own type — no String hop).
-                        // Instrumentation diagnostics first (opt-in): answer the
-                        // built-in `<plugin>.__orca_diag.*` ops core's proxy calls.
-                        // Declines (None) for every other tool.
-                        if crate::instrument::enabled()
-                            && let Some(res) =
-                                crate::instrument::diag::dispatch(&spec.name, &tool, args.clone())
-                        {
-                            return res.map_err(|e| {
-                                let msg = match &e {
-                                    Value::String(s) => s.clone(),
-                                    other @ (Value::Null
-                                    | Value::Bool(_)
-                                    | Value::Number(_)
-                                    | Value::Array(_)
-                                    | Value::Object(_)) => other.to_string(),
-                                };
-                                anyhow::anyhow!("instrumentation diag '{tool}' failed: {msg}")
-                            });
-                        }
-                        if let Some(bd) = &spec.backend_dispatch
-                            && let Some(res) = bd(&tool, args.clone())
-                        {
-                            return res.map_err(|e| backend_error(&tool, &e));
-                        }
-                        crate::reactor::block_on((spec.dispatcher.dispatch)(
-                            &tool,
-                            args.into(),
-                            &ctx,
-                        ))
-                        .map(|out| out.0)
-                    })
-                });
-                drop(beating);
-                cap.live.set(false);
-                if desync.get() {
-                    continue;
+impl<S: Read + Write + 'static> Session<S> {
+    fn serve(&self) -> Result<()> {
+        loop {
+            if self.desync.get() {
+                bail!("protocol desync: a capability round-trip read a non-capability frame");
+            }
+            let Some(frame) = read_frame(&mut *self.stream.borrow_mut())? else {
+                return Ok(());
+            };
+            match frame {
+                Frame::Invoke {
+                    id,
+                    tool,
+                    args,
+                    caller,
+                    call_chain,
+                } => {
+                    let ctx = invoke_ctx(&self.base_ctx, caller, call_chain);
+                    self.invoke(id, &tool, args, &ctx)?;
                 }
-                let reply = match result {
-                    Ok(value) => Frame::Result {
-                        id,
-                        ok: true,
-                        value,
-                        error: None,
-                        error_kind: None,
-                    },
-                    Err(e) => Frame::Result {
-                        id,
-                        ok: false,
-                        value: structured_error(&e),
-                        error_kind: error_kind(&e),
-                        error: Some(format!("{e:#}")),
-                    },
-                };
-                write_frame(&mut *stream.borrow_mut(), &reply)?;
+                Frame::SurfaceGet { id, name } => {
+                    write_frame(
+                        &mut *self.stream.borrow_mut(),
+                        &surface_reply(&self.spec.api_surfaces, id, &name),
+                    )?;
+                }
+                Frame::Shutdown => return Ok(()),
+                Frame::Hello { .. }
+                | Frame::Welcome { .. }
+                | Frame::Result { .. }
+                | Frame::Cap { .. }
+                | Frame::CapResult { .. }
+                | Frame::CapStreamChunk { .. }
+                | Frame::CapStreamEnd { .. }
+                | Frame::Surface { .. }
+                | Frame::Log { .. } => {}
             }
-            Frame::SurfaceGet { id, name } => {
-                write_frame(
-                    &mut *stream.borrow_mut(),
-                    &surface_reply(&spec.api_surfaces, id, &name),
-                )?;
-            }
-            Frame::Shutdown => break,
-            _ => {}
         }
     }
-    Ok(())
+
+    fn invoke(&self, id: u64, tool: &str, args: Value, ctx: &ToolCtx) -> Result<()> {
+        let beating = self.heartbeat.as_ref().map(Heartbeat::busy);
+        let cap = CapScope {
+            invoke: id,
+            live: Rc::new(Cell::new(true)),
+            desync: Rc::clone(&self.desync),
+        };
+        let sink = cap_sink(&self.stream, &self.cap_id, &cap);
+        let stream_sink = cap_stream_sink(&self.stream, &self.cap_id, &cap);
+        let result = with_cap_sink(sink, || {
+            with_cap_stream_sink(stream_sink, || self.dispatch(tool, args, ctx))
+        });
+        drop(beating);
+        cap.live.set(false);
+        if self.desync.get() {
+            return Ok(());
+        }
+        let reply = match result {
+            Ok(value) => Frame::Result {
+                id,
+                ok: true,
+                value,
+                error: None,
+                error_kind: None,
+            },
+            Err(e) => Frame::Result {
+                id,
+                ok: false,
+                value: structured_error(&e),
+                error_kind: error_kind(&e),
+                error: Some(format!("{e:#}")),
+            },
+        };
+        write_frame(&mut *self.stream.borrow_mut(), &reply)?;
+        Ok(())
+    }
+
+    fn dispatch(&self, tool: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
+        if crate::instrument::enabled()
+            && let Some(res) =
+                crate::instrument::diag::dispatch(&self.spec.name, tool, args.clone())
+        {
+            return res.map_err(|e| {
+                anyhow::anyhow!("instrumentation diag '{tool}' failed: {}", value_text(&e))
+            });
+        }
+        if let Some(bd) = &self.spec.backend_dispatch
+            && let Some(res) = bd(tool, args.clone())
+        {
+            return res.map_err(|e| backend_error(tool, &e));
+        }
+        crate::reactor::block_on((self.spec.dispatcher.dispatch)(tool, args.into(), ctx))
+            .map(|out| out.0)
+    }
+}
+
+fn value_text(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
 
 /// A failed backend op as the error the reply frame carries: a classified
@@ -465,15 +488,7 @@ fn backend_error(tool: &str, e: &Value) -> anyhow::Error {
     if let Some(oe) = contract::invoke_error_kind(e) {
         return oe.into();
     }
-    let msg = match e {
-        Value::String(s) => s.clone(),
-        other @ (Value::Null
-        | Value::Bool(_)
-        | Value::Number(_)
-        | Value::Array(_)
-        | Value::Object(_)) => other.to_string(),
-    };
-    anyhow::anyhow!("backend '{tool}' failed: {msg}")
+    anyhow::anyhow!("backend '{tool}' failed: {}", value_text(e))
 }
 
 /// The wire `error_kind` of a failed invoke: the [`contract::OrcaError`] kind,
@@ -550,16 +565,10 @@ impl Heartbeat {
             .spawn(move || {
                 loop {
                     std::thread::park_timeout(every);
-                    if st.load(Ordering::SeqCst) {
+                    if st.load(Ordering::SeqCst)
+                        || (b.load(Ordering::SeqCst) && !beat(writer.as_mut(), &lock))
+                    {
                         return;
-                    }
-                    if b.load(Ordering::SeqCst) {
-                        let _guard = lock
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if write_frame(&mut writer, &Frame::heartbeat()).is_err() {
-                            return;
-                        }
                     }
                 }
             })
@@ -573,12 +582,19 @@ impl Heartbeat {
     }
 }
 
+fn beat(mut writer: &mut (dyn Write + Send), lock: &Mutex<()>) -> bool {
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_frame(&mut writer, &Frame::heartbeat()).is_ok()
+}
+
 impl Drop for Heartbeat {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
             t.thread().unpark();
-            _ = t.join();
+            t.join().ok();
         }
     }
 }
@@ -632,7 +648,7 @@ impl CapScope {
 /// `Cap → CapResult` round-trip on the shared socket. `db_op`/`secret_op` reach
 /// it through the thread-local installed by [`with_cap_sink`].
 fn cap_sink<S: Read + Write + 'static>(
-    stream: &Rc<std::cell::RefCell<S>>,
+    stream: &Rc<RefCell<S>>,
     cap_id: &Rc<Cell<u64>>,
     scope: &CapScope,
 ) -> CapSink {
@@ -690,7 +706,7 @@ fn cap_sink<S: Read + Write + 'static>(
                     | Frame::CapResult { .. }
                     | Frame::CapStreamChunk { .. }
                     | Frame::CapStreamEnd { .. },
-                ) => continue,
+                ) => {}
                 Some(other) => return Err(scope.desynced(cap, &other)),
                 None => return Err(format!("capability {cap}: connection closed")),
             }
@@ -703,7 +719,7 @@ fn cap_sink<S: Read + Write + 'static>(
 /// `on_chunk`. Shares the same `cap_id` counter as [`cap_sink`] so streaming and
 /// one-shot capability ids never collide.
 fn cap_stream_sink<S: Read + Write + 'static>(
-    stream: &Rc<std::cell::RefCell<S>>,
+    stream: &Rc<RefCell<S>>,
     cap_id: &Rc<Cell<u64>>,
     scope: &CapScope,
 ) -> CapStreamSink {
@@ -750,7 +766,7 @@ fn cap_stream_sink<S: Read + Write + 'static>(
                         | Frame::CapResult { .. }
                         | Frame::CapStreamChunk { .. }
                         | Frame::CapStreamEnd { .. },
-                    ) => continue,
+                    ) => {}
                     Some(other) => return Err(scope.desynced(cap, &other)),
                     None => return Err(format!("capability {cap}: connection closed")),
                 }
@@ -781,7 +797,6 @@ mod tests {
             Duration::from_millis(20),
         );
         theirs.set_read_timeout(Some(Duration::from_millis(200)))?;
-        thread::sleep(Duration::from_millis(80));
         assert!(read_frame(&mut theirs).is_err(), "idle: no heartbeat");
 
         let busy = hb.busy();
@@ -825,7 +840,10 @@ mod tests {
     /// mirroring how a real plugin routes its `__unit.*` backend ops.
     fn be_dispatch(tool: &str, args: Value) -> Option<std::result::Result<Value, Value>> {
         let op = tool.strip_prefix("test.__be.")?;
-        Some(Ok(json!({ "op": op, "echo": args })))
+        let mut reply = serde_json::Map::new();
+        reply.insert("op".into(), Value::String(op.to_owned()));
+        reply.insert("echo".into(), args);
+        Some(Ok(Value::Object(reply)))
     }
 
     #[test]
@@ -838,7 +856,7 @@ mod tests {
         });
 
         let mut orca = orca_end;
-        let _ = read_frame(&mut orca).unwrap().unwrap(); // Hello
+        drop(read_frame(&mut orca)?.context("peer closed")?);
         write_frame(
             &mut orca,
             &Frame::Welcome {
@@ -857,18 +875,17 @@ mod tests {
                 call_chain: Vec::new(),
             },
         )?;
-        match read_frame(&mut orca)?.context("peer closed")? {
-            Frame::Result { id, ok, value, .. } => {
-                assert_eq!(id, 1);
-                assert!(ok, "backend op should succeed");
-                assert_eq!(value.pointer("/op"), Some(&serde_json::json!("start")));
-                assert_eq!(
-                    value.pointer("/echo/unit"),
-                    Some(&serde_json::json!("vm/100"))
-                );
-            }
-            f => panic!("expected Result, got {f:?}"),
-        }
+        let frame = read_frame(&mut orca)?.context("peer closed")?;
+        let Frame::Result { id, ok, value, .. } = frame else {
+            panic!("expected Result, got {frame:?}");
+        };
+        assert_eq!(id, 1);
+        assert!(ok, "backend op should succeed");
+        assert_eq!(value.pointer("/op"), Some(&serde_json::json!("start")));
+        assert_eq!(
+            value.pointer("/echo/unit"),
+            Some(&serde_json::json!("vm/100"))
+        );
         write_frame(&mut orca, &Frame::Shutdown)?;
         plugin
             .join()
@@ -890,15 +907,17 @@ mod tests {
 
         let mut orca = orca_end;
         // 1. Hello arrives with our declared identity.
-        match read_frame(&mut orca)?.context("peer closed")? {
-            Frame::Hello {
-                plugin, protocol, ..
-            } => {
-                assert_eq!(plugin, "test");
-                assert_eq!(protocol, PROTOCOL_VERSION);
-            }
-            f => panic!("expected Hello, got {f:?}"),
-        }
+        let frame = read_frame(&mut orca)?.context("peer closed")?;
+        let Frame::Hello {
+            plugin: hello_plugin,
+            protocol,
+            ..
+        } = frame
+        else {
+            panic!("expected Hello, got {frame:?}");
+        };
+        assert_eq!(hello_plugin, "test");
+        assert_eq!(protocol, PROTOCOL_VERSION);
         // 2. Welcome.
         write_frame(
             &mut orca,
@@ -918,14 +937,13 @@ mod tests {
                 call_chain: Vec::new(),
             },
         )?;
-        match read_frame(&mut orca)?.context("peer closed")? {
-            Frame::Result { id, ok, error, .. } => {
-                assert_eq!(id, 7);
-                assert!(!ok);
-                assert!(error.is_some());
-            }
-            f => panic!("expected Result, got {f:?}"),
-        }
+        let frame = read_frame(&mut orca)?.context("peer closed")?;
+        let Frame::Result { id, ok, error, .. } = frame else {
+            panic!("expected Result, got {frame:?}");
+        };
+        assert_eq!(id, 7);
+        assert!(!ok);
+        assert!(error.is_some());
         // 4. Shutdown ends the loop cleanly.
         write_frame(&mut orca, &Frame::Shutdown)?;
         plugin
@@ -950,7 +968,7 @@ mod tests {
             serve_on(plugin_end, s)
         });
         let mut orca = orca_end;
-        let _ = read_frame(&mut orca).unwrap().unwrap(); // Hello
+        drop(read_frame(&mut orca)?.context("peer closed")?);
         write_frame(
             &mut orca,
             &Frame::Welcome {
@@ -968,16 +986,15 @@ mod tests {
                 call_chain: Vec::new(),
             },
         )?;
-        match read_frame(&mut orca)?.context("peer closed")? {
-            Frame::Result { id, ok, error, .. } => {
-                assert_eq!(id, 3);
-                assert!(!ok);
-                let msg = error.context("failed result carries an error")?;
-                assert!(msg.contains("backend 'test.__be.stop' failed"), "{msg}");
-                assert!(msg.contains("boom"), "{msg}");
-            }
-            f => panic!("expected Result, got {f:?}"),
-        }
+        let frame = read_frame(&mut orca)?.context("peer closed")?;
+        let Frame::Result { id, ok, error, .. } = frame else {
+            panic!("expected Result, got {frame:?}");
+        };
+        assert_eq!(id, 3);
+        assert!(!ok);
+        let msg = error.context("failed result carries an error")?;
+        assert!(msg.contains("backend 'test.__be.stop' failed"), "{msg}");
+        assert!(msg.contains("boom"), "{msg}");
         write_frame(&mut orca, &Frame::Shutdown)?;
         plugin
             .join()
@@ -1017,7 +1034,7 @@ mod tests {
         let (plugin_end, orca_end) = UnixStream::pair()?;
         let plugin = thread::spawn(move || serve_on(plugin_end, spec()));
         let mut orca = orca_end;
-        let _ = read_frame(&mut orca).unwrap().unwrap(); // Hello
+        drop(read_frame(&mut orca)?.context("peer closed")?);
         write_frame(
             &mut orca,
             &Frame::Welcome {
@@ -1296,10 +1313,11 @@ mod tests {
                 error_kind: None,
             },
         )?;
-        match read_frame(&mut orca)?.context("peer closed")? {
-            Frame::Result { id, ok, .. } => assert!(id == 7 && ok),
-            f => panic!("expected Result, got {f:?}"),
-        }
+        let frame = read_frame(&mut orca)?.context("peer closed")?;
+        let Frame::Result { id, ok, .. } = frame else {
+            panic!("expected Result, got {frame:?}");
+        };
+        assert!(id == 7 && ok);
         write_frame(&mut orca, &Frame::Shutdown)?;
         plugin
             .join()
@@ -1326,7 +1344,7 @@ mod tests {
     #[test]
     fn sink_refuses_after_its_invoke_ended() -> Result<()> {
         let (plugin_end, mut orca) = UnixStream::pair()?;
-        let stream = Rc::new(std::cell::RefCell::new(plugin_end));
+        let stream = Rc::new(RefCell::new(plugin_end));
         let scope = CapScope {
             invoke: 3,
             live: Rc::new(Cell::new(false)),

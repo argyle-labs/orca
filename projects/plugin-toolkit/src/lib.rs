@@ -23,6 +23,7 @@ pub mod plugin;
 pub mod prelude;
 pub mod privileged;
 pub mod process;
+mod process_env;
 pub mod reactor;
 #[cfg(feature = "tools")]
 pub mod remediation;
@@ -285,7 +286,7 @@ pub mod graphql {
                 for (k, v) in headers.into_iter().flatten() {
                     req = req.header(k.clone(), v.clone());
                 }
-                let resp = self.http.send(req).map_err(transport)?;
+                let resp = self.http.send(&req).map_err(transport)?;
                 if !resp.is_success() {
                     return Err(GraphQlErrors::Transport(format!(
                         "HTTP {}: {}",
@@ -437,7 +438,7 @@ mod gateway_reexport_tests {
             .iter()
             .enumerate()
             .map(|(i, &used)| capacity_trend::Sample {
-                ts: i as i64 * 86_400,
+                ts: i64::try_from(i).unwrap() * 86_400,
                 used,
                 total: 100.0,
             })

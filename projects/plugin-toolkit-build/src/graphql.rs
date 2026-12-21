@@ -42,9 +42,7 @@ use graphql_client_codegen::{
 pub fn generate(schemas_dir: impl AsRef<Path>, queries_dir: impl AsRef<Path>) -> Result<()> {
     let schemas_dir = schemas_dir.as_ref();
     let queries_dir = queries_dir.as_ref();
-    let out_dir = std::env::var_os("OUT_DIR")
-        .map(PathBuf::from)
-        .context("OUT_DIR not set — generate must be called from build.rs")?;
+    let out_dir = crate::cargo_out::out_dir("generate")?;
     let combined = render_modules(schemas_dir, queries_dir)?;
     let dest = out_dir.join("modules.rs");
     std::fs::write(&dest, combined).with_context(|| format!("write {}", dest.display()))?;
@@ -52,12 +50,12 @@ pub fn generate(schemas_dir: impl AsRef<Path>, queries_dir: impl AsRef<Path>) ->
 }
 
 pub(crate) fn render_modules(schemas_dir: &Path, queries_dir: &Path) -> Result<String> {
-    println!("cargo:rerun-if-changed={}", schemas_dir.display());
-    println!("cargo:rerun-if-changed={}", queries_dir.display());
+    crate::cargo_out::rerun_if_changed(schemas_dir)?;
+    crate::cargo_out::rerun_if_changed(queries_dir)?;
 
     let query_files = collect_files(queries_dir, "graphql");
     for q in &query_files {
-        println!("cargo:rerun-if-changed={}", q.display());
+        crate::cargo_out::rerun_if_changed(q)?;
     }
 
     let versions = schema_versions(schemas_dir);
@@ -68,11 +66,11 @@ pub(crate) fn render_modules(schemas_dir: &Path, queries_dir: &Path) -> Result<S
     let mut combined = String::new();
     let mut supported: Vec<(String, String)> = Vec::new();
     for (version, schema_path) in &versions {
-        println!("cargo:rerun-if-changed={}", schema_path.display());
+        crate::cargo_out::rerun_if_changed(schema_path)?;
         let module = format!("v{}", version.replace('.', "_"));
         let mut tokens = proc_macro2::TokenStream::new();
         for q in &query_files {
-            tokens.extend(emit(q, schema_path));
+            tokens.extend(emit(q, schema_path)?);
         }
         _ = writeln!(combined, "pub mod {module} {{");
         combined.push_str("pub type BigInt = String;\n");
@@ -134,13 +132,13 @@ fn collect_files(dir: &Path, ext: &str) -> Vec<PathBuf> {
     out
 }
 
-fn emit(query_path: &Path, schema_path: &Path) -> proc_macro2::TokenStream {
+fn emit(query_path: &Path, schema_path: &Path) -> Result<proc_macro2::TokenStream> {
     let mut opts = GraphQLClientCodegenOptions::new(CodegenMode::Cli);
     opts.set_module_visibility(syn::parse_quote!(pub));
     opts.set_response_derives("Debug,Clone".to_owned());
     opts.set_variables_derives("Debug,Clone".to_owned());
     generate_module_token_stream(query_path.to_path_buf(), schema_path, opts)
-        .unwrap_or_else(|e| panic!("codegen {}: {e}", query_path.display()))
+        .map_err(|e| anyhow::anyhow!("codegen {}: {e}", query_path.display()))
 }
 
 /// Redirect the crate-root paths `graphql_client_codegen` emits so they resolve

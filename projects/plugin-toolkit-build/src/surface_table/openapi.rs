@@ -66,7 +66,7 @@ pub fn generate(
     surface: &str,
     opts: &Options,
 ) -> Result<PathBuf> {
-    println!("cargo:rerun-if-changed={}", spec_path.display());
+    crate::cargo_out::rerun_if_changed(spec_path)?;
     let raw = std::fs::read_to_string(spec_path)
         .with_context(|| format!("read {}", spec_path.display()))?;
     let lists = match (&opts.read_allowlist, &opts.gated_gets) {
@@ -78,7 +78,7 @@ pub fn generate(
     };
     let (table, warnings) = build(&raw, surface, opts, lists.as_ref())?;
     for w in warnings {
-        println!("cargo:warning=surface_table[{surface}]: {w}");
+        crate::cargo_out::warning(format_args!("surface_table[{surface}]: {w}"))?;
     }
     super::write(&table, out_dir)
 }
@@ -95,7 +95,7 @@ fn read_list(path: Option<&Path>) -> Result<BTreeSet<String>> {
     let Some(path) = path else {
         return Ok(BTreeSet::new());
     };
-    println!("cargo:rerun-if-changed={}", path.display());
+    crate::cargo_out::rerun_if_changed(path)?;
     let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     Ok(parse_list(&text))
 }
@@ -106,85 +106,15 @@ pub(crate) fn build(
     opts: &Options,
     lists: Option<&GetLists>,
 ) -> Result<(ApiSurface, Vec<String>)> {
-    let mut value = crate::openapi::parse_spec_value(raw, surface)?;
-    let mut markers = MarkerMap::new();
-    markers_from_spec_value(&value, &mut markers)?;
-    if ::openapi::lower_31::is_31(&value) {
-        ::openapi::lower_31::lower_to_30(&mut value)
-            .with_context(|| format!("lower 3.1 -> 3.0 for {surface}"))?
-            .emit_cargo_warnings(surface);
-    }
-    let kinds = response_kinds(&value)?;
-    let lowered = value.clone();
-    let lowered_components = lowered.get("components").unwrap_or(&Value::Null);
-    let mut typed: openapiv3::OpenAPI =
-        serde_json::from_value(value).with_context(|| format!("parse {surface} as openapiv3"))?;
-    ::openapi::normalize::for_progenitor(&mut typed).emit_cargo_warnings(surface);
-    let spec = serde_json::to_value(&typed).context("re-serialize normalized spec")?;
-    let components = spec.get("components").cloned().unwrap_or(Value::Null);
-
+    let prepared = PreparedSpec::parse(raw, surface)?;
+    let CollectedOps {
+        mut ops,
+        seen,
+        unsupported_bodies,
+    } = prepared.collect_ops()?;
+    let components = prepared.components;
+    check_marker_usage(&prepared.markers, &seen, surface)?;
     let mut warnings = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut ops: Vec<(ApiOp, Markers)> = Vec::new();
-    let mut unsupported_bodies = 0usize;
-    let empty = Map::new();
-    let paths = spec
-        .get("paths")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    for (path, item) in paths {
-        for method in METHODS {
-            let Some(op) = item.get(*method) else {
-                continue;
-            };
-            let http = method.to_ascii_uppercase();
-            seen.insert((http.clone(), path.clone()));
-            let output = output_schema(op, &components)?;
-            let op_id = op
-                .get("operationId")
-                .and_then(Value::as_str)
-                .with_context(|| format!("{http} {path}: no operationId"))?;
-            let mk = markers
-                .get(&(http.clone(), path.clone()))
-                .copied()
-                .unwrap_or_default();
-            let tail = progenitor_ident(op_id);
-            let params =
-                op_params(item, op, &components).with_context(|| format!("{http} {path}"))?;
-            let raw_op = lowered
-                .get("paths")
-                .and_then(|p| p.get(path))
-                .and_then(|i| i.get(*method))
-                .unwrap_or(op);
-            let Some((params, body)) = with_body(params, raw_op, lowered_components)
-                .with_context(|| format!("{http} {path}"))?
-            else {
-                unsupported_bodies += 1;
-                continue;
-            };
-            ops.push((
-                ApiOp {
-                    tool: tail.clone(),
-                    method: http.clone(),
-                    path: path.clone(),
-                    params,
-                    body,
-                    output: output.map(|schema| OpOutput { schema }),
-                    response: kinds
-                        .get(&(http.clone(), path.clone()))
-                        .cloned()
-                        .unwrap_or_default(),
-                    policy: {
-                        let (role, data_mutation) = tool_policy(is_write(&http), mk);
-                        super::derived_policy(&tail, is_write(&http), role, data_mutation)
-                    },
-                    internal: mk.no_tool,
-                },
-                mk,
-            ));
-        }
-    }
-    check_marker_usage(&markers, &seen, surface)?;
     if unsupported_bodies > 0 {
         warnings.push(format!(
             "{unsupported_bodies} op(s) with a multipart/binary request body omitted"
@@ -226,6 +156,120 @@ pub(crate) fn build(
     ))
 }
 
+struct PreparedSpec {
+    markers: MarkerMap,
+    kinds: BTreeMap<(String, String), ResponseKind>,
+    lowered: Value,
+    spec: Value,
+    components: Value,
+}
+
+struct CollectedOps {
+    ops: Vec<(ApiOp, Markers)>,
+    seen: BTreeSet<(String, String)>,
+    unsupported_bodies: usize,
+}
+
+impl PreparedSpec {
+    fn parse(raw: &str, surface: &str) -> Result<Self> {
+        let mut value = crate::openapi::parse_spec_value(raw, surface)?;
+        let mut markers = MarkerMap::new();
+        markers_from_spec_value(&value, &mut markers)?;
+        if ::openapi::lower_31::is_31(&value) {
+            ::openapi::lower_31::lower_to_30(&mut value)
+                .with_context(|| format!("lower 3.1 -> 3.0 for {surface}"))?
+                .emit_cargo_warnings(surface);
+        }
+        let kinds = response_kinds(&value)?;
+        let lowered = value.clone();
+        let mut typed: openapiv3::OpenAPI = serde_json::from_value(value)
+            .with_context(|| format!("parse {surface} as openapiv3"))?;
+        ::openapi::normalize::for_progenitor(&mut typed).emit_cargo_warnings(surface);
+        let spec = serde_json::to_value(&typed).context("re-serialize normalized spec")?;
+        let components = spec.get("components").cloned().unwrap_or(Value::Null);
+        Ok(Self {
+            markers,
+            kinds,
+            lowered,
+            spec,
+            components,
+        })
+    }
+
+    fn collect_ops(&self) -> Result<CollectedOps> {
+        let mut collected = CollectedOps {
+            ops: Vec::new(),
+            seen: BTreeSet::new(),
+            unsupported_bodies: 0,
+        };
+        let Some(paths) = self.spec.get("paths").and_then(Value::as_object) else {
+            return Ok(collected);
+        };
+        for (path, item) in paths {
+            for method in METHODS {
+                let Some(op) = item.get(*method) else {
+                    continue;
+                };
+                let http = method.to_ascii_uppercase();
+                collected.seen.insert((http.clone(), path.clone()));
+                match self.api_op(path, method, item, op)? {
+                    Some(entry) => collected.ops.push(entry),
+                    None => collected.unsupported_bodies += 1,
+                }
+            }
+        }
+        Ok(collected)
+    }
+
+    fn api_op(
+        &self,
+        path: &str,
+        method: &str,
+        item: &Value,
+        op: &Value,
+    ) -> Result<Option<(ApiOp, Markers)>> {
+        let http = method.to_ascii_uppercase();
+        let output = output_schema(op, &self.components)?;
+        let op_id = op
+            .get("operationId")
+            .and_then(Value::as_str)
+            .with_context(|| format!("{http} {path}: no operationId"))?;
+        let key = (http.clone(), path.to_owned());
+        let mk = self.markers.get(&key).copied().unwrap_or_default();
+        let tail = progenitor_ident(op_id);
+        let params =
+            op_params(item, op, &self.components).with_context(|| format!("{http} {path}"))?;
+        let raw_op = self
+            .lowered
+            .get("paths")
+            .and_then(|p| p.get(path))
+            .and_then(|i| i.get(method))
+            .unwrap_or(op);
+        let lowered_components = self.lowered.get("components").unwrap_or(&Value::Null);
+        let Some((params, body)) = with_body(params, raw_op, lowered_components)
+            .with_context(|| format!("{http} {path}"))?
+        else {
+            return Ok(None);
+        };
+        let policy =
+            super::derived_policy(&tail, is_write(&http), tool_policy(is_write(&http), mk));
+        Ok(Some((
+            ApiOp {
+                tool: tail,
+                response: self.kinds.get(&key).cloned().unwrap_or_default(),
+                method: http,
+                path: path.to_owned(),
+                params,
+                body,
+                output: output.map(|schema| OpOutput { schema }),
+                policy,
+                internal: mk.no_tool(),
+            },
+            mk,
+        )))
+    }
+}
+
 pub(crate) fn progenitor_ident(input: &str) -> String {
     use heck::ToSnakeCase;
     let out = match input {
@@ -260,7 +304,7 @@ fn classify_gets(
     for (op, mk) in ops.iter_mut().filter(|(op, _)| op.method == "GET") {
         unused.remove(&op.path);
         let allowed = lists.allow.contains(&op.path);
-        if allowed && mk.admin {
+        if allowed && mk.admin() {
             bail!(
                 "GET {} is x-orca-admin in the spec and read-allowlisted",
                 op.path
@@ -370,12 +414,13 @@ fn body_media(content: &Map<String, Value>) -> Option<(&String, &Value)> {
     .or_else(|| pick(&|ct| ct.starts_with("text/")))
 }
 
-#[allow(clippy::type_complexity)]
+type ParamsWithBody = (Vec<Param>, Option<OpBody>);
+
 fn with_body(
     mut params: Vec<Param>,
     op: &Value,
     components: &Value,
-) -> Result<Option<(Vec<Param>, Option<OpBody>)>> {
+) -> Result<Option<ParamsWithBody>> {
     let Some(body) = op.get("requestBody") else {
         return Ok(Some((params, None)));
     };
@@ -690,7 +735,7 @@ mod tests {
         assert!(build(&spec(), "pve", &opts, None).is_err());
     }
 
-    fn one_path(item: Value) -> Result<ApiSurface> {
+    fn one_path(item: &Value) -> Result<ApiSurface> {
         let spec = json!({
             "openapi": "3.0.3",
             "info": {"title": "t", "version": "1"},
@@ -709,7 +754,7 @@ mod tests {
             ],
             "responses": {"204": {"description": "ok"}}
         }});
-        assert!(one_path(item).is_err());
+        assert!(one_path(&item).is_err());
     }
 
     #[test]
@@ -721,7 +766,7 @@ mod tests {
                 "responses": {"204": {"description": "ok"}}
             }})
         };
-        let t = one_path(op(
+        let t = one_path(&op(
             json!({
                 "text/plain": {"schema": {"type": "string"}},
                 "application/json": {"schema": {"type": "object"}}
@@ -732,7 +777,7 @@ mod tests {
         let x = t.find("s.x").unwrap();
         assert_eq!(x.body.as_ref().unwrap().content_type, "application/json");
         assert!(!x.params[0].required);
-        let t = one_path(op(
+        let t = one_path(&op(
             json!({"multipart/form-data": {"schema": {"type": "object"}}}),
             true,
         ))
@@ -742,7 +787,7 @@ mod tests {
 
     #[test]
     fn text_responses_are_kept_as_text() {
-        let t = one_path(json!({"get": {
+        let t = one_path(&json!({"get": {
             "operationId": "x",
             "responses": {"200": {"description": "ok", "content": {"text/plain": {"schema": {"type": "string"}}}}}
         }}))

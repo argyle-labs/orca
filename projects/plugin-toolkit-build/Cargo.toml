@@ -38,7 +38,6 @@ graphql_client_codegen = { workspace = true }
 graphql-parser = { workspace = true }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
-regex = { workspace = true }
 plugin-proto = { workspace = true }
 verb-shape = { workspace = true }
 heck = "0.5"

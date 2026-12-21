@@ -40,6 +40,15 @@ pub struct LxcExecResult {
     pub stderr_b64: String,
     pub stdout_len: usize,
     pub stderr_len: usize,
+    #[serde(flatten)]
+    pub truncation: Truncation,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, crate::serde::Serialize, crate::serde::Deserialize,
+)]
+#[serde(crate = "crate::serde")]
+pub struct Truncation {
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
 }
@@ -60,9 +69,9 @@ pub async fn lxc_exec(vmid: u32, argv: &[&str]) -> anyhow::Result<LxcExecResult>
         let out = out?;
         return helper_result(out.success, out.code, out.stdout.as_bytes(), &out.stderr);
     }
-    match std::env::var(ORCA_BIN_ENV) {
-        Ok(orca_bin) if !orca_bin.is_empty() => via_orca(&orca_bin, &payload).await,
-        _ => via_direct_pct(vmid, argv).await,
+    match crate::process_env::var(ORCA_BIN_ENV).filter(|bin| !bin.is_empty()) {
+        Some(orca_bin) => via_orca(&orca_bin, &payload).await,
+        None => via_direct_pct(vmid, argv).await,
     }
 }
 
@@ -131,8 +140,7 @@ async fn via_direct_pct(vmid: u32, argv: &[&str]) -> anyhow::Result<LxcExecResul
         stderr_b64: utils::encoding::base64_encode(&out.stderr),
         stdout_len: out.stdout.len(),
         stderr_len: out.stderr.len(),
-        stdout_truncated: false,
-        stderr_truncated: false,
+        truncation: Truncation::default(),
     })
 }
 

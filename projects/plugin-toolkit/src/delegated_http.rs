@@ -304,14 +304,15 @@ pub mod reqwest {
         error: Option<String>,
     }
     impl RequestBuilder {
-        pub fn header(mut self, name: impl AsHeaderName, value: HeaderValue) -> Self {
-            self.headers.append_value(name.as_header_name(), value);
+        #[must_use]
+        pub fn header(mut self, name: impl IntoHeaderName, value: HeaderValue) -> Self {
+            self.headers.push(name.into_header_name(), value);
             self
         }
         #[must_use]
         pub fn headers(mut self, map: HeaderMap) -> Self {
-            for (k, v) in map.iter() {
-                self.headers.append_value(k, v.clone());
+            for (k, v) in map {
+                self.headers.push(k, v);
             }
             self
         }
@@ -320,6 +321,7 @@ pub mod reqwest {
             self.timeout = Some(dur);
             self
         }
+        #[must_use]
         pub fn query<T: super::serialize::ToQuery>(mut self, params: &T) -> Self {
             match params.to_query_string() {
                 Ok(q) if !q.is_empty() => {
@@ -331,6 +333,7 @@ pub mod reqwest {
             }
             self
         }
+        #[must_use]
         pub fn json<T: ::serde::Serialize>(mut self, body: &T) -> Self {
             match ::serde_json::to_vec(body) {
                 Ok(b) => {
@@ -341,6 +344,7 @@ pub mod reqwest {
             }
             self
         }
+        #[must_use]
         pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
             self.body = body.into();
             self
@@ -356,6 +360,7 @@ pub mod reqwest {
             self
         }
         /// Set a form-urlencoded body (progenitor's `RequestBuilderExt::form`).
+        #[must_use]
         pub fn form_urlencoded<T: super::serialize::ToQuery>(mut self, form: &T) -> Self {
             match form.to_query_string() {
                 Ok(q) => {
@@ -410,22 +415,22 @@ pub mod reqwest {
 
     /// Header names accepted by [`RequestBuilder::header`] — a `HeaderName` or a
     /// `&str`/`String`, so both generated call shapes compile.
-    pub trait AsHeaderName {
-        fn as_header_name(&self) -> &str;
+    pub trait IntoHeaderName {
+        fn into_header_name(self) -> String;
     }
-    impl AsHeaderName for header::HeaderName {
-        fn as_header_name(&self) -> &str {
-            &self.0
+    impl IntoHeaderName for header::HeaderName {
+        fn into_header_name(self) -> String {
+            self.0
         }
     }
-    impl AsHeaderName for &str {
-        fn as_header_name(&self) -> &str {
+    impl IntoHeaderName for &str {
+        fn into_header_name(self) -> String {
+            self.to_owned()
+        }
+    }
+    impl IntoHeaderName for String {
+        fn into_header_name(self) -> String {
             self
-        }
-    }
-    impl AsHeaderName for String {
-        fn as_header_name(&self) -> &str {
-            self.as_str()
         }
     }
 }
@@ -436,6 +441,13 @@ pub mod header {
     /// Ordered header list — repeats preserved, case-insensitive lookup.
     #[derive(Debug, Clone, Default)]
     pub struct HeaderMap(Vec<(String, HeaderValue)>);
+    impl IntoIterator for HeaderMap {
+        type Item = (String, HeaderValue);
+        type IntoIter = std::vec::IntoIter<(String, HeaderValue)>;
+        fn into_iter(self) -> Self::IntoIter {
+            self.0.into_iter()
+        }
+    }
     impl HeaderMap {
         #[must_use]
         pub const fn new() -> Self {
@@ -446,17 +458,17 @@ pub mod header {
             Self(Vec::with_capacity(n))
         }
         pub fn append(&mut self, name: HeaderName, value: HeaderValue) {
-            self.append_value(&name.0, value);
+            self.push(name.0, value);
         }
         pub fn insert(&mut self, name: HeaderName, value: HeaderValue) {
             self.remove(&name.0);
-            self.append_value(&name.0, value);
+            self.push(name.0, value);
         }
         pub(crate) fn append_str(&mut self, name: &str, value: &str) {
-            self.append_value(name, HeaderValue(value.to_owned(), false));
+            self.push(name.to_owned(), HeaderValue(value.to_owned(), false));
         }
-        pub(crate) fn append_value(&mut self, name: &str, mut value: HeaderValue) {
-            let name = name.to_ascii_lowercase();
+        pub(crate) fn push(&mut self, mut name: String, mut value: HeaderValue) {
+            name.make_ascii_lowercase();
             if is_sensitive_name(&name) {
                 value.1 = true;
             }
@@ -504,10 +516,6 @@ pub mod header {
         pub fn from_static(s: &'static str) -> Self {
             Self(s.to_owned(), false)
         }
-        #[allow(clippy::should_implement_trait)] // mirrors reqwest's inherent `from_str`
-        pub fn from_str(s: &str) -> Result<Self, InvalidHeaderValue> {
-            Ok(Self(s.to_owned(), false))
-        }
         pub fn to_str(&self) -> Result<&str, InvalidHeaderValue> {
             Ok(&self.0)
         }
@@ -517,6 +525,12 @@ pub mod header {
         #[must_use]
         pub const fn is_sensitive(&self) -> bool {
             self.1
+        }
+    }
+    impl std::str::FromStr for HeaderValue {
+        type Err = InvalidHeaderValue;
+        fn from_str(s: &str) -> Result<Self, InvalidHeaderValue> {
+            Ok(Self(s.to_owned(), false))
         }
     }
     impl std::fmt::Debug for HeaderValue {
@@ -880,7 +894,9 @@ pub mod api_client {
         pub fn header(mut self, name: &str, value: impl AsRef<str>) -> AnyResult<Self> {
             let name = HeaderName::from_bytes(name.as_bytes())
                 .with_context(|| format!("invalid HTTP header name: {name:?}"))?;
-            let mut v = HeaderValue::from_str(value.as_ref())
+            let mut v = value
+                .as_ref()
+                .parse::<HeaderValue>()
                 .with_context(|| format!("invalid HTTP header value for {}", name.as_str()))?;
             v.set_sensitive(true);
             self.headers.insert(name, v);
@@ -895,7 +911,7 @@ pub mod api_client {
         pub fn basic(
             self,
             user: impl AsRef<str>,
-            password: ::utils::secret::Secret<String>,
+            password: &::utils::secret::Secret<String>,
         ) -> AnyResult<Self> {
             let user = user.as_ref();
             if user.contains(':') {
@@ -1221,10 +1237,10 @@ mod tests {
         ] {
             map.append(
                 super::header::HeaderName::from_bytes(name.as_bytes())?,
-                super::header::HeaderValue::from_str("hunter2")?,
+                "hunter2".parse::<super::header::HeaderValue>()?,
             );
         }
-        let mut custom = super::header::HeaderValue::from_str("hunter2")?;
+        let mut custom = "hunter2".parse::<super::header::HeaderValue>()?;
         custom.set_sensitive(true);
         map.append(super::header::HeaderName::from_static("x-custom"), custom);
         map.append(
@@ -1276,7 +1292,7 @@ mod tests {
     #[test]
     fn basic_auth_sets_header_and_redacts() -> anyhow::Result<()> {
         let client = super::api_client::ApiClientBuilder::new()
-            .basic("alice", ::utils::secret::Secret::new("s3cret".to_owned()))?
+            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))?
             .build()?;
         assert!(!format!("{client:?}").contains("s3cret"));
         assert!(!format!("{client:?}").contains("YWxpY2U6czNjcmV0"));
@@ -1291,7 +1307,7 @@ mod tests {
     fn basic_rejects_colon_in_user() {
         assert!(
             super::api_client::ApiClientBuilder::new()
-                .basic("al:ice", ::utils::secret::Secret::new("p".to_owned()))
+                .basic("al:ice", &::utils::secret::Secret::new("p".to_owned()))
                 .is_err()
         );
     }
@@ -1300,7 +1316,7 @@ mod tests {
     fn repeated_authorization_yields_one_header() -> anyhow::Result<()> {
         let client = super::api_client::ApiClientBuilder::new()
             .bearer("tok-xyz")?
-            .basic("alice", ::utils::secret::Secret::new("s3cret".to_owned()))?
+            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))?
             .build()?;
         let wire = captured_wire(|| {
             block_on(client.get("http://x/").send()).unwrap();
@@ -1337,7 +1353,7 @@ mod tests {
         ] {
             map.append(
                 super::header::HeaderName::from_bytes(name.as_bytes())?,
-                super::header::HeaderValue::from_str("hunter2")?,
+                "hunter2".parse::<super::header::HeaderValue>()?,
             );
         }
         assert!(map.iter().all(|(_, v)| v.is_sensitive()));
