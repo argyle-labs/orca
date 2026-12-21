@@ -205,7 +205,7 @@ async fn plugin_create(
 // plugin.data.update — modify an existing plugin (enabled, creds, data)
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUpdateArgs {
     #[schemars(description = "Plugin id to modify.")]
@@ -240,6 +240,23 @@ pub struct PluginUpdateArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(skip)]
     pub data_value: Option<sj::Value>,
+}
+
+impl std::fmt::Debug for PluginUpdateArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginUpdateArgs")
+            .field("id", &self.id)
+            .field("enabled", &self.enabled)
+            .field("cred_key", &self.cred_key)
+            .field(
+                "cred_value",
+                &self.cred_value.as_ref().map(|_| "<redacted>"),
+            )
+            .field("cred_sync", &self.cred_sync)
+            .field("data_key", &self.data_key)
+            .field("data_value", &self.data_value)
+            .finish()
+    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]

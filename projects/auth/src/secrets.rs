@@ -69,17 +69,27 @@ pub struct SecretGetArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 pub struct SecretGetReport {
     pub name: String,
     pub backend: String,
     pub value: String,
 }
 
+impl std::fmt::Debug for SecretGetReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretGetReport")
+            .field("name", &self.name)
+            .field("backend", &self.backend)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
 // ── secret write args (shared by create / update / upsert) ─────────────────────
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretWriteArgs {
     pub name: String,
@@ -118,6 +128,19 @@ pub struct SecretWriteArgs {
     pub description: Option<String>,
 }
 
+impl std::fmt::Debug for SecretWriteArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretWriteArgs")
+            .field("name", &self.name)
+            .field("backend", &self.backend)
+            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
+            .field("value_stdin", &self.value_stdin)
+            .field("ref_path", &self.ref_path)
+            .field("description", &self.description)
+            .finish()
+    }
+}
+
 fn default_inline() -> String {
     "inline".into()
 }
@@ -130,7 +153,7 @@ pub struct SecretMutationReport {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretPutArgs {
     pub name: String,
@@ -142,6 +165,16 @@ pub struct SecretPutArgs {
     #[schemars(description = "CLI only: read the value from stdin instead of `--value`.")]
     #[arg(help = "CLI only: read the value from stdin instead of `--value`")]
     pub value_stdin: bool,
+}
+
+impl std::fmt::Debug for SecretPutArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretPutArgs")
+            .field("name", &self.name)
+            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
+            .field("value_stdin", &self.value_stdin)
+            .finish()
+    }
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]

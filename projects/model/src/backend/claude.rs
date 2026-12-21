@@ -11,11 +11,20 @@ use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 use utils::http::{Client, StreamResponse};
 
-#[derive(Debug)]
 pub struct ClaudeBackend {
     client: Client,
     api_key: String,
     model: String,
+}
+
+impl std::fmt::Debug for ClaudeBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeBackend")
+            .field("client", &self.client)
+            .field("api_key", &"<redacted>")
+            .field("model", &self.model)
+            .finish()
+    }
 }
 
 impl ClaudeBackend {

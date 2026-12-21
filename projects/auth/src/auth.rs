@@ -46,7 +46,7 @@ pub struct AuthLogoutOutput {
     pub removed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct AuthLoginArgs {
     #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
@@ -57,6 +57,15 @@ pub struct AuthLoginArgs {
     )]
     #[arg(help = "Required for `provider=\"anthropic\"`. Ignored for OAuth providers.")]
     pub key: Option<String>,
+}
+
+impl std::fmt::Debug for AuthLoginArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthLoginArgs")
+            .field("provider", &self.provider)
+            .field("key", &self.key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -225,7 +234,7 @@ pub struct TokenCreateArgs {
     pub can_mutate: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 pub struct TokenCreateOutput {
     pub id: String,
     pub name: String,
@@ -233,6 +242,16 @@ pub struct TokenCreateOutput {
         description = "Plaintext bearer token — returned exactly once. Store it now; it is unrecoverable from the DB."
     )]
     pub token: String,
+}
+
+impl std::fmt::Debug for TokenCreateOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenCreateOutput")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive::orca_struct(args)]
@@ -425,7 +444,7 @@ async fn auth_token_delete(
 // `server/src/mcp/mod.rs`, which slides on each authenticated call.
 pub const CLI_SESSION_TTL_SECS: i64 = 24 * 60 * 60;
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct LoginArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
@@ -443,6 +462,15 @@ pub struct LoginArgs {
         help = "Password. Omit alongside `username` for the browser flow. When supplied directly, prefer stdin to keep credentials out of shell history."
     )]
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for LoginArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginArgs")
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 #[derive::snake_aliases]

@@ -122,8 +122,13 @@ pub fn provider_named(name: &str) -> Result<Arc<dyn AccountProvider>> {
         .ok_or_else(|| anyhow!("no account provider '{name}' is registered on this host"))
 }
 
-#[derive(Debug)]
 pub struct Scrub(Vec<String>);
+
+impl std::fmt::Debug for Scrub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Scrub").field(&self.0.len()).finish()
+    }
+}
 
 impl Scrub {
     pub fn of<'a>(secrets: impl IntoIterator<Item = &'a Secret<String>>) -> Self {

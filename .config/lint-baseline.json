@@ -9736,6 +9736,11 @@
       "clippy::wildcard_enum_match_arm": {
         "projects/media/src/audit.rs#af63ee4c86020b22": 1,
         "projects/media/src/search_driver.rs#0a24ad61c2562a55": 1
+      },
+      "missing_copy_implementations": {
+        "projects/media/src/search_driver.rs#1c2390a4f21ea3c5": 1,
+        "projects/media/src/search_driver.rs#3192e75312e4cb5f": 1,
+        "projects/media/src/search_driver.rs#9765e3adcffe998c": 1
       }
     },
     "orca-model": {

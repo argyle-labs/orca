@@ -164,7 +164,7 @@ async fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow
 // model.create — install a new model
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCreateArgs {
     #[schemars(
@@ -204,6 +204,19 @@ pub struct ModelCreateArgs {
         help = "API key stored in the encrypted orca DB. Only meaningful for `anthropic`; ignored for local providers and claude-code."
     )]
     pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for ModelCreateArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelCreateArgs")
+            .field("id", &self.id)
+            .field("provider", &self.provider)
+            .field("endpoint", &self.endpoint)
+            .field("model_name", &self.model_name)
+            .field("is_default", &self.is_default)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -251,7 +264,7 @@ async fn model_create(
 // model.update — modify an existing model
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelUpdateArgs {
     pub id: String,
@@ -273,6 +286,21 @@ pub struct ModelUpdateArgs {
     #[schemars(description = "Drop the stored API key.")]
     #[arg(help = "Drop the stored API key")]
     pub clear_api_key: bool,
+}
+
+impl std::fmt::Debug for ModelUpdateArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelUpdateArgs")
+            .field("id", &self.id)
+            .field("provider", &self.provider)
+            .field("endpoint", &self.endpoint)
+            .field("model_name", &self.model_name)
+            .field("is_default", &self.is_default)
+            .field("enabled", &self.enabled)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("clear_api_key", &self.clear_api_key)
+            .finish()
+    }
 }
 
 #[orca_tool(

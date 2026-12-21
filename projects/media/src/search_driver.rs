@@ -42,7 +42,7 @@ fn request_pace(policy: &SearchPolicy) -> std::time::Duration {
 
 /// Per-run request budget: caps how many requests one run issues and paces
 /// consecutive requests. One budget spans every series a run reconciles.
-#[derive(Debug, Clone, PartialEq, Eq, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Budget {
     limit: usize,
     pace: std::time::Duration,
@@ -124,7 +124,7 @@ impl Budget {
 
 /// Persisted pacing state for one requester/provider. Epoch seconds; the caller
 /// stamps `now` and stores this between runs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Copy)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateState {
     /// When the last search burst fired.
     #[serde(default)]

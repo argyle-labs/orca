@@ -832,6 +832,7 @@ pub fn register_from_def(
     )
 }
 
+#[cfg(feature = "in-process")]
 #[derive(Debug, Clone)]
 pub struct StyledBackendDef<'a> {
     pub name: String,

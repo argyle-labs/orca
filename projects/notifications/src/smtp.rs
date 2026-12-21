@@ -18,7 +18,6 @@ use crate::{Backend, BackendError, Event, MessageRef, Severity};
 
 /// Resolved SMTP backend config. Built once at startup from settings; recipients
 /// come from a configured list because the identity directory has no email field.
-#[derive(Debug)]
 pub struct SmtpBackend {
     host: String,
     port: u16,
@@ -28,6 +27,21 @@ pub struct SmtpBackend {
     password: Option<String>,
     starttls: bool,
     min_severity: Severity,
+}
+
+impl std::fmt::Debug for SmtpBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpBackend")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("from", &self.from)
+            .field("recipients", &self.recipients)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("starttls", &self.starttls)
+            .field("min_severity", &self.min_severity)
+            .finish()
+    }
 }
 
 #[orca_async]

@@ -1377,8 +1377,14 @@ mod tests {
     fn an_origin_owned_merge_outside_a_peer_scope_is_refused() {
         let c = origin_table();
         let n = merge_table_origin_owned(
-&c,
-TableShape { table: "o", columns: OCOLS, pk: "id", lww: "updated_at", peer_writable: &["origin", "url", "label"] },
+            &c,
+            TableShape {
+                table: "o",
+                columns: OCOLS,
+                pk: "id",
+                lww: "updated_at",
+                peer_writable: &["origin", "url", "label"],
+            },
             &OWNED,
             url_is_https,
             ::serde_json::json!([{"id":"b","origin":"sys-a","url":"https://new","label":"x","updated_at":2}]),
