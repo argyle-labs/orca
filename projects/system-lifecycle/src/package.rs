@@ -152,6 +152,7 @@ fn system_build(args: PackageBuildArgs, _ctx: &ToolCtx) -> Result<PackageBuildOu
         PackageFormat::Pkgbuild => {
             build_pkgbuild(utils::build_info::version(), &arch, &args.out_dir)?;
         }
+        #[cfg(target_os = "macos")]
         PackageFormat::Pkg => build_pkg(
             &binary,
             utils::build_info::version(),
@@ -162,6 +163,8 @@ fn system_build(args: PackageBuildArgs, _ctx: &ToolCtx) -> Result<PackageBuildOu
             },
             &args.out_dir,
         )?,
+        #[cfg(not(target_os = "macos"))]
+        PackageFormat::Pkg => pkg_unsupported()?,
         PackageFormat::Homebrew => {
             build_homebrew(&binary, utils::build_info::version(), &args.out_dir)?;
         }
@@ -577,6 +580,7 @@ fn build_pkgbuild(version: &str, arch: &str, out_dir: &Path) -> Result<()> {
 
 // ── .pkg (macOS Installer) ────────────────────────────────────────────────────
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, Default)]
 struct PkgSigning<'a> {
     codesign_identity: Option<&'a str>,
@@ -739,13 +743,7 @@ fn build_pkg(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn build_pkg(
-    _binary: &Path,
-    _version: &str,
-    _arch: &str,
-    _signing: PkgSigning<'_>,
-    _out_dir: &Path,
-) -> Result<()> {
+fn pkg_unsupported() -> Result<()> {
     anyhow::bail!("--format pkg is macOS-only — use deb/rpm/apk/pkgbuild on Linux")
 }
 
@@ -1871,10 +1869,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn build_pkg_is_rejected_off_macos() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = fake_binary(dir.path());
-        let err =
-            build_pkg(&bin, "0.0.9", "x86_64", PkgSigning::default(), dir.path()).unwrap_err();
+        let err = pkg_unsupported().unwrap_err();
         assert!(err.to_string().contains("macOS-only"), "{err}");
     }
 
@@ -2061,16 +2056,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope");
         assert!(build_plg(&missing, "0.0.4", "x86_64", PlgUrls::default(), dir.path()).is_err());
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn build_pkg_is_macos_only_on_other_platforms() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = fake_binary(dir.path());
-        let err =
-            build_pkg(&bin, "0.0.4", "x86_64", PkgSigning::default(), dir.path()).unwrap_err();
-        assert!(err.to_string().contains("macOS-only"));
     }
 
     // ── deb control: full metadata + copied binary is executable ──────

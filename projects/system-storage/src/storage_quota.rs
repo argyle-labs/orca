@@ -1129,7 +1129,13 @@ mod fd_remove {
 
     type EvictStep = Result<(), (EvictionOutcome, String)>;
 
+    #[cfg(target_vendor = "apple")]
     fn id(st: &Stat, birth: u128) -> FileId {
+        (device(st), st.st_ino, kind(st), birth)
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    const fn id(st: &Stat, birth: u128) -> FileId {
         (device(st), st.st_ino, kind(st), birth)
     }
 

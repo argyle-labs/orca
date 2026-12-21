@@ -886,8 +886,7 @@ fn add_to_groups(user: &str) {
         let exists = utils::command::new("getent")
             .args(["group", grp])
             .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+            .is_ok_and(|o| o.status.success());
         if !exists {
             continue;
         }
@@ -896,14 +895,12 @@ fn add_to_groups(user: &str) {
             utils::command::new("usermod")
                 .args(["-aG", grp, user])
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         } else if utils::path::which("addgroup").is_some() {
             utils::command::new("addgroup")
                 .args([user, grp])
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         } else {
             false
         };
@@ -924,23 +921,20 @@ fn ensure_service_group(user: &str) {
     let group_exists = utils::command::new("getent")
         .args(["group", user])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+        .is_ok_and(|o| o.status.success());
 
     if !group_exists {
         let made = if utils::path::which("groupadd").is_some() {
             utils::command::new("groupadd")
                 .args(["-r", user])
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         } else if utils::path::which("addgroup").is_some() {
             // BusyBox addgroup: `-S` creates a system group.
             utils::command::new("addgroup")
                 .args(["-S", user])
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         } else {
             false
         };
@@ -956,15 +950,13 @@ fn ensure_service_group(user: &str) {
         utils::command::new("usermod")
             .args(["-aG", user, user])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .is_ok_and(|s| s.success())
     } else if utils::path::which("addgroup").is_some() {
         // BusyBox 2-arg form: `addgroup USER GROUP`.
         utils::command::new("addgroup")
             .args([user, user])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .is_ok_and(|s| s.success())
     } else {
         false
     };
@@ -983,8 +975,7 @@ fn enable_linger(user: &str) {
     let ok = utils::command::new("loginctl")
         .args(["enable-linger", user])
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .is_ok_and(|s| s.success());
     if ok {
         crate::console::say!("{} enabled linger for '{user}'", "✓".green());
     } else {
