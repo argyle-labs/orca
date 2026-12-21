@@ -243,6 +243,7 @@ impl std::fmt::Display for ProbeError {
     }
 }
 
+#[derive(Debug)]
 pub struct EndpointProbe {
     pub backend: String,
     pub url: String,

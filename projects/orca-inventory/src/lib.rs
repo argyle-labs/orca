@@ -30,12 +30,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 // ── Output shapes ───────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct MeshTopologyOutput {
     pub clusters: Vec<InventoryCluster>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct InventoryCluster {
     #[schemars(description = "`None` = ungrouped bucket (rendered last).")]
     pub name: Option<String>,
@@ -44,13 +44,13 @@ pub struct InventoryCluster {
     pub roots: Vec<InventoryNode>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct InventoryNode {
     pub source: NodeSource,
     pub children: Vec<Self>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(tag = "nodeType", rename_all = "snake_case")]
 #[schemars(
     description = "A node's identity. Either an orca **peer** (runs the daemon, has a full `system` snapshot) or a **claim** — a non-peer entity (guest VM/LXC, container, compose stack) that a host reports running but which does not itself run orca. Claim nodes are synthesized from `system.claims[]`."
@@ -61,7 +61,7 @@ pub enum NodeSource {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`]."
@@ -135,7 +135,7 @@ pub struct ClaimNode {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "A single control pathway to a synthesized entity: the provider (and which instance of it) through which the entity can be observed and acted on."
@@ -177,7 +177,7 @@ impl InventoryNode {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[schemars(
     description = "Cluster header summary. Online/total counts derived from `contract::ClusterRoster::list_clusters()`."
 )]
@@ -194,6 +194,7 @@ pub struct ClusterSummary {
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[orca(description = "`system.topology` takes no args — it aggregates the whole fleet.")]
+#[derive(Debug, Clone, Copy)]
 pub struct SystemTopologyArgs {}
 
 // ── Tool ────────────────────────────────────────────────────────────────────
@@ -1408,16 +1409,28 @@ mod tests {
         assert_eq!(root_a.children[0].id(), "claim:proxmox:local:lxc:110");
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[derive(Clone, Copy)]
+    struct ContainerClaim<'a> {
+        native_id: &'a str,
+        name: &'a str,
+        provider: &'a str,
+        instance: &'a str,
+        uuid: &'a str,
+        service_identity: Option<&'a str>,
+    }
+
     fn with_container_claim(
         mut i: MeshInstance,
-        native_id: &str,
-        name: &str,
-        provider: &str,
-        instance: &str,
-        uuid: &str,
-        service_identity: Option<&str>,
+        container_claim: ContainerClaim<'_>,
     ) -> MeshInstance {
+        let ContainerClaim {
+            native_id,
+            name,
+            provider,
+            instance,
+            uuid,
+            service_identity,
+        } = container_claim;
         let sys = i.system.as_mut().unwrap();
         sys.claims.get_or_insert_default().push(TopologyClaim {
             kind: "container".into(),
@@ -1440,21 +1453,25 @@ mod tests {
         let shared_uuid = "0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee";
         let host = with_container_claim(
             inst("host", "local", "host"),
-            "abc123",
-            "jellyfin",
-            "docker",
-            "local",
-            shared_uuid,
-            None,
+            ContainerClaim {
+                native_id: "abc123",
+                name: "jellyfin",
+                provider: "docker",
+                instance: "local",
+                uuid: shared_uuid,
+                service_identity: None,
+            },
         );
         let host = with_container_claim(
             host,
-            "abc123",
-            "jellyfin",
-            "dockge",
-            "instance1",
-            shared_uuid,
-            None,
+            ContainerClaim {
+                native_id: "abc123",
+                name: "jellyfin",
+                provider: "dockge",
+                instance: "instance1",
+                uuid: shared_uuid,
+                service_identity: None,
+            },
         );
         let claims = synthesize_claim_nodes(&[host], &[]);
         let kids = claims.get("host").expect("host has claims");
@@ -1479,21 +1496,25 @@ mod tests {
         let sid = "host1\u{1f}/opt/stacks/arr";
         let host = with_container_claim(
             inst("host", "local", "host"),
-            "aaa",
-            "sonarr",
-            "docker",
-            "local",
-            "0190aaaa-bbbb-7ccc-8ddd-000000000a01",
-            Some(sid),
+            ContainerClaim {
+                native_id: "aaa",
+                name: "sonarr",
+                provider: "docker",
+                instance: "local",
+                uuid: "0190aaaa-bbbb-7ccc-8ddd-000000000a01",
+                service_identity: Some(sid),
+            },
         );
         let host = with_container_claim(
             host,
-            "bbb",
-            "radarr",
-            "docker",
-            "local",
-            "0190aaaa-bbbb-7ccc-8ddd-000000000a02",
-            Some(sid),
+            ContainerClaim {
+                native_id: "bbb",
+                name: "radarr",
+                provider: "docker",
+                instance: "local",
+                uuid: "0190aaaa-bbbb-7ccc-8ddd-000000000a02",
+                service_identity: Some(sid),
+            },
         );
         let claims = synthesize_claim_nodes(&[host], &[]);
         let kids = claims.get("host").expect("host has claims");
@@ -1514,12 +1535,14 @@ mod tests {
     fn container_without_service_identity_stays_a_leaf() {
         let host = with_container_claim(
             inst("host", "local", "host"),
-            "solo",
-            "adguard",
-            "docker",
-            "local",
-            "0190aaaa-bbbb-7ccc-8ddd-000000000b01",
-            None,
+            ContainerClaim {
+                native_id: "solo",
+                name: "adguard",
+                provider: "docker",
+                instance: "local",
+                uuid: "0190aaaa-bbbb-7ccc-8ddd-000000000b01",
+                service_identity: None,
+            },
         );
         let claims = synthesize_claim_nodes(&[host], &[]);
         let kids = claims.get("host").expect("host has claims");

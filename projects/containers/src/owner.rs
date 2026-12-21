@@ -139,7 +139,6 @@ async fn page_on(
     // Ask for every container, not just running ones: a stopped container is
     // still owned by its host, and `container.detail --view logs` on a stopped
     // one is a common thing to want.
-    #[allow(clippy::disallowed_types)]
     let args = serde_json::json!({
         "all": true,
         "limit": contract::paging::MAX_LIMIT,
@@ -162,7 +161,6 @@ async fn page_on(
             format!("did not answer within {OWNER_SEARCH_TIMEOUT_SECS}s"),
         )
     })??;
-    #[allow(clippy::disallowed_types)]
     Ok(serde_json::from_value(value)?)
 }
 

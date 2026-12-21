@@ -74,6 +74,7 @@ async fn ensure_provider_serves(provider: &str, kind: AccountKind) -> Result<()>
 #[derive::snake_aliases]
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct AccountListArgs {
     #[arg(long)]
     pub unit_id: Option<Id>,
@@ -88,7 +89,7 @@ pub struct AccountListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountListOutput {
     pub accounts: Vec<Account>,
@@ -98,12 +99,12 @@ pub struct AccountListOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AccountIdArgs {
     pub id: Id,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AccountRotateArgs {
     pub id: Id,
     #[arg(skip)]
@@ -116,7 +117,7 @@ const fn neutralize_rotate(args: &mut AccountRotateArgs) {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountCreateArgs {
     #[arg(long)]
@@ -141,7 +142,7 @@ pub struct AccountCreateArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountUpdateArgs {
     pub id: Id,
@@ -157,7 +158,7 @@ pub struct AccountUpdateArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountDeleteOutput {
     pub deleted: bool,
@@ -166,7 +167,7 @@ pub struct AccountDeleteOutput {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountHolderArgs {
     #[arg(long)]
@@ -180,24 +181,24 @@ pub struct AccountHolderArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountHolderListArgs {
     #[arg(long)]
     pub account_id: Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AccountHolderListOutput {
     pub holders: Vec<AccountHolder>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct AccountHolderDeleteOutput {
     pub deleted: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AccountRotationListOutput {
     pub rotations: Vec<Rotation>,
 }

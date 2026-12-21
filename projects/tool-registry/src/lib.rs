@@ -14,6 +14,7 @@ pub use erased::{invalid_message, test_ctx};
 
 use contract::roles::satisfies;
 
+#[derive(Debug, Clone, Copy)]
 pub struct ToolRegistration {
     pub name: &'static str,
     pub make_erased: fn() -> Box<dyn ErasedTool>,

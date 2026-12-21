@@ -241,6 +241,7 @@ struct FileLayout {
 /// JSON-file store at `<root>/wedge_state.json`. Atomic writes via
 /// tmpfile + rename, identical pattern to
 /// [`crate::breaker::FileStore`].
+#[derive(Debug)]
 pub struct FileStore {
     path: PathBuf,
     inner: Mutex<HashMap<RecordKey, WedgeRecord>>,
@@ -396,6 +397,7 @@ impl WedgeStore for FileStore {
 
 /// Thread-safe in-memory store. Used in tests and as a fallback when
 /// no on-disk state dir resolves.
+#[derive(Debug)]
 pub struct MemoryStore {
     inner: Mutex<HashMap<RecordKey, WedgeRecord>>,
 }

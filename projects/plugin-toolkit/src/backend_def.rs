@@ -6,7 +6,6 @@
 //! `service_identity` backends by walking its contract declarations and
 //! assembling a `BackendDef` — these builders do exactly that, so they are gated
 //! on `tools` alone and link neither tokio nor any transport.
-#![allow(clippy::disallowed_types)]
 
 use serde_json as sj;
 

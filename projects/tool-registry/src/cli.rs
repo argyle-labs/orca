@@ -43,6 +43,7 @@ pub type CliRunFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
 pub type CliBuildFn = fn() -> Command;
 
+#[derive(Debug, Clone, Copy)]
 pub struct CliOp {
     pub domain: &'static str,
     pub verb: &'static str,
@@ -62,7 +63,6 @@ pub async fn exec_remote<T: OrcaToolDef>(
     if dry_run {
         T::neutralize_for_dry_run(&mut args);
     }
-    #[allow(clippy::disallowed_types)]
     let mut args_value =
         serde_json::to_value(&args).map_err(|e| anyhow::anyhow!("serialize args: {e}"))?;
     if let Some(obj) = args_value.as_object_mut() {
@@ -89,7 +89,6 @@ pub async fn exec_remote<T: OrcaToolDef>(
             outgoing.correlation_id,
         )
         .await?;
-    #[allow(clippy::disallowed_types)]
     let out: T::Output = serde_json::from_value(result)
         .map_err(|e| anyhow::anyhow!("decode {} output from peer {peer}: {e}", T::NAME))?;
     Ok(out)
@@ -108,11 +107,9 @@ pub async fn exec_gated<T: OrcaToolDef>(
     if dry_run && peer.is_some() {
         T::neutralize_for_dry_run(&mut args);
     }
-    #[allow(clippy::disallowed_types)]
     let mut body =
         serde_json::to_value(&args).map_err(|e| anyhow::anyhow!("serialize args: {e}"))?;
     if dry_run && let Some(obj) = body.as_object_mut() {
-        #[allow(clippy::disallowed_types)]
         obj.insert(
             contract::plan::DRY_RUN_FIELD.to_owned(),
             serde_json::Value::Bool(true),
@@ -123,7 +120,6 @@ pub async fn exec_gated<T: OrcaToolDef>(
             && T::EXECUTE_GATED
             && let Some(obj) = body.as_object_mut()
         {
-            #[allow(clippy::disallowed_types)]
             obj.insert(
                 contract::plan::EXECUTE_FIELD.to_owned(),
                 serde_json::Value::Bool(true),

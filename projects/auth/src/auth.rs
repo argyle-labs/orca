@@ -12,7 +12,7 @@ const ANTHROPIC_KEY: &str = "anthropic_api_key";
 
 // ── Shared rows ─────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct AuthProviderStatus {
     #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
@@ -25,22 +25,22 @@ pub struct AuthProviderStatus {
     pub identity: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct AuthStatusReport {
     pub providers: Vec<AuthProviderStatus>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct AuthStatusArgs {}
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AuthLogoutArgs {
     #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AuthLogoutOutput {
     pub provider: String,
     pub removed: bool,
@@ -59,7 +59,16 @@ pub struct AuthLoginArgs {
     pub key: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+impl std::fmt::Debug for AuthLoginArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthLoginArgs")
+            .field("provider", &self.provider)
+            .field("key", &self.key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AuthLoginOutput {
     pub provider: String,
     pub stored: bool,
@@ -180,7 +189,7 @@ async fn auth_session_create(
 // ── API tokens (REST/MCP bearer auth, local-host scope) ─────────────────────
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiTokenSummary {
     pub id: String,
@@ -198,7 +207,7 @@ pub struct ApiTokenSummary {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenCreateArgs {
     #[schemars(
@@ -235,8 +244,19 @@ pub struct TokenCreateOutput {
     pub token: String,
 }
 
+impl std::fmt::Debug for TokenCreateOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenCreateOutput")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct TokenListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -249,7 +269,7 @@ pub struct TokenListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenListOutput {
     pub tokens: Vec<ApiTokenSummary>,
@@ -261,12 +281,12 @@ pub struct TokenListOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct TokenRevokeArgs {
     pub id: utils::id::Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct TokenRevokeOutput {
     pub revoked: bool,
 }
@@ -319,7 +339,7 @@ fn check_role_within_caller(requested: &str, caller_role: &str) -> anyhow::Resul
     data_mutation = false,
     description = "[MUTATES STATE] Mint a new REST/MCP bearer token on THIS host. Plaintext is returned exactly once and cannot be recovered from the DB. Token only authenticates calls to this host's `:12000` — not to other peers."
 )]
-async fn auth_token_create(
+fn auth_token_create(
     args: TokenCreateArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TokenCreateOutput> {
@@ -343,14 +363,16 @@ async fn auth_token_create(
     let conn = db::open_default()?;
     crate::api_tokens::insert(
         &conn,
-        &id,
-        &args.name,
-        &token_hash,
-        &args.role,
-        &now,
-        expires_at.as_deref(),
-        caller_user_id.as_deref(),
-        args.can_mutate,
+        &crate::api_tokens::NewApiToken {
+            id: &id,
+            name: &args.name,
+            token_hash: &token_hash,
+            role: &args.role,
+            created_at: &now,
+            expires_at: expires_at.as_deref(),
+            user_id: caller_user_id.as_deref(),
+            can_mutate: args.can_mutate,
+        },
     )?;
     Ok(TokenCreateOutput {
         id,
@@ -440,6 +462,15 @@ pub struct LoginArgs {
         help = "Password. Omit alongside `username` for the browser flow. When supplied directly, prefer stdin to keep credentials out of shell history."
     )]
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for LoginArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginArgs")
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 #[derive::snake_aliases]
@@ -675,10 +706,10 @@ async fn browser_login_flow() -> anyhow::Result<()> {
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct LogoutArgs {}
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone, Copy)]
 pub struct LogoutOutput {
     pub revoked: bool,
 }

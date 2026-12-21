@@ -108,7 +108,7 @@ pub enum BreakerStatus {
 // Persisted snake_case in `breaker_state.json` so a v0.2.1-rc.11 daemon can
 // still decode the file after a downgrade.
 #[derive::camel_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -137,7 +137,7 @@ pub enum HoldReason {
 /// Closed enum. C4 changes `Hold` to carry the trip reason so the call
 /// site can stamp the same reason into the persisted record without
 /// re-classifying.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakerDecision {
     Proceed,
     Hold {
@@ -218,6 +218,7 @@ pub enum BreakerError {
 
 /// JSON-file store at `<root>/breaker_state.json`. Writes go to a sibling
 /// `.tmp` file and rename atomically.
+#[derive(Debug)]
 pub struct FileStore {
     path: PathBuf,
     inner: Mutex<HashMap<RecordKey, BreakerRecord>>,
@@ -386,6 +387,7 @@ impl BreakerStore for FileStore {
 
 /// Thread-safe in-memory store. Used in tests and as a safe default
 /// when no on-disk state dir is resolvable.
+#[derive(Debug)]
 pub struct MemoryStore {
     inner: Mutex<HashMap<RecordKey, BreakerRecord>>,
 }
@@ -492,7 +494,7 @@ pub fn arm(req: ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
     // reconciler's job is to no-op until unhold clears us. The hold is
     // sticky on purpose.
     if record.status == BreakerStatus::Held
-        && let Some(reason) = record.held_reason.clone()
+        && let Some(reason) = record.held_reason
     {
         // Keep `last_observed_state` fresh even on the Held short-circuit
         // so that after `unhold()` clears, the next tick's prev-state
@@ -533,7 +535,7 @@ pub fn arm(req: ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
     // Classify against the updated record.
     let decision = if let Some(reason) = classify(&record, container, observation, req.now) {
         record.status = BreakerStatus::Held;
-        record.held_reason = Some(reason.clone());
+        record.held_reason = Some(reason);
         record.held_since = Some(req.now);
         BreakerDecision::Hold {
             reason,
@@ -874,7 +876,7 @@ mod tests {
             within_secs: 5,
             exit_code: 1,
         };
-        let v = serde_json::to_value(&fast).unwrap();
+        let v = serde_json::to_value(fast).unwrap();
         assert_eq!(
             v,
             serde_json::json!({"kind":"fast_reexit_after_orca_start","within_secs":5,"exit_code":1})
@@ -889,7 +891,7 @@ mod tests {
             r#"{"kind":"lxc_flapping_in5_min","transitions":4,"windowStart":"2026-10-03T00:00:00Z"}"#,
         )
         .unwrap();
-        let v = serde_json::to_value(&storm).unwrap();
+        let v = serde_json::to_value(storm).unwrap();
         assert!(v.get("window_start").is_some(), "{v}");
         assert!(v.get("windowStart").is_none(), "{v}");
         assert_eq!(serde_json::from_value::<HoldReason>(v).unwrap(), storm);

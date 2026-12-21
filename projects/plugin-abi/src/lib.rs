@@ -575,7 +575,7 @@ pub enum WsChunk {
 }
 
 /// Wait for the next inbound message — the payload of the `ws.recv` capability.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Copy)]
 pub struct WsRecv {
     pub session: u64,
     /// Give up (error, session kept) after this many milliseconds. `None` =
@@ -603,7 +603,7 @@ pub struct WsSend {
 
 /// Close a session — the payload of the `ws.close` capability. `code` defaults
 /// to 1000 (normal closure).
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Copy)]
 pub struct WsClose {
     pub session: u64,
     #[serde(deserialize_with = "present")]

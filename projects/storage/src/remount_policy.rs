@@ -84,7 +84,7 @@ const fn default_confirm_ticks() -> u32 {
 // Persisted snake_case in the mesh-replicated `mounts.remount_policy` column so
 // v0.2.1-rc.11 hosts decode it instead of defaulting and re-writing it (LWW).
 #[derive::camel_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
 #[serde(rename_all = "snake_case")]
 #[schemars(description = "Fail-over / fail-back policy between a mount's ordered sources.")]
 pub struct Failover {
@@ -138,7 +138,7 @@ const fn default_settle_secs() -> u32 {
 
 // Persisted snake_case alongside [`Failover`]; see there.
 #[derive::camel_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
     description = "Drain policy — how a source is released from every client before a coordinated operation (a source reboot) that will take it offline."
@@ -167,7 +167,7 @@ impl Default for Drain {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", default)]
 #[schemars(
     description = "The typed per-mount remount policy — the whole engine's behaviour axis in one serde object, replacing the opaque `remount_policy` string."
@@ -278,10 +278,10 @@ mod tests {
     #[test]
     fn failover_and_drain_serialize_snake_case_standalone() {
         let p = non_default_policy();
-        let f = serde_json::to_value(&p.failover).unwrap();
+        let f = serde_json::to_value(p.failover).unwrap();
         assert_eq!(f["return_to_primary"], false);
         assert_eq!(f["confirm_ticks"], 7);
-        let d = serde_json::to_value(&p.drain).unwrap();
+        let d = serde_json::to_value(p.drain).unwrap();
         assert_eq!(d["settle_secs"], 42);
     }
 

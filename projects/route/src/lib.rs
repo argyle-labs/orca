@@ -15,7 +15,6 @@
 //! is what a caller reads to know what is active before calling. [`register`] of
 //! a kind that NO realizer handles is a hard [`RouteError::Unavailable`], never a
 //! silent success: an absent capability refuses the call rather than pretending.
-#![allow(clippy::disallowed_types)]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
@@ -242,22 +241,18 @@ pub async fn withdraw(route: &Route) -> Result<Vec<RealizeOutcome>, RouteError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use tokio::sync::Mutex;
 
     // The registry is process-global; serialize the tests that mutate it and
     // start each from a clean slate so parallel runs don't cross-contaminate.
-    static LOCK: Mutex<()> = Mutex::new(());
+    static LOCK: Mutex<()> = Mutex::const_new(());
 
-    struct Guard<'a>(#[allow(dead_code)] std::sync::MutexGuard<'a, ()>);
-
-    fn isolate() -> Guard<'static> {
-        let g = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    async fn isolate() -> tokio::sync::MutexGuard<'static, ()> {
+        let g = LOCK.lock().await;
         for r in realizers() {
             deregister_realizer(r.provider());
         }
-        Guard(g)
+        g
     }
 
     /// A test realizer that handles the given kinds and records or fails calls.
@@ -311,7 +306,7 @@ mod tests {
 
     #[tokio::test]
     async fn register_fans_out_to_every_handler() {
-        let _g = isolate();
+        let _g = isolate().await;
         register_realizer(MockRealizer::arc("caddy-a", &["fqdn"], false));
         register_realizer(MockRealizer::arc("adguard-a", &["fqdn"], false));
         let out = register(&fqdn("x.example.com"), &RealizeTarget::default())
@@ -328,7 +323,7 @@ mod tests {
 
     #[tokio::test]
     async fn unavailable_capability_is_a_refusal_not_a_silent_success() {
-        let _g = isolate();
+        let _g = isolate().await;
         // No realizer handles `lan_v4` here → register must ERROR, not return an
         // empty successful fan-out.
         register_realizer(MockRealizer::arc("caddy-b", &["fqdn"], false));
@@ -344,7 +339,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_provider_failure_is_reported_not_fatal() {
-        let _g = isolate();
+        let _g = isolate().await;
         register_realizer(MockRealizer::arc("caddy-c", &["fqdn"], false));
         register_realizer(MockRealizer::arc("adguard-c", &["fqdn"], true));
         let out = register(&fqdn("y.example.com"), &RealizeTarget::default())
@@ -361,7 +356,7 @@ mod tests {
 
     #[tokio::test]
     async fn capabilities_report_active_kinds_and_providers() {
-        let _g = isolate();
+        let _g = isolate().await;
         register_realizer(MockRealizer::arc("caddy-d", &["fqdn"], false));
         register_realizer(MockRealizer::arc("opnsense-d", &["fqdn", "lan_v4"], false));
         let caps = capabilities();

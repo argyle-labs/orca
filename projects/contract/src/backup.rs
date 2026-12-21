@@ -118,7 +118,7 @@ impl BackupSchedule {
 /// One gibibyte, the default [`Retention::max_total_bytes`] cap.
 pub const ONE_GIB: u64 = 1_073_741_824;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Copy)]
 #[schemars(
     description = "How many backups to keep, mirroring the PBS / vzdump `prune-backups` model plus a total-size cap. Every field is independent; `None` means \"unbounded on this axis\". The count axes keep the newest that satisfy each; `max_total_bytes` then prunes oldest-first until the collection fits. At least one bound should be set or backups grow forever."
 )]

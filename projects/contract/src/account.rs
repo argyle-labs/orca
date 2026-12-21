@@ -35,7 +35,7 @@ pub struct AccountDecl {
     pub capabilities: Vec<KindCapabilities>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq, Copy)]
 pub struct KindCapabilities {
     pub kind: AccountKind,
     #[serde(default)]
@@ -70,7 +70,7 @@ impl SecretCharset {
             Self::UrlSafe => (b'A'..=b'Z')
                 .chain(b'a'..=b'z')
                 .chain(b'0'..=b'9')
-                .chain([b'-', b'_'])
+                .chain(*b"-_")
                 .collect(),
             Self::Hex => (b'0'..=b'9').chain(b'a'..=b'f').collect(),
             Self::Printable => (b'!'..=b'~').collect(),
@@ -102,7 +102,7 @@ impl AccountDecl {
             .iter()
             .filter(|_| kind != AccountKind::Unknown)
             .find(|c| c.kind == kind)
-            .cloned()
+            .copied()
             .unwrap_or_else(|| KindCapabilities::none(kind))
     }
 

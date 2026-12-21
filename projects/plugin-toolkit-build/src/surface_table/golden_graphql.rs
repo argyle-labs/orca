@@ -60,7 +60,7 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
         .collect();
     for (tool, old) in &existing {
         let Some(op) = table.find(tool) else { continue };
-        let mut expected = old.policy.clone();
+        let mut expected = old.policy;
         expected.execute_gated |= table.is_write(op);
         if expected != op.policy {
             problems.push(format!(

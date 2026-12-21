@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// A background agent job that runs independently of the foreground session.
+#[derive(Debug)]
 pub struct BackgroundJob {
     pub id: usize,
     pub prompt: String,
@@ -47,6 +48,7 @@ impl BackgroundJob {
 const MAX_RETAINED_FINISHED: usize = 32;
 
 /// Manages background jobs for a session.
+#[derive(Debug)]
 pub struct JobManager {
     jobs: Vec<BackgroundJob>,
     next_id: usize,

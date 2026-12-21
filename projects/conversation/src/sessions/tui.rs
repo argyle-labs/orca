@@ -23,6 +23,7 @@ const MAX_LINES: usize = 10_000;
 /// Cap on retained input history entries.
 const MAX_HISTORY: usize = 1_000;
 
+#[derive(Debug)]
 pub struct TuiApp {
     /// Completed output lines.
     lines: Vec<String>,
@@ -270,6 +271,7 @@ impl TuiApp {
     }
 }
 
+#[derive(Debug)]
 pub enum TuiAction {
     Submit(String),
     Cancel,

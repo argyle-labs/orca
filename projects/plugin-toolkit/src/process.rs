@@ -56,6 +56,7 @@ impl std::error::Error for ToolError {}
 
 /// A subprocess to run. Builder-style; the child is killed on drop so a dropped
 /// or timed-out command never leaks a process.
+#[derive(Debug)]
 pub struct Command {
     inner: tokio::process::Command,
     /// The program name, retained so [`run_checked`](Command::run_checked) can

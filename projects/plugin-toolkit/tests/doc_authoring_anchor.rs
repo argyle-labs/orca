@@ -10,7 +10,6 @@
 //! `documented_symbols_exist` signature/type-pins every cited symbol. The
 //! docs' `projects/…` path citations are checked by
 //! `projects/inventory-tests/tests/plugin_authoring_doc_paths.rs`.
-#![allow(clippy::disallowed_types)]
 #![allow(unused_imports)]
 
 use plugin_toolkit::prelude::*;

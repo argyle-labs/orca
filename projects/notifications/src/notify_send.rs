@@ -5,6 +5,7 @@ use derive::orca_struct;
 
 #[orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct NotifySendArgs {
     #[arg(long)]
     #[orca(
@@ -37,6 +38,7 @@ pub struct NotifySendArgs {
 
 #[orca_struct(crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct NotifySendBackendResult {
     pub backend: String,
     pub ok: bool,
@@ -46,6 +48,7 @@ pub struct NotifySendBackendResult {
 
 #[orca_struct(crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct NotifySendOutput {
     #[orca(
         description = "True when the global dispatcher was installed and ran. False when notifications are unconfigured on this host (no backends to send to)."

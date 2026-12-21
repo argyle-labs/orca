@@ -173,6 +173,7 @@ pub trait ErasedTool: Send + Sync {
     fn run_json<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<Value>>;
 }
 
+#[derive(Debug)]
 pub struct ToolWrapper<T>(pub PhantomData<T>);
 
 unsafe impl<T: OrcaTool> Send for ToolWrapper<T> {}
@@ -522,6 +523,7 @@ pub struct ToolDispatcher {
     pub tool_manifest_json: fn() -> String,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct OpenApiToolRegistration {
     pub name: &'static str,
     pub title: Option<&'static str>,
@@ -571,8 +573,7 @@ mod tests {
 
     #[test]
     fn untyped_value_property_is_coerced_to_open_object() {
-        #[derive(JsonSchema)]
-        #[allow(dead_code)]
+        #[derive(Deserialize, JsonSchema)]
         struct OpaqueArgs {
             variables: Option<Value>,
             name: String,
@@ -584,6 +585,12 @@ mod tests {
         assert_eq!(variables["additionalProperties"], Value::Bool(true));
 
         assert_eq!(schema["properties"]["name"]["type"], "string");
+
+        let parsed: OpaqueArgs =
+            serde_json::from_value(serde_json::json!({"name": "n", "variables": {"k": 1}}))
+                .unwrap();
+        assert_eq!(parsed.name, "n");
+        assert_eq!(parsed.variables, Some(serde_json::json!({"k": 1})));
     }
 
     #[test]
@@ -829,14 +836,12 @@ mod tests {
 
     #[test]
     fn accepted_keys_follow_flatten_refs_and_options() {
-        #[derive(JsonSchema)]
-        #[allow(dead_code)]
+        #[derive(Deserialize, JsonSchema)]
         #[serde(rename_all = "camelCase")]
         struct Inner {
             host_id: String,
         }
-        #[derive(JsonSchema)]
-        #[allow(dead_code)]
+        #[derive(Deserialize, JsonSchema)]
         struct Outer {
             #[serde(flatten)]
             inner: Inner,
@@ -857,12 +862,17 @@ mod tests {
         assert!(
             reject_unknown_keys("t", &serde_json::json!({"system": "a"}), &Some(keys)).is_err()
         );
+
+        let parsed: Outer =
+            serde_json::from_value(serde_json::json!({"hostId": "a", "nested": {"hostId": "b"}}))
+                .unwrap();
+        assert_eq!(parsed.inner.host_id, "a");
+        assert_eq!(parsed.nested.map(|n| n.host_id).as_deref(), Some("b"));
     }
 
     #[test]
     fn open_args_accept_any_key() {
-        #[derive(JsonSchema)]
-        #[allow(dead_code)]
+        #[derive(Deserialize, JsonSchema)]
         struct WithMap {
             n: i64,
             #[serde(flatten)]
@@ -870,6 +880,11 @@ mod tests {
         }
         assert!(keys_of(schemars::schema_for!(WithMap).to_value()).is_none());
         assert!(keys_of(schemars::schema_for!(Value).to_value()).is_none());
+
+        let parsed: WithMap =
+            serde_json::from_value(serde_json::json!({"n": 1, "extra": true})).unwrap();
+        assert_eq!(parsed.n, 1);
+        assert_eq!(parsed.rest.get("extra"), Some(&Value::Bool(true)));
     }
 
     #[test]

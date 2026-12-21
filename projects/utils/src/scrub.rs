@@ -1322,7 +1322,6 @@ mod tests {
 
     #[test]
     fn redacts_nested_objects_and_arrays_but_keeps_keys() {
-        #[allow(clippy::disallowed_types)]
         let input = json!({
             "name": "canary.probe",
             "value": "CANARY-VALUE-12345",
@@ -1347,7 +1346,6 @@ mod tests {
 
     #[test]
     fn non_sensitive_values_of_every_shape_are_untouched() {
-        #[allow(clippy::disallowed_types)]
         let input = json!({
             "name": "ct/107",
             "count": 42,
@@ -1417,7 +1415,6 @@ mod tests {
     #[cfg(feature = "scrub_text")]
     #[test]
     fn results_redact_secret_keys_and_values_but_keep_structure() {
-        #[allow(clippy::disallowed_types)]
         let out = redact_result(json!({
             "name": "plex",
             "apiKey": "CANARY",
@@ -1437,7 +1434,6 @@ mod tests {
     #[cfg(feature = "scrub_text")]
     #[test]
     fn results_replace_only_strings_under_secret_keys() {
-        #[allow(clippy::disallowed_types)]
         let out = redact_result(json!({
             "tokenCount": 3,
             "secretReady": true,
@@ -1478,7 +1474,6 @@ mod tests {
             nodes: Vec<Node>,
         }
 
-        #[allow(clippy::disallowed_types)]
         let redacted = redact_result(json!({
             "nodes": [{
                 "id": "0a4f6c2e",
@@ -1533,7 +1528,6 @@ mod tests {
     #[cfg(feature = "scrub_text")]
     #[test]
     fn results_scrub_secrets_inside_strings() {
-        #[allow(clippy::disallowed_types)]
         let out = redact_result(json!({
             "stdout": "a\nAPI_KEY=k1\nhttps://u:CANARY@h/x\n",
             "plain": "Package: openssl\nVersion: 3.0.15\n",
@@ -1716,7 +1710,6 @@ mod tests {
             ] {
                 assert_eq!(redact_text(path), path);
             }
-            #[allow(clippy::disallowed_types)]
             let out = redact_result(json!({
                 "files": ["/etc/pam.d/common-password", "/home/u/.ssh/authorized_keys"],
                 "mount": "/run/secrets/db",

@@ -20,6 +20,7 @@ fn env_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[derive(Debug)]
 pub struct Fixture {
     _guard: MutexGuard<'static, ()>,
     pub dir: tempfile::TempDir,
@@ -326,8 +327,7 @@ async fn session_create_anthropic_without_key_errors() {
         &make_ctx(),
     )
     .await
-    .err()
-    .expect("expected error");
+    .expect_err("expected error");
     assert!(err.to_string().contains("`key` is required"), "got: {err}");
 }
 
@@ -342,8 +342,7 @@ async fn session_create_unknown_provider_errors() {
         &make_ctx(),
     )
     .await
-    .err()
-    .expect("expected error");
+    .expect_err("expected error");
     let msg = err.to_string();
     assert!(msg.contains("unknown provider 'gitlab'"), "got: {msg}");
     assert!(msg.contains("anthropic|github|atlassian"), "got: {msg}");
@@ -359,8 +358,7 @@ async fn session_delete_unknown_provider_errors() {
         &make_ctx(),
     )
     .await
-    .err()
-    .expect("expected error");
+    .expect_err("expected error");
     assert!(
         err.to_string().contains("unknown provider 'gitlab'"),
         "got: {err}"
@@ -476,8 +474,7 @@ async fn token_create_rejects_bad_role_before_touching_db() {
         &make_ctx(),
     )
     .await
-    .err()
-    .expect("expected error");
+    .expect_err("expected error");
     assert!(
         err.to_string().contains("role must be 'admin' or 'read'"),
         "got: {err}"

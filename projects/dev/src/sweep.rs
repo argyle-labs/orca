@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 // ── Args ────────────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SweepOrganizationArgs {
     #[schemars(
         description = "Cargo workspace root. Defaults to `cargo locate-project --workspace`."
@@ -14,7 +14,7 @@ pub struct SweepOrganizationArgs {
 
 // ── Output ──────────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SweepOrganizationOutput {
     pub workspace_root: String,
     pub machete: MacheteReport,
@@ -23,7 +23,7 @@ pub struct SweepOrganizationOutput {
     pub duration_ms: u64,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
     #[schemars(description = "Tool ran successfully.")]
@@ -34,7 +34,7 @@ pub enum ToolStatus {
     Errored,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub enum DependencyKind {
     Normal,
@@ -42,7 +42,7 @@ pub enum DependencyKind {
     Build,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct UnusedDependency {
     #[schemars(description = "Workspace crate that declared the unused dep.")]
     pub crate_name: String,
@@ -50,21 +50,21 @@ pub struct UnusedDependency {
     pub kind: DependencyKind,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct MacheteReport {
     pub status: ToolStatus,
     pub findings: Vec<UnusedDependency>,
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct UdepsReport {
     pub status: ToolStatus,
     pub findings: Vec<UnusedDependency>,
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub enum AdvisorySeverity {
     Critical,
@@ -74,7 +74,7 @@ pub enum AdvisorySeverity {
     None,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct DenyAdvisory {
     pub id: String,
     pub package: String,
@@ -84,7 +84,7 @@ pub struct DenyAdvisory {
     pub url: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct DenyReport {
     pub status: ToolStatus,
     pub advisories: Vec<DenyAdvisory>,
@@ -286,9 +286,6 @@ mod native {
             message: Option<String>,
             #[serde(default)]
             labels: Vec<Label>,
-            #[allow(dead_code)]
-            #[serde(default)]
-            notes: Vec<String>,
         }
         #[derive(serde::Deserialize)]
         struct AdvisoryFields {

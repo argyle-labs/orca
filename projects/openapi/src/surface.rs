@@ -258,7 +258,7 @@ impl ResponseKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub role: ToolRole,

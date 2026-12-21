@@ -140,6 +140,7 @@ impl Namespace {
 ///
 /// Holds the filesystem root for profile content. Callers pass a DB connection
 /// per call so the manager doesn't own connection lifetime.
+#[derive(Debug)]
 pub struct NamespaceManager {
     namespaces_root: PathBuf,
 }

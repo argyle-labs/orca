@@ -8,7 +8,7 @@ use derive_tool::orca_tool;
 
 // ── Row shapes ──────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginCredEntry {
     pub key: String,
@@ -17,7 +17,7 @@ pub struct PluginCredEntry {
     pub updated_at: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginRow {
     pub id: String,
@@ -67,13 +67,14 @@ fn plugin_exists(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<bool> 
 
 #[derive::orca_struct(args)]
 #[serde(default)]
+#[derive(Debug)]
 pub struct PluginListArgs {
     #[arg(long)]
     #[orca(description = "Filter by tier (omit for all).")]
     pub tier: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct PluginListOutput {
     pub plugins: Vec<PluginRow>,
 }
@@ -106,7 +107,7 @@ async fn plugin_list(
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginDetailArgs {
     pub id: String,
@@ -117,7 +118,7 @@ pub struct PluginDetailArgs {
     pub data_key: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginDetailOutput {
     pub plugin: PluginRow,
@@ -157,7 +158,7 @@ async fn plugin_detail(
 // plugin.data.create — install a new plugin from a manifest
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginCreateArgs {
     #[arg(long)]
@@ -171,7 +172,7 @@ pub struct PluginCreateArgs {
     pub instance_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginCreateOutput {
     pub id: String,
@@ -241,7 +242,24 @@ pub struct PluginUpdateArgs {
     pub data_value: Option<sj::Value>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+impl std::fmt::Debug for PluginUpdateArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginUpdateArgs")
+            .field("id", &self.id)
+            .field("enabled", &self.enabled)
+            .field("cred_key", &self.cred_key)
+            .field(
+                "cred_value",
+                &self.cred_value.as_ref().map(|_| "<redacted>"),
+            )
+            .field("cred_sync", &self.cred_sync)
+            .field("data_key", &self.data_key)
+            .field("data_value", &self.data_value)
+            .finish()
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginUpdateOutput {
     pub id: String,
@@ -317,7 +335,7 @@ async fn plugin_update(
 // plugin.data.delete — remove the plugin, a credential, or a data entry
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginDeleteArgs {
     pub id: String,
@@ -333,7 +351,7 @@ pub struct PluginDeleteArgs {
     pub data_key: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginDeleteOutput {
     pub id: String,

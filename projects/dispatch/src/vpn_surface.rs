@@ -121,7 +121,7 @@ async fn run_port_forward(args: &Value) -> Result<Value> {
         }));
     }
     let pf = vpn::port_forward(a).await?;
-    serde_json::to_value(&pf).map_err(|e| anyhow::anyhow!("encode port forward: {e}"))
+    serde_json::to_value(pf).map_err(|e| anyhow::anyhow!("encode port forward: {e}"))
 }
 
 /// The top-level `orca vpn` clap command.

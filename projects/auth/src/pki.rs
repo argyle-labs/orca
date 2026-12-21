@@ -23,7 +23,7 @@ pub enum PkiKind {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PkiCertEntry {
     pub plugin_id: String,
@@ -34,6 +34,7 @@ pub struct PkiCertEntry {
 #[derive::orca_struct(args)]
 #[serde(default)]
 #[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct PkiCreateArgs {
     #[arg(long, default_value = "ca")]
     #[orca(
@@ -48,7 +49,7 @@ pub struct PkiCreateArgs {
     pub capability: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PkiCreateOutput {
     // CA fields
@@ -74,6 +75,7 @@ pub struct PkiCreateOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct PkiListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -86,7 +88,7 @@ pub struct PkiListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PkiListOutput {
     pub certs: Vec<PkiCertEntry>,

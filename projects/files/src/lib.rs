@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 const EMBEDDED_ROOT: &str = "docs";
 
-const fn to_kind(t: &NodeType) -> FsNodeKind {
+const fn to_kind(t: NodeType) -> FsNodeKind {
     match t {
         NodeType::File => FsNodeKind::File,
         NodeType::Dir => FsNodeKind::Dir,
@@ -40,7 +40,7 @@ fn tree_node_to_fs(n: &TreeNode) -> FsTreeNode {
     FsTreeNode {
         name: n.name.clone(),
         path: n.path.clone(),
-        kind: to_kind(&n.node_type),
+        kind: to_kind(n.node_type),
         order: n.order,
         children: n
             .children
@@ -139,7 +139,7 @@ pub async fn roots_list(config: &Config) -> Result<Vec<FsRootEntry>> {
     Ok(out)
 }
 
-pub async fn list(config: &Config, root: Option<&str>, path: &str) -> Result<Vec<FsEntry>> {
+pub fn list(config: &Config, root: Option<&str>, path: &str) -> Result<Vec<FsEntry>> {
     if matches!(root, Some(EMBEDDED_ROOT)) {
         let nodes = embedded::tree_typed();
         return Ok(nodes
@@ -147,7 +147,7 @@ pub async fn list(config: &Config, root: Option<&str>, path: &str) -> Result<Vec
             .map(|n| FsEntry {
                 name: n.name,
                 path: n.path,
-                kind: to_kind(&n.node_type),
+                kind: to_kind(n.node_type),
                 size: None,
             })
             .collect());
@@ -414,8 +414,8 @@ mod tests {
 
     #[test]
     fn to_kind_maps_both_variants() {
-        assert!(matches!(to_kind(&NodeType::File), FsNodeKind::File));
-        assert!(matches!(to_kind(&NodeType::Dir), FsNodeKind::Dir));
+        assert!(matches!(to_kind(NodeType::File), FsNodeKind::File));
+        assert!(matches!(to_kind(NodeType::Dir), FsNodeKind::Dir));
     }
 
     #[test]
@@ -492,7 +492,7 @@ mod tests {
         assert_forbidden(read(&cfg(), None, &p, false).await);
         assert_forbidden(stat(&cfg(), None, &p).await);
         let d = outside.path().to_string_lossy().into_owned();
-        assert_forbidden(list(&cfg(), None, &d).await);
+        assert_forbidden(list(&cfg(), None, &d));
         assert_forbidden(tree(&cfg(), None, &d, true).await);
         assert_forbidden(read(&cfg(), None, "/etc/hosts", false).await);
     }
@@ -523,7 +523,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.join("d")).unwrap();
         assert_forbidden(read(&cfg(), Some(&root), "f", false).await);
         assert_forbidden(read(&cfg(), Some(&root), "d/secret.md", false).await);
-        assert_forbidden(list(&cfg(), Some(&root), "d").await);
+        assert_forbidden(list(&cfg(), Some(&root), "d"));
         assert_forbidden(read(&cfg(), None, &dir.join("f.md").to_string_lossy(), false).await);
         let names: Vec<String> = tree(&cfg(), Some(&root), "", true)
             .await
@@ -546,7 +546,7 @@ mod tests {
         fs::write(dir.join("a.txt"), "hi").unwrap();
         fs::create_dir(dir.join("sub")).unwrap();
 
-        let entries = list(&cfg(), None, &dir.to_string_lossy()).await.unwrap();
+        let entries = list(&cfg(), None, &dir.to_string_lossy()).unwrap();
         assert_eq!(entries.len(), 3);
         // sorted by name
         assert_eq!(entries[0].name, "a.txt");
@@ -563,13 +563,13 @@ mod tests {
     #[tokio::test]
     async fn list_missing_dir_errors() {
         let missing = std::env::temp_dir().join("orca-files-nope-xyz-000/deeper");
-        let res = list(&cfg(), None, &missing.to_string_lossy()).await;
+        let res = list(&cfg(), None, &missing.to_string_lossy());
         assert!(res.is_err());
     }
 
     #[tokio::test]
     async fn list_embedded_root_nonempty() {
-        let entries = list(&cfg(), Some(EMBEDDED_ROOT), "").await.unwrap();
+        let entries = list(&cfg(), Some(EMBEDDED_ROOT), "").unwrap();
         assert!(!entries.is_empty());
     }
 

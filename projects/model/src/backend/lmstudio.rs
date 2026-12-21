@@ -24,6 +24,7 @@ const STREAM_INACTIVITY: Duration = Duration::from_mins(1);
 /// model warms up its scratchpad.
 const FIRST_CHUNK_HINT_AFTER: Duration = Duration::from_secs(5);
 
+#[derive(Debug)]
 pub struct LMStudioBackend {
     client: Client,
     base_url: String,

@@ -16,7 +16,7 @@ pub const PEER_HEADER: &str = "x-orca-peer";
 /// resolves to no user, so it carries no role. It must never borrow the
 /// ctx's ambient host-operator identity, which is an admin.
 #[cfg(feature = "server")]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Copy)]
 pub struct UnboundCaller;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -1136,6 +1136,7 @@ pub fn clap_command() -> clap::Command {
 }
 
 /// How the CLI passes arguments to a tool.
+#[derive(Debug)]
 pub enum CliArgs {
     /// `--json '{"mode":"hybrid"}'`
     Json(String),

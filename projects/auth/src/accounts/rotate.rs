@@ -124,6 +124,12 @@ pub fn provider_named(name: &str) -> Result<Arc<dyn AccountProvider>> {
 
 pub struct Scrub(Vec<String>);
 
+impl std::fmt::Debug for Scrub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Scrub").field(&self.0.len()).finish()
+    }
+}
+
 impl Scrub {
     pub fn of<'a>(secrets: impl IntoIterator<Item = &'a Secret<String>>) -> Self {
         let mut values = Vec::new();
@@ -462,13 +468,15 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
             });
             roll_back(
                 &mut report,
-                &rotation.id,
-                &targets[..=i],
-                account,
-                &owner,
-                &previous,
-                &scrub,
-                true,
+                RollBack {
+                    rotation: &rotation.id,
+                    touched: &targets[..=i],
+                    account,
+                    owner: &owner,
+                    previous: &previous,
+                    scrub: &scrub,
+                    restore_vault: true,
+                },
             )
             .await;
             return Ok(report);
@@ -496,13 +504,15 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
             });
             roll_back(
                 &mut report,
-                &rotation.id,
-                &targets,
-                account,
-                &owner,
-                &previous,
-                &scrub,
-                true,
+                RollBack {
+                    rotation: &rotation.id,
+                    touched: &targets,
+                    account,
+                    owner: &owner,
+                    previous: &previous,
+                    scrub: &scrub,
+                    restore_vault: true,
+                },
             )
             .await;
             return Ok(report);
@@ -520,17 +530,27 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
     Ok(report)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn roll_back(
-    report: &mut AccountRotateReport,
-    rotation: &Id,
-    touched: &[RotationTarget],
-    account: &Account,
-    owner: &AccountRef,
-    previous: &Secret<String>,
-    scrub: &Scrub,
+#[derive(Clone, Copy)]
+struct RollBack<'a> {
+    rotation: &'a Id,
+    touched: &'a [RotationTarget],
+    account: &'a Account,
+    owner: &'a AccountRef,
+    previous: &'a Secret<String>,
+    scrub: &'a Scrub,
     restore_vault: bool,
-) {
+}
+
+async fn roll_back(report: &mut AccountRotateReport, roll_back: RollBack<'_>) {
+    let RollBack {
+        rotation,
+        touched,
+        account,
+        previous,
+        scrub,
+        restore_vault,
+        ..
+    } = roll_back;
     let failure = report.failure.as_ref().map(|f| f.error.clone());
     journal(
         rotation,
@@ -539,42 +559,7 @@ async fn roll_back(
         failure.as_deref(),
     );
     for (i, target) in touched.iter().enumerate().rev() {
-        let restored = match target.apply(owner, previous, true).await {
-            Ok(out) => {
-                if out.restored != Some(true) {
-                    report.rollback_errors.push(format!(
-                        "{}: provider did not report the value restored",
-                        target.label()
-                    ));
-                }
-                out.restored == Some(true)
-            }
-            Err(e) => {
-                report
-                    .rollback_errors
-                    .push(format!("{}: {}", target.label(), scrub.error(&e)));
-                false
-            }
-        };
-        report.targets[i].rolled_back = Some(restored);
-        let confirmed = match target.verify(owner, previous).await {
-            Ok(out) => out.matches,
-            Err(e) => {
-                report.rollback_errors.push(format!(
-                    "{} verify after rollback: {}",
-                    target.label(),
-                    scrub.error(&e)
-                ));
-                false
-            }
-        };
-        if !confirmed {
-            report.rollback_errors.push(format!(
-                "{}: the previous value is not live after rollback",
-                target.label()
-            ));
-        }
-        report.targets[i].restore_verified = Some(confirmed);
+        restore_target(report, i, target, roll_back).await;
     }
     let vault_restored = if restore_vault {
         match restore_vault_to(&account.secret_ref, previous).await {
@@ -616,6 +601,60 @@ async fn roll_back(
     );
 }
 
+async fn restore_target(
+    report: &mut AccountRotateReport,
+    i: usize,
+    target: &RotationTarget,
+    roll_back: RollBack<'_>,
+) {
+    let RollBack {
+        owner,
+        previous,
+        scrub,
+        ..
+    } = roll_back;
+    let restored = match target.apply(owner, previous, true).await {
+        Ok(out) => {
+            if out.restored != Some(true) {
+                report.rollback_errors.push(format!(
+                    "{}: provider did not report the value restored",
+                    target.label()
+                ));
+            }
+            out.restored == Some(true)
+        }
+        Err(e) => {
+            report
+                .rollback_errors
+                .push(format!("{}: {}", target.label(), scrub.error(&e)));
+            false
+        }
+    };
+    if let Some(row) = report.targets.get_mut(i) {
+        row.rolled_back = Some(restored);
+    }
+    let confirmed = match target.verify(owner, previous).await {
+        Ok(out) => out.matches,
+        Err(e) => {
+            report.rollback_errors.push(format!(
+                "{} verify after rollback: {}",
+                target.label(),
+                scrub.error(&e)
+            ));
+            false
+        }
+    };
+    if !confirmed {
+        report.rollback_errors.push(format!(
+            "{}: the previous value is not live after rollback",
+            target.label()
+        ));
+    }
+    if let Some(row) = report.targets.get_mut(i) {
+        row.restore_verified = Some(confirmed);
+    }
+}
+
 async fn restore_vault_to(secret_ref: &str, previous: &Secret<String>) -> Result<()> {
     crate::secrets::restore_secret(secret_ref).await?;
     let (_, now_stored) = crate::secrets::get_secret(secret_ref).await?;
@@ -654,13 +693,15 @@ pub async fn recover(account: &Account) -> Result<AccountRotateReport> {
     }
     roll_back(
         &mut report,
-        &rotation.id,
-        &targets,
-        account,
-        &owner,
-        &previous,
-        &scrub,
-        false,
+        RollBack {
+            rotation: &rotation.id,
+            touched: &targets,
+            account,
+            owner: &owner,
+            previous: &previous,
+            scrub: &scrub,
+            restore_vault: false,
+        },
     )
     .await;
     report.vault_restored = Some(vault_restored);

@@ -191,6 +191,7 @@ pub fn should_warn_once(key: &str) -> bool {
 // ── Unified init ───────────────────────────────────────────────────────────
 
 /// Logging setup options for binary entry points.
+#[derive(Debug)]
 pub struct LogInit<'a> {
     /// Env var name that overrides the default filter (e.g. `"ORCA_LOG"`).
     pub env_var: &'a str,

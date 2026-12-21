@@ -216,11 +216,11 @@ pub fn client_key<'a>(
 
 // ── Verbs ───────────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct TrustedProxiesDetailArgs {}
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustedProxiesUpdateArgs {
     #[arg(long)]
@@ -242,7 +242,7 @@ pub struct TrustedProxiesUpdateArgs {
     pub allow_public: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct TrustedProxiesReport {
     pub value: String,
 }

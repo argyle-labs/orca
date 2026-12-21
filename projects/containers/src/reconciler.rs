@@ -255,7 +255,7 @@ pub trait MountProbe: Send + Sync {
 }
 
 /// Probe outcome. Closed enum — no `Other(String)` blob.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Copy)]
 pub enum MountProbeResult {
     /// Source resolves; the bind is healthy.
     Ok,
@@ -267,6 +267,7 @@ pub enum MountProbeResult {
 }
 
 /// Default probe: `std::fs::metadata` with ESTALE classification.
+#[derive(Debug, Clone, Copy)]
 pub struct RealMountProbe;
 
 impl MountProbe for RealMountProbe {
@@ -1230,7 +1231,7 @@ async fn emit_held_pending_breaker(
         container_id: container.id.clone(),
         container_name: container.name.clone(),
         exit_code: container.exit_code,
-        hold_reason: hold_reason.clone(),
+        hold_reason: *hold_reason,
         currently_running,
     };
     let event = Event::new(
@@ -1359,6 +1360,7 @@ pub enum ContainerUpdateAction {
 #[orca(
     description = "Arguments for `container.update`. Fields are validated per action: `runtime` alone (optional) for `reconcile`/`reconcile_dry`; `(host, runtime, container_id)` all required for `unhold`/`unwedge`."
 )]
+#[derive(Debug)]
 pub struct ContainerUpdateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which update action to run.")]
@@ -1378,7 +1380,7 @@ pub struct ContainerUpdateArgs {
     pub container_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(untagged)]
 #[schemars(description = "Untagged so each variant serializes as its bare payload.")]
 pub enum ContainerUpdateOutput {
@@ -1488,7 +1490,6 @@ pub(crate) async fn tell_owner_update(
     if ctx.relay_stops_here() {
         return Err(contract::mesh_relay::RelayedFanOut.into());
     }
-    #[allow(clippy::disallowed_types)]
     let payload = serde_json::to_value(args)?;
     let value = svc
         .exec(
@@ -1504,7 +1505,6 @@ pub(crate) async fn tell_owner_update(
                 "container.update on `{peer}` did not complete: {e}.                  Whether it ran there is UNKNOWN — re-read the container before retrying."
             )
         })?;
-    #[allow(clippy::disallowed_types)]
     Ok(serde_json::from_value(value)?)
 }
 
@@ -1532,7 +1532,7 @@ fn require_record_keys<'a>(
     Ok((host, runtime, container_id))
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Tool-facing view of a cleared `BreakerRecord`. Flattened to the fields an operator cares about; timestamps are RFC 3339 strings (`Container` uses the same string-projection pattern at `lib.rs:220-240`)."
@@ -1549,7 +1549,7 @@ pub struct ContainersUnholdOutput {
     pub previously_held_since: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Outcome of one `unwedge` action. Flat — `Liveness` is projected to strings at the boundary just like the runtime field."
@@ -1739,10 +1739,7 @@ mod tests {
 
     impl MountProbe for FakeMountProbe {
         fn probe(&self, source: &Path) -> MountProbeResult {
-            self.answers
-                .get(source)
-                .cloned()
-                .unwrap_or_else(|| self.default.clone())
+            self.answers.get(source).copied().unwrap_or(self.default)
         }
     }
 
@@ -4355,8 +4352,7 @@ mod tests {
         let ctx = test_ctx();
         let err = container_update(ContainerUpdateArgs::default(), &ctx)
             .await
-            .err()
-            .expect("expected an error");
+            .expect_err("expected an error");
         let msg = err.to_string();
         assert!(
             msg.contains("action"),
@@ -4427,8 +4423,7 @@ mod tests {
             &ctx,
         )
         .await
-        .err()
-        .expect("expected an error");
+        .expect_err("expected an error");
         assert!(
             err.to_string().contains("host"),
             "missing host must be reported: {err}"
@@ -4498,8 +4493,7 @@ mod tests {
             &ctx,
         )
         .await
-        .err()
-        .expect("peer refused");
+        .expect_err("peer refused");
 
         assert_eq!(
             *calls.lock().expect("mutex"),
@@ -4524,8 +4518,7 @@ mod tests {
             &ctx,
         )
         .await
-        .err()
-        .expect("expected an error");
+        .expect_err("expected an error");
         assert!(
             err.to_string().contains("kvm"),
             "error must echo bad runtime: {err}"
@@ -4545,8 +4538,7 @@ mod tests {
             &ctx,
         )
         .await
-        .err()
-        .expect("expected an error");
+        .expect_err("expected an error");
         assert!(
             err.to_string().contains("no adapter registered"),
             "expected no-adapter error, got: {err}"

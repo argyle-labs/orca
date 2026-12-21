@@ -16,7 +16,7 @@ use contract::unit::{
 /// schemas the three surfaces project from. Rebuilt from the live catalog.
 /// Serializable so the CLI (a separate process) can fetch the daemon's live
 /// catalog and build its command tree + `--help` from what's actually loaded.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct UnitOp {
     /// Canonical dotted name: `<kind>.<verb-or-action>` (e.g. `vm.list`,
     /// `container.exec`). No `unit.` prefix — that abstraction is internal.
@@ -1175,16 +1175,20 @@ pub(crate) mod tests {
 
     // ── Rich provider: plugin-declared query/payload/response schemas + upsert ──
 
-    #[derive(schemars::JsonSchema)]
-    #[allow(dead_code)]
-    struct QExtra {
-        flavor: String,
+    fn q_extra() -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "properties": { "flavor": { "type": "string" } },
+            "required": ["flavor"]
+        })
     }
 
-    #[derive(schemars::JsonSchema)]
-    #[allow(dead_code)]
-    struct PPayload {
-        size: u32,
+    fn p_payload() -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "properties": { "size": { "type": "integer", "format": "uint32", "minimum": 0 } },
+            "required": ["size"]
+        })
     }
 
     struct RichProvider {
@@ -1203,12 +1207,12 @@ pub(crate) mod tests {
                 verbs: vec![
                     VerbDecl {
                         verb: Verb::List,
-                        query_schema: Some(schemars::schema_for!(QExtra)),
+                        query_schema: Some(q_extra()),
                         actions: vec![],
                     },
                     VerbDecl {
                         verb: Verb::Detail,
-                        query_schema: Some(schemars::schema_for!(QExtra)),
+                        query_schema: Some(q_extra()),
                         actions: vec![],
                     },
                     VerbDecl {
@@ -1216,8 +1220,8 @@ pub(crate) mod tests {
                         query_schema: None,
                         actions: vec![ActionDecl {
                             action: "build".into(),
-                            payload_schema: Some(schemars::schema_for!(PPayload)),
-                            response_schema: Some(schemars::schema_for!(PPayload)),
+                            payload_schema: Some(p_payload()),
+                            response_schema: Some(p_payload()),
                         }],
                     },
                     VerbDecl {
@@ -1225,7 +1229,7 @@ pub(crate) mod tests {
                         query_schema: None,
                         actions: vec![ActionDecl {
                             action: "sync".into(),
-                            payload_schema: Some(schemars::schema_for!(PPayload)),
+                            payload_schema: Some(p_payload()),
                             response_schema: None,
                         }],
                     },

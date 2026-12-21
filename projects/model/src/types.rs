@@ -35,7 +35,7 @@ pub struct BackendResponse {
 }
 
 /// Why the model stopped generating.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Copy)]
 pub enum StopReason {
     #[default]
     EndTurn,

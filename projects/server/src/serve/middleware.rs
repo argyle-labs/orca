@@ -1519,14 +1519,16 @@ mod tests {
         let id = utils::id::new();
         auth::api_tokens::insert(
             conn,
-            &id,
-            "test-token",
-            hash,
-            role,
-            &now,
-            expires_at,
-            None,
-            false,
+            &auth::api_tokens::NewApiToken {
+                id: &id,
+                name: "test-token",
+                token_hash: hash,
+                role,
+                created_at: &now,
+                expires_at,
+                user_id: None,
+                can_mutate: false,
+            },
         )
         .unwrap();
         id
@@ -1586,14 +1588,16 @@ mod tests {
         let id = utils::id::new();
         auth::api_tokens::insert(
             conn,
-            &id,
-            "test-token",
-            hash,
-            role,
-            &now,
-            None,
-            user_id,
-            false,
+            &auth::api_tokens::NewApiToken {
+                id: &id,
+                name: "test-token",
+                token_hash: hash,
+                role,
+                created_at: &now,
+                expires_at: None,
+                user_id,
+                can_mutate: false,
+            },
         )
         .unwrap();
         id

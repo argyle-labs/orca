@@ -96,6 +96,7 @@ fn pid_alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+#[derive(Debug)]
 pub struct DevEnableResult {
     pub repo_path: String,
     pub cloned: bool,
@@ -232,6 +233,7 @@ fn wait_for_park(daemon_pid: u32) -> Result<()> {
     anyhow::bail!("daemon did not park within 5 s")
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct DevDisableResult {
     pub dev_process_stopped: bool,
     pub daemon_reclaimed: bool,
@@ -265,6 +267,7 @@ pub fn cmd_dev_disable() -> Result<DevDisableResult> {
     })
 }
 
+#[derive(Debug)]
 pub struct DevSyncResult {
     pub commits_pulled: u32,
     pub already_up_to_date: bool,
@@ -500,6 +503,7 @@ fn bootstrap_dev_home(dev_home: &Path) -> Result<bool> {
     Ok(fresh)
 }
 
+#[derive(Debug)]
 pub struct DevOverlayResult {
     pub checkout: String,
     pub dev_home: String,
@@ -656,6 +660,7 @@ fn terminate(pid: u32) {
         .status();
 }
 
+#[derive(Debug)]
 pub struct DevOverlayDisableResult {
     pub stopped: bool,
     pub purged: bool,
@@ -700,7 +705,7 @@ pub fn cmd_dev_overlay_disable(purge: bool) -> Result<DevOverlayDisableResult> {
     })
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct DevOverlayStatus {
     pub running: bool,
     pub checkout: Option<String>,
@@ -1120,7 +1125,7 @@ mod tests {
         // ORCA_HOME set but no dev/orca repo cloned under it.
         env.set("ORCA_HOME", home.path());
         // DevSyncResult has no Debug impl, so `.err()` rather than `unwrap_err()`.
-        let err = cmd_dev_sync().err().expect("expected repo-missing error");
+        let err = cmd_dev_sync().expect_err("expected repo-missing error");
         assert!(
             err.to_string().contains("dev repo not found"),
             "unexpected error: {err}"
@@ -1245,7 +1250,7 @@ mod tests {
         let _env = EnvGuard::new();
         // Neither ORCA_HOME nor HOME → dev_repo_path is None → context error.
         // DevSyncResult has no Debug impl, so `.err()` rather than `unwrap_err()`.
-        let err = cmd_dev_sync().err().expect("expected no-home error");
+        let err = cmd_dev_sync().expect_err("expected no-home error");
         assert!(
             err.to_string().contains("ORCA_HOME") || err.to_string().contains("HOME"),
             "unexpected error: {err}"

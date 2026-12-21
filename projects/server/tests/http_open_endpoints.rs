@@ -1,7 +1,3 @@
-// Free-form JSON assertions against real HTTP responses — `serde_json::Value`
-// is intentional here (see common/mod.rs).
-#![allow(clippy::disallowed_types)]
-
 //! Integration tier: OPEN (unauthenticated) daemon HTTP endpoints.
 //!
 //! Drives the real axum router in-process and asserts status + body shape for
@@ -24,13 +20,13 @@ async fn health_reports_ok_true() {
 }
 
 #[tokio::test]
-async fn mcp_catalog_has_version_and_tools() {
+async fn mcp_catalog_has_version_and_tools() -> anyhow::Result<()> {
     let env = with_isolated_env();
     // NOTE: `/api/mcp/catalog` is NOT an open path — it is gated by `require_auth`
     // (only `/api/health`, `/api/auth/bootstrap`, and
     // the web-auth routes are open). The mcp-serve stdio bridge reads it with the
     // loopback bearer token, so we authenticate here too.
-    let token = common::mint_admin_token(&env);
+    let token = common::mint_admin_token(&env)?;
     let (status, body) =
         oneshot_json(env.router(), "GET", "/api/mcp/catalog", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -50,6 +46,7 @@ async fn mcp_catalog_has_version_and_tools() {
         "each tool entry must have a name"
     );
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
@@ -63,29 +60,31 @@ async fn bootstrap_status_available_on_loopback_with_no_tokens() {
 }
 
 #[tokio::test]
-async fn bootstrap_status_unavailable_once_a_token_exists() {
+async fn bootstrap_status_unavailable_once_a_token_exists() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let _tok = common::mint_admin_token(&env);
+    let _tok = common::mint_admin_token(&env)?;
     let (status, body) = oneshot_json(env.router(), "GET", "/api/auth/bootstrap", None, None).await;
     assert_eq!(status, StatusCode::OK);
     // A token now exists → bootstrap closes.
     assert_eq!(body["available"], serde_json::json!(false));
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn docs_json_requires_auth() {
+async fn docs_json_requires_auth() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let _tok = common::mint_admin_token(&env);
+    let _tok = common::mint_admin_token(&env)?;
     let (status, _) = oneshot_raw(env.router(), "GET", "/docs.json", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn docs_json_served_to_read_role() {
+async fn docs_json_served_to_read_role() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = common::mint_token(&env, "read");
+    let token = common::mint_token(&env, "read")?;
     let (status, body) = oneshot_json(env.router(), "GET", "/docs.json", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
@@ -97,6 +96,7 @@ async fn docs_json_served_to_read_role() {
         "spec must carry a paths object"
     );
     drop(env);
+    Ok(())
 }
 
 fn prod_router(env: &common::IsolatedEnv) -> axum::Router {
@@ -104,9 +104,9 @@ fn prod_router(env: &common::IsolatedEnv) -> axum::Router {
 }
 
 #[tokio::test]
-async fn old_spec_routes_are_gone() {
+async fn old_spec_routes_are_gone() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = common::mint_admin_token(&env);
+    let token = common::mint_admin_token(&env)?;
     for path in ["/api/openapi.json", "/api/openapi/public.json", "/scalar"] {
         for bearer in [None, Some(token.as_str())] {
             let (status, bytes) = oneshot_raw(prod_router(&env), "GET", path, bearer, None).await;
@@ -123,12 +123,13 @@ async fn old_spec_routes_are_gone() {
         }
     }
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn prefix_confusion_paths_are_not_public() {
+async fn prefix_confusion_paths_are_not_public() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let _tok = common::mint_admin_token(&env);
+    let _tok = common::mint_admin_token(&env)?;
     for path in [
         "/api/healthX",
         "/api/health/x",
@@ -157,13 +158,14 @@ async fn prefix_confusion_paths_are_not_public() {
     .await;
     assert_ne!(status, StatusCode::OK);
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn catalog_returns_json_document() {
+async fn catalog_returns_json_document() -> anyhow::Result<()> {
     let env = with_isolated_env();
     // Also auth-gated (consumed by the `orca unit` CLI with a bearer token).
-    let token = common::mint_admin_token(&env);
+    let token = common::mint_admin_token(&env)?;
     let (status, body) =
         oneshot_json(env.router(), "GET", "/api/catalog", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -173,12 +175,13 @@ async fn catalog_returns_json_document() {
         "catalog should be a JSON object or array, got: {body}"
     );
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn docs_serves_html_reference_unauthenticated() {
+async fn docs_serves_html_reference_unauthenticated() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let _tok = common::mint_admin_token(&env);
+    let _tok = common::mint_admin_token(&env)?;
     let (status, bytes) = oneshot_raw(env.router(), "GET", "/docs", None, None).await;
     assert_eq!(status, StatusCode::OK);
     let html = String::from_utf8(bytes).expect("docs body is utf-8");
@@ -187,6 +190,7 @@ async fn docs_serves_html_reference_unauthenticated() {
     assert!(html.contains(r#"id="orca-signin""#));
     assert!(!html.contains("\"paths\""), "shell must not embed the spec");
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
@@ -199,9 +203,9 @@ async fn docs_auth_script_is_served() {
 }
 
 #[tokio::test]
-async fn unmatched_api_paths_never_reach_the_ui_fallback() {
+async fn unmatched_api_paths_never_reach_the_ui_fallback() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = common::mint_admin_token(&env);
+    let token = common::mint_admin_token(&env)?;
     for router in [env.router(), prod_router(&env)] {
         for bearer in [None, Some(token.as_str())] {
             for path in ["/api/nope", "/api/openapi.json", "/api/health/x", "/api/"] {
@@ -215,6 +219,8 @@ async fn unmatched_api_paths_never_reach_the_ui_fallback() {
             }
         }
     }
+    drop(env);
+    Ok(())
 }
 
 const STRICT_CSP: &str = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";

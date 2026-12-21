@@ -4,6 +4,7 @@ use contract::config::Config;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug)]
 pub struct FileRoot {
     pub name: String,
     pub path: PathBuf,

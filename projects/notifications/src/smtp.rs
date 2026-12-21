@@ -29,6 +29,21 @@ pub struct SmtpBackend {
     min_severity: Severity,
 }
 
+impl std::fmt::Debug for SmtpBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpBackend")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("from", &self.from)
+            .field("recipients", &self.recipients)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("starttls", &self.starttls)
+            .field("min_severity", &self.min_severity)
+            .finish()
+    }
+}
+
 #[orca_async]
 impl Backend for SmtpBackend {
     fn name(&self) -> &'static str {

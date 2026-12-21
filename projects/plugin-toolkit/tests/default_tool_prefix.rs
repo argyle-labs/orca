@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_types)]
-
 use std::os::unix::net::UnixStream;
 use std::thread;
 

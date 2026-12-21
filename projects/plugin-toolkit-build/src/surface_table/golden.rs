@@ -187,7 +187,7 @@ fn table_tools(table: &ApiSurface) -> BTreeMap<String, Tool> {
                 op.tool.clone(),
                 Tool {
                     fields,
-                    policy: op.policy.clone(),
+                    policy: op.policy,
                 },
             )
         })
@@ -221,7 +221,7 @@ fn diff(raw: &str, flavor: &str, lists: Option<&GetLists>) -> (Vec<String>, BTre
             problems.push(format!("{name}: missing from table"));
             continue;
         };
-        let mut expected = old.policy.clone();
+        let mut expected = old.policy;
         expected.execute_gated |= table.find(name).is_some_and(|op| op.method != "GET");
         if expected != new.policy {
             problems.push(format!(

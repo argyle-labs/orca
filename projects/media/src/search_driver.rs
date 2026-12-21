@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use utils::time::Deadline;
 
 /// Central pacing policy — owned by orca, not hand-managed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub struct SearchPolicy {
     /// Minimum seconds between search bursts (global pacing between runs).
     pub min_interval_secs: u64,

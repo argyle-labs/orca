@@ -228,11 +228,13 @@ fn check_peer_row(row: &serde_json::Map<String, Value>) -> Result<(), &'static s
 fn merge(conn: &Connection, rows: Value) -> Result<usize> {
     ::replicate::replicate_table::merge_table_origin_owned(
         conn,
-        TABLE,
-        COLUMNS,
-        "id",
-        "updated_at",
-        PEER_WRITABLE,
+        ::replicate::replicate_table::TableShape {
+            table: TABLE,
+            columns: COLUMNS,
+            pk: "id",
+            lww: "updated_at",
+            peer_writable: PEER_WRITABLE,
+        },
         &ORIGIN_OWNED,
         check_peer_row,
         rows,

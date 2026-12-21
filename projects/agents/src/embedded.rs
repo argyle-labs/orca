@@ -105,6 +105,7 @@ use crate::registry::AgentProvider;
 /// A directory of `<name>.md` agent files surfaced as an [`AgentProvider`].
 /// Used to bridge external source repos that own their own rosters into the
 /// registry without special-casing them in the composer.
+#[derive(Debug)]
 pub struct FsRosterProvider {
     origin: String,
     dir: PathBuf,

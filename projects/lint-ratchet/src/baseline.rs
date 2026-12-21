@@ -117,13 +117,19 @@ impl Baseline {
         selection: &CrateSelection,
         allow_raise: bool,
     ) -> (Option<Self>, Vec<Change>) {
-        let rises = rises(&self.lint_counts(), &lint_counts(&counts.0));
+        let selected: Tally = counts
+            .0
+            .iter()
+            .filter(|(krate, _)| selection.includes(krate))
+            .map(|(krate, lints)| (krate.clone(), lints.clone()))
+            .collect();
+        let rises = rises(&self.lint_counts(), &lint_counts(&selected));
         if !rises.is_empty() && !allow_raise {
             return (None, rises);
         }
         let tally = self.platforms.entry(self.os.clone()).or_default();
         tally.retain(|krate, _| !selection.includes(krate));
-        tally.extend(counts.0.clone());
+        tally.extend(selected);
         (Some(self), rises)
     }
 
@@ -311,6 +317,20 @@ mod tests {
         let (written, rises) = baseline.updated(&Counts(tally(&[("a.rs#1", 1)])), &all(), false);
         assert!(rises.is_empty());
         assert!(written.is_some());
+    }
+
+    #[test]
+    fn crate_scoped_update_leaves_unselected_crates_seen_in_the_json_untouched() {
+        let baseline = baseline(&[("a.rs#1", 3)]);
+        let mut counts = tally(&[("a.rs#1", 1)]);
+        counts.insert("lib".to_owned(), BTreeMap::new());
+        let only_lib = CrateSelection::Crates(std::collections::BTreeSet::from(["lib".to_owned()]));
+        let (written, rises) = baseline.updated(&Counts(counts), &only_lib, false);
+        assert!(rises.is_empty());
+        assert_eq!(
+            written.map(|b| b.lint_counts()["app"]["clippy::unwrap_used"]),
+            Some(3)
+        );
     }
 
     #[test]

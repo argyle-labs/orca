@@ -159,7 +159,7 @@ pub fn select<S>(
     out
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
 pub struct StatusCount {
     pub state: RequestState,
     pub count: usize,

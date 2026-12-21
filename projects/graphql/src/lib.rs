@@ -58,7 +58,7 @@ pub enum GraphQlErrors {
 }
 
 #[cfg(feature = "http")]
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub struct Client {
     http: HttpClient,
 }

@@ -7,6 +7,7 @@ type LocalLocks = Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
 
 static LOCAL: LazyLock<LocalLocks> = LazyLock::new(Default::default);
 
+#[derive(Debug)]
 pub struct RotationGuard {
     keys: Vec<String>,
     local: Vec<tokio::sync::OwnedMutexGuard<()>>,

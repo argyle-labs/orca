@@ -45,7 +45,7 @@ pub struct UnitGuard {
     pub require_update_command: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, Copy)]
 #[schemars(
     description = "Observed facts about a concrete unit, gathered by the provider and checked against its kind's [`UnitGuard`]. `None` means \"not observed\" — an unknown value is treated as *not* satisfying a floor (fail closed) so a probe failure never silently passes a guard."
 )]
@@ -64,7 +64,7 @@ pub struct UnitFacts {
     pub has_update_command: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
 #[serde(rename_all = "snake_case", tag = "violation")]
 #[schemars(
     description = "One way a unit fails its kind's [`UnitGuard`]. Carries the required and observed values so a caller can render a precise reason or drive remediation."

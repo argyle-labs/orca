@@ -15,6 +15,7 @@ use crate::reconcile::{self, DiffPlan, LiveRow, RepoRow, SchemaIndex};
 // ── Args / Output ────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
+#[derive(Debug)]
 pub struct StatusArgs {
     #[arg(long)]
     #[orca(description = "Path to the meerkat checkout root (the dir containing `config/`).")]
@@ -22,7 +23,7 @@ pub struct StatusArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusOutput {
     #[schemars(
@@ -46,6 +47,7 @@ pub struct StatusOutput {
 }
 
 #[derive::orca_struct(args)]
+#[derive(Debug)]
 pub struct DiffArgs {
     #[arg(long)]
     #[orca(description = "Path to the meerkat checkout root (the dir containing `config/`).")]
@@ -56,7 +58,7 @@ pub struct DiffArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffOutput {
     #[serde(flatten)]
@@ -71,9 +73,10 @@ pub struct DiffOutput {
 }
 
 #[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy)]
 pub struct NotImplementedArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[schemars(
     description = "Output shape for the not-yet-implemented verbs. These verbs always error; the typed struct keeps the OpenAPI surface free of opaque JSON."
 )]

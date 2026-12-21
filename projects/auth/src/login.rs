@@ -11,6 +11,7 @@
 use crate::{password, throttle};
 use identities::users;
 
+#[derive(Debug)]
 pub enum VerifyOutcome {
     /// Credentials matched; carries the full auth row (id, username, role).
     Verified(users::UserAuth),

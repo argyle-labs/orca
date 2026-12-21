@@ -252,6 +252,7 @@ fn builtin_adapters_for(_detected: &[RuntimeKind]) -> Vec<Arc<dyn RuntimeAdapter
 #[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
 #[orca(description = "Arguments for `containers.list`.")]
+#[derive(Debug)]
 pub struct ContainersListArgs {
     #[arg(long)]
     #[orca(
@@ -626,6 +627,7 @@ async fn gather_within(
 
 #[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ContainerPublishAuditArgs {
     #[arg(long)]
     #[orca(description = "Max findings to return this page (clamped to [1, 200]; default 50).")]
@@ -922,6 +924,7 @@ pub enum ContainerDetailView {
 #[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
 #[orca(description = "Arguments for `container.detail{view=logs}`.")]
+#[derive(Debug)]
 pub struct ContainerDetailArgs {
     #[arg(long, value_enum, default_value = "logs")]
     #[serde(default)]
@@ -968,7 +971,7 @@ pub struct ContainerDetailArgs {
     pub system_id: Option<()>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainersLogsOutput {
     pub id: String,
@@ -1070,7 +1073,6 @@ async fn exec_detail_at(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainersLogsOutput> {
     let svc = ctx.service::<Arc<dyn contract::RemoteExec>>()?;
-    #[allow(clippy::disallowed_types)]
     let payload = serde_json::to_value(&args)?;
     let value = svc
         .exec(
@@ -1081,7 +1083,6 @@ async fn exec_detail_at(
             ctx.correlation_id().map(str::to_owned),
         )
         .await?;
-    #[allow(clippy::disallowed_types)]
     Ok(serde_json::from_value(value)?)
 }
 
@@ -1099,6 +1100,7 @@ pub enum ContainerCreateAction {
 #[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
 #[orca(description = "Arguments for `container.create{action=exec}`.")]
+#[derive(Debug)]
 pub struct ContainerCreateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which create action to run. `exec` is currently the only one.")]

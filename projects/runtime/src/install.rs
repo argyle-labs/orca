@@ -2,7 +2,6 @@
 // `/api/plugins` REST handler, and tests. Manifest parsing itself lives in
 // `db::plugin_manifest` so dial-time consumers (mcp client, plugin_creds sync)
 // share one parser.
-#![allow(clippy::disallowed_types)]
 use anyhow::Result;
 use db::{self as db, plugin_manifest, plugins::PluginRow};
 use files::ops::expand_tilde;

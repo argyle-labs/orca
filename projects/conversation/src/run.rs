@@ -25,7 +25,7 @@ pub enum AgentCreateAction {
     Run,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AgentRunArgs {
     #[arg(long, value_enum, default_value = "run")]
     #[serde(default)]

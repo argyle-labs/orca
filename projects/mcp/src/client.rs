@@ -104,6 +104,18 @@ pub struct McpServerConfig {
     pub fallback_urls: Vec<String>,
 }
 
+impl std::fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerConfig")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("fallback_urls", &self.fallback_urls)
+            .finish()
+    }
+}
+
 // ── Transport backends ────────────────────────────────────────────────────────
 
 enum Transport {
@@ -163,7 +175,7 @@ pub struct McpClient {
     pub tools: Vec<McpTool>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct McpTool {
     pub name: String,
     pub description: String,

@@ -22,6 +22,7 @@ use crate::{Frame, ProtoError, check_protocol, read_frame, write_frame};
 /// Capability channel handed to the invoke handler: lets a tool call back into
 /// orca for a host capability (`http.request`, `db.op`, `secret.get`, …) as a
 /// synchronous round-trip on the session socket.
+#[derive(Debug)]
 pub struct Caps<'a, S: std::io::Read + std::io::Write> {
     stream: &'a mut S,
     next_id: &'a mut u64,

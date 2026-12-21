@@ -627,7 +627,7 @@ pub async fn dispatch_tunnel(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<
 // commands simply don't appear — the CLI is a projection of the live registry.
 
 /// One loaded-plugin verb projected from the live MCP catalog.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct PluginVerbOp {
     /// Top-level command name (`orca <domain> …`), e.g. `agents`.
     pub domain: String,

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 // ── Registry CRUD types ─────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct McpServerEntry {
     pub name: String,
     pub command: String,
@@ -15,7 +15,7 @@ pub struct McpServerEntry {
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct MappingEntry {
     pub orca_tool: String,
     pub mcp_name: String,
@@ -26,7 +26,7 @@ pub struct MappingEntry {
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SyncToolsServerEntry {
     pub server: String,
     pub added: u32,
@@ -35,15 +35,15 @@ pub struct SyncToolsServerEntry {
     pub error: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct ListMcpServersArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ListMcpServersOutput {
     pub servers: Vec<McpServerEntry>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AddMcpServerArgs {
     pub name: String,
     pub command: String,
@@ -54,43 +54,43 @@ pub struct AddMcpServerArgs {
     pub env: Option<HashMap<String, String>>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct McpServerMutationResult {
     pub name: String,
     pub changed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct RemoveMcpServerArgs {
     pub name: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct MapToolArgs {
     pub name: String,
     pub orca_tool: String,
     pub external_tool: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct MapToolResult {
     pub orca_tool: String,
     pub mcp_name: String,
     pub external_tool: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct UnmapToolArgs {
     pub orca_tool: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct UnmapToolResult {
     pub orca_tool: String,
     pub changed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SyncToolsArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all: Option<bool>,
@@ -100,12 +100,12 @@ pub struct SyncToolsArgs {
     pub threshold: Option<f64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SyncToolsOutput {
     pub results: Vec<SyncToolsServerEntry>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ListToolMappingsArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Filter by server name (omit for all).")]
@@ -113,7 +113,7 @@ pub struct ListToolMappingsArgs {
     pub name: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ListToolMappingsOutput {
     pub mappings: Vec<MappingEntry>,
 }
@@ -125,7 +125,7 @@ mod mcp_fed {
     use ::utils::json_schema::JsonSchemaNode;
     use serde_json::Value;
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
     #[serde(rename_all = "camelCase")]
     pub struct McpToolEntry {
         pub server: String,
@@ -134,15 +134,15 @@ mod mcp_fed {
         pub input_schema: JsonSchemaNode,
     }
 
-    #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+    #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
     pub struct ListMcpToolsArgs {}
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
     pub struct ListMcpToolsOutput {
         pub tools: Vec<McpToolEntry>,
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
     pub struct RunMcpToolArgs {
         pub server: String,
         pub tool: String,
@@ -150,7 +150,7 @@ mod mcp_fed {
         pub args: Option<serde_json::Map<String, Value>>,
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
     #[serde(rename_all = "camelCase")]
     pub struct McpContent {
         #[serde(rename = "type")]
@@ -165,7 +165,7 @@ mod mcp_fed {
         pub resource: Option<Value>,
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
     #[serde(rename_all = "camelCase")]
     pub struct RunMcpToolOutput {
         pub content: Vec<McpContent>,

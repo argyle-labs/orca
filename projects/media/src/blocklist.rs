@@ -26,7 +26,7 @@ pub struct FailureRow {
 }
 
 /// How many identical-release failures before we blocklist it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub struct BlocklistPolicy {
     /// Failures of the SAME release at/above which it should be blocklisted.
     pub max_failures: u32,

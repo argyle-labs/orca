@@ -33,18 +33,29 @@ pub struct ApiTokenLookup {
     pub can_mutate: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn insert(
-    conn: &Connection,
-    id: &str,
-    name: &str,
-    token_hash: &str,
-    role: &str,
-    created_at: &str,
-    expires_at: Option<&str>,
-    user_id: Option<&str>,
-    can_mutate: bool,
-) -> Result<ApiToken> {
+#[derive(Debug, Clone, Copy)]
+pub struct NewApiToken<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub token_hash: &'a str,
+    pub role: &'a str,
+    pub created_at: &'a str,
+    pub expires_at: Option<&'a str>,
+    pub user_id: Option<&'a str>,
+    pub can_mutate: bool,
+}
+
+pub fn insert(conn: &Connection, token: &NewApiToken<'_>) -> Result<ApiToken> {
+    let NewApiToken {
+        id,
+        name,
+        token_hash,
+        role,
+        created_at,
+        expires_at,
+        user_id,
+        can_mutate,
+    } = *token;
     conn.execute(
         "INSERT INTO api_tokens (id, name, token_hash, role, created_at, expires_at, user_id, can_mutate)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -150,14 +161,16 @@ mod tests {
         insert_user(&conn, "u_alice");
         let row = insert(
             &conn,
-            "01J000000000000000000000AA",
-            "ci",
-            "deadbeef",
-            "admin",
-            "2026-05-15T00:00:00Z",
-            None,
-            Some("u_alice"),
-            true,
+            &NewApiToken {
+                id: "01J000000000000000000000AA",
+                name: "ci",
+                token_hash: "deadbeef",
+                role: "admin",
+                created_at: "2026-05-15T00:00:00Z",
+                expires_at: None,
+                user_id: Some("u_alice"),
+                can_mutate: true,
+            },
         )
         .unwrap();
         assert_eq!(row.name, "ci");
@@ -186,9 +199,52 @@ mod tests {
     #[test]
     fn unique_name_and_hash() {
         let conn = test_conn();
-        insert(&conn, "id1", "n", "h1", "admin", "t", None, None, false).unwrap();
-        assert!(insert(&conn, "id2", "n", "h2", "admin", "t", None, None, false).is_err());
-        assert!(insert(&conn, "id3", "n3", "h1", "admin", "t", None, None, false).is_err());
+        insert(
+            &conn,
+            &NewApiToken {
+                id: "id1",
+                name: "n",
+                token_hash: "h1",
+                role: "admin",
+                created_at: "t",
+                expires_at: None,
+                user_id: None,
+                can_mutate: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            insert(
+                &conn,
+                &NewApiToken {
+                    id: "id2",
+                    name: "n",
+                    token_hash: "h2",
+                    role: "admin",
+                    created_at: "t",
+                    expires_at: None,
+                    user_id: None,
+                    can_mutate: false
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            insert(
+                &conn,
+                &NewApiToken {
+                    id: "id3",
+                    name: "n3",
+                    token_hash: "h1",
+                    role: "admin",
+                    created_at: "t",
+                    expires_at: None,
+                    user_id: None,
+                    can_mutate: false
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -197,17 +253,32 @@ mod tests {
         insert_user(&conn, "u_bob");
         insert(
             &conn,
-            "t1",
-            "n",
-            "h1",
-            "admin",
-            "t",
-            None,
-            Some("u_bob"),
-            true,
+            &NewApiToken {
+                id: "t1",
+                name: "n",
+                token_hash: "h1",
+                role: "admin",
+                created_at: "t",
+                expires_at: None,
+                user_id: Some("u_bob"),
+                can_mutate: true,
+            },
         )
         .unwrap();
-        insert(&conn, "t2", "legacy", "h2", "admin", "t", None, None, false).unwrap();
+        insert(
+            &conn,
+            &NewApiToken {
+                id: "t2",
+                name: "legacy",
+                token_hash: "h2",
+                role: "admin",
+                created_at: "t",
+                expires_at: None,
+                user_id: None,
+                can_mutate: false,
+            },
+        )
+        .unwrap();
         assert!(find_by_hash(&conn, "h1").unwrap().is_some());
         conn.execute("DELETE FROM users WHERE id = 'u_bob'", [])
             .unwrap();
