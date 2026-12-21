@@ -33,8 +33,6 @@ DIST_DIR="${REPO_ROOT}/dist-release"
 # (e.g. `pdf`, `php-ast`); pass `--no-default-features` via cargo for headless.
 : "${RELEASE_FEATURES:=}"
 
-# Cargo profile. Defaults to `release` (thin LTO, 16 codegen units; see
-# Cargo.toml) for RC and stable builds alike.
 : "${RELEASE_PROFILE:=release}"
 
 # ── target sets ─────────────────────────────────────────────────────────────
@@ -397,7 +395,7 @@ run_release_checks() {
 
 # ── per-target rust build ───────────────────────────────────────────────────
 
-# Compile one target. Produces target/<target>/release/orca.
+# Compile one target. Produces target/<target>/<RELEASE_PROFILE>/orca.
 # Used by both release path (followed by stage_target_asset) and dev path
 # (scripts/build-host.sh, invoked by `make build` — no staging needed).
 #
@@ -429,7 +427,7 @@ cargo_build_target() {
       # object files simultaneously and hits EMFILE (ProcessFdQuotaExceeded)
       # with the default 16 units (~2800 objects). 4 units ~= 700 objects,
       # well under macOS kern.maxfilesperproc. Native macOS builds keep 16.
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
+      env "CARGO_PROFILE_$(printf '%s' "$RELEASE_PROFILE" | tr '[:lower:]-' '[:upper:]_')_CODEGEN_UNITS=4" \
         cargo zigbuild --locked --profile "$RELEASE_PROFILE" --jobs "$jobs" ${features_args[@]+"${features_args[@]}"} \
         --target "$target" --manifest-path "$SERVER_TOML"
       # orca-wol: the wake-on-LAN helper root installs by hand and `identity privilege repair` grants

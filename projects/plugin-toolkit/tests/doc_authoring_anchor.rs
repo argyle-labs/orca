@@ -6,10 +6,6 @@
 //! doc can never silently drift from the toolkit it teaches. `cargo nextest`
 //! (CI) compiles and runs it; doctests are not run by nextest, which is why this
 //! is a real integration test rather than a `rust,ignore` block.
-//!
-//! `documented_symbols_exist` signature/type-pins every cited symbol. The
-//! docs' `projects/…` path citations are checked by
-//! `projects/inventory-tests/tests/plugin_authoring_doc_paths.rs`.
 #![allow(unused_imports)]
 
 use plugin_toolkit::prelude::*;
