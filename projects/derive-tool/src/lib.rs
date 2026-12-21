@@ -593,13 +593,7 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
                     .map_err(|e| #crate_path::anyhow::anyhow!("peer_dispatch: serialize args: {e}"))?;
                 #forward_flag_stanza
                 let __out_value = __svc
-                    .exec(
-                        &__peer_id,
-                        #tool_name,
-                        __args_value,
-                        #ctx_param_name.relay_caller(),
-                        #ctx_param_name.correlation_id().map(::std::string::ToString::to_string),
-                    )
+                    .exec(&__peer_id, #tool_name, __args_value, #crate_path::contract::CallOrigin { caller: #ctx_param_name.relay_caller(), correlation_id: #ctx_param_name.correlation_id().map(::std::string::ToString::to_string) })
                     .await?;
                 let __out: #output_ty = #crate_path::serde_json::from_value(__out_value)
                     .map_err(|e| #crate_path::anyhow::anyhow!(

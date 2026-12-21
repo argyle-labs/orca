@@ -17,7 +17,7 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::sync::{LazyLock, RwLock};
+use std::sync::{LazyLock, PoisonError, RwLock};
 
 /// The plugin-side env marker (mirrors `plugin_toolkit::instrument::INSTRUMENT_ENV`).
 pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
@@ -37,7 +37,7 @@ static ENABLED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new
 /// Enable or disable instrumentation for `plugin`. Takes effect on the plugin's
 /// next spawn (see the toggle+restart contract). Returns the previous state.
 pub fn set_enabled(plugin: &str, on: bool) -> bool {
-    let mut g = ENABLED.write().expect("instrument enable set poisoned");
+    let mut g = ENABLED.write().unwrap_or_else(PoisonError::into_inner);
     let was = g.contains(plugin);
     if on {
         g.insert(plugin.to_owned());
@@ -51,7 +51,7 @@ pub fn set_enabled(plugin: &str, on: bool) -> bool {
 pub fn is_enabled(plugin: &str) -> bool {
     ENABLED
         .read()
-        .expect("instrument enable set poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .contains(plugin)
 }
 
@@ -59,7 +59,7 @@ pub fn is_enabled(plugin: &str) -> bool {
 pub fn enabled_plugins() -> Vec<String> {
     let mut v: Vec<String> = ENABLED
         .read()
-        .expect("instrument enable set poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .cloned()
         .collect();

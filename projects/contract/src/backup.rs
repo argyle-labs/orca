@@ -448,15 +448,16 @@ impl BackupRecord {
     /// id is not in the expected `YYYYMMDD-HHMMSS` shape.
     #[must_use]
     pub fn date(&self) -> String {
-        // id = "YYYYMMDD-HHMMSS"; slice the date half.
         self.id
             .split_once('-')
-            .map(|(ymd, _)| {
-                if ymd.len() == 8 {
-                    format!("{}-{}-{}", &ymd[0..4], &ymd[4..6], &ymd[6..8])
-                } else {
-                    String::new()
-                }
+            .filter(|(ymd, _)| ymd.len() == 8)
+            .and_then(|(ymd, _)| {
+                Some(format!(
+                    "{}-{}-{}",
+                    ymd.get(0..4)?,
+                    ymd.get(4..6)?,
+                    ymd.get(6..8)?
+                ))
             })
             .unwrap_or_default()
     }

@@ -1079,8 +1079,10 @@ async fn exec_detail_at(
             peer,
             <ContainerDetail as contract::OrcaToolDef>::NAME,
             payload,
-            ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_owned),
+            contract::CallOrigin {
+                caller: ctx.relay_caller(),
+                correlation_id: ctx.correlation_id().map(str::to_owned),
+            },
         )
         .await?;
     Ok(serde_json::from_value(value)?)
@@ -1266,8 +1268,7 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             std::future::pending().await
         }
@@ -1352,9 +1353,12 @@ mod tests {
             _peer: &str,
             _tool: &str,
             args: serde_json::Value,
-            caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            origin: contract::CallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
+            let contract::CallOrigin {
+                caller,
+                correlation_id: _correlation_id,
+            } = origin;
             if self.admin_only && caller.is_none_or(|c| c.role != "admin") {
                 anyhow::bail!("forbidden");
             }
@@ -1434,8 +1438,7 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             use std::sync::atomic::Ordering::SeqCst;
             let now = self.in_flight.fetch_add(1, SeqCst) + 1;
@@ -1497,9 +1500,12 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            origin: contract::CallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
+            let contract::CallOrigin {
+                caller,
+                correlation_id: _correlation_id,
+            } = origin;
             self.0.lock().unwrap().push(caller.map(|c| c.username));
             anyhow::bail!("recorded")
         }
@@ -1886,8 +1892,7 @@ mod tests {
             peer: &str,
             tool: &str,
             _args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             self.calls
                 .lock()

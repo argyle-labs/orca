@@ -62,9 +62,7 @@ async fn spec_detail(
             let repo = args
                 .repo
                 .ok_or_else(|| anyhow::anyhow!("`repo` is required for format=graphql"))?;
-            Ok(SpecDetailOutput::Graphql(
-                spec::graphql_detail(&repo).await?,
-            ))
+            Ok(SpecDetailOutput::Graphql(spec::graphql_detail(&repo)?))
         }
     }
 }

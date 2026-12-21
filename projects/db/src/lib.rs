@@ -402,7 +402,7 @@ pub fn open_default() -> Result<Connection> {
         refuse_live_db(&path, live_db_allowed())?;
         return open_unencrypted(&path);
     }
-    if let Ok(path) = std::env::var("ORCA_DB_PATH") {
+    if let Some(path) = utils::env::var("ORCA_DB_PATH") {
         let path = std::path::PathBuf::from(path);
         refuse_live_db(&path, live_db_allowed())?;
         return open_unencrypted(&path);

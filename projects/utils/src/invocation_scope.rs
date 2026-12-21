@@ -15,12 +15,68 @@ pub struct VerbCaller {
 pub struct CoreVerb {
     caller: VerbCaller,
     role: &'static str,
-    execute_gated: bool,
-    dry_run: bool,
-    local: bool,
-    second_factor: bool,
+    gates: VerbGates,
     call_chain: Vec<String>,
     call_budget: Option<Arc<AtomicUsize>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerbGate {
+    ExecuteGated,
+    DryRun,
+    Local,
+    SecondFactor,
+}
+
+impl VerbGate {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::ExecuteGated => 1,
+            Self::DryRun => 1 << 1,
+            Self::Local => 1 << 2,
+            Self::SecondFactor => 1 << 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VerbGates(u8);
+
+impl VerbGates {
+    pub const NONE: Self = Self(0);
+
+    const fn with(self, gate: VerbGate, on: bool) -> Self {
+        if on {
+            Self(self.0 | gate.bit())
+        } else {
+            Self(self.0 & !gate.bit())
+        }
+    }
+
+    #[must_use]
+    pub const fn has(self, gate: VerbGate) -> bool {
+        self.0 & gate.bit() != 0
+    }
+
+    #[must_use]
+    pub const fn execute_gated(self, on: bool) -> Self {
+        self.with(VerbGate::ExecuteGated, on)
+    }
+
+    #[must_use]
+    pub const fn dry_run(self, on: bool) -> Self {
+        self.with(VerbGate::DryRun, on)
+    }
+
+    #[must_use]
+    pub const fn local(self, on: bool) -> Self {
+        self.with(VerbGate::Local, on)
+    }
+
+    #[must_use]
+    pub const fn second_factor(self, on: bool) -> Self {
+        self.with(VerbGate::SecondFactor, on)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,16 +109,8 @@ impl CoreVerbKey {
     }
 
     #[must_use]
-    pub const fn verb(
-        &self,
-        caller: VerbCaller,
-        role: &'static str,
-        execute_gated: bool,
-        dry_run: bool,
-        local: bool,
-        second_factor: bool,
-    ) -> CoreVerb {
-        CoreVerb::new(caller, role, execute_gated, dry_run, local, second_factor)
+    pub const fn verb(&self, caller: VerbCaller, role: &'static str, gates: VerbGates) -> CoreVerb {
+        CoreVerb::new(caller, role, gates)
     }
 
     #[must_use]
@@ -93,21 +141,11 @@ impl DaemonKey {
 }
 
 impl CoreVerb {
-    const fn new(
-        caller: VerbCaller,
-        role: &'static str,
-        execute_gated: bool,
-        dry_run: bool,
-        local: bool,
-        second_factor: bool,
-    ) -> Self {
+    const fn new(caller: VerbCaller, role: &'static str, gates: VerbGates) -> Self {
         Self {
             caller,
             role,
-            execute_gated,
-            dry_run,
-            local,
-            second_factor,
+            gates,
             call_chain: Vec::new(),
             call_budget: None,
         }
@@ -141,22 +179,22 @@ impl CoreVerb {
 
     #[must_use]
     pub const fn execute_gated(&self) -> bool {
-        self.execute_gated
+        self.gates.has(VerbGate::ExecuteGated)
     }
 
     #[must_use]
     pub const fn dry_run(&self) -> bool {
-        self.dry_run
+        self.gates.has(VerbGate::DryRun)
     }
 
     #[must_use]
     pub const fn local(&self) -> bool {
-        self.local
+        self.gates.has(VerbGate::Local)
     }
 
     #[must_use]
     pub const fn second_factor(&self) -> bool {
-        self.second_factor
+        self.gates.has(VerbGate::SecondFactor)
     }
 }
 
@@ -265,7 +303,7 @@ pub fn capture(_domain: &str, _name: &str) -> Option<BackendCall> {
 
 #[cfg(all(feature = "reactor", any(test, feature = "test-scope")))]
 pub mod testing {
-    use super::{CORE_VERB, CoreVerb, TARGET, VerbCaller, backend_key};
+    use super::{CORE_VERB, CoreVerb, TARGET, VerbCaller, VerbGates, backend_key};
     use std::future::Future;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
@@ -280,15 +318,8 @@ pub mod testing {
     }
 
     #[must_use]
-    pub const fn verb(
-        caller: VerbCaller,
-        role: &'static str,
-        execute_gated: bool,
-        dry_run: bool,
-        local: bool,
-        second_factor: bool,
-    ) -> CoreVerb {
-        CoreVerb::new(caller, role, execute_gated, dry_run, local, second_factor)
+    pub const fn verb(caller: VerbCaller, role: &'static str, gates: VerbGates) -> CoreVerb {
+        CoreVerb::new(caller, role, gates)
     }
 
     pub async fn core_verb<F: Future>(verb: CoreVerb, f: F) -> F::Output {
@@ -322,10 +353,7 @@ mod tests {
                 can_mutate: true,
             },
             "admin",
-            true,
-            false,
-            false,
-            false,
+            VerbGates::NONE.execute_gated(true),
         )
     }
 
@@ -355,7 +383,11 @@ mod tests {
     #[tokio::test]
     async fn keys_enter_their_scopes() {
         let core = CoreVerbKey(());
-        let v = core.verb(verb().caller().clone(), "admin", true, false, false, false);
+        let v = core.verb(
+            verb().caller().clone(),
+            "admin",
+            VerbGates::NONE.execute_gated(true),
+        );
         let call = core.scope(v, async { capture("unit", "a") }).await;
         assert!(call.unwrap().verb().is_some());
         let daemon = DaemonKey(());

@@ -109,10 +109,12 @@ pub fn handle_api_call(
     let principal = principal.to_owned();
     let outcome = run_on_cap_runtime(async move {
         spec::surfaces::call(
-            &principal,
-            call.surface.as_deref(),
-            &call.op,
-            &call.endpoint,
+            spec::surfaces::OpTarget {
+                plugin: &principal,
+                surface: call.surface.as_deref(),
+                op: &call.op,
+                endpoint: &call.endpoint,
+            },
             call.args,
             &inv,
         )

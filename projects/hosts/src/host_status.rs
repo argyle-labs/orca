@@ -12,7 +12,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
-pub const MAX_ROWS: usize = 2880;
+pub const MAX_ROWS: i64 = 2880;
 
 /// Default retention when no explicit config entry exists: 24 hours.
 const DEFAULT_RETENTION_SECS: i64 = 86_400;
@@ -27,7 +27,7 @@ const DEFAULT_MAX_BYTES: Option<i64> = Some(25 * 1024 * 1024);
 
 /// Default maximum row count. Falls back to the safety guard when no
 /// operator-set override exists.
-const DEFAULT_MAX_ROWS: i64 = MAX_ROWS as i64;
+const DEFAULT_MAX_ROWS: i64 = MAX_ROWS;
 
 /// Retention policy resolved from `config_store` with global override →
 /// built-in default precedence. Returned by `retention_for` so the sweeper
@@ -51,11 +51,25 @@ fn parse_i64_json(json: &str) -> Option<i64> {
 }
 
 fn parse_mb_to_bytes(json: &str) -> Option<i64> {
-    json.trim_matches('"')
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(|mb| (mb * 1_048_576.0) as i64)
+    parse_scaled_decimal(json, 1_048_576)
+}
+
+fn parse_scaled_decimal(json: &str, unit: i64) -> Option<i64> {
+    let raw = json.trim_matches('"');
+    let (whole, frac) = raw.split_once('.').unwrap_or((raw, ""));
+    let whole: i64 = whole.parse().ok().filter(|&w| w >= 0)?;
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut scale: i64 = 1;
+    let mut frac_units: i64 = 0;
+    for digit in frac.bytes().take(12) {
+        scale *= 10;
+        frac_units = frac_units * 10 + i64::from(digit - b'0');
+    }
+    whole
+        .checked_mul(unit)?
+        .checked_add(frac_units.checked_mul(unit)? / scale)
 }
 
 fn resolve_global<T>(
@@ -80,11 +94,7 @@ pub struct HostStatusRow {
 /// Parse a `retention_days` config row into a clamped seconds window.
 /// 0 = "no history"; negative is invalid and yields `None` (fall through).
 fn parse_retention_days(json: &str) -> Option<i64> {
-    json.trim_matches('"')
-        .parse::<f64>()
-        .ok()
-        .map(|days| (days * 86_400.0) as i64)
-        .filter(|&s| s >= 0)
+    parse_scaled_decimal(json, 86_400)
 }
 
 /// Read the retention window in seconds. Resolution order:
@@ -158,7 +168,7 @@ pub fn insert_status(
                     LIMIT ?1
                 )
            )",
-        params![MAX_ROWS as i64],
+        params![MAX_ROWS],
     )?;
     Ok(true)
 }
@@ -194,7 +204,7 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
         "DELETE FROM host_status WHERE snapshot_at_unix < ?1",
         params![cutoff],
     )?;
-    report.deleted_by_age = n as u64;
+    report.deleted_by_age = u64::try_from(n)?;
 
     // 2. Size cap (optional). Walk newest→oldest, accumulate payload bytes,
     // delete everything past the cap. Done in SQL so the entire row set
@@ -214,7 +224,7 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
              )",
             params![max_bytes],
         )?;
-        report.deleted_by_size = n as u64;
+        report.deleted_by_size = u64::try_from(n)?;
     }
 
     // 3. Row-count cap.
@@ -229,7 +239,7 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
            )",
         params![policy.max_rows],
     )?;
-    report.deleted_by_count = n as u64;
+    report.deleted_by_count = u64::try_from(n)?;
 
     Ok(report)
 }
@@ -333,7 +343,7 @@ pub fn rows_since(
     )?;
     let rows = stmt
         .query_map(
-            params![since_unix.unwrap_or(0), limit as i64],
+            params![since_unix.unwrap_or(0), i64::try_from(limit)?],
             row_to_status,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;

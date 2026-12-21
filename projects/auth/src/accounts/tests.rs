@@ -150,9 +150,11 @@ impl AccountProvider for FakeProvider {
                 account_kinds: vec![AccountKind::ApiKey],
                 capabilities: vec![KindCapabilities {
                     kind: AccountKind::ApiKey,
-                    set_secret: true,
+                    secret_write: contract::account::SecretWriteCaps {
+                        set_secret: true,
+                        rollback_secret: true,
+                    },
                     regenerate: false,
-                    rollback_secret: true,
                     verify: true,
                     secret_policy: Some(POLICY),
                 }],

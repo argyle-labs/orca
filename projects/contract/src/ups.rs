@@ -19,12 +19,12 @@
 //! for an external subprocess plugin, via the [`register_from_def`] JSON proxy the
 //! plugin-loader installs for `domain = "ups"`.
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -176,7 +176,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UpsProvider>>>> =
 /// Register a UPS provider. Re-registering the same `name()` replaces the
 /// existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn UpsProvider>) {
-    let mut g = GLOBAL.write().expect("ups registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -187,12 +187,15 @@ pub fn register_provider(provider: Arc<dyn UpsProvider>) {
 
 /// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn UpsProvider>> {
-    GLOBAL.read().expect("ups registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// Deregister the provider named `name`, if present. Returns `true` if removed.
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("ups registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()

@@ -374,7 +374,16 @@ pub async fn signup(
     let user_id = new_id();
     let now = utils::time::now_rfc3339();
     let role = if first_user { "admin" } else { "member" };
-    if let Err(e) = identities::users::insert(&conn, &user_id, username, &hash, role, &now) {
+    if let Err(e) = identities::users::insert(
+        &conn,
+        &identities::users::NewUser {
+            id: &user_id,
+            username: username,
+            password_hash: &hash,
+            role: role,
+            now: &now,
+        },
+    ) {
         return internal("auth.signup", e);
     }
 
@@ -1178,7 +1187,17 @@ mod tests {
         let hash = auth::password::hash_password(password).expect("hash");
         let id = new_id();
         let now = utils::time::now_rfc3339();
-        identities::users::insert(conn, &id, username, &hash, role, &now).expect("insert user");
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id: &id,
+                username: username,
+                password_hash: &hash,
+                role: role,
+                now: &now,
+            },
+        )
+        .expect("insert user");
         id
     }
 

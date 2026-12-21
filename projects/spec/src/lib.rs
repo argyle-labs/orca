@@ -83,9 +83,10 @@ fn map_info(info: GqlInfo) -> GraphQlInfoData {
     }
 }
 
-// ── MCP-backed sync (kept here: db cannot depend on mcp) ──────────────────
-// MCP tool responses are arbitrary upstream JSON — opaque payload escape hatch.
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "MCP tool responses are arbitrary upstream JSON"
+)]
 mod mcp_sync {
     use super::{Context, Result, SyncMcpSpecsResult, anyhow};
     use serde_json::{Value, json};
@@ -113,40 +114,8 @@ mod mcp_sync {
             .await
             .with_context(|| format!("{list_tool} failed"))?;
 
-        let text = list_result["content"]
-            .as_array()
-            .and_then(|arr| {
-                arr.iter()
-                    .find_map(|c| c["text"].as_str().map(str::to_owned))
-            })
-            .unwrap_or_default();
-
-        let repos: Vec<String> = serde_json::from_str::<Vec<Value>>(&text).map_or_else(
-            |_| {
-                text.lines()
-                    .map(|l| {
-                        l.trim()
-                            .trim_start_matches("• ")
-                            .split_whitespace()
-                            .next()
-                            .unwrap_or("")
-                            .to_owned()
-                    })
-                    .filter(|s| !s.is_empty() && !s.contains(':'))
-                    .collect()
-            },
-            |arr| {
-                arr.into_iter()
-                    .filter_map(|v| {
-                        v["repo"]
-                            .as_str()
-                            .or_else(|| v["name"].as_str())
-                            .or_else(|| v.as_str())
-                            .map(str::to_owned)
-                    })
-                    .collect()
-            },
-        );
+        let text = first_text_content(&list_result).unwrap_or_default();
+        let repos = parse_repo_list(&text);
 
         if repos.is_empty() {
             return Err(anyhow!("MCP spec list returned no repos"));
@@ -167,10 +136,7 @@ mod mcp_sync {
             {
                 Err(e) => errors.push(format!("{repo}: {e}")),
                 Ok(r) => {
-                    let spec_text = r["content"].as_array().and_then(|arr| {
-                        arr.iter()
-                            .find_map(|c| c["text"].as_str().map(str::to_owned))
-                    });
+                    let spec_text = first_text_content(&r);
                     let Some(spec_text) = spec_text else {
                         errors.push(format!("{repo}: empty schema response"));
                         continue;
@@ -200,6 +166,43 @@ mod mcp_sync {
             synced,
             errors,
         })
+    }
+
+    fn first_text_content(result: &Value) -> Option<String> {
+        result
+            .get("content")?
+            .as_array()?
+            .iter()
+            .find_map(|c| c.get("text").and_then(Value::as_str).map(str::to_owned))
+    }
+
+    fn parse_repo_list(text: &str) -> Vec<String> {
+        serde_json::from_str::<Vec<Value>>(text).map_or_else(
+            |_| {
+                text.lines()
+                    .map(|l| {
+                        l.trim()
+                            .trim_start_matches("• ")
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .to_owned()
+                    })
+                    .filter(|s| !s.is_empty() && !s.contains(':'))
+                    .collect()
+            },
+            |arr| {
+                arr.into_iter()
+                    .filter_map(|v| {
+                        v.get("repo")
+                            .and_then(Value::as_str)
+                            .or_else(|| v.get("name").and_then(Value::as_str))
+                            .or_else(|| v.as_str())
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            },
+        )
     }
 }
 
@@ -262,7 +265,7 @@ fn validate_repo(repo: &str) -> bool {
 
 /// Parse a local `<repo>.graphql` SDL into a structured
 /// types/queries/mutations view. Backs `spec.detail{format=graphql}`.
-pub async fn graphql_detail(repo: &str) -> Result<GraphQlInfoData> {
+pub fn graphql_detail(repo: &str) -> Result<GraphQlInfoData> {
     if !validate_repo(repo) {
         return Err(anyhow!("invalid repo name"));
     }
@@ -298,8 +301,10 @@ pub enum SpecUpdateAction {
     SyncMcp,
 }
 
-// GraphQL proxy variables are arbitrary upstream JSON — opaque payload escape hatch.
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "GraphQL proxy variables are arbitrary upstream JSON"
+)]
 mod spec_update_args_mod {
     use super::{SpecFormat, SpecUpdateAction};
     use serde_json::Value;
@@ -745,22 +750,13 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
-    // A tokio-free executor: the tested error branches bail synchronously before
-    // reaching any `.await`, so their future is ready on the first poll. (spec has
-    // no tokio dev-dependency, so `#[tokio::test]` is unavailable here.)
     fn block_on<F: Future>(fut: F) -> F::Output {
-        use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-        fn noop(_: *const ()) {}
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(std::ptr::null(), &VT)
-        }
-        static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) };
-        let mut cx = Context::from_waker(&waker);
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
         let mut fut = Box::pin(fut);
         loop {
             if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
@@ -864,7 +860,7 @@ mod tests {
 
     #[test]
     fn graphql_detail_rejects_invalid_repo() {
-        let err = block_on(graphql_detail("../etc/passwd"))
+        let err = graphql_detail("../etc/passwd")
             .expect_err("invalid repo must error")
             .to_string();
         assert!(err.contains("invalid repo name"), "{err}");
@@ -885,8 +881,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("mkdir temp specs dir");
-        // SAFETY: nextest isolates each test in its own process.
-        unsafe { std::env::set_var("ORCA_SPECS_DIR", &dir) };
+        utils::env::testing::set("ORCA_SPECS_DIR", &dir);
         dir
     }
 
@@ -896,7 +891,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_temp_specs_dir("missing");
-        let err = block_on(graphql_detail("nope"))
+        let err = graphql_detail("nope")
             .expect_err("missing schema must error")
             .to_string();
         assert!(err.contains("no GraphQL schema for 'nope'"), "{err}");
@@ -917,7 +912,7 @@ enum Color { RED GREEN }
 ";
         std::fs::write(dir.join("myrepo.graphql"), sdl).expect("write sdl");
 
-        let info = block_on(graphql_detail("myrepo")).expect("parse ok");
+        let info = graphql_detail("myrepo").expect("parse ok");
         assert_eq!(info.repo, "myrepo");
         assert_eq!(info.queries.len(), 1);
         assert_eq!(info.queries[0].name, "shop");
@@ -948,9 +943,7 @@ enum Color { RED GREEN }
                 .unwrap()
                 .as_nanos()
         ));
-        // SAFETY: nextest isolates each test in its own process; the threaded
-        // harness is serialized by SPECS_ENV_LOCK held by the caller.
-        unsafe { std::env::set_var("ORCA_DB_PATH", &path) };
+        utils::env::testing::set("ORCA_DB_PATH", &path);
         path
     }
 

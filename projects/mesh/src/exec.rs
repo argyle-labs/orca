@@ -745,9 +745,11 @@ pub(crate) fn ca_push_auth<T: serde::Serialize>(
     let signing = utils::pki::signing_key_from_pem(ca_key_pem)?;
     Ok(utils::pki::BoundEnvelope::sign(
         &signing,
-        method,
-        sender,
-        receiver,
+        utils::pki::EnvelopeRoute {
+            method,
+            sender,
+            receiver,
+        },
         &utils::id::new(),
         now + CA_PUSH_TTL_SECS,
         &serde_json::to_vec(payload)?,
@@ -775,9 +777,11 @@ pub(crate) fn verify_ca_push<'a, T: serde::Serialize>(
         .context("read this host's mesh CA cert")?;
     auth.verify(
         &utils::pki::mesh_ca_verifying_key(&ca_pem)?,
-        method,
-        sender,
-        receiver,
+        utils::pki::EnvelopeRoute {
+            method,
+            sender,
+            receiver,
+        },
         &serde_json::to_vec(payload)?,
         now,
     )
@@ -2496,8 +2500,7 @@ mod tests {
     #[test]
     fn cert_status_output_omits_none_cert_infos_and_keeps_version() {
         let out = MeshCertStatusOutput {
-            founder: false,
-            member: false,
+            membership: utils::pki::MeshMembership::default(),
             version: "0.20.0".into(),
             secure: false,
             mesh_ca: None,

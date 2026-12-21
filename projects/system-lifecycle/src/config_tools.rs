@@ -474,8 +474,17 @@ mod tests {
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u", "u", "x", "admin", "2026-01-01T00:00:00Z")
-                .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u",
+                    username: "u",
+                    password_hash: "x",
+                    role: "admin",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
             drop(conn);
             let save = |name: &str, ctx: &contract::ToolCtx| {
                 run(config_set(
@@ -516,8 +525,17 @@ mod tests {
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(&conn, "u", "u", "x", "admin", "2026-01-01T00:00:00Z")
-                .unwrap();
+            identities::users::insert(
+                &conn,
+                &identities::users::NewUser {
+                    id: "u",
+                    username: "u",
+                    password_hash: "x",
+                    role: "admin",
+                    now: "2026-01-01T00:00:00Z",
+                },
+            )
+            .unwrap();
             drop(conn);
             let save = |json: &str, ctx: &contract::ToolCtx| {
                 run(config_set(

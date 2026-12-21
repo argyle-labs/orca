@@ -50,8 +50,10 @@ pub async fn ask_owner<T: contract::OrcaToolDef>(
             owner,
             T::NAME,
             args,
-            ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_owned),
+            contract::CallOrigin {
+                caller: ctx.relay_caller(),
+                correlation_id: ctx.correlation_id().map(str::to_owned),
+            },
         ),
     )
     .await
@@ -121,8 +123,10 @@ pub async fn tell_owner<T: contract::OrcaToolDef>(
             owner,
             T::NAME,
             args,
-            ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_owned),
+            contract::CallOrigin {
+                caller: ctx.relay_caller(),
+                correlation_id: ctx.correlation_id().map(str::to_owned),
+            },
         ),
     )
     .await;

@@ -1,12 +1,16 @@
-// JsonAny IS the designated opaque escape hatch — all Value/JsonAny uses in
-// this file are intentional by definition.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "JsonAny is the declared opaque passthrough for free-form upstream payloads"
+)]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "JsonAny is the declared opaque passthrough for free-form upstream payloads"
+)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 #[schemars(
@@ -14,7 +18,10 @@ use serde_json::Value;
 )]
 pub struct JsonAny(pub Value);
 
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "JsonAny is the declared opaque passthrough for free-form upstream payloads"
+)]
 impl From<Value> for JsonAny {
     fn from(v: Value) -> Self {
         Self(v)

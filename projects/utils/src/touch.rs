@@ -2,7 +2,12 @@
 
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
+
+use rustix::fs::{
+    AtFlags, CWD, FileType, Mode, OFlags, Timespec, Timestamps, UTIME_NOW, openat, statat,
+    utimensat,
+};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -37,66 +42,54 @@ pub fn touch_nofollow(root: &Path, rel: &Path) -> io::Result<Touched> {
     let (name, dirs) = parts
         .split_last()
         .ok_or_else(|| invalid(format!("{} names no file", rel.display())))?;
-    let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW;
     let root: PathBuf = root.components().collect();
-    let mut dir = open_at(libc::AT_FDCWD, &cstr(root.as_os_str())?, dir_flags)?;
+    let mut dir = open_at(CWD, &cstr(root.as_os_str())?, dir_flags)?;
     for d in dirs {
-        dir = open_at(dir.as_raw_fd(), &cstr(d)?, dir_flags)?;
+        dir = open_at(&dir, &cstr(d)?, dir_flags)?;
     }
     let name = cstr(name)?;
-    let dirfd = dir.as_raw_fd();
-    let create = || {
-        open_at(
-            dirfd,
-            &name,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
-        )
-    };
-    match create() {
+    match open_at(
+        &dir,
+        &name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW,
+    ) {
         Ok(_) => return Ok(Touched::Created),
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
         Err(e) => return Err(e),
     }
-    refresh(dirfd, &name)?;
+    refresh(&dir, &name)?;
     Ok(Touched::Refreshed)
 }
 
-fn refresh(dirfd: libc::c_int, name: &CStr) -> io::Result<()> {
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatat(dirfd, name.as_ptr(), &raw mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+fn refresh(dir: &OwnedFd, name: &CStr) -> io::Result<()> {
+    let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
         return Err(not_regular());
     }
-    // A swap after the fstatat only retimes whatever inode is now at the name; nothing is opened or followed.
-    if unsafe {
-        libc::utimensat(
-            dirfd,
-            name.as_ptr(),
-            std::ptr::null(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
+    let now = Timespec {
+        tv_sec: 0,
+        tv_nsec: UTIME_NOW,
+    };
+    utimensat(
+        dir,
+        name,
+        &Timestamps {
+            last_access: now,
+            last_modification: now,
+        },
+        AtFlags::SYMLINK_NOFOLLOW,
+    )?;
     Ok(())
 }
 
-fn open_at(dirfd: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
-    let fd = unsafe {
-        libc::openat(
-            dirfd,
-            name.as_ptr(),
-            flags | libc::O_CLOEXEC,
-            libc::c_uint::from(0o600_u16),
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+fn open_at(dir: impl AsFd, name: &CStr, flags: OFlags) -> io::Result<OwnedFd> {
+    Ok(openat(
+        dir,
+        name,
+        flags | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?)
 }
 
 fn cstr(s: &OsStr) -> io::Result<CString> {
@@ -177,8 +170,13 @@ mod tests {
     #[test]
     fn fifo_at_the_name_is_refused() {
         let d = tempfile::tempdir().unwrap();
-        let p = cstr(d.path().join("fifo").as_os_str()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(p.as_ptr(), 0o600) }, 0);
+        let made = crate::command::new("mkfifo")
+            .arg("-m")
+            .arg("600")
+            .arg(d.path().join("fifo"))
+            .status()
+            .unwrap();
+        assert!(made.success());
         refused_not_regular(touch_nofollow(d.path(), Path::new("fifo")));
     }
 

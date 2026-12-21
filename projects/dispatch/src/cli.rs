@@ -872,8 +872,10 @@ async fn run_diag(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
                 peer,
                 name,
                 args,
-                ctx.relay_caller(),
-                ctx.correlation_id().map(str::to_owned),
+                contract::CallOrigin {
+                    caller: ctx.relay_caller(),
+                    correlation_id: ctx.correlation_id().map(str::to_owned),
+                },
             )
             .await?
     } else if local_daemon_reachable() {
@@ -1219,8 +1221,7 @@ mod tests {
                 peer: &str,
                 tool: &str,
                 args: serde_json::Value,
-                _caller: Option<CallerIdentity>,
-                _correlation_id: Option<String>,
+                _origin: contract::CallOrigin,
             ) -> Result<serde_json::Value> {
                 assert_eq!(peer, "host-x");
                 assert_eq!(tool, "example.echo");
@@ -1272,8 +1273,7 @@ mod tests {
                 _peer: &str,
                 _tool: &str,
                 args: serde_json::Value,
-                _caller: Option<CallerIdentity>,
-                _correlation_id: Option<String>,
+                _origin: contract::CallOrigin,
             ) -> Result<serde_json::Value> {
                 self.0.lock().unwrap().push(args);
                 Ok(serde_json::Value::Null)
@@ -2109,8 +2109,7 @@ mod tests {
             peer: &str,
             tool: &str,
             _args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> Result<serde_json::Value> {
             self.0
                 .lock()
@@ -2130,9 +2129,12 @@ mod tests {
             peer: &str,
             tool: &str,
             args: serde_json::Value,
-            caller: Option<contract::CallerIdentity>,
-            correlation_id: Option<String>,
+            origin: contract::CallOrigin,
         ) -> Result<serde_json::Value> {
+            let contract::CallOrigin {
+                caller,
+                correlation_id,
+            } = origin;
             self.0
                 .lock()
                 .unwrap()

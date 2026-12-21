@@ -872,9 +872,17 @@ async fn share_coord(
                 .map_err(|_| {
                     anyhow::anyhow!("no RemoteExec transport available to reboot the source")
                 })?;
-            exec.exec(peer, reboot_tool, serde_json::json!({}), None, None)
-                .await
-                .map_err(|e| anyhow::anyhow!("dispatching reboot to `{peer}`: {e}"))?;
+            exec.exec(
+                peer,
+                reboot_tool,
+                serde_json::json!({}),
+                contract::CallOrigin {
+                    caller: None,
+                    correlation_id: None,
+                },
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("dispatching reboot to `{peer}`: {e}"))?;
             steps.push(format!("dispatched `{reboot_tool}` to peer `{peer}`"));
             // 3. Wait until the source's nfsd answers again (the real guard).
             let overall = std::time::Duration::from_secs(args.wait_secs.unwrap_or(300));
@@ -2133,7 +2141,15 @@ async fn authoritative_foreign_views(
             let args = serde_json::json!({ "host": host });
             match tokio::time::timeout(
                 std::time::Duration::from_secs(FOREIGN_READ_TIMEOUT_SECS),
-                svc.exec(&host, "storage.mount.list", args, caller, corr),
+                svc.exec(
+                    &host,
+                    "storage.mount.list",
+                    args,
+                    contract::CallOrigin {
+                        caller,
+                        correlation_id: corr,
+                    },
+                ),
             )
             .await
             {
@@ -5337,8 +5353,7 @@ mod tests {
                 _peer: &str,
                 tool: &str,
                 args: serde_json::Value,
-                _caller: Option<CallerIdentity>,
-                _correlation_id: Option<String>,
+                _origin: contract::CallOrigin,
             ) -> anyhow::Result<serde_json::Value> {
                 *self.0.lock().unwrap() = Some((tool.to_owned(), args));
                 Ok(serde_json::Value::Null)

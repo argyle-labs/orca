@@ -169,6 +169,7 @@ libc = "0.2"
 wol = { path = "projects/wol", package = "orca-wol" }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 rustix = { version = "1", features = ["fs"] }
+nix = { version = "0.31", default-features = false }
 md-5 = "0.11"
 mdns-sd = "0.19"
 # `profiling` compiles jemalloc with `--enable-prof` so heap profiling is

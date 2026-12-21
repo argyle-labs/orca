@@ -5122,6 +5122,7 @@ dependencies = [
  "futures-util",
  "glob",
  "libc",
+ "nix 0.31.4",
  "orca-derive",
  "rand 0.10.5",
  "rcgen",

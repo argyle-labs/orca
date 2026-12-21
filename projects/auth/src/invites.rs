@@ -493,11 +493,13 @@ pub fn redeem(
     }
     let user = identities::users::insert(
         &tx,
-        &utils::id::new(),
-        username,
-        identities::users::NO_LOCAL_PASSWORD,
-        role,
-        &rfc3339_from_millis(now_ms),
+        &identities::users::NewUser {
+            id: &utils::id::new(),
+            username: username,
+            password_hash: identities::users::NO_LOCAL_PASSWORD,
+            role: role,
+            now: &rfc3339_from_millis(now_ms),
+        },
     )?;
     tx.execute(
         "INSERT INTO invite_redemptions (invite_id, user_id, username, redeemed_at)
@@ -837,7 +839,17 @@ mod tests {
             .unwrap()
             .is_none()
         {
-            identities::users::insert(conn, "u_admin", "admin", "h", "admin", "t").unwrap();
+            identities::users::insert(
+                conn,
+                &identities::users::NewUser {
+                    id: "u_admin",
+                    username: "admin",
+                    password_hash: "h",
+                    role: "admin",
+                    now: "t",
+                },
+            )
+            .unwrap();
         }
         let mut raw = [0u8; 32];
         rand::rng().fill_bytes(&mut raw);
@@ -966,7 +978,17 @@ mod tests {
             for to in ROLES {
                 conn.execute("DELETE FROM invites", []).unwrap();
                 conn.execute("DELETE FROM users", []).unwrap();
-                identities::users::insert(&conn, "u_admin", "admin", "h", from, "t").unwrap();
+                identities::users::insert(
+                    &conn,
+                    &identities::users::NewUser {
+                        id: "u_admin",
+                        username: "admin",
+                        password_hash: "h",
+                        role: from,
+                        now: "t",
+                    },
+                )
+                .unwrap();
                 seed(&conn, &["role:read-only"], 1, now() + HOUR_MS);
                 conn.execute(
                     "UPDATE users SET role = ?1 WHERE id = 'u_admin'",
@@ -1099,7 +1121,17 @@ mod tests {
     fn taken_username_rolls_the_use_back() {
         let (_d, path) = file_db();
         let mut conn = db::open_unencrypted(&path).unwrap();
-        identities::users::insert(&conn, "u0", "erin", "h", "admin", "t").unwrap();
+        identities::users::insert(
+            &conn,
+            &identities::users::NewUser {
+                id: "u0",
+                username: "erin",
+                password_hash: "h",
+                role: "admin",
+                now: "t",
+            },
+        )
+        .unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert!(matches!(
             redeem(&mut conn, &token, "Erin", now()),

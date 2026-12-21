@@ -19,8 +19,7 @@ impl RemoteExec for OriginsExec {
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        _caller: Option<CallerIdentity>,
-        _cid: Option<String>,
+        _origin: contract::CallOrigin,
     ) -> anyhow::Result<serde_json::Value> {
         let dry_run = args.get("dryRun") == Some(&serde_json::json!(true));
         self.calls

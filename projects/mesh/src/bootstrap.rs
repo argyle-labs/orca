@@ -505,9 +505,11 @@ fn handle_refresh_cert_bootstrap(
             binding
                 .verify(
                     &signer_vk,
-                    MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-                    &peer.peer_id,
-                    own_id,
+                    utils::pki::EnvelopeRoute {
+                        method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
+                        sender: &peer.peer_id,
+                        receiver: own_id,
+                    },
                     env.payload.as_bytes(),
                     now,
                 )
@@ -2080,12 +2082,13 @@ mod tests {
             let env = utils::pki::sign_bound_envelope(
                 &key,
                 &body,
-                MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-                JOINER_UUID,
-                system::host_identity::machine_id(),
+                utils::pki::EnvelopeRoute {
+                    method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
+                    sender: JOINER_UUID,
+                    receiver: system::host_identity::machine_id(),
+                },
                 &utils::id::new(),
-                utils::time::now().unix_seconds(),
-                60,
+                utils::time::now().unix_seconds() + 60,
             )
             .unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
@@ -2128,12 +2131,13 @@ mod tests {
         utils::pki::sign_bound_envelope(
             key,
             &body,
-            MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-            JOINER_UUID,
-            receiver,
+            utils::pki::EnvelopeRoute {
+                method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
+                sender: JOINER_UUID,
+                receiver,
+            },
             &utils::id::new(),
-            now,
-            60,
+            now + 60,
         )
         .unwrap()
     }

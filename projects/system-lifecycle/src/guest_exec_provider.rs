@@ -155,8 +155,10 @@ fn output_from(res: LxcExecResult) -> ExecOutput {
         stdout: res.stdout,
         stderr: res.stderr,
         timed_out: false,
-        stdout_truncated: res.stdout_truncated,
-        stderr_truncated: res.stderr_truncated,
+        truncated: contract::guest_exec::OutputTruncation {
+            stdout: res.stdout_truncated,
+            stderr: res.stderr_truncated,
+        },
     }
 }
 
@@ -331,7 +333,7 @@ async fn guest_read_packages(
                 }
             );
         }
-        truncated |= out.exit_code == Some(0) && out.stdout_truncated;
+        truncated |= out.exit_code == Some(0) && out.truncated.stdout;
         found.push((out.exit_code == Some(0)).then_some(out.stdout));
     }
     let mut found = found.into_iter();
@@ -535,7 +537,7 @@ mod tests {
                     ..Default::default()
                 };
                 match fault {
-                    Fault::Truncated if is_dpkg => out.stdout_truncated = true,
+                    Fault::Truncated if is_dpkg => out.truncated.stdout = true,
                     Fault::TimedOut if is_dpkg => {
                         out.exit_code = None;
                         out.timed_out = true;
@@ -658,7 +660,7 @@ mod tests {
             stderr_truncated: true,
             ..Default::default()
         });
-        assert!(out.stdout_truncated && out.stderr_truncated);
+        assert!(out.truncated.stdout && out.truncated.stderr);
     }
 
     // A duplicate registry name does not error — `register_provider` REPLACES by

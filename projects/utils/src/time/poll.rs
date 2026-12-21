@@ -109,6 +109,14 @@ mod tests {
         }));
     }
 
+    fn settled_at(n: u32, target: u32) -> Probe<u32> {
+        if n == target {
+            Probe::Settled(n)
+        } else {
+            Probe::Pending(n)
+        }
+    }
+
     fn never() -> Deadline {
         Deadline::after(Duration::from_hours(1))
     }
@@ -118,13 +126,7 @@ mod tests {
         let mut calls = 0;
         let out: Result<_, ()> = poll_until(Duration::from_secs(5), 10, &never(), |n| {
             calls += 1;
-            async move {
-                Ok(if n == 3 {
-                    Probe::Settled(n)
-                } else {
-                    Probe::Pending(n)
-                })
-            }
+            async move { Ok(settled_at(n, 3)) }
         })
         .await;
         assert_eq!(out, Ok(Polled::Settled(3)));

@@ -731,8 +731,7 @@ mod tests {
             peer: &str,
             tool: &str,
             args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> Result<serde_json::Value> {
             if self.unreachable || self.down == Some(peer) {
                 bail!("no route to {peer}");

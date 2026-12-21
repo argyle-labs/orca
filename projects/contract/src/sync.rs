@@ -1,7 +1,7 @@
 //! Method-agnostic `Sync` seam (orca#339 slice 1/5): replicate source →
 //! target(s), provider-pluggable (syncthing, zfs-send, rsync, ...).
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -77,7 +77,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn SyncProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn SyncProvider>) {
-    let mut g = GLOBAL.write().expect("sync registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -87,11 +87,14 @@ pub fn register_provider(provider: Arc<dyn SyncProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn SyncProvider>> {
-    GLOBAL.read().expect("sync registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("sync registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()

@@ -12,7 +12,17 @@ pub(crate) async fn mint_member_session_cookie(env: &IsolatedEnv) -> String {
     let password = "password1234";
     let hash = auth::password::hash_password(password).unwrap();
     let now = utils::time::now_rfc3339();
-    identities::users::insert(&conn, &utils::id::new(), &username, &hash, "member", &now).unwrap();
+    identities::users::insert(
+        &conn,
+        &identities::users::NewUser {
+            id: &utils::id::new(),
+            username: &username,
+            password_hash: &hash,
+            role: "member",
+            now: &now,
+        },
+    )
+    .unwrap();
     drop(conn);
 
     let peer: SocketAddr = "127.0.0.1:9999".parse().unwrap();

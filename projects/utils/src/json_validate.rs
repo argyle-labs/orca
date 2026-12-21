@@ -1,152 +1,164 @@
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "validates arbitrary JSON against a JSON Schema"
+)]
 
 use serde_json::Value;
 
 pub fn validate(value: &Value, schema: &Value, defs: &Value) -> Result<(), Vec<String>> {
-    let mut errs = Vec::new();
-    check(value, schema, defs, "$", &mut errs, 0);
-    if errs.is_empty() { Ok(()) } else { Err(errs) }
+    let mut checker = Checker {
+        defs,
+        errs: Vec::new(),
+    };
+    checker.check(value, schema, "$", 0);
+    if checker.errs.is_empty() {
+        Ok(())
+    } else {
+        Err(checker.errs)
+    }
 }
 
 const MAX_DEPTH: usize = 128;
 
-fn check(
-    value: &Value,
-    schema: &Value,
-    defs: &Value,
-    path: &str,
-    errs: &mut Vec<String>,
-    depth: usize,
-) {
-    if depth > MAX_DEPTH {
-        return; // recursion guard for cyclic $ref
-    }
-    // `true`/`{}` accept anything; `false` rejects everything.
-    let obj = match schema {
-        Value::Bool(false) => {
-            errs.push(format!("{path}: schema `false` rejects all values"));
+type Schema = serde_json::Map<String, Value>;
+
+struct Checker<'a> {
+    defs: &'a Value,
+    errs: Vec<String>,
+}
+
+impl Checker<'_> {
+    fn check(&mut self, value: &Value, schema: &Value, path: &str, depth: usize) {
+        if depth > MAX_DEPTH {
             return;
         }
-        Value::Object(m) => m,
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+        let obj = match schema {
+            Value::Bool(false) => {
+                self.errs
+                    .push(format!("{path}: schema `false` rejects all values"));
+                return;
+            }
+            Value::Object(m) => m,
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_) => {
+                return;
+            }
+        };
+
+        if let Some(Value::String(r)) = obj.get("$ref") {
+            match resolve_ref(r, self.defs) {
+                Some(target) => self.check(value, target, path, depth + 1),
+                None => self.errs.push(format!("{path}: unresolved $ref `{r}`")),
+            }
             return;
         }
-    };
 
-    // $ref indirection.
-    if let Some(Value::String(r)) = obj.get("$ref") {
-        match resolve_ref(r, defs) {
-            Some(target) => check(value, target, defs, path, errs, depth + 1),
-            None => errs.push(format!("{path}: unresolved $ref `{r}`")),
+        self.check_combinators(value, obj, path, depth);
+        self.check_literals(value, obj, path);
+
+        let nullable = obj
+            .get("nullable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if value.is_null() && nullable {
+            return;
         }
-        return;
-    }
-
-    // Combinators.
-    if let Some(Value::Array(all)) = obj.get("allOf") {
-        for sub in all {
-            check(value, sub, defs, path, errs, depth + 1);
+        if let Some(t) = obj.get("type")
+            && !type_matches(value, t)
+        {
+            self.errs
+                .push(format!("{path}: expected type {t}, got {}", kind_of(value)));
+            return;
         }
-    }
-    if let Some(Value::Array(any)) = obj.get("anyOf") {
-        let ok = any
-            .iter()
-            .any(|sub| validate_sub(value, sub, defs, depth + 1));
-        if !ok {
-            errs.push(format!("{path}: matched none of anyOf"));
-        }
-    }
-    if let Some(Value::Array(one)) = obj.get("oneOf") {
-        let matches = one
-            .iter()
-            .filter(|sub| validate_sub(value, sub, defs, depth + 1))
-            .count();
-        if matches != 1 {
-            errs.push(format!(
-                "{path}: matched {matches} of oneOf (want exactly 1)"
-            ));
-        }
-    }
 
-    // enum / const.
-    if let Some(Value::Array(allowed)) = obj.get("enum")
-        && !allowed.iter().any(|a| a == value)
-    {
-        errs.push(format!("{path}: value not in enum"));
-    }
-    if let Some(c) = obj.get("const")
-        && c != value
-    {
-        errs.push(format!("{path}: value != const"));
-    }
-
-    // type (+ nullable).
-    let nullable = obj
-        .get("nullable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if value.is_null() && nullable {
-        return;
-    }
-    if let Some(t) = obj.get("type")
-        && !type_matches(value, t)
-    {
-        errs.push(format!("{path}: expected type {t}, got {}", kind_of(value)));
-        return; // a type mismatch makes deeper checks noise
-    }
-
-    match value {
-        Value::Object(vmap) => {
-            if let Some(Value::Array(req)) = obj.get("required") {
-                for r in req.iter().filter_map(Value::as_str) {
-                    if !vmap.contains_key(r) {
-                        errs.push(format!("{path}: missing required `{r}`"));
+        match value {
+            Value::Object(vmap) => self.check_object(vmap, obj, path, depth),
+            Value::Array(items) => {
+                if let Some(item_schema) = obj.get("items") {
+                    for (i, it) in items.iter().enumerate() {
+                        self.check(it, item_schema, &format!("{path}[{i}]"), depth + 1);
                     }
                 }
             }
-            let props = obj.get("properties").and_then(Value::as_object);
-            if let Some(props) = props {
-                for (k, sub) in props {
-                    if let Some(child) = vmap.get(k) {
-                        check(child, sub, defs, &format!("{path}.{k}"), errs, depth + 1);
-                    }
-                }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+
+    fn check_combinators(&mut self, value: &Value, obj: &Schema, path: &str, depth: usize) {
+        if let Some(Value::Array(all)) = obj.get("allOf") {
+            for sub in all {
+                self.check(value, sub, path, depth + 1);
             }
-            // additionalProperties: false rejects undeclared keys.
-            if obj.get("additionalProperties") == Some(&Value::Bool(false))
-                && let Some(props) = props
-            {
-                for k in vmap.keys() {
-                    if !props.contains_key(k) {
-                        errs.push(format!("{path}: unexpected property `{k}`"));
-                    }
+        }
+        if let Some(Value::Array(any)) = obj.get("anyOf")
+            && !any
+                .iter()
+                .any(|sub| validate_sub(value, sub, self.defs, depth + 1))
+        {
+            self.errs.push(format!("{path}: matched none of anyOf"));
+        }
+        if let Some(Value::Array(one)) = obj.get("oneOf") {
+            let matches = one
+                .iter()
+                .filter(|sub| validate_sub(value, sub, self.defs, depth + 1))
+                .count();
+            if matches != 1 {
+                self.errs.push(format!(
+                    "{path}: matched {matches} of oneOf (want exactly 1)"
+                ));
+            }
+        }
+    }
+
+    fn check_literals(&mut self, value: &Value, obj: &Schema, path: &str) {
+        if let Some(Value::Array(allowed)) = obj.get("enum")
+            && !allowed.iter().any(|a| a == value)
+        {
+            self.errs.push(format!("{path}: value not in enum"));
+        }
+        if let Some(c) = obj.get("const")
+            && c != value
+        {
+            self.errs.push(format!("{path}: value != const"));
+        }
+    }
+
+    fn check_object(&mut self, vmap: &Schema, obj: &Schema, path: &str, depth: usize) {
+        if let Some(Value::Array(req)) = obj.get("required") {
+            for r in req.iter().filter_map(Value::as_str) {
+                if !vmap.contains_key(r) {
+                    self.errs.push(format!("{path}: missing required `{r}`"));
                 }
             }
         }
-        Value::Array(items) => {
-            if let Some(item_schema) = obj.get("items") {
-                for (i, it) in items.iter().enumerate() {
-                    check(
-                        it,
-                        item_schema,
-                        defs,
-                        &format!("{path}[{i}]"),
-                        errs,
-                        depth + 1,
-                    );
+        let props = obj.get("properties").and_then(Value::as_object);
+        if let Some(props) = props {
+            for (k, sub) in props {
+                if let Some(child) = vmap.get(k) {
+                    self.check(child, sub, &format!("{path}.{k}"), depth + 1);
                 }
             }
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        if obj.get("additionalProperties") == Some(&Value::Bool(false))
+            && let Some(props) = props
+        {
+            for k in vmap.keys().filter(|k| !props.contains_key(*k)) {
+                self.errs.push(format!("{path}: unexpected property `{k}`"));
+            }
+        }
     }
 }
 
-/// True if `value` validates against `schema` with no errors — used for the
-/// anyOf/oneOf branch counting.
 fn validate_sub(value: &Value, schema: &Value, defs: &Value, depth: usize) -> bool {
-    let mut e = Vec::new();
-    check(value, schema, defs, "$", &mut e, depth);
-    e.is_empty()
+    let mut checker = Checker {
+        defs,
+        errs: Vec::new(),
+    };
+    checker.check(value, schema, "$", depth);
+    checker.errs.is_empty()
 }
 
 /// Resolve a local `$ref` (`#/components/schemas/X`, `#/$defs/X`, or `#/X`)

@@ -12,13 +12,12 @@
 //! trait methods are hand-desugared to [`BoxFuture`] (no `async_trait` macro).
 //! Everything on the surface is fully typed — no opaque `serde_json::Value`.
 
-// The erased-invoke boundary (host `InvokeThunk` + plugin-side `dispatch_op`)
-// carries args/results/errors as `serde_json::Value` — the wire already produces
-// a parsed value, so there is no String hop. This module names that type at that
-// seam — the sanctioned opaque boundary, scoped here.
-#![allow(clippy::disallowed_types)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "untyped JSON at the plugin invoke boundary"
+)]
 
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use schemars::{JsonSchema, Schema};
@@ -350,12 +349,14 @@ impl ItemOutcome {
     }
 
     /// Set the provider-supplied canonical identity (builder style).
+    #[must_use]
     pub fn with_canonical(mut self, canonical: impl Into<String>) -> Self {
         self.canonical = Some(canonical.into());
         self
     }
 
     /// Set the datacenter / cluster name this unit belongs to (builder style).
+    #[must_use]
     pub fn with_datacenter(mut self, datacenter: impl Into<String>) -> Self {
         self.datacenter = Some(datacenter.into());
         self
@@ -442,7 +443,7 @@ static CANONICAL_RESOLVER: RwLock<Option<Arc<CanonicalResolver>>> = RwLock::new(
 pub fn set_canonical_resolver(resolver: Arc<CanonicalResolver>) {
     *CANONICAL_RESOLVER
         .write()
-        .expect("canonical resolver poisoned") = Some(resolver);
+        .unwrap_or_else(PoisonError::into_inner) = Some(resolver);
 }
 
 /// Resolve a dedup key to its canonical uuidv7 identity, or `None` when no
@@ -450,7 +451,7 @@ pub fn set_canonical_resolver(resolver: Arc<CanonicalResolver>) {
 pub fn resolve_canonical(key: &str) -> Option<String> {
     CANONICAL_RESOLVER
         .read()
-        .expect("canonical resolver poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .and_then(|f| f(key))
 }
@@ -683,9 +684,6 @@ impl VerbDecl {
     }
 }
 
-/// One kind's declared surface. A provider returns many of these — Sonarr
-/// returns `[tv_show, season, episode]`; proxmox returns `[vm, lxc, host]`.
-/// No kind is owned by a plugin; any provider may declare any kind string.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KindDeclaration {
     /// Free kind string (`vm`, `lxc`, `tv_show`, `movie`, `service`, …).
@@ -762,7 +760,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UnitProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn UnitProvider>) {
-    let mut g = GLOBAL.write().expect("unit registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -772,11 +770,14 @@ pub fn register_provider(provider: Arc<dyn UnitProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn UnitProvider>> {
-    GLOBAL.read().expect("unit registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("unit registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -799,9 +800,6 @@ pub async fn all_units() -> Vec<UnitDescriptor> {
 // (`--help`) are all generated from [`catalog()`] — never hand-maintained.
 // Adding a plugin therefore self-enriches every surface with no code change.
 
-/// One kind surface, tagged with the provider that exposes it. The typed
-/// [`VerbDecl`]s (with their payload/response [`Schema`]s) are what the OpenAPI
-/// spec, MCP input schemas, and CLI arg hints are built from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogEntry {
     /// Registry key of the provider exposing this kind (`docker`, `proxmox`, …).
@@ -881,7 +879,6 @@ pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
                             provider = %p.name(),
                             "unit List fan-out: provider returned non-list outcome {other:?}; skipping"
                         );
-                        continue;
                     }
                     // A single provider failing a broad list must not sink the
                     // whole query — skip it and keep merging the rest. Log at
@@ -894,7 +891,6 @@ pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
                             error = %format!("{e:#}"),
                             "unit List fan-out: provider errored; skipping"
                         );
-                        continue;
                     }
                 }
             }
@@ -904,7 +900,7 @@ pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
             // canonical id dedup on `manager/kind/id`, which never collides
             // cross-manager, so this is a no-op for them.
             merged.items = merge_by_canonical(merged.items);
-            merged.total = Some(merged.items.len() as u64);
+            merged.total = u64::try_from(merged.items.len()).ok();
             Ok(VerbOutcome::Items(merged))
         }
         VerbArgs::Detail(d) => route_targeted(&d.id.clone(), VerbArgs::Detail(d)).await,
@@ -1016,13 +1012,13 @@ pub async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutco
         && let Some(id) = guarded_target(&args)
     {
         let target = id.clone();
-        let backup = VerbArgs::Update(UpdateArgs {
+        let backup_first = VerbArgs::Update(UpdateArgs {
             caller: None,
             id: target.clone(),
             action: ACTION_BACKUP.to_owned(),
             payload: None,
         });
-        dispatch(backup).await.map_err(|e| {
+        dispatch(backup_first).await.map_err(|e| {
             anyhow::anyhow!(
                 "pre-mutation backup of unit '{}' failed; aborting {:?} — {e:#}",
                 target.id,
@@ -1456,10 +1452,7 @@ mod tests {
                 can_mutate: true,
             },
             "admin",
-            true,
-            false,
-            false,
-            false,
+            crate::invocation_scope::VerbGates::NONE.execute_gated(true),
         );
         let create = || VerbArgs::List(ListArgs::default());
         core_verb(verb, async {
@@ -1533,7 +1526,7 @@ mod tests {
                             .iter()
                             .map(|id| ItemOutcome::new(id.clone(), "{}".into()))
                             .collect(),
-                        total: Some(ids.len() as u64),
+                        total: u64::try_from(ids.len()).ok(),
                     })),
                     VerbArgs::Update(u) => Ok(VerbOutcome::Action(ActionOutcome {
                         changed: true,
@@ -1900,7 +1893,7 @@ mod tests {
                 .count()
                 == 4
         );
-        assert_eq!(items.total, Some(items.items.len() as u64));
+        assert_eq!(items.total, u64::try_from(items.items.len()).ok());
 
         // kind-scoped list: only vm providers
         let out = dispatch(VerbArgs::List(ListArgs {
@@ -2088,9 +2081,10 @@ mod tests {
             Box::pin(async move {
                 if let VerbArgs::Update(u) = &args {
                     calls.lock().unwrap().push(u.action.clone());
-                    if u.action == ACTION_BACKUP && fail_backup {
-                        anyhow::bail!("backup storage unreachable");
-                    }
+                }
+                if fail_backup && matches!(&args, VerbArgs::Update(u) if u.action == ACTION_BACKUP)
+                {
+                    anyhow::bail!("backup storage unreachable");
                 }
                 Ok(VerbOutcome::Action(ActionOutcome {
                     changed: true,

@@ -1503,7 +1503,17 @@ mod tests {
     fn insert_user(conn: &db::Conn, role: &str) -> String {
         let now = utils::time::now_rfc3339();
         let id = utils::id::new();
-        identities::users::insert(conn, &id, "tester", "fake_hash", role, &now).unwrap();
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id: &id,
+                username: "tester",
+                password_hash: "fake_hash",
+                role: role,
+                now: &now,
+            },
+        )
+        .unwrap();
         id
     }
 
@@ -2237,8 +2247,17 @@ mod tests {
             .to_rfc3339();
         let sid = insert_session(&conn, &uid, &expires);
         assert!(identities::users::delete_by_id(&conn, &uid).unwrap());
-        identities::users::insert(&conn, &uid, "reborn", "h", "admin", "2026-01-01T00:00:00Z")
-            .unwrap();
+        identities::users::insert(
+            &conn,
+            &identities::users::NewUser {
+                id: &uid,
+                username: "reborn",
+                password_hash: "h",
+                role: "admin",
+                now: "2026-01-01T00:00:00Z",
+            },
+        )
+        .unwrap();
 
         for (name, value) in [
             ("authorization", format!("Bearer {token}")),

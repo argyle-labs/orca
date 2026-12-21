@@ -51,6 +51,12 @@ pub struct PeerRef {
     pub is_local: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CallOrigin {
+    pub caller: Option<CallerIdentity>,
+    pub correlation_id: Option<String>,
+}
+
 #[async_trait::async_trait]
 pub trait RemoteExec: Send + Sync {
     /// Every system in the mesh, including this one.
@@ -75,14 +81,13 @@ pub trait RemoteExec: Send + Sync {
     /// reach user code. `caller` is the local operator's identity — `Some(..)`
     /// from a CLI/REST call that already passed local auth (the transport mints
     /// a signed token from it), `None` for unauthenticated paths.
-    #[allow(clippy::disallowed_types)]
+    #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
     async fn exec(
         &self,
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        caller: Option<CallerIdentity>,
-        correlation_id: Option<String>,
+        origin: CallOrigin,
     ) -> Result<serde_json::Value>;
 
     /// Best-effort: force-refresh the runtime snapshot (version / channel /
@@ -120,15 +125,18 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[async_trait::async_trait]
     impl RemoteExec for EchoExec {
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             peer: &str,
             tool: &str,
             args: serde_json::Value,
-            caller: Option<CallerIdentity>,
-            _correlation_id: Option<String>,
+            origin: CallOrigin,
         ) -> Result<serde_json::Value> {
+            let CallOrigin {
+                caller,
+                correlation_id: _correlation_id,
+            } = origin;
             Ok(json!({
                 "peer": peer,
                 "tool": tool,
@@ -180,13 +188,15 @@ mod tests {
                 "peerA",
                 "system.detail",
                 json!({"x": 1}),
-                Some(CallerIdentity {
-                    user_id: "u1".into(),
-                    username: "scott".into(),
-                    role: "admin".into(),
-                    can_mutate: false,
-                }),
-                None,
+                CallOrigin {
+                    caller: Some(CallerIdentity {
+                        user_id: "u1".into(),
+                        username: "scott".into(),
+                        role: "admin".into(),
+                        can_mutate: false,
+                    }),
+                    correlation_id: None,
+                },
             )
             .await
             .unwrap();

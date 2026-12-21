@@ -1345,8 +1345,17 @@ mod tests {
         // username / role), and the resolver slides the session's expiry.
         let (conn, dir) = wire_isolated_home("ok");
         let created = utils::time::now_rfc3339();
-        identities::users::insert(&conn, "user-7", "carol", "$hash$", "admin", &created)
-            .expect("seed user");
+        identities::users::insert(
+            &conn,
+            &identities::users::NewUser {
+                id: "user-7",
+                username: "carol",
+                password_hash: "$hash$",
+                role: "admin",
+                now: &created,
+            },
+        )
+        .expect("seed user");
         let future = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
@@ -1378,8 +1387,17 @@ mod tests {
         // and present on disk.
         let (conn, dir) = wire_isolated_home("expired");
         let created = utils::time::now_rfc3339();
-        identities::users::insert(&conn, "user-9", "dave", "$hash$", "admin", &created)
-            .expect("seed user");
+        identities::users::insert(
+            &conn,
+            &identities::users::NewUser {
+                id: "user-9",
+                username: "dave",
+                password_hash: "$hash$",
+                role: "admin",
+                now: &created,
+            },
+        )
+        .expect("seed user");
         auth::sessions::insert(
             &conn,
             "sess-old",

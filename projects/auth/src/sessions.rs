@@ -117,9 +117,18 @@ mod tests {
     use db::testing::test_conn;
 
     fn seed_user(conn: &Connection) -> String {
-        identities::users::insert(conn, "u1", "alice", "$h$", "admin", "2026-05-15T00:00:00Z")
-            .unwrap()
-            .id
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id: "u1",
+                username: "alice",
+                password_hash: "$h$",
+                role: "admin",
+                now: "2026-05-15T00:00:00Z",
+            },
+        )
+        .unwrap()
+        .id
     }
 
     #[test]

@@ -312,8 +312,7 @@ async fn probe_with(client: &crate::http::Client, url: &str, insecure: bool) -> 
         .send()
         .await
     {
-        Ok(_) => true,
-        Err(crate::http::HttpError::Status { .. }) => true,
+        Ok(_) | Err(crate::http::HttpError::Status { .. }) => true,
         Err(_) => false,
     }
 }
