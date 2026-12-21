@@ -131,7 +131,7 @@ pub fn desired_for_host(this_host: &str) -> anyhow::Result<Vec<DesiredMount>> {
         }
         // The placement carries the per-host remount policy; the share carries
         // the failover routes. `None` ⇒ the engine's default policy.
-        let remount_policy = m.remount_policy.clone().unwrap_or_default();
+        let remount_policy = m.remount_policy.unwrap_or_default();
         out.push(DesiredMount {
             target: m.target,
             backend: share.backend.clone(),
@@ -3950,7 +3950,7 @@ mod tests {
                     path: path.clone(),
                     contents: contents.clone(),
                 }),
-                remount_policy: spec.remount_policy.clone(),
+                remount_policy: spec.remount_policy,
                 enabled: spec.enabled,
             })
         }
@@ -4689,7 +4689,7 @@ mod tests {
                 share_id: "sh-1".to_owned(),
                 host: "h1".to_owned(),
                 target: "/mnt/data".to_owned(),
-                remount_policy: Some(pol.clone()),
+                remount_policy: Some(pol),
                 health: plugin_toolkit::storage::MountHealth::Ok,
                 active_route: None,
                 active_options: None,

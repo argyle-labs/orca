@@ -137,7 +137,7 @@ pub enum HoldReason {
 /// Closed enum. C4 changes `Hold` to carry the trip reason so the call
 /// site can stamp the same reason into the persisted record without
 /// re-classifying.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakerDecision {
     Proceed,
     Hold {

@@ -546,10 +546,10 @@ async fn roll_back(report: &mut AccountRotateReport, roll_back: RollBack<'_>) {
         rotation,
         touched,
         account,
-        owner,
         previous,
         scrub,
         restore_vault,
+        ..
     } = roll_back;
     let failure = report.failure.as_ref().map(|f| f.error.clone());
     journal(
@@ -559,42 +559,7 @@ async fn roll_back(report: &mut AccountRotateReport, roll_back: RollBack<'_>) {
         failure.as_deref(),
     );
     for (i, target) in touched.iter().enumerate().rev() {
-        let restored = match target.apply(owner, previous, true).await {
-            Ok(out) => {
-                if out.restored != Some(true) {
-                    report.rollback_errors.push(format!(
-                        "{}: provider did not report the value restored",
-                        target.label()
-                    ));
-                }
-                out.restored == Some(true)
-            }
-            Err(e) => {
-                report
-                    .rollback_errors
-                    .push(format!("{}: {}", target.label(), scrub.error(&e)));
-                false
-            }
-        };
-        report.targets[i].rolled_back = Some(restored);
-        let confirmed = match target.verify(owner, previous).await {
-            Ok(out) => out.matches,
-            Err(e) => {
-                report.rollback_errors.push(format!(
-                    "{} verify after rollback: {}",
-                    target.label(),
-                    scrub.error(&e)
-                ));
-                false
-            }
-        };
-        if !confirmed {
-            report.rollback_errors.push(format!(
-                "{}: the previous value is not live after rollback",
-                target.label()
-            ));
-        }
-        report.targets[i].restore_verified = Some(confirmed);
+        restore_target(report, i, target, roll_back).await;
     }
     let vault_restored = if restore_vault {
         match restore_vault_to(&account.secret_ref, previous).await {
@@ -634,6 +599,60 @@ async fn roll_back(report: &mut AccountRotateReport, roll_back: RollBack<'_>) {
         status,
         (!errors.is_empty()).then_some(errors.as_str()),
     );
+}
+
+async fn restore_target(
+    report: &mut AccountRotateReport,
+    i: usize,
+    target: &RotationTarget,
+    roll_back: RollBack<'_>,
+) {
+    let RollBack {
+        owner,
+        previous,
+        scrub,
+        ..
+    } = roll_back;
+    let restored = match target.apply(owner, previous, true).await {
+        Ok(out) => {
+            if out.restored != Some(true) {
+                report.rollback_errors.push(format!(
+                    "{}: provider did not report the value restored",
+                    target.label()
+                ));
+            }
+            out.restored == Some(true)
+        }
+        Err(e) => {
+            report
+                .rollback_errors
+                .push(format!("{}: {}", target.label(), scrub.error(&e)));
+            false
+        }
+    };
+    if let Some(row) = report.targets.get_mut(i) {
+        row.rolled_back = Some(restored);
+    }
+    let confirmed = match target.verify(owner, previous).await {
+        Ok(out) => out.matches,
+        Err(e) => {
+            report.rollback_errors.push(format!(
+                "{} verify after rollback: {}",
+                target.label(),
+                scrub.error(&e)
+            ));
+            false
+        }
+    };
+    if !confirmed {
+        report.rollback_errors.push(format!(
+            "{}: the previous value is not live after rollback",
+            target.label()
+        ));
+    }
+    if let Some(row) = report.targets.get_mut(i) {
+        row.restore_verified = Some(confirmed);
+    }
 }
 
 async fn restore_vault_to(secret_ref: &str, previous: &Secret<String>) -> Result<()> {

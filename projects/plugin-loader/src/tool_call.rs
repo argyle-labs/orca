@@ -353,9 +353,9 @@ mod tests {
             .with_writer(move || writer.clone())
             .with_ansi(false)
             .finish();
-        let msg = tracing::subscriber::with_default(subscriber, f)
-            .expect_err("refused")
-            .to_string();
+        let outcome = tracing::subscriber::with_default(subscriber, f);
+        assert!(outcome.is_err(), "expected a refusal");
+        let msg = outcome.err().map(|e| e.to_string()).unwrap_or_default();
         if !msg.contains("permission denied (ref ") {
             return msg;
         }

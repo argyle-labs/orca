@@ -21,9 +21,9 @@ use http::{oneshot_json, oneshot_raw};
 // ── successful authenticated dispatch ───────────────────────────────────────
 
 #[tokio::test]
-async fn system_health_sweeps_every_system_with_admin_token() {
+async fn system_health_sweeps_every_system_with_admin_token() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -59,15 +59,16 @@ async fn system_health_sweeps_every_system_with_admin_token() {
         "machineId must be present: {body}"
     );
     drop(env);
+    Ok(())
 }
 
 /// Naming ONE system by id answers with that system's bare `HealthReport` —
 /// the shape every existing decoder of this verb already reads. The id is the
 /// resource being asked about, not a host selector (#647).
 #[tokio::test]
-async fn system_health_by_id_returns_one_bare_report() {
+async fn system_health_by_id_returns_one_bare_report() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     std::fs::write(
         env.db_path
             .parent()
@@ -125,14 +126,15 @@ async fn system_health_by_id_returns_one_bare_report() {
         "body: {body}"
     );
     drop(env);
+    Ok(())
 }
 
 /// A blank id is an invalid id, never "absent": on a read it would widen to a
 /// sweep, on a mutation to "this system" or "no filter".
 #[tokio::test]
-async fn blank_id_is_rejected_naming_the_argument() {
+async fn blank_id_is_rejected_naming_the_argument() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     for (tool, args) in [
         ("system.health", serde_json::json!({ "id": "" })),
         ("system.health", serde_json::json!({ "id": "   " })),
@@ -162,12 +164,13 @@ async fn blank_id_is_rejected_naming_the_argument() {
         );
     }
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn system_detail_capabilities_view_lists_capabilities() {
+async fn system_detail_capabilities_view_lists_capabilities() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -183,12 +186,13 @@ async fn system_detail_capabilities_view_lists_capabilities() {
         "capabilities view must return a capabilities array: {body}"
     );
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn auth_token_list_round_trips_minted_token() {
+async fn auth_token_list_round_trips_minted_token() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -208,16 +212,17 @@ async fn auth_token_list_round_trips_minted_token() {
         "token plaintext must not appear in the list body"
     );
     drop(env);
+    Ok(())
 }
 
 // ── auth failure paths ──────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn missing_token_is_unauthorized() {
+async fn missing_token_is_unauthorized() -> anyhow::Result<()> {
     let env = with_isolated_env();
     // A token exists in the DB, so the loopback bootstrap fallback stays closed
     // for non-token_create paths.
-    let _admin = mint_admin_token(&env);
+    let _admin = mint_admin_token(&env)?;
     let (status, bytes) = oneshot_raw(
         env.router(),
         "POST",
@@ -233,12 +238,13 @@ async fn missing_token_is_unauthorized() {
         "401 body should explain the failure: {text}"
     );
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn bad_token_is_unauthorized() {
+async fn bad_token_is_unauthorized() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let _admin = mint_admin_token(&env);
+    let _admin = mint_admin_token(&env)?;
     let (status, bytes) = oneshot_raw(
         env.router(),
         "POST",
@@ -251,10 +257,11 @@ async fn bad_token_is_unauthorized() {
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("auth required"), "got: {text}");
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn read_role_token_forbidden_on_admin_tool() {
+async fn read_role_token_forbidden_on_admin_tool() -> anyhow::Result<()> {
     let env = with_isolated_env();
     // `config.upsert` derives REQUIRED_ROLE = "admin" — it WRITES. A read-role
     // token authenticates (require_auth passes) but fails the per-tool role
@@ -265,7 +272,7 @@ async fn read_role_token_forbidden_on_admin_tool() {
     // else. A health probe changes nothing and requiring admin for it was the
     // gap, not the rule (#636) — so the test now names a verb that genuinely
     // mutates.
-    let token = mint_token(&env, "read");
+    let token = mint_token(&env, "read")?;
     let (status, bytes) = oneshot_raw(
         env.router(),
         "POST",
@@ -283,14 +290,15 @@ async fn read_role_token_forbidden_on_admin_tool() {
         "403 body names the tool, never the required role: {text}"
     );
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn read_role_token_allowed_on_any_role_tool() {
+async fn read_role_token_allowed_on_any_role_tool() -> anyhow::Result<()> {
     let env = with_isolated_env();
     // `system.detail` derives REQUIRED_ROLE = "any" (read-shaped verb), so a
     // read-role token passes the role gate.
-    let token = mint_token(&env, "read");
+    let token = mint_token(&env, "read")?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -306,13 +314,14 @@ async fn read_role_token_allowed_on_any_role_tool() {
     );
     assert!(body["capabilities"].is_array(), "body: {body}");
     drop(env);
+    Ok(())
 }
 
 /// A blank `peer` selector is refused, never read as "run on this system".
 #[tokio::test]
-async fn blank_peer_selector_is_rejected() {
+async fn blank_peer_selector_is_rejected() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     for peer in ["", "   "] {
         let (status, body) = oneshot_json(
             env.router(),
@@ -331,13 +340,14 @@ async fn blank_peer_selector_is_rejected() {
         );
     }
     drop(env);
+    Ok(())
 }
 
 /// The body `peer` is validated even when the `X-Orca-Peer` header is given.
 #[tokio::test]
-async fn blank_body_peer_is_rejected_beside_a_header() {
+async fn blank_body_peer_is_rejected_beside_a_header() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_with_peer_header(
         env.router(),
         &token,
@@ -348,12 +358,13 @@ async fn blank_body_peer_is_rejected_beside_a_header() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("peer: a blank"), "{body}");
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn blank_peer_header_is_rejected() {
+async fn blank_peer_header_is_rejected() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_with_peer_header(
         env.router(),
         &token,
@@ -364,13 +375,14 @@ async fn blank_peer_header_is_rejected() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("peer: a blank"), "{body}");
     drop(env);
+    Ok(())
 }
 
 /// A header and body `peer` naming different systems is ambiguous, so neither wins.
 #[tokio::test]
-async fn conflicting_header_and_body_peer_is_rejected() {
+async fn conflicting_header_and_body_peer_is_rejected() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_with_peer_header(
         env.router(),
         &token,
@@ -381,12 +393,13 @@ async fn conflicting_header_and_body_peer_is_rejected() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("peer: "), "{body}");
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn non_utf8_peer_header_is_rejected_as_such() {
+async fn non_utf8_peer_header_is_rejected_as_such() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_with_peer_header(
         env.router(),
         &token,
@@ -397,6 +410,7 @@ async fn non_utf8_peer_header_is_rejected_as_such() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("not valid UTF-8"), "{body}");
     drop(env);
+    Ok(())
 }
 
 async fn oneshot_with_peer_header(
@@ -424,9 +438,9 @@ async fn oneshot_with_peer_header(
 const ENCODED_ADMIN_TOOL: &str = "/api/v1/auth.token%2Ecreate";
 
 #[tokio::test]
-async fn read_token_forbidden_on_a_percent_encoded_admin_tool() {
+async fn read_token_forbidden_on_a_percent_encoded_admin_tool() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_token(&env, "read");
+    let token = mint_token(&env, "read")?;
     for path in [
         ENCODED_ADMIN_TOOL,
         "/api/v1/auth%2Etoken%2Ecreate",
@@ -446,13 +460,14 @@ async fn read_token_forbidden_on_a_percent_encoded_admin_tool() {
         assert!(text.contains("auth.token.create"), "{path}: {text}");
     }
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn double_encoded_or_mixed_case_tool_names_are_unknown() {
+async fn double_encoded_or_mixed_case_tool_names_are_unknown() -> anyhow::Result<()> {
     let env = with_isolated_env();
     // Even an admin gets a 404: no tool answers to these spellings.
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     for path in [
         "/api/v1/auth.token%252Ecreate",
         "/api/v1/Auth.Token.Create",
@@ -471,12 +486,13 @@ async fn double_encoded_or_mixed_case_tool_names_are_unknown() {
         assert!(text.contains("tool.unknown"), "{path}: {text}");
     }
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn admin_token_still_reaches_admin_tools() {
+async fn admin_token_still_reaches_admin_tools() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -488,6 +504,7 @@ async fn admin_token_still_reaches_admin_tools() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert!(body["token"].is_string(), "body: {body}");
     drop(env);
+    Ok(())
 }
 
 const PLUGIN_ANY_TOOL: &str = "http_api_v1_plugin.ping";
@@ -530,10 +547,10 @@ fn install_fake_plugin() {
 }
 
 #[tokio::test]
-async fn read_token_routes_to_an_any_role_plugin_tool_but_not_an_admin_one() {
+async fn read_token_routes_to_an_any_role_plugin_tool_but_not_an_admin_one() -> anyhow::Result<()> {
     let env = with_isolated_env();
     install_fake_plugin();
-    let token = mint_token(&env, "read");
+    let token = mint_token(&env, "read")?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -555,13 +572,14 @@ async fn read_token_routes_to_an_any_role_plugin_tool_but_not_an_admin_one() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn admin_token_routes_to_an_admin_plugin_tool() {
+async fn admin_token_routes_to_an_admin_plugin_tool() -> anyhow::Result<()> {
     let env = with_isolated_env();
     install_fake_plugin();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -573,14 +591,15 @@ async fn admin_token_routes_to_an_admin_plugin_tool() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["ran"], PLUGIN_ADMIN_TOOL, "body: {body}");
     drop(env);
+    Ok(())
 }
 
 /// The fixed diagnostics/UPS reads are `any` and route through the REST
 /// dispatcher, so the role gate must know them (MCP-stdio reaches them here).
 #[tokio::test]
-async fn read_token_reaches_fixed_surface_reads() {
+async fn read_token_reaches_fixed_surface_reads() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_token(&env, "read");
+    let token = mint_token(&env, "read")?;
     for tool in ["diagnostics.diagnose", "ups.state", "ups.config"] {
         let (status, bytes) = oneshot_raw(
             env.router(),
@@ -595,13 +614,14 @@ async fn read_token_reaches_fixed_surface_reads() {
         assert_ne!(status, StatusCode::FORBIDDEN, "{tool}: {text}");
     }
     drop(env);
+    Ok(())
 }
 
 /// A body `peer` forwards an unknown name like the `X-Orca-Peer` header does.
 #[tokio::test]
-async fn body_peer_forwards_a_locally_unknown_tool() {
+async fn body_peer_forwards_a_locally_unknown_tool() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let path = "/api/v1/peer_only_plugin.tool";
     let (status, bytes) = oneshot_raw(
         env.router(),
@@ -626,12 +646,13 @@ async fn body_peer_forwards_a_locally_unknown_tool() {
         assert!(text.contains("tool.unknown"), "{body}: {text}");
     }
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn read_role_token_forbidden_on_secrets_detail() {
+async fn read_role_token_forbidden_on_secrets_detail() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_token(&env, "read");
+    let token = mint_token(&env, "read")?;
     let (status, bytes) = oneshot_raw(
         env.router(),
         "POST",
@@ -649,13 +670,14 @@ async fn read_role_token_forbidden_on_secrets_detail() {
         "403 body names the tool, never the required role: {text}"
     );
     drop(env);
+    Ok(())
 }
 
 /// Below admin, an unknown tool and a forbidden one answer identically.
 #[tokio::test]
-async fn read_role_cannot_tell_unknown_from_forbidden() {
+async fn read_role_cannot_tell_unknown_from_forbidden() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_token(&env, "read");
+    let token = mint_token(&env, "read")?;
     let mut seen = Vec::new();
     for tool in ["secrets.detail", "secrets.detali"] {
         let (status, bytes) = oneshot_raw(
@@ -678,12 +700,13 @@ async fn read_role_cannot_tell_unknown_from_forbidden() {
     assert_eq!(seen[0].0, StatusCode::FORBIDDEN);
     assert_eq!(seen[0], seen[1]);
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn can_mutate_read_token_forbidden_on_secrets_upsert() {
+async fn can_mutate_read_token_forbidden_on_secrets_upsert() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_token_with(&env, "read", true);
+    let token = mint_token_with(&env, "read", true)?;
     let (status, bytes) = oneshot_raw(
         env.router(),
         "POST",
@@ -695,12 +718,13 @@ async fn can_mutate_read_token_forbidden_on_secrets_upsert() {
     let text = String::from_utf8_lossy(&bytes);
     assert_eq!(status, StatusCode::FORBIDDEN, "body: {text}");
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn mcp_tools_call_secrets_detail_refuses_read_token() {
+async fn mcp_tools_call_secrets_detail_refuses_read_token() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_token(&env, "read");
+    let token = mint_token(&env, "read")?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -715,12 +739,13 @@ async fn mcp_tools_call_secrets_detail_refuses_read_token() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["error"]["code"], -32000, "body: {body}");
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn mcp_tools_call_secrets_put_refuses_admin_token() {
+async fn mcp_tools_call_secrets_put_refuses_admin_token() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -735,12 +760,13 @@ async fn mcp_tools_call_secrets_put_refuses_admin_token() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["error"]["code"], -32000, "body: {body}");
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn admin_token_cannot_write_secrets() {
+async fn admin_token_cannot_write_secrets() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     for (tool, args) in [
         (
             "secrets.upsert",
@@ -767,12 +793,13 @@ async fn admin_token_cannot_write_secrets() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{tool}: {text}");
     }
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn admin_token_reads_secret_value() {
+async fn admin_token_reads_secret_value() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let conn = db::open_default().unwrap();
     conn.execute(
         "INSERT INTO secrets (name, backend, ref_path, created_at, updated_at)
@@ -792,12 +819,13 @@ async fn admin_token_reads_secret_value() {
     assert_eq!(status, StatusCode::OK, "detail: {body}");
     assert_eq!(body["value"], "v", "body: {body}");
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn unknown_tool_is_not_found() {
+async fn unknown_tool_is_not_found() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     // Authenticated + admin, but the tool does not exist → registry 404.
     let (status, body) = oneshot_json(
         env.router(),
@@ -809,14 +837,15 @@ async fn unknown_tool_is_not_found() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     drop(env);
+    Ok(())
 }
 
 // ── HTTP JSON-RPC MCP endpoint (#538 P2 Phase 1) ────────────────────────────
 
 #[tokio::test]
-async fn mcp_endpoint_initialize_returns_server_info() {
+async fn mcp_endpoint_initialize_returns_server_info() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -829,13 +858,14 @@ async fn mcp_endpoint_initialize_returns_server_info() {
     assert_eq!(body["result"]["serverInfo"]["name"], "orca");
     assert_eq!(body["id"], 1);
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn mcp_endpoint_requires_auth() {
+async fn mcp_endpoint_requires_auth() -> anyhow::Result<()> {
     let env = with_isolated_env();
     // A token exists so bootstrap stays closed; no bearer → 401 before dispatch.
-    let _admin = mint_admin_token(&env);
+    let _admin = mint_admin_token(&env)?;
     let (status, _body) = oneshot_json(
         env.router(),
         "POST",
@@ -846,14 +876,15 @@ async fn mcp_endpoint_requires_auth() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn mcp_endpoint_tools_call_enforces_role() {
+async fn mcp_endpoint_tools_call_enforces_role() -> anyhow::Result<()> {
     let env = with_isolated_env();
     // A read-role caller must be rejected by the re-applied per-tool RBAC on an
     // admin-gated tool — a JSON-RPC authz error (-32000), never a dispatch.
-    let token = mint_token(&env, "read");
+    let token = mint_token(&env, "read")?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -871,14 +902,15 @@ async fn mcp_endpoint_tools_call_enforces_role() {
         "insufficient role must return an authz error: {body}"
     );
     drop(env);
+    Ok(())
 }
 
 // ── ?dryRun= query opt-in ───────────────────────────────────────────────────
 
 #[tokio::test]
-async fn dry_run_query_plans_a_gated_tool() {
+async fn dry_run_query_plans_a_gated_tool() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -891,12 +923,13 @@ async fn dry_run_query_plans_a_gated_tool() {
     assert_eq!(body["dryRun"], serde_json::json!(true), "body: {body}");
     assert_eq!(body["tool"], serde_json::json!("system.profile"));
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn dry_run_query_runs_an_aware_tool_in_plan_mode() {
+async fn dry_run_query_runs_an_aware_tool_in_plan_mode() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let share = tempfile::tempdir().unwrap();
     let path = share.path().to_string_lossy().to_string();
     let (status, body) = oneshot_json(
@@ -910,12 +943,13 @@ async fn dry_run_query_runs_an_aware_tool_in_plan_mode() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["applied"], serde_json::json!(false), "body: {body}");
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn dry_run_query_is_refused_by_an_unaware_tool() {
+async fn dry_run_query_is_refused_by_an_unaware_tool() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -931,12 +965,13 @@ async fn dry_run_query_is_refused_by_an_unaware_tool() {
         "body: {body}"
     );
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn dry_run_query_rejects_non_boolean_values() {
+async fn dry_run_query_rejects_non_boolean_values() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     for q in ["1", "yes", "TRUE", ""] {
         let (status, body) = oneshot_json(
             env.router(),
@@ -954,12 +989,13 @@ async fn dry_run_query_rejects_non_boolean_values() {
         );
     }
     drop(env);
+    Ok(())
 }
 
 #[tokio::test]
-async fn dry_run_query_and_body_must_agree() {
+async fn dry_run_query_and_body_must_agree() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router(),
         "POST",
@@ -975,4 +1011,5 @@ async fn dry_run_query_and_body_must_agree() {
         "body: {body}"
     );
     drop(env);
+    Ok(())
 }

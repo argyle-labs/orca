@@ -75,9 +75,9 @@ async fn fleet_update_ws_requires_admin_role() {
 /// A published `FleetUpdateEvent` round-trips to a real WS client connecting
 /// with a valid bearer token.
 #[tokio::test]
-async fn fleet_update_ws_round_trips_a_published_event() {
+async fn fleet_update_ws_round_trips_a_published_event() -> anyhow::Result<()> {
     let env = with_isolated_env();
-    let token = mint_admin_token(&env);
+    let token = mint_admin_token(&env)?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -116,4 +116,5 @@ async fn fleet_update_ws_round_trips_a_published_event() {
 
     drop(ws.close(None).await);
     drop(env);
+    Ok(())
 }

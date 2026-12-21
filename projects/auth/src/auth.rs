@@ -339,7 +339,7 @@ fn check_role_within_caller(requested: &str, caller_role: &str) -> anyhow::Resul
     data_mutation = false,
     description = "[MUTATES STATE] Mint a new REST/MCP bearer token on THIS host. Plaintext is returned exactly once and cannot be recovered from the DB. Token only authenticates calls to this host's `:12000` — not to other peers."
 )]
-async fn auth_token_create(
+fn auth_token_create(
     args: TokenCreateArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TokenCreateOutput> {

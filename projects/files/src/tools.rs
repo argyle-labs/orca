@@ -282,7 +282,7 @@ async fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Fs
         let conn = db::open_default()?;
         out.ignore_patterns = crate::docs::list_ignore_patterns(&conn)?;
     } else {
-        let mut entries = crate::list(&ctx.config, args.root.as_deref(), &args.path).await?;
+        let mut entries = crate::list(&ctx.config, args.root.as_deref(), &args.path)?;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         let params = contract::paging::PageParams {
             limit: args.limit,

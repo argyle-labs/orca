@@ -461,7 +461,7 @@ pub trait StorageBackend: Send + Sync {
             },
             credential: spec.credential.clone(),
             secret_file: None,
-            remount_policy: spec.remount_policy.clone(),
+            remount_policy: spec.remount_policy,
             enabled: spec.enabled,
         })
     }

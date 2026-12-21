@@ -54,12 +54,16 @@ pub(crate) fn with_isolated_env() -> IsolatedEnv {
 /// return its plaintext. The stored row is `sha256(plaintext)` exactly as the
 /// `auth.token.create` tool would write — so the bearer auth path
 /// (`try_token_auth` → `find_by_hash`) is genuinely exercised.
-pub(crate) fn mint_token(env: &IsolatedEnv, role: &str) -> String {
+pub(crate) fn mint_token(env: &IsolatedEnv, role: &str) -> anyhow::Result<String> {
     mint_token_with(env, role, false)
 }
 
 /// [`mint_token`] with the `can_mutate` opt-in set as given.
-pub(crate) fn mint_token_with(env: &IsolatedEnv, role: &str, can_mutate: bool) -> String {
+pub(crate) fn mint_token_with(
+    env: &IsolatedEnv,
+    role: &str,
+    can_mutate: bool,
+) -> anyhow::Result<String> {
     // `open_default` reads ORCA_DB_PATH from the env this isolated fixture set.
     // Guard against a mis-ordered call (minting before `with_isolated_env`): the
     // tempdir holding the DB must still be alive.
@@ -68,7 +72,7 @@ pub(crate) fn mint_token_with(env: &IsolatedEnv, role: &str, can_mutate: bool) -
         "isolated env tempdir must exist before minting a token"
     );
     // Ensures the DB + schema exist (open_default runs migrations).
-    let conn = db::open_default().unwrap();
+    let conn = db::open_default()?;
     let mut raw = [0u8; 16];
     // Deterministic-enough uniqueness without pulling `rand`: derive from a
     // fresh uuid so parallel mints never collide.
@@ -91,8 +95,7 @@ pub(crate) fn mint_token_with(env: &IsolatedEnv, role: &str, can_mutate: bool) -
         "x-hash",
         "admin",
         &now,
-    )
-    .unwrap();
+    )?;
     auth::api_tokens::insert(
         &conn,
         &auth::api_tokens::NewApiToken {
@@ -105,13 +108,12 @@ pub(crate) fn mint_token_with(env: &IsolatedEnv, role: &str, can_mutate: bool) -
             user_id: Some(&user_id),
             can_mutate,
         },
-    )
-    .unwrap();
-    plaintext
+    )?;
+    Ok(plaintext)
 }
 
 /// Admin-role token convenience wrapper.
-pub(crate) fn mint_admin_token(env: &IsolatedEnv) -> String {
+pub(crate) fn mint_admin_token(env: &IsolatedEnv) -> anyhow::Result<String> {
     mint_token(env, "admin")
 }
 

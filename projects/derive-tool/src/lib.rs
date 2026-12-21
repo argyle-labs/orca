@@ -398,12 +398,7 @@ fn expand_to_tokens(attr: ToolAttr, item: ItemFn) -> TokenStream2 {
 
 fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
     let crate_path = &attr.crate_path;
-    if item.sig.asyncness.is_none() {
-        return Err(syn::Error::new_spanned(
-            item.sig.fn_token,
-            "`#[orca_tool]` requires `async fn`",
-        ));
-    }
+    let call_await = item.sig.asyncness.map(|_| quote! { .await });
     if let Some(doc) = item.attrs.iter().find(|a| is_doc_comment(a)) {
         return Err(syn::Error::new_spanned(
             doc,
@@ -680,7 +675,7 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
             ) -> #crate_path::anyhow::Result<#output_ty> {
                 #local_only_reject_stanza
                 #peer_dispatch_stanza
-                #fn_ident(#args_forward, #ctx_param_name).await
+                #fn_ident(#args_forward, #ctx_param_name) #call_await
             }
         }
 
@@ -1451,12 +1446,19 @@ mod tests {
     }
 
     #[test]
-    fn expand_rejects_non_async_fn() {
-        let item: ItemFn = parse_quote! {
+    fn expand_awaits_only_an_async_fn() {
+        let sync_fn: ItemFn = parse_quote! {
             fn host_info(args: A, ctx: &ToolCtx) -> anyhow::Result<O> { unimplemented!() }
         };
-        let err = expand(attr_ok(), item).expect_err("expected parse error");
-        assert!(err.to_string().contains("async fn"));
+        let async_fn: ItemFn = parse_quote! {
+            async fn host_info(args: A, ctx: &ToolCtx) -> anyhow::Result<O> { unimplemented!() }
+        };
+        let awaits = |item| {
+            expand(attr_ok(), item)
+                .map(|t| t.to_string().matches(". await").count())
+                .unwrap_or_default()
+        };
+        assert_eq!(awaits(async_fn), awaits(sync_fn) + 1);
     }
 
     #[test]
@@ -1510,7 +1512,7 @@ mod tests {
     #[test]
     fn expand_to_tokens_err_returns_compile_error() {
         let item: ItemFn = parse_quote! {
-            fn host_info(args: A, ctx: &ToolCtx) -> anyhow::Result<O> { unimplemented!() }
+            async fn host_info() -> anyhow::Result<O> { unimplemented!() }
         };
         let ts = expand_to_tokens(attr_ok(), item).to_string();
         assert!(ts.contains("compile_error"), "got: {ts}");
