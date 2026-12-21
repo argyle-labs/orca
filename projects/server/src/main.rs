@@ -362,7 +362,17 @@ fn daemon_log_path() -> Option<String> {
 
 fn main() -> Result<()> {
     utils::capabilities::clear_inherited_ambient();
-    run()
+    let result = run();
+    if let Err(e) = &result
+        && let Some(message) = hook_cmd::blocked_message(e)
+    {
+        use std::io::Write;
+        if let Err(write_err) = writeln!(std::io::stderr().lock(), "{message}") {
+            tracing::debug!(error = %write_err, "hook block message write failed");
+        }
+        std::process::exit(2);
+    }
+    result
 }
 
 #[tokio::main]

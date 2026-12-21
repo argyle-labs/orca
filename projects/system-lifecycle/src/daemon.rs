@@ -1,12 +1,3 @@
-//! Daemon control plane — signal handling (stop/park/reclaim), supervisor
-//! install/uninstall, and a runtime-status snapshot.
-//!
-//! Reads (running/pid/port/uptime) surface as `system.detail.daemon`. Stop/
-//! park/reclaim are flags on `system.update`. Supervisor install/uninstall
-//! are absorbed by `system.install` and `system.uninstall`. There is no
-//! `system.daemon.*` orca_tool — the daemon is part of the system, not a
-//! separate resource.
-
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 use anyhow::Result;
@@ -18,11 +9,10 @@ use contract::config::{APP_DAEMON_STDERR_FILE, APP_LOGS_SUBDIR, APP_NAME, APP_ST
 use contract::config::{APP_SYSTEMD_SERVICE, APP_SYSTEMD_SERVICE_LEGACY};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 use utils::state::DaemonMode;
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, Copy)]
 #[schemars(
     description = "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here."
 )]
@@ -82,7 +72,7 @@ pub(crate) fn reclaim() -> Result<u32> {
 }
 
 fn send_signal(pid: u32, sig: &str) -> Result<()> {
-    let status = Command::new("kill")
+    let status = utils::command::new("kill")
         .args([&format!("-{sig}"), &pid.to_string()])
         .status()?;
     if !status.success() {
@@ -92,7 +82,7 @@ fn send_signal(pid: u32, sig: &str) -> Result<()> {
 }
 
 fn pid_alive(pid: u32) -> bool {
-    Command::new("kill")
+    utils::command::new("kill")
         .args(["-0", &pid.to_string()])
         .status()
         .is_ok_and(|s| s.success())
@@ -125,7 +115,7 @@ pub(crate) fn install(port: u16, service_user: Option<String>) -> Result<()> {
     match service_user {
         None => {
             // User-mode install — current behavior, runs in the caller's $HOME.
-            ensure_pki_for_home(&std::env::var("HOME")?)?;
+            ensure_pki_for_home(&home_var()?)?;
             install_service(&binary, port)
         }
         Some(user) => {
@@ -170,12 +160,17 @@ fn ensure_pki_for_home(home: &str) -> Result<()> {
 }
 
 fn is_root() -> bool {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() == 0 }
+    rustix::process::geteuid().is_root()
+}
+
+fn home_var() -> Result<String> {
+    utils::env::var("HOME").ok_or_else(|| anyhow::anyhow!("environment variable HOME not found"))
 }
 
 fn home_dir_of(user: &str) -> Result<String> {
-    let out = Command::new("getent").args(["passwd", user]).output()?;
+    let out = utils::command::new("getent")
+        .args(["passwd", user])
+        .output()?;
     if !out.status.success() {
         anyhow::bail!("getent passwd {user} failed — user does not exist?");
     }
@@ -217,7 +212,7 @@ fn resolve_binary() -> Result<String> {
     if let Some(path) = utils::path::which(APP_NAME) {
         return Ok(path);
     }
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = utils::env::var("HOME").unwrap_or_default();
     Ok(format!("{home}/.local/bin/{APP_NAME}"))
 }
 
@@ -226,7 +221,8 @@ fn render_plist(binary: &str, port: u16, home: &str, daemon_log: &str) -> String
     let unset: String = utils::privileged::HARNESS_ENVS
         .iter()
         .map(|k| format!("        <string>-u</string>\n        <string>{k}</string>\n"))
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -265,7 +261,7 @@ fn render_plist(binary: &str, port: u16, home: &str, daemon_log: &str) -> String
 
 #[cfg(target_os = "macos")]
 fn install_service(binary: &str, port: u16) -> Result<()> {
-    let home = std::env::var("HOME")?;
+    let home = home_var()?;
     let uid = launchd_uid()?;
     let domain = format!("gui/{uid}");
     let agents_dir = format!("{home}/Library/LaunchAgents");
@@ -280,14 +276,16 @@ fn install_service(binary: &str, port: u16) -> Result<()> {
     let plist = render_plist(binary, port, &home, &daemon_log);
 
     std::fs::write(&plist_path, &plist)?;
-    println!("{} wrote {}", "✓".green(), plist_path);
+    crate::console::say!("{} wrote {}", "✓".green(), plist_path);
 
     // Remove any existing registration before bootstrapping; ignore failure when not loaded
-    _ = utils::privileged::host_command_sync("launchctl").map(|mut c| {
-        c.args(["bootout", &domain, &plist_path])
-            .stderr(std::process::Stdio::null())
-            .status()
-    });
+    drop(
+        utils::privileged::host_command_sync("launchctl").map(|mut c| {
+            c.args(["bootout", &domain, &plist_path])
+                .stderr(std::process::Stdio::null())
+                .status()
+        }),
+    );
 
     let status = utils::privileged::host_command_sync("launchctl")?
         .args(["bootstrap", &domain, &plist_path])
@@ -296,33 +294,35 @@ fn install_service(binary: &str, port: u16) -> Result<()> {
     if !status.success() {
         anyhow::bail!("launchctl bootstrap {domain} failed");
     }
-    println!(
+    crate::console::say!(
         "{} {APP_NAME} daemon installed — starts now and on login",
         "✓".green()
     );
     // Point at the STRUCTURED log, not the stderr capture — the latter is
     // nearly empty by design now. `orca logs` is the better answer than tail.
     warn_about_the_orphaned_legacy_log(&logs_dir);
-    println!("  logs: orca logs   (structured, filterable)");
-    println!("  stderr/panics: tail -f {daemon_log}");
+    crate::console::say!("  logs: orca logs   (structured, filterable)");
+    crate::console::say!("  stderr/panics: tail -f {daemon_log}");
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) fn uninstall_service() -> Result<()> {
-    let home = std::env::var("HOME")?;
+    let home = home_var()?;
     let uid = launchd_uid().unwrap_or(0);
     let domain = format!("gui/{uid}");
     let plist_path = format!("{home}/Library/LaunchAgents/{APP_PLIST_LABEL}.plist");
 
-    _ = utils::privileged::host_command_sync("launchctl")
-        .map(|mut c| c.args(["bootout", &domain, &plist_path]).status());
+    drop(
+        utils::privileged::host_command_sync("launchctl")
+            .map(|mut c| c.args(["bootout", &domain, &plist_path]).status()),
+    );
 
     if std::path::Path::new(&plist_path).exists() {
         std::fs::remove_file(&plist_path)?;
-        println!("{} removed {}", "✓".green(), plist_path);
+        crate::console::say!("{} removed {}", "✓".green(), plist_path);
     }
-    println!("{} {APP_NAME} daemon uninstalled", "✓".green());
+    crate::console::say!("{} {APP_NAME} daemon uninstalled", "✓".green());
     Ok(())
 }
 
@@ -337,7 +337,7 @@ fn warn_about_the_orphaned_legacy_log(logs_dir: &str) {
         return;
     };
     let mb = meta.len() / (1024 * 1024);
-    println!(
+    crate::console::say!(
         "  note: {} ({} MB) is from before the log split and is no longer written.\n        Safe to delete.",
         legacy.display(),
         mb
@@ -349,7 +349,7 @@ fn warn_about_the_orphaned_legacy_log(logs_dir: &str) {
 // the attribute, which left this compiling on Linux as dead code.
 #[cfg(target_os = "macos")]
 fn launchd_uid() -> Result<u32> {
-    let out = Command::new("id").arg("-u").output()?;
+    let out = utils::command::new("id").arg("-u").output()?;
     let uid: u32 = String::from_utf8_lossy(&out.stdout)
         .trim()
         .parse()
@@ -566,7 +566,7 @@ fn run_plan(
             Step::RemoveLegacy => {
                 if let Some(path) = owned_unit(unit_dir, APP_SYSTEMD_SERVICE_LEGACY) {
                     std::fs::remove_file(&path)?;
-                    println!("{} removed legacy {}", "✓".green(), path);
+                    crate::console::say!("{} removed legacy {}", "✓".green(), path);
                 }
             }
             Step::Handoff => {
@@ -586,7 +586,7 @@ fn run_plan(
 
 #[cfg(target_os = "linux")]
 fn run_command(argv: &[String]) -> bool {
-    match Command::new(&argv[0]).args(&argv[1..]).status() {
+    match utils::command::new(&argv[0]).args(&argv[1..]).status() {
         Ok(s) if s.success() => true,
         Ok(s) => {
             tracing::warn!("`{}` exited {s}", argv.join(" "));
@@ -672,7 +672,7 @@ pub fn admin_unit_migrate() -> Result<()> {
         anyhow::bail!("admin unit-migrate must run as root");
     }
     if migrate_unit_dir(SYSTEM_UNIT_DIR, false, &mut run_command)? {
-        println!(
+        crate::console::say!(
             "{} handed {APP_SYSTEMD_SERVICE_LEGACY}.service -> {APP_SYSTEMD_SERVICE}.service switch to systemd",
             "✓".green()
         );
@@ -707,7 +707,7 @@ fn elevate(call: utils::privileged::PrivilegedCall) -> bool {
 #[cfg(target_os = "linux")]
 pub fn migrate_legacy_unit_on_startup() {
     let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let home = std::env::var("HOME")
+    let home = utils::env::var("HOME")
         .map(|h| canonical_path(&h))
         .unwrap_or_default();
     match migrate_legacy_unit(&cgroup, &home, is_root(), &mut run_command, &mut elevate) {
@@ -735,7 +735,7 @@ fn remove_owned_units(
         };
         run(&systemctl(user_mode, &["disable", "--now", name]));
         std::fs::remove_file(&path)?;
-        println!("{} removed {}", "✓".green(), path);
+        crate::console::say!("{} removed {}", "✓".green(), path);
         removed = true;
     }
     if removed && !run(&systemctl(user_mode, &["daemon-reload"])) {
@@ -746,7 +746,7 @@ fn remove_owned_units(
 
 #[cfg(target_os = "linux")]
 fn install_service(binary: &str, port: u16) -> Result<()> {
-    let home = canonical_path(&std::env::var("HOME")?);
+    let home = canonical_path(&home_var()?);
     let binary = stable_binary(binary, &home);
     let service_dir = format!("{home}/.config/systemd/user");
     std::fs::create_dir_all(&service_dir)?;
@@ -760,10 +760,10 @@ fn install_service(binary: &str, port: u16) -> Result<()> {
     let service = render_user_unit(&binary, port, &home, &daemon_log);
 
     std::fs::write(&service_path, &service)?;
-    println!("{} wrote {}", "✓".green(), service_path);
+    crate::console::say!("{} wrote {}", "✓".green(), service_path);
 
     activate_unit(&service_dir, true)?;
-    println!("{} {APP_NAME} daemon enabled and started", "✓".green());
+    crate::console::say!("{} {APP_NAME} daemon enabled and started", "✓".green());
     Ok(())
 }
 
@@ -825,10 +825,10 @@ fn install_systemd_system(binary: &str, port: u16, user: &str, home: &str) -> Re
     let daemon_log = format!("{logs_dir}/{APP_DAEMON_STDERR_FILE}");
     let unit = render_system_unit(&binary, port, user, &home, &daemon_log);
     std::fs::write(&path, &unit)?;
-    println!("{} wrote {}", "✓".green(), path);
+    crate::console::say!("{} wrote {}", "✓".green(), path);
 
     activate_unit(SYSTEM_UNIT_DIR, false)?;
-    println!(
+    crate::console::say!(
         "{} {APP_NAME} system daemon enabled and started",
         "✓".green()
     );
@@ -871,21 +871,21 @@ fn install_openrc(binary: &str, port: u16, user: &str, home: &str) -> Result<()>
     std::fs::write(&path, &script)?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-    println!("{} wrote {}", "✓".green(), path);
+    crate::console::say!("{} wrote {}", "✓".green(), path);
 
-    let status = Command::new("rc-update")
+    let status = utils::command::new("rc-update")
         .args(["add", APP_NAME, "default"])
         .status()?;
     if !status.success() {
         anyhow::bail!("rc-update add {APP_NAME} default failed");
     }
-    let status = Command::new("rc-service")
+    let status = utils::command::new("rc-service")
         .args([APP_NAME, "start"])
         .status()?;
     if !status.success() {
         anyhow::bail!("rc-service {APP_NAME} start failed");
     }
-    println!("{} {APP_NAME} (openrc) enabled and started", "✓".green());
+    crate::console::say!("{} {APP_NAME} (openrc) enabled and started", "✓".green());
     Ok(())
 }
 
@@ -938,12 +938,12 @@ fn install_unraid(binary: &str, _port: u16, user: &str, _home: &str) -> Result<(
     std::fs::set_permissions(&persist_bin, std::fs::Permissions::from_mode(0o755))?;
     _ = utils::privileged::host_command_sync("chown")
         .map(|mut c| c.args([&format!("{user}:{user}"), &persist_bin]).status());
-    println!("{} wrote {}", "✓".green(), persist_bin);
+    crate::console::say!("{} wrote {}", "✓".green(), persist_bin);
 
     // Ensure the USB plugin dir exists so `plugin install` has a stable
     // destination for the .plg on first install.
     std::fs::create_dir_all("/boot/config/plugins/orca")?;
-    println!(
+    crate::console::say!(
         "{} {APP_NAME} (unraid) bootstrap complete — daemon lifecycle owned by .plg",
         "✓".green()
     );
@@ -964,7 +964,7 @@ fn install_system_service(_binary: &str, _port: u16, _user: &str, _home: &str) -
 
 #[cfg(target_os = "linux")]
 pub(crate) fn uninstall_service() -> Result<()> {
-    let home = canonical_path(&std::env::var("HOME")?);
+    let home = canonical_path(&home_var()?);
     remove_owned_units(
         &format!("{home}/.config/systemd/user"),
         true,
@@ -973,7 +973,7 @@ pub(crate) fn uninstall_service() -> Result<()> {
     if is_root() {
         remove_owned_units(SYSTEM_UNIT_DIR, false, &mut run_command)?;
     }
-    println!("{} {APP_NAME} daemon uninstalled", "✓".green());
+    crate::console::say!("{} {APP_NAME} daemon uninstalled", "✓".green());
     Ok(())
 }
 
@@ -1445,10 +1445,7 @@ mod tests {
     fn collect_runtime_status_defaults_when_no_state_file() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set_var("ORCA_HOME", tmp.path());
         // No state.json under ORCA_HOME → the not-installed default.
         let status = collect_runtime_status().expect("collect never errors on missing state");
         assert!(!status.running);
@@ -1462,10 +1459,7 @@ mod tests {
     fn collect_runtime_status_reports_running_for_live_pid() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set_var("ORCA_HOME", tmp.path());
         // Our own pid is alive, so a state file naming it reads as running with
         // the recorded port and a non-negative uptime.
         write_state(std::process::id(), DaemonMode::Daemon);
@@ -1481,10 +1475,7 @@ mod tests {
     fn stop_park_reclaim_error_without_state_file() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set_var("ORCA_HOME", tmp.path());
         // With no state file, every signal helper bails with the "not running"
         // message before attempting any kill.
         for res in [stop(), park(), reclaim()] {
@@ -1501,10 +1492,7 @@ mod tests {
     fn park_rejects_non_daemon_mode() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set_var("ORCA_HOME", tmp.path());
         // park requires Daemon mode; a Dev-mode state file is refused before any
         // signal is sent.
         write_state(std::process::id(), DaemonMode::Dev);
@@ -1520,10 +1508,7 @@ mod tests {
     fn reclaim_is_noop_when_already_daemon_mode() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set_var("ORCA_HOME", tmp.path());
         // reclaim on an already-Daemon-mode process short-circuits: it returns the
         // pid without sending USR2 (no signal to a possibly-foreign pid).
         let pid = std::process::id();
@@ -1536,10 +1521,7 @@ mod tests {
     fn collect_runtime_status_reports_not_running_for_dead_pid() {
         let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
+        system::test_env::set_var("ORCA_HOME", tmp.path());
         // A state file naming an impossible pid still parses, but the liveness
         // probe (`kill -0`) fails, so running=false while pid/port are still
         // surfaced from the recorded state.

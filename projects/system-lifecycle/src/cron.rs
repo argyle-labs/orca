@@ -30,7 +30,6 @@
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::time::Duration;
 #[cfg(unix)]
 use system::root_owned::load_root_owned_list;
@@ -198,7 +197,7 @@ pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<()
 }
 
 fn stderr_snippet(stderr: &[u8]) -> String {
-    let cut = &stderr[..stderr.len().min(STDERR_SNIPPET_BYTES)];
+    let cut = stderr.get(..STDERR_SNIPPET_BYTES).unwrap_or(stderr);
     let mut out = String::from_utf8_lossy(cut).trim().to_owned();
     if stderr.len() > STDERR_SNIPPET_BYTES {
         out.push_str(" [truncated]");
@@ -229,11 +228,12 @@ async fn wait_bounded(child: Child, limit: Duration) -> Result<std::process::Out
         Err(_) => {}
     }
     #[cfg(unix)]
-    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
-        // SAFETY: plain signal send to a pid we spawned and have not reaped.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
+    if let Some(pid) = pid
+        .and_then(|p| i32::try_from(p).ok())
+        .and_then(rustix::process::Pid::from_raw)
+        && let Err(e) = rustix::process::kill_process(pid, rustix::process::Signal::TERM)
+    {
+        tracing::debug!(error = %e, "SIGTERM to timed-out cron helper failed");
     }
     if tokio::time::timeout(TERM_GRACE, &mut task).await.is_err() {
         // Dropping the child inside the aborted task SIGKILLs it (kill_on_drop).
@@ -253,8 +253,7 @@ pub async fn run_cron(op: &CronOp) -> CronOpResult {
         if let Err(e) = resolve_target_uid(op.user()) {
             return CronOpResult::refused(e);
         }
-        // SAFETY: geteuid has no preconditions.
-        let euid = unsafe { libc::geteuid() };
+        let euid = rustix::process::geteuid().as_raw();
         let me = match utils::user::name_for_uid(euid) {
             Ok(me) => me,
             Err(e) => return CronOpResult::refused(e.to_string()),
@@ -392,7 +391,7 @@ async fn write_checked(
 }
 
 fn crontab_cmd(target: Option<&str>) -> Command {
-    let mut cmd = Command::new("crontab");
+    let mut cmd = Command::from(utils::command::new("crontab"));
     if let Some(user) = target {
         cmd.args(["-u", user]);
     }
@@ -501,9 +500,9 @@ fn split_fields(s: &str, n: usize) -> Option<(Vec<&str>, &str)> {
     let mut fields = Vec::with_capacity(n);
     let mut rest = s.trim_start();
     for _ in 0..n {
-        let end = rest.find(char::is_whitespace)?;
-        fields.push(&rest[..end]);
-        rest = rest[end..].trim_start();
+        let (field, tail) = rest.split_once(char::is_whitespace)?;
+        fields.push(field);
+        rest = tail.trim_start();
     }
     Some((fields, rest))
 }
@@ -522,7 +521,7 @@ fn parse_job(body: &str) -> Option<(String, String)> {
     let body = body.trim();
     if body.starts_with('@') {
         let (fields, cmd) = split_fields(body, 1)?;
-        let kw = fields[0];
+        let kw = *fields.first()?;
         if !SCHEDULE_KEYWORDS.contains(&kw) || cmd.trim().is_empty() {
             return None;
         }
@@ -552,10 +551,9 @@ pub fn parse_entries(text: &str) -> Vec<CronEntry> {
         .enumerate()
         .filter_map(|(i, raw)| {
             let trimmed = raw.trim_start();
-            let (body, enabled) = match trimmed.strip_prefix('#') {
-                Some(rest) => (rest, false),
-                None => (trimmed, true),
-            };
+            let (body, enabled) = trimmed
+                .strip_prefix('#')
+                .map_or((trimmed, true), |rest| (rest, false));
             if body.trim().is_empty() || (enabled && is_env_line(body)) {
                 return None;
             }
@@ -573,10 +571,7 @@ pub fn parse_entries(text: &str) -> Vec<CronEntry> {
 
 #[must_use]
 pub fn content_hash(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    utils::hash::sha256_hex(text.as_bytes())
 }
 
 // ── editing ──────────────────────────────────────────────────────────────────
@@ -669,12 +664,12 @@ pub fn apply_edit(current: &str, edit: &CronEdit) -> anyhow::Result<String> {
                 return Ok(current.to_owned());
             }
             let body = e.raw.trim_start().trim_start_matches('#').trim_start();
-            body.clone_into(&mut lines[e.line_no - 1]);
+            body.clone_into(line_at(&mut lines, e.line_no)?);
         }
         CronEdit::Disable { selector, marker } => {
             let e = select(&entries, selector)?;
             if e.enabled {
-                lines[e.line_no - 1] = format!("#{}", e.raw);
+                *line_at(&mut lines, e.line_no)? = format!("#{}", e.raw);
                 if let Some(m) = marker.as_deref().filter(|m| !m.trim().is_empty()) {
                     reject_newlines("marker", m)?;
                     lines.insert(e.line_no - 1, format!("# {}", m.trim()));
@@ -714,31 +709,73 @@ pub fn apply_edit(current: &str, edit: &CronEdit) -> anyhow::Result<String> {
     Ok(lines.join("\n") + "\n")
 }
 
-/// Changed lines only, `-`/`+` prefixed, via LCS over lines.
+fn line_at(lines: &mut [String], line_no: usize) -> anyhow::Result<&mut String> {
+    line_no
+        .checked_sub(1)
+        .and_then(|i| lines.get_mut(i))
+        .ok_or_else(|| anyhow::anyhow!("crontab line {line_no} is out of range"))
+}
+
+struct LcsTable {
+    width: usize,
+    cells: Vec<usize>,
+}
+
+impl LcsTable {
+    fn build(a: &[&str], b: &[&str]) -> Self {
+        let width = b.len() + 1;
+        let mut table = Self {
+            width,
+            cells: vec![0; (a.len() + 1) * width],
+        };
+        for (i, left) in a.iter().enumerate().rev() {
+            for (j, right) in b.iter().enumerate().rev() {
+                let value = if left == right {
+                    table.at(i + 1, j + 1) + 1
+                } else {
+                    table.at(i + 1, j).max(table.at(i, j + 1))
+                };
+                if let Some(cell) = table.cells.get_mut(i * width + j) {
+                    *cell = value;
+                }
+            }
+        }
+        table
+    }
+
+    fn at(&self, i: usize, j: usize) -> usize {
+        self.cells.get(i * self.width + j).copied().unwrap_or(0)
+    }
+}
+
 #[must_use]
 pub fn line_diff(before: &str, after: &str) -> Vec<String> {
     let a: Vec<&str> = before.lines().collect();
     let b: Vec<&str> = after.lines().collect();
-    let mut lcs = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            lcs[i][j] = if a[i] == b[j] {
-                lcs[i + 1][j + 1] + 1
-            } else {
-                lcs[i + 1][j].max(lcs[i][j + 1])
-            };
-        }
-    }
+    let lcs = LcsTable::build(&a, &b);
     let (mut i, mut j, mut out) = (0, 0, Vec::new());
-    while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && a[i] == b[j] {
+    loop {
+        let (left, right) = (a.get(i), b.get(j));
+        if left.is_none() && right.is_none() {
+            break;
+        }
+        if let (Some(l), Some(r)) = (left, right)
+            && l == r
+        {
             i += 1;
             j += 1;
-        } else if i < a.len() && (j == b.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
-            out.push(format!("-{}", a[i]));
+            continue;
+        }
+        let take_left = match (left, right) {
+            (Some(_), None) => true,
+            (Some(_), Some(_)) => lcs.at(i + 1, j) >= lcs.at(i, j + 1),
+            (None, _) => false,
+        };
+        if take_left && let Some(l) = left {
+            out.push(format!("-{l}"));
             i += 1;
-        } else {
-            out.push(format!("+{}", b[j]));
+        } else if let Some(r) = right {
+            out.push(format!("+{r}"));
             j += 1;
         }
     }
@@ -749,6 +786,7 @@ pub fn line_diff(before: &str, after: &str) -> Vec<String> {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct SystemCronListArgs {
     #[arg(long)]
     #[orca(description = "Login name whose crontab to read.")]
@@ -793,6 +831,7 @@ async fn system_cron_list(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct CronEditArgs {
     #[arg(long)]
     #[orca(description = "Login name whose crontab to edit.")]
@@ -1307,7 +1346,7 @@ MAILTO=\"\"
 
     #[tokio::test]
     async fn timeout_terminates_the_child() {
-        let child = Command::new("sleep")
+        let child = Command::from(utils::command::new("sleep"))
             .arg("30")
             .kill_on_drop(true)
             .stdout(std::process::Stdio::piped())

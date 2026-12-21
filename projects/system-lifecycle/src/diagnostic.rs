@@ -1,13 +1,9 @@
-//! Host diagnostic entries, surfaced as the `diagnostic` field of
-//! `system.detail`. There is no standalone `system.diagnostic` orca_tool
-//! — diagnostics are a detail of the system, not a separate resource.
-
 use anyhow::Result;
 use contract::config::Config;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct DoctorEntry {
     pub category: String,
     pub status: String, // "ok" | "warn" | "error"
@@ -74,7 +70,7 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
         let test = logs_dir.join(".doctor_test");
         match std::fs::write(&test, "test") {
             Ok(()) => {
-                _ = std::fs::remove_file(&test);
+                drop(std::fs::remove_file(&test));
                 push(&mut entries, "logs", "ok", "logs dir writable".into());
             }
             Err(e) => push(

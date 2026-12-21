@@ -144,13 +144,16 @@ pub fn compose(extra: &[(&str, &[&str])], relax: &Relaxations) -> String {
         .map(|(d, v)| (d.to_string(), vec![v.to_string()]))
         .collect();
     let mut add = |directive: &str, source: &str| {
-        let entry = if let Some(i) = out.iter_mut().position(|(d, _)| d == directive) {
-            &mut out[i].1
-        } else {
-            out.push((directive.to_owned(), vec!["'self'".to_owned()]));
-            &mut out.last_mut().expect("just pushed").1
-        };
-        if !entry.iter().any(|s| s == source) {
+        let at = out
+            .iter()
+            .position(|(d, _)| d == directive)
+            .unwrap_or_else(|| {
+                out.push((directive.to_owned(), vec!["'self'".to_owned()]));
+                out.len() - 1
+            });
+        if let Some((_, entry)) = out.get_mut(at)
+            && !entry.iter().any(|s| s == source)
+        {
             entry.push(source.to_owned());
         }
     };

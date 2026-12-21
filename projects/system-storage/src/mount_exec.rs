@@ -27,13 +27,6 @@ use tokio::process::Command;
 /// into a softdog reboot (~60s). Stay under that margin.
 const MOUNT_EXEC_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// A root-owned secret file the owning backend needs materialized on the host
-/// before the mount runs — an SMB `credentials=<path>` file, say. Generic seam:
-/// the plugin resolves its own `SecretRef` and renders `contents`; core writes
-/// the bytes to `path` (mode `0600`, path validated against the secret-file
-/// allowlist) and reaps it on teardown, never knowing the grammar. `path` must be
-/// a legal secret-file path under `SECRET_FILE_DIR` (see
-/// [`plugin_toolkit::storage::is_valid_secret_file_path`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretFile {
     pub path: String,
@@ -61,10 +54,7 @@ pub struct MountReq {
     pub secret_file: Option<SecretFile>,
 }
 
-/// Build the `mount(8)` argument vector for `req` (everything after the program
-/// name). `--` terminates option parsing so a source/target starting with `-`
-/// can never be read as a flag. An empty option string omits `-o` entirely
-/// rather than passing `-o ""` (which some `mount` builds reject).
+#[must_use]
 pub fn mount_argv(req: &MountReq) -> Vec<String> {
     let mut argv = vec!["-t".to_owned(), req.fstype.clone()];
     if !req.options.is_empty() {
@@ -77,20 +67,12 @@ pub fn mount_argv(req: &MountReq) -> Vec<String> {
     argv
 }
 
-/// Build the `mount --make-rshared <target>` argument vector. Applied after a
-/// successful mount so the mountpoint carries `shared` propagation: when a
-/// CIFS/NFS mount flaps and orca re-establishes it, the fresh superblock can
-/// propagate into containers that bind subpaths as `rslave` — instead of leaving
-/// them pinned to the detached old mount (persistent ENOENT until restart). See
-/// #402. Propagation flags are per-mount and reset on remount, so this must be
-/// re-applied on every (re)mount — which it is, since every mount flows here.
+#[must_use]
 pub fn make_rshared_argv(target: &str) -> Vec<String> {
     vec!["--make-rshared".to_owned(), target.to_owned()]
 }
 
-/// Build the `umount(8)` argument vector. `-l` (lazy) + `-f` (force) detaches a
-/// wedged/stale mount whose server is unreachable so the convergence loop can
-/// re-mount; `--` guards the target. Mirrors the existing self-heal release.
+#[must_use]
 pub fn umount_argv(target: &str) -> Vec<String> {
     vec![
         "-l".to_owned(),
@@ -100,10 +82,6 @@ pub fn umount_argv(target: &str) -> Vec<String> {
     ]
 }
 
-/// Realize `req` by exec-ing the native `mount` (root side). The mountpoint is
-/// created first (a missing target is the common first-mount case); `mkdir -p`
-/// is idempotent. Returns the trimmed stderr on failure so the convergence loop
-/// can log why a source failed before advancing to the next.
 pub async fn run_mount(req: &MountReq) -> Result<(), String> {
     if let Err(e) = tokio::fs::create_dir_all(&req.target).await {
         // A stale/wedged NFS handle at the mountpoint (dead server) makes the
@@ -159,9 +137,6 @@ pub(crate) async fn materialize_secret_file(sf: &SecretFile) -> Result<(), Strin
         .map_err(|e| format!("write secret-file {}: {e}", sf.path))
 }
 
-/// Release `target` by exec-ing the native `umount -lf`. Idempotent enough for
-/// convergence: "not mounted" is treated as success so a redundant unmount of an
-/// already-clean target does not surface as an error.
 pub async fn run_umount(target: &str) -> Result<(), String> {
     match exec("umount", &umount_argv(target)).await {
         Ok(()) => Ok(()),
@@ -172,7 +147,7 @@ pub async fn run_umount(target: &str) -> Result<(), String> {
 
 /// Spawn `program` with `argv`, mapping a non-zero exit to its trimmed stderr.
 async fn exec(program: &str, argv: &[String]) -> Result<(), String> {
-    let child = Command::new(program)
+    let child = Command::from(utils::command::new(program))
         .args(argv)
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())

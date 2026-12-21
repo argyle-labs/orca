@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod config_tools;
+mod console;
 pub mod cron;
 pub mod csp;
 pub mod daemon;

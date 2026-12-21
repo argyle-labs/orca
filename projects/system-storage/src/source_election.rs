@@ -81,6 +81,7 @@ pub enum Transition {
 /// Decide the transition from the `current` mounted source (if any) to the
 /// `election`, using `sources` to compare priorities by index. Pure — the
 /// caller performs the resulting remount.
+#[must_use]
 pub fn transition(sources: &[String], current: Option<&str>, election: &Election) -> Transition {
     let (elected, elected_idx) = match election {
         Election::Empty => return Transition::EmptyTarget,
@@ -110,7 +111,7 @@ mod tests {
     use super::*;
 
     fn srcs(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
+        items.iter().map(ToString::to_string).collect()
     }
 
     // ── elect ─────────────────────────────────────────────────────────────

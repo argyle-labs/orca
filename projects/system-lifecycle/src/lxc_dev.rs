@@ -17,11 +17,6 @@ use std::time::Duration;
 /// A config set is fast; this is generous.
 const DEV_PASSTHROUGH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Host device paths this seam permits binding into a guest. Extend
-/// deliberately — every entry widens what a container can bind to raw host
-/// hardware. Never add a block device, `/dev/mem`, `/dev/kmem`, or anything
-/// under `/dev/disk/`, `/dev/sd*`, `/dev/nvme*` — those are host-breakout
-/// vectors.
 pub const DEV_PASSTHROUGH_ALLOWLIST: &[&str] = &["/dev/net/tun"];
 
 /// A single privileged device passthrough: bind `dev_path` into LXC `vmid`'s
@@ -62,9 +57,6 @@ impl LxcDevPassthroughResult {
     }
 }
 
-/// Validate an op against the allowlist without running it. Exact string
-/// match against [`DEV_PASSTHROUGH_ALLOWLIST`] only — no prefix/glob
-/// matching, so a near-miss like `/dev/net/tun2` is refused, not accepted.
 pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), String> {
     if op.dev_path.is_empty() {
         return Err("dev_path is empty".to_owned());
@@ -88,10 +80,6 @@ pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), String> {
     Ok(())
 }
 
-/// Daemon-side bridge to the root helper: spawn `sudo -n <self> admin
-/// lxc-dev-passthrough` and pipe the op as JSON on stdin, returning the parsed
-/// [`LxcDevPassthroughResult`]. Sibling of [`crate::lxc_exec::run_privileged_lxc`];
-/// a spawn/parse failure surfaces in the result's `error` rather than a panic.
 pub async fn run_privileged_dev_passthrough(op: &LxcDevPassthroughOp) -> LxcDevPassthroughResult {
     let payload = match serde_json::to_vec(op) {
         Ok(v) => v,
@@ -124,16 +112,6 @@ pub async fn run_privileged_dev_passthrough(op: &LxcDevPassthroughOp) -> LxcDevP
     }
 }
 
-/// Execute a validated [`LxcDevPassthroughOp`] as root via `pct set`. Called
-/// only from the `orca admin lxc-dev` CLI path (behind `sudo -n`). Validates
-/// the allowlist, then runs `pct set <vmid> -dev0 <dev_path>`. Never panics —
-/// every failure is returned in the result so the daemon sees a structured
-/// outcome across the `sudo` boundary.
-///
-/// Always targets `dev0`; does not check for an existing `dev0` on the guest.
-/// A second call would overwrite slot 0 rather than add a second passthrough
-/// device — fine for today's single-device use case, revisit if ever asked to
-/// support more than one passthrough device per guest.
 pub async fn execute_privileged_dev_passthrough(
     op: LxcDevPassthroughOp,
 ) -> LxcDevPassthroughResult {
@@ -177,6 +155,7 @@ pub async fn execute_privileged_dev_passthrough(
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct LxcDevPassthroughArgs {
     #[arg(long)]
     #[orca(description = "Target Proxmox LXC vmid.")]

@@ -18,7 +18,7 @@ use derive_tool::orca_tool;
 // ── Args / Output ────────────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigRowOut {
     pub id: String,
@@ -32,6 +32,7 @@ pub struct ConfigRowOut {
 }
 
 #[derive::orca_struct(args)]
+#[derive(Debug)]
 pub struct ConfigListArgs {
     #[arg(long)]
     #[orca(description = "Filter by noun (service, schedule, backup_job, nfs_watch, …).")]
@@ -50,7 +51,7 @@ pub struct ConfigListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigListOutput {
     pub rows: Vec<ConfigRowOut>,
@@ -62,7 +63,7 @@ pub struct ConfigListOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ConfigGetArgs {
     #[schemars(description = "Row noun (service, schedule, backup_job, …).")]
     #[arg(help = "Row noun (service, schedule, backup_job, …)")]
@@ -72,7 +73,7 @@ pub struct ConfigGetArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigGetOutput {
     pub row: Option<ConfigRowOut>,
@@ -82,7 +83,7 @@ pub struct ConfigGetOutput {
     pub csp_restart_pending: Option<bool>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ConfigSetArgs {
     pub noun: String,
     pub name: String,
@@ -99,13 +100,13 @@ pub struct ConfigSetArgs {
     pub host: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ConfigSetOutput {
     pub row: ConfigRowOut,
     pub created: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ConfigDeleteArgs {
     pub noun: String,
     pub name: String,
@@ -115,7 +116,7 @@ pub struct ConfigDeleteArgs {
     pub host: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct ConfigDeleteOutput {
     pub removed: bool,
 }
@@ -273,9 +274,11 @@ async fn config_set(
     {
         crate::scheduler::record_owner(
             &conn,
-            &owner,
-            &args.name,
-            &args.json,
+            crate::scheduler::SavedSchedule {
+                host_owner: &owner,
+                name: &args.name,
+                json: &args.json,
+            },
             caller,
             mesh::custody_cleared(ctx),
         )?;
@@ -325,7 +328,7 @@ mod tests {
             app_dir: dir.to_path_buf(),
             memory_root: dir.to_path_buf(),
             db_path: dir.join("ctx.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 

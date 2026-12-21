@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 #[derive(Debug)]
 pub struct EnvSnapshot(Vec<(OsString, OsString)>);
@@ -40,4 +40,21 @@ pub fn pin_home(dir: &std::path::Path) -> EnvSnapshot {
     target.extend(pinned);
     drop(EnvSnapshot(target));
     restore
+}
+
+pub fn set_var(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
+    replace_var(key.as_ref(), Some(value.as_ref()));
+}
+
+pub fn remove_var(key: impl AsRef<OsStr>) {
+    replace_var(key.as_ref(), None);
+}
+
+fn replace_var(key: &OsStr, value: Option<&OsStr>) {
+    let mut target: Vec<(OsString, OsString)> =
+        std::env::vars_os().filter(|(k, _)| k != key).collect();
+    if let Some(value) = value {
+        target.push((key.to_owned(), value.to_owned()));
+    }
+    drop(EnvSnapshot(target));
 }

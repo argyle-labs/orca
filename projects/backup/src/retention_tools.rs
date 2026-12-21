@@ -83,6 +83,7 @@ pub(crate) fn build_view(conn: &rusqlite::Connection, peer_id: Option<String>) -
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct RetentionSetArgs {
     #[arg(long = "retention-peer")]
     // An absent key, not `null`: REST strips and validates every body `peer`

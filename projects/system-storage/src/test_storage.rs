@@ -10,7 +10,7 @@ impl Registered {
     pub(crate) fn new(backend: Arc<dyn StorageBackend>) -> Self {
         let name = backend.name().to_owned();
         register_backend(backend);
-        Registered(name)
+        Self(name)
     }
 }
 
@@ -26,7 +26,7 @@ impl RegisteredGuestApplier {
     pub(crate) fn new(applier: Arc<dyn GuestMountApplier>) -> Self {
         let name = applier.name().to_owned();
         register_guest_applier(applier);
-        RegisteredGuestApplier(name)
+        Self(name)
     }
 }
 
