@@ -596,12 +596,6 @@
         "projects/dispatch/src/cli.rs#e157ae30dd9607b6": 1
       }
     },
-    "orca-graphql": {
-      "clippy::allow_attributes_without_reason": {
-        "projects/graphql/src/lib.rs#05a7d8e12e191390": 1,
-        "projects/graphql/src/shopify_proxy.rs#05a7d8e12e191390": 1
-      }
-    },
     "orca-inventory": {
       "clippy::multiple_crate_versions": {
         "clippy.toml#0081927d6e7591ed": 1,
@@ -697,62 +691,7 @@
         "projects/system-ops/src/security/store.rs#fe556ce77e1433b4": 1
       }
     },
-    "orca-system-plugins": {
-      "clippy::allow_attributes_without_reason": {
-        "projects/system-plugins/src/plugin_manager.rs#05a7d8e12e191390": 1,
-        "projects/system-plugins/tests/plugin_manager.rs#05a7d8e12e191390": 1
-      },
-      "clippy::struct_excessive_bools": {
-        "projects/system-plugins/src/plugin_manager.rs#0b45debb851b7eec": 1,
-        "projects/system-plugins/src/plugin_manager.rs#4a8e8f51117eee34": 1,
-        "projects/system-plugins/src/plugin_manager.rs#5d5227b70fc753d5": 1
-      }
-    },
-    "orca-system-services": {
-      "clippy::allow_attributes": {
-        "projects/system-services/src/service_endpoint.rs#69cf87bb73bb55b2": 2
-      },
-      "clippy::allow_attributes_without_reason": {
-        "projects/system-services/src/service_endpoint.rs#ef5667a9609fd4c1": 2
-      }
-    },
-    "orca-system-storage": {
-      "clippy::allow_attributes": {
-        "projects/system-storage/src/storage_tools.rs#69cf87bb73bb55b2": 1
-      },
-      "clippy::fn_params_excessive_bools": {
-        "projects/system-storage/src/mount_converge.rs#ac84dc92e144f11d": 1
-      },
-      "clippy::indexing_slicing": {
-        "projects/system-storage/src/storage_tools.rs#87a45f36ddd6f0db": 1
-      },
-      "clippy::items_after_statements": {
-        "projects/system-storage/src/storage_tools.rs#02943c9189fd1611": 2
-      },
-      "clippy::similar_names": {
-        "projects/system-storage/src/mount_converge.rs#8bf75e81a1d248c8": 1
-      },
-      "clippy::struct_excessive_bools": {
-        "projects/system-storage/src/mounts.rs#42582d843a034c7a": 1,
-        "projects/system-storage/src/storage_tools.rs#492eee7cc2b65236": 1
-      },
-      "clippy::too_many_lines": {
-        "projects/system-storage/src/autofs.rs#5216cac8a81772d2": 1,
-        "projects/system-storage/src/mount_converge.rs#fa78a7d2633160af": 1,
-        "projects/system-storage/src/shared_endpoint_tests.rs#d1d0c925249e42e7": 1,
-        "projects/system-storage/src/storage_quota.rs#1d0028ef176c2e3f": 1,
-        "projects/system-storage/src/storage_tools.rs#0905237e3ca6533f": 1,
-        "projects/system-storage/src/storage_tools.rs#a96e19c66ec0a080": 1
-      },
-      "clippy::unused_async": {
-        "projects/system-storage/src/storage_tools.rs#ad6ef1289baac755": 1,
-        "projects/system-storage/src/storage_tools.rs#c3fb867bd6622984": 1
-      }
-    },
     "orca-thin-plugin-fixture": {
-      "clippy::disallowed_methods": {
-        "projects/thin-plugin-fixture/tests/thin_graph.rs#31fcb575638c4450": 1
-      },
       "clippy::multiple_crate_versions": {
         "clippy.toml#0081927d6e7591ed": 1,
         "clippy.toml#27366f46ce636b33": 1,
@@ -764,11 +703,6 @@
         "clippy.toml#c24fb0d5408f50b3": 1,
         "clippy.toml#e279297891ec8da7": 1,
         "clippy.toml#ebcd193a12d61f26": 1
-      }
-    },
-    "orca-tool-registry": {
-      "clippy::disallowed_methods": {
-        "projects/tool-registry/src/cli.rs#09e6997cd41bdc92": 2
       }
     },
     "orca-utils": {
