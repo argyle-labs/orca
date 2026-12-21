@@ -1818,7 +1818,7 @@ fn reconcile_collision_notifications(collisions: &[collision::Collision]) -> any
         })?;
     }
     // Clear stale collisions we previously raised.
-    let active = notify::list(&notify::ListFilter {
+    let active = notify::list(notify::ListFilter {
         state: Some(notify::State::Active),
         audience: None,
     })?;
@@ -2913,7 +2913,7 @@ mod tests {
             // First pass: the collision is active → a notification is raised.
             reconcile_collision_notifications(std::slice::from_ref(&collision))
                 .expect("reconcile raise");
-            let active = notify::list(&notify::ListFilter {
+            let active = notify::list(notify::ListFilter {
                 state: Some(notify::State::Active),
                 audience: None,
             })
@@ -2926,7 +2926,7 @@ mod tests {
 
             // Second pass: no collisions → the stale notification is dismissed.
             reconcile_collision_notifications(&[]).expect("reconcile clear");
-            let still_active = notify::list(&notify::ListFilter {
+            let still_active = notify::list(notify::ListFilter {
                 state: Some(notify::State::Active),
                 audience: None,
             })

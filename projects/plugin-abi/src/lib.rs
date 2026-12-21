@@ -108,23 +108,10 @@ pub struct BackendDef {
     /// flattened `host-runtime` token. Used as (part of) the registry key;
     /// re-registering the same identity replaces in place.
     pub name: String,
-    /// Coarse kind string, domain-interpreted. storage: `network_share` /
-    /// `disk_storage` / `object`. deploy_target: the **kind** axis — how orca
-    /// manages the workload on its runtime (`cli` / `dockge` / `compose` /
-    /// `proxmox` / `quadlet`). Deserialized into the domain's own enum by the
-    /// domain constructor.
     pub kind: String,
-    /// The deploy_target **runtime** axis — what actually executes the workload
-    /// (`docker` / `podman` / `lxc` / `vm`). Independent of `kind` and the host;
-    /// together they form the `(host, runtime, kind)` composite identity. Empty
-    /// for domains (storage, notifications, …) that don't use it.
     pub runtime: String,
     /// Non-secret endpoint string for display, e.g. `nfs://10.0.0.5:/export`.
     pub endpoint: String,
-    /// Capability strings this backend advertises, domain-interpreted (storage:
-    /// `list` / `mount` / `unmount` / `usage` / `recover_stale` / …;
-    /// deploy_target: `launch` / `stop` / `restart` / `logs` / `shell` /
-    /// `metrics` / `snapshot` / `migrate`).
     pub capabilities: Vec<String>,
     pub mount_style: String,
     /// storage **net-fstypes** axis: the kernel filesystem-type strings this
@@ -192,7 +179,6 @@ pub struct ProxmoxProvisioning {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColumnDef {
     pub name: String,
-    /// SQLite storage class: `TEXT` / `INTEGER` / `REAL` / `BLOB` / `NUMERIC`.
     pub sql_type: String,
     pub not_null: bool,
     pub primary_key: bool,
@@ -243,9 +229,6 @@ pub struct SchemaDecl {
 // These are pure serde types — a THIN plugin carries them without linking
 // `rusqlite`.
 
-/// A single SQLite cell value, carried typed over the capability JSON channel —
-/// no opaque `serde_json::Value`. Maps 1:1 to `rusqlite::types::Value`
-/// (`Bool` binds/reads as `INTEGER 0/1`; `Blob` JSON-encodes as a byte array).
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "t", content = "v", rename_all = "snake_case")]
 pub enum DbValue {
@@ -260,10 +243,6 @@ pub enum DbValue {
 /// One row: ordered column name → typed value.
 pub type DbRow = std::collections::BTreeMap<String, DbValue>;
 
-/// A typed CRUD operation a plugin asks core to perform on a table within the
-/// plugin's own `namespace` (core resolves it to `plug__<namespace>__<table>`
-/// and refuses any other table, so a plugin can never touch core or another
-/// plugin's tables). This is the whole DB surface a plugin has.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum DbOp {
@@ -405,11 +384,6 @@ pub struct SecretReply {
     pub found: bool,
 }
 
-/// An HTTP request a plugin asks core to perform on its behalf — the payload of
-/// the `http.request` capability. Core owns the single reqwest/rustls stack; a
-/// delegating plugin builds this, sends it over the capability channel, and gets
-/// back an [`HttpResponse`] without linking any HTTP/TLS code itself. This is the
-/// seam that lets a plugin shed reqwest/rustls/hyper (the bulk of its size).
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct HttpRequest {
     /// Uppercase HTTP method (`GET`, `POST`, …).
@@ -455,9 +429,6 @@ pub struct HelperOutput {
     pub stderr: String,
 }
 
-/// The reply to an [`HttpRequest`]. Carries the response for **any** status —
-/// core does not treat 4xx/5xx as an error, so the plugin's own client applies
-/// its status semantics exactly as it would against a direct connection.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct HttpResponse {
     pub status: u16,
@@ -466,13 +437,6 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
-/// A STREAMING HTTP request — the payload of the `http.stream` capability. Same
-/// request shape as [`HttpRequest`], but core does NOT buffer the response body:
-/// it drives reqwest's `bytes_stream()` and relays each byte chunk to the plugin
-/// as a `CapStreamChunk` (an [`HttpStreamChunk`]) as it arrives, then a
-/// `CapStreamEnd`. This is the seam for large downloads and long-lived event
-/// streams (SSE) where buffering the whole body host-side is wrong. A plugin
-/// links no reqwest/hyper and still consumes a true stream.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct HttpStreamRequest {
     pub method: String,
@@ -487,10 +451,6 @@ pub struct HttpStreamRequest {
     pub follow_redirects: bool,
 }
 
-/// The FIRST `CapStreamChunk` of an `http.stream` response: the status line and
-/// headers, before any body byte. `seq == 0` always carries this variant so the
-/// plugin learns the status/headers before the body chunks (`seq >= 1`) arrive.
-/// Modeled as an enum so one `data` payload type covers head + body + trailer.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HttpStreamChunk {
@@ -503,16 +463,6 @@ pub enum HttpStreamChunk {
     Body { bytes: Vec<u8> },
 }
 
-/// The composition a subprocess plugin pushes into core's `agents` domain over
-/// the `agents.register` capability. A plugin builds its agents/hooks/skills/
-/// commands/prompt-fragments as the `agents` crate's registry defs, serializes
-/// each into a JSON array string, and sends this struct; the loader's host
-/// handler parses each array back into the registry's `Vec<AgentDef>` etc. and
-/// registers a provider under [`AgentRegistration::name`].
-///
-/// The vecs ride as pre-serialized JSON strings (not typed) on purpose: it keeps
-/// `plugin-abi` free of any dependency on the `agents` crate — the same
-/// JSON-proxy convention the backend thunks and `DbOp`/`SecretOp` payloads use.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct AgentRegistration {
     /// Provider name the registration is keyed under; re-registering the same
@@ -613,17 +563,26 @@ pub struct WsClose {
 /// Standard-alphabet padded base64 for binary WebSocket payloads, hand-rolled so
 /// this crate keeps only its serde + schemars deps.
 mod b64 {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    fn encode_sextet(v: u8) -> char {
+        char::from(match v {
+            0..=25 => b'A' + v,
+            26..=51 => b'a' + (v - 26),
+            52..=61 => b'0' + (v - 52),
+            62 => b'+',
+            _ => b'/',
+        })
+    }
 
-    const DECODE: [u8; 256] = {
-        let mut t = [0xFF; 256];
-        let mut i = 0;
-        while i < 64 {
-            t[ALPHABET[i] as usize] = i as u8;
-            i += 1;
+    const fn decode_sextet(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
         }
-        t
-    };
+    }
 
     pub(crate) fn serialize<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
         let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -634,7 +593,8 @@ mod b64 {
                 .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
             for i in 0..4 {
                 if i <= chunk.len() {
-                    out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                    let [_, _, _, low] = (n >> (18 - 6 * i)).to_be_bytes();
+                    out.push(encode_sextet(low & 63));
                 } else {
                     out.push('=');
                 }
@@ -664,14 +624,11 @@ mod b64 {
                 let v = if i >= 4 - pad {
                     0
                 } else {
-                    match DECODE[c as usize] {
-                        0xFF => return None,
-                        v => u32::from(v),
-                    }
+                    u32::from(decode_sextet(c)?)
                 };
                 n |= v << (18 - 6 * i);
             }
-            out.extend_from_slice(&n.to_be_bytes()[1..4 - pad]);
+            out.extend_from_slice(n.to_be_bytes().get(1..4 - pad)?);
         }
         Some(out)
     }

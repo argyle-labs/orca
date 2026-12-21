@@ -102,6 +102,7 @@ pub struct PowerInspectOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Copy)]
 pub struct PowerInspectArgs {}
 
 #[must_use]

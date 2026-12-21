@@ -1,7 +1,3 @@
-//! orca keeps a member awake only while it has work there: each piece of work
-//! holds a [`KeepAwake`] guard, and while any guard lives one logind block
-//! inhibitor names them all, so `systemd-inhibit --list` shows why.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,6 +20,7 @@ fn changed() -> &'static watch::Sender<u64> {
 }
 
 #[must_use = "the machine may sleep as soon as the guard drops"]
+#[derive(Debug)]
 pub struct KeepAwake(u64);
 
 pub fn keep_awake(what: impl Into<String>) -> KeepAwake {
@@ -81,10 +78,6 @@ pub const LEASE_TTL: Duration = Duration::from_mins(2);
 /// A peer keeps this member awake for one kind of work at most this long in a
 /// stretch, however many leases it takes in turn.
 pub const LEASE_MAX_LIFETIME: Duration = Duration::from_hours(6);
-/// After the cap, or once a peer holds nothing for this long, its stretch for
-/// that work starts over. A cooldown rather than a rolling window: a window
-/// would let a peer resume the moment its oldest hour slid out, keeping the
-/// member awake almost without a break.
 pub const LEASE_COOLDOWN: Duration = Duration::from_mins(30);
 const MAX_LEASES_PER_PEER: usize = 32;
 pub const MAX_LEASE_ID_LEN: usize = 64;
@@ -239,6 +232,7 @@ async fn sweep_lapsed_leases(leases: LeaseTable) {
     }
 }
 
+#[derive(Debug)]
 pub struct Held {
     reason: String,
     _inhibitor: Inhibitor,

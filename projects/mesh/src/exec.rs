@@ -17,11 +17,6 @@ pub async fn list_enriched() -> Result<Vec<MeshPeerDto>> {
     list_enriched_impl().await
 }
 
-/// Refuse to install a mesh leaf cert whose Subject CN carries the legacy
-/// `peer.<id>` prefix retired in rc.16. A lagging inviter that hasn't been
-/// upgraded would otherwise re-introduce the duplicate-mesh_peers flip — fail
-/// loud per feedback_no_id_prefixes so the operator notices and upgrades the
-/// inviting peer rather than silently re-pairing through a stale CN.
 fn reject_legacy_peer_cn(cert_pem: &str, role: &str) -> Result<()> {
     let summary = utils::pki::cert_summary(cert_pem)
         .with_context(|| format!("parse received {role} cert"))?;
@@ -31,6 +26,29 @@ fn reject_legacy_peer_cn(cert_pem: &str, role: &str) -> Result<()> {
         summary.cn
     );
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ConfirmBody<'a> {
+    pub(crate) code: &'a str,
+    pub(crate) joiner_hostname: &'a str,
+    pub(crate) csr_client_pem: &'a str,
+    pub(crate) csr_server_pem: &'a str,
+    pub(crate) joiner_display_name: &'a str,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct JoinConfirmResponse {
+    pub(crate) client_cert_pem: String,
+    pub(crate) server_cert_pem: String,
+    pub(crate) ca_cert_pem: String,
+    pub(crate) inviter_peer_id: String,
+    pub(crate) mesh_id: String,
+}
+
+pub(crate) struct LeafKeys {
+    pub(crate) client: String,
+    pub(crate) server: String,
 }
 
 pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
@@ -55,14 +73,6 @@ pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
         utils::pki::build_peer_csr(&peer_cn, utils::pki::PeerRole::Server)?;
 
     let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
-    #[derive(serde::Serialize)]
-    struct ConfirmBody<'a> {
-        code: &'a str,
-        joiner_hostname: &'a str,
-        csr_client_pem: &'a str,
-        csr_server_pem: &'a str,
-        joiner_display_name: &'a str,
-    }
     let body = ConfirmBody {
         code,
         joiner_hostname: &peer_cn,
@@ -71,21 +81,37 @@ pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
         joiner_display_name: &display_name,
     };
     let env = utils::pki::sign_envelope(&signing, &body)?;
+    let (r, dialed_addr) = confirm_join(&offer, &env).await?;
 
-    // Try each candidate address the inviter advertised (fallback: the single
-    // stored addr), pinned to the inviter's bootstrap fp. The pin is the
-    // security anchor — a candidate pointing at the wrong host fails the
-    // handshake and we move on — so re-pair works as long as ANY advertised
-    // address reaches the real inviter, even when the offer-push TLS source IP
-    // was a tunnel address rather than the inviter's bootstrap listener.
-    let params = serde_json::to_value(&env)?;
+    reject_legacy_peer_cn(&r.server_cert_pem, "server")?;
+    reject_legacy_peer_cn(&r.client_cert_pem, "client")?;
+    let keys = LeafKeys {
+        client: client_key_pem,
+        server: server_key_pem,
+    };
+    install_joined_leaves(&pki_d, &r, &keys)?;
+    record_joined_inviter(&pki_d, &offer, &r, &dialed_addr)?;
+
+    Ok(MeshAcceptOutput {
+        mesh_id: r.mesh_id,
+        inviter_peer_id: r.inviter_peer_id,
+        inviter_hostname: offer.peer_hostname,
+        inviter_addr: dialed_addr,
+        inviter_port: offer.peer_port,
+        secure: false,
+    })
+}
+
+pub(crate) async fn confirm_join(
+    offer: &pdb::PendingOffer,
+    env: &utils::pki::SignedEnvelope,
+) -> Result<(JoinConfirmResponse, String)> {
+    let params = serde_json::to_value(env)?;
     let candidates: Vec<String> = if offer.candidate_addrs.is_empty() {
         vec![offer.peer_addr.clone()]
     } else {
         offer.candidate_addrs.clone()
     };
-    let mut resp_value = None;
-    let mut dialed_addr = offer.peer_addr.clone();
     let mut last_err: Option<anyhow::Error> = None;
     for addr in &candidates {
         match dial_bootstrap_pub(
@@ -97,77 +123,52 @@ pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
         )
         .await
         {
-            Ok(v) => {
-                dialed_addr = addr.clone();
-                resp_value = Some(v);
-                break;
-            }
+            Ok(v) => return Ok((serde_json::from_value(v)?, addr.clone())),
             Err(e) => last_err = Some(e),
         }
     }
-    let resp_value = resp_value.ok_or_else(|| {
-        last_err
-            .unwrap_or_else(|| anyhow::anyhow!("no candidate addresses to dial"))
-            .context(format!(
-                "mesh/join-confirm over bootstrap channel failed (tried {} address(es): {})",
-                candidates.len(),
-                candidates.join(", ")
-            ))
-    })?;
+    Err(last_err
+        .unwrap_or_else(|| anyhow::anyhow!("no candidate addresses to dial"))
+        .context(format!(
+            "mesh/join-confirm over bootstrap channel failed (tried {} address(es): {})",
+            candidates.len(),
+            candidates.join(", ")
+        )))
+}
 
-    #[derive(serde::Deserialize)]
-    struct Resp {
-        client_cert_pem: String,
-        server_cert_pem: String,
-        ca_cert_pem: String,
-        inviter_peer_id: String,
-        mesh_id: String,
-    }
-    let r: Resp = serde_json::from_value(resp_value)?;
+pub(crate) fn install_joined_leaves(
+    pki_d: &std::path::Path,
+    r: &JoinConfirmResponse,
+    keys: &LeafKeys,
+) -> Result<()> {
+    std::fs::create_dir_all(utils::pki::mesh_dir(pki_d).join("server"))?;
+    std::fs::create_dir_all(utils::pki::mesh_dir(pki_d).join("client"))?;
+    std::fs::write(utils::pki::mesh_server_cert_path(pki_d), &r.server_cert_pem)?;
+    std::fs::write(utils::pki::mesh_server_key_path(pki_d), &keys.server)?;
+    std::fs::write(utils::pki::mesh_client_cert_path(pki_d), &r.client_cert_pem)?;
+    std::fs::write(utils::pki::mesh_client_key_path(pki_d), &keys.client)?;
+    Ok(())
+}
 
-    // Defensive: a lagging peer (pre-rc.16) may still sign certs with the
-    // old `peer.<id>` CN convention. Installing one re-introduces the
-    // duplicate-mesh_peers flip that rc.16 fixed. Fail loud per
-    // feedback_no_id_prefixes — operator re-pairs against a current peer
-    // rather than silently swallowing a legacy CN.
-    reject_legacy_peer_cn(&r.server_cert_pem, "server")?;
-    reject_legacy_peer_cn(&r.client_cert_pem, "client")?;
-
-    let server_dir = utils::pki::mesh_dir(&pki_d).join("server");
-    let client_dir = utils::pki::mesh_dir(&pki_d).join("client");
-    std::fs::create_dir_all(&server_dir)?;
-    std::fs::create_dir_all(&client_dir)?;
-    std::fs::write(
-        utils::pki::mesh_server_cert_path(&pki_d),
-        &r.server_cert_pem,
-    )?;
-    std::fs::write(utils::pki::mesh_server_key_path(&pki_d), &server_key_pem)?;
-    std::fs::write(
-        utils::pki::mesh_client_cert_path(&pki_d),
-        &r.client_cert_pem,
-    )?;
-    std::fs::write(utils::pki::mesh_client_key_path(&pki_d), &client_key_pem)?;
-
+fn record_joined_inviter(
+    pki_d: &std::path::Path,
+    offer: &pdb::PendingOffer,
+    r: &JoinConfirmResponse,
+    dialed_addr: &str,
+) -> Result<()> {
     db::pool::with_pooled_or_open(|conn| {
         pdb::set_secure(conn, false)?;
-        utils::pki::remove_mesh_ca_keys(&pki_d)?;
+        utils::pki::remove_mesh_ca_keys(pki_d)?;
         pdb::set_mesh_id(conn, &r.mesh_id)?;
         pdb::upsert_peer(
             conn,
             &r.inviter_peer_id,
             &offer.peer_hostname,
-            &dialed_addr,
+            dialed_addr,
             offer.peer_port,
             Some(&offer.peer_pubkey_fp),
             &r.ca_cert_pem,
         )?;
-        // Joiner-side counterpart to handle_join_confirm's clear: an
-        // authenticated accept re-admits the INVITER, so supersede any stale
-        // forget-tombstone for it. Without this the joiner's resurrection guard
-        // reaps the inviter row within one replication cycle — the inviter (e.g.
-        // the CA/founder) then vanishes from every joiner's roster and can't be
-        // verified, so all mesh exec to/from it is refused. Mirrors the
-        // inviter-side fix; clear is a no-op when no tombstone is present.
         if let Err(e) = pdb::clear_forget_tombstone(conn, &r.inviter_peer_id) {
             tracing::warn!(
                 "[mesh] accept: clear forget-tombstone for inviter {} failed: {e:#}",
@@ -176,15 +177,6 @@ pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
         }
         pdb::delete_pending_offer(conn, &offer.offer_id)?;
         Ok(())
-    })?;
-
-    Ok(MeshAcceptOutput {
-        mesh_id: r.mesh_id,
-        inviter_peer_id: r.inviter_peer_id,
-        inviter_hostname: offer.peer_hostname,
-        inviter_addr: dialed_addr,
-        inviter_port: offer.peer_port,
-        secure: false,
     })
 }
 
@@ -203,9 +195,10 @@ fn dial_targets(conn: &rusqlite::Connection, peer: &pdb::PeerRow) -> Vec<String>
 
 /// Send a one-shot mesh method to the first reachable target, retrying the rest
 /// on connect failure. Holds no DB handle, so it's safe to `.await`.
-// JSON-RPC params/result are opaque at the wire boundary — same rationale as
-// the file-level allow in listener.rs / bootstrap.rs.
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "JSON-RPC params and results are untyped at the wire boundary"
+)]
 async fn notify_targets(
     peer_id: &str,
     targets: &[String],
@@ -264,7 +257,7 @@ pub async fn ping(peer_id: &str) -> MeshPingOutput {
     {
         Ok(r) => MeshPingOutput {
             ok: true,
-            latency_ms: start.elapsed().as_millis() as u32,
+            latency_ms: u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX),
             error: None,
             peer_id: Some(r.peer_id),
             hostname: Some(r.hostname),
@@ -272,7 +265,7 @@ pub async fn ping(peer_id: &str) -> MeshPingOutput {
         },
         Err(e) => MeshPingOutput {
             ok: false,
-            latency_ms: start.elapsed().as_millis() as u32,
+            latency_ms: u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX),
             error: Some(e.to_string()),
             peer_id: None,
             hostname: None,
@@ -331,9 +324,11 @@ pub async fn offer(
         let discovery = pdb::list_discovery(conn)?;
         let mut matches: Vec<_> = discovery
             .into_iter()
-            .filter(|r| match pubkey_fp {
-                Some(fp) => r.pubkey_fp == fp,
-                None => r.addr == addr || format!("{}:{}", r.addr, r.port) == addr,
+            .filter(|r| {
+                pubkey_fp.map_or_else(
+                    || r.addr == addr || format!("{}:{}", r.addr, r.port) == addr,
+                    |fp| r.pubkey_fp == fp,
+                )
             })
             .collect();
         if matches.len() > 1 {
@@ -375,7 +370,7 @@ pub async fn offer(
         Ok((d, mesh_id, code, offer_id, now))
     })?;
 
-    push_offer(&d.hostname, &d.addr, port, &d.pubkey_fp, &code, &mesh_id).await?;
+    push_offer(&d.addr, port, &d.pubkey_fp, &code, &mesh_id).await?;
 
     Ok(MeshOfferOutput {
         code,
@@ -388,11 +383,6 @@ pub async fn offer(
     })
 }
 
-/// Cancel outbound pending offers to one joiner, by `pubkey_fp` when given,
-/// else by `addr` — refused when several joiners share `addr`. Used by the
-/// `mesh.cancel_offer` tool when an operator wants to clear a stuck
-/// pairing handshake without waiting for the TTL. Returns the number of
-/// rows removed (0 if none matched).
 pub fn cancel_offer(addr: &str, pubkey_fp: Option<&str>) -> Result<u32> {
     db::pool::with_pooled_or_open(|conn| {
         if let Some(fp) = pubkey_fp {
@@ -413,11 +403,6 @@ pub fn cancel_offer(addr: &str, pubkey_fp: Option<&str>) -> Result<u32> {
     })
 }
 
-/// Joiner-initiated pairing: dial the inviter directly (no mDNS), request an
-/// offer with an admin-issued join token, and accept — returning the established membership. Delegates to
-/// [`crate::mesh::cli::mesh_join_core`], the single implementation shared with the CLI
-/// so every surface (CLI / MCP / REST) pairs identically. `port` overrides any
-/// port embedded in `inviter_addr`.
 pub async fn join(
     inviter_addr: &str,
     port: Option<u16>,
@@ -478,7 +463,7 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
         if let Err(e) = pdb::write_forget_tombstone(conn, peer_id) {
             tracing::warn!("[mesh] kick tombstone for {peer_id} failed: {e:#}");
         }
-        Ok(removed as u32)
+        Ok(u32::try_from(removed).unwrap_or(u32::MAX))
     })?;
 
     Ok(MeshLeaveOutput {
@@ -488,7 +473,10 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
     })
 }
 
-#[allow(clippy::disallowed_types)] // mirrors MeshService::exec — peer-mesh wire payload
+#[expect(
+    clippy::disallowed_types,
+    reason = "relays free-form tool args to a peer's mesh/exec"
+)]
 pub async fn exec(
     peer: &str,
     tool: &str,
@@ -496,19 +484,25 @@ pub async fn exec(
     origin: crate::CallOrigin,
     correlation_id: Option<String>,
 ) -> Result<MeshExecDispatch> {
-    exec_with(peer, tool, args, origin, correlation_id, true).await
+    let route = crate::ExecRoute {
+        origin,
+        correlation_id,
+        attach_ca_proof: true,
+    };
+    exec_with(peer, tool, args, route).await
 }
 
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "relays free-form tool args to a peer's mesh/exec"
+)]
 pub async fn exec_with(
     peer: &str,
     tool: &str,
     args: serde_json::Value,
-    origin: crate::CallOrigin,
-    correlation_id: Option<String>,
-    attach_ca_proof: bool,
+    route: crate::ExecRoute,
 ) -> Result<MeshExecDispatch> {
-    origin.signed_caller(tool)?;
+    route.origin.signed_caller(tool)?;
     // "local" / "localhost" → loopback round-trip via the same /api/v1
     // path peers use. Lets the same code path validate the allowlist
     // without leaving the host.
@@ -540,11 +534,8 @@ pub async fn exec_with(
     let r = crate::dialer::try_targets_tracked(peer_id.as_deref(), &targets, |addr| {
         let tool = tool.to_owned();
         let args = args.clone();
-        let origin = origin.clone();
-        let correlation_id = correlation_id.clone();
-        async move {
-            crate::exec_as_with(&addr, &tool, args, origin, correlation_id, attach_ca_proof).await
-        }
+        let route = route.clone();
+        async move { crate::exec_as_with(&addr, &tool, args, route).await }
     })
     .await?;
     Ok(MeshExecDispatch {
@@ -554,13 +545,6 @@ pub async fn exec_with(
     })
 }
 
-/// Voluntary mesh exit: notify every paired peer we're leaving (best-effort
-/// per peer), then drop all `mesh_peers` rows. Returns a
-/// per-peer notify result so the operator can see who heard from us. PKI
-/// material is left in place — call `system bootstrap` to fully reset.
-/// Clear a stale `departed_at` flag for a peer on this host. Used to recover
-/// from the 2026-05-28 kick/peer-leaving bug (and any future false-depart).
-/// No network call — purely local row repair.
 pub fn recover(peer_id: &str) -> Result<crate::MeshRecoverOutput> {
     let cleared = db::pool::with_pooled_or_open(|conn| pdb::unmark_peer_departed(conn, peer_id))?;
     Ok(crate::MeshRecoverOutput {
@@ -577,11 +561,6 @@ pub fn unpin(peer_id: &str) -> Result<crate::MeshUnpinOutput> {
     })
 }
 
-/// Mesh-wide forget: hard-delete a stale/orphan peer_id locally AND tell every
-/// live member to drop it too. Unlike `kick` (targets one live peer) or
-/// `recover` (purely local), forget fans a one-way `mesh/peer-forget` notice to
-/// each reachable member so an orphaned identity (machine_id churn,
-/// decommissioned host) disappears from the whole mesh, not just here.
 pub async fn forget(peer_id: &str) -> Result<crate::MeshForgetOutput> {
     // Build dial targets for every recipient while the DB handle is live, then
     // release it before awaiting (Connection is not Sync — can't cross `.await`).
@@ -625,14 +604,6 @@ pub async fn forget(peer_id: &str) -> Result<crate::MeshForgetOutput> {
     })
 }
 
-/// One-shot boot pass: fan a best-effort mesh-wide `system.mesh.delete` for every
-/// identity THIS host has shed (a non-UUIDv7 → UUIDv7 migration, or a
-/// wipe/nuke). Without it a re-minted host's old id lingers as an orphan row
-/// in every peer's roster — the identity-churn residue that scrambled the
-/// roster. Idempotent: each id is recorded on success so it's never
-/// re-forgotten; a failed fan-out (peer offline at boot) is retried next boot.
-/// The durable-tombstone hardening (suppress resurrection from an offline
-/// straggler) is tracked separately.
 pub async fn retire_superseded_identities() {
     let old_ids = system::host_identity::superseded_machine_ids();
     if old_ids.is_empty() {
@@ -673,15 +644,11 @@ pub async fn leave_self() -> Result<crate::MeshLeaveSelfOutput> {
         });
     }
     Ok(crate::MeshLeaveSelfOutput {
-        rows_removed: results.len() as u32,
+        rows_removed: u32::try_from(results.len()).unwrap_or(u32::MAX),
         peers: results,
     })
 }
 
-/// Full host cert status: every mesh cert's rotation state plus the current
-/// `secure` (Tier-2 secrets-storage) flag, in one read. The user-facing
-/// surface for this is `system.certs.list`; this stays as mesh's in-process
-/// accessor. No separate cert/secure round-trip.
 pub fn status() -> Result<MeshCertStatusOutput> {
     let mut out = cert_status()?;
     out.secure = get_secure().unwrap_or(false);
@@ -734,35 +701,43 @@ pub(crate) const CA_PUSH_TTL_SECS: i64 = 120;
 
 pub(crate) type CaPushAuth = utils::pki::BoundEnvelope;
 
+#[derive(Debug)]
+pub(crate) struct CaPush<'a, T> {
+    pub(crate) method: &'a str,
+    pub(crate) receiver: &'a str,
+    pub(crate) sender: &'a str,
+    pub(crate) payload: &'a T,
+}
+
 pub(crate) fn ca_push_auth<T: serde::Serialize>(
     ca_key_pem: &str,
-    method: &str,
-    receiver: &str,
-    sender: &str,
-    payload: &T,
+    push: &CaPush<'_, T>,
     now: i64,
 ) -> Result<CaPushAuth> {
     let signing = utils::pki::signing_key_from_pem(ca_key_pem)?;
     Ok(utils::pki::BoundEnvelope::sign(
         &signing,
-        method,
-        sender,
-        receiver,
+        push.method,
+        push.sender,
+        push.receiver,
         &utils::id::new(),
         now + CA_PUSH_TTL_SECS,
-        &serde_json::to_vec(payload)?,
+        &serde_json::to_vec(push.payload)?,
     ))
 }
 
 pub(crate) fn verify_ca_push<'a, T: serde::Serialize>(
     pki: &std::path::Path,
-    method: &str,
-    receiver: &str,
-    sender: &str,
-    payload: &T,
+    push: &CaPush<'_, T>,
     auth: Option<&'a CaPushAuth>,
     now: i64,
 ) -> Result<&'a CaPushAuth> {
+    let CaPush {
+        method,
+        receiver,
+        sender,
+        payload,
+    } = *push;
     let Some(auth) = auth else {
         anyhow::bail!("{method} refused: the push carries no CA-possession proof");
     };
@@ -941,7 +916,6 @@ pub async fn promote(target: &str, origin: crate::CallOrigin) -> Result<bool> {
         target,
         now,
     )?;
-    #[allow(clippy::disallowed_types)]
     let dispatch = exec(
         target,
         "system.mesh.update",
@@ -966,7 +940,7 @@ pub async fn promote(target: &str, origin: crate::CallOrigin) -> Result<bool> {
     Ok(out.secure)
 }
 
-pub async fn accept_promotion(
+pub fn accept_promotion(
     relaying_peer: Option<&str>,
     grant: Option<&crate::PromotionGrant>,
 ) -> Result<bool> {
@@ -1079,7 +1053,7 @@ pub(crate) fn verify_promotion_grant<'a>(
 /// Build the local-host row for `system.list`. Uses the in-process lifecycle
 /// service so the synthetic local entry stays in lock-step with what every
 /// remote peer would self-report via `system.runtime-spec`.
-async fn local_peer_row() -> MeshPeerDto {
+fn local_peer_row() -> MeshPeerDto {
     let frontend = "embedded";
     let mode = utils::state::read().ok().flatten().map(|s| match s.mode {
         utils::state::DaemonMode::Daemon => "daemon".to_owned(),
@@ -1119,7 +1093,7 @@ async fn local_peer_row() -> MeshPeerDto {
         addr,
         port: mesh_port(),
         last_seen_at: utils::time::now().unix_seconds(),
-        trust_wire: Default::default(),
+        trust_wire: None,
         status: "active".into(),
         routes,
         local: true,
@@ -1148,21 +1122,11 @@ async fn local_peer_row() -> MeshPeerDto {
     }
 }
 
-/// Canonical peer-id for the local host. Mirrors the value the listener
-/// publishes in its mTLS CN and on the wire (`<machine_id_short>`), so any
-/// DB row matching this id is unambiguously a self-reference (e.g. mDNS
-/// discovered us at our own LAN IP and stub'd us in via `ensure_peer_stub`).
 #[must_use]
 pub fn local_peer_id() -> String {
     system::host_identity::machine_id().to_owned()
 }
 
-/// Raw mesh membership from `mesh_peers` with the local flag set — NO on-demand
-/// enrichment fan-out. Backs `system.list`, the thin membership read that mesh
-/// address-propagation (roster_sync) uses so a 60s roster tick does not trigger
-/// every peer's detail/update fan-out. `list_enriched` is the UI path; this is
-/// the discovery path. Identity + addressing only; every observed/telemetry
-/// field is left at its default (None).
 pub async fn list_raw() -> Result<Vec<MeshPeerDto>> {
     let own_for_blocking = local_peer_id();
     let (mut members, saw_self) =
@@ -1186,25 +1150,11 @@ pub async fn list_raw() -> Result<Vec<MeshPeerDto>> {
     // First-boot fallback: prepend the synthesized local row so the source's own
     // identity is represented (clients skip local=true rows on ingest anyway).
     if !saw_self {
-        members.insert(0, local_peer_row().await);
+        members.insert(0, local_peer_row());
     }
     Ok(members)
 }
 
-/// Thin mesh membership roster. Identity + addressing come from the cached
-/// `mesh_peers` row (how we reach each host); reachability + version come from
-/// the in-memory liveness cache the background refresher maintains
-/// ([`spawn_liveness_refresher`]).
-///
-/// This read NEVER dials. The previous implementation fanned out one live
-/// `mesh/ping` per remote peer INLINE, with a 5s per-dial timeout and no
-/// concurrency bound, so the whole read blocked on the slowest/unreachable peer
-/// — the 3+s `system.list`. Probing is now decoupled into the refresher; here we
-/// serve whatever is cached and fresh (younger than [`peer_info::PING_TTL`]).
-/// A peer with no fresh probe renders `reachable = None` (unknown), never a
-/// blocking dial and never a stale mirror value. Topology facts and channel/pin
-/// live on the enriched views (`system.list --snapshot`/`system.list --instances`), not this thin
-/// roster. The LOCAL row is built locally from local sources.
 pub async fn list_lite() -> Result<Vec<MeshPeerDto>> {
     let mut rows = list_raw().await?;
     for p in &mut rows {
@@ -1240,11 +1190,6 @@ pub async fn list_lite() -> Result<Vec<MeshPeerDto>> {
     Ok(rows)
 }
 
-/// Spawn the background liveness refresher. Probes every remote peer on an
-/// interval with bounded concurrency and a tight per-dial timeout, storing each
-/// result in the [`peer_info`] liveness cache. This is what decouples mesh
-/// probing from the `system.list` read path so those reads stay
-/// within the latency budget. Runs until the process exits.
 pub fn spawn_liveness_refresher() -> tokio::task::JoinHandle<()> {
     system::periodic::spawn(
         system::periodic::PeriodicSpec {
@@ -1284,12 +1229,11 @@ async fn refresh_liveness_once() -> Result<()> {
             crate::peer_info::touch_liveness(&p.peer_id);
             continue;
         }
-        let sem = sem.clone();
+        let sem = std::sync::Arc::clone(&sem);
         let peer_id = p.peer_id.clone();
         tasks.push(tokio::spawn(async move {
-            let _permit = match sem.acquire().await {
-                Ok(permit) => permit,
-                Err(_) => return,
+            let Ok(_permit) = sem.acquire().await else {
+                return;
             };
             let live = match tokio::time::timeout(PROBE_TIMEOUT, ping(&peer_id)).await {
                 Ok(pong) => crate::peer_info::PeerLiveness {
@@ -1374,14 +1318,20 @@ async fn list_enriched_impl() -> Result<Vec<MeshPeerDto>> {
     let mut tasks = Vec::new();
     for (i, p) in active.into_iter().enumerate() {
         if p.local {
-            slots[i] = Some(local_peer_row().await);
+            if let Some(slot) = slots.get_mut(i) {
+                *slot = Some(local_peer_row());
+            }
         } else {
             tasks.push(tokio::spawn(async move { (i, enrich_remote(p).await) }));
         }
     }
     for t in tasks {
         match t.await {
-            Ok((i, dto)) => slots[i] = Some(dto),
+            Ok((i, dto)) => {
+                if let Some(slot) = slots.get_mut(i) {
+                    *slot = Some(dto);
+                }
+            }
             Err(e) => tracing::debug!("system.list enrich task join error: {e:#}"),
         }
     }
@@ -1392,7 +1342,7 @@ async fn list_enriched_impl() -> Result<Vec<MeshPeerDto>> {
     // First-boot fallback only — once mDNS / pairing populates mesh_peers the DB
     // row carries the canonical identity and this branch never fires again.
     if !saw_self {
-        out.insert(0, local_peer_row().await);
+        out.insert(0, local_peer_row());
     }
 
     // Derive `parent_peer_id` edges from TopologyClaim ↔ interface MAC matches
@@ -1456,28 +1406,16 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
         p.update_latest.clone_from(&u.latest);
         p.update_available = Some(u.update_available);
         let now = utils::time::now().unix_seconds();
-        p.update_checked_secs = Some((now - u.checked_at).max(0) as u64);
+        p.update_checked_secs = Some(u64::try_from(now - u.checked_at).unwrap_or(0));
     }
     p
 }
 
-/// Resolve a user-supplied peer selector (peer_id, hostname, or addr) to a
-/// concrete dial address. Match is case-insensitive across all three fields;
-/// departed peers are skipped. Ambiguity (e.g. two paired peers with the same
-/// hostname) is rejected with a message listing the colliding peer_ids so the
-/// caller can re-issue with the unambiguous form.
-/// Legacy single-address projection over [`resolve_peer_row`]. Prod dispatch
-/// now dials the full multi-channel target list, so this remains only as the
-/// projection the resolution-behaviour unit tests assert against.
 #[cfg(test)]
 fn resolve_peer_addr(peers: &[pdb::PeerRow], input: &str) -> Result<String> {
     resolve_peer_row(peers, input).map(|p| p.peer_addr.clone())
 }
 
-/// Resolve a peer selector (peer_id / hostname / addr) to the single best
-/// `PeerRow`. Callers that need the peer's full addressing (to build a
-/// multi-channel dial-target list) use this; `resolve_peer_addr` is the
-/// legacy single-address projection over it.
 fn resolve_peer_row<'a>(peers: &'a [pdb::PeerRow], input: &str) -> Result<&'a pdb::PeerRow> {
     // A blank selector would match rows with a blank hostname or addr.
     if input.trim().is_empty() {
@@ -1516,11 +1454,9 @@ fn resolve_peer_row<'a>(peers: &'a [pdb::PeerRow], input: &str) -> Result<&'a pd
                 .collect();
             addrs.sort();
             addrs.dedup();
-            if addrs.len() == 1 {
-                let best = many
-                    .iter()
-                    .max_by_key(|p| p.last_seen_at)
-                    .expect("matches is non-empty in this arm");
+            if addrs.len() == 1
+                && let Some(best) = many.iter().max_by_key(|p| p.last_seen_at)
+            {
                 return Ok(*best);
             }
             let ids: Vec<&str> = many.iter().map(|p| p.peer_id.as_str()).collect();
@@ -1947,9 +1883,8 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             // Empty discovery table → the pre-dial lookup fails before any push.
-            let err = match offer("203.0.113.9", None, None).await {
-                Ok(_) => panic!("expected offer to fail on empty discovery table"),
-                Err(e) => e,
+            let Err(err) = offer("203.0.113.9", None, None).await else {
+                panic!("expected offer to fail on empty discovery table");
             };
             assert!(
                 err.to_string().contains("not found in mesh_discovery"),
@@ -2057,9 +1992,8 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             seed_shared_addr(&db::open_default().unwrap());
-            let err = match offer("127.0.0.1", Some(1), None).await {
-                Ok(_) => panic!("expected an ambiguous addr to be refused"),
-                Err(e) => e,
+            let Err(err) = offer("127.0.0.1", Some(1), None).await else {
+                panic!("expected an ambiguous addr to be refused");
             };
             assert_eq!(
                 err.to_string(),
@@ -2218,9 +2152,8 @@ mod tests {
     async fn leave_peer_unknown_errors_before_dial() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            let err = match leave_peer("nope").await {
-                Ok(_) => panic!("expected leave_peer to fail for unknown peer"),
-                Err(e) => e,
+            let Err(err) = leave_peer("nope").await else {
+                panic!("expected leave_peer to fail for unknown peer");
             };
             assert!(err.to_string().contains("no such peer: nope"), "got: {err}");
         })
@@ -2370,7 +2303,7 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             // Empty peer table → resolve_peer_row bails before any network dial.
-            let err = match exec(
+            let Err(err) = exec(
                 "nope",
                 "system.list",
                 serde_json::json!({}),
@@ -2378,9 +2311,8 @@ mod tests {
                 None,
             )
             .await
-            {
-                Ok(_) => panic!("expected exec to fail for unknown peer"),
-                Err(e) => e,
+            else {
+                panic!("expected exec to fail for unknown peer");
             };
             assert!(
                 err.to_string()
@@ -2566,7 +2498,7 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             // Built from local sources only — no peer table read, no dial.
-            let me = local_peer_row().await;
+            let me = local_peer_row();
             assert!(me.local, "the synthetic row is flagged local");
             assert_eq!(me.peer_id, local_peer_id(), "carries the real machine id");
             assert_eq!(me.hostname, system::host_identity::display_hostname());
@@ -2594,9 +2526,8 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             // Empty offer table → find_pending_offer_by_code returns None.
-            let err = match accept("WXYZ-0000").await {
-                Ok(_) => panic!("expected accept to fail for an unknown code"),
-                Err(e) => e,
+            let Err(err) = accept("WXYZ-0000").await else {
+                panic!("expected accept to fail for an unknown code");
             };
             assert!(
                 err.to_string()
@@ -2634,9 +2565,8 @@ mod tests {
             )
             .unwrap();
             drop(conn);
-            let err = match accept(code).await {
-                Ok(_) => panic!("expected accept to fail without a mesh CA cert"),
-                Err(e) => e,
+            let Err(err) = accept(code).await else {
+                panic!("expected accept to fail without a mesh CA cert");
             };
             assert!(
                 err.to_string().contains("offer has no mesh CA cert"),

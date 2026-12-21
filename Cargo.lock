@@ -4320,6 +4320,7 @@ dependencies = [
  "rand 0.10.5",
  "rcgen",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-pemfile",
  "schemars 1.2.3",

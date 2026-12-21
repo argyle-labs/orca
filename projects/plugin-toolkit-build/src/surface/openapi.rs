@@ -1401,7 +1401,10 @@ mod tests {
             data_mutation: dm,
         } = tool_policy(is_write(http), m);
         let role = if role.is_empty() { "any" } else { role };
-        dispatch::tool_roles::authorize(caller, can_mutate, role, dm)
+        dispatch::tool_roles::authorize(
+            dispatch::tool_roles::CallerGrant::new(caller, can_mutate),
+            dispatch::tool_roles::ToolRequirement::new(role, dm),
+        )
     }
 
     #[test]

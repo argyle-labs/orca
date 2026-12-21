@@ -1,17 +1,3 @@
-//! On-demand, per-peer observed-state cache.
-//!
-//! Replaces the three eager peer-telemetry loops (host_status sync puller +
-//! fleet subscription replica, `system.detail` probe, `system.update` probe)
-//! that used to poll every peer on a timer and mirror the results into DB
-//! tables. Under the data-classification law, observed/telemetry state is NOT
-//! synced across the mesh: each node answers live queries about *itself*, and a
-//! consumer (e.g. `system.list`) fetches what it needs ON DEMAND, caching the
-//! result in memory with a short per-datum TTL and a force-refresh escape.
-//!
-//! Nothing here is persisted — the cache is rebuilt lazily on the next read
-//! after a restart. Cardinality is bounded by live peers via [`remove`] /
-//! [`retain_only`], wired into the peer-retirement and reconcile paths.
-
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
@@ -19,29 +5,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use contract::swr::Swr;
 
-/// TTL for a peer's `system.detail` snapshot (runtime fields + OS SystemInfo).
-/// Medium: `system.detail` is the heavier call (storage walk, diagnostics), and
-/// the fields it carries — version/mode/channel and the OS snapshot — change
-/// only on an update or gradual resource drift. A force-refresh (post-update)
-/// bypasses this, so 120s is fine for the passive dashboard path.
 pub const DETAIL_TTL: Duration = Duration::from_mins(2);
 
-/// TTL for a peer's `system.update` result. Long: update availability only
-/// changes when an operator applies an update or a new release lands upstream,
-/// and the fetch fans out to GitHub. 10 minutes keeps it cheap.
 pub const UPDATE_TTL: Duration = Duration::from_mins(10);
 
-/// TTL floor for the most volatile run-state view. Reserved for callers that
-/// want a near-live status read; the detail fetch accepts an explicit TTL so a
-/// caller can request this shorter window when freshness matters.
 pub const HOST_STATUS_TTL: Duration = Duration::from_secs(15);
 
-/// TTL for a peer's liveness datum (reachability + version). Short — it is the
-/// most volatile field and it backs the thin `system.list` roster.
-/// A background refresher repopulates it on an interval; the READ path serves
-/// whatever is cached and NEVER dials, so the roster read stays within the
-/// latency budget. Slightly longer than the refresh interval so a single missed
-/// tick doesn't blank the roster.
 pub const PING_TTL: Duration = Duration::from_secs(30);
 
 /// One cached value with the monotonic instant it was fetched.
@@ -93,7 +62,7 @@ static UPDATE_AS_NODE: LazyLock<Swr<PeerUpdateFields>> =
 /// The liveness slice a roster row needs: reachability + version + last probe
 /// error. Populated by the background refresher, read (never fetched) on the
 /// `system.list` read path.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PeerLiveness {
     pub reachable: bool,
     pub version: Option<String>,
@@ -103,11 +72,6 @@ pub struct PeerLiveness {
 static PING_CACHE: LazyLock<RwLock<HashMap<String, CacheEntry<PeerLiveness>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// Read a peer's cached liveness WITHOUT dialing. Returns `None` when there is
-/// no fresh probe result (younger than [`PING_TTL`]) — the caller then renders
-/// reachability as unknown rather than paying a network round-trip on the read
-/// path. This is the invariant that keeps the roster read within budget:
-/// probing happens only in the background refresher, never inline.
 pub fn liveness_if_fresh(peer_id: &str) -> Option<PeerLiveness> {
     if let Ok(g) = PING_CACHE.read()
         && let Some(entry) = g.get(peer_id)
@@ -132,11 +96,6 @@ pub fn put_liveness(peer_id: &str, value: PeerLiveness) {
     }
 }
 
-/// Re-stamp a peer's existing cached liveness as fresh WITHOUT probing. Used when
-/// the refresher skips a dial because the peer is in probe-backoff: the roster
-/// keeps showing the last-known state (typically `reachable:false`) instead of
-/// decaying to unknown, and we still don't pay a network round-trip. No-op if we
-/// have never had a result for the peer.
 pub fn touch_liveness(peer_id: &str) {
     if let Ok(mut g) = PING_CACHE.write()
         && let Some(entry) = g.get_mut(peer_id)
@@ -352,7 +311,9 @@ pub fn remove(peer_id: &str) {
 
 /// Retain only the supplied peer ids; evict everything else. Called from the
 /// periodic peer reconcile to GC entries whose peer row has been removed.
-pub fn retain_only(active_peer_ids: &std::collections::HashSet<String>) {
+pub fn retain_only<S: std::hash::BuildHasher>(
+    active_peer_ids: &std::collections::HashSet<String, S>,
+) {
     contract::swr::maintain_all(Some(active_peer_ids));
     if let Ok(mut g) = PING_CACHE.write() {
         g.retain(|k, _| active_peer_ids.contains(k));
@@ -410,7 +371,7 @@ mod tests {
         let drop_it = "liveness-test-drop";
         put_liveness(keep, PeerLiveness::default());
         put_liveness(drop_it, PeerLiveness::default());
-        let active: std::collections::HashSet<String> = [keep.to_owned()].into_iter().collect();
+        let active: std::collections::HashSet<String> = std::iter::once(keep.to_owned()).collect();
         retain_only(&active);
         assert!(liveness_if_fresh(keep).is_some());
         assert!(liveness_if_fresh(drop_it).is_none());

@@ -17,13 +17,10 @@
 //! FFI passes them as JSON strings; per-tool typing happens above this layer
 //! against the declared schemas.
 
-// The tool `args`/`value` and capability payloads are the transport-dynamic
-// boundary: their concrete type is per-tool and is validated ABOVE this layer
-// against each tool's declared JSON Schema — exactly as today's FFI carries them
-// as an opaque `args_json` string. Modeling them as `Value` here (rather than
-// double-encoding JSON inside a String) keeps the wire clean; per clippy.toml
-// this is the sanctioned use of the escape hatch, scoped to this transport crate.
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "tool args, results, and capability payloads are the transport-dynamic boundary, typed above this layer against each tool's declared schema"
+)]
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -320,7 +317,11 @@ pub fn read_frame<R: Read>(r: &mut R) -> Result<Option<Frame>, ProtoError> {
             max: MAX_FRAME_BYTES,
         });
     }
-    let mut body = vec![0u8; len as usize];
+    let size = usize::try_from(len).map_err(|_| ProtoError::TooLarge {
+        len,
+        max: MAX_FRAME_BYTES,
+    })?;
+    let mut body = vec![0u8; size];
     r.read_exact(&mut body)?;
     let frame = serde_json::from_slice(&body)?;
     Ok(Some(frame))
@@ -335,7 +336,7 @@ mod tests {
         let bytes = encode(f).unwrap();
         // length prefix is correct
         let len = u32::from_le_bytes(bytes[..4].try_into().unwrap());
-        assert_eq!(len as usize, bytes.len() - 4);
+        assert_eq!(usize::try_from(len).unwrap(), bytes.len() - 4);
         let mut cur = io::Cursor::new(bytes);
         let got = read_frame(&mut cur).unwrap().unwrap();
         assert_eq!(&got, f);
@@ -378,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn frames_roundtrip() {
+    fn handshake_and_surface_frames_roundtrip() {
         roundtrip(&Frame::Hello {
             protocol: PROTOCOL_VERSION.into(),
             plugin: "proxmox".into(),
@@ -416,6 +417,10 @@ mod tests {
             body: String::new(),
             error: Some("unknown surface".into()),
         });
+    }
+
+    #[test]
+    fn invoke_and_result_frames_roundtrip() {
         roundtrip(&Frame::Invoke {
             id: 42,
             tool: "proxmox.get_facts".into(),
@@ -442,6 +447,10 @@ mod tests {
             error: None,
             error_kind: None,
         });
+    }
+
+    #[test]
+    fn capability_and_lifecycle_frames_roundtrip() {
         roundtrip(&Frame::Cap {
             id: 1,
             cap: "http.request".into(),

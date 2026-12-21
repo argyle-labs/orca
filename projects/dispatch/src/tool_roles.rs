@@ -225,7 +225,7 @@ pub fn is_custody(tool: &str) -> bool {
 
 pub use contract::roles::{effective_role, role_rank, satisfies};
 
-pub use tool_registry::{authorize, second_factor_ok};
+pub use tool_registry::{CallerGrant, ToolRequirement, authorize, second_factor_missing};
 
 #[cfg(test)]
 mod tests {
@@ -265,9 +265,11 @@ mod tests {
 
     #[test]
     fn second_factor_ok_is_independent_of_role() {
-        assert!(!second_factor_ok(true, false));
-        assert!(second_factor_ok(true, true));
-        assert!(second_factor_ok(false, false));
+        let mut ctx = tool_registry::test_ctx();
+        assert!(second_factor_missing(true, &ctx));
+        assert!(!second_factor_missing(false, &ctx));
+        ctx.set_second_factor(true);
+        assert!(!second_factor_missing(true, &ctx));
     }
 
     #[test]
@@ -297,42 +299,81 @@ mod tests {
 
     #[test]
     fn authorize_admin_passes_everything() {
-        assert!(authorize("admin", false, "admin", true));
-        assert!(authorize("admin", false, "admin", false));
-        assert!(authorize("admin", false, "read", false));
+        assert!(authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new("admin", true)
+        ));
+        assert!(authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new("admin", false)
+        ));
+        assert!(authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new("read", false)
+        ));
     }
 
     #[test]
     fn authorize_role_satisfied_without_opt_in() {
-        assert!(authorize("read", false, "read", false));
-        assert!(authorize("member", false, "any", false));
+        assert!(authorize(
+            CallerGrant::new("read", false),
+            ToolRequirement::new("read", false)
+        ));
+        assert!(authorize(
+            CallerGrant::new("member", false),
+            ToolRequirement::new("any", false)
+        ));
     }
 
     #[test]
     fn authorize_opt_in_unlocks_data_mutation_for_non_admin() {
         // read/member + can_mutate may run an admin-gated DATA MUTATION.
-        assert!(authorize("read", true, "admin", true));
-        assert!(authorize("member", true, "admin", true));
+        assert!(authorize(
+            CallerGrant::new("read", true),
+            ToolRequirement::new("admin", true)
+        ));
+        assert!(authorize(
+            CallerGrant::new("member", true),
+            ToolRequirement::new("admin", true)
+        ));
     }
 
     #[test]
     fn authorize_opt_in_never_unlocks_control_plane_admin() {
         // Same opt-in, but the tool is NOT a data mutation → still denied.
-        assert!(!authorize("read", true, "admin", false));
-        assert!(!authorize("member", true, "admin", false));
+        assert!(!authorize(
+            CallerGrant::new("read", true),
+            ToolRequirement::new("admin", false)
+        ));
+        assert!(!authorize(
+            CallerGrant::new("member", true),
+            ToolRequirement::new("admin", false)
+        ));
     }
 
     #[test]
     fn authorize_opt_in_requires_authenticated_identity() {
         // A data mutation, opted in, but no real identity → denied.
-        assert!(!authorize("", true, "admin", true));
-        assert!(!authorize("any", true, "admin", true));
+        assert!(!authorize(
+            CallerGrant::new("", true),
+            ToolRequirement::new("admin", true)
+        ));
+        assert!(!authorize(
+            CallerGrant::new("any", true),
+            ToolRequirement::new("admin", true)
+        ));
     }
 
     #[test]
     fn authorize_without_opt_in_denies_non_admin_mutation() {
-        assert!(!authorize("read", false, "admin", true));
-        assert!(!authorize("member", false, "admin", true));
+        assert!(!authorize(
+            CallerGrant::new("read", false),
+            ToolRequirement::new("admin", true)
+        ));
+        assert!(!authorize(
+            CallerGrant::new("member", false),
+            ToolRequirement::new("admin", true)
+        ));
     }
 
     #[test]

@@ -10,7 +10,10 @@ use contract::{OrcaTool, OrcaToolDef, RemoteExec, ToolCtx};
 use crate::ToolDispatcher;
 
 pub trait DaemonClient: Send + Sync {
-    #[allow(clippy::disallowed_types)]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "posts arbitrary tool args to the daemon and returns its untyped JSON reply"
+    )]
     fn post_tool<'a>(
         &'a self,
         name: &'a str,
@@ -18,7 +21,10 @@ pub trait DaemonClient: Send + Sync {
         correlation_id: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>>;
 
-    #[allow(clippy::disallowed_types)]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "generic daemon GET returns untyped JSON for the caller to decode"
+    )]
     fn get_json<'a>(
         &'a self,
         path: &'a str,
@@ -96,7 +102,10 @@ pub async fn exec_remote<T: OrcaToolDef>(
 
 pub const DRY_RUN_FLAG: &str = "dry-run";
 
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "forwards erased tool args to local or remote dispatch and returns the untyped result"
+)]
 pub async fn exec_gated<T: OrcaToolDef>(
     dispatcher: &ToolDispatcher,
     mut args: T::Args,

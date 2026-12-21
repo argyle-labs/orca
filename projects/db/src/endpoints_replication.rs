@@ -34,11 +34,13 @@ fn export(conn: &Connection) -> Result<Value> {
 fn merge(conn: &Connection, rows: Value) -> Result<usize> {
     ::replicate::replicate_table::merge_table(
         conn,
-        "endpoints",
-        COLUMNS,
-        "id",
-        "updated_at",
-        &[],
+        ::replicate::replicate_table::TableShape {
+            table: "endpoints",
+            columns: COLUMNS,
+            pk: "id",
+            lww: "updated_at",
+            peer_writable: &[],
+        },
         rows,
     )
 }

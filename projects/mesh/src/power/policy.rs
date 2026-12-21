@@ -150,6 +150,7 @@ pub fn resolve() -> Result<ResolvedPolicy> {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct PowerConfigUpsertArgs {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,7 +194,7 @@ async fn system_power_config_upsert(
     let token = scope.token();
     let updated_by = ctx
         .verified_caller()
-        .map_or(LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
+        .map_or_else(|| LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
     db::pool::with_pooled_or_open(|conn| {
         db::config_store::set(
             conn,

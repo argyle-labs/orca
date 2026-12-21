@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "type-erased tool dispatch carries args and results as JSON across the registry boundary"
+)]
 
 use anyhow::Result;
 use contract::config::Ports;
@@ -46,11 +49,11 @@ fn collect_keys(root: &Value, node: &Value, keys: &mut std::collections::HashSet
     {
         return false;
     }
-    let mut constrained = obj.contains_key("$ref");
-    if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+    let properties = obj.get("properties").and_then(Value::as_object);
+    if let Some(props) = properties {
         keys.extend(props.keys().map(|k| canonical_key(k)));
-        constrained = true;
     }
+    let mut constrained = obj.contains_key("$ref") || properties.is_some();
     for combinator in ["allOf", "anyOf", "oneOf"] {
         if let Some(variants) = obj.get(combinator).and_then(Value::as_array) {
             for variant in variants {
@@ -174,10 +177,65 @@ pub trait ErasedTool: Send + Sync {
 }
 
 #[derive(Debug)]
-pub struct ToolWrapper<T>(pub PhantomData<T>);
+pub struct ToolWrapper<T>(pub PhantomData<fn() -> T>);
 
-unsafe impl<T: OrcaTool> Send for ToolWrapper<T> {}
-unsafe impl<T: OrcaTool> Sync for ToolWrapper<T> {}
+fn authorize_call<T: OrcaTool>(ctx: &ToolCtx) -> Result<()> {
+    if ctx.has_no_role() && T::REQUIRED_ROLE != "any" {
+        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+            T::NAME,
+            &format!(
+                "requires role '{}'; a token with no resolvable user has no role",
+                T::REQUIRED_ROLE
+            ),
+        ))
+        .into());
+    }
+    if let Some(caller) = ctx.relay_caller()
+        && !crate::authorize(
+            crate::CallerGrant::new(&caller.role, caller.can_mutate),
+            crate::ToolRequirement::new(T::REQUIRED_ROLE, T::DATA_MUTATION),
+        )
+    {
+        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+            T::NAME,
+            &format!(
+                "requires role '{}'; caller '{}' has '{}'",
+                T::REQUIRED_ROLE,
+                caller.username,
+                caller.role
+            ),
+        ))
+        .into());
+    }
+    if crate::second_factor_missing(T::REQUIRES_SECOND_FACTOR, ctx) {
+        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+            T::NAME,
+            "requires a verified second factor",
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn execution_plan<T: OrcaTool>(args: Value, ctx: &ToolCtx) -> Result<Value> {
+    parse_args::<T>(args.clone(), ctx)?;
+    let plan = contract::plan::ExecutionPlan::generic(T::NAME, args.into());
+    serde_json::to_value(&plan)
+        .map_err(|e| anyhow::anyhow!("failed to serialize plan for {}: {e}", T::NAME))
+}
+
+fn dry_run_ctx_for<T: OrcaTool>(ctx: &ToolCtx) -> Result<ToolCtx> {
+    if !T::DRY_RUN_AWARE {
+        return Err(
+            contract::OrcaError::invalid(format!("{} does not support dryRun", T::NAME))
+                .with_code("args.invalid")
+                .into(),
+        );
+    }
+    let mut dry_run_ctx = ctx.clone();
+    dry_run_ctx.set_dry_run(true);
+    Ok(dry_run_ctx)
+}
 
 impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
     fn id(&self) -> Option<&'static str> {
@@ -254,70 +312,20 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
 
     fn run_json<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
-            if ctx.has_no_role() && T::REQUIRED_ROLE != "any" {
-                return Err(contract::OrcaError::forbidden(utils::refusal::deny(
-                    T::NAME,
-                    &format!(
-                        "requires role '{}'; a token with no resolvable user has no role",
-                        T::REQUIRED_ROLE
-                    ),
-                ))
-                .into());
-            }
-            if let Some(caller) = ctx.relay_caller()
-                && !crate::authorize(
-                    &caller.role,
-                    caller.can_mutate,
-                    T::REQUIRED_ROLE,
-                    T::DATA_MUTATION,
-                )
-            {
-                return Err(contract::OrcaError::forbidden(utils::refusal::deny(
-                    T::NAME,
-                    &format!(
-                        "requires role '{}'; caller '{}' has '{}'",
-                        T::REQUIRED_ROLE,
-                        caller.username,
-                        caller.role
-                    ),
-                ))
-                .into());
-            }
-            if !ctx.owner_cli()
-                && !crate::second_factor_ok(T::REQUIRES_SECOND_FACTOR, ctx.second_factor())
-            {
-                return Err(contract::OrcaError::forbidden(utils::refusal::deny(
-                    T::NAME,
-                    "requires a verified second factor",
-                ))
-                .into());
-            }
+            authorize_call::<T>(ctx)?;
             let dry_run = dry_run_requested(&args)?;
             let mut args = without_dry_run_field(args);
-            let mut dry_run_ctx;
+            let dry_run_ctx;
             let mut ctx = ctx;
             if T::EXECUTE_GATED {
                 if let Some(obj) = args.as_object_mut() {
                     obj.remove(contract::plan::EXECUTE_FIELD);
                 }
                 if dry_run {
-                    parse_args::<T>(args.clone(), ctx)?;
-                    let plan = contract::plan::ExecutionPlan::generic(T::NAME, args.into());
-                    return serde_json::to_value(&plan).map_err(|e| {
-                        anyhow::anyhow!("failed to serialize plan for {}: {e}", T::NAME)
-                    });
+                    return execution_plan::<T>(args, ctx);
                 }
             } else if dry_run {
-                if !T::DRY_RUN_AWARE {
-                    return Err(contract::OrcaError::invalid(format!(
-                        "{} does not support dryRun",
-                        T::NAME
-                    ))
-                    .with_code("args.invalid")
-                    .into());
-                }
-                dry_run_ctx = ctx.clone();
-                dry_run_ctx.set_dry_run(true);
+                dry_run_ctx = dry_run_ctx_for::<T>(ctx)?;
                 ctx = &dry_run_ctx;
             }
             let parsed = parse_args::<T>(args, ctx)?;
@@ -829,9 +837,9 @@ mod tests {
         );
     }
 
-    fn keys_of(schema: Value) -> AcceptedKeys {
+    fn keys_of(schema: &Value) -> AcceptedKeys {
         let mut keys = std::collections::HashSet::new();
-        collect_keys(&schema, &schema, &mut keys).then_some(keys)
+        collect_keys(schema, schema, &mut keys).then_some(keys)
     }
 
     #[test]
@@ -847,7 +855,7 @@ mod tests {
             inner: Inner,
             nested: Option<Inner>,
         }
-        let keys = keys_of(schemars::schema_for!(Outer).to_value()).expect("closed");
+        let keys = keys_of(&schemars::schema_for!(Outer).to_value()).expect("closed");
         assert!(keys.contains(&canonical_key("hostId")));
         assert!(keys.contains(&canonical_key("host_id")), "snake alias");
         assert!(keys.contains("nested"));
@@ -878,8 +886,8 @@ mod tests {
             #[serde(flatten)]
             rest: std::collections::HashMap<String, Value>,
         }
-        assert!(keys_of(schemars::schema_for!(WithMap).to_value()).is_none());
-        assert!(keys_of(schemars::schema_for!(Value).to_value()).is_none());
+        assert!(keys_of(&schemars::schema_for!(WithMap).to_value()).is_none());
+        assert!(keys_of(&schemars::schema_for!(Value).to_value()).is_none());
 
         let parsed: WithMap =
             serde_json::from_value(serde_json::json!({"n": 1, "extra": true})).unwrap();
@@ -889,7 +897,7 @@ mod tests {
 
     #[test]
     fn execute_is_tolerated_on_an_ungated_tool() {
-        let keys = keys_of(schemars::schema_for!(Args).to_value());
+        let keys = keys_of(&schemars::schema_for!(Args).to_value());
         assert!(
             reject_unknown_keys("t", &serde_json::json!({"n": 1, "execute": true}), &keys).is_ok()
         );
@@ -897,7 +905,7 @@ mod tests {
 
     #[test]
     fn dry_run_is_tolerated_on_an_ungated_tool() {
-        let keys = keys_of(schemars::schema_for!(Args).to_value());
+        let keys = keys_of(&schemars::schema_for!(Args).to_value());
         for args in [
             serde_json::json!({"n": 1, "dryRun": true}),
             serde_json::json!({"n": 1, "dry_run": true}),
@@ -958,7 +966,7 @@ mod tests {
     #[test]
     fn schema_for_handles_non_object_root_without_panicking() {
         let s = schema_for::<bool>();
-        _ = s;
+        drop(s);
     }
 
     #[test]

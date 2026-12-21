@@ -1062,7 +1062,10 @@ pub(crate) mod tests {
             assert!(crate::tool_roles::is_data_mutation(&tool), "{tool}");
             for role in ["member", "read", "viewer", ""] {
                 assert!(
-                    !crate::tool_roles::authorize(role, false, "admin", true),
+                    !crate::tool_roles::authorize(
+                        crate::tool_roles::CallerGrant::new(role, false),
+                        crate::tool_roles::ToolRequirement::new("admin", true),
+                    ),
                     "{role} must be refused {tool}"
                 );
             }

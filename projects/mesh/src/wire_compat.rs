@@ -1,26 +1,10 @@
-//! Refuse to forward renamed tool args to a peer that predates the camelCase
-//! wire.
-//!
-//! A daemon before the camelCase wire reads tool args by their snake_case
-//! names and silently ignores unknown keys, so a forwarded `expiresInDays` is
-//! dropped and the peer mints a non-expiring token, a `refPath` is dropped from
-//! a secret write, and so on — with success reported.
-//!
-//! Only args whose name changed are gated. [`RENAMED_ARGS`] lists them per
-//! tool, and inventory-tests checks it against the rc.11 args schema, so args
-//! that were already camelCase there, free-form maps (env vars, headers,
-//! labels) and single-word fields pass untouched.
-//!
-//! A peer reads the camelCase wire iff its `mesh/ping` result carries
-//! `camel_wire: true`; older daemons omit the field. A failed ping refuses the
-//! call, since nothing proves the peer would keep the arguments.
-//!
-//! Remove once every daemon reports `camel_wire`.
+#![expect(
+    clippy::disallowed_types,
+    reason = "scans free-form relayed tool args for renamed keys"
+)]
 
 use anyhow::{Context, Result, bail};
 
-/// Args renamed snake_case → camelCase since rc.11, per tool. Must match the
-/// rc.11 schema exactly (`wire_compat_renamed_args_match_the_rc11_schema`).
 pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
     ("auth.token.create", &["canMutate", "expiresInDays"]),
     ("model.list", &["enabledOnly"]),
@@ -42,7 +26,6 @@ pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
 
 /// Renamed keys of `tool` present with a non-null value at any depth of
 /// `args`. A dropped `null` reads as the default anyway.
-#[allow(clippy::disallowed_types)]
 fn renamed_keys_present(tool: &str, args: &serde_json::Value) -> Vec<&'static str> {
     let Some((_, renamed)) = RENAMED_ARGS.iter().find(|(t, _)| *t == tool) else {
         return Vec::new();
@@ -52,7 +35,6 @@ fn renamed_keys_present(tool: &str, args: &serde_json::Value) -> Vec<&'static st
     found
 }
 
-#[allow(clippy::disallowed_types)]
 fn collect(v: &serde_json::Value, renamed: &[&'static str], found: &mut Vec<&'static str>) {
     match v {
         serde_json::Value::Object(m) => {
@@ -67,14 +49,16 @@ fn collect(v: &serde_json::Value, renamed: &[&'static str], found: &mut Vec<&'st
             }
         }
         serde_json::Value::Array(a) => a.iter().for_each(|c| collect(c, renamed, found)),
-        _ => {}
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
     }
 }
 
 /// Pure decision: `Some(reason)` when forwarding `args` for `tool` to `peer`
 /// could lose fields. `camel_wire` is the peer's ping marker, or the ping
 /// error when the peer could not be asked.
-#[allow(clippy::disallowed_types)]
 #[must_use]
 pub fn incompatibility(
     peer: &str,
@@ -103,7 +87,6 @@ pub fn incompatibility(
 
 /// Gate a by-peer tool call. Pings the peer only when `args` carries a renamed
 /// key, so ordinary calls pay nothing.
-#[allow(clippy::disallowed_types)]
 pub async fn check(
     peer_id: &str,
     peer: &str,

@@ -1036,7 +1036,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
         tracing::warn!("[mesh] mesh leaf reconcile failed: {e:#}");
     }
 
-    match mesh::mdns::build_advertisement(pki_dir.to_path_buf(), db::ports::mesh_port()) {
+    match mesh::mdns::build_advertisement(pki_dir, db::ports::mesh_port()) {
         Ok(ad) => {
             // Self-heal stale-self identity rows: a mesh_discovery row whose
             // hostname matches ours but whose pubkey_fp differs is a previous

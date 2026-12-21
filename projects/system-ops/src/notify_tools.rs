@@ -245,7 +245,7 @@ async fn notify_list(
         state: args.state.as_deref().map(State::parse).transpose()?,
         audience: args.audience.as_deref().map(Audience::parse).transpose()?,
     };
-    let rows = store::list(&filter)?;
+    let rows = store::list(filter)?;
     let notifications: Vec<NotificationView> = rows.into_iter().map(Into::into).collect();
     let params = contract::paging::PageParams {
         limit: args.limit,

@@ -1,25 +1,3 @@
-// Wire envelopes are opaque JSON; mirrors the allow in jsonrpc.rs.
-#![allow(clippy::disallowed_types)]
-
-//! Hourly cert rotation task.
-//!
-//! Two paths, picked per host:
-//!
-//!   * **Secure path** (`has_mesh_ca_key`): self-sign new server+client certs
-//!     locally and atomic-rename them over the old ones. Zero network.
-//!
-//!   * **Non-secure path** (no CA key): ask any other non-departed peer to
-//!     sign fresh CSRs via `mesh/refresh-cert` over mTLS, falling back to the
-//!     bootstrap channel when mTLS fails. Peers are not pre-filtered for CA
-//!     custody — no local flag records it — so a signer without the CA key
-//!     refuses and the next candidate is tried. When every candidate fails,
-//!     the failure is raised as a `mesh.cert_renewal` notification and
-//!     retried next tick.
-//!
-//! The TLS resolver in plugin_host reads from disk on every handshake, so
-//! `utils::pki::atomic_write_pem` is what makes rotation seamless — no resolver
-//! swap, no in-process cache.
-
 use anyhow::{Context, Result};
 use notifications::dismissable::{RaiseInput, Severity};
 use rustls::ClientConfig;
@@ -31,7 +9,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tracing::{info, warn};
 use utils::framing::{read_frame, write_frame};
-use utils::jsonrpc::{Message, Request, Response};
+use utils::jsonrpc::{Message, Request};
 
 use super::pki_dir;
 use db::mesh as pdb;
@@ -82,7 +60,9 @@ async fn tick() -> Result<()> {
                 if let Err(e) = utils::pki::drop_mesh_ca_previous(&pki_d) {
                     warn!("[cert-rotation] could not drop previous CA: {e:#}");
                 } else {
-                    _ = pdb::set_ca_previous_expires_at(conn, None);
+                    if let Err(e) = pdb::set_ca_previous_expires_at(conn, None) {
+                        warn!("[cert-rotation] could not clear previous-CA expiry: {e:#}");
+                    }
                     info!("[cert-rotation] dropped previous CA (overlap expired)");
                 }
             }
@@ -119,14 +99,18 @@ async fn tick() -> Result<()> {
         return Ok(());
     }
 
-    let renewed =
-        match tokio::time::timeout(RENEW_TIMEOUT, renew(&pki_d, need_server, need_client)).await {
-            Ok(r) => r,
-            Err(_) => Err(anyhow::anyhow!(
+    let due = DueLeaves {
+        server: need_server,
+        client: need_client,
+    };
+    let renewed = tokio::time::timeout(RENEW_TIMEOUT, renew(&pki_d, due))
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
                 "renewal did not finish within {}s",
                 RENEW_TIMEOUT.as_secs()
-            )),
-        };
+            ))
+        });
     match &renewed {
         Ok(()) => clear_renewal_notification(),
         Err(e) => report_renewal_failure(&server_pem, &client_pem, e),
@@ -147,16 +131,21 @@ fn read_leaf(path: &std::path::Path) -> String {
     })
 }
 
-async fn renew(pki_d: &std::path::Path, need_server: bool, need_client: bool) -> Result<()> {
+#[derive(Debug, Clone, Copy)]
+struct DueLeaves {
+    server: bool,
+    client: bool,
+}
+
+async fn renew(pki_d: &std::path::Path, due: DueLeaves) -> Result<()> {
     if utils::pki::has_mesh_ca_key(pki_d) {
-        // Cert CN must be stable across hostname flaps — use machine_id.
         let host = system::host_identity::machine_id().to_owned();
-        if need_server {
+        if due.server {
             utils::pki::reissue_mesh_server_cert(pki_d, &host)
                 .context("self-sign mesh server cert")?;
             info!("[cert-rotation] self-reissued mesh server cert");
         }
-        if need_client {
+        if due.client {
             utils::pki::reissue_mesh_client_cert(pki_d, &host)
                 .context("self-sign mesh client cert")?;
             info!("[cert-rotation] self-reissued mesh client cert");
@@ -316,13 +305,14 @@ where
 {
     let mut last_err = anyhow::anyhow!("no dialable candidates");
     for c in candidates {
-        let fetched = match tokio::time::timeout(exchange_timeout, fetch(c.clone())).await {
-            Ok(r) => r,
-            Err(_) => Err(anyhow::anyhow!(
-                "exchange timed out after {}ms",
-                exchange_timeout.as_millis()
-            )),
-        };
+        let fetched = tokio::time::timeout(exchange_timeout, fetch(c.clone()))
+            .await
+            .unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(
+                    "exchange timed out after {}ms",
+                    exchange_timeout.as_millis()
+                ))
+            });
         match fetched.and_then(|(client, server)| install(&client, &server)) {
             Ok(()) => return Ok(c),
             Err(e) => {
@@ -334,14 +324,23 @@ where
     Err(last_err)
 }
 
-fn leaf_pair(v: &serde_json::Value) -> Result<(String, String)> {
-    let field = |name: &str| {
-        v.get(name)
-            .and_then(|x| x.as_str())
-            .map(str::to_owned)
-            .with_context(|| format!("refresh response missing {name}"))
-    };
-    Ok((field("client_cert_pem")?, field("server_cert_pem")?))
+#[derive(serde::Deserialize)]
+struct LeafPair {
+    client_cert_pem: String,
+    server_cert_pem: String,
+}
+
+impl LeafPair {
+    fn into_pems(self) -> (String, String) {
+        (self.client_cert_pem, self.server_cert_pem)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct RefreshCertParams<'a> {
+    #[serde(flatten)]
+    csrs: &'a crate::listener::RefreshCsrs,
+    envelope: utils::pki::SignedEnvelope,
 }
 
 /// Non-secure refresh dispatcher. While our mesh client cert is still valid we
@@ -425,13 +424,12 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
                     now,
                     REFRESH_ENVELOPE_TTL_SECS,
                 )
-                .and_then(|envelope| {
-                    let mut params = serde_json::to_value(body)?;
-                    params["envelope"] = serde_json::to_value(&envelope)?;
-                    Ok(params)
+                .map(|envelope| RefreshCertParams {
+                    csrs: body,
+                    envelope,
                 });
                 let c = c.clone();
-                async move { call_refresh(&c.addr, c.port, params?).await }
+                async move { call_refresh(&c.addr, c.port, &params?).await }
             })
             .await
         }
@@ -520,7 +518,9 @@ async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
                         params?,
                     )
                     .await?;
-                    leaf_pair(&v)
+                    let pair: LeafPair = serde_json::from_value(v)
+                        .context("refresh response missing client_cert_pem or server_cert_pem")?;
+                    Ok(pair.into_pems())
                 }
             })
             .await
@@ -548,7 +548,7 @@ const REFRESH_ENVELOPE_TTL_SECS: i64 = 120;
 async fn call_refresh(
     host: &str,
     port: u16,
-    params: serde_json::Value,
+    params: &RefreshCertParams<'_>,
 ) -> Result<(String, String)> {
     let pki_d = pki_dir();
     let bundle = utils::pki::load_mesh_client(&pki_d)?;
@@ -569,21 +569,26 @@ async fn call_refresh(
 
     write_frame(
         &mut tls,
-        &serde_json::to_vec(&Request::new(1, "mesh/refresh-cert", Some(params)))?,
+        &serde_json::to_vec(&Request::new(
+            1,
+            "mesh/refresh-cert",
+            Some(serde_json::to_value(params)?),
+        ))?,
     )
     .await?;
     let raw = tokio::time::timeout(Duration::from_secs(15), read_frame(&mut tls))
         .await
         .context("mesh/refresh-cert timed out")??;
     let msg: Message = serde_json::from_slice(&raw)?;
-    let resp: Response = match msg {
-        Message::Response(r) => r,
-        _ => anyhow::bail!("non-response frame"),
+    let Message::Response(resp) = msg else {
+        anyhow::bail!("non-response frame");
     };
     if let Some(err) = resp.error {
         anyhow::bail!("peer rejected refresh: {}", err.message);
     }
-    leaf_pair(&resp.result.context("empty refresh result")?)
+    let pair: LeafPair = serde_json::from_value(resp.result.context("empty refresh result")?)
+        .context("refresh response missing client_cert_pem or server_cert_pem")?;
+    Ok(pair.into_pems())
 }
 
 use utils::time::now_secs_since_epoch as now_secs;
@@ -1247,6 +1252,25 @@ mod tests {
     /// refused and the bootstrap fallback runs against a signer served by this
     /// process as `serve_as`. `signer_offset` is this host's stale estimate of
     /// the signer's clock, in seconds.
+    async fn serve_bootstrap(
+        listener: tokio::net::TcpListener,
+        acceptor: tokio_rustls::TlsAcceptor,
+        serve_as: String,
+    ) {
+        loop {
+            let (tcp, peer) = listener.accept().await.unwrap();
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                continue;
+            };
+            let sni = tls.get_ref().1.server_name().unwrap_or_default().to_owned();
+            if utils::mesh_compat::accepts_bootstrap_sni(&sni) {
+                crate::bootstrap::handle_mesh_bootstrap_connection_as(tls, peer, &serve_as)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
     fn mtls_refused_then_bootstrap(serve_as: Option<&str>, signer_offset: i64) -> Fallback {
         let dir = tempfile::tempdir().unwrap();
         let serve_as = serve_as.map(str::to_owned);
@@ -1286,20 +1310,7 @@ mod tests {
             crate::clock_skew::assume(&signer, signer_offset);
 
             let serve_as = serve_as.unwrap_or_else(|| signer.clone());
-            let server = async {
-                loop {
-                    let (tcp, peer) = listener.accept().await.unwrap();
-                    let Ok(tls) = acceptor.accept(tcp).await else {
-                        continue;
-                    };
-                    let sni = tls.get_ref().1.server_name().unwrap_or_default().to_owned();
-                    if utils::mesh_compat::accepts_bootstrap_sni(&sni) {
-                        crate::bootstrap::handle_mesh_bootstrap_connection_as(tls, peer, &serve_as)
-                            .await
-                            .unwrap();
-                    }
-                }
-            };
+            let server = serve_bootstrap(listener, acceptor, serve_as);
             let policy = DialPolicy {
                 canonical_port: port,
                 exchange_timeout: Duration::from_secs(10),

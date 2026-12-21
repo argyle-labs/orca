@@ -2121,16 +2121,12 @@ mod surface_tests {
         assert_eq!(required, "admin");
         assert!(data_mutation);
         assert!(dispatch::tool_roles::authorize(
-            "member",
-            true,
-            required,
-            data_mutation
+            dispatch::tool_roles::CallerGrant::new("member", true),
+            dispatch::tool_roles::ToolRequirement::new(required, data_mutation),
         ));
         assert!(!dispatch::tool_roles::authorize(
-            "member",
-            false,
-            required,
-            data_mutation
+            dispatch::tool_roles::CallerGrant::new("member", false),
+            dispatch::tool_roles::ToolRequirement::new(required, data_mutation),
         ));
     }
 
@@ -3783,7 +3779,7 @@ mod loader_tests {
         };
         // Serve until the daemon sends Shutdown (on unload/drop). The tool echoes
         // its args so the driver can assert the round-trip; anything else errors.
-        let _served = plugin_proto::serve(stream, hello, |tool, args, caps| match tool {
+        let _served = plugin_proto::serve(stream, &hello, |tool, args, caps| match tool {
             "loaderfakeplugin.ping" => Ok(args),
             "loaderfakeplugin.fetch" => caps.call("http.request", args),
             "loaderfakeplugin.hang" => {

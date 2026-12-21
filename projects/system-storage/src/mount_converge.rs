@@ -3851,10 +3851,9 @@ mod tests {
                     None,
                 );
             }
-            let all = notifications::dismissable::list(
-                &notifications::dismissable::ListFilter::default(),
-            )
-            .unwrap();
+            let all =
+                notifications::dismissable::list(notifications::dismissable::ListFilter::default())
+                    .unwrap();
             let matching = all
                 .iter()
                 .filter(|n| n.key == "remediation:converge:dup")

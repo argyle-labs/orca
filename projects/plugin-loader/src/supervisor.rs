@@ -1327,7 +1327,7 @@ mod tests {
         // `capability` module's tests.
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
-            serve(plugin_end, fake_hello(), |tool, args, _caps| {
+            serve(plugin_end, &fake_hello(), |tool, args, _caps| {
                 if tool == "echo" {
                     Ok(args)
                 } else {

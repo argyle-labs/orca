@@ -403,6 +403,61 @@ Shows days-remaining for the CA, mesh server, mesh client, and bootstrap
 TLS certs, with rotation status (ok / due / EXPIRED). Run on every host
 in the mesh after a rotation event to confirm everyone caught up.
 
+## Internals
+
+### Surfaces
+
+- `mesh-bootstrap.orca.local` serves the pre-join methods. TLS is
+  unauthenticated; every request is a signed envelope verified at the
+  application layer. `mesh/offer` (inviter to joiner) stores a pending offer;
+  `mesh/join-confirm` (joiner to inviter) carries the raw code and CSRs and
+  returns signed certs.
+- `mesh.orca.local` requires a mesh-CA-signed client cert for every method.
+- `mesh/exec` dispatches in-process through the shared `ToolCtx` the daemon
+  installs at startup. There is no loopback HTTP hop and no token
+  impersonation; authorization is the caller's role, not the relaying peer's.
+
+### Dial targets
+
+Dial-target selection is a pure function over the local addressing channels and
+the peer's known addresses. Callers try the returned list in order:
+
+1. `lan_v4` when both sides share a /24
+2. `tailscale_v4` when both sides have Tailscale
+3. `fqdn`
+4. `lan_v6` when this host has any v6
+5. `tailscale_v6` when both sides have Tailscale v6
+6. the legacy single `peer_addr`
+
+### mDNS
+
+Service type `_orca._tcp.local.`. TXT keys: `peer_id` (the full `machine_id`
+UUID, never the OS hostname), `state` (`unclaimed` or `mesh:<mesh_id>`),
+`can_invite` (`1` when this host holds the CA key and is secure), `pubkey_fp`
+(first 16 bytes of the bootstrap key's SHA-256, hex), and `port`. Discovery
+rows only resolve targets for an operator-pushed `orca mesh offer`; discovery
+never admits a peer.
+
+### Peer state
+
+Observed telemetry is never synced across the mesh. Each member answers live
+queries about itself; consumers fetch on demand and cache in memory with a
+short per-datum TTL. Nothing is persisted, and the cache is trimmed as peers
+retire. A host writes only its own `host_status` rows.
+
+Roster sync pulls `system.list` membership from every known peer each tick and
+merges joined entries into `mesh_peers`. It needs no CA signing: every paired
+host already holds the CA cert, so any two members can mTLS-dial once they know
+each other's addresses. It never re-pairs, signs certs, or replicates secrets.
+
+### Power
+
+A member announces `asleep` before it suspends and `awake` on resume; dials to
+a sleeping member are refused locally. Work holds a keep-awake guard, and while
+any guard lives one logind block inhibitor names them all. Work bound to a
+sleeping member that opted in (`wakeFor`) wakes it and holds a lease until the
+work ends; concurrent work for one member shares one wake.
+
 ## Troubleshooting
 
 **`system list --pending` is empty even though I started the daemon.**

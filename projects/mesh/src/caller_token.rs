@@ -23,10 +23,10 @@
 //! `users` table keyed by `caller_user_id` (S2/S3) — the `role` field here is
 //! advisory only and is never trusted for the authorization decision.
 
-// Caller-token args are the tool's on-wire JSON payload — genuinely free-form
-// at this boundary (hashed, not interpreted). Typed shapes are deserialized by
-// the dispatcher after authorization.
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "caller tokens hash the tool's raw on-wire args, which are free-form at this boundary"
+)]
 
 use anyhow::{Context, Result};
 use contract::CallerIdentity;
@@ -39,9 +39,6 @@ pub const DEFAULT_TTL_SECS: i64 = 60;
 
 pub const METHOD: &str = "mesh/exec";
 
-/// The claims a caller token binds: who the call is for and exactly which
-/// tool and args it authorizes. Carried as the payload of a bound envelope
-/// (method `mesh/exec`, sender = calling member, receiver = target member).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallerClaims {
     pub caller_user_id: String,
@@ -65,10 +62,6 @@ struct LegacyCallerToken {
     nonce: String,
 }
 
-/// Hex SHA-256 of the canonical-JSON encoding of `args`. Object keys are
-/// recursively sorted before serialization so the hash is stable regardless
-/// of feature unification (e.g. `serde_json/preserve_order` pulled in by
-/// `oas3` via `integrations/openapi`).
 #[must_use]
 pub fn args_hash(args: &serde_json::Value) -> String {
     // Canonicalize: recursively sort object keys before serializing. We can't
@@ -94,23 +87,38 @@ fn canonicalize(v: &serde_json::Value) -> serde_json::Value {
             Value::Object(out)
         }
         Value::Array(items) => Value::Array(items.iter().map(canonicalize).collect()),
-        other => other.clone(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => v.clone(),
     }
 }
 
-/// Mint a caller token for `tool`+`args` on behalf of `identity`, bound from
-/// `sender` to `receiver` for `ttl_secs`. Signed with the host bootstrap key.
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Clone, Copy)]
+pub struct ExecCall<'a> {
+    pub tool: &'a str,
+    pub args: &'a serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Hop<'a> {
+    pub sender: &'a str,
+    pub receiver: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Lifetime {
+    pub now: i64,
+    pub ttl_secs: i64,
+}
+
 pub fn mint(
     pki_dir: &std::path::Path,
     identity: &CallerIdentity,
-    tool: &str,
-    args: &serde_json::Value,
-    sender: &str,
-    receiver: &str,
-    now: i64,
-    ttl_secs: i64,
+    call: ExecCall<'_>,
+    hop: Hop<'_>,
+    lifetime: Lifetime,
 ) -> Result<utils::pki::SignedEnvelope> {
+    let ExecCall { tool, args } = call;
+    let Hop { sender, receiver } = hop;
+    let Lifetime { now, ttl_secs } = lifetime;
     let signing =
         utils::pki::load_or_init_bootstrap_key(pki_dir).context("load bootstrap key for token")?;
     let claims = CallerClaims {
@@ -148,13 +156,13 @@ pub struct Verified {
 /// peer during rollout).
 pub fn verify(
     env: &utils::pki::SignedEnvelope,
-    tool: &str,
-    args: &serde_json::Value,
-    sender: &str,
-    receiver: &str,
+    call: ExecCall<'_>,
+    hop: Hop<'_>,
     now: i64,
     allow_unbound: bool,
 ) -> Result<Verified> {
+    let ExecCall { tool, args } = call;
+    let Hop { sender, receiver } = hop;
     let (claims, nonce, expires_at, verifying) = if env.binding.is_some() {
         let (claims, verifying, binding) =
             utils::pki::verify_bound_envelope::<CallerClaims>(env, METHOD, sender, receiver, now)
@@ -257,7 +265,20 @@ mod tests {
         tool: &str,
         args: &serde_json::Value,
     ) -> utils::pki::SignedEnvelope {
-        mint(dir, &ident(), tool, args, SENDER, RECEIVER, NOW, 60).unwrap()
+        mint(
+            dir,
+            &ident(),
+            ExecCall { tool, args },
+            Hop {
+                sender: SENDER,
+                receiver: RECEIVER,
+            },
+            Lifetime {
+                now: NOW,
+                ttl_secs: 60,
+            },
+        )
+        .unwrap()
     }
 
     fn check(
@@ -267,7 +288,16 @@ mod tests {
         receiver: &str,
         now: i64,
     ) -> Result<Verified> {
-        verify(env, tool, args, SENDER, receiver, now, false)
+        verify(
+            env,
+            ExecCall { tool, args },
+            Hop {
+                sender: SENDER,
+                receiver,
+            },
+            now,
+            false,
+        )
     }
 
     #[test]
@@ -348,6 +378,19 @@ mod tests {
         let env = utils::pki::sign_envelope(&signing, &legacy).unwrap();
         let err = check(&env, "t", &json!({}), RECEIVER, NOW).unwrap_err();
         assert!(err.to_string().contains("not bound"), "{err}");
-        verify(&env, "t", &json!({}), SENDER, RECEIVER, NOW, true).unwrap();
+        verify(
+            &env,
+            ExecCall {
+                tool: "t",
+                args: &json!({}),
+            },
+            Hop {
+                sender: SENDER,
+                receiver: RECEIVER,
+            },
+            NOW,
+            true,
+        )
+        .unwrap();
     }
 }
