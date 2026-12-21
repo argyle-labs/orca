@@ -2,7 +2,6 @@
     clippy::disallowed_types,
     reason = "dispatch takes and returns untyped JSON"
 )]
-use auth as _;
 use contract::CallerIdentity;
 
 fn ctx(user_id: &str, role: &str) -> anyhow::Result<contract::ToolCtx> {

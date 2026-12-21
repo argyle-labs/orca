@@ -8,25 +8,6 @@
 
 use dispatch::ToolRegistration;
 
-// Side-effect imports — link the buckets so their inventory::submit! statics
-// are pulled into this test binary.
-use agents as _;
-use auth as _;
-use backup as _;
-use containers as _;
-use files as _;
-use mesh as _;
-use model as _;
-use notifications as _;
-use orca_inventory as _;
-use plugins as _;
-use system as _;
-use system_lifecycle as _;
-use system_ops as _;
-use system_plugins as _;
-use system_services as _;
-use system_storage as _;
-
 /// The gate is useless if nothing is gated. This guards against the exact
 /// failure mode that made the dispatch-level tests meaningless: a conformance
 /// suite that iterates an empty set and reports success.

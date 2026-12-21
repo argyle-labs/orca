@@ -17,34 +17,6 @@ use std::collections::BTreeSet;
 use inventory_tests::{is_id_name, is_uuid_typed};
 use serde_json::Value;
 
-// Side-effect imports — link every bucket that hosts an #[orca_tool] so the walk
-// sees the whole surface; a crate missing here is silently unguarded.
-use agents as _;
-use auth as _;
-use backup as _;
-use config_source as _;
-use containers as _;
-use conversation as _;
-use db as _;
-use dev as _;
-use files as _;
-use mcp as _;
-use mesh as _;
-use model as _;
-use namespace as _;
-use notifications as _;
-use orca as _;
-use orca_inventory as _;
-use plugin_toolkit as _;
-use plugins as _;
-use spec as _;
-use system as _;
-use system_lifecycle as _;
-use system_ops as _;
-use system_plugins as _;
-use system_services as _;
-use system_storage as _;
-
 /// `(tool, property, owner)` for ids that are natural keys minted outside orca's
 /// UUID space, so they can never be UUIDs. The third column names who owns the
 /// key's shape.

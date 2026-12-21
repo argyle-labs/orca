@@ -383,12 +383,9 @@ run_release_checks() {
   # Tests run in dev profile — release optimisation gives no signal here and
   # ~3-5x's the compile time. The release-artifact build that follows is the
   # only thing that needs `--release`.
-  log "cargo test (workspace, dev profile)"
-  if command -v cargo-nextest >/dev/null 2>&1; then
-    cargo nextest run --workspace --no-fail-fast
-  else
-    cargo test --workspace --no-fail-fast
-  fi
+  log "cargo nextest (workspace, dev profile)"
+  command -v cargo-nextest >/dev/null 2>&1 || die "cargo-nextest is required: cargo install --locked cargo-nextest"
+  cargo nextest run --workspace --no-fail-fast
   log "doctests (dev profile)"
   cargo test --doc --workspace --no-fail-fast
 }

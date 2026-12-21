@@ -5,34 +5,39 @@ cd "$(git rev-parse --show-toplevel)"
 baseline_file=docs/dup-baseline.txt
 mode="${1:-check}"
 
-tree="$(cargo tree -d --workspace --locked -e normal,build --depth 0 --target all \
-  | grep '^[a-z]' | sort -u || true)"
-count="$(grep -c . <<<"$tree" || true)"
-if [ "$count" -eq 0 ]; then
-  echo "check-dup-crates: no duplicate crate versions"
+if grep -q '^\[profile\.dev\.build-override\]' Cargo.toml; then
+  echo "check-dup-crates: [profile.dev.build-override] splits host and target builds; remove it (see docs/build-profiles.md)" >&2
+  exit 1
 fi
-baseline="$(tr -d '[:space:]' <"$baseline_file")"
+
+current="$(cargo tree -d --workspace --locked -e normal,build --depth 0 --target all \
+  | grep '^[a-z]' | sed 's/ (proc-macro)$//' | sort -u || true)"
+baseline="$(grep . "$baseline_file" | sort -u || true)"
+added="$(comm -13 <(printf '%s\n' "$baseline") <(printf '%s\n' "$current") | grep . || true)"
+removed="$(comm -23 <(printf '%s\n' "$baseline") <(printf '%s\n' "$current") | grep . || true)"
 
 case "$mode" in
   check)
-    if [ "$count" -gt "$baseline" ]; then
-      echo "check-dup-crates: $count duplicate crate entries, baseline $baseline; unify the new duplicate" >&2
-      echo "$tree" >&2
+    if [ -n "$added" ]; then
+      echo "check-dup-crates: new duplicate crate versions; unify them:" >&2
+      echo "$added" >&2
       exit 1
     fi
-    if [ "$count" -lt "$baseline" ]; then
-      echo "check-dup-crates: $count duplicate crate entries, below baseline $baseline; run scripts/check-dup-crates.sh update" >&2
+    if [ -n "$removed" ]; then
+      echo "check-dup-crates: duplicates resolved; run scripts/check-dup-crates.sh update:" >&2
+      echo "$removed" >&2
       exit 1
     fi
-    echo "check-dup-crates: $count duplicate crate entries (baseline $baseline)"
+    echo "check-dup-crates: duplicate crate versions match $baseline_file ($(grep -c . <<<"$current" || true))"
     ;;
   update)
-    if [ "$count" -gt "$baseline" ]; then
-      echo "check-dup-crates: refusing to raise the baseline from $baseline to $count" >&2
+    if [ -n "$added" ]; then
+      echo "check-dup-crates: refusing to add duplicates to the baseline:" >&2
+      echo "$added" >&2
       exit 1
     fi
-    echo "$count" >"$baseline_file"
-    echo "check-dup-crates: baseline set to $count"
+    printf '%s\n' "$current" | grep . >"$baseline_file" || : >"$baseline_file"
+    echo "check-dup-crates: baseline set to $(grep -c . "$baseline_file" || true) entries"
     ;;
   *)
     echo "usage: scripts/check-dup-crates.sh [check|update]" >&2

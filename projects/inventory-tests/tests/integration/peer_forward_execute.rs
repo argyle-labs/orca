@@ -7,15 +7,6 @@ use std::sync::{Arc, Mutex};
 
 use contract::{CallerIdentity, RemoteExec};
 
-use backup as _;
-use mesh as _;
-use system as _;
-use system_lifecycle as _;
-use system_ops as _;
-use system_plugins as _;
-use system_services as _;
-use system_storage as _;
-
 #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
 struct SpyExec {
     calls: Mutex<Vec<(String, serde_json::Value)>>,
