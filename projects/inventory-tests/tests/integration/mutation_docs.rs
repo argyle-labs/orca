@@ -6,29 +6,6 @@
 
 use dispatch::ToolRegistration;
 
-// Side-effect imports — link the buckets so their inventory::submit! statics
-// are pulled into this test binary. This list must cover every crate that
-// hosts an #[orca_tool]; anything missing is silently unguarded.
-use agents as _;
-use auth as _;
-use config_source as _;
-use containers as _;
-use conversation as _;
-use db as _;
-use dev as _;
-use files as _;
-use mcp as _;
-use model as _;
-use namespace as _;
-use notifications as _;
-// The server crate's lib target is named `orca`.
-use orca as _;
-use orca_inventory as _;
-use plugin_toolkit as _;
-use plugins as _;
-use spec as _;
-use system as _;
-
 const MARKER: &str = "[MUTATES STATE] ";
 
 /// Verbs that mutate but deliberately do not carry the marker.

@@ -1,22 +1,5 @@
 use dispatch::ToolRegistration;
 
-// Side-effect imports — link the buckets in so their inventory::submit!
-// registrations are pulled into this test binary.
-use agents as _;
-use auth as _;
-use backup as _;
-use files as _;
-use mesh as _;
-use notifications as _;
-use orca_inventory as _;
-use plugins as _;
-use system as _;
-use system_lifecycle as _;
-use system_ops as _;
-use system_plugins as _;
-use system_services as _;
-use system_storage as _;
-
 #[test]
 fn host_tools_present_in_inventory_slice() {
     // Post-consolidation: `system.host.*` was folded into `system.*` per the

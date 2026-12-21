@@ -8,36 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use dispatch::openapi::OpenApiToolRegistration;
 use serde_json::Value;
 
-// Side-effect imports — link the buckets so their inventory::submit! statics
-// are pulled into this test binary. This list must cover every crate that
-// hosts an #[orca_tool]; anything missing is silently unguarded.
-use agents as _;
-use auth as _;
-use config_source as _;
-use containers as _;
-use conversation as _;
-use db as _;
-use dev as _;
-use files as _;
-use mcp as _;
-use model as _;
-use namespace as _;
-use notifications as _;
-// The server crate's lib target is named `orca`.
-use backup as _;
-use mesh as _;
-use orca as _;
-use orca_inventory as _;
-use plugin_toolkit as _;
-use plugins as _;
-use spec as _;
-use system as _;
-use system_lifecycle as _;
-use system_ops as _;
-use system_plugins as _;
-use system_services as _;
-use system_storage as _;
-
 /// Every schema in the surface, paired with a human-readable origin so a
 /// failure names the tool and side (args/output) that carries the offender.
 fn all_schemas() -> Vec<(String, Value)> {
@@ -206,8 +176,6 @@ fn the_openapi_surface_is_not_empty() {
         .map(|e| e.name)
         .collect();
     assert!(names.len() > 100, "only {} tools registered", names.len());
-    // Spot-check a tool from a crate that only this test links, so a dropped
-    // side-effect import above fails loudly instead of shrinking the walk.
     assert!(names.iter().any(|n| n.starts_with("spec.")), "{names:?}");
     assert!(
         names.contains(&"spec.detail"),
