@@ -1,10 +1,9 @@
-use super::openai_compat::{saturating_u32, take_sse_payloads};
+use super::openai_compat::{drain_sse, saturating_u32};
 use super::{BoxFuture, ModelBackend, OutputSink, serialize, sink_write, sink_writeln};
 use crate::types::{BackendResponse, Message, StopReason};
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use contract::{ToolCall, ToolDef};
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
@@ -268,31 +267,13 @@ async fn parse_claude_stream(
     cancel: CancellationToken,
     output: &OutputSink,
 ) -> Result<BackendResponse> {
-    let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
     let mut state = ClaudeStream::default();
-
-    loop {
-        let chunk = tokio::select! {
-            () = cancel.cancelled() => {
-                sink_writeln(output, &format!("{}", "\n[interrupted]".yellow()));
-                break;
-            }
-            chunk = stream.next() => {
-                match chunk {
-                    Some(c) => c,
-                    None => break,
-                }
-            }
-        };
-        let chunk = chunk.context("stream error")?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-        for data in take_sse_payloads(&mut buffer) {
-            if let Ok(event) = serde_json::from_str::<StreamEvent>(&data) {
-                state.apply(event, output);
-            }
+    drain_sse(response, &cancel, output, |data| {
+        if let Ok(event) = serde_json::from_str::<StreamEvent>(data) {
+            state.apply(event, output);
         }
-    }
+    })
+    .await?;
 
     let result = state.result;
     if !result.text.is_empty() || !result.tool_calls.is_empty() {

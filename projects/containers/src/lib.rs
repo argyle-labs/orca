@@ -1077,7 +1077,7 @@ async fn container_create(
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use contract::config::Ports;
 
     fn published(ports: &[(&str, u16)]) -> Container {
@@ -1793,13 +1793,13 @@ mod tests {
     /// claim of #647 is about routing, and a test that only checks the
     /// returned value cannot tell a routed call from a local one.
     #[derive(Default)]
-    struct SpyMesh {
-        peers: Vec<contract::PeerRef>,
+    pub(crate) struct SpyMesh {
+        pub(crate) peers: Vec<contract::PeerRef>,
         /// Containers each peer reports, keyed by peer id. A peer absent from
         /// this map is UNREACHABLE — its `exec` fails.
-        holdings: std::collections::BTreeMap<String, Vec<Container>>,
+        pub(crate) holdings: std::collections::BTreeMap<String, Vec<Container>>,
         /// `(peer, tool)` for every dispatched call, in order.
-        calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        pub(crate) calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     }
 
     impl SpyMesh {

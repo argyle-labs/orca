@@ -1927,42 +1927,61 @@ mod tests {
         assert!(report.done.iter().any(|m| m.contains("installed")));
     }
 
-    /// Runs the shipped hook in a throwaway repo whose origin path contains
-    /// `argyle-labs`, feeding it pre-push stdin lines directly.
     #[cfg(unix)]
-    #[test]
-    fn pre_push_gate_runs_freshness_against_real_repo() {
-        use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
-        use std::process::{Command, Stdio};
+    struct GateRepo {
+        tmp: tempfile::TempDir,
+        remote: PathBuf,
+        work: PathBuf,
+        hook: PathBuf,
+    }
 
-        let have = |bin: &str| utils::command::new(bin).arg("--version").output().is_ok();
-        if !have("bash") || !have("git") {
-            eprintln!("skipping: bash or git not available");
-            return;
+    #[cfg(unix)]
+    impl GateRepo {
+        fn new() -> Option<Self> {
+            use std::os::unix::fs::PermissionsExt;
+
+            let have = |bin: &str| utils::command::new(bin).arg("--version").output().is_ok();
+            if !have("bash") || !have("git") {
+                eprintln!("skipping: bash or git not available");
+                return None;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let remote = tmp.path().join("argyle-labs").join("remote.git");
+            let work = tmp.path().join("work");
+            let hook = tmp.path().join("pre-push");
+            std::fs::write(&hook, PRE_PUSH_GATE).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let repo = Self {
+                tmp,
+                remote,
+                work,
+                hook,
+            };
+            std::fs::create_dir_all(&repo.remote).unwrap();
+            Self::git(&repo.remote, &["init", "-q", "--bare", "-b", "main"]);
+            std::fs::create_dir_all(&repo.work).unwrap();
+            Self::git(&repo.work, &["init", "-q", "-b", "main"]);
+            Self::git(
+                &repo.work,
+                &["remote", "add", "origin", repo.remote.to_str().unwrap()],
+            );
+            Some(repo)
         }
 
-        let tmp = tempfile::tempdir().unwrap();
-        let remote = tmp.path().join("argyle-labs").join("remote.git");
-        let work = tmp.path().join("work");
-        let hook = tmp.path().join("pre-push");
-        std::fs::write(&hook, PRE_PUSH_GATE).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let clean = |cmd: &mut Command| {
+        fn command(program: &str) -> std::process::Command {
+            let mut cmd = utils::command::new(program);
             for var in GIT_REPO_ENV {
                 cmd.env_remove(var);
             }
-        };
+            cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            cmd
+        }
 
-        let git = |dir: &Path, args: &[&str]| -> String {
-            let mut cmd = utils::command::new("git");
-            clean(&mut cmd);
-            let out = cmd
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = Self::command("git")
                 .current_dir(dir)
                 .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_AUTHOR_NAME", "t")
                 .env("GIT_AUTHOR_EMAIL", "t@example.com")
                 .env("GIT_COMMITTER_NAME", "t")
@@ -1971,31 +1990,20 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        };
+        }
 
-        std::fs::create_dir_all(&remote).unwrap();
-        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
-        std::fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "-q", "-b", "main"]);
-        git(
-            &work,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        let old = git(&work, &["rev-parse", "HEAD"]);
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "two"]);
-        git(&work, &["push", "-q", "origin", "main"]);
+        fn work_git(&self, args: &[&str]) -> String {
+            Self::git(&self.work, args)
+        }
 
-        let zero = "0".repeat(40);
-        let run = |line: String| -> bool {
-            let mut cmd = utils::command::new("bash");
-            clean(&mut cmd);
-            let mut child = cmd
-                .arg(&hook)
-                .args(["origin", remote.to_str().unwrap()])
-                .current_dir(&work)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
+        fn push(&self, line: &str) -> std::process::ExitStatus {
+            use std::io::Write;
+            use std::process::Stdio;
+
+            let mut child = Self::command("bash")
+                .arg(&self.hook)
+                .args(["origin", self.remote.to_str().unwrap()])
+                .current_dir(&self.work)
                 .env_remove("ORCA_PREPUSH_SKIP_FRESH")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -2008,8 +2016,23 @@ mod tests {
                 .unwrap()
                 .write_all(line.as_bytes())
                 .unwrap();
-            child.wait().unwrap().success()
+            child.wait().unwrap()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_push_gate_runs_freshness_against_real_repo() {
+        let Some(repo) = GateRepo::new() else {
+            return;
         };
+        repo.work_git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let old = repo.work_git(&["rev-parse", "HEAD"]);
+        repo.work_git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        repo.work_git(&["push", "-q", "origin", "main"]);
+
+        let zero = "0".repeat(40);
+        let run = |line: String| repo.push(&line).success();
 
         assert!(
             run(format!("refs/tags/v1 {old} refs/tags/v1 {zero}\n")),
@@ -2044,71 +2067,26 @@ mod tests {
     /// unavailable.
     #[cfg(unix)]
     fn run_repo_hook_case(gate_exit: i32) -> Option<RepoHookRun> {
-        use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
-        use std::process::{Command, Stdio};
 
-        let have = |bin: &str| utils::command::new(bin).arg("--version").output().is_ok();
-        if !have("bash") || !have("git") {
-            eprintln!("skipping: bash or git not available");
-            return None;
-        }
+        let repo = GateRepo::new()?;
+        let seen = repo.tmp.path().join("seen-stdin");
+        let local_ran = repo.tmp.path().join("local-ran");
+        repo.work_git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        repo.work_git(&["push", "-q", "origin", "main"]);
 
-        let tmp = tempfile::tempdir().unwrap();
-        let remote = tmp.path().join("argyle-labs").join("remote.git");
-        let work = tmp.path().join("work");
-        let hook = tmp.path().join("pre-push");
-        let seen = tmp.path().join("seen-stdin");
-        let local_ran = tmp.path().join("local-ran");
-        std::fs::write(&hook, PRE_PUSH_GATE).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let clean = |cmd: &mut Command| {
-            for var in GIT_REPO_ENV {
-                cmd.env_remove(var);
-            }
-        };
-        let git = |dir: &Path, args: &[&str]| -> String {
-            let mut cmd = utils::command::new("git");
-            clean(&mut cmd);
-            let out = cmd
-                .current_dir(dir)
-                .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.com")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.com")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        };
-
-        std::fs::create_dir_all(&remote).unwrap();
-        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
-        std::fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "-q", "-b", "main"]);
-        git(
-            &work,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "base"]);
-        git(&work, &["push", "-q", "origin", "main"]);
-
-        let repo_hook = work.join(".githooks").join("pre-push");
+        let repo_hook = repo.work.join(".githooks").join("pre-push");
         std::fs::create_dir_all(repo_hook.parent().unwrap()).unwrap();
         std::fs::write(
             &repo_hook,
             format!("#!/bin/sh\ncat > '{}'\nexit {gate_exit}\n", seen.display()),
         )
         .unwrap();
-        git(&work, &["add", ".githooks/pre-push"]);
-        git(&work, &["commit", "-q", "-m", "gate"]);
-        let sha = git(&work, &["rev-parse", "HEAD"]);
+        repo.work_git(&["add", ".githooks/pre-push"]);
+        repo.work_git(&["commit", "-q", "-m", "gate"]);
+        let sha = repo.work_git(&["rev-parse", "HEAD"]);
         std::fs::write(&repo_hook, "#!/bin/sh\nexit 0\n").unwrap();
-        let local_hook = work.join(".git").join("hooks").join("pre-push");
+        let local_hook = repo.work.join(".git").join("hooks").join("pre-push");
         std::fs::write(
             &local_hook,
             format!("#!/bin/sh\ntouch '{}'\n", local_ran.display()),
@@ -2118,27 +2096,7 @@ mod tests {
 
         let zero = "0".repeat(40);
         let line = format!("refs/heads/feat {sha} refs/heads/feat {zero}\n");
-        let mut cmd = utils::command::new("bash");
-        clean(&mut cmd);
-        let mut child = cmd
-            .arg(&hook)
-            .args(["origin", remote.to_str().unwrap()])
-            .current_dir(&work)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("ORCA_PREPUSH_SKIP_FRESH")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(line.as_bytes())
-            .unwrap();
-        let code = child.wait().unwrap().code();
+        let code = repo.push(&line).code();
 
         Some(RepoHookRun {
             code,

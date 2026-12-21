@@ -69,7 +69,7 @@ pub async fn lxc_exec(vmid: u32, argv: &[&str]) -> anyhow::Result<LxcExecResult>
         let out = out?;
         return helper_result(out.success, out.code, out.stdout.as_bytes(), &out.stderr);
     }
-    match crate::process_env::var(ORCA_BIN_ENV).filter(|bin| !bin.is_empty()) {
+    match utils::env::var(ORCA_BIN_ENV).filter(|bin| !bin.is_empty()) {
         Some(orca_bin) => via_orca(&orca_bin, &payload).await,
         None => via_direct_pct(vmid, argv).await,
     }

@@ -486,24 +486,27 @@ mod tests {
         });
     }
 
+    fn insert_admin_u() {
+        let conn = db::open_default().unwrap();
+        identities::users::insert(
+            &conn,
+            &identities::users::NewUser {
+                id: "u",
+                username: "u",
+                password_hash: "x",
+                role: "admin",
+                now: "2026-01-01T00:00:00Z",
+            },
+        )
+        .unwrap();
+    }
+
     #[test]
     fn a_custody_schedule_saved_over_the_mesh_without_a_ca_proof_never_runs() {
         let dir = tempfile::tempdir().unwrap();
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
-            let conn = db::open_default().unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u",
-                    username: "u",
-                    password_hash: "x",
-                    role: "admin",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-            drop(conn);
+            insert_admin_u();
             let save = |name: &str, ctx: &contract::ToolCtx| {
                 config_set(
                     ConfigSetArgs {
@@ -542,19 +545,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
-            let conn = db::open_default().unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u",
-                    username: "u",
-                    password_hash: "x",
-                    role: "admin",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-            drop(conn);
+            insert_admin_u();
             let save = |json: &str, ctx: &contract::ToolCtx| {
                 config_set(
                     ConfigSetArgs {

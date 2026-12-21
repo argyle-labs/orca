@@ -1,13 +1,11 @@
 use super::openai_compat::{
-    ChatChunk, ChatRequest, ModelList, ToolAccumulator, apply_finish_reason, apply_usage,
-    take_sse_payloads,
+    ChatChunk, ChatRequest, ModelList, ToolAccumulator, apply_finish_reason, apply_usage, drain_sse,
 };
 use super::{BoxFuture, ModelBackend, OutputSink, serialize, sink_write, sink_writeln};
 use crate::types::{BackendResponse, Message};
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use contract::ToolDef;
-use futures_util::StreamExt;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use utils::http::{Client, StreamResponse};
@@ -168,31 +166,13 @@ async fn parse_ollama_stream(
     cancel: CancellationToken,
     output: &OutputSink,
 ) -> Result<BackendResponse> {
-    let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
     let mut state = OllamaStream::default();
-
-    loop {
-        let chunk = tokio::select! {
-            () = cancel.cancelled() => {
-                sink_writeln(output, &format!("{}", "\n[interrupted]".yellow()));
-                break;
-            }
-            chunk = stream.next() => {
-                match chunk {
-                    Some(c) => c,
-                    None => break,
-                }
-            }
-        };
-        let chunk = chunk.context("stream error")?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-        for data in take_sse_payloads(&mut buffer) {
-            if let Ok(event) = serde_json::from_str::<ChatChunk>(&data) {
-                state.apply(&event, output);
-            }
+    drain_sse(response, &cancel, output, |data| {
+        if let Ok(event) = serde_json::from_str::<ChatChunk>(data) {
+            state.apply(&event, output);
         }
-    }
+    })
+    .await?;
 
     let OllamaStream {
         mut result,
@@ -280,6 +260,7 @@ fn dedupe_paragraphs(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::openai_compat::fixtures;
     use crate::backend::{ModelBackend, buffer_sink};
     use crate::types::StopReason;
     use serde_json::json;
@@ -639,32 +620,14 @@ mod tests {
     }
 
     fn run_chat(url: String) -> Result<BackendResponse> {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let b = OllamaBackend::new(url, "m");
-            let (sink, _) = buffer_sink();
-            let msgs = [user_msg("hi")];
-            b.chat(&msgs, &[], "sys", CancellationToken::new(), &sink)
-                .await
-        })
+        fixtures::run_chat(&OllamaBackend::new(url, "m"), user_msg("hi"))
     }
 
     #[test]
     fn chat_collects_streamed_text_and_usage() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| {
-            let body = sse(&[
-                r#"{"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{"content":"world"},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#,
-            ]);
-            (200, body)
-        }));
-        let resp = run_chat(url).unwrap();
-        assert_eq!(resp.text, "Hello world");
-        assert_eq!(resp.stop_reason, StopReason::EndTurn);
-        assert_eq!(resp.input_tokens, 11);
-        assert_eq!(resp.output_tokens, 7);
+        let url = rt.block_on(spawn_server(|_p| (200, sse(fixtures::TEXT_AND_USAGE))));
+        fixtures::assert_text_and_usage(&run_chat(url).unwrap());
     }
 
     #[test]

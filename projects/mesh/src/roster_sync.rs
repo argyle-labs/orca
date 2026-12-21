@@ -628,6 +628,21 @@ mod tests {
         });
     }
 
+    fn upsert_alpha(conn: &rusqlite::Connection, fp: Option<&str>) {
+        pdb::upsert_peer(
+            conn,
+            pdb::PeerEndpoint {
+                peer_id: UUID_A,
+                hostname: "alpha",
+                addr: "10.0.0.1",
+                port: 12002,
+            },
+            fp,
+            FAKE_CA_PEM,
+        )
+        .unwrap();
+    }
+
     #[test]
     #[serial_test::serial(env)]
     fn ingest_transitive_pin_skips_when_fp_absent() {
@@ -640,18 +655,7 @@ mod tests {
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 {
                     let conn = db::open_default().unwrap();
-                    pdb::upsert_peer(
-                        &conn,
-                        pdb::PeerEndpoint {
-                            peer_id: UUID_A,
-                            hostname: "alpha",
-                            addr: "10.0.0.1",
-                            port: 12002,
-                        },
-                        Some("aa:bb"),
-                        FAKE_CA_PEM,
-                    )
-                    .unwrap();
+                    upsert_alpha(&conn, Some("aa:bb"));
                 }
                 let mut e = uuid_entry(UUID_A, "alpha");
                 e.pubkey_fp = None;
@@ -680,18 +684,7 @@ mod tests {
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 {
                     let conn = db::open_default().unwrap();
-                    pdb::upsert_peer(
-                        &conn,
-                        pdb::PeerEndpoint {
-                            peer_id: UUID_A,
-                            hostname: "alpha",
-                            addr: "10.0.0.1",
-                            port: 12002,
-                        },
-                        None,
-                        FAKE_CA_PEM,
-                    )
-                    .unwrap();
+                    upsert_alpha(&conn, None);
                     assert_eq!(
                         pdb::peer_pubkey_fp_raw(&conn, UUID_A).unwrap(),
                         Some(None),

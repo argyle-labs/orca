@@ -14,7 +14,6 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use utils::framing::{read_frame, write_frame};
 use utils::jsonrpc::{Message, Request};
-use utils::pki::PeerRole;
 
 use crate::pki_dir;
 use db::mesh as pdb;
@@ -126,65 +125,9 @@ fn active_offer(code: &str) -> Result<pdb::PendingOffer> {
     }
 }
 
-fn record_accepted_inviter(
-    pki_d: &std::path::Path,
-    offer: &pdb::PendingOffer,
-    r: &crate::exec::JoinConfirmResponse,
-    dialed_addr: &str,
-) -> Result<()> {
-    let conn = db::open_default()?;
-    pdb::set_secure(&conn, false)?;
-    utils::pki::remove_mesh_ca_keys(pki_d)?;
-    pdb::set_mesh_id(&conn, &r.mesh_id)?;
-    pdb::upsert_peer(
-        &conn,
-        pdb::PeerEndpoint {
-            peer_id: &r.inviter_peer_id,
-            hostname: &offer.peer_hostname,
-            addr: dialed_addr,
-            port: offer.peer_port,
-        },
-        Some(&offer.peer_pubkey_fp),
-        &r.ca_cert_pem,
-    )?;
-    pdb::cleanup_unknown_stub_at(&conn, &offer.peer_addr)?;
-    pdb::delete_pending_offer(&conn, &offer.offer_id)?;
-    Ok(())
-}
-
 pub async fn cmd_mesh_accept(code: &str) -> Result<()> {
     let offer = active_offer(code)?;
-
-    let pki_d = pki_dir();
-    std::fs::create_dir_all(utils::pki::mesh_dir(&pki_d))?;
-    let ca_pem = offer
-        .mesh_ca_cert_pem
-        .as_deref()
-        .context("offer has no mesh CA cert")?;
-    utils::pki::install_joined_mesh_ca(&pki_d, ca_pem)?;
-
-    let peer_cn = system::host_identity::machine_id().to_owned();
-    let display_name = system::host_identity::display_hostname().to_owned();
-    let (csr_client_pem, client_key_pem) = utils::pki::build_peer_csr(&peer_cn, PeerRole::Client)?;
-    let (csr_server_pem, server_key_pem) = utils::pki::build_peer_csr(&peer_cn, PeerRole::Server)?;
-
-    let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
-    let body = crate::exec::ConfirmBody {
-        code,
-        joiner_hostname: &peer_cn,
-        csr_client_pem: &csr_client_pem,
-        csr_server_pem: &csr_server_pem,
-        joiner_display_name: &display_name,
-    };
-    let env = utils::pki::sign_envelope(&signing, &body)?;
-    let (r, dialed_addr) = crate::exec::confirm_join(&offer, &env).await?;
-
-    let keys = crate::exec::LeafKeys {
-        client: client_key_pem,
-        server: server_key_pem,
-    };
-    crate::exec::install_joined_leaves(&pki_d, &r, &keys)?;
-    record_accepted_inviter(&pki_d, &offer, &r, &dialed_addr)?;
+    let (r, _dialed_addr) = crate::exec::join_offer(&offer, code).await?;
 
     writeln!(
         std::io::stdout().lock(),
@@ -512,16 +455,19 @@ pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String
     Ok((target, code))
 }
 
+fn say_offered(target: &pdb::DiscoveryRow, code: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "✓ offered mesh membership to {} ({}:{})",
+        target.hostname, target.addr, target.port
+    )?;
+    writeln!(out, "  pairing code: {code}")
+}
+
 pub async fn cmd_mesh_offer(addr: &str) -> Result<()> {
     let (target, code) = push_pairing_offer(addr).await?;
-    writeln!(
-        std::io::stdout().lock(),
-        "✓ offered mesh membership to {} ({}:{})",
-        target.hostname,
-        target.addr,
-        target.port
-    )?;
-    writeln!(std::io::stdout().lock(), "  pairing code: {code}")?;
+    say_offered(&target, &code)?;
     writeln!(
         std::io::stdout().lock(),
         "  the joiner has {}s to run `orca mesh accept {code}`",
@@ -532,14 +478,7 @@ pub async fn cmd_mesh_offer(addr: &str) -> Result<()> {
 
 pub async fn cmd_mesh_pair(addr: &str) -> Result<()> {
     let (target, code) = push_pairing_offer(addr).await?;
-    writeln!(
-        std::io::stdout().lock(),
-        "✓ offered mesh membership to {} ({}:{})",
-        target.hostname,
-        target.addr,
-        target.port
-    )?;
-    writeln!(std::io::stdout().lock(), "  pairing code: {code}")?;
+    say_offered(&target, &code)?;
     writeln!(
         std::io::stdout().lock(),
         "  waiting up to {}s for the joiner to accept (`orca mesh accept {code}` on the other host, \

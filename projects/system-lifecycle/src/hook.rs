@@ -1622,11 +1622,15 @@ mod tests {
                 session_start().ok();
             },
         );
-        let dir = home.path().join(".orca/logs/sessions");
+        let rec = first_session_record(home.path());
+        assert_eq!(rec.content.len(), 800);
+    }
+
+    fn first_session_record(home: &Path) -> SessionRecord {
+        let dir = home.join(".orca/logs/sessions");
         let entry = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
         let body = std::fs::read_to_string(entry.path()).unwrap();
-        let rec: SessionRecord = serde_json::from_str(body.lines().next().unwrap()).unwrap();
-        assert_eq!(rec.content.len(), 800);
+        serde_json::from_str(body.lines().next().unwrap()).unwrap()
     }
 
     #[test]
@@ -1656,10 +1660,7 @@ mod tests {
                 session_stop().ok();
             },
         );
-        let dir = home.path().join(".orca/logs/sessions");
-        let entry = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
-        let body = std::fs::read_to_string(entry.path()).unwrap();
-        let rec: SessionRecord = serde_json::from_str(body.lines().next().unwrap()).unwrap();
+        let rec = first_session_record(home.path());
         assert_eq!(rec.role, "assistant");
         assert_eq!(rec.agent.as_deref(), Some("orca"));
         assert_eq!(rec.content, "final answer");

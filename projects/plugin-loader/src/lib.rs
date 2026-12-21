@@ -1682,7 +1682,11 @@ pub fn unload_plugin(software: &str) -> usize {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     evict_surfaces(software);
-    detach_plugins(&mut reg, software).len()
+    let detached = detach_plugins(&mut reg, software).len();
+    drop(reg);
+    #[cfg(test)]
+    signal_state_change();
+    detached
 }
 
 /// Unload `software` only if it is still served by the process at `proc_addr`,
@@ -1703,6 +1707,8 @@ pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
     }
     let detached = current && !detach_plugins(&mut reg, software).is_empty();
     drop(reg);
+    #[cfg(test)]
+    signal_state_change();
     detached
 }
 
@@ -2000,15 +2006,37 @@ pub(crate) fn fake_plugin_socket() -> Option<String> {
 }
 
 #[cfg(test)]
-pub(crate) fn poll_until(mut done: impl FnMut() -> bool) {
+static STATE_GENERATION: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+#[cfg(test)]
+static STATE_CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+
+#[cfg(test)]
+pub(crate) fn signal_state_change() {
+    *STATE_GENERATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+    STATE_CHANGED.notify_all();
+}
+
+#[cfg(test)]
+pub(crate) fn wait_until(mut done: impl FnMut() -> bool) {
     let budget = std::time::Duration::from_secs(5);
     let deadline = std::time::Instant::now() + budget;
-    while !done() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "condition not met within {budget:?}"
+    loop {
+        let generation = STATE_GENERATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if done() {
+            return;
+        }
+        let left = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .unwrap_or_else(|| panic!("condition not met within {budget:?}"));
+        drop(
+            STATE_CHANGED
+                .wait_timeout(generation, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 

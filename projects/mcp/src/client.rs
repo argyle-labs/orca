@@ -1798,20 +1798,7 @@ for line in sys.stdin:
         // `#[tokio::test]` runs on a current-thread runtime, so the env stays
         // pinned across awaits (no worker-thread hop) until the guard drops.
         let guard = HomeEnvGuard::pin(&home, &db_dir);
-        {
-            let conn = db::open(&db_path).expect("open db file");
-            crate::servers::upsert(
-                &conn,
-                &crate::servers::ServerRow {
-                    name: "fakedb".into(),
-                    command: "python3".into(),
-                    args: vec![script.to_string_lossy().into_owned()],
-                    env: HashMap::new(),
-                    enabled: true,
-                },
-            )
-            .unwrap();
-        }
+        register_fake_server(&db_path, "fakedb", &script);
         let pool = McpPool::new_with_db(db_path.clone())
             .with_fed_timeout(std::time::Duration::from_secs(30));
         let tools = pool.all_tools().await;
@@ -1841,6 +1828,22 @@ for line in sys.stdin:
 
     // ── all_tools_filtered federation + skip ──────────────────────────────────
 
+    #[cfg(unix)]
+    fn register_fake_server(db_path: &std::path::Path, name: &str, script: &std::path::Path) {
+        let conn = db::open(db_path).expect("open db file");
+        crate::servers::upsert(
+            &conn,
+            &crate::servers::ServerRow {
+                name: name.into(),
+                command: "python3".into(),
+                args: vec![script.to_string_lossy().into_owned()],
+                env: HashMap::new(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+    }
+
     /// `all_tools_filtered` connects to configured servers, tags every tool with
     /// its server name, and (with no matching plugin row) passes tool names
     /// through unchanged — so no `alias` field is emitted. Exercises the parallel
@@ -1855,20 +1858,7 @@ for line in sys.stdin:
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
         let guard = HomeEnvGuard::pin(&home, &db_dir);
-        {
-            let conn = db::open(&db_path).expect("open db file");
-            crate::servers::upsert(
-                &conn,
-                &crate::servers::ServerRow {
-                    name: "fedsrv".into(),
-                    command: "python3".into(),
-                    args: vec![script.to_string_lossy().into_owned()],
-                    env: HashMap::new(),
-                    enabled: true,
-                },
-            )
-            .unwrap();
-        }
+        register_fake_server(&db_path, "fedsrv", &script);
         let pool = McpPool::new_with_db(db_path.clone())
             .with_fed_timeout(std::time::Duration::from_secs(30));
         let all = pool.all_tools_filtered(&[]).await;
@@ -2018,20 +2008,7 @@ for line in sys.stdin:
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
         let guard = HomeEnvGuard::pin(&home, &db_dir);
-        {
-            let conn = db::open(&db_path).expect("open db file");
-            crate::servers::upsert(
-                &conn,
-                &crate::servers::ServerRow {
-                    name: "skipme".into(),
-                    command: "python3".into(),
-                    args: vec![script.to_string_lossy().into_owned()],
-                    env: HashMap::new(),
-                    enabled: true,
-                },
-            )
-            .unwrap();
-        }
+        register_fake_server(&db_path, "skipme", &script);
         let pool = McpPool::new_with_db(db_path.clone());
         let all = pool.all_tools_filtered(&["skipme"]).await;
         drop(guard);

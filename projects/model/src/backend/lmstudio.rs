@@ -233,7 +233,8 @@ async fn parse_lmstudio_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{ModelBackend, buffer_sink};
+    use crate::backend::ModelBackend;
+    use crate::backend::openai_compat::fixtures;
     use crate::types::StopReason;
     use serde_json::json;
 
@@ -411,32 +412,14 @@ mod tests {
     }
 
     fn run_chat(url: String) -> Result<BackendResponse> {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let b = LMStudioBackend::new(url, "m");
-            let (sink, _) = buffer_sink();
-            let msgs = [user_msg("hi")];
-            b.chat(&msgs, &[], "sys", CancellationToken::new(), &sink)
-                .await
-        })
+        fixtures::run_chat(&LMStudioBackend::new(url, "m"), user_msg("hi"))
     }
 
     #[test]
     fn chat_collects_streamed_text_and_usage() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| {
-            let body = sse(&[
-                r#"{"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{"content":"world"},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#,
-            ]);
-            (200, body)
-        }));
-        let resp = run_chat(url).unwrap();
-        assert_eq!(resp.text, "Hello world");
-        assert_eq!(resp.stop_reason, StopReason::EndTurn);
-        assert_eq!(resp.input_tokens, 11);
-        assert_eq!(resp.output_tokens, 7);
+        let url = rt.block_on(spawn_server(|_p| (200, sse(fixtures::TEXT_AND_USAGE))));
+        fixtures::assert_text_and_usage(&run_chat(url).unwrap());
     }
 
     #[test]

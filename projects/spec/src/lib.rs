@@ -738,22 +738,9 @@ mod tests {
     // ── spec_update early-bail branches (fail before DB / network) ──────────────
 
     fn test_ctx() -> contract::ToolCtx {
-        use contract::config::{Config, Model};
-        use std::path::PathBuf;
+        use contract::config::Config;
         use std::sync::Arc;
-        contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://localhost:1234".into(),
-            ollama_url: "http://localhost:11434".into(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/test.db"),
-            ports: contract::config::Ports::default(),
-        }))
+        contract::ToolCtx::new(Arc::new(Config::under(std::path::Path::new("/tmp"))))
     }
 
     fn block_on<F: Future>(fut: F) -> F::Output {

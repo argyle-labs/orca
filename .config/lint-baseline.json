@@ -7280,6 +7280,24 @@
         "projects/graphql/src/shopify_proxy.rs#05a7d8e12e191390": 1
       }
     },
+    "orca-inventory": {
+      "clippy::multiple_crate_versions": {
+        "clippy.toml#0081927d6e7591ed": 1,
+        "clippy.toml#29810afa2c8a1672": 1,
+        "clippy.toml#59f6d518c93b2ebe": 1,
+        "clippy.toml#669dfc3f5f2c775b": 1,
+        "clippy.toml#7f59ca835e81632a": 1,
+        "clippy.toml#9e4f9404b0aab102": 1,
+        "clippy.toml#a196346ee9525d81": 1,
+        "clippy.toml#b1c0b089c958471c": 1,
+        "clippy.toml#c24fb0d5408f50b3": 1,
+        "clippy.toml#ce2be41429090e72": 1,
+        "clippy.toml#e279297891ec8da7": 1,
+        "clippy.toml#ebcd193a12d61f26": 1,
+        "clippy.toml#fd9c4c58ef0b2f0e": 1,
+        "clippy.toml#ff24cbbde755e7b0": 1
+      }
+    },
     "orca-mcp": {
       "clippy::undocumented_unsafe_blocks": {
         "projects/mcp/src/client.rs#185a4110fd00536b": 1,
@@ -7501,8 +7519,6 @@
         "projects/system-lifecycle/src/fleet_update.rs#30ba13a91713ac88": 1,
         "projects/system-lifecycle/src/fleet_update.rs#6699dc413e42a542": 1,
         "projects/system-lifecycle/src/hook.rs#b4edbf47b459c220": 1,
-        "projects/system-lifecycle/src/install.rs#5ff64007842bbbc5": 1,
-        "projects/system-lifecycle/src/install.rs#fd5f7299b5689b1d": 1,
         "projects/system-lifecycle/src/lxc_exec.rs#9fbc2a3b4d22404f": 1,
         "projects/system-lifecycle/src/maintenance.rs#4bf476c63cb9c20e": 1,
         "projects/system-lifecycle/src/maintenance.rs#bdf5e21bd857f0d1": 1,
@@ -7641,17 +7657,6 @@
         "projects/utils/src/procs.rs#8b48af52727399d3": 1,
         "projects/utils/src/procs.rs#98079be1ba81b735": 1,
         "projects/utils/src/procs.rs#f9e38e28704b6d09": 1
-      }
-    },
-    "orca-wol": {
-      "clippy::multiple_crate_versions": {
-        "clippy.toml#59f6d518c93b2ebe": 1,
-        "clippy.toml#669dfc3f5f2c775b": 1,
-        "clippy.toml#7f59ca835e81632a": 1,
-        "clippy.toml#a196346ee9525d81": 1,
-        "clippy.toml#e279297891ec8da7": 1,
-        "clippy.toml#fd9c4c58ef0b2f0e": 1,
-        "clippy.toml#ff24cbbde755e7b0": 1
       }
     }
   }

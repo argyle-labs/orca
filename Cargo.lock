@@ -5055,7 +5055,6 @@ name = "orca-wol"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
- "orca-workspace-hack",
  "rustix",
  "tempfile",
 ]

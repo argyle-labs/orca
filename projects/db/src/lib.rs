@@ -987,8 +987,17 @@ pub fn search_events(conn: &Connection, query: &str, limit: usize) -> Result<Vec
          LIMIT ?2",
     )?;
 
-    let rows = stmt.query_map(rusqlite::params![query, i64::try_from(limit)?], |row| {
-        Ok(EventRow {
+    let rows = stmt.query_map(
+        rusqlite::params![query, i64::try_from(limit)?],
+        EventRow::from_row,
+    )?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
+}
+
+impl EventRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
             id: row.get(0)?,
             session: row.get(1)?,
             project: row.get(2)?,
@@ -999,10 +1008,7 @@ pub fn search_events(conn: &Connection, query: &str, limit: usize) -> Result<Vec
             important: row.get(7)?,
             tags: row.get(8)?,
         })
-    })?;
-
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    }
 }
 
 /// Retrieve all important events for a project.
@@ -1015,20 +1021,10 @@ pub fn important_events(conn: &Connection, project: &str, limit: usize) -> Resul
          LIMIT ?2",
     )?;
 
-    let rows = stmt.query_map(rusqlite::params![project, i64::try_from(limit)?], |row| {
-        Ok(EventRow {
-            id: row.get(0)?,
-            session: row.get(1)?,
-            project: row.get(2)?,
-            timestamp: row.get(3)?,
-            role: row.get(4)?,
-            agent: row.get(5)?,
-            content: row.get(6)?,
-            important: row.get(7)?,
-            tags: row.get(8)?,
-        })
-    })?;
-
+    let rows = stmt.query_map(
+        rusqlite::params![project, i64::try_from(limit)?],
+        EventRow::from_row,
+    )?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
 }

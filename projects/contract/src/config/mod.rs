@@ -10,7 +10,7 @@ pub use consts::*;
 pub use paths::{db_path, memory_root, orca_home, pki_dir, profiles_dir, state_dir};
 
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// All runtime configuration for the orca binary.
 ///
@@ -146,6 +146,9 @@ impl Model {
     }
 }
 
+const DEFAULT_LMSTUDIO_URL: &str = "http://localhost:1234";
+const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
+
 impl Config {
     /// Load config from the environment and filesystem paths only.
     pub fn load() -> Result<Self> {
@@ -159,9 +162,9 @@ impl Config {
 
         let api_key = utils::env::var("ANTHROPIC_API_KEY");
         let lmstudio_url =
-            utils::env::var("LMSTUDIO_URL").unwrap_or_else(|| "http://localhost:1234".to_owned());
+            utils::env::var("LMSTUDIO_URL").unwrap_or_else(|| DEFAULT_LMSTUDIO_URL.to_owned());
         let ollama_url =
-            utils::env::var("OLLAMA_URL").unwrap_or_else(|| "http://localhost:11434".to_owned());
+            utils::env::var("OLLAMA_URL").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_owned());
 
         Ok(Self {
             anthropic_api_key: api_key,
@@ -178,6 +181,23 @@ impl Config {
             // `db::ports::current()` to see operator overrides.
             ports: Ports::default(),
         })
+    }
+
+    #[must_use]
+    pub fn under(app_dir: &Path) -> Self {
+        Self {
+            anthropic_api_key: None,
+            lmstudio_url: DEFAULT_LMSTUDIO_URL.to_owned(),
+            ollama_url: DEFAULT_OLLAMA_URL.to_owned(),
+            default_model: Model::LMStudio {
+                id: String::new(),
+                url: String::new(),
+            },
+            app_dir: app_dir.to_path_buf(),
+            memory_root: app_dir.to_path_buf(),
+            db_path: app_dir.join("test.db"),
+            ports: Ports::default(),
+        }
     }
 
     #[must_use]

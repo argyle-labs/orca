@@ -12,9 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage_lease::{LeaseSnapshot, LeaseStore};
 use system::periodic::{self, PeriodicSpec};
-use system::policy_scope::{
-    LOCAL_WRITER, Scope, member_classes, scope_write_check, trusted_by_name, writer_is_admin,
-};
+use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
 
 pub const CONFIG_KEY: &str = "storage.quota.config";
 pub const CONFIG_NOUN: &str = "storage.quota";
@@ -2704,31 +2702,12 @@ fn storage_quota_config_upsert(
     args: StorageQuotaConfigUpsertArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaConfigUpsertOutput> {
-    let local = system::host_identity::machine_id().to_owned();
-    let scope = match args.scope.as_deref() {
-        Some(s) => Scope::parse(s)?,
-        None => Scope::Member(local.clone()),
-    };
-    let here = scope == Scope::Member(local.clone());
-    let warning = scope_write_check(&scope, &local)?;
+    let write = ScopeWrite::resolve(args.scope.as_deref())?;
+    let here = write.scope == Scope::Member(write.local.clone());
     validate(&args.config, home_dir().as_deref(), here)?;
     let json = serde_json::to_string(&args.config)?;
-    let token = scope.token();
-    let updated_by = ctx
-        .verified_caller()
-        .map_or_else(|| LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
     db::pool::with_pooled_or_open(|conn| {
-        db::config_store::set(
-            conn,
-            &local,
-            db::config_store::RowKey {
-                host_owner: &local,
-                noun: CONFIG_NOUN,
-                name: &token,
-            },
-            &json,
-            &updated_by,
-        )?;
+        write.store(conn, CONFIG_NOUN, &json, ctx)?;
         if here {
             db::settings::delete(conn, CONFIG_KEY)?;
         }
@@ -2736,9 +2715,9 @@ fn storage_quota_config_upsert(
     })?;
     invalidate_list_cache();
     Ok(StorageQuotaConfigUpsertOutput {
-        scope: token,
+        scope: write.scope.token(),
         config: args.config,
-        warning,
+        warning: write.warning,
     })
 }
 
@@ -2890,6 +2869,7 @@ mod tests {
 
     use super::*;
     use crate::storage_lease::own_store;
+    use system::policy_scope::{LOCAL_WRITER, scope_write_check};
 
     const OPEN: FloorLimits = FloorLimits {
         floor_pct: 0,
@@ -5067,6 +5047,22 @@ mod tests {
         })
     }
 
+    type Adapters = Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>>;
+
+    fn docker_and_lxc() -> (
+        std::sync::Arc<PruneMock>,
+        std::sync::Arc<PruneMock>,
+        Adapters,
+    ) {
+        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
+        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
+        let adapters: Adapters = vec![
+            std::sync::Arc::<PruneMock>::clone(&docker),
+            std::sync::Arc::<PruneMock>::clone(&lxc),
+        ];
+        (docker, lxc, adapters)
+    }
+
     fn block_on<F: Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .build()
@@ -5076,12 +5072,7 @@ mod tests {
 
     #[test]
     fn build_cache_prune_calls_the_runtime_seam_with_keep_and_execute() {
-        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
-        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
-        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> = vec![
-            std::sync::Arc::<PruneMock>::clone(&docker),
-            std::sync::Arc::<PruneMock>::clone(&lxc),
-        ];
+        let (docker, lxc, adapters) = docker_and_lxc();
         let out = block_on(prune_build_caches(&adapters, 7, false));
         assert_eq!(*docker.calls.lock().unwrap(), vec![(7, false)]);
         assert!(lxc.calls.lock().unwrap().is_empty());
@@ -5123,12 +5114,7 @@ mod tests {
 
     #[test]
     fn dangling_image_prune_calls_the_runtime_seam_and_executes() {
-        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
-        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
-        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> = vec![
-            std::sync::Arc::<PruneMock>::clone(&docker),
-            std::sync::Arc::<PruneMock>::clone(&lxc),
-        ];
+        let (docker, lxc, adapters) = docker_and_lxc();
         let out = block_on(prune_dangling_images(&adapters, false));
         assert_eq!(*docker.image_calls.lock().unwrap(), vec![false]);
         assert!(lxc.image_calls.lock().unwrap().is_empty());

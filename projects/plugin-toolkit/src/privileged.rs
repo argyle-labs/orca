@@ -60,7 +60,7 @@ pub const CALLER_UID_ENV: &str = "ORCA_CALLER_UID";
 /// malformed. Fail closed on `None`.
 #[must_use]
 pub fn caller_uid() -> Option<u32> {
-    parse_caller_uid(crate::process_env::var(CALLER_UID_ENV).as_deref())
+    parse_caller_uid(utils::env::var(CALLER_UID_ENV).as_deref())
 }
 
 fn parse_caller_uid(raw: Option<&str>) -> Option<u32> {
@@ -93,7 +93,7 @@ pub fn apply<P: Serialize>(
     payload: Option<&P>,
 ) -> impl Future<Output = Result<String>> + use<P> {
     let input = request_json(plugin, op, payload);
-    let orca_bin = crate::process_env::var(ORCA_BIN_ENV);
+    let orca_bin = utils::env::var(ORCA_BIN_ENV);
     async move { apply_input(input?, orca_bin).await }
 }
 

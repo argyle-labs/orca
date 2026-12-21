@@ -1,6 +1,10 @@
 use std::ffi::OsString;
 
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sole process-environment read seam"
+)]
 pub fn var_os(key: &str) -> Option<OsString> {
     #[cfg(any(test, feature = "test-scope"))]
     if let Some(entry) = testing::overridden(key) {

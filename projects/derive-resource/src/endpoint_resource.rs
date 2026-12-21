@@ -680,11 +680,8 @@ impl<'a> Generator<'a> {
             }
 
             fn resolve_id(name: &str) -> Result<::std::option::Option<::std::string::String>> {
-                let reply = db_op(&DbOp::List {
-                    namespace: ::std::string::String::new(),
-                    table: ::std::string::String::from(TABLE),
-                })?;
-                for r in &reply.rows {
+                let rows = list_rows()?;
+                for r in &rows {
                     if is_ours(r)
                         && field_from_row::<::std::string::String>(r, "name")? == name
                     {
@@ -697,11 +694,8 @@ impl<'a> Generator<'a> {
             pub fn find_key(
                 key: &str,
             ) -> Result<::std::option::Option<(::std::string::String, ::std::string::String)>> {
-                let reply = db_op(&DbOp::List {
-                    namespace: ::std::string::String::new(),
-                    table: ::std::string::String::from(TABLE),
-                })?;
-                for r in reply.rows.iter().filter(|r| is_ours(r)) {
+                let rows = list_rows()?;
+                for r in rows.iter().filter(|r| is_ours(r)) {
                     let id: ::std::string::String = field_from_row(r, "id")?;
                     let name: ::std::string::String = field_from_row(r, "name")?;
                     if id == key || name == key {
@@ -733,12 +727,8 @@ impl<'a> Generator<'a> {
         let require_fn = self.require_fn();
         quote! {
             pub fn list() -> Result<::std::vec::Vec<#row_ident>> {
-                let reply = db_op(&DbOp::List {
-                    namespace: ::std::string::String::new(),
-                    table: ::std::string::String::from(TABLE),
-                })?;
-                Ok(reply
-                    .rows
+                let rows = list_rows()?;
+                Ok(rows
                     .iter()
                     .filter(|r| is_ours(r))
                     .filter_map(|r| skip_undecodable(r, from_dbrow(r)))
@@ -746,11 +736,8 @@ impl<'a> Generator<'a> {
             }
 
             pub fn get(name: &str) -> Result<::std::option::Option<#row_ident>> {
-                let reply = db_op(&DbOp::List {
-                    namespace: ::std::string::String::new(),
-                    table: ::std::string::String::from(TABLE),
-                })?;
-                for r in &reply.rows {
+                let rows = list_rows()?;
+                for r in &rows {
                     if is_ours(r)
                         && field_from_row::<::std::string::String>(r, "name")? == name
                     {
@@ -761,12 +748,8 @@ impl<'a> Generator<'a> {
             }
 
             pub fn list_with_ids() -> Result<::std::vec::Vec<(::std::string::String, #row_ident)>> {
-                let reply = db_op(&DbOp::List {
-                    namespace: ::std::string::String::new(),
-                    table: ::std::string::String::from(TABLE),
-                })?;
-                Ok(reply
-                    .rows
+                let rows = list_rows()?;
+                Ok(rows
                     .iter()
                     .filter(|r| is_ours(r))
                     .filter_map(|r| {
@@ -930,6 +913,14 @@ impl<'a> Generator<'a> {
                 const TABLE: &str = "endpoints";
                 const PROVIDER: &str = #plugin_lit;
 
+                fn list_rows() -> Result<::std::vec::Vec<DbRow>> {
+                    Ok(db_op(&DbOp::List {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                    })?
+                    .rows)
+                }
+
                 #codec
                 #lookup
                 #reads
@@ -989,11 +980,8 @@ impl<'a> Generator<'a> {
         let require_fn = self.require_fn();
         quote! {
             pub fn list() -> Result<::std::vec::Vec<#row_ident>> {
-                let reply = db_op(&DbOp::List {
-                    namespace: ::std::string::String::new(),
-                    table: ::std::string::String::from(TABLE),
-                })?;
-                reply.rows.iter().map(from_dbrow).collect()
+                let rows = list_rows()?;
+                rows.iter().map(from_dbrow).collect()
             }
 
             pub fn get(name: &str) -> Result<::std::option::Option<#row_ident>> {
@@ -1066,6 +1054,14 @@ impl<'a> Generator<'a> {
 
                 const TABLE: &str = #table;
 
+                fn list_rows() -> Result<::std::vec::Vec<DbRow>> {
+                    Ok(db_op(&DbOp::List {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                    })?
+                    .rows)
+                }
+
                 #codec
                 #crud
             }
@@ -1098,6 +1094,27 @@ impl<'a> Generator<'a> {
                 }
             },
             update_store: quote! { endpoint_db::store_secrets(&row)?; },
+        }
+    }
+
+    fn name_args_struct(&self, args: &Ident) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let serde_attrs = self.serde_attrs();
+        quote! {
+            #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
+            #serde_attrs
+            #[serde(rename_all = "camelCase")]
+            pub struct #args { #[arg(long)] pub name: ::std::string::String }
+        }
+    }
+
+    fn output_attrs(&self) -> TokenStream2 {
+        let crate_path = self.crate_path;
+        let serde_attrs = self.serde_attrs();
+        quote! {
+            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
+            #serde_attrs
+            #[serde(rename_all = "camelCase")]
         }
     }
 
@@ -1190,7 +1207,6 @@ impl<'a> Generator<'a> {
         let crate_path = self.crate_path;
         let entry_ident = &self.entry_ident;
         let plugin_lit = &self.plugin_lit;
-        let serde_attrs = self.serde_attrs();
         let entry_from_row = self.entry_from_row();
         let CrudTool {
             args,
@@ -1202,15 +1218,12 @@ impl<'a> Generator<'a> {
             "detail",
             &format!("Detail for a single {} endpoint.", self.plugin_str),
         );
+        let name_args = self.name_args_struct(&args);
+        let output_attrs = self.output_attrs();
         quote! {
-            #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #serde_attrs
-            #[serde(rename_all = "camelCase")]
-            pub struct #args { #[arg(long)] pub name: ::std::string::String }
+            #name_args
 
-            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #serde_attrs
-            #[serde(rename_all = "camelCase")]
+            #output_attrs
             pub struct #output { pub endpoint: #entry_ident }
 
             #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "detail", id = #id, description = #doc)]
@@ -1256,6 +1269,7 @@ impl<'a> Generator<'a> {
                 self.plugin_str
             ),
         );
+        let output_attrs = self.output_attrs();
         quote! {
             #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
             #serde_attrs
@@ -1274,9 +1288,7 @@ impl<'a> Generator<'a> {
                 pub routes: Vec<#crate_path::route::Route>,
             }
 
-            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #serde_attrs
-            #[serde(rename_all = "camelCase")]
+            #output_attrs
             pub struct #output { pub endpoint: #entry_ident }
 
             #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "create", id = #id, description = #doc)]
@@ -1332,7 +1344,6 @@ impl<'a> Generator<'a> {
         let crate_path = self.crate_path;
         let entry_ident = &self.entry_ident;
         let plugin_lit = &self.plugin_lit;
-        let serde_attrs = self.serde_attrs();
         let entry_from_row = self.entry_from_row();
         let update_patch_stanzas = self.update_patch_stanzas();
         let SecretHooks {
@@ -1354,12 +1365,11 @@ impl<'a> Generator<'a> {
             ),
         );
         let args_struct = self.update_args_struct(&args);
+        let output_attrs = self.output_attrs();
         quote! {
             #args_struct
 
-            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #serde_attrs
-            #[serde(rename_all = "camelCase")]
+            #output_attrs
             pub struct #output {
                 pub endpoint: #entry_ident,
                 pub applied: ::std::vec::Vec<::std::string::String>,
@@ -1404,7 +1414,6 @@ impl<'a> Generator<'a> {
         }
         let crate_path = self.crate_path;
         let plugin_lit = &self.plugin_lit;
-        let serde_attrs = self.serde_attrs();
         let CrudTool {
             args,
             output,
@@ -1418,15 +1427,12 @@ impl<'a> Generator<'a> {
                 self.plugin_str
             ),
         );
+        let name_args = self.name_args_struct(&args);
+        let output_attrs = self.output_attrs();
         quote! {
-            #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #serde_attrs
-            #[serde(rename_all = "camelCase")]
-            pub struct #args { #[arg(long)] pub name: ::std::string::String }
+            #name_args
 
-            #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
-            #serde_attrs
-            #[serde(rename_all = "camelCase")]
+            #output_attrs
             pub struct #output { pub name: ::std::string::String, pub changed: bool }
 
             #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "delete", id = #id, description = #doc)]

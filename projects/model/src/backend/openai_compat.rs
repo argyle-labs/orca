@@ -173,6 +173,38 @@ pub(super) fn apply_finish_reason(result: &mut BackendResponse, reason: Option<&
     }
 }
 
+pub(super) async fn drain_sse(
+    response: utils::http::StreamResponse,
+    cancel: &tokio_util::sync::CancellationToken,
+    output: &OutputSink,
+    mut on_payload: impl FnMut(&str),
+) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use futures_util::StreamExt as _;
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+    loop {
+        let chunk = tokio::select! {
+            () = cancel.cancelled() => {
+                super::sink_writeln(output, &format!("{}", "\n[interrupted]".yellow()));
+                break;
+            }
+            chunk = stream.next() => {
+                match chunk {
+                    Some(c) => c,
+                    None => break,
+                }
+            }
+        };
+        let chunk = chunk.context("stream error")?;
+        buffer.push_str(&String::from_utf8_lossy(&chunk));
+        for data in take_sse_payloads(&mut buffer) {
+            on_payload(&data);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn take_sse_payloads(buffer: &mut String) -> Vec<String> {
     let mut payloads = Vec::new();
     while let Some(pos) = buffer.find('\n') {
@@ -223,5 +255,43 @@ impl ToolAccumulator {
             .collect();
         indexed.sort_by_key(|(i, _)| *i);
         indexed.into_iter().map(|(_, tc)| tc).collect()
+    }
+}
+
+#[cfg(test)]
+pub(super) mod fixtures {
+    use crate::types::{BackendResponse, StopReason};
+
+    pub(in crate::backend) const TEXT_AND_USAGE: &[&str] = &[
+        r#"{"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}"#,
+        r#"{"choices":[{"delta":{"content":"world"},"finish_reason":null}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#,
+    ];
+
+    pub(in crate::backend) fn run_chat(
+        backend: &dyn crate::backend::ModelBackend,
+        message: crate::types::Message,
+    ) -> anyhow::Result<BackendResponse> {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (sink, _) = crate::backend::buffer_sink();
+            let msgs = [message];
+            backend
+                .chat(
+                    &msgs,
+                    &[],
+                    "sys",
+                    tokio_util::sync::CancellationToken::new(),
+                    &sink,
+                )
+                .await
+        })
+    }
+
+    pub(in crate::backend) fn assert_text_and_usage(resp: &BackendResponse) {
+        assert_eq!(resp.text, "Hello world");
+        assert_eq!(resp.stop_reason, StopReason::EndTurn);
+        assert_eq!(resp.input_tokens, 11);
+        assert_eq!(resp.output_tokens, 7);
     }
 }

@@ -713,8 +713,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn template_kind_proxy_sends_every_op_on_the_wire() {
-        let calls: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
         let rec = Arc::clone(&calls);
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| {
             rec.lock().unwrap().push((op.to_owned(), args));

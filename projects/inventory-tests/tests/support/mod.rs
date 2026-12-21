@@ -1,0 +1,14 @@
+use contract::CallerIdentity;
+
+pub(crate) fn caller_ctx(role: &str, second_factor: bool) -> anyhow::Result<contract::ToolCtx> {
+    let cfg = std::sync::Arc::new(contract::config::Config::load()?);
+    let mut ctx = contract::ToolCtx::new(cfg);
+    ctx.set_caller(Some(CallerIdentity {
+        user_id: format!("u_{role}"),
+        username: role.into(),
+        role: role.into(),
+        can_mutate: false,
+    }));
+    ctx.set_second_factor(second_factor);
+    Ok(ctx)
+}

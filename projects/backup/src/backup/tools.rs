@@ -1911,24 +1911,12 @@ pub fn register_builtin_providers() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::config::{Config, Model};
+    use contract::config::Config;
     use std::path::Path;
     use std::sync::Mutex;
 
     fn ctx() -> ToolCtx {
-        ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/test.db"),
-            ports: contract::config::Ports::default(),
-        }))
+        ToolCtx::new(Arc::new(Config::under(Path::new("/tmp"))))
     }
 
     /// A provider that writes one fixed file and checks the payload on restore.

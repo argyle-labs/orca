@@ -5023,6 +5023,24 @@ mod tests {
 
     // ── discover_live_shares: managed_mounts join key building ─────────────
 
+    fn insert_failover_mount(backend: &str) {
+        let mm = crate::managed_mounts::ManagedMount {
+            name: "/mnt/data".into(),
+            backend: backend.into(),
+            kind: "network_share".into(),
+            source: "primary:/srv/data".into(),
+            failover_sources: Some("secondary:/srv/data".into()),
+            target: "/mnt/data".into(),
+            fstype: "nfs4".into(),
+            options: None,
+            credential: None,
+            remount_policy: None,
+            routes: utils::route::Routes::default(),
+            enabled: true,
+        };
+        crate::managed_mounts::endpoint_db::insert(&mm).expect("insert managed mount");
+    }
+
     #[test]
     #[serial_test::serial(storage_registry)]
     fn discover_live_shares_builds_configured_by_target_from_store() {
@@ -5030,21 +5048,7 @@ mod tests {
             // A managed mount declares a target with a primary + failover source.
             // No backends are registered, so the discovery returns no live shares,
             // but the configured-source join map is still built from this row.
-            let mm = crate::managed_mounts::ManagedMount {
-                name: "/mnt/data".into(),
-                backend: "nfs".into(),
-                kind: "network_share".into(),
-                source: "primary:/srv/data".into(),
-                failover_sources: Some("secondary:/srv/data".into()),
-                target: "/mnt/data".into(),
-                fstype: "nfs4".into(),
-                options: None,
-                credential: None,
-                remount_policy: None,
-                routes: utils::route::Routes::default(),
-                enabled: true,
-            };
-            crate::managed_mounts::endpoint_db::insert(&mm).expect("insert managed mount");
+            insert_failover_mount("nfs");
             let out = rt().block_on(discover_live_shares(None));
             // No backend advertises `list` → empty live shares, no errors.
             assert!(out.shares.is_empty());
@@ -5378,21 +5382,7 @@ mod tests {
     fn discover_live_shares_joins_configured_sources_from_store() {
         use plugin_toolkit::storage::StorageCapability;
         with_db("discover_live_join.db", || {
-            let mm = crate::managed_mounts::ManagedMount {
-                name: "/mnt/data".into(),
-                backend: "fake-live".into(),
-                kind: "network_share".into(),
-                source: "primary:/srv/data".into(),
-                failover_sources: Some("secondary:/srv/data".into()),
-                target: "/mnt/data".into(),
-                fstype: "nfs4".into(),
-                options: None,
-                credential: None,
-                remount_policy: None,
-                routes: utils::route::Routes::default(),
-                enabled: true,
-            };
-            crate::managed_mounts::endpoint_db::insert(&mm).expect("insert managed mount");
+            insert_failover_mount("fake-live");
             let out = with_backend("fake-live", &[StorageCapability::List], || {
                 rt().block_on(discover_live_shares(None))
             });

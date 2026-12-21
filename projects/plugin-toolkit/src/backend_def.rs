@@ -880,23 +880,15 @@ mod tests {
     // futures are ready immediately) so no runtime is nested inside the proxy's
     // `spawn_blocking`.
     #[cfg(feature = "in-process")]
-    #[test]
-    fn deploy_backend_def_registers_and_answers_through_dispatch() {
-        use crate::deploy_target::{
-            self, InvokeThunk, TargetId, dispatch_op, register_from_def,
-            target_by_triple as lookup_target,
-        };
-        use std::sync::Arc;
-
-        let def = deploy_backend_def(&MockDeploy, "dockge.__deploy.host-d");
-
-        // The deploy-target host thunk keeps a `String`/`DeployError` shape, so
-        // bridge it to the `Value`-based plugin-side `dispatch_op` (same as the
-        // loader does) — no wire change.
-        let thunk: InvokeThunk = Arc::new(|op: &str, args_json: String, _call| {
+    fn register_bridged(
+        def: &crate::abi::BackendDef,
+        target: std::sync::Arc<dyn DeployTarget + Send + Sync>,
+    ) {
+        use crate::deploy_target::{self, InvokeThunk, dispatch_op, register_from_def};
+        let thunk: InvokeThunk = std::sync::Arc::new(move |op: &str, args_json: String, _call| {
             let args =
                 sj::from_str(&args_json).map_err(|e| DeployError::Transport(format!("{e}")))?;
-            match futures_block(dispatch_op(&MockDeploy, op, args)) {
+            match futures_block(dispatch_op(target.as_ref(), op, args)) {
                 Ok(v) => sj::to_string(&v).map_err(|e| DeployError::Transport(format!("{e}"))),
                 Err(v) => Err(DeployError::Transport(match v {
                     sj::Value::String(s) => s,
@@ -908,7 +900,6 @@ mod tests {
                 })),
             }
         });
-
         register_from_def(
             deploy_target::BackendSpec {
                 host: def.name.clone(),
@@ -922,6 +913,16 @@ mod tests {
             thunk,
         )
         .expect("register deploy target from def");
+    }
+
+    #[test]
+    fn deploy_backend_def_registers_and_answers_through_dispatch() {
+        use crate::deploy_target::{TargetId, target_by_triple as lookup_target};
+        use std::sync::Arc;
+
+        let def = deploy_backend_def(&MockDeploy, "dockge.__deploy.host-d");
+
+        register_bridged(&def, Arc::new(MockDeploy));
 
         let id = TargetId {
             host: "host-d".into(),
@@ -1026,8 +1027,7 @@ mod tests {
     #[test]
     fn provisioning_survives_registration_and_reaches_launch() {
         use crate::deploy_target::{
-            self, InvokeThunk, ProvisioningConfig, TargetId, dispatch_op, register_from_def,
-            target_by_triple as lookup_target,
+            ProvisioningConfig, TargetId, target_by_triple as lookup_target,
         };
         use std::sync::Arc;
 
@@ -1038,38 +1038,12 @@ mod tests {
             "proxmox.__deploy.host-e",
         );
 
-        let thunk: InvokeThunk = Arc::new(|op: &str, args_json: String, _call| {
-            let target = MockProxmox {
+        register_bridged(
+            &def,
+            Arc::new(MockProxmox {
                 provisioning: sample_proxmox_provisioning(),
-            };
-            let args =
-                sj::from_str(&args_json).map_err(|e| DeployError::Transport(format!("{e}")))?;
-            match futures_block(dispatch_op(&target, op, args)) {
-                Ok(v) => sj::to_string(&v).map_err(|e| DeployError::Transport(format!("{e}"))),
-                Err(v) => Err(DeployError::Transport(match v {
-                    sj::Value::String(s) => s,
-                    other @ (sj::Value::Null
-                    | sj::Value::Bool(_)
-                    | sj::Value::Number(_)
-                    | sj::Value::Array(_)
-                    | sj::Value::Object(_)) => other.to_string(),
-                })),
-            }
-        });
-
-        register_from_def(
-            deploy_target::BackendSpec {
-                host: def.name.clone(),
-                runtime: &def.runtime,
-                kind: &def.kind,
-                endpoint: def.endpoint.clone(),
-                capabilities: &def.capabilities,
-                provisioning: def.provisioning.clone(),
-                data_roots: def.data_roots.clone(),
-            },
-            thunk,
-        )
-        .expect("register proxmox deploy target from def");
+            }),
+        );
 
         let id = TargetId {
             host: "host-e".into(),

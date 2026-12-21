@@ -26,7 +26,7 @@ pub async fn lxc_push(
         let out = out?;
         return helper_result(out.success, out.code, out.stdout.as_bytes(), &out.stderr);
     }
-    let orca_bin = crate::process_env::var(ORCA_BIN_ENV)
+    let orca_bin = utils::env::var(ORCA_BIN_ENV)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             anyhow::anyhow!(

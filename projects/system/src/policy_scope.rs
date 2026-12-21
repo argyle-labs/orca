@@ -91,6 +91,52 @@ pub fn member_classes(orca_home: Option<&Path>) -> Vec<String> {
 
 pub const LOCAL_WRITER: &str = "cli";
 
+#[derive(Debug)]
+pub struct ScopeWrite {
+    pub local: String,
+    pub scope: Scope,
+    pub warning: Option<String>,
+}
+
+impl ScopeWrite {
+    pub fn resolve(raw: Option<&str>) -> anyhow::Result<Self> {
+        let local = crate::host_identity::machine_id().to_owned();
+        let scope = match raw {
+            Some(s) => Scope::parse(s)?,
+            None => Scope::Member(local.clone()),
+        };
+        let warning = scope_write_check(&scope, &local)?;
+        Ok(Self {
+            local,
+            scope,
+            warning,
+        })
+    }
+
+    pub fn store(
+        &self,
+        conn: &rusqlite::Connection,
+        noun: &str,
+        json: &str,
+        ctx: &contract::ToolCtx,
+    ) -> anyhow::Result<bool> {
+        let updated_by = ctx
+            .verified_caller()
+            .map_or_else(|| LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
+        db::config_store::set(
+            conn,
+            &self.local,
+            db::config_store::RowKey {
+                host_owner: &self.local,
+                noun,
+                name: &self.scope.token(),
+            },
+            json,
+            &updated_by,
+        )
+    }
+}
+
 /// Rows are read only by the member that wrote them until #1249 replicates
 /// them, so another member's layer would be stored and never applied.
 pub fn scope_write_check(scope: &Scope, local: &str) -> anyhow::Result<Option<String>> {

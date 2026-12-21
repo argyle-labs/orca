@@ -1550,7 +1550,9 @@ pub fn bootstrap_pub_path(pki_dir: &Path) -> PathBuf {
 }
 
 /// Load the bootstrap signing key, generating it on first call. Idempotent.
-pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<ed25519_dalek::SigningKey> {
+pub type BootstrapKey = ed25519_dalek::SigningKey;
+
+pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<BootstrapKey> {
     use ed25519_dalek::SigningKey;
     use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
     use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};

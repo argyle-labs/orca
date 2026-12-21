@@ -258,14 +258,14 @@ pub fn serve(spec: PluginSpec) -> Result<()> {
     (spec.dispatcher.init)()?;
     // Off-orca introspection: dump the manifest and exit before touching a
     // socket. The CI gate (and local validation) drives this path.
-    if crate::process_env::var_os(DUMP_MANIFEST_ENV).is_some() {
+    if utils::env::var_os(DUMP_MANIFEST_ENV).is_some() {
         let manifest = derive_manifest(&spec)?;
         return print_line(&serde_json::to_string(&manifest).context("serialize manifest")?);
     }
-    if crate::process_env::var_os(DUMP_SURFACE_ENV).is_some() {
+    if utils::env::var_os(DUMP_SURFACE_ENV).is_some() {
         return print_line(&serde_json::to_string(&declared_surface(&spec)?)?);
     }
-    let path = crate::process_env::var(SOCKET_ENV)
+    let path = utils::env::var(SOCKET_ENV)
         .with_context(|| format!("{SOCKET_ENV} not set — this binary must be run by orca"))?;
     let stream = std::os::unix::net::UnixStream::connect(&path)
         .with_context(|| format!("connect plugin socket {path}"))?;

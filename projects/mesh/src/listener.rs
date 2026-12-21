@@ -1885,6 +1885,37 @@ mod tests {
 
     const ROLE_PEER: &str = "019e7105-0000-7000-8000-0000000abc0f";
 
+    fn seed_role_peer_and_root(conn: &rusqlite::Connection, role: &str) -> tempfile::TempDir {
+        utils::pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
+        let signer = tempfile::tempdir().unwrap();
+        let key = utils::pki::load_or_init_bootstrap_key(signer.path()).unwrap();
+        let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+        pdb::upsert_peer(
+            conn,
+            pdb::PeerEndpoint {
+                peer_id: ROLE_PEER,
+                hostname: "hf",
+                addr: "127.0.0.1",
+                port: 1,
+            },
+            Some(&fp),
+            "",
+        )
+        .unwrap();
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id: "u-admin",
+                username: "root",
+                password_hash: "h",
+                role,
+                now: "t0",
+            },
+        )
+        .unwrap();
+        signer
+    }
+
     fn with_role_gate_fixture(
         user_role: &'static str,
         body: impl FnOnce(
@@ -1899,33 +1930,7 @@ mod tests {
         let _home = system::test_env::pin_home(home.path());
         with_db(async move {
             let conn = db::open_default().unwrap();
-            utils::pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
-            let signer = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(signer.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
-            pdb::upsert_peer(
-                &conn,
-                pdb::PeerEndpoint {
-                    peer_id: ROLE_PEER,
-                    hostname: "hf",
-                    addr: "127.0.0.1",
-                    port: 1,
-                },
-                Some(&fp),
-                "",
-            )
-            .unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-admin",
-                    username: "root",
-                    password_hash: "h",
-                    role: user_role,
-                    now: "t0",
-                },
-            )
-            .unwrap();
+            let signer = seed_role_peer_and_root(&conn, user_role);
             let claimed = contract::CallerIdentity {
                 user_id: "u-admin".into(),
                 username: "root".into(),
@@ -2209,33 +2214,7 @@ mod tests {
             install_fake_plugin();
             dispatch::remote_ok::install(dispatch::local_only_names());
             let conn = db::open_default().unwrap();
-            utils::pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
-            let signer = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(signer.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
-            pdb::upsert_peer(
-                &conn,
-                pdb::PeerEndpoint {
-                    peer_id: ROLE_PEER,
-                    hostname: "hf",
-                    addr: "127.0.0.1",
-                    port: 1,
-                },
-                Some(&fp),
-                "",
-            )
-            .unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-admin",
-                    username: "root",
-                    password_hash: "h",
-                    role: "admin",
-                    now: "t0",
-                },
-            )
-            .unwrap();
+            let signer = seed_role_peer_and_root(&conn, "admin");
             drop(conn);
             let caller = contract::CallerIdentity {
                 user_id: "u-admin".into(),
@@ -3225,6 +3204,15 @@ mod tests {
     }
 
     fn key_auth(sender: &str, p: &CaKeyPayload, signer: &str) -> crate::exec::CaPushAuth {
+        key_auth_until(sender, p, signer, utils::time::now().unix_seconds())
+    }
+
+    fn key_auth_until(
+        sender: &str,
+        p: &CaKeyPayload,
+        signer: &str,
+        expires_at: i64,
+    ) -> crate::exec::CaPushAuth {
         crate::exec::ca_push_auth(
             signer,
             &crate::exec::CaPush {
@@ -3233,7 +3221,7 @@ mod tests {
                 sender,
                 payload: p,
             },
-            utils::time::now().unix_seconds(),
+            expires_at,
         )
         .unwrap()
     }
@@ -3884,17 +3872,7 @@ mod tests {
             let cn = utils::id::new();
             member_peer(&cn);
             let p = key_payload(&f.new_cert, &f.new_key);
-            let auth = crate::exec::ca_push_auth(
-                &f.new_key,
-                &crate::exec::CaPush {
-                    method: MESH_PUSH_CA_KEY_METHOD,
-                    receiver: system::host_identity::machine_id(),
-                    sender: &cn,
-                    payload: &p,
-                },
-                utils::time::now().unix_seconds() + 60,
-            )
-            .unwrap();
+            let auth = key_auth_until(&cn, &p, &f.new_key, utils::time::now().unix_seconds() + 60);
             let err = handle_push_ca_key(
                 &cn,
                 req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
@@ -3914,17 +3892,12 @@ mod tests {
             let cn = utils::id::new();
             member_peer(&cn);
             let p = key_payload(&f.new_cert, &f.new_key);
-            let auth = crate::exec::ca_push_auth(
+            let auth = key_auth_until(
+                &cn,
+                &p,
                 &f.new_key,
-                &crate::exec::CaPush {
-                    method: MESH_PUSH_CA_KEY_METHOD,
-                    receiver: system::host_identity::machine_id(),
-                    sender: &cn,
-                    payload: &p,
-                },
                 utils::time::now().unix_seconds() - 3_600,
-            )
-            .unwrap();
+            );
             let err = handle_push_ca_key(
                 &cn,
                 req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
@@ -3978,36 +3951,6 @@ mod tests {
             let params = signed_key_push(&utils::id::new(), &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
                 .unwrap_err();
-            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
-        });
-    }
-
-    #[serial_test::serial(env)]
-    #[test]
-    fn an_expired_ca_proof_is_refused() {
-        in_ca_home("expired-proof.db", || {
-            let f = ca_fixture();
-            let pki = pin_ca(&f.new_cert);
-            let cn = utils::id::new();
-            member_peer(&cn);
-            let p = key_payload(&f.new_cert, &f.new_key);
-            let auth = crate::exec::ca_push_auth(
-                &f.new_key,
-                &crate::exec::CaPush {
-                    method: MESH_PUSH_CA_KEY_METHOD,
-                    receiver: system::host_identity::machine_id(),
-                    sender: &cn,
-                    payload: &p,
-                },
-                utils::time::now().unix_seconds() - 3_600,
-            )
-            .unwrap();
-            let err = handle_push_ca_key(
-                &cn,
-                req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
-            )
-            .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });

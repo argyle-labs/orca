@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 pub(crate) fn out_dir(caller: &str) -> Result<PathBuf> {
-    out_dir_from(std::env::var_os("OUT_DIR"), caller)
+    out_dir_from(utils::env::var_os("OUT_DIR"), caller)
 }
 
 pub(crate) fn out_dir_from(value: Option<OsString>, caller: &str) -> Result<PathBuf> {

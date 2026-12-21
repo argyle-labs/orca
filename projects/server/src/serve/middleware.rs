@@ -2251,20 +2251,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[tokio::test]
-    async fn require_auth_rejects_token_and_session_of_a_deleted_user() {
-        let dir = tempfile::tempdir().unwrap();
-        let _db_guard = override_default_db(&dir);
-        let conn = db::open_unencrypted(&_db_guard).unwrap();
-        let uid = insert_user(&conn, "admin");
-        let token = "token_of_a_deleted_user";
-        insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
-        let expires = utils::time::now()
-            .plus(std::time::Duration::from_hours(1))
-            .to_rfc3339();
-        let sid = insert_session(&conn, &uid, &expires);
-        assert!(identities::users::delete_by_id(&conn, &uid).unwrap());
-
+    async fn assert_token_and_session_refused(token: &str, sid: &str) {
         for (name, value) in [
             ("authorization", format!("Bearer {token}")),
             ("cookie", format!("{SESSION_COOKIE}={sid}")),
@@ -2279,6 +2266,23 @@ mod tests {
             let resp = auth_router().oneshot(req).await.unwrap();
             assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
+    }
+
+    #[tokio::test]
+    async fn require_auth_rejects_token_and_session_of_a_deleted_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let _db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&_db_guard).unwrap();
+        let uid = insert_user(&conn, "admin");
+        let token = "token_of_a_deleted_user";
+        insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
+        let expires = utils::time::now()
+            .plus(std::time::Duration::from_hours(1))
+            .to_rfc3339();
+        let sid = insert_session(&conn, &uid, &expires);
+        assert!(identities::users::delete_by_id(&conn, &uid).unwrap());
+
+        assert_token_and_session_refused(token, &sid).await;
     }
 
     #[tokio::test]
@@ -2349,20 +2353,7 @@ mod tests {
         )
         .unwrap();
 
-        for (name, value) in [
-            ("authorization", format!("Bearer {token}")),
-            ("cookie", format!("{SESSION_COOKIE}={sid}")),
-        ] {
-            let mut req = AxumReq::builder()
-                .uri("/api/agents")
-                .header(name, value)
-                .body(Body::empty())
-                .unwrap();
-            req.extensions_mut()
-                .insert(ConnectInfo::<SocketAddr>("10.0.0.1:12345".parse().unwrap()));
-            let resp = auth_router().oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        }
+        assert_token_and_session_refused(token, &sid).await;
     }
 
     #[tokio::test]
@@ -2478,21 +2469,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn plugin_tool_declared_admin_is_refused_for_non_admin_rest_and_mcp_callers() {
-        let tool = "check_tool_role_plugin_test.adopt";
-        dispatch::tool_roles::install_plugin_tools([(
-            tool.to_owned(),
-            dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                dispatch::tool_roles::ToolRole::Admin,
-            )
-            .execute_gated(true),
-        )]);
-        let path = format!("{TOOLS_PREFIX}{tool}");
+    fn assert_admin_only(tool: &str, path: &str) {
         for role in ["viewer", "member", "read"] {
             assert_eq!(
                 check_tool_role(
-                    &path,
+                    path,
                     false,
                     CallerGrant {
                         role: Some(role),
@@ -2509,7 +2490,7 @@ mod tests {
         }
         assert_eq!(
             check_tool_role(
-                &path,
+                path,
                 false,
                 CallerGrant {
                     role: Some("admin"),
@@ -2518,6 +2499,20 @@ mod tests {
             ),
             ToolRoleCheck::Pass
         );
+    }
+
+    #[test]
+    fn plugin_tool_declared_admin_is_refused_for_non_admin_rest_and_mcp_callers() {
+        let tool = "check_tool_role_plugin_test.adopt";
+        dispatch::tool_roles::install_plugin_tools([(
+            tool.to_owned(),
+            dispatch::tool_roles::PluginToolPolicy::from_manifest(
+                dispatch::tool_roles::ToolRole::Admin,
+            )
+            .execute_gated(true),
+        )]);
+        let path = format!("{TOOLS_PREFIX}{tool}");
+        assert_admin_only(tool, &path);
         assert!(mcp_tool_role_allows(tool, Some("admin"), false));
         dispatch::tool_roles::remove_plugin_tools([tool]);
     }
@@ -2567,35 +2562,7 @@ mod tests {
         contract::unit::register_provider(std::sync::Arc::new(StackProvider));
         let tool = "ctr_stack.label_volumes";
         let path = format!("{TOOLS_PREFIX}{tool}");
-        for role in ["viewer", "member", "read"] {
-            assert_eq!(
-                check_tool_role(
-                    &path,
-                    false,
-                    CallerGrant {
-                        role: Some(role),
-                        can_mutate: false
-                    }
-                ),
-                ToolRoleCheck::Forbidden {
-                    tool: tool.into(),
-                    required: "admin"
-                },
-                "{role} must be refused"
-            );
-            assert!(!mcp_tool_role_allows(tool, Some(role), false), "{role}");
-        }
-        assert_eq!(
-            check_tool_role(
-                &path,
-                false,
-                CallerGrant {
-                    role: Some("admin"),
-                    can_mutate: false
-                }
-            ),
-            ToolRoleCheck::Pass
-        );
+        assert_admin_only(tool, &path);
         assert_eq!(
             check_tool_role(
                 &format!("{TOOLS_PREFIX}ctr_stack.list"),

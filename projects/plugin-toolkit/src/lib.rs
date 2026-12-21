@@ -23,7 +23,6 @@ pub mod plugin;
 pub mod prelude;
 pub mod privileged;
 pub mod process;
-mod process_env;
 pub mod reactor;
 #[cfg(feature = "tools")]
 pub mod remediation;

@@ -128,6 +128,8 @@ impl Backlog {
         let bytes = self.bytes.fetch_add(len, Ordering::Relaxed) + len;
         let plugin = self.plugin.fetch_add(len, Ordering::Relaxed) + len;
         let daemon = DAEMON_USED.fetch_add(len, Ordering::Relaxed) + len;
+        #[cfg(test)]
+        crate::signal_state_change();
         count <= MAX_BACKLOG
             && bytes <= self.max_bytes
             && plugin <= PLUGIN_BUDGET
@@ -139,6 +141,8 @@ impl Backlog {
         self.bytes.fetch_sub(len, Ordering::Relaxed);
         self.plugin.fetch_sub(len, Ordering::Relaxed);
         DAEMON_USED.fetch_sub(len, Ordering::Relaxed);
+        #[cfg(test)]
+        crate::signal_state_change();
     }
 }
 
@@ -147,6 +151,8 @@ impl Drop for Backlog {
         let bytes = *self.bytes.get_mut();
         self.plugin.fetch_sub(bytes, Ordering::Relaxed);
         DAEMON_USED.fetch_sub(bytes, Ordering::Relaxed);
+        #[cfg(test)]
+        crate::signal_state_change();
     }
 }
 
@@ -1043,7 +1049,7 @@ mod tests {
             size: 1,
         });
         let s = open(&url, "ws-flood-count");
-        crate::poll_until(|| backlog_overflowed("ws-flood-count", s));
+        crate::wait_until(|| backlog_overflowed("ws-flood-count", s));
         let err = recv_until_error(s, "ws-flood-count");
         assert!(err.contains("unread"), "got: {err}");
         assert_eq!(session_count("ws-flood-count"), 0);
@@ -1056,7 +1062,7 @@ mod tests {
             size: 200_000,
         });
         let s = open(&url, "ws-flood-bytes");
-        crate::poll_until(|| backlog_overflowed("ws-flood-bytes", s));
+        crate::wait_until(|| backlog_overflowed("ws-flood-bytes", s));
         let err = recv_until_error(s, "ws-flood-bytes");
         assert!(err.contains("unread"), "got: {err}");
     }
@@ -1120,7 +1126,7 @@ mod tests {
         let (url, _closed) = server(Peer::Flood { count, size });
         let before = budget_used(principal);
         let s = open(&url, principal);
-        crate::poll_until(|| budget_used(principal) >= before + count * size);
+        crate::wait_until(|| budget_used(principal) >= before + count * size);
         s
     }
 
@@ -1159,7 +1165,7 @@ mod tests {
 
         let s = open_flooded(35, 200_000, p);
         handle_cap_full("ws.close", json!({"session": s}), p).unwrap();
-        crate::poll_until(|| budget_used(p) == 0);
+        crate::wait_until(|| budget_used(p) == 0);
         open(&url, p);
     }
 

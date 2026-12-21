@@ -2212,7 +2212,7 @@ mod tests {
         proc.session.lock().unwrap().state = SessionState::Broken;
         proc.invoke("loaderfakeplugin.ping", json!({}), None)
             .unwrap_err();
-        crate::poll_until(|| !crate::is_loaded("loaderfakeplugin"));
+        crate::wait_until(|| !crate::is_loaded("loaderfakeplugin"));
     }
 
     #[test]

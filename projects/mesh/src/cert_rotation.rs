@@ -381,76 +381,29 @@ async fn refresh_via_peer(policy: DialPolicy) -> Result<()> {
 /// identity.
 async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
     let host = system::host_identity::machine_id().to_owned();
-    let mut plans: Vec<(pdb::PeerRow, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
-        let peers = pdb::list_peers(conn)?;
-        Ok(peers
-            .into_iter()
-            .filter(|p| p.departed_at.is_none() && p.peer_id != host)
-            .map(|p| {
-                let targets = crate::dialer::dial_targets_for_peer(conn, &p.peer_id, &p.peer_addr)
-                    .unwrap_or_else(|_| vec![p.peer_addr.clone()]);
-                (p, targets)
-            })
-            .collect())
-    })?;
-    if plans.is_empty() {
+    let candidates = refresh_candidates(&host, policy.canonical_port, |_| true)?;
+    if candidates.is_empty() {
         anyhow::bail!("no peers available to sign a refresh");
     }
-    plans.sort_by_key(|(p, _)| Reverse(p.last_seen_at));
-    let candidates: Vec<RotationCandidate> = plans
-        .iter()
-        .flat_map(|(p, targets)| peer_candidates(p, targets, policy.canonical_port))
-        .collect();
 
-    let pki_d = pki_dir();
-    let (csr_client, key_client, csr_server, key_server) = utils::pki::build_refresh_csrs(&host)?;
-    let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
-    let body = crate::listener::RefreshCsrs {
-        joiner_hostname: host.clone(),
-        csr_client_pem: csr_client,
-        csr_server_pem: csr_server,
-    };
+    let leaves = RefreshLeaves::build(&host)?;
     let fetch = |c: RotationCandidate| {
-        let (signing, body, host) = (&signing, &body, &host);
+        let (leaves, host) = (&leaves, &host);
         async move {
             crate::clock_skew::with_clock_retry(&c.peer_id, |now| {
-                let params = utils::pki::sign_bound_envelope(
-                    signing,
-                    body,
-                    utils::pki::EnvelopeRoute {
-                        method: "mesh/refresh-cert",
-                        sender: host,
-                        receiver: &c.peer_id,
-                    },
-                    &utils::id::new(),
-                    now + REFRESH_ENVELOPE_TTL_SECS,
-                )
-                .map(|envelope| RefreshCertParams {
-                    csrs: body,
-                    envelope,
-                });
+                let params = leaves
+                    .envelope("mesh/refresh-cert", host, &c.peer_id, now)
+                    .map(|envelope| RefreshCertParams {
+                        csrs: &leaves.csrs,
+                        envelope,
+                    });
                 let c = c.clone();
                 async move { call_refresh(&c.addr, c.port, &params?).await }
             })
             .await
         }
     };
-    let install = |client: &str, server: &str| {
-        utils::pki::install_refreshed_peer_certs(
-            &pki_d,
-            &host,
-            &utils::pki::RefreshedPeerCerts {
-                client: utils::pki::PeerPems {
-                    cert: client,
-                    key: &key_client,
-                },
-                server: utils::pki::PeerPems {
-                    cert: server,
-                    key: &key_server,
-                },
-            },
-        )
-    };
+    let install = |client: &str, server: &str| leaves.install(&host, client, server);
     let used = first_installed(candidates, policy.exchange_timeout, fetch, install)
         .await
         .context("all candidate peers refused refresh")?;
@@ -466,33 +419,19 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
 /// dialer so a peer with a stale legacy addr is still reached.
 async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
     let host = system::host_identity::machine_id().to_owned();
-    let candidates = bootstrap_refresh_candidates(&host, policy.canonical_port)?;
+    let candidates = refresh_candidates(&host, policy.canonical_port, |p| p.pubkey_fp.is_some())?;
+    if candidates.is_empty() {
+        anyhow::bail!("no peers with a pinned bootstrap fp available to sign a refresh");
+    }
 
-    let pki_d = pki_dir();
-    let (csr_client, key_client, csr_server, key_server) = utils::pki::build_refresh_csrs(&host)?;
-    let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
-    let body = crate::listener::RefreshCsrs {
-        joiner_hostname: host.clone(),
-        csr_client_pem: csr_client,
-        csr_server_pem: csr_server,
-    };
-
+    let leaves = RefreshLeaves::build(&host)?;
     let fetch = |c: RotationCandidate| {
-        let (signing, body, host) = (&signing, &body, &host);
+        let (leaves, host) = (&leaves, &host);
         async move {
             crate::clock_skew::with_clock_retry(&c.peer_id, |now| {
-                let params = utils::pki::sign_bound_envelope(
-                    signing,
-                    body,
-                    utils::pki::EnvelopeRoute {
-                        method: "mesh/refresh-cert-bootstrap",
-                        sender: host,
-                        receiver: &c.peer_id,
-                    },
-                    &utils::id::new(),
-                    now + REFRESH_ENVELOPE_TTL_SECS,
-                )
-                .and_then(|env| Ok(serde_json::to_value(&env)?));
+                let params = leaves
+                    .envelope("mesh/refresh-cert-bootstrap", host, &c.peer_id, now)
+                    .and_then(|env| Ok(serde_json::to_value(&env)?));
                 let c = c.clone();
                 async move {
                     let v = crate::cli::dial_bootstrap_pub(
@@ -511,22 +450,7 @@ async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
             .await
         }
     };
-    let install = |client: &str, server: &str| {
-        utils::pki::install_refreshed_peer_certs(
-            &pki_d,
-            &host,
-            &utils::pki::RefreshedPeerCerts {
-                client: utils::pki::PeerPems {
-                    cert: client,
-                    key: &key_client,
-                },
-                server: utils::pki::PeerPems {
-                    cert: server,
-                    key: &key_server,
-                },
-            },
-        )
-    };
+    let install = |client: &str, server: &str| leaves.install(&host, client, server);
     let used = first_installed(candidates, policy.exchange_timeout, fetch, install)
         .await
         .context("all candidate peers refused bootstrap refresh")?;
@@ -534,12 +458,16 @@ async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
     Ok(())
 }
 
-fn bootstrap_refresh_candidates(host: &str, canonical_port: u16) -> Result<Vec<RotationCandidate>> {
+fn refresh_candidates(
+    host: &str,
+    canonical_port: u16,
+    keep: impl Fn(&pdb::PeerRow) -> bool,
+) -> Result<Vec<RotationCandidate>> {
     let mut plans: Vec<(pdb::PeerRow, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
         let peers = pdb::list_peers(conn)?;
         Ok(peers
             .into_iter()
-            .filter(|p| p.departed_at.is_none() && p.peer_id != host && p.pubkey_fp.is_some())
+            .filter(|p| p.departed_at.is_none() && p.peer_id != host && keep(p))
             .map(|p| {
                 let targets = crate::dialer::dial_targets_for_peer(conn, &p.peer_id, &p.peer_addr)
                     .unwrap_or_else(|_| vec![p.peer_addr.clone()]);
@@ -547,14 +475,76 @@ fn bootstrap_refresh_candidates(host: &str, canonical_port: u16) -> Result<Vec<R
             })
             .collect())
     })?;
-    if plans.is_empty() {
-        anyhow::bail!("no peers with a pinned bootstrap fp available to sign a refresh");
-    }
     plans.sort_by_key(|(p, _)| Reverse(p.last_seen_at));
     Ok(plans
         .iter()
         .flat_map(|(p, targets)| peer_candidates(p, targets, canonical_port))
         .collect())
+}
+
+struct RefreshLeaves {
+    pki_d: std::path::PathBuf,
+    signing: utils::pki::BootstrapKey,
+    csrs: crate::listener::RefreshCsrs,
+    client_key: String,
+    server_key: String,
+}
+
+impl RefreshLeaves {
+    fn build(host: &str) -> Result<Self> {
+        let pki_d = pki_dir();
+        let (csr_client, client_key, csr_server, server_key) =
+            utils::pki::build_refresh_csrs(host)?;
+        let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
+        Ok(Self {
+            pki_d,
+            signing,
+            csrs: crate::listener::RefreshCsrs {
+                joiner_hostname: host.to_owned(),
+                csr_client_pem: csr_client,
+                csr_server_pem: csr_server,
+            },
+            client_key,
+            server_key,
+        })
+    }
+
+    fn envelope(
+        &self,
+        method: &str,
+        sender: &str,
+        receiver: &str,
+        now: i64,
+    ) -> Result<utils::pki::SignedEnvelope> {
+        utils::pki::sign_bound_envelope(
+            &self.signing,
+            &self.csrs,
+            utils::pki::EnvelopeRoute {
+                method,
+                sender,
+                receiver,
+            },
+            &utils::id::new(),
+            now + REFRESH_ENVELOPE_TTL_SECS,
+        )
+    }
+
+    fn install(&self, host: &str, client: &str, server: &str) -> Result<()> {
+        utils::pki::install_refreshed_peer_certs(
+            &self.pki_d,
+            host,
+            &utils::pki::RefreshedPeerCerts {
+                client: utils::pki::PeerPems {
+                    cert: client,
+                    key: &self.client_key,
+                },
+                server: utils::pki::PeerPems {
+                    cert: server,
+                    key: &self.server_key,
+                },
+            },
+        )
+    }
 }
 
 const REFRESH_ENVELOPE_TTL_SECS: i64 = 120;

@@ -44,7 +44,7 @@ pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 
 #[must_use]
 pub fn enabled() -> bool {
-    crate::process_env::var_os(INSTRUMENT_ENV).is_some_and(|v| v == "1")
+    utils::env::var_os(INSTRUMENT_ENV).is_some_and(|v| v == "1")
 }
 
 // ── Allocator substrate ──────────────────────────────────────────────────────
@@ -749,7 +749,7 @@ mod tests {
     fn enabled_reads_the_marker() {
         // Off by default in the test process (marker unset or not "1").
         // Guard against a parallel test setting it: only assert the exact-match rule.
-        assert!(!enabled() || crate::process_env::var(INSTRUMENT_ENV).as_deref() == Some("1"));
+        assert!(!enabled() || utils::env::var(INSTRUMENT_ENV).as_deref() == Some("1"));
     }
 }
 

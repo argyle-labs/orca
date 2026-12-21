@@ -1837,6 +1837,30 @@ mod tests {
         });
     }
 
+    fn plant_outbound_offer(conn: &rusqlite::Connection, code: &str, fp: &str) {
+        let offer_id = utils::id::new();
+        let code_hash = pdb::hash_code(code);
+        pdb::insert_pending_offer(
+            conn,
+            pdb::NewPendingOffer {
+                offer_id: &offer_id,
+                direction: "out",
+                peer_pubkey_fp: fp,
+                peer_hostname: "Joiner Box",
+                peer_addr: "192.0.2.87",
+                peer_port: 12002,
+                code_hash: &code_hash,
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: Some("inv-peer-id"),
+                mesh_id: Some("mesh-z"),
+                ttl_secs: 3600,
+                code_plain: None,
+                candidate_addrs: &[],
+            },
+        )
+        .unwrap();
+    }
+
     #[test]
     #[serial_test::serial(env)]
     fn handle_join_confirm_signs_csrs_pins_peer_and_consumes_offer() {
@@ -1862,27 +1886,7 @@ mod tests {
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let conn = db::open_default().unwrap();
                 // Plant the matching outbound offer the joiner is confirming.
-                let offer_id = utils::id::new();
-                let code_hash = pdb::hash_code(code);
-                pdb::insert_pending_offer(
-                    &conn,
-                    pdb::NewPendingOffer {
-                        offer_id: &offer_id,
-                        direction: "out",
-                        peer_pubkey_fp: &fp,
-                        peer_hostname: "Joiner Box",
-                        peer_addr: "192.0.2.87",
-                        peer_port: 12002,
-                        code_hash: &code_hash,
-                        mesh_ca_cert_pem: None,
-                        inviter_peer_id: Some("inv-peer-id"),
-                        mesh_id: Some("mesh-z"),
-                        ttl_secs: 3600,
-                        code_plain: None,
-                        candidate_addrs: &[],
-                    },
-                )
-                .unwrap();
+                plant_outbound_offer(&conn, code, &fp);
 
                 let res = handle_join_confirm(&env).unwrap();
                 assert!(res.client_cert_pem.contains("BEGIN CERTIFICATE"));
@@ -1993,27 +1997,7 @@ mod tests {
                     pdb::is_peer_forgotten(&conn, JOINER_UUID).unwrap(),
                     "precondition: joiner carries an active forget-tombstone"
                 );
-                let offer_id = utils::id::new();
-                let code_hash = pdb::hash_code(code);
-                pdb::insert_pending_offer(
-                    &conn,
-                    pdb::NewPendingOffer {
-                        offer_id: &offer_id,
-                        direction: "out",
-                        peer_pubkey_fp: &fp,
-                        peer_hostname: "Joiner Box",
-                        peer_addr: "192.0.2.87",
-                        peer_port: 12002,
-                        code_hash: &code_hash,
-                        mesh_ca_cert_pem: None,
-                        inviter_peer_id: Some("inv-peer-id"),
-                        mesh_id: Some("mesh-z"),
-                        ttl_secs: 3600,
-                        code_plain: None,
-                        candidate_addrs: &[],
-                    },
-                )
-                .unwrap();
+                plant_outbound_offer(&conn, code, &fp);
 
                 handle_join_confirm(&env).unwrap();
 

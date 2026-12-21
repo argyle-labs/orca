@@ -312,30 +312,8 @@ mod tests {
 
     #[test]
     fn io_error_kind_mapping_covers_each_branch() {
-        let cases: &[(std::io::ErrorKind, ErrorKind)] = &[
-            (std::io::ErrorKind::NotFound, ErrorKind::NotFound),
-            (std::io::ErrorKind::PermissionDenied, ErrorKind::Forbidden),
-            (std::io::ErrorKind::TimedOut, ErrorKind::Timeout),
-            (
-                std::io::ErrorKind::ConnectionRefused,
-                ErrorKind::Unavailable,
-            ),
-            (std::io::ErrorKind::ConnectionReset, ErrorKind::Unavailable),
-            (
-                std::io::ErrorKind::ConnectionAborted,
-                ErrorKind::Unavailable,
-            ),
-            (std::io::ErrorKind::HostUnreachable, ErrorKind::Unavailable),
-            (
-                std::io::ErrorKind::NetworkUnreachable,
-                ErrorKind::Unavailable,
-            ),
-            (std::io::ErrorKind::InvalidInput, ErrorKind::Invalid),
-            (std::io::ErrorKind::InvalidData, ErrorKind::Invalid),
-            (std::io::ErrorKind::AlreadyExists, ErrorKind::Conflict),
-            (std::io::ErrorKind::WriteZero, ErrorKind::Internal),
-        ];
-        for (io_kind, expected) in cases {
+        let unmapped = [(std::io::ErrorKind::WriteZero, ErrorKind::Internal)];
+        for (io_kind, expected) in IO_ERROR_KINDS.iter().chain(&unmapped) {
             let io = std::io::Error::new(*io_kind, "x");
             let e: OrcaError = io.into();
             assert_eq!(e.kind, *expected, "{io_kind:?}");

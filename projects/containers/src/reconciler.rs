@@ -2360,28 +2360,27 @@ mod tests {
         assert_eq!(out.adapter_errors[0].runtime, RuntimeKind::Lxc);
     }
 
-    #[tokio::test]
-    async fn start_failure_recorded_and_other_rows_continue() {
+    fn bad_start_beside_good() -> Arc<FakeAdapter> {
+        let created = |name| {
+            mk(
+                name,
+                RestartPolicy::Always,
+                (ContainerState::Created, None),
+                vec![],
+                vec![],
+            )
+        };
         let a = Arc::new(FakeAdapter::new(
             RuntimeKind::Docker,
-            vec![
-                mk(
-                    "bad",
-                    RestartPolicy::Always,
-                    (ContainerState::Created, None),
-                    vec![],
-                    vec![],
-                ),
-                mk(
-                    "good",
-                    RestartPolicy::Always,
-                    (ContainerState::Created, None),
-                    vec![],
-                    vec![],
-                ),
-            ],
+            vec![created("bad"), created("good")],
         ));
         a.set_start_error("id-bad", AdapterError::Refused("locked".into()));
+        a
+    }
+
+    #[tokio::test]
+    async fn start_failure_recorded_and_other_rows_continue() {
+        let a = bad_start_beside_good();
         let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(out.rows.len(), 2);
         assert_eq!(out.start_errors.len(), 1);
@@ -2425,26 +2424,7 @@ mod tests {
                 self.0.emit(e).await
             }
         }
-        let a = Arc::new(FakeAdapter::new(
-            RuntimeKind::Docker,
-            vec![
-                mk(
-                    "bad",
-                    RestartPolicy::Always,
-                    (ContainerState::Created, None),
-                    vec![],
-                    vec![],
-                ),
-                mk(
-                    "good",
-                    RestartPolicy::Always,
-                    (ContainerState::Created, None),
-                    vec![],
-                    vec![],
-                ),
-            ],
-        ));
-        a.set_start_error("id-bad", AdapterError::Refused("locked".into()));
+        let a = bad_start_beside_good();
 
         let backend = Arc::new(RecordingBackend {
             captured: Mutex::new(Vec::new()),
@@ -4329,35 +4309,6 @@ mod tests {
         );
     }
 
-    /// A mesh transport that records dispatches and never answers, so a test
-    /// can prove a call LEFT this host without scripting a reply.
-    struct RoutingSpy {
-        peers: Vec<contract::PeerRef>,
-        calls: Arc<Mutex<Vec<String>>>,
-    }
-
-    #[macro_runtime::async_trait::async_trait]
-    impl contract::RemoteExec for RoutingSpy {
-        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
-            Ok(self.peers.clone())
-        }
-
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
-        async fn exec(
-            &self,
-            peer: &str,
-            tool: &str,
-            _args: serde_json::Value,
-            _origin: contract::CallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
-            self.calls
-                .lock()
-                .expect("spy calls poisoned")
-                .push(format!("{peer}:{tool}"));
-            anyhow::bail!("peer refused")
-        }
-    }
-
     #[tokio::test]
     async fn unwedging_another_systems_container_runs_at_that_system() {
         // The bug this closes: `--host` named the record, but recovery drove
@@ -4365,7 +4316,7 @@ mod tests {
         // named host — a claim about a machine we never touched.
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut ctx = test_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(RoutingSpy {
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(crate::tests::SpyMesh {
             peers: vec![
                 contract::PeerRef {
                     id: String::new(),
@@ -4379,6 +4330,7 @@ mod tests {
                 },
             ],
             calls: Arc::clone(&calls),
+            ..Default::default()
         }));
 
         let err = container_update(
@@ -4395,7 +4347,7 @@ mod tests {
 
         assert_eq!(
             *calls.lock().expect("mutex"),
-            vec!["mid-node-12:container.update".to_owned()],
+            vec![("mid-node-12".to_owned(), "container.update".to_owned())],
             "unwedge must be dispatched to the owning system"
         );
         // A failed mutation must never read as "nothing happened" — a lost

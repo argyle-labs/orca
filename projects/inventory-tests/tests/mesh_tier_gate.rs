@@ -1,5 +1,4 @@
 use backup as _;
-use contract::CallerIdentity;
 use mesh as _;
 use system as _;
 use system_lifecycle as _;
@@ -10,18 +9,9 @@ use system_storage as _;
 
 const TOOL: &str = "system.mesh.tier.update";
 
-fn ctx(role: &str, second_factor: bool) -> anyhow::Result<contract::ToolCtx> {
-    let cfg = std::sync::Arc::new(contract::config::Config::load()?);
-    let mut ctx = contract::ToolCtx::new(cfg);
-    ctx.set_caller(Some(CallerIdentity {
-        user_id: format!("u_{role}"),
-        username: role.into(),
-        role: role.into(),
-        can_mutate: false,
-    }));
-    ctx.set_second_factor(second_factor);
-    Ok(ctx)
-}
+mod support;
+
+use support::caller_ctx as ctx;
 
 #[test]
 fn tier_update_is_local_only_and_grant_delivery_is_not() {

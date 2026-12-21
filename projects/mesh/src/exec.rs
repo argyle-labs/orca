@@ -51,12 +51,10 @@ pub(crate) struct LeafKeys {
     pub(crate) server: String,
 }
 
-pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
-    let offer = db::pool::with_pooled_or_open(|conn| {
-        pdb::find_pending_offer_by_code(conn, code)?
-            .context("no pending offer matches that code (mistyped, expired, or already used?)")
-    })?;
-
+pub(crate) async fn join_offer(
+    offer: &pdb::PendingOffer,
+    code: &str,
+) -> Result<(JoinConfirmResponse, String)> {
     let pki_d = pki_dir();
     std::fs::create_dir_all(utils::pki::mesh_dir(&pki_d))?;
     let ca_pem = offer
@@ -81,7 +79,7 @@ pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
         joiner_display_name: &display_name,
     };
     let env = utils::pki::sign_envelope(&signing, &body)?;
-    let (r, dialed_addr) = confirm_join(&offer, &env).await?;
+    let (r, dialed_addr) = confirm_join(offer, &env).await?;
 
     reject_legacy_peer_cn(&r.server_cert_pem, "server")?;
     reject_legacy_peer_cn(&r.client_cert_pem, "client")?;
@@ -90,7 +88,16 @@ pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
         server: server_key_pem,
     };
     install_joined_leaves(&pki_d, &r, &keys)?;
-    record_joined_inviter(&pki_d, &offer, &r, &dialed_addr)?;
+    record_joined_inviter(&pki_d, offer, &r, &dialed_addr)?;
+    Ok((r, dialed_addr))
+}
+
+pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
+    let offer = db::pool::with_pooled_or_open(|conn| {
+        pdb::find_pending_offer_by_code(conn, code)?
+            .context("no pending offer matches that code (mistyped, expired, or already used?)")
+    })?;
+    let (r, dialed_addr) = join_offer(&offer, code).await?;
 
     Ok(MeshAcceptOutput {
         mesh_id: r.mesh_id,
@@ -177,6 +184,7 @@ fn record_joined_inviter(
                 r.inviter_peer_id
             );
         }
+        pdb::cleanup_unknown_stub_at(conn, &offer.peer_addr)?;
         pdb::delete_pending_offer(conn, &offer.offer_id)?;
         Ok(())
     })

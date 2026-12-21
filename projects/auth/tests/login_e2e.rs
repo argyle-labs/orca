@@ -9,8 +9,8 @@ use auth::auth::{
 };
 use contract::OrcaTool;
 use contract::ToolCtx;
-use contract::config::{Config, Model};
-use std::path::PathBuf;
+use contract::config::Config;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 fn env_lock() -> MutexGuard<'static, ()> {
@@ -27,19 +27,7 @@ pub struct Fixture {
 }
 
 fn make_ctx() -> ToolCtx {
-    ToolCtx::new(Arc::new(Config {
-        anthropic_api_key: None,
-        lmstudio_url: "http://localhost:1234".into(),
-        ollama_url: "http://localhost:11434".into(),
-        default_model: Model::LMStudio {
-            id: String::new(),
-            url: String::new(),
-        },
-        app_dir: PathBuf::from("/tmp"),
-        memory_root: PathBuf::from("/tmp"),
-        db_path: PathBuf::from("/tmp/test.db"),
-        ports: contract::config::Ports::default(),
-    }))
+    ToolCtx::new(Arc::new(Config::under(Path::new("/tmp"))))
 }
 
 fn fixture_home() -> anyhow::Result<Fixture> {

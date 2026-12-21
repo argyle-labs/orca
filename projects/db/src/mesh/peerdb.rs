@@ -247,18 +247,9 @@ pub fn insert_pending_offer(conn: &Connection, offer: NewPendingOffer<'_>) -> Re
     Ok(())
 }
 
-pub fn list_pending_offers(conn: &Connection, direction: &str) -> Result<Vec<PendingOffer>> {
-    let now = now_secs();
-    let mut stmt = conn.prepare(
-        "SELECT offer_id, direction, peer_pubkey_fp, peer_hostname, peer_addr, peer_port,
-                code_hash, mesh_ca_cert_pem, inviter_peer_id, mesh_id, expires_at, created_at,
-                code_plain, candidate_addrs
-         FROM mesh_pending_offers
-         WHERE direction = ? AND expires_at >= ?
-         ORDER BY created_at DESC",
-    )?;
-    let rows = stmt.query_map(params![direction, now], |r| {
-        Ok(PendingOffer {
+impl PendingOffer {
+    fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
             offer_id: r.get(0)?,
             direction: r.get(1)?,
             peer_pubkey_fp: r.get(2)?,
@@ -271,10 +262,26 @@ pub fn list_pending_offers(conn: &Connection, direction: &str) -> Result<Vec<Pen
             mesh_id: r.get(9)?,
             expires_at: r.get(10)?,
             created_at: r.get(11)?,
-            code_plain: r.get(12)?,
-            candidate_addrs: split_addrs(&r.get::<_, String>(13)?),
+            code_plain: r.get(12).unwrap_or(None),
+            candidate_addrs: r
+                .get::<_, String>(13)
+                .map(|s| split_addrs(&s))
+                .unwrap_or_default(),
         })
-    })?;
+    }
+}
+
+pub fn list_pending_offers(conn: &Connection, direction: &str) -> Result<Vec<PendingOffer>> {
+    let now = now_secs();
+    let mut stmt = conn.prepare(
+        "SELECT offer_id, direction, peer_pubkey_fp, peer_hostname, peer_addr, peer_port,
+                code_hash, mesh_ca_cert_pem, inviter_peer_id, mesh_id, expires_at, created_at,
+                code_plain, candidate_addrs
+         FROM mesh_pending_offers
+         WHERE direction = ? AND expires_at >= ?
+         ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![direction, now], PendingOffer::from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
 }
@@ -292,24 +299,7 @@ pub fn find_pending_offer_by_code_any_expiry(
              FROM mesh_pending_offers
              WHERE direction = 'in' AND code_hash = ?",
             params![code_hash],
-            |r| {
-                Ok(PendingOffer {
-                    offer_id: r.get(0)?,
-                    direction: r.get(1)?,
-                    peer_pubkey_fp: r.get(2)?,
-                    peer_hostname: r.get(3)?,
-                    peer_addr: r.get(4)?,
-                    peer_port: u16::try_from(r.get::<_, i64>(5)?).unwrap_or_default(),
-                    code_hash: r.get(6)?,
-                    mesh_ca_cert_pem: r.get(7)?,
-                    inviter_peer_id: r.get(8)?,
-                    mesh_id: r.get(9)?,
-                    expires_at: r.get(10)?,
-                    created_at: r.get(11)?,
-                    code_plain: r.get(12)?,
-                    candidate_addrs: split_addrs(&r.get::<_, String>(13)?),
-                })
-            },
+            PendingOffer::from_row,
         )
         .optional()?;
     Ok(row)
@@ -326,27 +316,7 @@ pub fn find_pending_offer_by_code(conn: &Connection, code: &str) -> Result<Optio
              FROM mesh_pending_offers
              WHERE direction = 'in' AND code_hash = ? AND expires_at >= ?",
             params![code_hash, now],
-            |r| {
-                Ok(PendingOffer {
-                    offer_id: r.get(0)?,
-                    direction: r.get(1)?,
-                    peer_pubkey_fp: r.get(2)?,
-                    peer_hostname: r.get(3)?,
-                    peer_addr: r.get(4)?,
-                    peer_port: u16::try_from(r.get::<_, i64>(5)?).unwrap_or_default(),
-                    code_hash: r.get(6)?,
-                    mesh_ca_cert_pem: r.get(7)?,
-                    inviter_peer_id: r.get(8)?,
-                    mesh_id: r.get(9)?,
-                    expires_at: r.get(10)?,
-                    created_at: r.get(11)?,
-                    code_plain: r.get(12).unwrap_or(None),
-                    candidate_addrs: r
-                        .get::<_, String>(13)
-                        .map(|s| split_addrs(&s))
-                        .unwrap_or_default(),
-                })
-            },
+            PendingOffer::from_row,
         )
         .optional()?;
     Ok(row)
@@ -372,27 +342,7 @@ pub fn find_outbound_offer_by_code_and_fp(
                AND peer_pubkey_fp = ?
                AND expires_at >= ?",
             params![code_hash, peer_pubkey_fp, now],
-            |r| {
-                Ok(PendingOffer {
-                    offer_id: r.get(0)?,
-                    direction: r.get(1)?,
-                    peer_pubkey_fp: r.get(2)?,
-                    peer_hostname: r.get(3)?,
-                    peer_addr: r.get(4)?,
-                    peer_port: u16::try_from(r.get::<_, i64>(5)?).unwrap_or_default(),
-                    code_hash: r.get(6)?,
-                    mesh_ca_cert_pem: r.get(7)?,
-                    inviter_peer_id: r.get(8)?,
-                    mesh_id: r.get(9)?,
-                    expires_at: r.get(10)?,
-                    created_at: r.get(11)?,
-                    code_plain: r.get(12).unwrap_or(None),
-                    candidate_addrs: r
-                        .get::<_, String>(13)
-                        .map(|s| split_addrs(&s))
-                        .unwrap_or_default(),
-                })
-            },
+            PendingOffer::from_row,
         )
         .optional()?;
     Ok(row)

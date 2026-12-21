@@ -1574,8 +1574,7 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     fn recording_proxy() -> (AccountProxy, CallLog) {
-        let calls: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = CallLog::default();
         let rec = Arc::clone(&calls);
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| {
             rec.lock().unwrap().push((op.to_owned(), args.clone()));

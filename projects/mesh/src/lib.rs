@@ -3931,7 +3931,12 @@ mod mesh_snapshot_tests {
         MeshMember::Joined(Box::new(make_peer(peer_id, hostname, status, local)))
     }
 
-    fn make_peer(peer_id: &str, hostname: &str, status: &str, local: bool) -> MeshPeerDto {
+    pub(super) fn make_peer(
+        peer_id: &str,
+        hostname: &str,
+        status: &str,
+        local: bool,
+    ) -> MeshPeerDto {
         MeshPeerDto {
             peer_id: peer_id.into(),
             hostname: hostname.into(),
@@ -4569,32 +4574,7 @@ mod added_coverage {
     // ── helpers (independent from the other test modules) ────────────────────
 
     fn peer(peer_id: &str, hostname: &str, status: &str, local: bool) -> MeshPeerDto {
-        MeshPeerDto {
-            peer_id: peer_id.into(),
-            hostname: hostname.into(),
-            addr: "10.0.0.1".into(),
-            port: 7777,
-            last_seen_at: 0,
-            trust_wire: None,
-            status: status.into(),
-            routes: Routes::new(),
-            local,
-            reachable: None,
-            latency_ms: None,
-            probe_error: None,
-            version: None,
-            target: None,
-            frontend: None,
-            mode: None,
-            channel: None,
-            pinned_to: None,
-            update_latest: None,
-            update_available: None,
-            update_checked_secs: None,
-            asleep: false,
-            system: None,
-            pubkey_fp: None,
-        }
+        mesh_snapshot_tests::make_peer(peer_id, hostname, status, local)
     }
 
     fn stale_row(id: &str, last_seen_at: Option<i64>) -> MeshStaleRow {

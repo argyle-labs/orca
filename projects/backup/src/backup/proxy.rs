@@ -429,25 +429,13 @@ mod tests {
     )]
 
     use super::*;
-    use contract::config::{Config, Model, Ports};
+    use contract::config::Config;
     use std::collections::HashMap;
-    use std::path::PathBuf;
+    use std::path::Path;
     use std::sync::Mutex;
 
     fn ctx() -> ToolCtx {
-        ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/test.db"),
-            ports: Ports::default(),
-        }))
+        ToolCtx::new(Arc::new(Config::under(Path::new("/tmp"))))
     }
 
     /// A fake invoke thunk recording ops and returning canned JSON per op.
