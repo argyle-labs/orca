@@ -31,7 +31,8 @@ impl From<db::host_addressing::HostAddressingRow> for HostChannel {
 
 /// Best-effort OS hostname read. Used by `system.detail` to fill
 /// `display_name` when no `display_name` channel has been set.
-pub(crate) fn os_hostname() -> String {
+#[must_use]
+pub fn os_hostname() -> String {
     std::process::Command::new("hostname")
         .output()
         .ok()
@@ -54,6 +55,63 @@ pub trait ProvideHostRefresh {
 
 pub fn register_host_refresh(ctx: &mut contract::ToolCtx, p: &impl ProvideHostRefresh) {
     ctx.register_service(p.host_refresh());
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LocalSummaryWarmer(
+    pub for<'a> fn(&'a contract::ToolCtx) -> contract::BoxFuture<'a, anyhow::Result<()>>,
+);
+
+inventory::collect!(LocalSummaryWarmer);
+
+pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
+    for warmer in inventory::iter::<LocalSummaryWarmer> {
+        (warmer.0)(ctx).await?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Disk pressure tone: `ok` below warn, `warn` at or above warn, `critical` at or above crit."
+)]
+pub enum DiskTone {
+    Ok,
+    Warn,
+    Critical,
+}
+
+#[derive::camel_aliases]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[schemars(description = "The fullest volume on a system.")]
+pub struct DiskPressure {
+    #[schemars(description = "Mount point of the fullest volume.")]
+    pub path: String,
+    pub used_pct: u8,
+    pub tone: DiskTone,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReportedHealth {
+    pub disk: Option<DiskPressure>,
+    pub alerts: u32,
+    pub running: bool,
+    pub uptime_seconds: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LocalHealthSource(pub fn() -> contract::BoxFuture<'static, Option<ReportedHealth>>);
+
+inventory::collect!(LocalHealthSource);
+
+pub async fn local_health() -> Option<ReportedHealth> {
+    for source in inventory::iter::<LocalHealthSource> {
+        if let Some(health) = (source.0)().await {
+            return Some(health);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

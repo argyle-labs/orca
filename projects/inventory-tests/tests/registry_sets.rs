@@ -2,12 +2,19 @@ use std::collections::HashSet;
 
 use agents as _;
 use auth as _;
+use backup as _;
 use files as _;
+use mesh as _;
 use model as _;
 use notifications as _;
 use orca_inventory as _;
 use plugins as _;
 use system as _;
+use system_lifecycle as _;
+use system_ops as _;
+use system_plugins as _;
+use system_services as _;
+use system_storage as _;
 
 fn all_names() -> HashSet<&'static str> {
     let names: HashSet<&'static str> = dispatch::names().into_iter().collect();

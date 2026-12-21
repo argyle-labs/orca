@@ -11,7 +11,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub(crate) fn parse(s: &str) -> anyhow::Result<Self> {
+    pub fn parse(s: &str) -> anyhow::Result<Self> {
         let s = s.trim();
         if s == "fleet" {
             return Ok(Self::Fleet);
@@ -23,7 +23,8 @@ impl Scope {
         }
     }
 
-    pub(crate) fn token(&self) -> String {
+    #[must_use]
+    pub fn token(&self) -> String {
         match self {
             Self::Fleet => "fleet".to_owned(),
             Self::Class(c) => format!("class:{c}"),
@@ -32,10 +33,7 @@ impl Scope {
     }
 }
 
-/// Only rows this member wrote through the admin-gated upsert count: replicas carry a
-/// sender-asserted `updated_by` that cannot be verified here. `member:<id>` must be
-/// owned by `<id>`; `fleet`/`class:*` must name an admin writer.
-pub(crate) fn trusted_by_name(
+pub fn trusted_by_name(
     rows: Vec<db::config_store::ConfigRow>,
     local: &str,
     is_admin: impl Fn(&str) -> bool,
@@ -68,7 +66,7 @@ pub(crate) fn trusted_by_name(
     )
 }
 
-pub(crate) fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> bool {
+pub fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> bool {
     updated_by == LOCAL_WRITER
         || identities::users::find_by_id(conn, updated_by)
             .ok()
@@ -76,22 +74,26 @@ pub(crate) fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> 
             .is_some_and(|u| dispatch::tool_roles::satisfies(&u.role, "admin"))
 }
 
-pub(crate) fn member_classes(orca_home: Option<&Path>) -> Vec<String> {
-    let mut classes = Vec::new();
-    if crate::ci_runner::is_installed(orca_home) {
-        classes.push(crate::storage_quota::CI_RUNNER_CLASS.to_owned());
-    }
-    if crate::power::grants::this_is_a_workstation() {
-        classes.push(crate::power::grants::WORKSTATION_CLASS.to_owned());
-    }
+#[derive(Clone, Copy, Debug)]
+pub struct MemberClassProbe(pub fn(Option<&Path>) -> Option<&'static str>);
+
+inventory::collect!(MemberClassProbe);
+
+pub fn member_classes(orca_home: Option<&Path>) -> Vec<String> {
+    let mut classes: Vec<String> = inventory::iter::<MemberClassProbe>
+        .into_iter()
+        .filter_map(|probe| (probe.0)(orca_home))
+        .map(str::to_owned)
+        .collect();
+    classes.sort_unstable();
     classes
 }
 
-pub(crate) const LOCAL_WRITER: &str = "cli";
+pub const LOCAL_WRITER: &str = "cli";
 
 /// Rows are read only by the member that wrote them until #1249 replicates
 /// them, so another member's layer would be stored and never applied.
-pub(crate) fn scope_write_check(scope: &Scope, local: &str) -> anyhow::Result<Option<String>> {
+pub fn scope_write_check(scope: &Scope, local: &str) -> anyhow::Result<Option<String>> {
     match scope {
         Scope::Member(id) if id != local => {
             anyhow::bail!("scope `member:{id}` must name this member (`member:{local}`)")

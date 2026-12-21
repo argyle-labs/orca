@@ -18,7 +18,7 @@ use dev::mode as dev_mode;
 use orca::mcp;
 use orca::serve;
 use orca::serve::openapi::orca_spec_json;
-use system::hook::{self as hook_cmd, HookAction};
+use system_lifecycle::hook::{self as hook_cmd, HookAction};
 
 #[derive(Parser)]
 #[command(
@@ -495,7 +495,7 @@ async fn run() -> Result<()> {
     }
 
     match cli.command {
-        Some(Command::Logs { path, tail_bytes }) => system::logs_tui::run(path, tail_bytes),
+        Some(Command::Logs { path, tail_bytes }) => system_ops::logs_tui::run(path, tail_bytes),
         Some(Command::McpServe) => {
             serve::install_panic_hook();
             mcp::serve(&config).await
@@ -518,7 +518,7 @@ async fn run() -> Result<()> {
         }
         Some(Command::Mesh { action }) => match action {
             MeshAction::Init => {
-                let pki = system::mesh::pki_dir();
+                let pki = mesh::pki_dir();
                 // CN = stable machine_id (display hostname is held separately).
                 let host = system::host_identity::machine_id().to_owned();
                 utils::pki::init_mesh_ca(&pki, &host)?;
@@ -545,19 +545,19 @@ async fn run() -> Result<()> {
                 );
                 Ok(())
             }
-            MeshAction::Discover => system::mesh::cli::cmd_mesh_discover(),
-            MeshAction::Pending => system::mesh::cli::cmd_mesh_pending(),
-            MeshAction::Accept { code } => system::mesh::cli::cmd_mesh_accept(&code).await,
+            MeshAction::Discover => mesh::cli::cmd_mesh_discover(),
+            MeshAction::Pending => mesh::cli::cmd_mesh_pending(),
+            MeshAction::Accept { code } => mesh::cli::cmd_mesh_accept(&code).await,
             MeshAction::Connect { addr, token } => {
-                let token = system::mesh::cli::resolve_join_token(token.as_deref())?;
-                system::mesh::cli::cmd_mesh_connect(&addr, &token).await
+                let token = mesh::cli::resolve_join_token(token.as_deref())?;
+                mesh::cli::cmd_mesh_connect(&addr, &token).await
             }
             MeshAction::Join { addr, token } => {
-                let token = system::mesh::cli::resolve_join_token(token.as_deref())?;
-                system::mesh::cli::cmd_mesh_join(&addr, &token).await
+                let token = mesh::cli::resolve_join_token(token.as_deref())?;
+                mesh::cli::cmd_mesh_join(&addr, &token).await
             }
             MeshAction::Token => {
-                let out = system::mesh::exec::issue_join_token()?;
+                let out = mesh::exec::issue_join_token()?;
                 println!("{}", out.token);
                 eprintln!(
                     "  single-use; expires at {} — on the joiner run `orca mesh join <this-host> --token -` and paste it",
@@ -565,17 +565,17 @@ async fn run() -> Result<()> {
                 );
                 Ok(())
             }
-            MeshAction::Offer { addr } => system::mesh::cli::cmd_mesh_offer(&addr).await,
-            MeshAction::Pair { addr } => system::mesh::cli::cmd_mesh_pair(&addr).await,
-            MeshAction::List => system::mesh::cli::cmd_mesh_list(),
-            MeshAction::CertStatus => system::mesh::cli::cmd_mesh_cert_status(),
+            MeshAction::Offer { addr } => mesh::cli::cmd_mesh_offer(&addr).await,
+            MeshAction::Pair { addr } => mesh::cli::cmd_mesh_pair(&addr).await,
+            MeshAction::List => mesh::cli::cmd_mesh_list(),
+            MeshAction::CertStatus => mesh::cli::cmd_mesh_cert_status(),
             MeshAction::CaRotate { overlap_days } => {
-                system::mesh::cli::cmd_mesh_ca_rotate(overlap_days).await
+                mesh::cli::cmd_mesh_ca_rotate(overlap_days).await
             }
             MeshAction::Leave {
                 wipe_secrets,
                 wipe_all,
-            } => system::mesh::cli::cmd_mesh_leave(wipe_secrets, wipe_all).await,
+            } => mesh::cli::cmd_mesh_leave(wipe_secrets, wipe_all).await,
         },
         Some(Command::Openapi { action }) => match action {
             OpenapiAction::Emit { plugin_manifests } => {
@@ -1046,7 +1046,7 @@ async fn cmd_admin(action: AdminAction) -> Result<()> {
         AdminAction::LxcPush => cmd_admin_lxc_push().await,
         AdminAction::LxcDevPassthrough => cmd_admin_lxc_dev_passthrough().await,
         AdminAction::CronApply => cmd_admin_cron_apply().await,
-        AdminAction::UnitMigrate => system::daemon::admin_unit_migrate(),
+        AdminAction::UnitMigrate => system_lifecycle::daemon::admin_unit_migrate(),
         AdminAction::PluginApply => cmd_admin_plugin_apply().await,
         AdminAction::PluginTrust { name, unsigned } => cmd_admin_plugin_trust(&name, unsigned),
         AdminAction::PluginTrustSigned => cmd_admin_plugin_trust_signed(),
@@ -1144,9 +1144,9 @@ async fn cmd_admin_storage_apply() -> Result<()> {
     std::io::stdin()
         .read_to_string(&mut buf)
         .context("read PrivilegedOp from stdin")?;
-    let op: system::autofs::PrivilegedOp =
+    let op: system_storage::autofs::PrivilegedOp =
         serde_json::from_str(&buf).context("parse PrivilegedOp JSON")?;
-    let result = system::autofs::execute_privileged(op).await;
+    let result = system_storage::autofs::execute_privileged(op).await;
     println!(
         "{}",
         serde_json::to_string(&result).context("serialize PrivilegedResult")?
@@ -1165,9 +1165,9 @@ async fn cmd_admin_lxc_exec() -> Result<()> {
     std::io::stdin()
         .read_to_string(&mut buf)
         .context("read LxcExecOp from stdin")?;
-    let op: system::lxc_exec::LxcExecOp =
+    let op: system_lifecycle::lxc_exec::LxcExecOp =
         serde_json::from_str(&buf).context("parse LxcExecOp JSON")?;
-    let result = system::lxc_exec::execute_privileged_lxc(op).await;
+    let result = system_lifecycle::lxc_exec::execute_privileged_lxc(op).await;
     println!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcExecResult")?
@@ -1187,9 +1187,9 @@ async fn cmd_admin_lxc_push() -> Result<()> {
     std::io::stdin()
         .read_to_string(&mut buf)
         .context("read LxcPushOp from stdin")?;
-    let op: system::lxc_exec::LxcPushOp =
+    let op: system_lifecycle::lxc_exec::LxcPushOp =
         serde_json::from_str(&buf).context("parse LxcPushOp JSON")?;
-    let result = system::lxc_exec::execute_privileged_lxc_push(op).await;
+    let result = system_lifecycle::lxc_exec::execute_privileged_lxc_push(op).await;
     println!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcPushResult")?
@@ -1209,9 +1209,9 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
     std::io::stdin()
         .read_to_string(&mut buf)
         .context("read LxcDevPassthroughOp from stdin")?;
-    let op: system::lxc_dev::LxcDevPassthroughOp =
+    let op: system_lifecycle::lxc_dev::LxcDevPassthroughOp =
         serde_json::from_str(&buf).context("parse LxcDevPassthroughOp JSON")?;
-    let result = system::lxc_dev::execute_privileged_dev_passthrough(op).await;
+    let result = system_lifecycle::lxc_dev::execute_privileged_dev_passthrough(op).await;
     println!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcDevPassthroughResult")?
@@ -1226,7 +1226,7 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
 /// target user, outcome); crontab text never is.
 async fn cmd_admin_cron_apply() -> Result<()> {
     use std::io::Read;
-    use system::cron::{CRON_OP_MAX_BYTES, CronOp, CronOpResult};
+    use system_lifecycle::cron::{CRON_OP_MAX_BYTES, CronOp, CronOpResult};
     let caller_uid = std::env::var("SUDO_UID").unwrap_or_else(|_| "direct".into());
     let mut buf = String::new();
     std::io::stdin()
@@ -1243,7 +1243,11 @@ async fn cmd_admin_cron_apply() -> Result<()> {
         match serde_json::from_str::<CronOp>(&buf) {
             Ok(op) => {
                 let (name, user) = (op.name().to_owned(), op.user().to_owned());
-                (name, user, system::cron::execute_privileged_cron(op).await)
+                (
+                    name,
+                    user,
+                    system_lifecycle::cron::execute_privileged_cron(op).await,
+                )
             }
             Err(e) => (
                 "?".to_owned(),
@@ -1276,7 +1280,7 @@ async fn cmd_admin_cron_apply() -> Result<()> {
 /// payload never is.
 async fn cmd_admin_plugin_apply() -> Result<()> {
     use std::io::{Read, Write};
-    use system::plugin_apply::{self, SeamReply};
+    use system_plugins::plugin_apply::{self, SeamReply};
     let caller_uid = std::env::var("SUDO_UID").unwrap_or_else(|_| "direct".into());
     let mut buf = String::new();
     let run = async {
@@ -1336,12 +1340,12 @@ fn cmd_admin_plugin_trust_signed() -> Result<()> {
         .read_to_string(&mut name)
         .context("read plugin name from stdin")?;
     let name = name.trim();
-    system::plugin_apply::validate_plugin_name(name)?;
+    system_plugins::plugin_apply::validate_plugin_name(name)?;
     cmd_admin_plugin_trust(name, false)
 }
 
 fn cmd_admin_plugin_trust(name: &str, unsigned: bool) -> Result<()> {
-    use system::plugin_apply::{self, Signing};
+    use system_plugins::plugin_apply::{self, Signing};
     anyhow::ensure!(
         plugin_apply::is_root(),
         "plugin-trust must run as root (sudo orca admin plugin-trust {name})"
@@ -1352,7 +1356,7 @@ fn cmd_admin_plugin_trust(name: &str, unsigned: bool) -> Result<()> {
         tracing::warn!(plugin = %name, "plugin-trust --unsigned: recording without a signature check");
         Signing::Unsigned
     } else {
-        Signing::Required(system::plugin_sig::trusted_keys())
+        Signing::Required(system_plugins::plugin_sig::trusted_keys())
     };
     let trusted = plugin_apply::trust(
         &home,

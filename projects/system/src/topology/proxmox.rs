@@ -21,7 +21,7 @@
 
 use contract::TopologyClaim;
 
-pub async fn collect_all() -> anyhow::Result<Vec<TopologyClaim>> {
+pub(super) async fn collect_all() -> anyhow::Result<Vec<TopologyClaim>> {
     if !std::path::Path::new("/etc/pve").is_dir() {
         return Ok(Vec::new());
     }
@@ -111,7 +111,7 @@ fn parse_conf(id: &str, kind: &str, content: &str) -> Option<TopologyClaim> {
             .strip_prefix("name:")
             .or_else(|| line.strip_prefix("hostname:"))
         {
-            name = rest.trim().to_string();
+            rest.trim().clone_into(&mut name);
         } else if line.starts_with("net")
             && line.contains(':')
             && let Some(mac) = extract_mac(line)

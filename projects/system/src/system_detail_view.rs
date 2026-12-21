@@ -162,7 +162,7 @@ pub(crate) fn build_view(
     }
 }
 
-fn empty_series() -> ChartSeries {
+const fn empty_series() -> ChartSeries {
     ChartSeries {
         points: Vec::new(),
         gaps: Vec::new(),
@@ -190,11 +190,8 @@ fn series_from_pairs(
     let w = width as f32;
     let h = height as f32;
 
-    let earliest = history.first().map(|p| p.ts).unwrap_or(pairs[0].0);
-    let latest = history
-        .last()
-        .map(|p| p.ts)
-        .unwrap_or(pairs[pairs.len() - 1].0);
+    let earliest = history.first().map_or(pairs[0].0, |p| p.ts);
+    let latest = history.last().map_or(pairs[pairs.len() - 1].0, |p| p.ts);
     let span = (latest - earliest).max(1) as f32;
 
     let mut vmax: f32 = vmax_floor;
@@ -213,7 +210,7 @@ fn series_from_pairs(
                 ((*ts - earliest) as f32 / span) * w
             };
             let clamped = v.clamp(0.0, vmax);
-            let y = h - (clamped / vmax) * h;
+            let y = (clamped / vmax).mul_add(-h, h);
             ChartPoint { x, y }
         })
         .collect();

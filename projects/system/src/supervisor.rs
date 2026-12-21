@@ -41,6 +41,7 @@ pub struct BrokenService {
 /// Detect the service manager. Ordered most-specific first: Unraid is
 /// Slackware+rc and would otherwise read as `Unknown`, and a systemd host can
 /// carry a stray `/sbin/openrc` without using it.
+#[must_use]
 pub fn detect_init() -> Init {
     if cfg!(target_os = "macos") {
         return Init::Launchd;
@@ -112,6 +113,7 @@ pub fn parse_systemd_failed(out: &str) -> Vec<BrokenService> {
 /// mostly on-demand Apple agents whose non-zero exits are normal, so this
 /// reports only labels the caller vouches for; a blanket scan would be noise
 /// presented as findings.
+#[must_use]
 pub fn parse_launchd_failed(out: &str, label_prefixes: &[&str]) -> Vec<BrokenService> {
     out.lines()
         .skip_while(|l| l.starts_with("PID"))
@@ -143,8 +145,9 @@ pub fn parse_launchd_failed(out: &str, label_prefixes: &[&str]) -> Vec<BrokenSer
 /// because OpenRC's recorded state outlived the process. It must be `zap`ped to
 /// stopped first. That cost a real debugging session; encoding it here means it
 /// costs nobody another one.
+#[must_use]
 pub fn restart_plan(init: Init, name: &str) -> Vec<Vec<String>> {
-    let argv = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let argv = |parts: &[&str]| parts.iter().map(ToString::to_string).collect::<Vec<_>>();
     match init {
         Init::Openrc => vec![
             argv(&["rc-service", name, "zap"]),
@@ -243,7 +246,7 @@ pub struct ServiceRestartOutput {
 async fn service_restart(
     args: ServiceRestartArgs,
     _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ServiceRestartOutput> {
+) -> Result<ServiceRestartOutput> {
     let name = args.name.trim();
     if name.is_empty() {
         anyhow::bail!("service name is required");

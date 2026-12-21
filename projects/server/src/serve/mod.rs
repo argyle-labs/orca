@@ -249,7 +249,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
     // cargo-watch instances that pre-date the env-var convention.
     let dev_spawn = std::env::var("ORCA_DEV_PARENT_PID").is_ok() || spawned_by_cargo_watch();
     if !dev_spawn {
-        tokio::task::spawn_blocking(system::daemon::migrate_legacy_unit_on_startup);
+        tokio::task::spawn_blocking(system_lifecycle::daemon::migrate_legacy_unit_on_startup);
     }
 
     if dev_spawn {
@@ -896,33 +896,33 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Register the core-owned backup providers (e.g. `host`) so `backup.*` and
     // the per-domain verbs have something to drive. Plugin providers register
     // themselves as they load, mirroring service-backend registration.
-    system::backup::register_builtin_providers();
+    backup::backup::register_builtin_providers();
     // Core-owned diagnostics provider that surfaces write-denied (server-side
     // permission-drift) shares through `diagnostics.diagnose`. Native, not a
     // plugin: it reads the daemon's own placement/share tables.
-    system::storage_permissions::register();
+    system_storage::storage_permissions::register();
     // Core-owned diagnostics provider that reports config-parse failures found in
     // orca's own logs — a service running on fallback defaults instead of the
     // config it was given. No capability gate: it only reads `~/.orca/logs`.
-    system::config_parse_diagnostics::register();
+    system_ops::config_parse_diagnostics::register();
     // Core-owned capacity provider: reports filesystems trending toward full by
     // fitting the history ring, so "85% and climbing" is distinguishable from
     // "85% for two years". Reads the metrics series only.
-    system::capacity_diagnostics::register();
+    system_ops::capacity_diagnostics::register();
     // Core-owned mount-risk provider: reports provisioned mounts shaped to cause
     // an outage — notably an uncapped writable bind mount backed by the host's
     // own root filesystem, which measures zero bytes at rest and so is invisible
     // to every level check. Gated on the `proxmox` capability; a host with no
     // `pct` registers nothing rather than reporting an empty audit.
-    system::mount_diagnostics::register();
+    system_storage::mount_diagnostics::register();
     // Core-owned DNS-resolver provider: reports hosts whose resolv.conf has
     // drifted from the internal nameserver/search-domain convention, which
     // capability gate: it only reads /etc/resolv.conf.
-    system::dns_diagnostics::register();
+    system_ops::dns_diagnostics::register();
     // Default POSIX permissions provider so the share-permission introspection
     // capability works before any filesystem plugin loads; plugins may register
     // richer providers for their filesystem.
-    system::share_permissions::register_builtin();
+    system_storage::share_permissions::register_builtin();
     // Core-owned in-tree SMTP/email notification backend. Best-effort: registers
     // only when notify.smtp.{host,from,recipients} are configured, otherwise a
     // no-op. Never fails startup.
@@ -938,12 +938,12 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // allowlisted in-guest diagnostics through the scoped `orca admin lxc-exec`
     // seam. Native, not a plugin: it reuses the daemon's own privileged bridge.
     // Registered after the probe above — it self-gates on the proxmox capability.
-    system::guest_exec_provider::register_builtin_providers();
+    system_lifecycle::guest_exec_provider::register_builtin_providers();
     // Scan the persistent plugin install dir and spawn every installed plugin
     // executable. Each plugin handshakes independently; a failed one is logged
     // and skipped, never fatal. It runs inline before serving begins — loaded
     // plugin tools are then routable the moment the listener binds.
-    let (loaded, failed) = system::plugin_manager::scan_and_load();
+    let (loaded, failed) = system_plugins::plugin_manager::scan_and_load();
     if !loaded.is_empty() || !failed.is_empty() {
         tracing::info!(
             loaded = ?loaded,
@@ -962,7 +962,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Install the cdylib-plugin fallback into `dispatch` so loaded plugin tools
     // share the one REST/MCP/CLI dispatch entrypoint without dispatch having to
     // depend on plugin-loader (which would be a cycle). The host owns the wiring.
-    system::action_items::install_sink();
+    system_ops::action_items::install_sink();
     dispatch::set_dynamic_dispatch(
         Box::new(plugin_loader::invoke_plugin),
         Box::new(plugin_loader::loaded_tool_defs),
@@ -975,17 +975,17 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // retention-capped (host_status_sweep). Peer telemetry is NOT synced or
     // polled — consumers fetch it on demand via `system::mesh::peer_info` (see the
     // removed sync puller / fleet replicator / detail+update probes).
-    system::mesh::host_status_writer::spawn_local_writer();
-    system::mesh::host_status_sweep::spawn();
-    match system::mesh::power_state::restore() {
+    mesh::host_status_writer::spawn_local_writer();
+    mesh::host_status_sweep::spawn();
+    match mesh::power_state::restore() {
         Ok(n) if n > 0 => tracing::info!("[mesh] {n} system(s) still asleep; not contacting them"),
         Ok(_) => {}
         Err(e) => tracing::warn!("[mesh] restore asleep systems: {e:#}"),
     }
-    system::mesh::power_state::spawn_expiry();
-    system::maintenance::spawn_periodic();
-    system::storage_quota::spawn_periodic();
-    system::power::idle::spawn();
+    mesh::power_state::spawn_expiry();
+    system_lifecycle::maintenance::spawn_periodic();
+    system_storage::storage_quota::spawn_periodic();
+    mesh::power::idle::spawn();
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
     spawn_mesh_runtime(pki_dir).await;
     spawn_scheduler_runtime();
@@ -995,8 +995,8 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = system::update_state::clear_version_pin() {
         tracing::debug!("clear stale version pin: {e}");
     }
-    tokio::spawn(system::commands::startup_update_check());
-    if let Some(src) = system::dev::read_dev_source() {
+    tokio::spawn(system_lifecycle::commands::startup_update_check());
+    if let Some(src) = system_lifecycle::dev::read_dev_source() {
         tokio::spawn(dev_source_auto_poll(src));
     }
 }
@@ -1009,10 +1009,10 @@ async fn dev_source_auto_poll(src: String) {
     interval.tick().await; // skip immediate tick
     loop {
         interval.tick().await;
-        match system::dev::check_for_update_dev(&src).await {
+        match system_lifecycle::dev::check_for_update_dev(&src).await {
             Ok(Some(_)) => {
                 tracing::info!("[dev] new build detected — applying and restarting");
-                if let Err(e) = system::dev::apply_update_dev(&src).await {
+                if let Err(e) = system_lifecycle::dev::apply_update_dev(&src).await {
                     tracing::warn!("[dev] apply failed: {e}");
                 } else {
                     std::process::exit(0);
@@ -1032,11 +1032,11 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
     // MIGRATING it in place from the existing CA when it has drifted (e.g. an
     // older CN convention) rather than wiping pairing. Membership + peer trust
     // are preserved on any CA-holding host; see `reconcile_mesh_leaf_identity`.
-    if let Err(e) = system::mesh::reset_if_stale_mesh_identity(pki_dir) {
+    if let Err(e) = mesh::reset_if_stale_mesh_identity(pki_dir) {
         tracing::warn!("[mesh] mesh leaf reconcile failed: {e:#}");
     }
 
-    match system::mesh::mdns::build_advertisement(pki_dir.to_path_buf(), db::ports::mesh_port()) {
+    match mesh::mdns::build_advertisement(pki_dir.to_path_buf(), db::ports::mesh_port()) {
         Ok(ad) => {
             // Self-heal stale-self identity rows: a mesh_discovery row whose
             // hostname matches ours but whose pubkey_fp differs is a previous
@@ -1066,12 +1066,11 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
             if dev::mode::is_dev_overlay_instance() {
                 info!("[mesh] dev overlay instance: mDNS disabled (no discovery)");
             } else {
-                match system::mesh::mdns::Mdns::start(ad) {
+                match mesh::mdns::Mdns::start(ad) {
                     Ok(handle) => {
                         info!("[mesh] mDNS responder + discoverer up");
-                        static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<
-                            system::mesh::mdns::Mdns,
-                        > = std::sync::OnceLock::new();
+                        static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> =
+                            std::sync::OnceLock::new();
                         if MDNS_HANDLE_KEPT_ALIVE.set(handle).is_err() {
                             tracing::warn!("[mesh] mDNS handle already parked");
                         }
@@ -1083,12 +1082,12 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
         Err(e) => tracing::warn!("[mesh] cannot build mDNS advertisement: {e:#}"),
     }
 
-    drop(system::mesh::scheduler::spawn());
+    drop(mesh::scheduler::spawn());
     info!("[mesh] scheduler armed");
 
     // Background liveness refresher: keeps the mesh roster's reachability/version
     // warm off the read path so `system.list` never dials inline (the 3+s regression).
-    drop(system::mesh::exec::spawn_liveness_refresher());
+    drop(mesh::exec::spawn_liveness_refresher());
     info!("[mesh] liveness refresher armed");
 
     // Mesh TCP+mTLS accept loop on `db::ports::mesh_port()` (default 12002).
@@ -1101,7 +1100,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
     // `MESH_SERVER_SAN` until the mesh server cert lands on disk — so
     // paired-peer handshakes are correctly refused on unpaired hosts
     // without blocking the bootstrap path.
-    match system::mesh::mesh_listener::spawn(pki_dir).await {
+    match mesh::mesh_listener::spawn(pki_dir).await {
         Ok(handle) => {
             info!("[mesh] mesh listener up on :{}", db::ports::mesh_port());
             drop(handle);
@@ -1109,19 +1108,19 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
         Err(e) => tracing::warn!("[mesh] mesh listener spawn failed: {e:#}"),
     }
 
-    drop(system::mesh::cert_rotation::spawn());
+    drop(mesh::cert_rotation::spawn());
     info!("[mesh] cert-rotation scheduler armed (daily)");
 
-    drop(system::mesh::roster_sync::spawn());
+    drop(mesh::roster_sync::spawn());
     info!("[mesh] roster-sync armed (60s) — auto-fills mesh_peers from any paired peer");
 
     // One-shot: retire any identity this host has shed (migration/wipe) so no
     // dead id lingers as an orphan in peers' rosters. Fire-and-forget; retries
     // next boot on failure.
-    tokio::spawn(system::mesh::exec::retire_superseded_identities());
-    tokio::spawn(system::mesh::exec::purge_insecure_ca_keys());
+    tokio::spawn(mesh::exec::retire_superseded_identities());
+    tokio::spawn(mesh::exec::purge_insecure_ca_keys());
 
-    if let Err(e) = db::replicate_engine::register(system::mesh::transport::MeshTransport::new()) {
+    if let Err(e) = db::replicate_engine::register(mesh::transport::MeshTransport::new()) {
         tracing::warn!("[replicate] transport register failed: {e:#}");
     }
     drop(db::replicate_engine::spawn());
@@ -1137,7 +1136,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
             if let Err(e) = db::replicate_engine::sync_now(Some(&peer)).await {
                 tracing::warn!("[reachability] catch-up replicate sync for {peer} failed: {e:#}");
             }
-            if let Err(e) = system::mesh::roster_sync::resync().await {
+            if let Err(e) = mesh::roster_sync::resync().await {
                 tracing::warn!("[reachability] catch-up roster resync failed: {e:#}");
             }
         });
@@ -1164,7 +1163,7 @@ fn spawn_scheduler_runtime() {
     match db::startup::shared_config() {
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
-            drop(system::scheduler::spawn(ctx));
+            drop(system_lifecycle::scheduler::spawn(ctx));
             info!("[scheduler] in-process cron scheduler armed (60s tick)");
             // Retire the legacy autofs direct map on this host. Native
             // convergence below is the sole mount owner, so the
@@ -1174,7 +1173,7 @@ fn spawn_scheduler_runtime() {
             // option-drift reconcile. One-shot, self-healing for the already-
             // deployed fleet; idempotent (a master with no orca block is a no-op).
             tokio::spawn(async {
-                let out = system::autofs::retire_direct_map().await;
+                let out = system_storage::autofs::retire_direct_map().await;
                 if !out.changed.is_empty() {
                     info!(
                         "[converge] retired legacy autofs direct map (autofs restarted={})",
@@ -1194,11 +1193,11 @@ fn spawn_scheduler_runtime() {
             // reading two config sources produced option drift that never
             // self-healed. The operator-driven autofs `apply`/`recover`
             // imperatives (storage.mount.update) remain available.
-            drop(system::mount_converge::spawn());
+            drop(system_storage::mount_converge::spawn());
             info!(
                 "[converge] native-mount convergence loop armed ({}s tick, confirm×{})",
-                system::mount_converge::INTERVAL_SECS,
-                system::mount_converge::CONFIRM_TICKS
+                system_storage::mount_converge::INTERVAL_SECS,
+                system_storage::mount_converge::CONFIRM_TICKS
             );
             // Container-reconcile driver — schedules the (otherwise dormant)
             // core containers reconciler (auto-start + crashloop breaker) on a
@@ -1206,10 +1205,10 @@ fn spawn_scheduler_runtime() {
             // (`notify`) runs it READ-ONLY: it detects and proposes but never
             // restarts a container until the operator opts a host into an
             // acting policy, so this is safe to arm fleet-wide.
-            drop(system::container_reconcile::spawn());
+            drop(system_services::container_reconcile::spawn());
             info!(
                 "[containers.reconcile] container reconcile driver armed ({}s tick, policy-gated)",
-                system::container_reconcile::INTERVAL_SECS,
+                system_services::container_reconcile::INTERVAL_SECS,
             );
         }
         Err(e) => tracing::warn!("[scheduler] Config::load failed, scheduler disabled: {e}"),
@@ -1570,8 +1569,8 @@ fn dev_origins(path: &str) -> (String, String) {
 
 async fn dev_proxy_handler(req: axum::extract::Request) -> axum::response::Response {
     let (http_origin, ws_origin) = dev_origins(req.uri().path());
-    let additions = if system::csp::valid_dev_origin(&http_origin)
-        && system::csp::valid_dev_origin(&ws_origin)
+    let additions = if system_lifecycle::csp::valid_dev_origin(&http_origin)
+        && system_lifecycle::csp::valid_dev_origin(&ws_origin)
     {
         vec![
             ("script-src", http_origin.clone()),
@@ -1755,7 +1754,7 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
     use futures_util::SinkExt;
     use tokio::sync::broadcast::error::RecvError;
 
-    let mut rx = system::mesh::subscribe::subscribe_fleet_update();
+    let mut rx = mesh::subscribe::subscribe_fleet_update();
     loop {
         let event = tokio::select! {
             ev = rx.recv() => ev,
@@ -1827,7 +1826,7 @@ async fn systems_ws(mut socket: axum::extract::ws::WebSocket, ctx: contract::Too
                 _ => continue,
             },
         }
-        let frame = match system::mesh::systems_roster(&ctx).await {
+        let frame = match mesh::systems_roster(&ctx).await {
             Ok(roster) => serde_json::to_string(&roster).unwrap_or_default(),
             Err(e) => serde_json::json!({"error": format!("{e:#}")}).to_string(),
         };
@@ -1933,7 +1932,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
             // dispatch in-process instead of looping back over HTTPS with
             // the admin token (M4 in the v1 hardening punch list). Dispatch
             // walks the inventory directly — no registry to ship.
-            system::mesh::dispatcher::install(std::sync::Arc::clone(&ctx));
+            mesh::dispatcher::install(std::sync::Arc::clone(&ctx));
             api.nest("/api/v1", dispatch::axum_router(ctx))
         }
         Err(e) => {
@@ -1958,22 +1957,22 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
     };
 
     let relax = match open_router_db(&db_path) {
-        Ok(c) => system::csp::Relaxations::load(&c),
+        Ok(c) => system_lifecycle::csp::Relaxations::load(&c),
         Err(e) => {
             tracing::warn!(
                 "csp: cannot open {}: {e:#}; using strict policy",
                 db_path.display()
             );
-            system::csp::Relaxations::default()
+            system_lifecycle::csp::Relaxations::default()
         }
     };
     let csp = middleware::CspPolicies {
-        default: Arc::from(system::csp::compose(&[], &relax)),
-        docs: Arc::from(system::csp::compose(DOCS_CSP_EXTRA, &relax)),
+        default: Arc::from(system_lifecycle::csp::compose(&[], &relax)),
+        docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
         relax: Arc::new(relax),
     };
     tracing::info!(policy = %csp.default, "content-security-policy");
-    system::csp::set_enforced(&csp.default);
+    system_lifecycle::csp::set_enforced(&csp.default);
 
     api
         // Cap request bodies so a malicious or runaway client can't OOM the
@@ -2024,7 +2023,7 @@ impl model::backend::member::MemberOpener for MemberModelServers {
         endpoint: &'a model::backend::member::MemberEndpoint,
     ) -> model::backend::BoxFuture<'a, Result<model::backend::member::MemberLease>> {
         Box::pin(async move {
-            let work = system::power::wake_on_demand::open_model_server(
+            let work = mesh::power::wake_on_demand::open_model_server(
                 &endpoint.system_id,
                 endpoint.port,
                 &endpoint.path,
@@ -2768,10 +2767,10 @@ mod tests {
                 body: b"<html><script>x()</script></html>".to_vec(),
             },
         );
-        let relax = system::csp::Relaxations::default();
+        let relax = system_lifecycle::csp::Relaxations::default();
         let csp = middleware::CspPolicies {
-            default: Arc::from(system::csp::strict()),
-            docs: Arc::from(system::csp::compose(DOCS_CSP_EXTRA, &relax)),
+            default: Arc::from(system_lifecycle::csp::strict()),
+            docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
             relax: Arc::new(relax),
         };
         let router =
@@ -2794,9 +2793,12 @@ mod tests {
         let policy = policy_for(path).await;
         assert_eq!(
             policy,
-            format!("{}; script-src 'self' {declared}", system::csp::strict())
+            format!(
+                "{}; script-src 'self' {declared}",
+                system_lifecycle::csp::strict()
+            )
         );
-        assert_eq!(policy_for(plain).await, system::csp::strict());
+        assert_eq!(policy_for(plain).await, system_lifecycle::csp::strict());
     }
 
     fn hash_route(caps: &[String]) -> contract::web::WebRoute {
@@ -2901,10 +2903,10 @@ mod tests {
             });
             contract::web::register_provider(provider).expect("register");
         }
-        let relax = system::csp::Relaxations::default();
+        let relax = system_lifecycle::csp::Relaxations::default();
         let csp = middleware::CspPolicies {
-            default: Arc::from(system::csp::strict()),
-            docs: Arc::from(system::csp::compose(DOCS_CSP_EXTRA, &relax)),
+            default: Arc::from(system_lifecycle::csp::strict()),
+            docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
             relax: Arc::new(relax),
         };
         let router =
@@ -2926,10 +2928,13 @@ mod tests {
         };
         assert_eq!(
             policy_for(html).await,
-            format!("{}; script-src 'self' {declared}", system::csp::strict())
+            format!(
+                "{}; script-src 'self' {declared}",
+                system_lifecycle::csp::strict()
+            )
         );
-        assert_eq!(policy_for(css).await, system::csp::strict());
-        assert_eq!(policy_for(no_ct).await, system::csp::strict());
+        assert_eq!(policy_for(css).await, system_lifecycle::csp::strict());
+        assert_eq!(policy_for(no_ct).await, system_lifecycle::csp::strict());
     }
 
     #[tokio::test]

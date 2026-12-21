@@ -75,6 +75,7 @@ pub fn hostname() -> &'static str {
 
 /// Alias of [`hostname`] using the slice-7 vocabulary (`display_hostname`
 /// distinguishes the human label from the `machine_id` identity key).
+#[must_use]
 pub fn display_hostname() -> &'static str {
     hostname()
 }
@@ -115,6 +116,7 @@ pub fn try_machine_id() -> Option<&'static str> {
 /// Retained for its existing call sites, but no longer a separate safe path:
 /// `hostname()` is now self-healing, so this just delegates. Prefer
 /// `hostname()` in new code.
+#[must_use]
 pub fn cli_hostname_or_fallback() -> String {
     hostname().to_owned()
 }
@@ -209,7 +211,7 @@ pub fn superseded_machine_ids() -> Vec<String> {
     let Some(dir) = APP_DIR.get() else {
         return Vec::new();
     };
-    let current = MACHINE_ID.get().map(String::as_str).unwrap_or("");
+    let current = MACHINE_ID.get().map_or("", String::as_str);
     let retired: std::collections::HashSet<String> =
         read_id_lines(&retired_path(dir)).into_iter().collect();
 
@@ -471,9 +473,10 @@ impl crate::host::HostRefreshHook for ServerHostRefreshHook {
 /// Spawn a background task that calls [`refresh_and_persist`] at daemon
 /// startup and every 5 minutes thereafter. Errors are logged at `debug`
 /// (transient autodetect failures aren't actionable for the operator).
+#[must_use]
 pub fn spawn_refresh_task() -> tokio::task::JoinHandle<()> {
     use std::time::Duration;
-    const TICK_INTERVAL: Duration = Duration::from_secs(5 * 60);
+    const TICK_INTERVAL: Duration = Duration::from_mins(5);
     crate::periodic::spawn(
         crate::periodic::PeriodicSpec {
             name: "host.identity.refresh.run",

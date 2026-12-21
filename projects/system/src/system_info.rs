@@ -43,7 +43,7 @@ const DEFAULT_RSS_CEILING_MB: u64 = 1024;
 
 /// Re-warn cadence while RSS remains above the ceiling. The first crossing is
 /// edge-triggered (immediate); subsequent warns are throttled to this interval.
-const RSS_WARN_INTERVAL: Duration = Duration::from_secs(300);
+const RSS_WARN_INTERVAL: Duration = Duration::from_mins(5);
 
 /// Edge state for the RSS-ceiling warning: `true` while RSS is above the
 /// ceiling. Flips false (with one INFO) when it drops back below, so the next
@@ -63,7 +63,7 @@ fn rss_ceiling_mb() -> Option<u64> {
 /// Pure predicate: does the report's `process_rss_mb` exceed `limit`? Returns
 /// `false` when RSS is unknown (no false alarm on a missing reading) — only a
 /// concrete reading strictly above the limit trips it.
-fn rss_exceeds(report: &SystemInfoReport, limit: u64) -> bool {
+const fn rss_exceeds(report: &SystemInfoReport, limit: u64) -> bool {
     matches!(report.process_rss_mb, Some(rss) if rss > limit)
 }
 
@@ -117,6 +117,7 @@ fn cache() -> &'static Mutex<Option<Arc<SystemInfoReport>>> {
 }
 
 /// Most-recent snapshot. `None` only before the first refresh completes.
+#[must_use]
 pub fn current() -> Option<Arc<SystemInfoReport>> {
     cache().lock().ok().and_then(|g| g.clone())
 }
@@ -125,6 +126,7 @@ pub fn current() -> Option<Arc<SystemInfoReport>> {
 /// Use for short-lived processes (CLI invocations) that don't run the
 /// background refresher. Caches the first collection so repeated CLI calls
 /// in the same process don't re-pay the ~50-150ms scan.
+#[must_use]
 pub fn current_or_collect() -> Arc<SystemInfoReport> {
     if let Some(s) = current() {
         return s;
@@ -173,17 +175,16 @@ pub fn spawn_refresher() {
         let mut claims_last_refresh: Option<tokio::time::Instant> = None;
         loop {
             tokio::select! {
-                _ = tokio::time::sleep(REFRESH_INTERVAL) => {}
-                _ = shutdown.cancelled() => return,
+                () = tokio::time::sleep(REFRESH_INTERVAL) => {}
+                () = shutdown.cancelled() => return,
             }
             sys.refresh_memory();
             sys.refresh_cpu_all();
             sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
 
             let gpus = collect_gpus().await;
-            let need_claims_refresh = claims_last_refresh
-                .map(|t| t.elapsed() >= CLAIMS_REFRESH_INTERVAL)
-                .unwrap_or(true);
+            let need_claims_refresh =
+                claims_last_refresh.is_none_or(|t| t.elapsed() >= CLAIMS_REFRESH_INTERVAL);
             if need_claims_refresh {
                 cached_claims = crate::topology::collect_claims().await;
                 cached_facts = contract::host_facts::collect().await;
@@ -210,6 +211,7 @@ pub fn spawn_refresher() {
 
 /// Synchronously collect a fresh snapshot (no prior `System` state — CPU
 /// usage will be 0). Used by tests and by `current_or_collect` for CLI paths.
+#[must_use]
 pub fn collect_blocking() -> SystemInfoReport {
     let mut sys = System::new_with_specifics(
         RefreshKind::new()
@@ -361,7 +363,7 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
         }
         // Pull MACs from sysinfo's network view, then collapse.
         let nets = Networks::new_with_refreshed_list();
-        for (name, n) in nets.iter() {
+        for (name, n) in &nets {
             if let Some(iface) = by_name.get_mut(name) {
                 let mac = n.mac_address();
                 if mac.0 != [0u8; 6] {
@@ -502,108 +504,102 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
 }
 
 /// Read AMD GPU info from sysfs under `/sys/class/drm/card*/device/`.
+#[cfg(not(target_os = "linux"))]
+const fn collect_amd_gpus() -> Vec<GpuInfo> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
 fn collect_amd_gpus() -> Vec<GpuInfo> {
-    #[cfg(not(target_os = "linux"))]
-    return vec![];
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-            return vec![];
-        };
-        let mut gpus = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            // Only top-level card* (not renderD*, card*-*)
-            if !name.starts_with("card") || name.contains('-') {
-                continue;
-            }
-            let dev = path.join("device");
-            // Must have amdgpu vendor marker
-            let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
-            if !vendor_id.trim().eq_ignore_ascii_case("0x1002") {
-                continue;
-            }
-            let busy: Option<f32> = std::fs::read_to_string(dev.join("gpu_busy_percent"))
-                .ok()
-                .and_then(|s| s.trim().parse().ok());
-            let vram_total: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_total"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|b| b / 1024 / 1024);
-            let vram_used: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_used"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|b| b / 1024 / 1024);
-            let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
-            let display_name = if card_name.trim().is_empty() {
-                format!("AMD GPU ({})", name)
-            } else {
-                card_name.trim().to_string()
-            };
-            gpus.push(GpuInfo {
-                name: display_name,
-                vendor: "amd".to_string(),
-                vram_total_mb: vram_total,
-                vram_used_mb: vram_used,
-                utilization_percent: busy,
-                temperature_c: None,
-                driver_status: Some("ok".to_string()),
-                driver_install_hint: None,
-            });
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return vec![];
+    };
+    let mut gpus = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
         }
-        gpus
+        let dev = path.join("device");
+        let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
+        if !vendor_id.trim().eq_ignore_ascii_case("0x1002") {
+            continue;
+        }
+        let busy: Option<f32> = std::fs::read_to_string(dev.join("gpu_busy_percent"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        let vram_total: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_total"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|b| b / 1024 / 1024);
+        let vram_used: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_used"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|b| b / 1024 / 1024);
+        let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
+        let display_name = if card_name.trim().is_empty() {
+            format!("AMD GPU ({})", name)
+        } else {
+            card_name.trim().to_string()
+        };
+        gpus.push(GpuInfo {
+            name: display_name,
+            vendor: "amd".to_string(),
+            vram_total_mb: vram_total,
+            vram_used_mb: vram_used,
+            utilization_percent: busy,
+            temperature_c: None,
+            driver_status: Some("ok".to_string()),
+            driver_install_hint: None,
+        });
     }
+    gpus
 }
 
 /// Read Intel GPU info from sysfs under `/sys/class/drm/card*/device/`.
 /// iGPUs and Intel Arc discrete GPUs both use vendor `0x8086`. Utilization
 /// is not available via stable sysfs — we report the name only.
+#[cfg(not(target_os = "linux"))]
+const fn collect_intel_gpus() -> Vec<GpuInfo> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
 fn collect_intel_gpus() -> Vec<GpuInfo> {
-    #[cfg(not(target_os = "linux"))]
-    return vec![];
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-            return vec![];
-        };
-        let mut gpus = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !name.starts_with("card") || name.contains('-') {
-                continue;
-            }
-            let dev = path.join("device");
-            let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
-            if !vendor_id.trim().eq_ignore_ascii_case("0x8086") {
-                continue;
-            }
-            // Intel GPUs may expose gt_act_freq_mhz but not gpu_busy_percent;
-            // skip utilization rather than report misleading data.
-            let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
-            let display_name = if card_name.trim().is_empty() {
-                format!("Intel GPU ({})", name)
-            } else {
-                card_name.trim().to_string()
-            };
-            gpus.push(GpuInfo {
-                name: display_name,
-                vendor: "intel".to_string(),
-                // iGPUs use shared system RAM; discrete Arc has VRAM but it's
-                // not easily readable from stable sysfs without lspci or i915 debugfs.
-                vram_total_mb: None,
-                vram_used_mb: None,
-                utilization_percent: None,
-                temperature_c: None,
-                // Utilization needs intel-gpu-tools (intel_gpu_top); available
-                // via apt install intel-gpu-tools on Debian/Ubuntu.
-                driver_status: Some("no_metrics".to_string()),
-                driver_install_hint: Some("intel-gpu-tools".to_string()),
-            });
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return vec![];
+    };
+    let mut gpus = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
         }
-        gpus
+        let dev = path.join("device");
+        let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
+        if !vendor_id.trim().eq_ignore_ascii_case("0x8086") {
+            continue;
+        }
+        let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
+        let display_name = if card_name.trim().is_empty() {
+            format!("Intel GPU ({})", name)
+        } else {
+            card_name.trim().to_string()
+        };
+        gpus.push(GpuInfo {
+            name: display_name,
+            vendor: "intel".to_string(),
+            vram_total_mb: None,
+            vram_used_mb: None,
+            utilization_percent: None,
+            temperature_c: None,
+            driver_status: Some("no_metrics".to_string()),
+            driver_install_hint: Some("intel-gpu-tools".to_string()),
+        });
     }
+    gpus
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -616,7 +612,8 @@ pub(crate) struct MountCandidate<'a> {
     pub read_only: bool,
 }
 
-pub(crate) struct DiskUsage {
+#[derive(Debug)]
+pub struct DiskUsage {
     pub mount: PathBuf,
     pub total: u64,
     pub avail: u64,
@@ -636,7 +633,8 @@ pub(crate) fn pick_mount(dir: &Path, candidates: &[MountCandidate<'_>]) -> Optio
     longest(true).or_else(|| longest(false))
 }
 
-pub(crate) fn probe_disk(dir: &Path) -> Option<DiskUsage> {
+#[must_use]
+pub fn probe_disk(dir: &Path) -> Option<DiskUsage> {
     let disks = Disks::new_with_refreshed_list();
     let list = disks.list();
     let candidates: Vec<MountCandidate<'_>> = list
@@ -664,30 +662,28 @@ fn orca_dir() -> Option<PathBuf> {
 /// Linux: reads `/sys/class/dmi/id/sys_vendor` + `product_name` (KVM/QEMU
 /// guests under Proxmox/libvirt show `QEMU` + a generic PC product), plus the
 /// container signals [`classify_virtualization`] weighs. macOS: all `None`.
+#[cfg(not(target_os = "linux"))]
+const fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
+    (None, None, None)
+}
+
+#[cfg(target_os = "linux")]
 fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
-    #[cfg(not(target_os = "linux"))]
-    {
-        (None, None, None)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-        let vendor =
-            Some(read("/sys/class/dmi/id/sys_vendor").trim().to_string()).filter(|s| !s.is_empty());
-        let product = Some(read("/sys/class/dmi/id/product_name").trim().to_string())
-            .filter(|s| !s.is_empty());
-        let virt = classify_virtualization(&ContainerSignals {
-            // Unreadable without root; the other signals cover that case.
-            init_environ: &read("/proc/1/environ"),
-            systemd_container: &read("/run/systemd/container"),
-            cgroup: &read("/proc/1/cgroup"),
-            mountinfo: &read("/proc/self/mountinfo"),
-            dockerenv: std::path::Path::new("/.dockerenv").exists(),
-            vendor: vendor.as_deref(),
-            product: product.as_deref(),
-        });
-        (virt, vendor, product)
-    }
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    let vendor =
+        Some(read("/sys/class/dmi/id/sys_vendor").trim().to_string()).filter(|s| !s.is_empty());
+    let product =
+        Some(read("/sys/class/dmi/id/product_name").trim().to_string()).filter(|s| !s.is_empty());
+    let virt = classify_virtualization(&ContainerSignals {
+        init_environ: &read("/proc/1/environ"),
+        systemd_container: &read("/run/systemd/container"),
+        cgroup: &read("/proc/1/cgroup"),
+        mountinfo: &read("/proc/self/mountinfo"),
+        dockerenv: Path::new("/.dockerenv").exists(),
+        vendor: vendor.as_deref(),
+        product: product.as_deref(),
+    });
+    (virt, vendor, product)
 }
 
 /// Raw evidence for [`classify_virtualization`], kept separate from the reads
@@ -764,34 +760,31 @@ mod tests {
         let link = tmp.join("home");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let real_var = std::fs::canonicalize(tmp.join("var")).unwrap();
-        let root = std::path::Path::new("/");
+        let root = Path::new("/");
         let candidates = [
-            super::MountCandidate {
+            MountCandidate {
                 mount: root,
                 total: 0,
                 read_only: true,
             },
-            super::MountCandidate {
+            MountCandidate {
                 mount: &real_var,
-                total: 500 * super::GIB,
+                total: 500 * GIB,
                 read_only: false,
             },
         ];
-        assert_eq!(super::pick_mount(&link, &candidates), Some(1));
+        assert_eq!(pick_mount(&link, &candidates), Some(1));
     }
 
     #[test]
     fn pick_mount_falls_back_to_only_match_even_if_unusable() {
-        let root = std::path::Path::new("/");
-        let candidates = [super::MountCandidate {
+        let root = Path::new("/");
+        let candidates = [MountCandidate {
             mount: root,
             total: 0,
             read_only: true,
         }];
-        assert_eq!(
-            super::pick_mount(std::path::Path::new("/nope/x"), &candidates),
-            Some(0)
-        );
+        assert_eq!(pick_mount(Path::new("/nope/x"), &candidates), Some(0));
     }
 
     use super::*;

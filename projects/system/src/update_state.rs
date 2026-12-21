@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 /// Path to the version pin file (`$ORCA_HOME/version-pin`, default `~/.orca/version-pin`).
 /// Returns None only if both `ORCA_HOME` and `HOME` are unset (CI sandboxes).
+#[must_use]
 pub fn pin_path() -> Option<PathBuf> {
     Some(files::ops::orca_home()?.join("version-pin"))
 }
@@ -43,6 +44,7 @@ pub enum Channel {
 }
 
 impl Channel {
+    #[must_use]
     pub fn parse(s: &str) -> Self {
         match s {
             // "beta" is the current name. "rc" / "prerelease" are legacy
@@ -57,7 +59,8 @@ impl Channel {
         }
     }
 
-    pub fn as_marker(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_marker(&self) -> &'static str {
         match self {
             Self::Stable => "stable",
             Self::Beta => "beta",
@@ -67,7 +70,8 @@ impl Channel {
     /// Every selectable update channel, stable first. Backs the
     /// `system.update` response's `channels` list so callers can render a
     /// channel picker without hard-coding the set.
-    pub fn all() -> [Channel; 2] {
+    #[must_use]
+    pub const fn all() -> [Self; 2] {
         [Self::Stable, Self::Beta]
     }
 
@@ -76,6 +80,7 @@ impl Channel {
     /// pref disagrees with the running binary — e.g. a host installed via an
     /// rc.9 release artifact with no channel marker would otherwise report
     /// itself as stable and trigger a phantom "downgrade available" badge.
+    #[must_use]
     pub fn from_version(v: &str) -> Self {
         let s = v.trim_start_matches('v');
         if s.contains("-rc") || s.contains("-beta") {
@@ -85,6 +90,7 @@ impl Channel {
         }
     }
 
+    #[must_use]
     pub fn accepts(&self, tag: &str) -> bool {
         match self {
             // stable: only tags with no pre-release suffix
@@ -97,12 +103,14 @@ impl Channel {
 
 /// Path to the channel marker file (`$ORCA_HOME/channel`, default `~/.orca/channel`).
 /// Returns None only if both `ORCA_HOME` and `HOME` are unset (CI sandboxes).
+#[must_use]
 pub fn channel_marker_path() -> Option<PathBuf> {
     Some(files::ops::orca_home()?.join("channel"))
 }
 
 /// Read the channel marker written by `install.sh` (or a prior `orca update`).
 /// Returns None if the file doesn't exist or can't be read; callers fall back to Stable.
+#[must_use]
 pub fn read_channel_marker() -> Option<Channel> {
     let path = channel_marker_path()?;
     let raw = std::fs::read_to_string(&path).ok()?;
@@ -135,6 +143,7 @@ pub fn write_channel_marker(ch: &Channel) -> Result<()> {
 /// 1. Non-empty explicit input → parse that.
 /// 2. Empty input → read the channel marker.
 /// 3. No marker → Stable.
+#[must_use]
 pub fn resolve_channel(explicit: &str) -> Channel {
     let explicit = explicit.trim();
     if !explicit.is_empty() {
@@ -143,10 +152,12 @@ pub fn resolve_channel(explicit: &str) -> Channel {
     read_channel_marker().unwrap_or(Channel::Stable)
 }
 
+#[must_use]
 pub fn resolve_prerelease(flag: bool, channel: Channel) -> bool {
     flag || channel == Channel::Beta
 }
 
+#[must_use]
 pub fn prerelease_for_this_host(flag: bool) -> bool {
     resolve_prerelease(flag, read_channel_marker().unwrap_or(Channel::Stable))
 }
@@ -156,6 +167,7 @@ pub fn prerelease_for_this_host(flag: bool) -> bool {
 /// Full semver comparison that handles pre-release suffixes (rc).
 /// Returns true if `a` is strictly newer than `b`.
 /// Pre-release ordering within same core: any unknown < rc < stable.
+#[must_use]
 pub fn is_newer_full(a: &str, b: &str) -> bool {
     let a = a.trim_start_matches('v');
     let b = b.trim_start_matches('v');
@@ -190,10 +202,8 @@ pub fn is_newer_full(a: &str, b: &str) -> bool {
     let pre_kind = |s: &str| -> u64 {
         if s.is_empty() {
             2
-        } else if s.starts_with("rc") {
-            1
         } else {
-            0
+            u64::from(s.starts_with("rc"))
         }
     };
     let pre_num = |s: &str| -> u64 {
@@ -208,6 +218,7 @@ pub fn is_newer_full(a: &str, b: &str) -> bool {
     (ak, an) > (bk, bn)
 }
 
+#[must_use]
 pub fn is_update_available(current: &str, latest: &str) -> bool {
     fn strip_dev(v: &str) -> &str {
         let v = v.strip_suffix(".dirty").unwrap_or(v);
@@ -279,7 +290,7 @@ mod tests {
     fn channel_all_lists_stable_then_beta() {
         let all = Channel::all();
         assert_eq!(all, [Channel::Stable, Channel::Beta]);
-        let markers: Vec<&str> = all.iter().map(|c| c.as_marker()).collect();
+        let markers: Vec<&str> = all.iter().map(Channel::as_marker).collect();
         assert_eq!(markers, ["stable", "beta"]);
     }
 

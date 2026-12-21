@@ -1,0 +1,47 @@
+[package]
+name = "orca-system-services"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "system_services"
+path = "src/lib.rs"
+
+[dependencies]
+mesh = { workspace = true }
+system = { workspace = true }
+plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
+dispatch = { workspace = true, default-features = true, features = ["core"] }
+contract = { workspace = true }
+derive = { workspace = true }
+derive-tool = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+utils = { workspace = true, default-features = true }
+db = { workspace = true, default-features = true }
+notifications = { workspace = true, default-features = true }
+containers = { workspace = true }
+container-runtime = { workspace = true }
+rusqlite = { workspace = true }
+uuid = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+clap = { workspace = true }
+orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+system = { workspace = true, features = ["test-util"] }
+utils = { workspace = true, features = ["test-scope"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+serial_test = { workspace = true }
+db = { workspace = true, default-features = true, features = ["test-util"] }
+
+[lints]
+workspace = true

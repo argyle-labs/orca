@@ -19,6 +19,7 @@ import {
   parseAddedLines,
   parseExceptions,
   parseTargetPath,
+  parseRenames,
   ratchetFailures,
 } from "./comments.ts";
 
@@ -315,4 +316,33 @@ test("check and diff read the baseline and exceptions from the checked rev or in
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("parseRenames maps each renamed path back to its source", () => {
+  const out = 'R097\tsrc/a.rs\tsrc/b.rs\nR100\t"src/\\303\\251.rs"\tsrc/c.rs\nM\tsrc/d.rs\n';
+  assert.deepEqual(
+    parseRenames(out),
+    new Map([
+      ["src/b.rs", "src/a.rs"],
+      ["src/c.rs", "src/\u00e9.rs"],
+    ]),
+  );
+});
+
+test("check carries a renamed file's comment count, and no more", () => {
+  const { root, git, write } = scratchRepo();
+  const repo: Repo = { ...REPO, root };
+  const body = "// one\n// two\nfn f() {}\nfn g() {}\nfn h() {}\nfn i() {}\n";
+  write("a.rs", body);
+  write(REPO.baseline, JSON.stringify({ "a.rs": 2 }));
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  git("mv", "a.rs", "b.rs");
+  write(REPO.baseline, JSON.stringify({ "b.rs": 2 }));
+  git("add", "-A");
+  assert.deepEqual(check(repo, { kind: "index" }, "HEAD"), []);
+  write("b.rs", `// three\n${body}`);
+  write(REPO.baseline, JSON.stringify({ "b.rs": 3 }));
+  git("add", "-A");
+  assert.equal(check(repo, { kind: "index" }, "HEAD").length, 1);
 });

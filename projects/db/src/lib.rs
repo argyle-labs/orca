@@ -1404,7 +1404,7 @@ fn apply_schema(conn: &Connection) -> Result<()> {
             ON sessions(user_id, expires_at) WHERE revoked_at IS NULL;
 
         -- This host's own system-snapshot timeseries. Telemetry is local-only
-        -- and fetched on demand (system::mesh::peer_info) — it is never mirrored across
+        -- and fetched on demand (mesh::peer_info) — it is never mirrored across
         -- the mesh, so every row belongs to this host. snapshot_at_unix PK makes
         -- a duplicate insert a no-op (INSERT OR IGNORE). Retention cap enforced
         -- inside host_status::insert_status. See migration

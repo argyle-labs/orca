@@ -19,14 +19,7 @@ use std::path::PathBuf;
 
 use crate::update_state::{Channel, is_newer_full};
 
-/// Resolve the GitHub token: prefer the `orca.github_token` secret in orca.db
-/// (the canonical post-2026-05-11 location); fall back to `GITHUB_TOKEN` env
-/// var for bootstrap + CI flows. Returns an empty string if neither is set —
-/// callers should report an actionable error themselves.
-///
-/// Reads through the pool seam like all DB access. Production sets no
-/// task-/thread-local DB override, so the pool resolves the canonical encrypted
-/// db; test isolation is handled by scoped (`with_db_path`) overrides.
+#[must_use]
 pub fn resolve_github_token() -> String {
     let from_db = db::pool::Db::process().read(|conn| {
         if secrets::get(conn, "orca.github_token")?.is_some()
@@ -43,18 +36,12 @@ pub fn resolve_github_token() -> String {
     std::env::var("GITHUB_TOKEN").unwrap_or_default()
 }
 
-/// Settings key holding an override for the release-source API base URL. Unset →
-/// [`release_api_base`] returns the compiled-in GitHub default. Set it to a
-/// Gitea repo API base (`https://<host>/api/v1/repos/<org>/<repo>`) to pull
-/// releases from the canonical Gitea origin instead of the GitHub mirror: every
-/// daemon can reach the Gitea FQDN and Gitea publishes each release first, so
-/// this removes the mirror-sync lag. No host is baked into core — the operator
-/// supplies the full URL (see `system.update --release-source`).
 pub const RELEASE_SOURCE_API_KEY: &str = "release_source_api";
 
 /// The release-source API base: the `release_source_api` setting when set, else
 /// the compiled-in GitHub default [`APP_REPO_API_URL`]. Trailing slash trimmed
 /// so `{base}/releases…` concatenation is clean.
+#[must_use]
 pub fn release_api_base() -> String {
     let from_db =
         db::pool::Db::process().read(|conn| db::settings::get(conn, RELEASE_SOURCE_API_KEY));
@@ -66,14 +53,7 @@ pub fn release_api_base() -> String {
     APP_REPO_API_URL.to_owned()
 }
 
-/// The release-source **host** API root — [`release_api_base`] with a trailing
-/// `/repos/<owner>/<repo>` trimmed off: `https://api.github.com` for the GitHub
-/// default, or a Gitea `https://<host>/api/v1` when the operator has set an
-/// override. Plugin installs append their OWN `/repos/<owner>/<repo>` to this so
-/// every plugin resolves from the same origin as the daemon self-update — the
-/// Gitea origin publishes each release first, while the GitHub mirror only syncs
-/// tags (not release assets), so plugin installs otherwise lag. Falls back to
-/// the stored base verbatim if it carries no `/repos/` segment.
+#[must_use]
 pub fn release_host_api_base() -> String {
     host_root_of(&release_api_base())
 }
@@ -87,10 +67,7 @@ fn host_root_of(base: &str) -> String {
     }
 }
 
-/// Whether the active release source is GitHub (the default, or an explicit
-/// github.com base). Gitea reads are public and a GitHub PAT is an invalid
-/// bearer there, so the token is sent ONLY for a GitHub source — see
-/// [`effective_token`].
+#[must_use]
 pub fn source_is_github() -> bool {
     release_api_base().starts_with("https://api.github.com/")
 }
@@ -137,7 +114,8 @@ const BUILD_TARGET: &str = env!("ORCA_BUILD_TARGET");
 /// Rust target triple this binary was compiled for. Exposed for the
 /// delegate-on-miss flow: a peer that lacks `github_token` asks a paired
 /// peer to fetch the release asset matching this target.
-pub fn build_target() -> &'static str {
+#[must_use]
+pub const fn build_target() -> &'static str {
     BUILD_TARGET
 }
 // Current stable as of 2026-05 — check https://docs.github.com/en/rest/about-the-rest-api/api-versions
@@ -182,28 +160,23 @@ pub struct UpdateInfo {
     pub checksum_url: String,
 }
 
-#[derive(Deserialize)]
-pub(crate) struct Release {
-    pub(crate) tag_name: String,
-    pub(crate) assets: Vec<Asset>,
+#[derive(Deserialize, Debug)]
+pub struct Release {
+    pub tag_name: String,
+    pub assets: Vec<Asset>,
 }
 
-#[derive(Deserialize)]
-pub(crate) struct Asset {
-    pub(crate) name: String,
+#[derive(Deserialize, Debug)]
+pub struct Asset {
+    pub name: String,
     // The absolute, provider-correct download URL from the release JSON. Both
     // GitHub and Gitea emit `browser_download_url` (a public direct download);
     // using it — rather than the GitHub-only API asset `url` — makes the
     // download path work unchanged against either origin.
     #[serde(rename = "browser_download_url")]
-    pub(crate) url: String,
+    pub url: String,
 }
 
-/// Check GitHub for a newer release on the given channel.
-/// Stable channel: skips any pre-release tags.
-/// Beta: also accepts prerelease tags (`-rc.N`, and a future `-beta.N`).
-/// Caller supplies the GitHub bearer token (resolved via the secrets service
-/// or env fallback).
 pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<UpdateInfo>> {
     // A token is NOT required: orca's release repo is public, so the GitHub
     // REST API and asset downloads answer unauthenticated (rate-limited to
@@ -383,11 +356,6 @@ fn write_cached_versions(channel: Channel, entries: &[VersionEntry]) {
     }
 }
 
-/// Return all releases visible on `channel`, newest first. Cached per channel
-/// for `VERSIONS_CACHE_TTL_SECS` so repeated probes don't each hit GitHub.
-/// `channel` is the caller-supplied visibility filter: `stable` returns only
-/// non-prerelease tags; `beta` returns stable + prerelease. The result is an
-/// ordered array (most-recent-first); callers paginate the slice they need.
 pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionEntry>> {
     if let Some(cached) = read_cached_versions(channel) {
         return Ok(cached);
@@ -450,7 +418,7 @@ pub async fn apply_update(info: &UpdateInfo, token: &str) -> Result<()> {
     let expected = cs_str
         .split_whitespace()
         .next()
-        .map(|s| s.to_owned())
+        .map(ToOwned::to_owned)
         .with_context(|| format!("checksum file empty at {checksum_url}"))?;
 
     println!("[orca] downloading v{}...", info.version);
@@ -502,6 +470,7 @@ pub fn codesign_attempts(
     }
 }
 
+#[must_use]
 pub fn env_flag(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
         let v = v.trim();
@@ -605,6 +574,11 @@ fn sign_staged(_path: &std::path::Path, _attempts: &[Vec<String>]) -> Result<()>
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PostApplyHook(pub fn(&[u8]));
+
+inventory::collect!(PostApplyHook);
+
 /// Swap the running binary with `bytes` and schedule a supervisor restart.
 ///
 /// Caller is responsible for any pre-swap integrity check on `bytes`
@@ -692,7 +666,9 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
     }
 
     #[cfg(target_os = "linux")]
-    crate::sysadmin::privileged_copy_after_update(bytes);
+    for hook in inventory::iter::<PostApplyHook> {
+        (hook.0)(bytes);
+    }
 
     println!("[orca] updated to v{version} — scheduling restart");
     write_pending_restart_marker(version);
@@ -701,32 +677,19 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
     Ok(())
 }
 
-/// Write a marker indicating an apply just completed and we expect the
-/// daemon to come back on `target`. The post-restart daemon checks this on
-/// startup; remote clients can read it via system.detail to verify the
-/// swap actually took effect (apply returning success only means the bytes
-/// hit disk — the supervisor restart is the part that's been silently
-/// failing on hosts where the daemon runs as a non-root user without
-/// polkit auth to `systemctl restart`).
-pub(crate) fn write_pending_restart_marker(target: &str) {
+pub fn write_pending_restart_marker(target: &str) {
     let Some(home) = files::ops::orca_home() else {
         return;
     };
     let path = home.join("pending_restart");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     let body = format!("{target}\n{now}\n");
     _ = std::fs::write(&path, body);
 }
 
-/// Whether this process is a **dev** build/state. Dev is a STATE, not an
-/// update channel — a dev build tracks a local/HEAD stream and reports its
-/// channel as `stable`. Signalled by (in priority) the `ORCA_DEV` env var, a
-/// `-dev+` compiled version, or the persisted `DaemonMode::Dev`.
-/// The update path uses this to avoid pulling a GitHub release over a dev
-/// build (unless the operator gives an explicit `--version`).
+#[must_use]
 pub fn is_dev() -> bool {
     utils::env_flag::is_set("ORCA_DEV")
         || utils::build_info::version().contains("-dev")
@@ -772,7 +735,8 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Falls back to a plain SIGTERM-to-self for daemons not under a supervisor
 /// (e.g. nohup'd dev runs) — they have to be restarted manually, but at
 /// least we don't keep serving a deleted-inode old binary.
-pub(crate) fn schedule_self_restart() -> &'static str {
+#[must_use]
+pub fn schedule_self_restart() -> &'static str {
     let my_pid = std::process::id();
     let (method, cmd) = restart_command(my_pid);
 
@@ -901,6 +865,7 @@ fn restart_command(my_pid: u32) -> (&'static str, String) {
 /// silent (apply returns OK, in-process binary swap succeeds, but the
 /// supervisor never relaunches so `current_version` keeps reporting the
 /// stale compile-time constant).
+#[must_use]
 pub fn read_pending_restart() -> Option<(String, u64)> {
     let home = files::ops::orca_home()?;
     let raw = std::fs::read_to_string(home.join("pending_restart")).ok()?;
@@ -909,8 +874,7 @@ pub fn read_pending_restart() -> Option<(String, u64)> {
     let ts: u64 = lines.next()?.trim().parse().ok()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(ts);
+        .map_or(ts, |d| d.as_secs());
     let age = now.saturating_sub(ts);
     Some((target, age))
 }
@@ -995,7 +959,7 @@ pub async fn fetch_named_release_asset(
     let expected = cs_str
         .split_whitespace()
         .next()
-        .map(|s| s.to_owned())
+        .map(ToOwned::to_owned)
         .with_context(|| format!("checksum file empty at {checksum_url}"))?;
     let bytes = download_asset(client, &asset_url, token).await?;
     verify_sha256(&bytes, &expected)?;
@@ -1024,7 +988,7 @@ pub async fn download_asset(
     };
     let resp = req
         .max_body(MAX_ASSET_BYTES)
-        .timeout(std::time::Duration::from_secs(300))
+        .timeout(std::time::Duration::from_mins(5))
         .send_bytes()
         .await
         .context("download failed")?;
@@ -1161,7 +1125,7 @@ pub fn verify_sha256(data: &[u8], expected: &str) -> Result<()> {
 /// Guard: bail if `checksum_url` is empty (refuse unverifiable install).
 pub fn require_checksum_url(version: &str, checksum_url: &str) -> Result<()> {
     if checksum_url.is_empty() {
-        bail!("update refused: no checksum URL on release v{}", version);
+        bail!("update refused: no checksum URL on release v{version}");
     }
     Ok(())
 }
@@ -1238,13 +1202,21 @@ pub fn write_cached_sha256(version: &str, body: &[u8]) -> Result<PathBuf> {
     Ok(path)
 }
 
+#[must_use]
+pub fn no_peer_message() -> String {
+    "no paired mesh member available to delegate the private-asset fetch. Pair a member that \
+     holds an `orca.github_token`, or set a local `orca.github_token` secret to fetch the asset \
+     directly."
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn codesign_args_ad_hoc_when_identity_unset() {
-        let args = super::codesign_args(None);
+        let args = codesign_args(None);
         assert_eq!(
             args,
             [
@@ -1260,14 +1232,14 @@ mod tests {
 
     #[test]
     fn codesign_args_ad_hoc_when_identity_empty() {
-        let args = super::codesign_args(Some(""));
+        let args = codesign_args(Some(""));
         assert_eq!(args[2], "-");
         assert!(!args.contains(&"runtime".to_owned()));
     }
 
     #[test]
     fn codesign_args_uses_identity_with_stable_identifier() {
-        let args = super::codesign_args(Some("Argyle Labs orca Code Signing"));
+        let args = codesign_args(Some("Argyle Labs orca Code Signing"));
         assert_eq!(
             args,
             [

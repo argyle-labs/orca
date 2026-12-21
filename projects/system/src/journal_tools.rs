@@ -37,29 +37,29 @@ pub enum Priority {
 }
 
 impl Priority {
-    fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
-            Priority::Emerg => "emerg",
-            Priority::Alert => "alert",
-            Priority::Crit => "crit",
-            Priority::Err => "err",
-            Priority::Warning => "warning",
-            Priority::Notice => "notice",
-            Priority::Info => "info",
-            Priority::Debug => "debug",
+            Self::Emerg => "emerg",
+            Self::Alert => "alert",
+            Self::Crit => "crit",
+            Self::Err => "err",
+            Self::Warning => "warning",
+            Self::Notice => "notice",
+            Self::Info => "info",
+            Self::Debug => "debug",
         }
     }
 
-    fn from_level(level: &str) -> Option<Priority> {
+    fn from_level(level: &str) -> Option<Self> {
         Some(match level {
-            "0" => Priority::Emerg,
-            "1" => Priority::Alert,
-            "2" => Priority::Crit,
-            "3" => Priority::Err,
-            "4" => Priority::Warning,
-            "5" => Priority::Notice,
-            "6" => Priority::Info,
-            "7" => Priority::Debug,
+            "0" => Self::Emerg,
+            "1" => Self::Alert,
+            "2" => Self::Crit,
+            "3" => Self::Err,
+            "4" => Self::Warning,
+            "5" => Self::Notice,
+            "6" => Self::Info,
+            "7" => Self::Debug,
             _ => return None,
         })
     }
@@ -138,6 +138,7 @@ fn time_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || " :.-+".contains(c)
 }
 
+#[must_use]
 pub fn lines_cap(requested: Option<usize>) -> usize {
     requested.unwrap_or(DEFAULT_LINES).clamp(1, MAX_LINES)
 }
@@ -203,6 +204,7 @@ fn message_text(message: Option<ExportMessage>) -> String {
     }
 }
 
+#[must_use]
 pub fn truncate_message(mut text: String) -> String {
     if text.len() > MAX_MESSAGE_BYTES {
         let mut end = MAX_MESSAGE_BYTES;
@@ -214,6 +216,7 @@ pub fn truncate_message(mut text: String) -> String {
     text
 }
 
+#[must_use]
 pub fn capped_stdout(stdout: &[u8]) -> &[u8] {
     if stdout.len() <= MAX_STDOUT_BYTES {
         return stdout;
@@ -225,6 +228,7 @@ pub fn capped_stdout(stdout: &[u8]) -> &[u8] {
     }
 }
 
+#[must_use]
 pub fn parse_export(stdout: &[u8], cap: usize) -> Vec<JournalEntry> {
     let entries: Vec<JournalEntry> = String::from_utf8_lossy(capped_stdout(stdout))
         .lines()

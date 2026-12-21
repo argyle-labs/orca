@@ -130,8 +130,8 @@ pub fn detect<F: HostFs>(fs: &F) -> String {
     // Debian / Alpine via sysinfo OS-name. These come last so a
     // proxmox-on-debian host doesn't get demoted to plain debian.
     match fs.os_name().as_deref() {
-        Some("Debian GNU/Linux") | Some("Debian") => return tag::DEBIAN.to_owned(),
-        Some("Alpine Linux") | Some("Alpine") => return tag::ALPINE.to_owned(),
+        Some("Debian GNU/Linux" | "Debian") => return tag::DEBIAN.to_owned(),
+        Some("Alpine Linux" | "Alpine") => return tag::ALPINE.to_owned(),
         _ => {}
     }
 
@@ -143,6 +143,7 @@ pub fn detect<F: HostFs>(fs: &F) -> String {
 /// `missing: <cap>` badge, anything in `detected \ expected` as
 /// `unexpected: <cap>`. Returns an empty slice for unknown tags so callers
 /// can blindly diff without a special case.
+#[must_use]
 pub fn expected_capabilities(system_type: &str) -> &'static [&'static str] {
     match system_type {
         tag::UNRAID => &[cap::DOCKER, cap::VM_HOST, cap::SMB_HOST, cap::ARRAY_STORAGE],

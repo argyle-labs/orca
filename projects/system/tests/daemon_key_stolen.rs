@@ -16,7 +16,7 @@ async fn daemon_tasks_refuse_to_start_without_the_key() {
         system::periodic::PeriodicSpec {
             name: "stolen-key-test",
             initial_delay: std::time::Duration::ZERO,
-            interval: std::time::Duration::from_secs(3600),
+            interval: std::time::Duration::from_hours(1),
         },
         system::periodic::boxed(move || {
             let flag = flag.clone();

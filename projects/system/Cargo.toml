@@ -9,13 +9,15 @@ license.workspace = true
 name = "system"
 path = "src/lib.rs"
 
+[features]
+test-util = []
+
 [dependencies]
 # `db-incore`: `managed_mounts` uses `endpoint_resource!` compiled INTO the
 # daemon, so its CRUD needs the in-process pooled-connection fallback (no
 # capability sink / host FFI channel in-core). Plugins never enable this.
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
-plugin-loader = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
@@ -25,32 +27,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 utils = { workspace = true, default-features = true }
-wol = { workspace = true }
 files = { workspace = true }
-agents = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
 identities = { workspace = true }
 secrets = { workspace = true }
-notifications = { workspace = true, default-features = true }
-# Core container reconciler (auto-start + crashloop breaker + wedge recovery).
-# The `container_reconcile` driver schedules its `reconcile()` and gates the
-# state-changing actions on the host remediation policy. No cycle: `containers`
-# depends on none of the higher-level crates.
-containers = { workspace = true }
-container-runtime = { workspace = true }
-auth = { workspace = true }
-dev = { workspace = true }
-# Mesh transport (folded in from the former mesh crate): mTLS over
-# SNI=mesh.orca.local, mDNS discovery, and the concurrent fleet fan-out.
-futures = { workspace = true }
-url = { workspace = true }
-rustls = { workspace = true }
-tokio-rustls = { workspace = true }
-tokio-util = { workspace = true, features = ["rt"] }
-mdns-sd = { workspace = true }
-rand = { workspace = true }
-rustls-pemfile = { workspace = true }
 rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
@@ -60,19 +41,6 @@ tracing = { workspace = true }
 clap = { workspace = true }
 sysinfo = { workspace = true }
 if-addrs = { workspace = true }
-sha2 = { workspace = true }
-minisign-verify = { workspace = true }
-md-5 = { workspace = true }
-colored = { workspace = true }
-regex = { workspace = true }
-glob = { workspace = true }
-
-# `orca logs` TUI. ratatui/crossterm are already workspace deps (the
-# conversation TUI uses them); base64 is for the OSC 52 clipboard escape, which
-# is how a copy reaches the OPERATOR's clipboard when the log is read over SSH.
-ratatui = { workspace = true }
-crossterm = { workspace = true }
-base64 = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 # macOS self-restart detaches the launchctl-kickstart helper into its own
@@ -83,28 +51,18 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 # is already present transitively; declared direct for every unix target.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-rustix = { workspace = true }
 
 # logind (inhibitors, idle state and config) over the system bus.
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus = { workspace = true }
 
 [dev-dependencies]
-spec = { workspace = true }
-plugin-loader = { workspace = true, features = ["testing"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 serial_test = { workspace = true }
 wiremock = { workspace = true }
-rcgen = { workspace = true }
-ed25519-dalek = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
 # A hook test drives libc fork/dup2/waitpid directly.
 libc = { workspace = true }
 
 [lints]
 workspace = true
-
-[package.metadata.cargo-machete]
-ignored = ["md-5"]

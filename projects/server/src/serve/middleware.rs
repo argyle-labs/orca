@@ -232,10 +232,10 @@ pub struct CspAdditions(pub Vec<(&'static str, String)>);
 pub struct CspPolicies {
     pub default: std::sync::Arc<str>,
     pub docs: std::sync::Arc<str>,
-    pub relax: std::sync::Arc<system::csp::Relaxations>,
+    pub relax: std::sync::Arc<system_lifecycle::csp::Relaxations>,
 }
 
-fn compose_with(add: &CspAdditions, relax: &system::csp::Relaxations) -> String {
+fn compose_with(add: &CspAdditions, relax: &system_lifecycle::csp::Relaxations) -> String {
     let mut grouped: Vec<(&str, Vec<&str>)> = Vec::new();
     for (d, s) in &add.0 {
         match grouped.iter_mut().find(|(k, _)| k == d) {
@@ -244,7 +244,7 @@ fn compose_with(add: &CspAdditions, relax: &system::csp::Relaxations) -> String 
         }
     }
     let extra: Vec<(&str, &[&str])> = grouped.iter().map(|(d, v)| (*d, v.as_slice())).collect();
-    system::csp::compose(&extra, relax)
+    system_lifecycle::csp::compose(&extra, relax)
 }
 
 pub async fn security_headers(
@@ -261,7 +261,8 @@ pub async fn security_headers(
     };
     let value = HeaderValue::from_str(&policy).unwrap_or_else(|e| {
         tracing::warn!("csp: composed policy is not a valid header ({e}); using strict policy");
-        HeaderValue::from_str(&system::csp::strict()).expect("strict policy is a valid header")
+        HeaderValue::from_str(&system_lifecycle::csp::strict())
+            .expect("strict policy is a valid header")
     });
     let h = resp.headers_mut();
     h.insert(axum::http::header::CONTENT_SECURITY_POLICY, value);

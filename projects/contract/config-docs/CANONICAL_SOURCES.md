@@ -36,7 +36,7 @@ and must be re-verified against the tree before you rely on it — code wins.
 |---------------|----------------|
 | Encrypted SQLite runtime registry (pool/schema/migration primitives) | `projects/db/` |
 | Domain tables | owned by each domain crate; `db` provides the pool/schema/migration/replication primitives |
-| Backup / restore subsystem | `projects/system/src/backup/`, [`docs/BACKUP-SUBSYSTEM.md`](../../../docs/BACKUP-SUBSYSTEM.md) |
+| Backup / restore subsystem | `projects/backup/src/backup/`, [`docs/BACKUP-SUBSYSTEM.md`](../../../docs/BACKUP-SUBSYSTEM.md) |
 
 ## Build, test & CI
 

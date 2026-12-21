@@ -19,6 +19,7 @@
 use crate::system_info_types::SystemInfoReport;
 
 /// Memory usage 0–100 %. See module docs for edge-case semantics.
+#[must_use]
 pub fn mem_percent(sys: &SystemInfoReport) -> Option<f32> {
     let total = sys.mem_total_mb?;
     let used = sys.mem_used_mb?;
@@ -31,6 +32,7 @@ pub fn mem_percent(sys: &SystemInfoReport) -> Option<f32> {
 
 /// 1-minute load average as a percent of logical CPU count. See module
 /// docs for edge-case semantics.
+#[must_use]
 pub fn load_percent(sys: &SystemInfoReport) -> Option<f32> {
     let load = sys.load_avg_1?;
     let cpus = sys.cpu_logical?;

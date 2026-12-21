@@ -35,7 +35,7 @@ The `auth` domain already provides primitives the subsystem builds on:
 - `projects/db/src/replication_ops.rs` — monotonic `(stamp_ms, op_id)` delete
   op-log; generic `apply_pending_deletes` (no protected-key guard yet).
 - `projects/db/src/config_store.rs` — `host_owner` single-writer pattern.
-- `projects/system/src/mesh/cert_rotation.rs` — overlap-window rotation (template for
+- `projects/mesh/src/cert_rotation.rs` — overlap-window rotation (template for
   JWT signing-key rotation).
 - `projects/contract/src/secrets_backend.rs` — backend registry pattern (cloned
   for `AccountBackend`).

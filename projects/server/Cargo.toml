@@ -42,6 +42,13 @@ identities = { workspace = true }
 auth = { workspace = true }
 orca-inventory = { workspace = true }
 system = { workspace = true }
+mesh = { workspace = true }
+system-plugins = { workspace = true }
+system-storage = { workspace = true }
+system-ops = { workspace = true }
+system-services = { workspace = true }
+backup = { workspace = true }
+system-lifecycle = { workspace = true }
 # Notifications dispatcher — linked so the daemon can register the in-tree
 # `smtp` email backend at startup (`notifications::smtp::register_from_settings`).
 notifications = { workspace = true, default-features = true }

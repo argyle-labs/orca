@@ -50,7 +50,8 @@ pub enum RemediationPolicy {
 
 impl RemediationPolicy {
     /// Stable snake_case string used for the settings row and log lines.
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::AutoFix => "auto_fix",
             Self::AutoFixNotify => "auto_fix_notify",
@@ -60,13 +61,15 @@ impl RemediationPolicy {
     }
 
     /// Whether the controller may take state-changing remediation action.
-    pub fn acts(&self) -> bool {
+    #[must_use]
+    pub const fn acts(&self) -> bool {
         matches!(self, Self::AutoFix | Self::AutoFixNotify)
     }
 
     /// Whether the controller emits a notification — the proposed action when it
     /// does not act (`notify`), or a record of what it did (`auto_fix_notify`).
-    pub fn notifies(&self) -> bool {
+    #[must_use]
+    pub const fn notifies(&self) -> bool {
         matches!(self, Self::Notify | Self::AutoFixNotify)
     }
 }

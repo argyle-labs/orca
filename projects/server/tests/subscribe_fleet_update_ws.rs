@@ -100,7 +100,7 @@ async fn fleet_update_ws_round_trips_a_published_event() {
     // Published AFTER the socket connects — the bus has no backfill, so the
     // client would hang forever waiting on anything published earlier.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    system::mesh::subscribe::publish_fleet_update(system::mesh::subscribe::FleetUpdateEvent {
+    mesh::subscribe::publish_fleet_update(mesh::subscribe::FleetUpdateEvent {
         payload: "test-ws-roundtrip".into(),
     });
 
