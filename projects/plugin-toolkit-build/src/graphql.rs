@@ -136,7 +136,7 @@ fn collect_files(dir: &Path, ext: &str) -> Vec<PathBuf> {
 
 fn emit(query_path: &Path, schema_path: &Path) -> proc_macro2::TokenStream {
     let mut opts = GraphQLClientCodegenOptions::new(CodegenMode::Cli);
-    opts.set_module_visibility(syn1::parse_quote!(pub));
+    opts.set_module_visibility(syn::parse_quote!(pub));
     opts.set_response_derives("Debug,Clone".to_owned());
     opts.set_variables_derives("Debug,Clone".to_owned());
     generate_module_token_stream(query_path.to_path_buf(), schema_path, opts)

@@ -90,7 +90,7 @@ pub(crate) fn reap_stale_mcp_serve(boundary_unix: u64) -> ReapOutcome {
 
     let self_pid = std::process::id();
     let mut sys = System::new_with_specifics(
-        RefreshKind::new().with_processes(ProcessRefreshKind::everything()),
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::everything()),
     );
     sys.refresh_processes(ProcessesToUpdate::All, true);
 

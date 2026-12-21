@@ -103,7 +103,7 @@ pub fn build(
                 OperationDefinition::SelectionSet(_) => bail!("anonymous operation"),
             };
             let name = name.context("anonymous operation")?;
-            let tail = heck04::ToSnakeCase::to_snake_case(name);
+            let tail = heck::ToSnakeCase::to_snake_case(name);
             let mut params = Vec::with_capacity(vars.len());
             for var in vars {
                 params.push(variable_param(var, &types, &mut pending)?);
@@ -172,7 +172,7 @@ pub fn build(
 }
 
 fn rust_field_name(wire: &str) -> String {
-    let snake = heck04::ToSnakeCase::to_snake_case(wire);
+    let snake = heck::ToSnakeCase::to_snake_case(wire);
     if RUST_KEYWORDS.contains(&snake.as_str()) {
         format!("{snake}_")
     } else {

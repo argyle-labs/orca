@@ -152,7 +152,7 @@ pub fn spawn_refresher() {
     }
     tokio::spawn(key.scope(async move {
         let mut sys = System::new_with_specifics(
-            RefreshKind::new()
+            RefreshKind::nothing()
                 .with_memory(sysinfo::MemoryRefreshKind::everything())
                 .with_cpu(sysinfo::CpuRefreshKind::everything())
                 .with_processes(ProcessRefreshKind::everything()),
@@ -214,7 +214,7 @@ pub fn spawn_refresher() {
 #[must_use]
 pub fn collect_blocking() -> SystemInfoReport {
     let mut sys = System::new_with_specifics(
-        RefreshKind::new()
+        RefreshKind::nothing()
             .with_memory(sysinfo::MemoryRefreshKind::everything())
             .with_cpu(sysinfo::CpuRefreshKind::everything())
             .with_processes(ProcessRefreshKind::everything()),
@@ -250,7 +250,7 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
     };
 
     report.cpu_logical = Some(sys.cpus().len() as u32);
-    report.cpu_physical = sys.physical_core_count().map(|c| c as u32);
+    report.cpu_physical = System::physical_core_count().map(|c| c as u32);
     if let Some(c) = sys.cpus().first() {
         report.cpu_model = Some(c.brand().to_owned());
     }
@@ -924,7 +924,7 @@ mod tests {
             driver_install_hint: None,
         };
         let sys = System::new_with_specifics(
-            RefreshKind::new()
+            RefreshKind::nothing()
                 .with_memory(sysinfo::MemoryRefreshKind::everything())
                 .with_cpu(sysinfo::CpuRefreshKind::everything()),
         );
