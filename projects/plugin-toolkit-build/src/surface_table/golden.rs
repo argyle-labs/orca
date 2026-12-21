@@ -154,7 +154,7 @@ pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> 
                 .get("execute_gated")
                 .map_or(!read_shaped, |v| v == "true"),
             data_mutation: kv.get("data_mutation").is_some_and(|v| v == "true"),
-            local_only: false,
+            local_only: ::openapi::surface::Reach::Mesh,
         };
         let fields = structs.remove(&format!("SurfaceArgs_{verb}")).unwrap();
         out.insert(format!("{flavor}.{verb}"), Tool { fields, policy });

@@ -1589,7 +1589,7 @@ mod tests {
                 id: &id,
                 username: "tester",
                 password_hash: "fake_hash",
-                role: role,
+                role,
                 now: &now,
             },
         )

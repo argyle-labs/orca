@@ -531,8 +531,14 @@ mod tests {
         )]);
         assert_eq!(required_role(name), "admin");
         assert!(is_data_mutation(name));
-        assert!(!authorize("member", false, required_role(name), true));
-        assert!(authorize("admin", false, required_role(name), true));
+        assert!(!authorize(
+            CallerGrant::new("member", false),
+            ToolRequirement::new(required_role(name), true)
+        ));
+        assert!(authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new(required_role(name), true)
+        ));
         remove_plugin_tools([name]);
         assert_eq!(required_role(name), "any");
         assert!(!is_data_mutation(name));
@@ -546,8 +552,14 @@ mod tests {
             PluginToolPolicy::from_manifest(ToolRole::SuperAdmin),
         )]);
         assert_eq!(required_role(name), "super-admin");
-        assert!(!authorize("admin", false, required_role(name), false));
-        assert!(authorize("super-admin", false, required_role(name), false));
+        assert!(!authorize(
+            CallerGrant::new("admin", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
+        assert!(authorize(
+            CallerGrant::new("super-admin", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
         remove_plugin_tools([name]);
     }
 
@@ -558,9 +570,18 @@ mod tests {
             name.to_owned(),
             PluginToolPolicy::from_manifest(ToolRole::Read),
         )]);
-        assert!(authorize("read", false, required_role(name), false));
-        assert!(authorize("member", false, required_role(name), false));
-        assert!(!authorize("any", false, required_role(name), false));
+        assert!(authorize(
+            CallerGrant::new("read", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
+        assert!(authorize(
+            CallerGrant::new("member", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
+        assert!(!authorize(
+            CallerGrant::new("any", false),
+            ToolRequirement::new(required_role(name), false)
+        ));
         remove_plugin_tools([name]);
     }
 

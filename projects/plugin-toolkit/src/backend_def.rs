@@ -906,13 +906,15 @@ mod tests {
         });
 
         register_from_def(
-            def.name.clone(),
-            &def.runtime,
-            &def.kind,
-            def.endpoint.clone(),
-            &def.capabilities,
-            def.provisioning.clone(),
-            def.data_roots.clone(),
+            deploy_target::BackendSpec {
+                host: def.name.clone(),
+                runtime: &def.runtime,
+                kind: &def.kind,
+                endpoint: def.endpoint.clone(),
+                capabilities: &def.capabilities,
+                provisioning: def.provisioning.clone(),
+                data_roots: def.data_roots.clone(),
+            },
             thunk,
         )
         .expect("register deploy target from def");
@@ -1052,13 +1054,15 @@ mod tests {
         });
 
         register_from_def(
-            def.name.clone(),
-            &def.runtime,
-            &def.kind,
-            def.endpoint.clone(),
-            &def.capabilities,
-            def.provisioning.clone(),
-            def.data_roots.clone(),
+            deploy_target::BackendSpec {
+                host: def.name.clone(),
+                runtime: &def.runtime,
+                kind: &def.kind,
+                endpoint: def.endpoint.clone(),
+                capabilities: &def.capabilities,
+                provisioning: def.provisioning.clone(),
+                data_roots: def.data_roots.clone(),
+            },
             thunk,
         )
         .expect("register proxmox deploy target from def");

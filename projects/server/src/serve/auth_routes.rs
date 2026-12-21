@@ -378,9 +378,9 @@ pub async fn signup(
         &conn,
         &identities::users::NewUser {
             id: &user_id,
-            username: username,
+            username,
             password_hash: &hash,
-            role: role,
+            role,
             now: &now,
         },
     ) {
@@ -1213,9 +1213,9 @@ mod tests {
             conn,
             &identities::users::NewUser {
                 id: &id,
-                username: username,
+                username,
                 password_hash: &hash,
-                role: role,
+                role,
                 now: &now,
             },
         )

@@ -497,9 +497,9 @@ pub fn redeem(
         &tx,
         &identities::users::NewUser {
             id: &utils::id::new(),
-            username: username,
+            username,
             password_hash: identities::users::NO_LOCAL_PASSWORD,
-            role: role,
+            role,
             now: &rfc3339_from_millis(now_ms),
         },
     )?;

@@ -48,6 +48,6 @@ pub(crate) fn derived_policy(tail: &str, is_write: bool, tool: ToolPolicy) -> Po
         role,
         execute_gated: is_write || !read_shaped,
         data_mutation: tool.data_mutation,
-        local_only: false,
+        local_only: ::openapi::surface::Reach::Mesh,
     }
 }

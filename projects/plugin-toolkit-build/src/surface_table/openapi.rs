@@ -332,7 +332,7 @@ fn classify_gets(
             },
             execute_gated: gated,
             data_mutation: false,
-            local_only: false,
+            local_only: ::openapi::surface::Reach::Mesh,
         };
     }
     if let Some(path) = unused.first() {

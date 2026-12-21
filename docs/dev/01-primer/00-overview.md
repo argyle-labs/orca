@@ -68,7 +68,7 @@ Rust code is organized into modules and crates. A workspace is a collection of c
 
 **Why read this last:** Once you understand the language, this explains the organizational decisions: why domain logic lives in its own crate rather than in `server`, why `pub use` appears in every `lib.rs`, and how `build.rs` generates code at compile time.
 
-**Key orca examples:** The workspace `Cargo.toml`, the flat crate map in [`CRATE_RESPONSIBILITIES.md`](../../../CRATE_RESPONSIBILITIES.md), `pub use` re-exports in crate `lib.rs` files, and the `build.rs` code generation in [`projects/agents/build.rs`](../../../projects/agents/build.rs).
+**Key orca examples:** The workspace `Cargo.toml`, the flat crate map in [`CRATE_RESPONSIBILITIES.md`](../../../CRATE_RESPONSIBILITIES.md), `pub use` re-exports in crate `lib.rs` files, and the `build.rs` compile-time environment in [`projects/server/build.rs`](../../../projects/server/build.rs).
 
 ---
 

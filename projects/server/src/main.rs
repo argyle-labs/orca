@@ -1011,7 +1011,7 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
     use std::sync::Arc;
 
     let plugin_ops = op_cli::fetch_plugin_verb_ops().await;
-    let plugin_input_schemas = plugin_ops
+    let plugin_input_schemas: std::collections::HashMap<_, _> = plugin_ops
         .iter()
         .map(|op| {
             (
@@ -1021,7 +1021,7 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
         })
         .collect();
     let unit_ops = op_cli::fetch_unit_ops().await;
-    let unit_input_schemas = unit_ops
+    let unit_input_schemas: std::collections::HashMap<_, _> = unit_ops
         .iter()
         .map(|op| (op.name.clone(), op.input_schema.clone()))
         .collect();
@@ -1649,9 +1649,9 @@ mod tests {
             conn,
             &identities::users::NewUser {
                 id: &id,
-                username: username,
+                username,
                 password_hash: "x-hash",
-                role: role,
+                role,
                 now: &now,
             },
         )

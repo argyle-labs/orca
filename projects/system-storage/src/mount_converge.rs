@@ -1220,7 +1220,18 @@ fn confirm_stale(
     desired: &[DesiredMount],
     stale_now: &HashSet<String>,
 ) -> anyhow::Result<HashSet<String>> {
-    let mut c = lock_counters(counters)?;
+    Ok(tick_stale_counters(
+        &mut *lock_counters(counters)?,
+        desired,
+        stale_now,
+    ))
+}
+
+fn tick_stale_counters(
+    c: &mut HashMap<String, u32>,
+    desired: &[DesiredMount],
+    stale_now: &HashSet<String>,
+) -> HashSet<String> {
     c.retain(|t, _| keep_stale_counter_key(t, desired));
     let mut confirmed = HashSet::new();
     for d in desired {
@@ -1235,7 +1246,7 @@ fn confirm_stale(
             *n = 0;
         }
     }
-    Ok(confirmed)
+    confirmed
 }
 
 fn backoff_by_target(
@@ -1306,7 +1317,18 @@ fn confirm_swaps(
     desired: &[DesiredMount],
     cx: &SwapContext<'_>,
 ) -> anyhow::Result<Vec<(String, Election, Option<String>)>> {
-    let mut c = lock_counters(counters)?;
+    Ok(tick_swap_counters(
+        &mut *lock_counters(counters)?,
+        desired,
+        cx,
+    ))
+}
+
+fn tick_swap_counters(
+    c: &mut HashMap<String, u32>,
+    desired: &[DesiredMount],
+    cx: &SwapContext<'_>,
+) -> Vec<(String, Election, Option<String>)> {
     c.retain(|k, _| {
         k.strip_prefix("failover:")
             .is_none_or(|t| desired.iter().any(|d| d.target == t))
@@ -1342,7 +1364,7 @@ fn confirm_swaps(
             confirmed.push((d.target.clone(), election, active));
         }
     }
-    Ok(confirmed)
+    confirmed
 }
 
 async fn failover_signals(

@@ -1805,8 +1805,7 @@ mod tests {
             peer: &'b str,
             tool: &'c str,
             args: Value,
-            _caller: Option<contract::CallerIdentity>,
-            _cid: Option<String>,
+            _origin: contract::CallOrigin,
         ) -> std::pin::Pin<Box<dyn Future<Output = Result<Value>> + Send + 'd>>
         where
             'a: 'd,

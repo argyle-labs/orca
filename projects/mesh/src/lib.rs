@@ -6712,8 +6712,7 @@ mod rc14_roster_compat_tests {
             let mut wire = rc14_discovered(key);
             wire["members"][0]["id"] = serde_json::json!(JOINED);
             let err = serde_json::from_value::<MeshListOutput>(wire)
-                .err()
-                .expect("conflicting ids must not decode");
+                .expect_err("conflicting ids must not decode");
             assert!(err.to_string().contains("name different systems"), "{err}");
 
             let mut wire = rc14_discovered(key);

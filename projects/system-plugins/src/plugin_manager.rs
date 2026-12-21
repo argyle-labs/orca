@@ -1972,7 +1972,7 @@ mod tests {
     #[test]
     fn handshake_failure_states_its_cause_and_keeps_refusals_typed() {
         let tagged = plugin_loader::HandshakeReason::BackendNameRefused
-            .tag(anyhow::anyhow!("secret-ish free text 'x'"))
+            .tag(&anyhow::anyhow!("secret-ish free text 'x'"))
             .context("plugin 'y' backend registration failed");
         let msg = handshake_failure("refusing to install y", &tagged).to_string();
         assert!(

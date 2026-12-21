@@ -86,7 +86,7 @@ async fn bootstrap_status_unavailable_once_a_token_exists() -> anyhow::Result<()
 async fn docs_json_requires_auth() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let _tok = common::mint_admin_token(&env)?;
-    let (status, _) = oneshot_raw(env.router(), "GET", "/docs.json", None, None).await;
+    let (status, _) = oneshot_raw(env.router()?, "GET", "/docs.json", None, None).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     drop(env);
     Ok(())
@@ -199,7 +199,7 @@ async fn catalog_returns_json_document() -> anyhow::Result<()> {
 async fn docs_serves_html_reference_unauthenticated() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let _tok = common::mint_admin_token(&env)?;
-    let (status, bytes) = oneshot_raw(env.router(), "GET", "/docs", None, None).await;
+    let (status, bytes) = oneshot_raw(env.router()?, "GET", "/docs", None, None).await?;
     assert_eq!(status, StatusCode::OK);
     let html = String::from_utf8(bytes).expect("docs body is utf-8");
     assert!(html.contains("<title>API Reference</title>"));

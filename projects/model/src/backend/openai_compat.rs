@@ -19,21 +19,48 @@ pub(super) struct ChatRequest<'a, M, T> {
     pub tool_choice: Option<&'static str>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Lenient<T> {
+    Valid(T),
+    Invalid(serde::de::IgnoredAny),
+}
+
+impl<T> Default for Lenient<T> {
+    fn default() -> Self {
+        Self::Invalid(serde::de::IgnoredAny)
+    }
+}
+
+impl<T> Lenient<T> {
+    fn valid(self) -> Option<T> {
+        match self {
+            Self::Valid(value) => Some(value),
+            Self::Invalid(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ModelList {
-    pub data: Vec<ModelEntry>,
+    pub data: Lenient<Vec<Lenient<ModelEntry>>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ModelEntry {
-    pub id: Option<String>,
+    pub id: Lenient<String>,
 }
 
 impl ModelList {
     pub(super) fn ids(self) -> Vec<String> {
-        self.data.into_iter().filter_map(|m| m.id).collect()
+        self.data
+            .valid()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| entry.valid()?.id.valid())
+            .collect()
     }
 }
 

@@ -178,10 +178,12 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
         }
     };
     match system_plugins::plugin_manager::install_from_catalog(
-        BASELINE_PLUGIN_NAME,
-        None,
-        false,
-        false,
+        system_plugins::plugin_manager::CatalogInstall {
+            name: BASELINE_PLUGIN_NAME,
+            version: None,
+            prereleases: system_plugins::plugin_fetch::Prereleases::Exclude,
+            unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
+        },
         &ctx,
     )
     .await

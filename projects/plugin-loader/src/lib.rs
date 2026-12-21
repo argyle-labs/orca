@@ -1455,7 +1455,7 @@ fn surface_tools(
             )
             .execute_gated(surface.execute_gated(op))
             .data_mutation(op.policy.data_mutation)
-            .local_only(op.policy.local_only);
+            .local_only(op.policy.local_only.is_local_only());
             derived.push(SurfaceTool {
                 name: op.tool.clone(),
                 description: format!("{} {}", op.method.to_ascii_uppercase(), op.path),

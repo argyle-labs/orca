@@ -203,9 +203,11 @@ impl AccountProvider for FakeProvider {
                 consumer_unit_id: consumer_unit,
                 setting: SETTING.parse().unwrap(),
                 capabilities: ConsumerCapabilities {
-                    apply: true,
+                    write: contract::account::ConsumerWriteCaps {
+                        apply: true,
+                        rollback: true,
+                    },
                     verify: true,
-                    rollback: true,
                 },
             });
         Box::pin(async move { Ok(held.into_iter().collect()) })

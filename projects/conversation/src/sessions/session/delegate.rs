@@ -326,7 +326,7 @@ mod tests {
     #[tokio::test]
     async fn confirm_auto_approves_with_question() {
         let (s, buf, _tmp) = test_session().await;
-        let r = s.execute_confirm(&serde_json::json!({ "question": "Delete all?" }));
+        let r = s.execute_confirm(serde_json::json!({ "question": "Delete all?" }));
         assert!(!r.is_error);
         assert_eq!(r.content, "yes");
         let text = output(&buf);
@@ -340,7 +340,7 @@ mod tests {
     #[tokio::test]
     async fn confirm_defaults_question_when_absent() {
         let (s, buf, _tmp) = test_session().await;
-        let r = s.execute_confirm(&serde_json::json!({}));
+        let r = s.execute_confirm(serde_json::json!({}));
         assert!(!r.is_error);
         assert_eq!(r.content, "yes");
         assert!(output(&buf).contains("Proceed?"));
