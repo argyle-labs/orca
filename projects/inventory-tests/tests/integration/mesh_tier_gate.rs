@@ -9,9 +9,7 @@ use system_storage as _;
 
 const TOOL: &str = "system.mesh.tier.update";
 
-mod support;
-
-use support::caller_ctx as ctx;
+use crate::support::caller_ctx as ctx;
 
 #[test]
 fn tier_update_is_local_only_and_grant_delivery_is_not() {

@@ -314,7 +314,7 @@ fn snake_case(name: &str) -> String {
 
 fn rc11_properties(side: &str) -> serde_json::Result<BTreeMap<String, BTreeSet<String>>> {
     let all: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> =
-        serde_json::from_str(include_str!("fixtures/rc11_properties.json"))?;
+        serde_json::from_str(include_str!("../fixtures/rc11_properties.json"))?;
     Ok(all.get(side).cloned().unwrap_or_default())
 }
 

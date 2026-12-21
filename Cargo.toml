@@ -403,12 +403,15 @@ unused_macro_rules = "warn"
 meta_variable_misuse = "warn"
 unit_bindings = "warn"
 let_underscore_drop = "warn"
+unused_extern_crates = "warn"
+redundant_lifetimes = "warn"
+explicit_outlives_requirements = "warn"
+non_ascii_idents = "warn"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
-cargo = { level = "warn", priority = -1 }
 significant_drop_tightening = "deny"
 redundant_clone = "deny"
 large_futures = "deny"
@@ -453,15 +456,8 @@ verbose_file_reads = "warn"
 cargo_common_metadata = "allow"
 
 [profile.release]
-# opt-level = 2 vs 3: ~2-3% slower at runtime for I/O-bound server code,
-# but ~10-15% faster to compile. Worth it for CI minutes. Bump to 3 only
-# if a profiler shows a hot loop that benefits.
-opt-level = 2
-# Thin LTO: parallel across codegen units, ~3-5% runtime cost vs fat for a
-# server binary at a fraction of the build time. RC and stable releases both use it.
+opt-level = 3
 lto = "thin"
-# 16 parallel rustc codegen tasks. Without this, cargo serializes the final
-# codegen on a single core regardless of -j. Trade: binary ~10% larger.
 codegen-units = 16
 # `strip = "debuginfo"` drops heavy DWARF (small binaries) but KEEPS the ELF
 # symbol table, so jemalloc heap profiles (see the `profiling` feature on
@@ -471,60 +467,21 @@ codegen-units = 16
 # `tracing::debug!` / `trace!` remain compiled in, gated at runtime by ORCA_LOG.
 strip = "debuginfo"
 
-# Same profile used by `make build`, `make deploy`, RC builds, and stable
-# builds. Nothing overrides LTO; Linux cross builds lower codegen-units to 4.
-
-# ── Hot-path crate overrides (release) ──────────────────────────────────────
-# Bump the crates every request touches to -O3. Workspace default stays at -O2
-# so we don't pay for it on cold/startup code (clap, utoipa, ratatui, etc.).
-# Cost: ~10-25s additional CI time per target. Win: ~3-8% lower request
-# latency for the I/O-bound server path.
-
-# Tokio polling loop — touched on every await point. Aggressive inlining of
-# `select!` arms, waker code, and `JoinHandle::poll` collapses many small fns
-# into the calling task. Single biggest runtime win.
-[profile.release.package.tokio]
-opt-level = 3
-
-# rustls TLS state machine — every TLS frame in/out. (Bulk crypto sits in
-# `ring` below; this is the framing/handshake/record layer.)
-[profile.release.package.rustls]
-opt-level = 3
-
-# Ring — AES/ChaCha/SHA/curve primitives. Most of the work is hand-tuned asm,
-# but the Rust glue around it benefits from -O3 and the crate is small so the
-# extra build time is negligible.
-[profile.release.package.ring]
-opt-level = 3
-
-# Axum + tower — per-request middleware. Layered futures are exactly the kind
-# of "many tiny generic types composed together" code that needs aggressive
-# inlining to collapse to efficient machine code.
-[profile.release.package.axum]
-opt-level = 3
-[profile.release.package.tower]
-opt-level = 3
-
-# Hyper + h2 — wire-protocol parsing/serialization. Hot for every request.
-[profile.release.package.hyper]
-opt-level = 3
-[profile.release.package.h2]
-opt-level = 3
-
-# serde_json — every request body in, every response body out. Inlining
-# Serializer/Deserializer trait calls into call sites is where the speedup
-# comes from at -O3.
-[profile.release.package.serde_json]
-opt-level = 3
+[profile.rc]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 256
+incremental = false
 
 [profile.dev]
 opt-level = 0
 debug = 0
-# macOS default already, but pin it: keep dSYM out of the executable so
-# relinking doesn't have to splice debuginfo back into the binary.
-split-debuginfo = "unpacked"
 # sccache caches deps only; workspace crates keep incremental state in target/.
 incremental = true
+
+[profile.dev.build-override]
+opt-level = 3
 
 [profile.dev.package."*"]
 debug = 0
