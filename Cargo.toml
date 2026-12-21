@@ -412,6 +412,7 @@ non_ascii_idents = "warn"
 all = { level = "deny", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
 significant_drop_tightening = "deny"
 redundant_clone = "deny"
 large_futures = "deny"
@@ -479,9 +480,6 @@ opt-level = 0
 debug = 0
 # sccache caches deps only; workspace crates keep incremental state in target/.
 incremental = true
-
-[profile.dev.build-override]
-opt-level = 3
 
 [profile.dev.package."*"]
 debug = 0

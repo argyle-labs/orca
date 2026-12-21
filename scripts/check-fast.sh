@@ -14,6 +14,11 @@ cd "$ROOT"
 
 BASE="${1:-origin/main}"
 
+command -v cargo-nextest >/dev/null 2>&1 || {
+  echo "check-fast: cargo-nextest is required: cargo install --locked cargo-nextest" >&2
+  exit 1
+}
+
 . scripts/sccache-env.sh
 RUSTC_WORKSPACE_WRAPPER="${RUSTC_WORKSPACE_WRAPPER:-$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)}"
 export RUSTC_WORKSPACE_WRAPPER

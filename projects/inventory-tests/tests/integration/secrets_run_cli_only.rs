@@ -1,5 +1,3 @@
-use auth as _;
-
 #[test]
 fn secrets_run_is_cli_only_while_inject_is_a_tool() {
     let tools: Vec<&str> = inventory::iter::<dispatch::ToolRegistration>

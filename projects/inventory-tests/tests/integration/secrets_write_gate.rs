@@ -1,5 +1,3 @@
-use auth as _;
-
 use crate::support::caller_ctx as ctx;
 
 #[tokio::test]

@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Publishes every publishable workspace crate to the `gitea` registry (defined
-# in .cargo/config.toml) in dependency order (normal + build edges; dev deps
-# are stripped on publish). Exists instead of `cargo publish --workspace`
-# because that aborts on a version already in the registry; here an existing
-# version is skipped, so a rerun after a partial failure resumes where it
-# stopped.
-#
 # Requires CARGO_REGISTRIES_GITEA_TOKEN ("Bearer <token>", used by cargo and the
 # packages API) and ORCA_RELEASE_VERSION (the tag version); fails if the workspace version
 # differs, so an unbumped tree can't skip every crate as already published.
@@ -48,7 +41,7 @@ order="$(jq -r '
   | [$all[] | select(.publish | index("gitea"))] as $ws
   | ($ws | map(.name)) as $names
   | ($ws | map({key: .name, value: [.dependencies[]
-       | select(.path != null and .kind != "dev")
+       | select(.path != null and (.kind != "dev" or .req != "*"))
        | .name | select(. as $d | $members | index($d))] | unique}) | from_entries) as $g
   | ([$g | to_entries[] | .key as $k | .value[]
        | select(. as $d | $names | index($d) | not) | "\($k) -> \(.)"]) as $bad
