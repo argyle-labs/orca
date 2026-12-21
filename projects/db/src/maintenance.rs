@@ -86,7 +86,7 @@ pub fn sweep_session_events(conn: &Connection, days: u32) -> Result<u64> {
     let cutoff_expr = format!("strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{days} days')");
     let sql = format!("DELETE FROM session_events WHERE timestamp < {cutoff_expr}");
     let n = conn.execute(&sql, []).context("sweep session_events")?;
-    Ok(n as u64)
+    Ok(u64::try_from(n)?)
 }
 
 pub fn sweep_expired_mesh_offers(conn: &Connection) -> Result<u64> {
@@ -96,7 +96,7 @@ pub fn sweep_expired_mesh_offers(conn: &Connection) -> Result<u64> {
             [],
         )
         .context("sweep mesh_pending_offers")?;
-    Ok(n as u64)
+    Ok(u64::try_from(n)?)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -115,8 +115,15 @@ impl DbSize {
         if self.total_bytes <= 0 {
             return 0.0;
         }
-        self.free_bytes as f64 / self.total_bytes as f64
+        lossy_ratio(self.free_bytes, self.total_bytes)
     }
+}
+
+fn lossy_ratio(numerator: i64, denominator: i64) -> f64 {
+    let shift = (64 - denominator.unsigned_abs().leading_zeros()).saturating_sub(31);
+    let n = i32::try_from(numerator >> shift).unwrap_or(i32::MAX);
+    let d = i32::try_from(denominator >> shift).unwrap_or(i32::MAX);
+    f64::from(n) / f64::from(d)
 }
 
 pub fn db_size(conn: &Connection) -> Result<DbSize> {
@@ -184,7 +191,7 @@ mod tests {
 
     #[test]
     fn table_stats_returns_known_tables() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let stats = table_stats(&conn).expect("table_stats ok");
         // Migrations always create the apply_log + at least one user
         // table; at minimum we expect non-empty output and no panics.
@@ -195,14 +202,14 @@ mod tests {
 
     #[test]
     fn sweep_session_events_with_no_rows_returns_zero() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let n = sweep_session_events(&conn, 14).expect("sweep ok");
         assert_eq!(n, 0);
     }
 
     #[test]
     fn sweep_session_events_removes_only_old_rows() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         // Two rows: one ancient, one fresh.
         conn.execute(
             "INSERT INTO session_events (id, session, timestamp, content)
@@ -226,14 +233,14 @@ mod tests {
 
     #[test]
     fn incremental_vacuum_and_vacuum_no_op_on_empty() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         incremental_vacuum(&conn, 1).expect("incremental_vacuum ok");
         vacuum(&conn).expect("vacuum ok");
     }
 
     #[test]
     fn db_size_reports_sane_values() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let s = db_size(&conn).expect("db_size ok");
         assert!(s.page_size > 0, "page_size must be positive");
         assert!(s.page_count > 0, "a migrated db has pages");
@@ -244,7 +251,7 @@ mod tests {
 
     #[test]
     fn wal_checkpoint_truncate_runs() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         // Returns a (busy, wal_pages, checkpointed) triple without erroring
         // even when there's nothing to checkpoint.
         let (busy, _wal, _ckpt) = wal_checkpoint_truncate(&conn).expect("checkpoint ok");
@@ -253,7 +260,7 @@ mod tests {
 
     #[test]
     fn sweep_expired_mesh_offers_removes_only_expired() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         conn.execute(
             "INSERT INTO mesh_pending_offers
                (offer_id, direction, peer_pubkey_fp, peer_hostname, peer_addr,

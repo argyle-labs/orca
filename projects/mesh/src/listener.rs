@@ -309,7 +309,16 @@ fn admit_ca_push<T: Serialize>(
         ))
     })?;
     refuse_unless!(
-        pdb::record_mesh_nonce(conn, method, peer_cn, &auth.nonce, auth.expires_at, now)?,
+        pdb::record_mesh_nonce(
+            conn,
+            pdb::MeshNonce {
+                method,
+                sender: peer_cn,
+                nonce: &auth.nonce,
+                expires_at: auth.expires_at
+            },
+            now
+        )?,
         "{method} refused: the CA-possession proof was already used (replay)"
     );
     Ok(())
@@ -1113,10 +1122,12 @@ fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
     refuse_unless!(
         pdb::record_mesh_nonce(
             conn,
-            method,
-            peer_cn,
-            &binding.nonce,
-            binding.expires_at,
+            pdb::MeshNonce {
+                method,
+                sender: peer_cn,
+                nonce: &binding.nonce,
+                expires_at: binding.expires_at
+            },
             now
         )?,
         "{method} refused: envelope was already delivered (replay)"
@@ -1882,7 +1893,18 @@ mod tests {
             let signer = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(signer.path()).unwrap();
             let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
-            pdb::upsert_peer(&conn, ROLE_PEER, "hf", "127.0.0.1", 1, Some(&fp), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: ROLE_PEER,
+                    hostname: "hf",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some(&fp),
+                "",
+            )
+            .unwrap();
             identities::users::insert(
                 &conn,
                 &identities::users::NewUser {
@@ -2181,7 +2203,18 @@ mod tests {
             let signer = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(signer.path()).unwrap();
             let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
-            pdb::upsert_peer(&conn, ROLE_PEER, "hf", "127.0.0.1", 1, Some(&fp), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: ROLE_PEER,
+                    hostname: "hf",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some(&fp),
+                "",
+            )
+            .unwrap();
             identities::users::insert(
                 &conn,
                 &identities::users::NewUser {
@@ -2297,7 +2330,18 @@ mod tests {
             let key = utils::pki::load_or_init_bootstrap_key(&pki).unwrap();
             let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let me = system::host_identity::machine_id();
-            pdb::upsert_peer(&conn, me, "self", "127.0.0.1", 1, Some(&fp), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: me,
+                    hostname: "self",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some(&fp),
+                "",
+            )
+            .unwrap();
             identities::users::insert(
                 &conn,
                 &identities::users::NewUser {
@@ -2448,7 +2492,18 @@ mod tests {
         with_db(async {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &cn, "host-l", "127.0.0.1", 1, Some("fp-l"), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &cn,
+                    hostname: "host-l",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-l"),
+                "",
+            )
+            .unwrap();
             assert!(!pdb::is_peer_departed(&conn, &cn).unwrap());
             drop(conn);
 
@@ -2464,7 +2519,18 @@ mod tests {
         with_db(async {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &cn, "host-g", "127.0.0.1", 1, Some("fp-g"), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &cn,
+                    hostname: "host-g",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-g"),
+                "",
+            )
+            .unwrap();
             drop(conn);
 
             let removed = handle_peer_forget(
@@ -2600,7 +2666,18 @@ mod tests {
         db::with_db_path(db_path, async {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &cn, "hg", "127.0.0.1", 1, Some("fp-x"), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &cn,
+                    hostname: "hg",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-x"),
+                "",
+            )
+            .unwrap();
             pdb::mark_peer_departed(&conn, &cn).unwrap();
             drop(conn);
 
@@ -2666,7 +2743,18 @@ mod tests {
         db::with_db_path(db_path, async {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &cn, "hk", "127.0.0.1", 1, Some("fp-k"), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &cn,
+                    hostname: "hk",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-k"),
+                "",
+            )
+            .unwrap();
             drop(conn);
 
             let resp = dispatch(req_no_params(MESH_PEER_REMOVED_METHOD), &cn).await;
@@ -2750,7 +2838,18 @@ mod tests {
             utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let departed = utils::id::new();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &departed, "hd", "127.0.0.1", 1, Some("fp-d"), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &departed,
+                    hostname: "hd",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-d"),
+                "",
+            )
+            .unwrap();
             pdb::mark_peer_departed(&conn, &departed).unwrap();
             drop(conn);
 
@@ -2782,7 +2881,18 @@ mod tests {
             utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &cn, "hf", "127.0.0.1", 1, Some("fp-f"), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &cn,
+                    hostname: "hf",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-f"),
+                "",
+            )
+            .unwrap();
             pdb::forget_peer(&conn, &cn).unwrap();
             drop(conn);
 
@@ -2812,7 +2922,18 @@ mod tests {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
             // A row resurrected by any path other than join-confirm keeps the tombstone.
-            pdb::upsert_peer(&conn, &cn, "hz", "127.0.0.1", 1, Some("fp-z"), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &cn,
+                    hostname: "hz",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-z"),
+                "",
+            )
+            .unwrap();
             pdb::write_forget_tombstone(&conn, &cn).unwrap();
             drop(conn);
 
@@ -2833,7 +2954,18 @@ mod tests {
         with_db(async {
             let victim = utils::id::new();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(&conn, &victim, "host-v", "127.0.0.1", 1, Some("fp-v"), "").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &victim,
+                    hostname: "host-v",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp-v"),
+                "",
+            )
+            .unwrap();
             drop(conn);
 
             let err = handle_peer_forget(
@@ -3027,15 +3159,28 @@ mod tests {
     fn member_peer(cn: &str) {
         system::host_identity::init(&pki_dir()).ok();
         let conn = db::open_default().unwrap();
-        pdb::upsert_peer(&conn, cn, "hc", "127.0.0.1", 1, Some("fp-c"), "").unwrap();
+        pdb::upsert_peer(
+            &conn,
+            pdb::PeerEndpoint {
+                peer_id: cn,
+                hostname: "hc",
+                addr: "127.0.0.1",
+                port: 1,
+            },
+            Some("fp-c"),
+            "",
+        )
+        .unwrap();
         pdb::set_secure(&conn, true).unwrap();
         let now = utils::time::now().unix_seconds();
         pdb::record_mesh_nonce(
             &conn,
-            pdb::MESH_PROMOTE_NONCE_METHOD,
-            cn,
-            KEY_GRANT_NONCE,
-            now + 600,
+            pdb::MeshNonce {
+                method: pdb::MESH_PROMOTE_NONCE_METHOD,
+                sender: cn,
+                nonce: KEY_GRANT_NONCE,
+                expires_at: now + 600,
+            },
             now,
         )
         .unwrap();
@@ -3333,7 +3478,18 @@ mod tests {
         let key = ed25519_dalek::SigningKey::from_bytes(&utils::hash::sha256(cn.as_bytes()));
         let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
         let conn = db::open_default().unwrap();
-        pdb::upsert_peer(&conn, cn, "hm", "127.0.0.1", 1, Some(&fp), "").unwrap();
+        pdb::upsert_peer(
+            &conn,
+            pdb::PeerEndpoint {
+                peer_id: cn,
+                hostname: "hm",
+                addr: "127.0.0.1",
+                port: 1,
+            },
+            Some(&fp),
+            "",
+        )
+        .unwrap();
         key
     }
 

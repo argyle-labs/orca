@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn only_autodetected_rows_prove_address_ownership() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert_host_addressing(&conn, "lan_v4", "10.0.0.5", SOURCE_AUTODETECT).unwrap();
         upsert_host_addressing(&conn, "lan_v4", "10.0.0.9", "manual").unwrap();
         upsert_host_addressing(&conn, "lan_v4", "10.0.0.7", "caddy:x").unwrap();
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn host_addressing_roundtrip() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set_host_addressing(&conn, "display_name", "host-i", "manual").unwrap();
         upsert_host_addressing(&conn, "lan_v4", "10.0.0.5", "autodetect").unwrap();
         let rows = list_host_addressing(&conn).unwrap();
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn peer_addresses_roundtrip() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         // mesh_peer_addresses has FK to mesh_peers; insert a peer row first.
         conn.execute(
             "INSERT INTO mesh_peers (peer_id, peer_hostname, peer_port,
@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn replace_peer_addresses_replaces_only_matching_source() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         conn.execute(
             "INSERT INTO mesh_peers (peer_id, peer_hostname, peer_port,
                                     ca_cert_pem, first_seen_at, last_seen_at)
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn replace_peer_addresses_with_empty_entries_clears_source() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         conn.execute(
             "INSERT INTO mesh_peers (peer_id, peer_hostname, peer_port,
                                     ca_cert_pem, first_seen_at, last_seen_at)

@@ -772,7 +772,7 @@ mod tests {
 
     #[test]
     fn only_the_originator_or_an_owner_completes() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let a = raised(&conn, &steps());
         let who = |name: &str, role: &str| CallerIdentity {
             user_id: "u".into(),
@@ -839,7 +839,7 @@ mod tests {
 
     #[test]
     fn bad_input_is_refused_before_the_claim() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let s = steps_with(vec![input("v", false, Some("node"))], CREATE, None);
         let a = raised(&conn, &s);
         let values = collect_values(&a.steps, &map(&[("v", "x")]), &Map::new()).unwrap();
@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn a_failed_completion_releases_and_a_stuck_claim_can_be_dismissed() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let a = raised(&conn, &steps());
         let claim = |id: &str| {
             db::action_items::transition(
@@ -884,7 +884,7 @@ mod tests {
 
     #[test]
     fn retry_needs_the_originating_role() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let a = raised(&conn, &steps());
         let who = |role: &str| CallerIdentity {
             user_id: "u".into(),
@@ -902,7 +902,7 @@ mod tests {
 
     #[test]
     fn claim_lets_exactly_one_completion_run() {
-        let conn = db::testing::test_conn();
+        let conn = db::testing::test_conn().unwrap();
         let a = raised(&conn, &steps());
         let claim = || {
             db::action_items::transition(

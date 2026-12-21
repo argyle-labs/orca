@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn server_crud() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(list(&conn).unwrap().is_empty());
 
         let server = ServerRow {
@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn upsert_updates_existing() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let s = ServerRow {
             name: "s".into(),
             command: "cmd1".into(),

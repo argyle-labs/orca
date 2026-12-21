@@ -2419,10 +2419,12 @@ mod tests {
         db::mesh::set_secure(conn, true).unwrap();
         db::mesh::upsert_peer(
             conn,
-            "019e7105-0000-7000-8000-0000000abc01",
-            "mossa",
-            "peer.local",
-            12002,
+            db::mesh::PeerEndpoint {
+                peer_id: "019e7105-0000-7000-8000-0000000abc01",
+                hostname: "mossa",
+                addr: "peer.local",
+                port: 12002,
+            },
             Some("fp-abc"),
             "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n",
         )
@@ -5875,7 +5877,16 @@ mod handler_dispatch_tests {
         let conn = ::db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         let (n1, n2) = (utils::id::new(), utils::id::new());
         let consume = |nonce: &str, issued: i64, now: i64| {
-            db::mesh::consume_promotion_grant(&conn, "relay", nonce, issued, issued + 600, now)
+            db::mesh::consume_promotion_grant(
+                &conn,
+                db::mesh::PromotionGrant {
+                    issuer: "relay",
+                    nonce,
+                    issued_at: issued,
+                    expires_at: issued + 600,
+                },
+                now,
+            )
         };
         consume(&n1, 100, 200).unwrap();
         assert!(db::mesh::get_secure(&conn).unwrap());
@@ -6051,8 +6062,18 @@ mod handler_dispatch_tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pid = utils::id::new();
             let conn = db::open_default().unwrap();
-            db::mesh::upsert_peer(&conn, &pid, "host-r", "10.0.0.1", 12002, Some("fp"), "ca")
-                .unwrap();
+            db::mesh::upsert_peer(
+                &conn,
+                db::mesh::PeerEndpoint {
+                    peer_id: &pid,
+                    hostname: "host-r",
+                    addr: "10.0.0.1",
+                    port: 12002,
+                },
+                Some("fp"),
+                "ca",
+            )
+            .unwrap();
             db::mesh::mark_peer_departed(&conn, &pid).unwrap();
             drop(conn);
             let out = mesh_update(
@@ -6081,8 +6102,18 @@ mod handler_dispatch_tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pid = utils::id::new();
             let conn = db::open_default().unwrap();
-            db::mesh::upsert_peer(&conn, &pid, "host-u", "10.0.0.1", 12002, Some("fp"), "ca")
-                .unwrap();
+            db::mesh::upsert_peer(
+                &conn,
+                db::mesh::PeerEndpoint {
+                    peer_id: &pid,
+                    hostname: "host-u",
+                    addr: "10.0.0.1",
+                    port: 12002,
+                },
+                Some("fp"),
+                "ca",
+            )
+            .unwrap();
             db::mesh::pin_peer_identity(&conn, &pid).unwrap();
             drop(conn);
             let out = mesh_update(
@@ -6113,19 +6144,21 @@ mod handler_dispatch_tests {
             let conn = db::open_default().unwrap();
             db::mesh::insert_pending_offer(
                 &conn,
-                "off-1",
-                "out",
-                "fp",
-                "host",
-                "10.0.9.9",
-                12002,
-                "h",
-                None,
-                None,
-                None,
-                3600,
-                None,
-                &[],
+                db::mesh::NewPendingOffer {
+                    offer_id: "off-1",
+                    direction: "out",
+                    peer_pubkey_fp: "fp",
+                    peer_hostname: "host",
+                    peer_addr: "10.0.9.9",
+                    peer_port: 12002,
+                    code_hash: "h",
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: None,
+                    mesh_id: None,
+                    ttl_secs: 3600,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
             )
             .unwrap();
             drop(conn);
@@ -6309,7 +6342,18 @@ mod handler_dispatch_tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pid = utils::id::new();
             let conn = db::open_default().unwrap();
-            db::mesh::upsert_peer(&conn, &pid, "host-k", "127.0.0.1", 1, Some("fp"), "ca").unwrap();
+            db::mesh::upsert_peer(
+                &conn,
+                db::mesh::PeerEndpoint {
+                    peer_id: &pid,
+                    hostname: "host-k",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some("fp"),
+                "ca",
+            )
+            .unwrap();
             assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
             drop(conn);
             let out = mesh_delete(

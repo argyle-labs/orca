@@ -1,218 +1,229 @@
+use anyhow::{Result, ensure};
 use rusqlite::Connection;
+use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-/// One synthetic workload.
+type Setup = fn(&Connection) -> Result<()>;
+
 struct Bench {
     name: &'static str,
     iters: u32,
-    /// Run once before the iter loop. Should leave the connection in
-    /// autocommit mode (no open transaction).
-    setup: fn(&Connection),
-    /// If true, harness wraps the iter loop in BEGIN ... COMMIT.
+    setup: Option<Setup>,
     transactional: bool,
-    /// Per-iter work. The connection is shared across iters.
-    work: fn(&Connection, u32),
+    work: fn(&Connection, u32) -> Result<()>,
 }
 
-fn main() {
-    let benches: &[Bench] = &[
-        Bench {
-            name: "open + apply pragmas",
-            iters: 50,
-            transactional: false,
-            setup: |_| {},
-            work: |_, _| {
-                // Each iter opens a fresh connection — measures the full
-                // connection-establish + pragma-apply cost.
-                let tmp = tempfile::NamedTempFile::new().unwrap();
-                let _conn = db::open_unencrypted(tmp.path()).unwrap();
-            },
-        },
-        Bench {
-            name: "single insert (autocommit, fsync per row)",
-            iters: 1_000,
-            transactional: false,
-            setup: |c| {
-                c.execute_batch(
-                    "DROP TABLE IF EXISTS bench_kv;
-                     CREATE TABLE bench_kv (k INTEGER PRIMARY KEY, v TEXT NOT NULL);",
-                )
-                .unwrap();
-            },
-            work: |c, i| {
-                c.execute(
-                    "INSERT INTO bench_kv (k, v) VALUES (?1, ?2)",
-                    rusqlite::params![i, format!("value-{i}")],
-                )
-                .unwrap();
-            },
-        },
-        Bench {
-            name: "single insert (batched in one tx)",
-            iters: 50_000,
-            transactional: true,
-            setup: |c| {
-                c.execute_batch(
-                    "DROP TABLE IF EXISTS bench_kv2;
-                     CREATE TABLE bench_kv2 (k INTEGER PRIMARY KEY, v TEXT NOT NULL);",
-                )
-                .unwrap();
-            },
-            work: |c, i| {
-                c.execute(
-                    "INSERT INTO bench_kv2 (k, v) VALUES (?1, ?2)",
-                    rusqlite::params![i, format!("value-{i}")],
-                )
-                .unwrap();
-            },
-        },
-        Bench {
-            name: "select by primary key",
-            iters: 50_000,
-            transactional: false,
-            setup: |c| {
-                c.execute_batch(
-                    "DROP TABLE IF EXISTS bench_pk;
-                     CREATE TABLE bench_pk (k INTEGER PRIMARY KEY, v TEXT NOT NULL);
-                     BEGIN;",
-                )
-                .unwrap();
-                for i in 0..10_000 {
-                    c.execute(
-                        "INSERT INTO bench_pk (k, v) VALUES (?1, ?2)",
-                        rusqlite::params![i, format!("value-{i}")],
-                    )
-                    .unwrap();
-                }
-                c.execute_batch("COMMIT;").unwrap();
-            },
-            work: |c, i| {
-                let k = (i as i64) % 10_000;
-                let _v: String = c
-                    .query_row("SELECT v FROM bench_pk WHERE k = ?1", [k], |r| r.get(0))
-                    .unwrap();
-            },
-        },
-        Bench {
-            name: "scan 1000 rows",
-            iters: 200,
-            transactional: false,
-            setup: |_| {
-                // Reuses bench_pk from the previous bench. No-op setup.
-            },
-            work: |c, _| {
-                let mut stmt = c
-                    .prepare_cached("SELECT k, v FROM bench_pk LIMIT 1000")
-                    .unwrap();
-                let rows = stmt
-                    .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-                    .unwrap();
-                let mut n = 0;
-                for r in rows {
-                    drop(r.unwrap());
-                    n += 1;
-                }
-                assert_eq!(n, 1000);
-            },
-        },
-        Bench {
-            name: "json_extract on 1000 rows",
-            iters: 200,
-            transactional: false,
-            setup: |c| {
-                c.execute_batch(
-                    "DROP TABLE IF EXISTS bench_json;
-                     CREATE TABLE bench_json (k INTEGER PRIMARY KEY, j TEXT NOT NULL);
-                     BEGIN;",
-                )
-                .unwrap();
-                for i in 0..1000 {
-                    let j = format!(r#"{{"id":{i},"name":"name-{i}","tags":[1,2,3]}}"#);
-                    c.execute(
-                        "INSERT INTO bench_json (k, j) VALUES (?1, ?2)",
-                        rusqlite::params![i, j],
-                    )
-                    .unwrap();
-                }
-                c.execute_batch("COMMIT;").unwrap();
-            },
-            work: |c, _| {
-                let mut stmt = c
-                    .prepare_cached("SELECT json_extract(j, '$.name') FROM bench_json LIMIT 1000")
-                    .unwrap();
-                let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
-                let mut n = 0;
-                for r in rows {
-                    drop(r.unwrap());
-                    n += 1;
-                }
-                assert_eq!(n, 1000);
-            },
-        },
-    ];
+fn emit(line: &str) -> Result<()> {
+    writeln!(std::io::stdout().lock(), "{line}")?;
+    Ok(())
+}
 
-    // Workloads share a single connection so the page cache + cached statements
-    // carry over (mirrors how the orca server uses pooled connections).
-    // Open is logged-noisy because of migrations — we want that ONCE, then we
-    // print the bench results below it.
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let shared = db::open_unencrypted(tmp.path()).unwrap();
+fn open_fresh(_: &Connection, _: u32) -> Result<()> {
+    let tmp = tempfile::NamedTempFile::new()?;
+    drop(db::open_unencrypted(tmp.path())?);
+    Ok(())
+}
 
-    println!();
-    println!("orca-db bench — release profile");
-    println!(
+fn create_kv(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "DROP TABLE IF EXISTS bench_kv;
+         CREATE TABLE bench_kv (k INTEGER PRIMARY KEY, v TEXT NOT NULL);",
+    )?;
+    Ok(())
+}
+
+fn insert_kv(c: &Connection, i: u32) -> Result<()> {
+    c.execute(
+        "INSERT INTO bench_kv (k, v) VALUES (?1, ?2)",
+        rusqlite::params![i, format!("value-{i}")],
+    )?;
+    Ok(())
+}
+
+fn create_kv2(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "DROP TABLE IF EXISTS bench_kv2;
+         CREATE TABLE bench_kv2 (k INTEGER PRIMARY KEY, v TEXT NOT NULL);",
+    )?;
+    Ok(())
+}
+
+fn insert_kv2(c: &Connection, i: u32) -> Result<()> {
+    c.execute(
+        "INSERT INTO bench_kv2 (k, v) VALUES (?1, ?2)",
+        rusqlite::params![i, format!("value-{i}")],
+    )?;
+    Ok(())
+}
+
+fn seed_pk(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "DROP TABLE IF EXISTS bench_pk;
+         CREATE TABLE bench_pk (k INTEGER PRIMARY KEY, v TEXT NOT NULL);
+         BEGIN;",
+    )?;
+    for i in 0..10_000 {
+        c.execute(
+            "INSERT INTO bench_pk (k, v) VALUES (?1, ?2)",
+            rusqlite::params![i, format!("value-{i}")],
+        )?;
+    }
+    c.execute_batch("COMMIT;")?;
+    Ok(())
+}
+
+fn select_pk(c: &Connection, i: u32) -> Result<()> {
+    let k = i64::from(i) % 10_000;
+    let _v: String = c.query_row("SELECT v FROM bench_pk WHERE k = ?1", [k], |r| r.get(0))?;
+    Ok(())
+}
+
+fn scan_pk(c: &Connection, _: u32) -> Result<()> {
+    let mut stmt = c.prepare_cached("SELECT k, v FROM bench_pk LIMIT 1000")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let mut n = 0;
+    for r in rows {
+        drop(r?);
+        n += 1;
+    }
+    ensure!(n == 1000, "expected 1000 rows, scanned {n}");
+    Ok(())
+}
+
+fn seed_json(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "DROP TABLE IF EXISTS bench_json;
+         CREATE TABLE bench_json (k INTEGER PRIMARY KEY, j TEXT NOT NULL);
+         BEGIN;",
+    )?;
+    for i in 0..1000 {
+        let j = format!(r#"{{"id":{i},"name":"name-{i}","tags":[1,2,3]}}"#);
+        c.execute(
+            "INSERT INTO bench_json (k, j) VALUES (?1, ?2)",
+            rusqlite::params![i, j],
+        )?;
+    }
+    c.execute_batch("COMMIT;")?;
+    Ok(())
+}
+
+fn extract_json(c: &Connection, _: u32) -> Result<()> {
+    let mut stmt =
+        c.prepare_cached("SELECT json_extract(j, '$.name') FROM bench_json LIMIT 1000")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut n = 0;
+    for r in rows {
+        drop(r?);
+        n += 1;
+    }
+    ensure!(n == 1000, "expected 1000 rows, extracted {n}");
+    Ok(())
+}
+
+const BENCHES: &[Bench] = &[
+    Bench {
+        name: "open + apply pragmas",
+        iters: 50,
+        transactional: false,
+        setup: None,
+        work: open_fresh,
+    },
+    Bench {
+        name: "single insert (autocommit, fsync per row)",
+        iters: 1_000,
+        transactional: false,
+        setup: Some(create_kv),
+        work: insert_kv,
+    },
+    Bench {
+        name: "single insert (batched in one tx)",
+        iters: 50_000,
+        transactional: true,
+        setup: Some(create_kv2),
+        work: insert_kv2,
+    },
+    Bench {
+        name: "select by primary key",
+        iters: 50_000,
+        transactional: false,
+        setup: Some(seed_pk),
+        work: select_pk,
+    },
+    Bench {
+        name: "scan 1000 rows",
+        iters: 200,
+        transactional: false,
+        setup: None,
+        work: scan_pk,
+    },
+    Bench {
+        name: "json_extract on 1000 rows",
+        iters: 200,
+        transactional: false,
+        setup: Some(seed_json),
+        work: extract_json,
+    },
+];
+
+fn measure(b: &Bench, shared: &Connection) -> Result<Vec<Duration>> {
+    if let Some(setup) = b.setup {
+        setup(shared)?;
+    }
+    if b.transactional {
+        shared.execute_batch("BEGIN;")?;
+    }
+    let warmup = (b.iters / 20).max(1);
+    for i in 0..warmup {
+        (b.work)(shared, i)?;
+    }
+    let mut samples = Vec::with_capacity(usize::try_from(b.iters)?);
+    for i in 0..b.iters {
+        let t = Instant::now();
+        (b.work)(shared, i + warmup)?;
+        samples.push(t.elapsed());
+    }
+    if b.transactional {
+        shared.execute_batch("COMMIT;")?;
+    }
+    Ok(samples)
+}
+
+fn main() -> Result<()> {
+    let tmp = tempfile::NamedTempFile::new()?;
+    let shared = db::open_unencrypted(tmp.path())?;
+
+    emit("")?;
+    emit("orca-db bench — release profile")?;
+    emit(&format!(
         "{:42}  {:>8}  {:>10}  {:>10}  {:>10}  {:>10}",
         "workload", "iters", "p50 (µs)", "p95 (µs)", "p99 (µs)", "ops/sec"
-    );
-    println!("{}", "─".repeat(99));
+    ))?;
+    emit(&"─".repeat(99))?;
 
-    for b in benches {
-        // Skip the shared-conn setup for "open + apply pragmas" — it makes its
-        // own connections. For everything else, run the bench's setup against
-        // the shared connection.
-        if b.name != "open + apply pragmas" {
-            (b.setup)(&shared);
-        }
-
-        if b.transactional {
-            shared.execute_batch("BEGIN;").unwrap();
-        }
-
-        // Warmup: 5% of iters, not measured.
-        let warmup = (b.iters / 20).max(1);
-        for i in 0..warmup {
-            (b.work)(&shared, i);
-        }
-        let mut samples = Vec::with_capacity(b.iters as usize);
-        for i in 0..b.iters {
-            let t = Instant::now();
-            (b.work)(&shared, i + warmup);
-            samples.push(t.elapsed());
-        }
-
-        if b.transactional {
-            shared.execute_batch("COMMIT;").unwrap();
-        }
-
-        report(b.name, b.iters, &mut samples);
+    for b in BENCHES {
+        let mut samples = measure(b, &shared)?;
+        report(b.name, b.iters, &mut samples)?;
     }
+    Ok(())
 }
 
-fn report(name: &str, iters: u32, samples: &mut [Duration]) {
-    samples.sort();
-    let p = |q: f64| -> u64 {
-        let idx = ((samples.len() as f64) * q).min(samples.len() as f64 - 1.0) as usize;
-        samples[idx].as_micros() as u64
-    };
+fn percentile_micros(sorted: &[Duration], percent: usize) -> u128 {
+    let last = sorted.len().saturating_sub(1);
+    let idx = (sorted.len() * percent / 100).min(last);
+    sorted.get(idx).map_or(0, Duration::as_micros)
+}
+
+fn report(name: &str, iters: u32, samples: &mut [Duration]) -> Result<()> {
+    samples.sort_unstable();
     let total: Duration = samples.iter().sum();
-    let ops_per_sec = (iters as f64) / total.as_secs_f64();
-    println!(
+    let ops_per_sec = f64::from(iters) / total.as_secs_f64();
+    emit(&format!(
         "{:42}  {:>8}  {:>10}  {:>10}  {:>10}  {:>10.0}",
         name,
         iters,
-        p(0.50),
-        p(0.95),
-        p(0.99),
+        percentile_micros(samples, 50),
+        percentile_micros(samples, 95),
+        percentile_micros(samples, 99),
         ops_per_sec,
-    );
+    ))
 }

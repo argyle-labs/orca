@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_types)] // request/response body inspection — dynamic JSON shape
 use axum::{
     body::{Body, Bytes},
     extract::{ConnectInfo, Request},
@@ -49,16 +48,16 @@ fn skip_log(path: &str) -> bool {
 ///
 /// Bodies are collected ONLY when TRACE is enabled for this target
 /// (`tracing::enabled!`), so the non-trace path never buffers a response.
+fn new_correlation_id() -> String {
+    utils::id::new()
+}
+
 pub async fn log_requests(req: Request, next: Next) -> Response {
-    // NB: fn-path (not a closure) to satisfy `redundant_closure`; the `allow`
-    // is because `id::new()` mints a fresh correlation id — it is not a
-    // `Default`, so clippy's `unwrap_or_default` suggestion would be wrong.
-    #[allow(clippy::unwrap_or_default)]
     let cid = req
         .headers()
         .get(CORRELATION_ID_HEADER)
         .and_then(|v| v.to_str().ok())
-        .map_or_else(utils::id::new, String::from);
+        .map_or_else(new_correlation_id, String::from);
 
     let method = req.method().to_string();
     let path = req.uri().path().to_owned();
@@ -142,8 +141,11 @@ async fn collect_body(body: Body) -> Bytes {
         .unwrap_or_default()
 }
 
-/// Compact-encode JSON bodies for structured log fields; truncate oversized payloads.
-/// Pretty-printing is intentionally avoided — multiline strings break JSON log lines.
+fn truncated(s: &str, max: usize) -> &str {
+    s.get(..s.floor_char_boundary(max)).unwrap_or(s)
+}
+
+#[allow(clippy::disallowed_types)]
 fn format_body(bytes: &Bytes) -> String {
     const MAX_RAW: usize = 4096;
     if bytes.is_empty() {
@@ -153,13 +155,13 @@ fn format_body(bytes: &Bytes) -> String {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(s) {
             let compact = serde_json::to_string(&val).unwrap_or_else(|_| s.to_owned());
             if compact.len() > MAX_RAW {
-                return format!("{}…[{} bytes]", &compact[..MAX_RAW], bytes.len());
+                return format!("{}…[{} bytes]", truncated(&compact, MAX_RAW), bytes.len());
             }
             return compact;
         }
         // Not JSON — truncate raw string
         if s.len() > MAX_RAW {
-            return format!("{}…[{} bytes total]", &s[..MAX_RAW], bytes.len());
+            return format!("{}…[{} bytes total]", truncated(s, MAX_RAW), bytes.len());
         }
         return s.to_owned();
     }
@@ -184,10 +186,6 @@ pub struct AuthIdentity {
 
 #[derive(Clone)]
 pub enum AuthKind {
-    /// Bearer token from `api_tokens`. Carries the token row id and (for
-    /// tokens minted post-user-binding) the issuing user_id; the middleware
-    /// builds a CallerIdentity from this so mesh/exec dispatch resolves to a
-    /// real operator. Legacy rows have `user_id = None`.
     Token {
         id: String,
         name: String,
@@ -259,11 +257,12 @@ pub async fn security_headers(
         None if is_docs => csp.docs.to_string(),
         None => csp.default.to_string(),
     };
-    let value = HeaderValue::from_str(&policy).unwrap_or_else(|e| {
-        tracing::warn!("csp: composed policy is not a valid header ({e}); using strict policy");
-        HeaderValue::from_str(&system_lifecycle::csp::strict())
-            .expect("strict policy is a valid header")
-    });
+    let value = HeaderValue::from_str(&policy)
+        .or_else(|e| {
+            tracing::warn!("csp: composed policy is not a valid header ({e}); using strict policy");
+            HeaderValue::from_str(&system_lifecycle::csp::strict())
+        })
+        .unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'"));
     let h = resp.headers_mut();
     h.insert(axum::http::header::CONTENT_SECURITY_POLICY, value);
     h.insert(
@@ -648,33 +647,7 @@ fn bootstrap_allowed_with(conn: &db::Conn, path: &str, peer: SocketAddr) -> bool
     auth::api_tokens::count(conn).is_ok_and(|n| n == 0)
 }
 
-/// Auth gate for `/api/*`. Order:
-///   1. Open paths (`/api/health`, `/api/auth/web/signin`, …) — pass through.
-///   2. `Authorization: Bearer <token>` matched against `api_tokens` — pass.
-///   3. Loopback + zero tokens in DB + path == `auth.token_create` — bootstrap
-///      pass, identity = Bootstrap/admin. Closes as soon as any token exists.
-///   4. Otherwise 401.
-pub async fn require_auth(req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_owned();
-
-    if !is_api_path(&path) || is_open_path(&path) {
-        return next.run(req).await;
-    }
-
-    // Operator login on the tool surface (`orca auth login <creds>`, MCP
-    // `auth_login`, REST) self-validates credentials and throttles — but it is
-    // how an operator ACQUIRES a session, so it cannot require a prior one.
-    // Let it through unauthenticated from LOOPBACK only; the handler throttles
-    // on `127.0.0.1`, so this is the local-operator path. Remote login uses the
-    // open `/api/auth/web/signin` route, which throttles per real client IP.
-    if let Some(ci) = req.extensions().get::<ConnectInfo<SocketAddr>>()
-        && loopback_login_allowed(&path, ci.0)
-    {
-        return next.run(req).await;
-    }
-
-    // Cookie session — first authenticated branch, hot path for browsers.
-    // Join all `cookie:` headers (HTTP/2 may split into multiple) for diagnostics.
+fn log_missing_session_cookie(req: &Request, path: &str) {
     let raw_cookie_hdr: String = req
         .headers()
         .get_all(axum::http::header::COOKIE)
@@ -682,103 +655,118 @@ pub async fn require_auth(req: Request, next: Next) -> Response {
         .filter_map(|v| v.to_str().ok())
         .collect::<Vec<_>>()
         .join("; ");
-    let sid_opt = extract_cookie(&req, SESSION_COOKIE);
-    if let Some(sid) = sid_opt {
-        match try_session_auth(sid).await {
-            Some(ident) => {
-                let mut req = req;
-                if let AuthKind::Session {
-                    user_id, username, ..
-                } = &ident.kind
-                {
-                    req.extensions_mut().insert(contract::CallerIdentity {
-                        user_id: user_id.clone(),
-                        username: username.clone(),
-                        role: ident.role.clone(),
-                        can_mutate: ident.can_mutate,
-                    });
-                }
-                req.extensions_mut().insert(ident);
-                return next.run(req).await;
-            }
-            None => {
-                tracing::warn!(
-                    path = %path,
-                    sid_prefix = %&sid.chars().take(8).collect::<String>(),
-                    "cookie session present but try_session_auth returned None (revoked, expired, or no matching row)"
-                );
-            }
-        }
-    } else if !raw_cookie_hdr.is_empty() {
-        // Mask cookie values (between '=' and ';') so we don't leak any secrets
-        // into logs — just dump cookie names that are present.
-        let names: Vec<&str> = raw_cookie_hdr
-            .split(';')
-            .filter_map(|p| p.trim().split('=').next())
-            .collect();
+    if raw_cookie_hdr.is_empty() {
+        tracing::debug!(path = %path, "no cookie header on auth-required request");
+        return;
+    }
+    let names: Vec<&str> = raw_cookie_hdr
+        .split(';')
+        .filter_map(|p| p.trim().split('=').next())
+        .collect();
+    tracing::warn!(
+        path = %path,
+        cookie_header_len = raw_cookie_hdr.len(),
+        cookie_names = ?names,
+        "cookie header present but no orca_session cookie extracted"
+    );
+}
+
+async fn authenticate_session(req: &mut Request, path: &str) -> bool {
+    let Some(sid) = extract_cookie(req, SESSION_COOKIE).map(str::to_owned) else {
+        log_missing_session_cookie(req, path);
+        return false;
+    };
+    let Some(ident) = try_session_auth(&sid).await else {
         tracing::warn!(
             path = %path,
-            cookie_header_len = raw_cookie_hdr.len(),
-            cookie_names = ?names,
-            "cookie header present but no orca_session cookie extracted"
+            sid_prefix = %&sid.chars().take(8).collect::<String>(),
+            "cookie session present but try_session_auth returned None (revoked, expired, or no matching row)"
         );
-    } else {
-        tracing::debug!(path = %path, "no cookie header on auth-required request");
+        return false;
+    };
+    if let AuthKind::Session {
+        user_id, username, ..
+    } = &ident.kind
+    {
+        req.extensions_mut().insert(contract::CallerIdentity {
+            user_id: user_id.clone(),
+            username: username.clone(),
+            role: ident.role.clone(),
+            can_mutate: ident.can_mutate,
+        });
     }
+    req.extensions_mut().insert(ident);
+    true
+}
 
-    if let Some(token) = extract_bearer(&req) {
-        // Fast path: process-local loopback token minted at boot. Constant
-        // string compare (no DB hit) for the high-volume in-process callers.
-        if let Some(lb) = auth::loopback_token::get()
-            && bool::from(subtle::ConstantTimeEq::ct_eq(
-                lb.as_bytes(),
-                token.as_bytes(),
-            ))
-        {
-            let mut req = req;
-            req.extensions_mut().insert(AuthIdentity {
-                kind: AuthKind::Token {
-                    id: "tok_loopback".into(),
-                    name: "loopback".into(),
-                    user_id: None,
-                },
-                role: "admin".into(),
-                can_mutate: true,
-            });
-            return next.run(req).await;
+async fn authenticate_bearer(req: &mut Request) -> bool {
+    let Some(token) = extract_bearer(req).map(str::to_owned) else {
+        return false;
+    };
+    if let Some(lb) = auth::loopback_token::get()
+        && bool::from(subtle::ConstantTimeEq::ct_eq(
+            lb.as_bytes(),
+            token.as_bytes(),
+        ))
+    {
+        req.extensions_mut().insert(AuthIdentity {
+            kind: AuthKind::Token {
+                id: "tok_loopback".into(),
+                name: "loopback".into(),
+                user_id: None,
+            },
+            role: "admin".into(),
+            can_mutate: true,
+        });
+        return true;
+    }
+    let Some(resolved) = try_token_auth(&token).await else {
+        return false;
+    };
+    match resolved.caller {
+        Some(caller) => {
+            req.extensions_mut().insert(caller);
         }
-        if let Some(resolved) = try_token_auth(token).await {
-            let mut req = req;
-            match resolved.caller {
-                Some(caller) => {
-                    req.extensions_mut().insert(caller);
-                }
-                None => {
-                    req.extensions_mut().insert(dispatch::UnboundCaller);
-                }
-            }
-            req.extensions_mut().insert(resolved.ident);
-            return next.run(req).await;
+        None => {
+            req.extensions_mut().insert(dispatch::UnboundCaller);
         }
     }
+    req.extensions_mut().insert(resolved.ident);
+    true
+}
 
-    // Bootstrap fallback — only the very first token_create call from loopback.
+fn authenticate_bootstrap(req: &mut Request, path: &str) -> bool {
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ci| ci.0);
-    if let Some(peer) = peer
-        && bootstrap_allowed(&path, peer)
-    {
-        let mut req = req;
-        req.extensions_mut().insert(AuthIdentity {
-            kind: AuthKind::Bootstrap,
-            role: "admin".into(),
-            can_mutate: true,
-        });
+    if !peer.is_some_and(|peer| bootstrap_allowed(path, peer)) {
+        return false;
+    }
+    req.extensions_mut().insert(AuthIdentity {
+        kind: AuthKind::Bootstrap,
+        role: "admin".into(),
+        can_mutate: true,
+    });
+    true
+}
+
+pub async fn require_auth(mut req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_owned();
+    if !is_api_path(&path) || is_open_path(&path) {
         return next.run(req).await;
     }
-
+    if let Some(ci) = req.extensions().get::<ConnectInfo<SocketAddr>>()
+        && loopback_login_allowed(&path, ci.0)
+    {
+        return next.run(req).await;
+    }
+    if authenticate_session(&mut req, &path).await
+        || authenticate_bearer(&mut req).await
+        || authenticate_bootstrap(&mut req, &path)
+    {
+        return next.run(req).await;
+    }
     (StatusCode::UNAUTHORIZED, "auth required").into_response()
 }
 
@@ -811,8 +799,10 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
         check_tool_role(
             &path,
             peer_named,
-            caller_role.as_deref(),
-            can_mutate.unwrap_or(false),
+            CallerGrant {
+                role: caller_role.as_deref(),
+                can_mutate: can_mutate.unwrap_or(false),
+            },
         )
     };
     let mut req = req;
@@ -862,13 +852,19 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
 const TOOL_BODY_LIMIT: usize = 4 * 1024 * 1024;
 
 /// True when a tool-call body carries a non-blank top-level peer selector.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum TopLevelField {
+    Text(String),
+    Other(serde::de::IgnoredAny),
+}
+
 fn body_names_peer(body: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(body)
+    serde_json::from_slice::<std::collections::HashMap<String, TopLevelField>>(body)
         .ok()
-        .and_then(|v| {
-            v.get(dispatch::AMBIENT_PEER_KEY)?
-                .as_str()
-                .map(|s| !s.trim().is_empty())
+        .and_then(|fields| match fields.get(dispatch::AMBIENT_PEER_KEY)? {
+            TopLevelField::Text(s) => Some(!s.trim().is_empty()),
+            TopLevelField::Other(_) => None,
         })
         .unwrap_or(false)
 }
@@ -902,12 +898,21 @@ const EXTRA_PATH_ROLES: &[(&str, &str)] = &[("/api/subscribe/fleet-update", "adm
 /// same string the registry will dispatch. An unregistered name is refused
 /// rather than falling open to "any", unless the request names a peer (header
 /// or body `peer`) that gates it itself.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CallerGrant<'a> {
+    pub role: Option<&'a str>,
+    pub can_mutate: bool,
+}
+
 pub(crate) fn check_tool_role(
     path: &str,
     peer_named: bool,
-    caller_role: Option<&str>,
-    can_mutate: bool,
+    caller: CallerGrant<'_>,
 ) -> ToolRoleCheck {
+    let CallerGrant {
+        role: caller_role,
+        can_mutate,
+    } = caller;
     if let Some(&(extra_path, required)) = EXTRA_PATH_ROLES.iter().find(|(p, _)| *p == path) {
         return role_decision(extra_path, required, caller_role, can_mutate);
     }
@@ -1229,17 +1234,38 @@ mod tests {
     #[test]
     fn check_tool_role_passes_non_tool_paths() {
         assert_eq!(
-            check_tool_role("/api/health", false, Some("member"), false),
+            check_tool_role(
+                "/api/health",
+                false,
+                CallerGrant {
+                    role: Some("member"),
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Pass
         );
         assert_eq!(
-            check_tool_role("/", false, None, false),
+            check_tool_role(
+                "/",
+                false,
+                CallerGrant {
+                    role: None,
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Pass
         );
         // Bare /api/v1/ with no name is non-routable; treat as pass and
         // let the registry's own 404 handle it downstream.
         assert_eq!(
-            check_tool_role("/api/v1/", false, None, false),
+            check_tool_role(
+                "/api/v1/",
+                false,
+                CallerGrant {
+                    role: None,
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Pass
         );
     }
@@ -1250,16 +1276,37 @@ mod tests {
             tool: "__no_such_tool__".into(),
         };
         assert_eq!(
-            check_tool_role("/api/v1/__no_such_tool__", false, Some("admin"), false),
+            check_tool_role(
+                "/api/v1/__no_such_tool__",
+                false,
+                CallerGrant {
+                    role: Some("admin"),
+                    can_mutate: false
+                }
+            ),
             not_found
         );
         assert_eq!(
-            check_tool_role("/api/v1/__no_such_tool__", false, None, false),
+            check_tool_role(
+                "/api/v1/__no_such_tool__",
+                false,
+                CallerGrant {
+                    role: None,
+                    can_mutate: false
+                }
+            ),
             not_found
         );
         // A peer-only tool is unknown here; the named peer gates it.
         assert_eq!(
-            check_tool_role("/api/v1/__no_such_tool__", true, Some("member"), false),
+            check_tool_role(
+                "/api/v1/__no_such_tool__",
+                true,
+                CallerGrant {
+                    role: Some("member"),
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Pass
         );
     }
@@ -1272,8 +1319,10 @@ mod tests {
                 check_tool_role(
                     &format!("{TOOLS_PREFIX}{name}"),
                     false,
-                    Some("admin"),
-                    false
+                    CallerGrant {
+                        role: Some("admin"),
+                        can_mutate: false
+                    }
                 ),
                 ToolRoleCheck::NotFound { tool: name.into() },
                 "{name} routes but the gate 404s it"
@@ -1297,17 +1346,38 @@ mod tests {
             "/api/v1/%63heck_tool_role_test.admin_only",
         ] {
             assert_eq!(
-                check_tool_role(path, false, Some("read"), false),
+                check_tool_role(
+                    path,
+                    false,
+                    CallerGrant {
+                        role: Some("read"),
+                        can_mutate: false
+                    }
+                ),
                 forbidden,
                 "{path}"
             );
             assert_eq!(
-                check_tool_role(path, true, Some("read"), false),
+                check_tool_role(
+                    path,
+                    true,
+                    CallerGrant {
+                        role: Some("read"),
+                        can_mutate: false
+                    }
+                ),
                 forbidden,
                 "{path} with a peer"
             );
             assert_eq!(
-                check_tool_role(path, false, Some("admin"), false),
+                check_tool_role(
+                    path,
+                    false,
+                    CallerGrant {
+                        role: Some("admin"),
+                        can_mutate: false
+                    }
+                ),
                 ToolRoleCheck::Pass,
                 "{path}"
             );
@@ -1317,15 +1387,24 @@ mod tests {
             check_tool_role(
                 "/api/v1/check_tool_role_test%252Eadmin_only",
                 false,
-                Some("admin"),
-                false
+                CallerGrant {
+                    role: Some("admin"),
+                    can_mutate: false
+                }
             ),
             ToolRoleCheck::NotFound {
                 tool: "check_tool_role_test%2Eadmin_only".into()
             }
         );
         assert_eq!(
-            check_tool_role("/api/v1/%ff", false, Some("admin"), false),
+            check_tool_role(
+                "/api/v1/%ff",
+                false,
+                CallerGrant {
+                    role: Some("admin"),
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::NotFound { tool: "%ff".into() }
         );
     }
@@ -1711,7 +1790,14 @@ mod tests {
             ident.can_mutate
         ));
         assert!(matches!(
-            check_tool_role(&format!("/api/v1/{gated}"), false, Some(&ident.role), false),
+            check_tool_role(
+                &format!("/api/v1/{gated}"),
+                false,
+                CallerGrant {
+                    role: Some(&ident.role),
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Forbidden { .. }
         ));
     }
@@ -2331,18 +2417,39 @@ mod tests {
         }
         let path = "/api/v1/check_tool_role_test.admin_only";
         assert_eq!(
-            check_tool_role(path, false, Some("admin"), false),
+            check_tool_role(
+                path,
+                false,
+                CallerGrant {
+                    role: Some("admin"),
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Pass
         );
         assert_eq!(
-            check_tool_role(path, false, Some("member"), false),
+            check_tool_role(
+                path,
+                false,
+                CallerGrant {
+                    role: Some("member"),
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Forbidden {
                 tool: "check_tool_role_test.admin_only".into(),
                 required: "admin"
             }
         );
         assert_eq!(
-            check_tool_role(path, false, None, false),
+            check_tool_role(
+                path,
+                false,
+                CallerGrant {
+                    role: None,
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Forbidden {
                 tool: "check_tool_role_test.admin_only".into(),
                 required: "admin"
@@ -2353,7 +2460,14 @@ mod tests {
         // entry for it), so a mutate-opted member is still Forbidden. Guards
         // the opt-in from reaching control-plane admin.
         assert_eq!(
-            check_tool_role(path, false, Some("member"), true),
+            check_tool_role(
+                path,
+                false,
+                CallerGrant {
+                    role: Some("member"),
+                    can_mutate: true
+                }
+            ),
             ToolRoleCheck::Forbidden {
                 tool: "check_tool_role_test.admin_only".into(),
                 required: "admin"
@@ -2374,7 +2488,14 @@ mod tests {
         let path = format!("{TOOLS_PREFIX}{tool}");
         for role in ["viewer", "member", "read"] {
             assert_eq!(
-                check_tool_role(&path, false, Some(role), false),
+                check_tool_role(
+                    &path,
+                    false,
+                    CallerGrant {
+                        role: Some(role),
+                        can_mutate: false
+                    }
+                ),
                 ToolRoleCheck::Forbidden {
                     tool: tool.into(),
                     required: "admin"
@@ -2384,7 +2505,14 @@ mod tests {
             assert!(!mcp_tool_role_allows(tool, Some(role), false), "{role}");
         }
         assert_eq!(
-            check_tool_role(&path, false, Some("admin"), false),
+            check_tool_role(
+                &path,
+                false,
+                CallerGrant {
+                    role: Some("admin"),
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Pass
         );
         assert!(mcp_tool_role_allows(tool, Some("admin"), false));
@@ -2438,7 +2566,14 @@ mod tests {
         let path = format!("{TOOLS_PREFIX}{tool}");
         for role in ["viewer", "member", "read"] {
             assert_eq!(
-                check_tool_role(&path, false, Some(role), false),
+                check_tool_role(
+                    &path,
+                    false,
+                    CallerGrant {
+                        role: Some(role),
+                        can_mutate: false
+                    }
+                ),
                 ToolRoleCheck::Forbidden {
                     tool: tool.into(),
                     required: "admin"
@@ -2448,15 +2583,24 @@ mod tests {
             assert!(!mcp_tool_role_allows(tool, Some(role), false), "{role}");
         }
         assert_eq!(
-            check_tool_role(&path, false, Some("admin"), false),
+            check_tool_role(
+                &path,
+                false,
+                CallerGrant {
+                    role: Some("admin"),
+                    can_mutate: false
+                }
+            ),
             ToolRoleCheck::Pass
         );
         assert_eq!(
             check_tool_role(
                 &format!("{TOOLS_PREFIX}ctr_stack.list"),
                 false,
-                Some("member"),
-                false
+                CallerGrant {
+                    role: Some("member"),
+                    can_mutate: false
+                }
             ),
             ToolRoleCheck::Pass
         );

@@ -356,13 +356,15 @@ mod tests {
             db::pool::with_pooled_or_open(|conn| {
                 pdb::upsert_discovery(
                     conn,
-                    "fp-noca",
-                    None,
-                    "joiner-a",
-                    "127.0.0.1",
-                    1,
-                    "unclaimed",
-                    false,
+                    pdb::DiscoveredPeer {
+                        pubkey_fp: "fp-noca",
+                        peer_id: None,
+                        hostname: "joiner-a",
+                        addr: "127.0.0.1",
+                        port: 1,
+                        state: "unclaimed",
+                        can_invite: false,
+                    },
                 )
             })
             .unwrap();
@@ -386,13 +388,15 @@ mod tests {
             db::pool::with_pooled_or_open(|conn| {
                 pdb::upsert_discovery(
                     conn,
-                    "fp-insecure",
-                    None,
-                    "joiner-b",
-                    "127.0.0.1",
-                    1,
-                    "unclaimed",
-                    false,
+                    pdb::DiscoveredPeer {
+                        pubkey_fp: "fp-insecure",
+                        peer_id: None,
+                        hostname: "joiner-b",
+                        addr: "127.0.0.1",
+                        port: 1,
+                        state: "unclaimed",
+                        can_invite: false,
+                    },
                 )
             })
             .unwrap();
@@ -418,13 +422,15 @@ mod tests {
                 pdb::set_secure(conn, true)?;
                 pdb::upsert_discovery(
                     conn,
-                    "fp-claim-me",
-                    None,
-                    "joiner-c",
-                    "127.0.0.1",
-                    1,
-                    "unclaimed",
-                    false,
+                    pdb::DiscoveredPeer {
+                        pubkey_fp: "fp-claim-me",
+                        peer_id: None,
+                        hostname: "joiner-c",
+                        addr: "127.0.0.1",
+                        port: 1,
+                        state: "unclaimed",
+                        can_invite: false,
+                    },
                 )
             })
             .unwrap();

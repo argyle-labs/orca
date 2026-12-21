@@ -282,10 +282,12 @@ fn ingest_roster(own_peer_id: &str, source_label: &str, list: Vec<MeshPeerDto>) 
             }
             pdb::upsert_peer(
                 conn,
-                &entry.peer_id,
-                &entry.hostname,
-                &addr,
-                entry.port,
+                pdb::PeerEndpoint {
+                    peer_id: &entry.peer_id,
+                    hostname: &entry.hostname,
+                    addr: &addr,
+                    port: entry.port,
+                },
                 entry.pubkey_fp.as_deref(),
                 &ca_cert_pem,
             )?;
@@ -639,10 +641,12 @@ mod tests {
                     let conn = db::open_default().unwrap();
                     pdb::upsert_peer(
                         &conn,
-                        UUID_A,
-                        "alpha",
-                        "10.0.0.1",
-                        12002,
+                        pdb::PeerEndpoint {
+                            peer_id: UUID_A,
+                            hostname: "alpha",
+                            addr: "10.0.0.1",
+                            port: 12002,
+                        },
                         Some("aa:bb"),
                         FAKE_CA_PEM,
                     )
@@ -675,8 +679,18 @@ mod tests {
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 {
                     let conn = db::open_default().unwrap();
-                    pdb::upsert_peer(&conn, UUID_A, "alpha", "10.0.0.1", 12002, None, FAKE_CA_PEM)
-                        .unwrap();
+                    pdb::upsert_peer(
+                        &conn,
+                        pdb::PeerEndpoint {
+                            peer_id: UUID_A,
+                            hostname: "alpha",
+                            addr: "10.0.0.1",
+                            port: 12002,
+                        },
+                        None,
+                        FAKE_CA_PEM,
+                    )
+                    .unwrap();
                     assert_eq!(
                         pdb::peer_pubkey_fp_raw(&conn, UUID_A).unwrap(),
                         Some(None),

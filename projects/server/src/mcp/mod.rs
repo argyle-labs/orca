@@ -84,9 +84,17 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
 /// fallback. Without it, remote peer-dispatch over MCP cannot mint a signed
 /// caller token and every admin mesh op refuses (see the mesh-admin-auth gap).
 fn resolve_token_operator() -> Option<contract::CallerIdentity> {
-    let token = std::env::var("ORCA_TOKEN")
-        .ok()
-        .or_else(|| std::env::var("ORCA_MCP_TOKEN").ok())?;
+    token_operator_from(
+        utils::env::var("ORCA_TOKEN"),
+        utils::env::var("ORCA_MCP_TOKEN"),
+    )
+}
+
+fn token_operator_from(
+    orca_token: Option<String>,
+    mcp_token: Option<String>,
+) -> Option<contract::CallerIdentity> {
+    let token = orca_token.or(mcp_token)?;
     let token = token.trim();
     if token.is_empty() {
         return None;
@@ -102,7 +110,11 @@ fn resolve_token_operator() -> Option<contract::CallerIdentity> {
 /// refuse with the recipient's normal zero-trust handling. No `first_admin`
 /// fallback: local DB access does not imply admin.
 fn resolve_host_operator() -> Option<contract::CallerIdentity> {
-    let path = files::ops::orca_home()?.join("session");
+    host_operator_under(&files::ops::orca_home()?)
+}
+
+fn host_operator_under(orca_home: &std::path::Path) -> Option<contract::CallerIdentity> {
+    let path = orca_home.join("session");
     let sid = std::fs::read_to_string(&path).ok()?;
     let sid = sid.trim();
     if sid.is_empty() {
@@ -138,6 +150,32 @@ pub fn build_local_tool_ctx(config: Arc<Config>) -> ToolCtx {
 /// - orca-local: orca itself — proxying would spawn a recursive child
 const FEDERATION_SKIP: &[&str] = &["orca-local"];
 
+type SharedStdout = Arc<tokio::sync::Mutex<tokio::io::BufWriter<tokio::io::Stdout>>>;
+
+fn spawn_catalog_watcher(out: SharedStdout, initialized: Arc<std::sync::atomic::AtomicBool>) {
+    tokio::spawn(async move {
+        use std::sync::atomic::Ordering;
+        let mut last_sig = catalog_signature().await;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            if !initialized.load(Ordering::Relaxed) {
+                continue;
+            }
+            let sig = catalog_signature().await;
+            if sig.is_some() && sig != last_sig {
+                last_sig = sig;
+                let mut note =
+                    json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
+                        .to_string();
+                note.push('\n');
+                utils::framing::write_flush_locked(&out, note.as_bytes())
+                    .await
+                    .ok();
+            }
+        }
+    });
+}
+
 pub async fn serve(config: &Config) -> Result<()> {
     // Reqwest is built with `rustls-no-provider`; without this the first HTTPS
     // client construction (e.g. on tools/list federation calls) panics with
@@ -152,7 +190,7 @@ pub async fn serve(config: &Config) -> Result<()> {
     // Maps exposed tool name → (server_name, internal_tool_name).
     // For universal-mapped tools: exposed name differs from internal name.
     // For pass-through tools: both names are the same.
-    let mut tool_registry: HashMap<String, (String, String)> = HashMap::new();
+    let mut tool_registry = FederatedTools::default();
 
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
@@ -168,35 +206,7 @@ pub async fn serve(config: &Config) -> Result<()> {
     // #136 already serves from the daemon — so new tools appear on their own.
     // Gated on `initialized` so we never notify before the handshake.
     let initialized = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    {
-        let watch_out = Arc::clone(&out);
-        let watch_init = Arc::clone(&initialized);
-        tokio::spawn(async move {
-            use std::sync::atomic::Ordering;
-            // Seed the baseline so we only fire on a CHANGE after startup.
-            let mut last_sig = catalog_signature().await;
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                if !watch_init.load(Ordering::Relaxed) {
-                    continue;
-                }
-                let sig = catalog_signature().await;
-                // Only notify on a real change (ignore transient daemon-down Nones).
-                if sig.is_some() && sig != last_sig {
-                    last_sig = sig;
-                    let mut note =
-                        json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
-                            .to_string();
-                    note.push('\n');
-                    // Best-effort: if the client pipe is gone the next response
-                    // write will surface it; a dropped notification is harmless.
-                    utils::framing::write_flush_locked(&watch_out, note.as_bytes())
-                        .await
-                        .ok();
-                }
-            }
-        });
-    }
+    spawn_catalog_watcher(Arc::clone(&out), Arc::clone(&initialized));
 
     // Resilient read loop (#538 P1): a transient stdin read error must NOT
     // silently kill the bridge while the daemon stays healthy. Distinguish
@@ -252,17 +262,13 @@ pub async fn serve(config: &Config) -> Result<()> {
         // tools/list + tools/call keep forwarding to the live daemon exactly as
         // before. RBAC role/can_mutate are unused on this path (the child holds
         // an admin ORCA_TOKEN and forwards to the daemon, which re-gates).
-        let Some(response) = handle_jsonrpc(
-            &req,
-            &tool_ctx,
-            &pool,
-            &mut tool_registry,
+        let rpc = RpcContext {
+            tool_ctx: &tool_ctx,
+            pool: &pool,
             config,
-            false,
-            None,
-            false,
-        )
-        .await
+        };
+        let Some(response) =
+            handle_jsonrpc(&req, &rpc, &mut tool_registry, RpcCaller::STDIO_BRIDGE).await
         else {
             continue;
         };
@@ -275,253 +281,237 @@ pub async fn serve(config: &Config) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn handle_jsonrpc(
-    req: &Value,
-    tool_ctx: &ToolCtx,
-    pool: &::mcp::client::McpPool,
-    tool_registry: &mut HashMap<String, (String, String)>,
-    config: &Config,
-    in_daemon: bool,
-    caller_role: Option<&str>,
-    can_mutate: bool,
-) -> Option<Value> {
-    let id = req.get("id").cloned().unwrap_or(Value::Null);
-    let method = req["method"].as_str().unwrap_or("");
-    let params = req.get("params").cloned().unwrap_or(Value::Null);
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RpcCaller<'a> {
+    pub in_daemon: bool,
+    pub role: Option<&'a str>,
+    pub can_mutate: bool,
+}
 
-    // MCP notifications (no id) are fire-and-forget — replying would break the
-    // protocol; `?` short-circuits to None so the caller emits no response.
-    req.get("id")?;
-
-    let response = match method {
-        "initialize" => {
-            // In-daemon we ARE the live binary, so use the compiled-in version;
-            // the stdio child prefers the daemon's reported version (a long-lived
-            // bridge outlives self-updates) and falls back to compiled-in.
-            let version = if in_daemon {
-                utils::build_info::version().to_owned()
-            } else {
-                daemon_version()
-                    .await
-                    .unwrap_or_else(|| utils::build_info::version().to_owned())
-            };
-            reply(
-                id,
-                json!({
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": { "tools": { "listChanged": true } },
-                    "serverInfo": { "name": "orca", "version": version }
-                }),
-            )
-        }
-        "ping" => reply(id, json!({})),
-        "tools/list" => {
-            // In-daemon: serve the in-process catalog directly. Stdio: prefer the
-            // LIVE daemon's catalog (falling back to compiled-in) so a stale child
-            // projects the daemon's current surface, not its own frozen inventory.
-            let all_orca: Vec<Value> = if in_daemon {
-                core_tool_catalog()
-            } else {
-                match fetch_daemon_catalog().await {
-                    Some((_version, tools)) => tools,
-                    None => core_tool_catalog(),
-                }
-            };
-
-            let orca_names: std::collections::HashSet<&str> =
-                all_orca.iter().filter_map(|t| t["name"].as_str()).collect();
-
-            // Discover tools from federated servers, skipping orca-local
-            let external = pool.all_tools_filtered(FEDERATION_SKIP).await;
-
-            tool_registry.clear();
-            for tool in &external {
-                let name = tool["name"].as_str().unwrap_or("");
-                let server = tool["server"].as_str().unwrap_or("");
-                let alias = tool["alias"].as_str().unwrap_or(name);
-                if !name.is_empty() && !server.is_empty() && !orca_names.contains(name) {
-                    tool_registry.insert(name.to_owned(), (server.to_owned(), alias.to_owned()));
-                }
-            }
-
-            let mut all_tools = all_orca;
-            for mut tool in external {
-                let name = tool
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                if tool_registry.contains_key(&name) {
-                    if let Some(obj) = tool.as_object_mut() {
-                        obj.remove("server");
-                        obj.remove("alias");
-                    }
-                    all_tools.push(tool);
-                }
-            }
-
-            if in_daemon {
-                all_tools.retain(|t| {
-                    crate::serve::middleware::mcp_tool_role_allows(
-                        t["name"].as_str().unwrap_or(""),
-                        caller_role,
-                        can_mutate,
-                    )
-                });
-            }
-
-            reply(id, json!({ "tools": all_tools }))
-        }
-        "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = &params["arguments"];
-
-            // SECURITY: the HTTP `/api/mcp` route hides the tool name from the
-            // path-keyed `require_tool_role` middleware, so re-apply the identical
-            // per-tool RBAC here before dispatching anything in-process.
-            // Below admin, an unknown name is refused exactly like a forbidden
-            // one so a caller cannot enumerate which tools exist.
-            if in_daemon {
-                let unknown = dispatch::tool_roles::known_role(name).is_none()
-                    && !tool_registry.contains_key(name);
-                let detail = if unknown && crate::serve::middleware::below_admin(caller_role) {
-                    Some("unknown tool".to_owned())
-                } else if !crate::serve::middleware::mcp_tool_role_allows(
-                    name,
-                    caller_role,
-                    can_mutate,
-                ) {
-                    let required = dispatch::tool_roles::required_role(name);
-                    Some(format!("requires role '{required}'"))
-                } else {
-                    None
-                };
-                if let Some(detail) = detail {
-                    return Some(error_reply(
-                        id,
-                        -32000,
-                        &utils::refusal::deny(name, &detail),
-                    ));
-                }
-            }
-
-            if let Some((server_name, internal_name)) = tool_registry.get(name).cloned() {
-                // Route to the owning federated server using the internal tool name
-                match pool.get_or_connect(&server_name).await {
-                    Err(e) => reply(
-                        id,
-                        json!({
-                            "content": [{ "type": "text", "text": format!("Error connecting to {server_name}: {e}") }],
-                            "isError": true
-                        }),
-                    ),
-                    Ok(client) => {
-                        let cid = id.to_string();
-                        match client.call_tool(&internal_name, args.clone(), &cid).await {
-                            Ok(result) => reply(id, result),
-                            Err(e) => {
-                                let msg = e.to_string();
-                                if msg.contains("MCP server closed") {
-                                    pool.evict(&server_name).await;
-                                }
-                                reply(
-                                    id,
-                                    json!({
-                                        "content": [{ "type": "text", "text": format!("Error: {msg}") }],
-                                        "isError": true
-                                    }),
-                                )
-                            }
-                        }
-                    }
-                }
-            } else if dispatch::tool_exists(name)
-                || (in_daemon && dispatch::dispatchable(name, args))
-            {
-                // Ambient-input overlay — the MCP equivalent of REST's
-                // header extraction in `http_dispatch`. JSON-RPC has no
-                // header/flag channel for a tool call, so peer-dispatch and
-                // correlation-id ride as reserved keys inside `arguments`.
-                // Strip them and fold onto a per-call ctx clone (base ctx
-                // stays immutable across concurrent calls) so the universal
-                // macro peer-dispatch stanza fires for every remote_ok tool.
-                let (clean_args, peer, correlation_id) = match dispatch::take_ambient(args.clone())
-                {
-                    Ok(ambient) => ambient,
-                    Err(e) => {
-                        return Some(reply(
-                            id,
-                            json!({ "content": [{ "type": "text", "text": format!("Error: {e}") }], "isError": true }),
-                        ));
-                    }
-                };
-                let ctx_owned = if peer.is_some() || correlation_id.is_some() {
-                    let mut ctx = tool_ctx.clone();
-                    ctx.set_peer(peer);
-                    ctx.set_correlation_id(correlation_id);
-                    Some(ctx)
-                } else {
-                    None
-                };
-                let ctx_ref: &ToolCtx = ctx_owned.as_ref().unwrap_or(tool_ctx);
-                // MCP wants text — Value::String passes through, structs pretty-print.
-                match dispatch::dispatch(name, clean_args, ctx_ref).await {
-                    Ok(value) => reply(id, tool_ok_result(value)),
-                    Err(e) => reply(id, tool_error_result(&e)),
-                }
-            } else if in_daemon {
-                // In-process: this tool isn't a plugin, federated, or registry
-                // tool — go straight to legacy federation dispatch (context7).
-                // No loopback forward: we ARE the daemon.
-                match dispatch(name, args, config).await {
-                    Ok(text) => reply(
-                        id,
-                        json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-                    ),
-                    Err(e) => reply(
-                        id,
-                        json!({ "content": [{ "type": "text", "text": format!("Error: {e}") }], "isError": true }),
-                    ),
-                }
-            } else {
-                // Not in THIS (possibly stale) child's in-process registry.
-                // The live daemon may have gained this tool since the bridge
-                // launched — forward there first. Only if the daemon also
-                // doesn't know it do we fall through to legacy federation
-                // dispatch (context7).
-                match call_core_tool_via_daemon(name, args).await {
-                    Ok(Some(result)) => reply(
-                        id,
-                        json!({
-                            "content": [{
-                                "type": "text",
-                                "text": serde_json::to_string(&result).unwrap_or_default()
-                            }],
-                            "isError": false,
-                            "structuredContent": result,
-                        }),
-                    ),
-                    Ok(None) => {
-                        // Legacy dispatch for tools not on the registry at all.
-                        match dispatch(name, args, config).await {
-                            Ok(text) => reply(
-                                id,
-                                json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-                            ),
-                            Err(e) => reply(
-                                id,
-                                json!({ "content": [{ "type": "text", "text": format!("Error: {e}") }], "isError": true }),
-                            ),
-                        }
-                    }
-                    Err(e) => reply(id, tool_error_result(&e)),
-                }
-            }
-        }
-        _ => error_reply(id, -32601, &format!("method not found: {method}")),
+impl RpcCaller<'_> {
+    pub(crate) const STDIO_BRIDGE: Self = Self {
+        in_daemon: false,
+        role: None,
+        can_mutate: false,
     };
-    Some(response)
+}
+
+pub(crate) struct RpcContext<'a> {
+    pub tool_ctx: &'a ToolCtx,
+    pub pool: &'a ::mcp::client::McpPool,
+    pub config: &'a Config,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct FederatedTools(HashMap<String, (String, String)>);
+
+fn str_field<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+fn text_result(text: &str, is_error: bool) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+pub(crate) async fn handle_jsonrpc(
+    req: &Value,
+    rpc: &RpcContext<'_>,
+    federated: &mut FederatedTools,
+    caller: RpcCaller<'_>,
+) -> Option<Value> {
+    let method = str_field(req, "method").unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or(Value::Null);
+    let id = req.get("id")?.clone();
+    Some(match method {
+        "initialize" => initialize_reply(id, caller.in_daemon).await,
+        "ping" => reply(id, json!({})),
+        "tools/list" => reply(id, tools_list(rpc.pool, federated, caller).await),
+        "tools/call" => tools_call(id, &params, rpc, federated, caller).await,
+        _ => error_reply(id, -32601, &format!("method not found: {method}")),
+    })
+}
+
+async fn initialize_reply(id: Value, in_daemon: bool) -> Value {
+    let version = if in_daemon {
+        utils::build_info::version().to_owned()
+    } else {
+        daemon_version()
+            .await
+            .unwrap_or_else(|| utils::build_info::version().to_owned())
+    };
+    reply(
+        id,
+        json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": { "listChanged": true } },
+            "serverInfo": { "name": "orca", "version": version }
+        }),
+    )
+}
+
+async fn tools_list(
+    pool: &::mcp::client::McpPool,
+    federated: &mut FederatedTools,
+    caller: RpcCaller<'_>,
+) -> Value {
+    let all_orca: Vec<Value> = if caller.in_daemon {
+        core_tool_catalog()
+    } else {
+        match fetch_daemon_catalog().await {
+            Some((_version, tools)) => tools,
+            None => core_tool_catalog(),
+        }
+    };
+    let orca_names: std::collections::HashSet<&str> = all_orca
+        .iter()
+        .filter_map(|t| str_field(t, "name"))
+        .collect();
+    let external = pool.all_tools_filtered(FEDERATION_SKIP).await;
+    federated.0.clear();
+    for tool in &external {
+        let name = str_field(tool, "name").unwrap_or("");
+        let server = str_field(tool, "server").unwrap_or("");
+        let alias = str_field(tool, "alias").unwrap_or(name);
+        if !name.is_empty() && !server.is_empty() && !orca_names.contains(name) {
+            federated
+                .0
+                .insert(name.to_owned(), (server.to_owned(), alias.to_owned()));
+        }
+    }
+    let mut all_tools = all_orca;
+    for mut tool in external {
+        let name = str_field(&tool, "name").unwrap_or("").to_owned();
+        if federated.0.contains_key(&name) {
+            if let Some(obj) = tool.as_object_mut() {
+                obj.remove("server");
+                obj.remove("alias");
+            }
+            all_tools.push(tool);
+        }
+    }
+    if caller.in_daemon {
+        all_tools.retain(|t| {
+            crate::serve::middleware::mcp_tool_role_allows(
+                str_field(t, "name").unwrap_or(""),
+                caller.role,
+                caller.can_mutate,
+            )
+        });
+    }
+    json!({ "tools": all_tools })
+}
+
+fn call_refusal(name: &str, federated: &FederatedTools, caller: RpcCaller<'_>) -> Option<String> {
+    if !caller.in_daemon {
+        return None;
+    }
+    let unknown =
+        dispatch::tool_roles::known_role(name).is_none() && !federated.0.contains_key(name);
+    if unknown && crate::serve::middleware::below_admin(caller.role) {
+        Some("unknown tool".to_owned())
+    } else if !crate::serve::middleware::mcp_tool_role_allows(name, caller.role, caller.can_mutate)
+    {
+        let required = dispatch::tool_roles::required_role(name);
+        Some(format!("requires role '{required}'"))
+    } else {
+        None
+    }
+}
+
+async fn tools_call(
+    id: Value,
+    params: &Value,
+    rpc: &RpcContext<'_>,
+    federated: &FederatedTools,
+    caller: RpcCaller<'_>,
+) -> Value {
+    let name = str_field(params, "name").unwrap_or("");
+    let args = params.get("arguments").unwrap_or(&Value::Null);
+    if let Some(detail) = call_refusal(name, federated, caller) {
+        return error_reply(id, -32000, &utils::refusal::deny(name, &detail));
+    }
+    if let Some((server_name, internal_name)) = federated.0.get(name).cloned() {
+        let result = call_federated(rpc.pool, &server_name, &internal_name, args, &id).await;
+        reply(id, result)
+    } else if dispatch::tool_exists(name)
+        || (caller.in_daemon && dispatch::dispatchable(name, args))
+    {
+        reply(id, call_registered(name, args, rpc.tool_ctx).await)
+    } else if caller.in_daemon {
+        reply(id, call_legacy(name, args, rpc.config).await)
+    } else {
+        reply(id, call_via_daemon(name, args, rpc.config).await)
+    }
+}
+
+async fn call_federated(
+    pool: &::mcp::client::McpPool,
+    server_name: &str,
+    internal_name: &str,
+    args: &Value,
+    id: &Value,
+) -> Value {
+    let client = match pool.get_or_connect(server_name).await {
+        Ok(client) => client,
+        Err(e) => {
+            return text_result(&format!("Error connecting to {server_name}: {e}"), true);
+        }
+    };
+    match client
+        .call_tool(internal_name, args.clone(), &id.to_string())
+        .await
+    {
+        Ok(result) => result,
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("MCP server closed") {
+                pool.evict(server_name).await;
+            }
+            text_result(&format!("Error: {msg}"), true)
+        }
+    }
+}
+
+async fn call_registered(name: &str, args: &Value, tool_ctx: &ToolCtx) -> Value {
+    let (clean_args, peer, correlation_id) = match dispatch::take_ambient(args.clone()) {
+        Ok(ambient) => ambient,
+        Err(e) => return text_result(&format!("Error: {e}"), true),
+    };
+    let ctx_owned = if peer.is_some() || correlation_id.is_some() {
+        let mut ctx = tool_ctx.clone();
+        ctx.set_peer(peer);
+        ctx.set_correlation_id(correlation_id);
+        Some(ctx)
+    } else {
+        None
+    };
+    let ctx_ref: &ToolCtx = ctx_owned.as_ref().unwrap_or(tool_ctx);
+    match dispatch::dispatch(name, clean_args, ctx_ref).await {
+        Ok(value) => tool_ok_result(&value),
+        Err(e) => tool_error_result(&e),
+    }
+}
+
+async fn call_legacy(name: &str, args: &Value, config: &Config) -> Value {
+    match dispatch(name, args, config).await {
+        Ok(text) => text_result(&text, false),
+        Err(e) => text_result(&format!("Error: {e}"), true),
+    }
+}
+
+async fn call_via_daemon(name: &str, args: &Value, config: &Config) -> Value {
+    match call_core_tool_via_daemon(name, args).await {
+        Ok(Some(result)) => json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string(&result).unwrap_or_default()
+            }],
+            "isError": false,
+            "structuredContent": result,
+        }),
+        Ok(None) => call_legacy(name, args, config).await,
+        Err(e) => tool_error_result(&e),
+    }
 }
 
 /// A cheap fingerprint of the live daemon catalog: `(version, hash-of-tool-names)`.
@@ -530,7 +520,7 @@ pub async fn handle_jsonrpc(
 /// change" so a transient outage doesn't spam notifications).
 async fn catalog_signature() -> Option<(String, u64)> {
     let (version, tools) = fetch_daemon_catalog().await?;
-    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    let names: Vec<&str> = tools.iter().filter_map(|t| str_field(t, "name")).collect();
     Some((version, tool_names_hash(&names)))
 }
 
@@ -590,17 +580,14 @@ pub fn core_tool_catalog() -> Vec<Value> {
     let registry_defs = dispatch::mcp_definitions();
     let registry_names: std::collections::HashSet<String> = registry_defs
         .iter()
-        .filter_map(|t| t["name"].as_str().map(str::to_owned))
+        .filter_map(|t| str_field(t, "name").map(str::to_owned))
         .collect();
 
     let mut all_orca: Vec<Value> = registry_defs;
     // Static tools not yet migrated to the registry.
     if let Some(arr) = tools::tool_defs().as_array() {
         for t in arr {
-            if t["name"]
-                .as_str()
-                .is_none_or(|n| !registry_names.contains(n))
-            {
+            if str_field(t, "name").is_none_or(|n| !registry_names.contains(n)) {
                 all_orca.push(t.clone());
             }
         }
@@ -706,8 +693,8 @@ fn structured_daemon_error(payload: &Value) -> Option<contract::OrcaError> {
 
 /// The `tools/call` result for a successful tool. Follow-up steps under
 /// `actionRequired` also ride as `structuredContent` so agents relay them intact.
-fn tool_ok_result(value: Value) -> Value {
-    let text = dispatch::value_to_text(&value);
+fn tool_ok_result(value: &Value) -> Value {
+    let text = dispatch::value_to_text(value);
     if value.get(contract::ACTION_REQUIRED_FIELD).is_some() {
         json!({
             "content": [{ "type": "text", "text": text }],
@@ -788,11 +775,22 @@ fn classify_read<E: std::fmt::Display>(
 }
 
 fn reply(id: Value, result: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+    let mut frame = serde_json::Map::new();
+    frame.insert("jsonrpc".to_owned(), Value::from("2.0"));
+    frame.insert("id".to_owned(), id);
+    frame.insert("result".to_owned(), result);
+    Value::Object(frame)
 }
 
 fn error_reply(id: Value, code: i64, message: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+    let mut frame = serde_json::Map::new();
+    frame.insert("jsonrpc".to_owned(), Value::from("2.0"));
+    frame.insert("id".to_owned(), id);
+    frame.insert(
+        "error".to_owned(),
+        json!({ "code": code, "message": message }),
+    );
+    Value::Object(frame)
 }
 
 #[cfg(test)]
@@ -1185,54 +1183,26 @@ mod tests {
 
     #[test]
     fn resolve_token_operator_none_when_no_env_token() {
-        // With neither ORCA_TOKEN nor ORCA_MCP_TOKEN set, the `?` on the env
-        // lookup short-circuits to None — the MCP bridge then falls back to the
-        // recipient's normal zero-trust handling rather than fabricating an
-        // identity. (nextest runs each test in its own process, so mutating the
-        // env here cannot race other tests.)
-        unsafe {
-            std::env::remove_var("ORCA_TOKEN");
-            std::env::remove_var("ORCA_MCP_TOKEN");
-        }
         assert!(
-            resolve_token_operator().is_none(),
+            token_operator_from(None, None).is_none(),
             "no env token must resolve to no operator identity"
         );
     }
 
     #[test]
     fn resolve_token_operator_none_for_empty_token() {
-        // An explicitly-set but blank ORCA_TOKEN must be rejected (trim → empty
-        // → None), never treated as a valid credential.
-        unsafe {
-            std::env::set_var("ORCA_TOKEN", "");
-            std::env::remove_var("ORCA_MCP_TOKEN");
-        }
         assert!(
-            resolve_token_operator().is_none(),
+            token_operator_from(Some(String::new()), None).is_none(),
             "empty ORCA_TOKEN must not resolve an operator"
         );
-        unsafe {
-            std::env::remove_var("ORCA_TOKEN");
-        }
     }
 
     #[test]
     fn resolve_token_operator_falls_back_to_mcp_token_and_trims() {
-        // When ORCA_TOKEN is unset the resolver falls back to ORCA_MCP_TOKEN;
-        // a whitespace-only value trims to empty and yields None (exercising
-        // both the `or_else` fallback and the emptiness guard).
-        unsafe {
-            std::env::remove_var("ORCA_TOKEN");
-            std::env::set_var("ORCA_MCP_TOKEN", "   ");
-        }
         assert!(
-            resolve_token_operator().is_none(),
+            token_operator_from(None, Some("   ".to_owned())).is_none(),
             "whitespace-only ORCA_MCP_TOKEN must resolve to no operator"
         );
-        unsafe {
-            std::env::remove_var("ORCA_MCP_TOKEN");
-        }
     }
 
     #[test]
@@ -1245,16 +1215,10 @@ mod tests {
         // no ambient operator is fabricated from mere local state.
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
-        unsafe {
-            std::env::set_var("ORCA_HOME", &dir);
-        }
         assert!(
-            resolve_host_operator().is_none(),
+            host_operator_under(&dir).is_none(),
             "missing session file must resolve to no operator"
         );
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1268,16 +1232,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-empty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
         std::fs::write(dir.join("session"), "   \n").expect("write blank session");
-        unsafe {
-            std::env::set_var("ORCA_HOME", &dir);
-        }
         assert!(
-            resolve_host_operator().is_none(),
+            host_operator_under(&dir).is_none(),
             "blank session id must resolve to no operator"
         );
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1292,16 +1250,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-bogus-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
         std::fs::write(dir.join("session"), "not-a-real-session-id").expect("write session");
-        unsafe {
-            std::env::set_var("ORCA_HOME", &dir);
-        }
         assert!(
-            resolve_host_operator().is_none(),
+            host_operator_under(&dir).is_none(),
             "unknown session id must resolve to no operator"
         );
-        unsafe {
-            std::env::remove_var("ORCA_HOME");
-        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1318,20 +1270,15 @@ mod tests {
             utils::time::now_millis_since_epoch()
         ));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
-        let db_path = dir.join("orca.db");
-        unsafe {
-            std::env::set_var("ORCA_DB_PATH", &db_path);
-            std::env::set_var("ORCA_HOME", &dir);
-        }
-        let conn = db::open_default().expect("open isolated db");
+        let conn = db::open_unencrypted(&dir.join("orca.db")).expect("open isolated db");
         (conn, dir)
     }
 
+    fn in_isolated_db<R>(dir: &std::path::Path, f: impl FnOnce() -> R) -> R {
+        db::with_thread_db_path(&dir.join("orca.db"), f)
+    }
+
     fn unwire_isolated_home(dir: &std::path::Path) {
-        unsafe {
-            std::env::remove_var("ORCA_DB_PATH");
-            std::env::remove_var("ORCA_HOME");
-        }
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1363,7 +1310,8 @@ mod tests {
             .expect("seed session");
         std::fs::write(dir.join("session"), "sess-abc\n").expect("write session file");
 
-        let id = resolve_host_operator().expect("active session must resolve an operator");
+        let id = in_isolated_db(&dir, || host_operator_under(&dir))
+            .expect("active session must resolve an operator");
         assert_eq!(id.user_id, "user-7");
         assert_eq!(id.username, "carol");
         assert_eq!(id.role, "admin");
@@ -1409,7 +1357,7 @@ mod tests {
         std::fs::write(dir.join("session"), "sess-old").expect("write session file");
 
         assert!(
-            resolve_host_operator().is_none(),
+            in_isolated_db(&dir, || host_operator_under(&dir)).is_none(),
             "expired session must not resolve an operator"
         );
 
@@ -1427,16 +1375,20 @@ mod tests {
         let (conn, dir) = wire_isolated_home("plugincat");
         db::plugin_tools::upsert(
             &conn,
-            "pid",
-            "myns",
-            "dothing",
-            "desc here",
-            r#"{"type":"object","properties":{"x":{"type":"string"}}}"#,
-            "general",
+            db::plugin_tools::PluginScope {
+                plugin_id: "pid",
+                namespace: "myns",
+            },
+            db::plugin_tools::ToolDecl {
+                name: "dothing",
+                description: "desc here",
+                input_schema: r#"{"type":"object","properties":{"x":{"type":"string"}}}"#,
+                sensitivity: "general",
+            },
         )
         .expect("upsert plugin tool");
 
-        let cat = core_tool_catalog();
+        let cat = in_isolated_db(&dir, core_tool_catalog);
         let entry = cat
             .iter()
             .find(|t| t["name"] == "myns.dothing")
@@ -1445,7 +1397,7 @@ mod tests {
         assert_eq!(entry["inputSchema"]["properties"]["x"]["type"], "string");
 
         assert!(
-            load_plugin_tool_rows()
+            in_isolated_db(&dir, load_plugin_tool_rows)
                 .iter()
                 .any(|r| r.fq_name == "myns.dothing"),
             "seeded row must load from db"
@@ -1477,7 +1429,7 @@ mod tests {
         )
         .expect("replace plugin tools");
 
-        let cat = core_tool_catalog();
+        let cat = in_isolated_db(&dir, core_tool_catalog);
         let find = |n: &str| cat.iter().find(|t| t["name"] == n).expect("in catalog");
         assert_eq!(find("idns.with")["id"], id);
         assert!(find("idns.without").get("id").is_none());
@@ -1496,16 +1448,20 @@ mod tests {
         let (conn, dir) = wire_isolated_home("badschema");
         db::plugin_tools::upsert(
             &conn,
-            "pid2",
-            "badns",
-            "broke",
-            "d",
-            "not valid json{",
-            "sensitive",
+            db::plugin_tools::PluginScope {
+                plugin_id: "pid2",
+                namespace: "badns",
+            },
+            db::plugin_tools::ToolDecl {
+                name: "broke",
+                description: "d",
+                input_schema: "not valid json{",
+                sensitivity: "sensitive",
+            },
         )
         .expect("upsert plugin tool with bad schema");
 
-        let cat = core_tool_catalog();
+        let cat = in_isolated_db(&dir, core_tool_catalog);
         let entry = cat
             .iter()
             .find(|t| t["name"] == "badns.broke")
@@ -1536,14 +1492,27 @@ mod tests {
         let ctx = build_local_tool_ctx(Arc::new(cfg.clone()));
         assert!(!ctx.owner_cli());
         let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone());
-        let mut reg = HashMap::new();
+        let mut reg = FederatedTools::default();
         let req = json!({
             "jsonrpc": "2.0", "id": 9, "method": "tools/call",
             "params": { "name": "secrets.put", "arguments": { "name": "s", "value": "v", "dryRun": true } }
         });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, false, None, false)
-            .await
-            .expect("tools/call must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            &RpcContext {
+                tool_ctx: &ctx,
+                pool: &pool,
+                config: &cfg,
+            },
+            &mut reg,
+            RpcCaller {
+                in_daemon: false,
+                role: None,
+                can_mutate: false,
+            },
+        )
+        .await
+        .expect("tools/call must reply");
         assert_eq!(resp["result"]["isError"], false, "{resp}");
     }
 
@@ -1551,12 +1520,25 @@ mod tests {
     async fn handle_jsonrpc_initialize_reports_server_info() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let mut reg = HashMap::new();
+        let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
         // in_daemon=true so version is the compiled-in one (no daemon probe).
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("initialize must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            &RpcContext {
+                tool_ctx: &ctx,
+                pool: &pool,
+                config: &cfg,
+            },
+            &mut reg,
+            RpcCaller {
+                in_daemon: true,
+                role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("initialize must reply");
         assert_eq!(resp["id"], 1);
         assert_eq!(resp["result"]["serverInfo"]["name"], "orca");
         assert_eq!(
@@ -1570,11 +1552,24 @@ mod tests {
     async fn handle_jsonrpc_tools_list_serves_core_catalog_in_daemon() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let mut reg = HashMap::new();
+        let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("tools/list must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            &RpcContext {
+                tool_ctx: &ctx,
+                pool: &pool,
+                config: &cfg,
+            },
+            &mut reg,
+            RpcCaller {
+                in_daemon: true,
+                role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("tools/list must reply");
         let tools = resp["result"]["tools"]
             .as_array()
             .expect("tools must be an array");
@@ -1586,11 +1581,24 @@ mod tests {
     async fn handle_jsonrpc_unknown_method_is_minus_32601() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let mut reg = HashMap::new();
+        let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 3, "method": "bogus/method" });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("unknown method must still reply with an error");
+        let resp = handle_jsonrpc(
+            &req,
+            &RpcContext {
+                tool_ctx: &ctx,
+                pool: &pool,
+                config: &cfg,
+            },
+            &mut reg,
+            RpcCaller {
+                in_daemon: true,
+                role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("unknown method must still reply with an error");
         assert_eq!(resp["error"]["code"], -32601);
     }
 
@@ -1598,11 +1606,24 @@ mod tests {
     async fn handle_jsonrpc_notification_returns_none() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let mut reg = HashMap::new();
+        let mut reg = FederatedTools::default();
         // No `id` → notification → fire-and-forget, no reply.
         let req = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-        let resp =
-            handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true).await;
+        let resp = handle_jsonrpc(
+            &req,
+            &RpcContext {
+                tool_ctx: &ctx,
+                pool: &pool,
+                config: &cfg,
+            },
+            &mut reg,
+            RpcCaller {
+                in_daemon: true,
+                role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await;
         assert!(resp.is_none(), "notification must not produce a reply");
     }
 
@@ -1619,13 +1640,17 @@ mod tests {
         for role in ["viewer", "admin"] {
             let resp = handle_jsonrpc(
                 &req,
-                &ctx,
-                &pool,
-                &mut HashMap::new(),
-                &cfg,
-                true,
-                Some(role),
-                false,
+                &RpcContext {
+                    tool_ctx: &ctx,
+                    pool: &pool,
+                    config: &cfg,
+                },
+                &mut FederatedTools::default(),
+                RpcCaller {
+                    in_daemon: true,
+                    role: Some(role),
+                    can_mutate: false,
+                },
             )
             .await
             .expect("tools/list must reply");
@@ -1633,7 +1658,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter_map(|t| t["name"].as_str().map(str::to_owned))
+                .filter_map(|t| str_field(t, "name").map(str::to_owned))
                 .collect();
             listed.push(names.iter().any(|n| n == admin_tool));
         }
@@ -1644,7 +1669,7 @@ mod tests {
     async fn handle_jsonrpc_tools_call_denies_when_role_insufficient() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let mut reg = HashMap::new();
+        let mut reg = FederatedTools::default();
         // Pick a real admin-gated tool from the role table so the RBAC re-check
         // fires; a viewer role with no mutate opt-in must be rejected (-32000).
         let admin_tool = dispatch::names()
@@ -1657,13 +1682,17 @@ mod tests {
         });
         let resp = handle_jsonrpc(
             &req,
-            &ctx,
-            &pool,
+            &RpcContext {
+                tool_ctx: &ctx,
+                pool: &pool,
+                config: &cfg,
+            },
             &mut reg,
-            &cfg,
-            true,
-            Some("viewer"),
-            false,
+            RpcCaller {
+                in_daemon: true,
+                role: Some("viewer"),
+                can_mutate: false,
+            },
         )
         .await
         .expect("tools/call must reply");
@@ -1689,13 +1718,17 @@ mod tests {
             });
             let resp = handle_jsonrpc(
                 &req,
-                &ctx,
-                &pool,
-                &mut HashMap::new(),
-                &cfg,
-                true,
-                Some("viewer"),
-                false,
+                &RpcContext {
+                    tool_ctx: &ctx,
+                    pool: &pool,
+                    config: &cfg,
+                },
+                &mut FederatedTools::default(),
+                RpcCaller {
+                    in_daemon: true,
+                    role: Some("viewer"),
+                    can_mutate: false,
+                },
             )
             .await
             .expect("tools/call must reply");
@@ -1716,7 +1749,7 @@ mod tests {
     async fn handle_jsonrpc_tools_call_refuses_a_blank_peer() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let mut reg = HashMap::new();
+        let mut reg = FederatedTools::default();
         let tool = *dispatch::names()
             .first()
             .expect("a core tool is registered");
@@ -1724,9 +1757,22 @@ mod tests {
             "jsonrpc": "2.0", "id": 10, "method": "tools/call",
             "params": { "name": tool, "arguments": { "peer": "  " } }
         });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("tools/call must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            &RpcContext {
+                tool_ctx: &ctx,
+                pool: &pool,
+                config: &cfg,
+            },
+            &mut reg,
+            RpcCaller {
+                in_daemon: true,
+                role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("tools/call must reply");
         assert_eq!(resp["result"]["isError"], true, "{resp}");
         let text = resp["result"]["content"][0]["text"]
             .as_str()
@@ -1785,7 +1831,7 @@ mod tests {
         let (mut ctx, pool, cfg) = jsonrpc_fixtures();
         let remote: Arc<dyn contract::RemoteExec> = Arc::new(RosterExec);
         ctx.register_service(remote);
-        let mut reg = HashMap::new();
+        let mut reg = FederatedTools::default();
         let req = json!({
             "jsonrpc": "2.0", "id": 11, "method": "tools/call",
             "params": {
@@ -1793,9 +1839,22 @@ mod tests {
                 "arguments": { "systemId": REMOTE_SYSTEM, "limit": 1 }
             }
         });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("tools/call must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            &RpcContext {
+                tool_ctx: &ctx,
+                pool: &pool,
+                config: &cfg,
+            },
+            &mut reg,
+            RpcCaller {
+                in_daemon: true,
+                role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("tools/call must reply");
         assert_eq!(resp["result"]["isError"], false, "{resp}");
         let out: Value = serde_json::from_str(call_text(&resp)).expect("json text");
         assert_eq!(out["peer"], REMOTE_SYSTEM);
@@ -1807,7 +1866,7 @@ mod tests {
     async fn handle_jsonrpc_tools_call_rejects_system_id_on_static_tool() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let mut reg = HashMap::new();
+        let mut reg = FederatedTools::default();
         let tool = dispatch::mcp_definitions()
             .into_iter()
             .find_map(|d| {
@@ -1821,9 +1880,22 @@ mod tests {
             "jsonrpc": "2.0", "id": 12, "method": "tools/call",
             "params": { "name": tool, "arguments": { "systemId": REMOTE_SYSTEM } }
         });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("tools/call must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            &RpcContext {
+                tool_ctx: &ctx,
+                pool: &pool,
+                config: &cfg,
+            },
+            &mut reg,
+            RpcCaller {
+                in_daemon: true,
+                role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("tools/call must reply");
         assert_eq!(resp["result"]["isError"], true, "{resp}");
         assert!(
             call_text(&resp).contains("does not take systemId"),

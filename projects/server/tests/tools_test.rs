@@ -132,7 +132,10 @@ fn test_grep_content_truncates_at_200_lines() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("big.txt");
     // Write 300 lines each containing the search pattern
-    let content: String = (0..300).map(|i| format!("line {i} needle\n")).collect();
+    let content = (0..300)
+        .map(|i| format!("line {i} needle\n"))
+        .collect::<Vec<_>>()
+        .concat();
     fs::write(&path, &content).unwrap();
 
     let result = search::grep_content("needle", path.to_str().unwrap(), false).unwrap();

@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn provider_crud() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(list(&conn).unwrap().is_empty());
 
         upsert(&conn, "local", "http://localhost:1234", "lmstudio").unwrap();

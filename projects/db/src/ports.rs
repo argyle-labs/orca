@@ -72,9 +72,11 @@ pub fn write_row(conn: &Connection, local_host: &str, ports: PortsRow) -> Result
     crate::config_store::set(
         conn,
         local_host,
-        local_host,
-        PORTS_NOUN,
-        PORTS_NAME,
+        crate::config_store::RowKey {
+            host_owner: local_host,
+            noun: PORTS_NOUN,
+            name: PORTS_NAME,
+        },
         &payload,
         "orca-db::ports::write_row",
     )?;
@@ -125,7 +127,7 @@ mod tests {
     /// The shared harness, which runs migrations too — `config_rows` carries
     /// migrated columns that the base schema alone does not.
     fn open_test_db() -> Connection {
-        crate::testing::test_conn()
+        crate::testing::test_conn().unwrap()
     }
 
     #[test]
@@ -134,13 +136,13 @@ mod tests {
         let p = resolve_uncached(&conn).unwrap();
         // Env vars in the test environment may shift these; only assert
         // when we know env is clean.
-        if std::env::var("ORCA_HTTP_PORT").is_err() {
+        if utils::env::var("ORCA_HTTP_PORT").is_none() {
             assert_eq!(p.http, APP_REST_HTTP_PORT);
         }
-        if std::env::var("ORCA_HTTPS_PORT").is_err() {
+        if utils::env::var("ORCA_HTTPS_PORT").is_none() {
             assert_eq!(p.https, APP_REST_HTTPS_PORT);
         }
-        if std::env::var("ORCA_MESH_PORT").is_err() {
+        if utils::env::var("ORCA_MESH_PORT").is_none() {
             assert_eq!(p.mesh, APP_PLUGIN_PORT);
         }
     }
@@ -206,7 +208,7 @@ mod tests {
         .unwrap();
         let p = resolve_uncached(&conn).unwrap();
         // Env may still override; assert only on the unaffected channels.
-        if std::env::var("ORCA_HTTP_PORT").is_err() {
+        if utils::env::var("ORCA_HTTP_PORT").is_none() {
             assert_eq!(p.http, 18000);
         }
     }
@@ -217,9 +219,11 @@ mod tests {
         crate::config_store::set(
             &conn,
             "testhost",
-            "testhost",
-            PORTS_NOUN,
-            PORTS_NAME,
+            crate::config_store::RowKey {
+                host_owner: "testhost",
+                noun: PORTS_NOUN,
+                name: PORTS_NAME,
+            },
             "{\"http\":\"not-a-number\"}",
             "test",
         )

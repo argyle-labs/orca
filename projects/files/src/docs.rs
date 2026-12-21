@@ -82,14 +82,14 @@ mod tests {
 
     #[test]
     fn fresh_db_has_no_seeded_roots() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let roots = list_roots(&conn).unwrap();
         assert!(roots.is_empty(), "doc_roots ships empty, got {roots:?}");
     }
 
     #[test]
     fn roots_crud() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let root = RootRow {
             name: "myproject".into(),
             path: "/home/user/myproject".into(),
@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn ignore_patterns_seeded_by_migration() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let patterns = list_ignore_patterns(&conn).unwrap();
         assert!(patterns.contains(&"node_modules".to_owned()));
         assert!(patterns.contains(&".git".to_owned()));
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn ignore_pattern_add_remove() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(add_ignore_pattern(&conn, "my_custom_dir").unwrap());
         assert!(
             !add_ignore_pattern(&conn, "my_custom_dir").unwrap(),

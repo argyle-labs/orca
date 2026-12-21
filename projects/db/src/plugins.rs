@@ -12,11 +12,7 @@ pub struct PluginRow {
     pub enabled: bool,
     /// Maps universal command name → plugin's internal MCP tool name.
     pub command_map: std::collections::HashMap<String, String>,
-    /// Sidebar nav links this plugin contributes when its mode is active.
-    /// JSON array of {href, label} objects, optionally with {section} for grouping.
-    // Plugin-defined nav link objects are free-form; no fixed schema across all plugins.
-    #[allow(clippy::disallowed_types)]
-    pub nav_links: Vec<serde_json::Value>,
+    pub nav_links: Vec<crate::plugin_manifest::NavLink>,
     /// MCP tools this plugin exposes for orca's unified search (Cmd+K).
     pub search_tools: Vec<PluginSearchTool>,
     /// Filesystem path to the directory containing this plugin's spec files.
@@ -168,7 +164,7 @@ mod tests {
 
     #[test]
     fn crud() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(list(&conn).unwrap().is_empty());
 
         upsert(&conn, &make_plugin("acme")).unwrap();
@@ -188,13 +184,13 @@ mod tests {
 
     #[test]
     fn get_returns_none_for_missing() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert!(get(&conn, "ghost").unwrap().is_none());
     }
 
     #[test]
     fn enabled_toggle() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, &make_plugin("p1")).unwrap();
 
         assert!(set_enabled(&conn, "p1", false).unwrap());
@@ -210,7 +206,7 @@ mod tests {
 
     #[test]
     fn deps_tracking() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         upsert(&conn, &make_plugin("parent")).unwrap();
         upsert(&conn, &make_plugin("dep-a")).unwrap();
         upsert(&conn, &make_plugin("dep-b")).unwrap();

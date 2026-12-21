@@ -36,7 +36,7 @@ mod tests {
 
     #[test]
     fn seeded_defaults_present() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert_eq!(get(&conn, "fs.allow_unrestricted").unwrap(), Some(false));
         assert_eq!(get(&conn, "ui.enabled").unwrap(), Some(true));
         assert_eq!(
@@ -47,13 +47,13 @@ mod tests {
 
     #[test]
     fn get_missing_returns_none() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         assert_eq!(get(&conn, "no.such.flag").unwrap(), None);
     }
 
     #[test]
     fn set_then_get_roundtrip() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set(&conn, "fs.allow_unrestricted", true).unwrap();
         assert_eq!(get(&conn, "fs.allow_unrestricted").unwrap(), Some(true));
         set(&conn, "fs.allow_unrestricted", false).unwrap();
@@ -62,14 +62,14 @@ mod tests {
 
     #[test]
     fn set_inserts_new_flag() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         set(&conn, "experimental.cool_thing", true).unwrap();
         assert_eq!(get(&conn, "experimental.cool_thing").unwrap(), Some(true));
     }
 
     #[test]
     fn check_constraint_rejects_non_boolean() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let err = conn.execute(
             "INSERT INTO feature_flags (name, enabled, updated_at)
              VALUES ('bad', 2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",

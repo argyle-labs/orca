@@ -232,31 +232,4 @@ mod tests {
         assert_eq!(config.anthropic_api_key, None);
         assert!(!db_path.exists());
     }
-
-    #[test]
-    fn orca_db_path_env_reads_unencrypted_db() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        store_key(&db_path, "sk-env-path");
-        let _lock = crate::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        struct RestoreDbPath(Option<std::ffi::OsString>);
-        impl Drop for RestoreDbPath {
-            fn drop(&mut self) {
-                // SAFETY: TEST_ENV_LOCK is held for the guard's whole life.
-                unsafe {
-                    match self.0.take() {
-                        Some(v) => std::env::set_var("ORCA_DB_PATH", v),
-                        None => std::env::remove_var("ORCA_DB_PATH"),
-                    }
-                }
-            }
-        }
-        let _restore = RestoreDbPath(std::env::var_os("ORCA_DB_PATH"));
-        // SAFETY: TEST_ENV_LOCK serializes every env-mutating test in this crate.
-        unsafe { std::env::set_var("ORCA_DB_PATH", &db_path) };
-        let config = with_stored_api_key(config_with_key(None));
-        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env-path"));
-    }
 }

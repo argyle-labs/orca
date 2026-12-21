@@ -402,9 +402,11 @@ async fn spec_update(args: SpecUpdateArgs, _ctx: &contract::ToolCtx) -> Result<S
                 .query
                 .ok_or_else(|| anyhow!("`query` is required for format=graphql"))?;
             let result = graphql::shopify_proxy::proxy_graphql(
-                &repo,
-                &shop,
-                &token,
+                graphql::shopify_proxy::ShopifyTarget {
+                    repo: &repo,
+                    shop: &shop,
+                    token: &token,
+                },
                 &query,
                 args.variables,
                 args.operation_name.as_deref(),

@@ -11,7 +11,7 @@ mod daemon_signal_tests {
     /// nextest remaps this var when running from an archive extracted elsewhere;
     /// the compile-time path is only valid where the binary was built.
     fn orca_bin() -> std::ffi::OsString {
-        std::env::var_os("NEXTEST_BIN_EXE_orca")
+        utils::env::var_os("NEXTEST_BIN_EXE_orca")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_orca").into())
     }
 
@@ -56,7 +56,7 @@ mod daemon_signal_tests {
     }
 
     fn send_signal(pid: u32, sig: &str) {
-        let status = std::process::Command::new("kill")
+        let status = utils::command::new("kill")
             .args([&format!("-{sig}"), &pid.to_string()])
             .status()
             .expect("kill command failed");
@@ -114,7 +114,7 @@ mod daemon_signal_tests {
         let home = tmpdir.path().to_str().unwrap();
         let state_path = tmpdir.path().join(".orca/state.json");
 
-        let child = std::process::Command::new(orca_bin())
+        let child = utils::command::new(orca_bin())
             .env("HOME", home)
             .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
             // Pin the canonical state resolver to the tempdir. Setting HOME

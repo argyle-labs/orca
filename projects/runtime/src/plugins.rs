@@ -84,15 +84,13 @@ pub struct PluginListOutput {
     verb = "list",
     description = "List plugins with their tier, enabled state, credentials, and data keys."
 )]
-async fn plugin_list(
-    args: PluginListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<PluginListOutput> {
+fn plugin_list(args: PluginListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PluginListOutput> {
+    let PluginListArgs { tier } = args;
     let conn = db::open_default()?;
     let rows = db::plugins::list(&conn)?;
     let mut plugins = Vec::with_capacity(rows.len());
     for p in rows {
-        if let Some(t) = args.tier.as_deref()
+        if let Some(t) = tier.as_deref()
             && p.tier != t
         {
             continue;
@@ -134,14 +132,15 @@ pub struct PluginDetailOutput {
     verb = "detail",
     description = "Show one installed plugin, optionally with the value stored at `data_key`."
 )]
-async fn plugin_detail(
+fn plugin_detail(
     args: PluginDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<PluginDetailOutput> {
     use anyhow::Context;
+    let PluginDetailArgs { id, data_key } = args;
     let conn = db::open_default()?;
-    let plugin = load_row(&conn, &args.id)?;
-    let data_value = if let Some(k) = args.data_key.as_deref() {
+    let plugin = load_row(&conn, &id)?;
+    let data_value = if let Some(k) = data_key.as_deref() {
         match db::plugin_data::get(&conn, &plugin.id, k)? {
             Some(row) => Some(sj::from_str::<sj::Value>(&row.value).with_context(|| {
                 format!("plugin_data row for {}/{k} is not valid JSON", plugin.id)
@@ -183,21 +182,25 @@ pub struct PluginCreateOutput {
     verb = "create",
     description = "[MUTATES STATE] Install a plugin from a manifest. Errors if the resolved id already exists — use `plugin.data.update` to modify an already-installed plugin."
 )]
-async fn plugin_create(
+fn plugin_create(
     args: PluginCreateArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<PluginCreateOutput> {
+    let PluginCreateArgs {
+        manifest,
+        instance_id,
+    } = args;
     // Pre-check: if the caller specified an instance_id, refuse early on
     // collision. (When the id is derived from the manifest, the conflict
     // surfaces inside `install_plugin`; we still wrap that with a clean
     // error below.)
-    if let Some(id) = args.instance_id.as_deref() {
+    if let Some(id) = instance_id.as_deref() {
         let conn = db::open_default()?;
         if plugin_exists(&conn, id)? {
             anyhow::bail!("plugin '{id}' already exists; use plugin.data.update to modify");
         }
     }
-    let id = crate::install::install_plugin(&args.manifest, args.instance_id.as_deref())?;
+    let id = crate::install::install_plugin(&manifest, instance_id.as_deref())?;
     Ok(PluginCreateOutput { id })
 }
 
@@ -363,36 +366,41 @@ pub struct PluginDeleteOutput {
     verb = "delete",
     description = "[MUTATES STATE] Delete the whole plugin, or just a single credential or data entry. Errors if `id` is not registered."
 )]
-async fn plugin_delete(
+fn plugin_delete(
     args: PluginDeleteArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<PluginDeleteOutput> {
+    let PluginDeleteArgs {
+        id,
+        cred_key,
+        data_key,
+    } = args;
     let conn = db::open_default()?;
-    if !plugin_exists(&conn, &args.id)? {
-        anyhow::bail!("plugin '{}' not registered", args.id);
+    if !plugin_exists(&conn, &id)? {
+        anyhow::bail!("plugin '{id}' not registered");
     }
 
     let mut out = PluginDeleteOutput {
-        id: args.id.clone(),
+        id: id.clone(),
         applied: Vec::new(),
     };
 
-    if let Some(k) = &args.cred_key {
-        let changed = db::plugin_creds::delete(&conn, &args.id, k)?;
+    if let Some(k) = &cred_key {
+        let changed = db::plugin_creds::delete(&conn, &id, k)?;
         out.applied.push(format!(
             "cred-removed:{k}:{}",
             if changed { "yes" } else { "absent" }
         ));
     }
-    if let Some(k) = &args.data_key {
-        let changed = db::plugin_data::delete(&conn, &args.id, k)?;
+    if let Some(k) = &data_key {
+        let changed = db::plugin_data::delete(&conn, &id, k)?;
         out.applied.push(format!(
             "data-removed:{k}:{}",
             if changed { "yes" } else { "absent" }
         ));
     }
-    if args.cred_key.is_none() && args.data_key.is_none() {
-        let changed = crate::install::remove_plugin(&args.id)?;
+    if cred_key.is_none() && data_key.is_none() {
+        let changed = crate::install::remove_plugin(&id)?;
         out.applied.push(format!(
             "plugin-removed:{}",
             if changed { "yes" } else { "absent" }
@@ -408,20 +416,10 @@ mod tests {
     use std::future::Future;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+    use std::task::{Context, Poll, Waker};
 
-    /// Minimal single-thread executor: the tool bodies exercised here never
-    /// register a real waker (every await resolves to a synchronous DB call,
-    /// so the future is `Ready` on the first poll), letting us drive them
-    /// without pulling a tokio runtime into this crate's dev-deps.
     fn block_on<F: Future>(fut: F) -> F::Output {
-        fn noop(_: *const ()) {}
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(std::ptr::null(), &VTABLE)
-        }
-        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
-        let mut cx = Context::from_waker(&waker);
+        let mut cx = Context::from_waker(Waker::noop());
         let mut fut = std::pin::pin!(fut);
         loop {
             if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
@@ -530,7 +528,6 @@ mod tests {
                 },
                 &test_ctx(),
             )
-            .await
             .unwrap()
         }));
         assert_eq!(out.plugins.len(), 1);
@@ -556,7 +553,6 @@ mod tests {
                 },
                 &test_ctx(),
             )
-            .await
             .unwrap()
         }));
         assert_eq!(out.plugin.id, "d1");
@@ -579,7 +575,6 @@ mod tests {
                 },
                 &test_ctx(),
             )
-            .await
             .unwrap()
         }));
         assert!(out.data_value.is_none());
@@ -603,7 +598,6 @@ mod tests {
                 },
                 &test_ctx(),
             )
-            .await
             .err()
             .unwrap()
             .to_string()
@@ -631,7 +625,6 @@ mod tests {
                 },
                 &test_ctx(),
             )
-            .await
             .unwrap()
         }));
         assert_eq!(out.id, "fresh");
@@ -774,7 +767,6 @@ mod tests {
                 },
                 &test_ctx(),
             )
-            .await
             .err()
             .unwrap()
             .to_string()
@@ -801,7 +793,6 @@ mod tests {
                 },
                 &test_ctx(),
             )
-            .await
             .unwrap()
         }));
         assert!(out.applied.iter().any(|a| a == "cred-removed:CK:yes"));
@@ -827,7 +818,6 @@ mod tests {
                 },
                 &test_ctx(),
             )
-            .await
             .unwrap()
         }));
         assert!(
@@ -854,7 +844,6 @@ mod tests {
                 },
                 &test_ctx(),
             )
-            .await
             .unwrap()
         }));
         assert!(out.applied.iter().any(|a| a == "plugin-removed:yes"));

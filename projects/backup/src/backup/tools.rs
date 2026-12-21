@@ -1828,7 +1828,17 @@ fn persist_destinations(owner: &str, dests: &[Destination]) -> anyhow::Result<()
     };
     let json = serde_json::to_string(&row)?;
     db::pool::with_pooled_or_open(|conn| {
-        db::config_store::set(conn, owner, owner, "backup", "destinations", &json, owner)?;
+        db::config_store::set(
+            conn,
+            owner,
+            db::config_store::RowKey {
+                host_owner: owner,
+                noun: "backup",
+                name: "destinations",
+            },
+            &json,
+            owner,
+        )?;
         Ok(())
     })
 }
@@ -2895,7 +2905,17 @@ mod tests {
             // A well-formed backup/targets row overrides the local fallback.
             let json = r#"{"targets":[{"kind":"nfs","name":"nas"}]}"#;
             db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(conn, "h", "h", "backup", "targets", json, "h")
+                db::config_store::set(
+                    conn,
+                    "h",
+                    db::config_store::RowKey {
+                        host_owner: "h",
+                        noun: "backup",
+                        name: "targets",
+                    },
+                    json,
+                    "h",
+                )
             })
             .expect("set config row");
 
@@ -2914,7 +2934,17 @@ mod tests {
             // the parse fails, is logged, and the local fallback is used.
             let json = r#"{"targets":"not-an-array"}"#;
             db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(conn, "h", "h", "backup", "targets", json, "h")
+                db::config_store::set(
+                    conn,
+                    "h",
+                    db::config_store::RowKey {
+                        host_owner: "h",
+                        noun: "backup",
+                        name: "targets",
+                    },
+                    json,
+                    "h",
+                )
             })
             .expect("set config row");
 
@@ -3113,7 +3143,17 @@ mod tests {
                 r#"{{"targets":[{{"kind":"{kind}","name":"default"}},{{"kind":"missing-kind","name":"nas"}}]}}"#
             );
             db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(conn, "h", "h", "backup", "targets", &json, "h")
+                db::config_store::set(
+                    conn,
+                    "h",
+                    db::config_store::RowKey {
+                        host_owner: "h",
+                        noun: "backup",
+                        name: "targets",
+                    },
+                    &json,
+                    "h",
+                )
             })
             .expect("set config row");
             let opened = rt().block_on(open_targets(&configured_target_refs(), &ctx(), false));
@@ -3137,7 +3177,17 @@ mod tests {
         with_db("resolve_dests.db", || {
             let json = format!(r#"{{"targets":[{{"kind":"{tkind}","name":"default"}}]}}"#);
             db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(conn, "h", "h", "backup", "targets", &json, "h")
+                db::config_store::set(
+                    conn,
+                    "h",
+                    db::config_store::RowKey {
+                        host_owner: "h",
+                        noun: "backup",
+                        name: "targets",
+                    },
+                    &json,
+                    "h",
+                )
             })
             .expect("set config row");
             let dests = rt().block_on(resolve_local_destinations(&ctx()));
@@ -3171,7 +3221,17 @@ mod tests {
         with_db("restore_success.db", || {
             let json = format!(r#"{{"targets":[{{"kind":"{tkind}","name":"default"}}]}}"#);
             db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(conn, "h", "h", "backup", "targets", &json, "h")
+                db::config_store::set(
+                    conn,
+                    "h",
+                    db::config_store::RowKey {
+                        host_owner: "h",
+                        noun: "backup",
+                        name: "targets",
+                    },
+                    &json,
+                    "h",
+                )
             })
             .expect("set config row");
             // Seed one real backup into the same store the target opens.
@@ -3243,7 +3303,17 @@ mod tests {
         with_db("backup_run_tool.db", || {
             let json = format!(r#"{{"targets":[{{"kind":"{tkind}","name":"default"}}]}}"#);
             db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(conn, "h", "h", "backup", "targets", &json, "h")
+                db::config_store::set(
+                    conn,
+                    "h",
+                    db::config_store::RowKey {
+                        host_owner: "h",
+                        noun: "backup",
+                        name: "targets",
+                    },
+                    &json,
+                    "h",
+                )
             })
             .expect("set config row");
 
@@ -3372,7 +3442,17 @@ mod tests {
         with_db("backup_check_collision.db", || {
             let json = format!(r#"{{"targets":[{{"kind":"{tkind}","name":"default"}}]}}"#);
             db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(conn, "h", "h", "backup", "targets", &json, "h")
+                db::config_store::set(
+                    conn,
+                    "h",
+                    db::config_store::RowKey {
+                        host_owner: "h",
+                        noun: "backup",
+                        name: "targets",
+                    },
+                    &json,
+                    "h",
+                )
             })
             .expect("set config row");
 
@@ -3409,7 +3489,17 @@ mod tests {
 
     fn set_targets(json: &str) {
         db::pool::with_pooled_or_open(|conn| {
-            db::config_store::set(conn, "h", "h", "backup", "targets", json, "h")
+            db::config_store::set(
+                conn,
+                "h",
+                db::config_store::RowKey {
+                    host_owner: "h",
+                    noun: "backup",
+                    name: "targets",
+                },
+                json,
+                "h",
+            )
         })
         .expect("set config row");
     }
@@ -3420,14 +3510,18 @@ mod tests {
             db::pool::with_pooled_or_open(|conn| {
                 db::config_store::upsert_mesh_row(
                     conn,
-                    "brisk",
-                    "backup",
-                    "targets",
-                    r#"{"targets":[{"kind":"smb","name":"saves"}]}"#,
-                    "2026-01-01T00:00:00Z",
-                    "brisk",
-                    true,
-                    "",
+                    db::config_store::RowKey {
+                        host_owner: "brisk",
+                        noun: "backup",
+                        name: "targets",
+                    },
+                    db::config_store::MeshRowUpdate {
+                        payload_json: r#"{"targets":[{"kind":"smb","name":"saves"}]}"#,
+                        updated_at: "2026-01-01T00:00:00Z",
+                        updated_by: "brisk",
+                        is_replica: true,
+                        uuidv7: "",
+                    },
                 )
             })
             .expect("seed replica");

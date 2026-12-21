@@ -223,7 +223,7 @@ pub fn register_from_def(
     capabilities: &[String],
     invoke: InvokeThunk,
 ) -> Result<(), String> {
-    let kind = RuntimeKind::from_str(kind)
+    let kind = RuntimeKind::parse(kind)
         .ok_or_else(|| format!("unknown container runtime kind '{kind}'"))?;
     register_entry(
         Some(name),

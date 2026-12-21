@@ -183,13 +183,15 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
     if let Err(e) = db::pool::with_pooled_or_open(|conn| {
         db::mesh::upsert_discovery(
             conn,
-            &pubkey_fp,
-            peer_id.as_deref(),
-            &hostname,
-            &addr,
-            port,
-            &state,
-            can_invite,
+            db::mesh::DiscoveredPeer {
+                pubkey_fp: &pubkey_fp,
+                peer_id: peer_id.as_deref(),
+                hostname: &hostname,
+                addr: &addr,
+                port,
+                state: &state,
+                can_invite,
+            },
         )
     }) {
         warn!("[mdns] upsert_discovery failed for {hostname}: {e}");

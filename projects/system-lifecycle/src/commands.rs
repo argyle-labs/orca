@@ -2879,10 +2879,12 @@ mod tests {
                 let conn = db::open_default().expect("open scoped db");
                 db::mesh::peerdb::upsert_peer(
                     &conn,
-                    &peer_id,
-                    "delta-host",
-                    "10.0.0.9",
-                    8099,
+                    db::mesh::peerdb::PeerEndpoint {
+                        peer_id: &peer_id,
+                        hostname: "delta-host",
+                        addr: "10.0.0.9",
+                        port: 8099,
+                    },
                     None,
                     "",
                 )

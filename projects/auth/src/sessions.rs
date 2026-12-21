@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn create_lookup_slide_revoke() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let uid = seed_user(&conn);
 
         insert(&conn, "s1", &uid, "t0", "t30").unwrap();
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn revoke_all_for_user_clears_every_active() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let uid = seed_user(&conn);
         insert(&conn, "s1", &uid, "t0", "t30").unwrap();
         insert(&conn, "s2", &uid, "t0", "t30").unwrap();

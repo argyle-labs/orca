@@ -161,7 +161,16 @@ pub fn note_delete(
     key_val: &str,
     stamp_ms: i64,
 ) -> Result<()> {
-    put(conn, entity, key_col, key_val, "delete", stamp_ms)
+    put(
+        conn,
+        OpKey {
+            entity,
+            key_col,
+            key_val,
+        },
+        "delete",
+        stamp_ms,
+    )
 }
 
 pub fn note_write(
@@ -183,7 +192,16 @@ pub fn note_write(
     if !has_delete {
         return Ok(());
     }
-    put(conn, entity, key_col, key_val, "upsert", stamp_ms)
+    put(
+        conn,
+        OpKey {
+            entity,
+            key_col,
+            key_val,
+        },
+        "upsert",
+        stamp_ms,
+    )
 }
 
 pub fn is_deleted(
@@ -206,15 +224,19 @@ pub fn is_deleted(
     Ok(found)
 }
 
-/// Upsert one op, LWW on `(stamp_ms, op_id)` keyed by `(entity, key_val)`.
-fn put(
-    conn: &Connection,
-    entity: &str,
-    key_col: &str,
-    key_val: &str,
-    op: &str,
-    stamp_ms: i64,
-) -> Result<()> {
+#[derive(Debug, Clone, Copy)]
+struct OpKey<'a> {
+    entity: &'a str,
+    key_col: &'a str,
+    key_val: &'a str,
+}
+
+fn put(conn: &Connection, key: OpKey<'_>, op: &str, stamp_ms: i64) -> Result<()> {
+    let OpKey {
+        entity,
+        key_col,
+        key_val,
+    } = key;
     let op_id = utils::id::new();
     let origin = origin(conn);
     conn.execute(
@@ -331,7 +353,7 @@ fn replicate_export(conn: &Connection) -> Result<Value> {
 
 #[allow(clippy::disallowed_types)]
 fn replicate_merge(conn: &Connection, rows: Value) -> Result<usize> {
-    let arr = rows.as_array().cloned().unwrap_or_default();
+    let arr: Vec<Value> = serde_json::from_value(rows).unwrap_or_default();
     let mut merged = 0usize;
     for row in arr {
         let s = |k: &str| {
@@ -403,8 +425,7 @@ mod tests {
     fn insert_op(
         conn: &Connection,
         op_id: &str,
-        entity: &str,
-        key_val: &str,
+        (entity, key_val): (&str, &str),
         op: &str,
         stamp_ms: i64,
     ) {
@@ -428,14 +449,14 @@ mod tests {
 
     #[test]
     fn migration_renames_pod_entities_keeping_the_newest_op() {
-        let conn = test_conn();
-        insert_op(&conn, "a", "pod_peers", "p1", "delete", 100);
-        insert_op(&conn, "b", "pod_peers", "p2", "delete", 300);
-        insert_op(&conn, "c", "mesh_peers", "p2", "upsert", 200);
-        insert_op(&conn, "d", "pod_peer_addresses", "p3", "delete", 100);
-        insert_op(&conn, "e", "mesh_peers", "p4", "upsert", 500);
-        insert_op(&conn, "f", "pod_peers", "p4", "delete", 400);
-        insert_op(&conn, "g", "config_rows", "k", "delete", 100);
+        let conn = test_conn().unwrap();
+        insert_op(&conn, "a", ("pod_peers", "p1"), "delete", 100);
+        insert_op(&conn, "b", ("pod_peers", "p2"), "delete", 300);
+        insert_op(&conn, "c", ("mesh_peers", "p2"), "upsert", 200);
+        insert_op(&conn, "d", ("pod_peer_addresses", "p3"), "delete", 100);
+        insert_op(&conn, "e", ("mesh_peers", "p4"), "upsert", 500);
+        insert_op(&conn, "f", ("pod_peers", "p4"), "delete", 400);
+        insert_op(&conn, "g", ("config_rows", "k"), "delete", 100);
         conn.execute_batch(include_str!(
             "../migrations/20261020000000__replication_ops_mesh_entities.up.sql"
         ))
@@ -463,7 +484,7 @@ mod tests {
         assert_eq!(canonical_entity("pod_discovery"), "mesh_discovery");
         assert_eq!(canonical_entity("mesh_peers"), "mesh_peers");
         assert_eq!(canonical_entity("pod_unknown"), "pod_unknown");
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         let n = ::replicate::replicate_table::with_merge_peer("p9", || {
             replicate_merge(
                 &conn,
@@ -493,7 +514,7 @@ mod tests {
             "mesh_id"
         );
         assert_eq!(canonical_key_col("mesh_peers", "pod_id"), "pod_id");
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         conn.execute(
             "INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms, local_origin)
              VALUES ('k', 'pod_self', 'pod_id', 'm1', 'delete', 'o', 100, 0)",
@@ -520,8 +541,8 @@ mod tests {
 
     #[test]
     fn legacy_bundle_delete_removes_the_mesh_peers_row() {
-        let conn = test_conn();
-        insert_op(&conn, "old", "pod_peers", "p7", "upsert", 100);
+        let conn = test_conn().unwrap();
+        insert_op(&conn, "old", ("pod_peers", "p7"), "upsert", 100);
         conn.execute_batch(include_str!(
             "../migrations/20261020000000__replication_ops_mesh_entities.up.sql"
         ))
@@ -558,7 +579,7 @@ mod tests {
 
     #[test]
     fn note_delete_then_apply_removes_row() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         note_delete(&conn, "replica_fixture", "name_lower", "scott", 1000).unwrap();
         conn.execute(
             "INSERT INTO replica_fixture (id, name, name_lower, payload, updated_at)
@@ -578,7 +599,7 @@ mod tests {
 
     #[test]
     fn note_write_supersedes_a_delete_so_recreate_survives() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         note_delete(&conn, "users", "username_lower", "scott", 1000).unwrap();
         // Re-create at a later stamp → upsert op supersedes the delete.
         note_write(&conn, "users", "username_lower", "scott", 2000).unwrap();
@@ -591,7 +612,7 @@ mod tests {
             .unwrap();
         assert_eq!(op, "upsert", "re-create must flip the tombstone to upsert");
         // A live row for the key is now NOT pending deletion.
-        crate::testing::insert_user(&conn, "u2", "scott", "h", "admin", "t");
+        crate::testing::insert_user(&conn, "u2", "scott", "admin", "t");
         apply_pending_deletes(&conn).unwrap();
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
@@ -601,7 +622,7 @@ mod tests {
 
     #[test]
     fn note_write_is_noop_without_an_existing_delete() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         note_write(&conn, "users", "username_lower", "alice", 1000).unwrap();
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM replication_ops", [], |r| r.get(0))
@@ -611,9 +632,9 @@ mod tests {
 
     #[test]
     fn merge_is_lww_on_stamp() {
-        let src = test_conn();
+        let src = test_conn().unwrap();
         note_delete(&src, "config_rows", "id", "a@h", 5000).unwrap();
-        let dst = test_conn();
+        let dst = test_conn().unwrap();
         // Newer local upsert must not be regressed by an older delete op.
         note_delete(&dst, "config_rows", "id", "a@h", 1000).unwrap();
         note_write(&dst, "config_rows", "id", "a@h", 9000).unwrap(); // supersede → upsert@9000
@@ -635,9 +656,9 @@ mod tests {
 
     #[test]
     fn merge_applies_newer_peer_delete() {
-        let src = test_conn();
+        let src = test_conn().unwrap();
         note_delete(&src, "replica_fixture", "name_lower", "bob", 9000).unwrap();
-        let dst = test_conn();
+        let dst = test_conn().unwrap();
         let bundle = replicate_export(&src).unwrap();
         let n = replicate_merge(&dst, bundle).unwrap();
         assert_eq!(n, 1);
@@ -660,7 +681,7 @@ mod tests {
 
     #[test]
     fn merge_rejects_ops_outside_declared_entities_and_keys() {
-        let dst = test_conn();
+        let dst = test_conn().unwrap();
         let now = utils::time::now_millis_since_epoch();
         let cases = [
             ("settings", "key", "entity is not replicated"),
@@ -694,8 +715,19 @@ mod tests {
 
     #[test]
     fn merge_rejects_config_delete_for_local_only_noun() {
-        let dst = test_conn();
-        crate::config_store::set(&dst, "h", "h", "backup", "targets", "{}", "t").unwrap();
+        let dst = test_conn().unwrap();
+        crate::config_store::set(
+            &dst,
+            "h",
+            crate::config_store::RowKey {
+                host_owner: "h",
+                noun: "backup",
+                name: "targets",
+            },
+            "{}",
+            "t",
+        )
+        .unwrap();
         let id = crate::config_store::get(&dst, "backup", "targets")
             .unwrap()
             .unwrap()
@@ -705,7 +737,18 @@ mod tests {
             replicate_merge(&dst, peer_op("config_rows", "id", &id, now)).unwrap(),
             0
         );
-        crate::config_store::set(&dst, "h", "h", "display", "target", "{}", "t").unwrap();
+        crate::config_store::set(
+            &dst,
+            "h",
+            crate::config_store::RowKey {
+                host_owner: "h",
+                noun: "display",
+                name: "target",
+            },
+            "{}",
+            "t",
+        )
+        .unwrap();
         let id = crate::config_store::get(&dst, "display", "target")
             .unwrap()
             .unwrap()
@@ -726,7 +769,7 @@ mod tests {
 
     #[test]
     fn merge_bounds_op_stamp_skew() {
-        let dst = test_conn();
+        let dst = test_conn().unwrap();
         let now = utils::time::now_millis_since_epoch();
         let ok = peer_op("replica_fixture", "name_lower", "a", now + 300_000);
         assert_eq!(replicate_merge(&dst, ok).unwrap(), 1);
@@ -744,7 +787,7 @@ mod tests {
 
     #[test]
     fn mesh_peer_tombstone_only_from_the_retiring_peer() {
-        let dst = test_conn();
+        let dst = test_conn().unwrap();
         crate::settings::set(&dst, crate::config_store::LOCAL_SYSTEM_ID_SETTING, "me").unwrap();
         let merge = |sender: &str, rows: Value| {
             ::replicate::replicate_table::with_merge_peer(sender, || {
@@ -759,7 +802,7 @@ mod tests {
 
     #[test]
     fn apply_skips_peer_ops_for_non_deletable_entities_but_not_local_ones() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         conn.execute(
             "INSERT INTO endpoints (id, provider, name) VALUES ('e1','p','a'), ('e2','p','b')",
             [],
@@ -781,7 +824,7 @@ mod tests {
 
     #[test]
     fn local_origin_migration_purges_every_unproven_op_except_config_rows() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         conn.execute_batch(
             "INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms) VALUES
                ('a','users','username_lower','x','delete','evil',1),
@@ -805,7 +848,7 @@ mod tests {
 
     #[test]
     fn is_deleted_honors_ttl_and_supersession() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         note_delete(&conn, "mesh_peers", "peer_id", "p1", 1_000).unwrap();
         // Active within the window.
         assert!(is_deleted(&conn, "mesh_peers", "p1", 1_000, 500).unwrap());
@@ -820,7 +863,7 @@ mod tests {
 
     #[test]
     fn reap_drops_only_ops_past_horizon() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         note_delete(&conn, "users", "username_lower", "old", 1_000).unwrap();
         note_delete(&conn, "users", "username_lower", "new", 1_000_000).unwrap();
         let dropped = reap(&conn, 1_000_000, 500_000).unwrap();
@@ -833,7 +876,7 @@ mod tests {
 
     #[test]
     fn apply_skips_non_identifier_entity() {
-        let conn = test_conn();
+        let conn = test_conn().unwrap();
         // Hand-craft a hostile op row; apply must skip it, not build unsafe SQL.
         conn.execute(
             "INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms)

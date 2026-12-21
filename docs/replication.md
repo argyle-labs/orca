@@ -92,3 +92,12 @@ local copy keeps the `CREATE TABLE` defaults.
 Rejected rows are logged on the `audit` target. Inside `with_merge_peer`,
 rejections are batched per `(table, reason)` with a sample key and emitted once
 when the merge scope ends. `rejection_counts` exposes the running totals.
+
+## Transport
+
+The sync engine (`db::replicate_engine`) never dials peers itself. A transport
+(the mesh crate) implements `ReplicationTransport` and registers it once. Push
+and fetch exchange already-verified bundles, so signing and the mTLS dial stay
+inside the transport. A `TransportPeer` without a pinned bootstrap key
+(`pinned_fp = None`) is skipped, since the engine has no way to authenticate
+it. `addr` is opaque to the engine; only the transport interprets it.

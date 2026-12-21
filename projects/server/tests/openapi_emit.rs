@@ -10,21 +10,13 @@ mod openapi_emit_tests {
 
     use serde_json::{Value, json};
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "drives the built binary as a black box"
-    )]
     fn orca_bin() -> std::ffi::OsString {
-        std::env::var_os("NEXTEST_BIN_EXE_orca")
+        utils::env::var_os("NEXTEST_BIN_EXE_orca")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_orca").into())
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "drives the built binary as a black box"
-    )]
     fn emit(home: &Path, manifests: &[&Path]) -> Output {
-        let mut cmd = std::process::Command::new(orca_bin());
+        let mut cmd = utils::command::new(orca_bin());
         cmd.env("HOME", home).args(["openapi", "emit"]);
         for m in manifests {
             cmd.arg("--plugin-manifest").arg(m);

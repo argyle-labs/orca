@@ -1123,8 +1123,18 @@ mod tests {
 
     fn seed_llm_endpoints(conn: &Connection) -> (String, Endpoint, Endpoint, Endpoint) {
         let node_12 = utils::id::new();
-        db::mesh::peerdb::upsert_peer(conn, &node_12, "node-12", "node-12.example", 8099, None, "")
-            .unwrap();
+        db::mesh::peerdb::upsert_peer(
+            conn,
+            db::mesh::peerdb::PeerEndpoint {
+                peer_id: &node_12,
+                hostname: "node-12",
+                addr: "node-12.example",
+                port: 8099,
+            },
+            None,
+            "",
+        )
+        .unwrap();
         endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
         endpoint_db::insert(&instance("vllm/off", "node-11", false)).unwrap();
         endpoint_db::insert(&instance("unknown/main", "no-such-host", true)).unwrap();

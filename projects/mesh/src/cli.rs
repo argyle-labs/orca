@@ -138,10 +138,12 @@ fn record_accepted_inviter(
     pdb::set_mesh_id(&conn, &r.mesh_id)?;
     pdb::upsert_peer(
         &conn,
-        &r.inviter_peer_id,
-        &offer.peer_hostname,
-        dialed_addr,
-        offer.peer_port,
+        pdb::PeerEndpoint {
+            peer_id: &r.inviter_peer_id,
+            hostname: &offer.peer_hostname,
+            addr: dialed_addr,
+            port: offer.peer_port,
+        },
         Some(&offer.peer_pubkey_fp),
         &r.ca_cert_pem,
     )?;
@@ -306,19 +308,21 @@ fn record_inbound_offer(host: &str, r: &RequestOfferReply, label: &str, ttl: i64
     let conn = db::open_default()?;
     pdb::insert_pending_offer(
         &conn,
-        &utils::id::new(),
-        "in",
-        &r.inviter_pubkey_fp,
-        label,
-        host,
-        r.inviter_port,
-        &r.code_hash,
-        Some(&r.mesh_ca_cert_pem),
-        Some(&r.inviter_peer_id),
-        Some(&r.mesh_id),
-        ttl,
-        r.code_plain.as_deref(),
-        &candidate_addrs,
+        pdb::NewPendingOffer {
+            offer_id: &utils::id::new(),
+            direction: "in",
+            peer_pubkey_fp: &r.inviter_pubkey_fp,
+            peer_hostname: label,
+            peer_addr: host,
+            peer_port: r.inviter_port,
+            code_hash: &r.code_hash,
+            mesh_ca_cert_pem: Some(&r.mesh_ca_cert_pem),
+            inviter_peer_id: Some(&r.inviter_peer_id),
+            mesh_id: Some(&r.mesh_id),
+            ttl_secs: ttl,
+            code_plain: r.code_plain.as_deref(),
+            candidate_addrs: &candidate_addrs,
+        },
     )?;
     Ok(())
 }
@@ -477,19 +481,21 @@ pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String
     let offer_id = utils::id::new();
     pdb::insert_pending_offer(
         &conn,
-        &offer_id,
-        "out",
-        &target.pubkey_fp,
-        &target.hostname,
-        &target.addr,
-        target.port,
-        &code_hash,
-        None,
-        None,
-        None,
-        crate::scheduler::OFFER_TTL_SECS,
-        None,
-        &[], // outbound offer: the joiner dials us, not the reverse
+        pdb::NewPendingOffer {
+            offer_id: &offer_id,
+            direction: "out",
+            peer_pubkey_fp: &target.pubkey_fp,
+            peer_hostname: &target.hostname,
+            peer_addr: &target.addr,
+            peer_port: target.port,
+            code_hash: &code_hash,
+            mesh_ca_cert_pem: None,
+            inviter_peer_id: None,
+            mesh_id: None,
+            ttl_secs: crate::scheduler::OFFER_TTL_SECS,
+            code_plain: None,
+            candidate_addrs: &[],
+        },
     )?;
     drop(conn);
 
@@ -1711,13 +1717,15 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::upsert_discovery(
                 &conn,
-                "fp-1",
-                None,
-                "host-x",
-                "10.0.0.7",
-                12002,
-                "unclaimed",
-                true,
+                pdb::DiscoveredPeer {
+                    pubkey_fp: "fp-1",
+                    peer_id: None,
+                    hostname: "host-x",
+                    addr: "10.0.0.7",
+                    port: 12002,
+                    state: "unclaimed",
+                    can_invite: true,
+                },
             )
             .unwrap();
             drop(conn);
@@ -1739,19 +1747,21 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::insert_pending_offer(
                 &conn,
-                "offer-in",
-                "in",
-                "fp-in",
-                "host-in",
-                "10.0.0.8",
-                12002,
-                "hash-in",
-                None,
-                Some("inviter-1"),
-                Some("mesh-1"),
-                3600,
-                None,
-                &[],
+                pdb::NewPendingOffer {
+                    offer_id: "offer-in",
+                    direction: "in",
+                    peer_pubkey_fp: "fp-in",
+                    peer_hostname: "host-in",
+                    peer_addr: "10.0.0.8",
+                    peer_port: 12002,
+                    code_hash: "hash-in",
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: Some("inviter-1"),
+                    mesh_id: Some("mesh-1"),
+                    ttl_secs: 3600,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
             )
             .unwrap();
             drop(conn);
@@ -1774,15 +1784,28 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
                 &conn,
-                &active,
-                "host-a",
-                "10.0.0.1",
-                12002,
+                pdb::PeerEndpoint {
+                    peer_id: &active,
+                    hostname: "host-a",
+                    addr: "10.0.0.1",
+                    port: 12002,
+                },
                 Some("fp"),
                 "ca",
             )
             .unwrap();
-            pdb::upsert_peer(&conn, &gone, "host-b", "10.0.0.2", 12002, Some("fp2"), "ca").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &gone,
+                    hostname: "host-b",
+                    addr: "10.0.0.2",
+                    port: 12002,
+                },
+                Some("fp2"),
+                "ca",
+            )
+            .unwrap();
             pdb::mark_peer_departed(&conn, &gone).unwrap();
             drop(conn);
             // Populated branch, exercising both the "active" and "DEPARTED"
@@ -1821,19 +1844,21 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::insert_pending_offer(
                 &conn,
-                "offer-expired",
-                "in",
-                "fp-in",
-                "host-in",
-                "10.0.0.8",
-                12002,
-                &pdb::hash_code(code),
-                None,
-                Some("inviter-1"),
-                Some("mesh-1"),
-                -100, // ttl: expires_at = now - 100 → already expired
-                None,
-                &[],
+                pdb::NewPendingOffer {
+                    offer_id: "offer-expired",
+                    direction: "in",
+                    peer_pubkey_fp: "fp-in",
+                    peer_hostname: "host-in",
+                    peer_addr: "10.0.0.8",
+                    peer_port: 12002,
+                    code_hash: &pdb::hash_code(code),
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: Some("inviter-1"),
+                    mesh_id: Some("mesh-1"),
+                    ttl_secs: -100,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
             )
             .unwrap();
             drop(conn);
@@ -1868,7 +1893,18 @@ mod tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let conn = db::open_default().unwrap();
             let pid = utils::id::new();
-            pdb::upsert_peer(&conn, &pid, "host-a", "10.0.0.1", 12002, Some("fp"), "ca").unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &pid,
+                    hostname: "host-a",
+                    addr: "10.0.0.1",
+                    port: 12002,
+                },
+                Some("fp"),
+                "ca",
+            )
+            .unwrap();
             pdb::mark_peer_departed(&conn, &pid).unwrap();
             pdb::set_mesh_id(&conn, "mesh-xyz").unwrap();
             // Insert a secret that must survive when no wipe flag is passed.
@@ -1971,19 +2007,21 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::insert_pending_offer(
                 &conn,
-                "offer-live",
-                "in",
-                "fp-in",
-                "host-in",
-                "10.0.0.8",
-                12002,
-                &pdb::hash_code(code),
-                None, // mesh_ca_cert_pem: absent → the error path under test
-                Some("inviter-1"),
-                Some("mesh-1"),
-                3600, // positive ttl → classifies Active
-                None,
-                &[],
+                pdb::NewPendingOffer {
+                    offer_id: "offer-live",
+                    direction: "in",
+                    peer_pubkey_fp: "fp-in",
+                    peer_hostname: "host-in",
+                    peer_addr: "10.0.0.8",
+                    peer_port: 12002,
+                    code_hash: &pdb::hash_code(code),
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: Some("inviter-1"),
+                    mesh_id: Some("mesh-1"),
+                    ttl_secs: 3600,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
             )
             .unwrap();
             drop(conn);
@@ -2445,10 +2483,12 @@ mod tests {
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
                 &conn,
-                &utils::id::new(),
-                "old",
-                "10.0.0.9",
-                1,
+                pdb::PeerEndpoint {
+                    peer_id: &utils::id::new(),
+                    hostname: "old",
+                    addr: "10.0.0.9",
+                    port: 1,
+                },
                 Some("fp"),
                 "",
             )

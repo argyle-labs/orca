@@ -37,7 +37,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<ActionItem> {
 
 /// Insert a pending item, or refresh the pending one with the same key.
 /// Returns the stored item.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Raise<'a> {
     pub dedup_key: &'a str,
     pub tool: &'a str,
@@ -59,17 +59,13 @@ pub fn raise(conn: &Connection, r: Raise<'_>) -> Result<ActionItem> {
     } = r;
     let (principal, role) = caller.unzip();
     let now = utils::time::now_millis_since_epoch();
-    let existing: Option<String> = conn
-        .query_row(
-            "SELECT id FROM action_items WHERE dedup_key = ?1 AND state IN ('pending', 'running')",
-            params![dedup_key],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let id = match existing {
-        Some(id) => id,
-        None => utils::id::new(),
-    };
+    let id: String = conn.query_row(
+        "SELECT COALESCE(
+             (SELECT id FROM action_items WHERE dedup_key = ?1 AND state IN ('pending', 'running')),
+             ?2)",
+        params![dedup_key, utils::id::new()],
+        |r| r.get(0),
+    )?;
     let mut steps = steps.clone();
     steps.action_id = Some(id.clone());
     let steps_json = serde_json::to_string(&steps)?;
@@ -161,7 +157,7 @@ mod tests {
 
     #[test]
     fn raise_dedups_pending_and_stamps_the_id() {
-        let conn = crate::testing::test_conn();
+        let conn = crate::testing::test_conn().unwrap();
         let a = raise(&conn, r("k", "p.create", Some("p.perm"), "d1", &steps())).unwrap();
         let b = raise(&conn, r("k", "p.create", Some("p.perm"), "d2", &steps())).unwrap();
         assert_eq!(a.id, b.id);
@@ -175,7 +171,7 @@ mod tests {
 
     #[test]
     fn a_running_item_absorbs_a_raise_and_returns_to_pending() {
-        let conn = crate::testing::test_conn();
+        let conn = crate::testing::test_conn().unwrap();
         let a = raise(&conn, r("k", "t", None, "d", &steps())).unwrap();
         assert!(
             transition(
@@ -215,7 +211,7 @@ mod tests {
 
     #[test]
     fn closed_items_leave_the_pending_list_and_a_new_raise_opens_another() {
-        let conn = crate::testing::test_conn();
+        let conn = crate::testing::test_conn().unwrap();
         let a = raise(&conn, r("k", "t", None, "d", &steps())).unwrap();
         let (p, run, c) = (
             ActionState::Pending,

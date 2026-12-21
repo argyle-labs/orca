@@ -1,23 +1,26 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn main() {
-    let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
+    let manifest = env!("CARGO_MANIFEST_DIR");
 
     let release_build = env::var("PROFILE").is_ok_and(|p| p == "release");
     let pinned = pinned_release_version();
     let version = pinned
         .clone()
-        .unwrap_or_else(|| resolve_version(release_build));
+        .unwrap_or_else(|| resolve_version(release_build, &repo_root(manifest)));
     println!("cargo:rustc-env=ORCA_VERSION={version}");
     if release_build && pinned.is_none() {
-        watch_git_head(&Path::new(&manifest).join("../.."));
+        watch_git_head(&repo_root(manifest));
     }
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ORCA_RELEASE_VERSION");
+}
+
+fn repo_root(manifest: &str) -> PathBuf {
+    Path::new(manifest).join("../..")
 }
 
 fn resolve_git_dirs(repo: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -61,21 +64,34 @@ fn pinned_release_version() -> Option<String> {
         .map(|v| v.trim().trim_start_matches('v').to_owned())
 }
 
-fn resolve_version(release_build: bool) -> String {
+fn head_commit(repo: &Path) -> Option<String> {
+    let (git_dir, common_dir) = resolve_git_dirs(repo)?;
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let Some(reference) = head.trim().strip_prefix("ref:").map(str::trim) else {
+        return Some(head.trim().to_owned());
+    };
+    [git_dir.join(reference), common_dir.join(reference)]
+        .iter()
+        .find_map(|path| fs::read_to_string(path).ok())
+        .map(|sha| sha.trim().to_owned())
+        .or_else(|| {
+            fs::read_to_string(common_dir.join("packed-refs"))
+                .ok()?
+                .lines()
+                .find_map(|line| {
+                    let (sha, name) = line.split_once(' ')?;
+                    (name == reference).then(|| sha.to_owned())
+                })
+        })
+}
+
+fn resolve_version(release_build: bool, repo: &Path) -> String {
     let cargo_version = env!("CARGO_PKG_VERSION");
     if !release_build {
         return format!("{cargo_version}-dev+local");
     }
-
-    let sha = Command::new("git")
-        .args(["rev-parse", "--short=7", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map_or_else(
-            || "unknown".into(),
-            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
-        );
-
+    let sha = head_commit(repo)
+        .and_then(|full| full.get(..7).map(str::to_owned))
+        .unwrap_or_else(|| "unknown".into());
     format!("{cargo_version}-dev+g{sha}")
 }

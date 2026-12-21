@@ -26,15 +26,15 @@ impl IsolatedEnv {
     /// Build the real router against this env's isolated DB. `dev=true` mounts
     /// the dev fallback (proxy) but that path is never exercised by these tests
     /// — they only hit concrete registered routes.
-    pub(crate) fn router(&self) -> Router {
-        dispatch::init().unwrap();
-        orca::serve::build_router(true, self.db_path.clone())
+    pub(crate) fn router(&self) -> anyhow::Result<Router> {
+        dispatch::init()?;
+        Ok(orca::serve::build_router(true, &self.db_path))
     }
 }
 
-pub(crate) fn with_isolated_env() -> IsolatedEnv {
+pub(crate) fn with_isolated_env() -> anyhow::Result<IsolatedEnv> {
     let guard = env_lock();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("orca.db");
     // SAFETY: env mutation is serialized by `env_lock()` above and held for the
     // whole test via the returned guard.
@@ -43,11 +43,11 @@ pub(crate) fn with_isolated_env() -> IsolatedEnv {
         std::env::set_var("HOME", dir.path());
         std::env::set_var("ORCA_DB_PATH", &db_path);
     }
-    IsolatedEnv {
+    Ok(IsolatedEnv {
         _guard: guard,
         _dir: dir,
         db_path,
-    }
+    })
 }
 
 /// Mint a real bearer token of the given role directly in the isolated DB and
@@ -67,7 +67,7 @@ pub(crate) fn mint_token_with(
     // `open_default` reads ORCA_DB_PATH from the env this isolated fixture set.
     // Guard against a mis-ordered call (minting before `with_isolated_env`): the
     // tempdir holding the DB must still be alive.
-    assert!(
+    anyhow::ensure!(
         env.db_path.parent().is_some_and(std::path::Path::exists),
         "isolated env tempdir must exist before minting a token"
     );
@@ -120,43 +120,43 @@ pub(crate) fn mint_admin_token(env: &IsolatedEnv) -> anyhow::Result<String> {
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        write!(s, "{b:02x}").expect("writing to a String never fails");
-    }
-    s
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+pub(crate) struct RawRequest<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub bearer: Option<&'a str>,
+    pub json_body: Option<Vec<u8>>,
+    pub headers: &'a [(&'a str, HeaderValue)],
 }
 
 pub(crate) async fn oneshot_with_headers(
     router: Router,
-    method: &str,
-    path: &str,
-    bearer: Option<&str>,
-    json_body: Option<Vec<u8>>,
-    headers: &[(&str, HeaderValue)],
-) -> (StatusCode, Vec<u8>) {
-    let peer: SocketAddr = "127.0.0.1:9999".parse().unwrap();
-    let mut builder = Request::builder().method(method).uri(path);
-    if let Some(tok) = bearer {
+    request: RawRequest<'_>,
+) -> anyhow::Result<(StatusCode, Vec<u8>)> {
+    let peer = SocketAddr::from(([127, 0, 0, 1], 9999));
+    let mut builder = Request::builder().method(request.method).uri(request.path);
+    if let Some(tok) = request.bearer {
         builder = builder.header(axum::http::header::AUTHORIZATION, format!("Bearer {tok}"));
     }
-    for (name, value) in headers {
+    for (name, value) in request.headers {
         builder = builder.header(*name, value.clone());
     }
-    if json_body.is_some() {
+    if request.json_body.is_some() {
         builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
     }
-    let mut req = builder
-        .body(json_body.map_or_else(Body::empty, Body::from))
-        .unwrap();
+    let mut req = builder.body(request.json_body.map_or_else(Body::empty, Body::from))?;
     req.extensions_mut().insert(ConnectInfo(peer));
 
-    let resp = router.oneshot(req).await.unwrap();
+    let resp = router.oneshot(req).await?;
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 8 * 1024 * 1024)
-        .await
-        .unwrap()
+        .await?
         .to_vec();
-    (status, bytes)
+    Ok((status, bytes))
 }

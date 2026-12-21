@@ -216,7 +216,16 @@ pub fn check_replay(
     expires_at: i64,
     now: i64,
 ) -> Result<()> {
-    if !db::mesh::record_mesh_nonce(conn, METHOD, sender, nonce, expires_at, now)? {
+    if !db::mesh::record_mesh_nonce(
+        conn,
+        db::mesh::MeshNonce {
+            method: METHOD,
+            sender,
+            nonce,
+            expires_at,
+        },
+        now,
+    )? {
         anyhow::bail!("caller token nonce {nonce} was already used (replay rejected)");
     }
     Ok(())

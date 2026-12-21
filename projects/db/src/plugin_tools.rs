@@ -45,15 +45,31 @@ impl std::fmt::Display for NamespaceCollision {
 
 impl std::error::Error for NamespaceCollision {}
 
-pub fn upsert(
-    conn: &Connection,
-    plugin_id: &str,
-    plugin_namespace: &str,
-    name: &str,
-    description: &str,
-    input_schema: &str,
-    sensitivity: &str,
-) -> Result<()> {
+#[derive(Debug, Clone, Copy)]
+pub struct PluginScope<'a> {
+    pub plugin_id: &'a str,
+    pub namespace: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ToolDecl<'a> {
+    pub name: &'a str,
+    pub description: &'a str,
+    pub input_schema: &'a str,
+    pub sensitivity: &'a str,
+}
+
+pub fn upsert(conn: &Connection, plugin: PluginScope<'_>, tool: ToolDecl<'_>) -> Result<()> {
+    let PluginScope {
+        plugin_id,
+        namespace: plugin_namespace,
+    } = plugin;
+    let ToolDecl {
+        name,
+        description,
+        input_schema,
+        sensitivity,
+    } = tool;
     if !matches!(sensitivity, "general" | "sensitive") {
         anyhow::bail!("sensitivity must be 'general' or 'sensitive', got '{sensitivity}'");
     }
@@ -207,7 +223,7 @@ mod tests {
 
     #[test]
     fn id_round_trips_and_is_null_for_plugins_without_ids() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         let mut with_id = tool("arr.shows");
         with_id.4 = Some(TOOL_ID.to_owned());
         replace(&mut conn, "p", &[with_id, tool("arr.movies")]).unwrap();
@@ -220,7 +236,7 @@ mod tests {
 
     #[test]
     fn fq_name_uses_namespace_not_plugin_id() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         replace(&mut conn, "sonarr-alpha", &[tool("arr.list-shows")]).unwrap();
         let row = get(&conn, "arr.list-shows").unwrap().expect("found");
         assert_eq!(row.plugin_id, "sonarr-alpha");
@@ -231,7 +247,7 @@ mod tests {
 
     #[test]
     fn two_plugins_share_namespace_with_distinct_tool_names() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         replace(&mut conn, "sonarr-alpha", &[tool("arr.shows")]).unwrap();
         replace(&mut conn, "radarr-echo", &[tool("arr.movies")]).unwrap();
         assert!(get(&conn, "arr.shows").unwrap().is_some());
@@ -240,7 +256,7 @@ mod tests {
 
     #[test]
     fn collision_across_plugins_is_rejected() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         replace(&mut conn, "sonarr-alpha", &[tool("arr.list")]).unwrap();
         let err = replace(&mut conn, "sonarr-echo", &[tool("arr.list")])
             .expect_err("collision must reject");
@@ -256,7 +272,7 @@ mod tests {
 
     #[test]
     fn same_plugin_redeclare_is_idempotent() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         replace(
             &mut conn,
             "sonarr-alpha",
@@ -271,7 +287,7 @@ mod tests {
 
     #[test]
     fn plugin_can_change_its_own_namespace() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         replace(&mut conn, "p", &[tool("old.t")]).unwrap();
         replace(&mut conn, "p", &[tool("new.t")]).unwrap();
         assert!(get(&conn, "old.t").unwrap().is_none());
@@ -280,7 +296,7 @@ mod tests {
 
     #[test]
     fn empty_batch_clears_the_plugin() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         replace(&mut conn, "p", &[tool("ns.t")]).unwrap();
         replace(&mut conn, "p", &[]).unwrap();
         assert!(list(&conn, "p").unwrap().is_empty());
@@ -288,7 +304,7 @@ mod tests {
 
     #[test]
     fn name_without_a_namespace_dot_is_rejected() {
-        let mut conn = test_conn();
+        let mut conn = test_conn().unwrap();
         let err = replace(&mut conn, "p", &[tool("noDot")]).expect_err("must reject");
         assert!(err.to_string().contains("<namespace>.<name>"), "{err}");
     }

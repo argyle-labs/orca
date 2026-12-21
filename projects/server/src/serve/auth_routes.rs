@@ -389,9 +389,11 @@ pub async fn signup(
 
     issue_session(
         &conn,
-        &user_id,
-        username,
-        role,
+        SessionUser {
+            user_id: &user_id,
+            username,
+            role,
+        },
         peer.ip().is_loopback(),
         None,
     )
@@ -439,9 +441,11 @@ async fn signup_with_invite(
         .await;
     issue_session(
         &conn,
-        &redeemed.user.id,
-        &redeemed.user.username,
-        &redeemed.user.role,
+        SessionUser {
+            user_id: &redeemed.user.id,
+            username: &redeemed.user.username,
+            role: &redeemed.user.role,
+        },
         false,
         Some(InviteProvisioning::new(
             identity,
@@ -495,9 +499,11 @@ pub async fn signin(
     tracing::info!(ip = %ip, username = %row.username, user_id = %row.id, "signin ok");
     issue_session(
         &conn,
-        &row.id,
-        &row.username,
-        &row.role,
+        SessionUser {
+            user_id: &row.id,
+            username: &row.username,
+            role: &row.role,
+        },
         peer.ip().is_loopback(),
         None,
     )
@@ -532,14 +538,24 @@ fn persist_cli_session(conn: &db::Conn, sid: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SessionUser<'a> {
+    user_id: &'a str,
+    username: &'a str,
+    role: &'a str,
+}
+
 fn issue_session(
     conn: &db::Conn,
-    user_id: &str,
-    username: &str,
-    role: &str,
+    user: SessionUser<'_>,
     from_loopback: bool,
     provisioning: Option<InviteProvisioning>,
 ) -> Response {
+    let SessionUser {
+        user_id,
+        username,
+        role,
+    } = user;
     let sid = new_session_id();
     let now = utils::time::now();
     let exp = now.plus(SESSION_TTL);
@@ -571,11 +587,13 @@ fn issue_session(
     // it. Masks the session id but leaves attrs intact.
     let masked = cookie_str.replacen(&sid, "<sid>", 1);
     tracing::info!(set_cookie = %masked, "issuing session cookie");
-    resp.headers_mut().insert(
-        header::SET_COOKIE,
-        cookie_str.parse().expect("cookie value is ascii"),
-    );
-    resp
+    match cookie_str.parse() {
+        Ok(cookie) => {
+            resp.headers_mut().insert(header::SET_COOKIE, cookie);
+            resp
+        }
+        Err(e) => internal("auth.session_cookie", e),
+    }
 }
 
 #[utoipa::path(
@@ -606,11 +624,13 @@ pub async fn signout(req: Request) -> Response {
         }),
     )
         .into_response();
-    resp.headers_mut().insert(
-        header::SET_COOKIE,
-        clear_cookie_value().parse().expect("cookie value is ascii"),
-    );
-    resp
+    match clear_cookie_value().parse() {
+        Ok(cookie) => {
+            resp.headers_mut().insert(header::SET_COOKIE, cookie);
+            resp
+        }
+        Err(e) => internal("auth.clear_cookie", e),
+    }
 }
 
 #[utoipa::path(
@@ -631,7 +651,9 @@ pub async fn change_password(
 ) -> Response {
     let user_id = match &ident.kind {
         AuthKind::Session { user_id, .. } => user_id.clone(),
-        _ => return err(StatusCode::UNAUTHORIZED, "session required"),
+        AuthKind::Token { .. } | AuthKind::Bootstrap => {
+            return err(StatusCode::UNAUTHORIZED, "session required");
+        }
     };
 
     if body.new_password.len() < 8 {
@@ -1483,7 +1505,16 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             let conn = db::open_default().unwrap();
             let uid = seed_user(&conn, "frank", "password1", "admin");
-            let resp = issue_session(&conn, &uid, "frank", "admin", false, None);
+            let resp = issue_session(
+                &conn,
+                SessionUser {
+                    user_id: &uid,
+                    username: "frank",
+                    role: "admin",
+                },
+                false,
+                None,
+            );
             // Extract the session id from the Set-Cookie and confirm it's active.
             let cookie = resp
                 .headers()

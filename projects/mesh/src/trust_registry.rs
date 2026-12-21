@@ -369,7 +369,18 @@ mod tests {
     fn require_bound_needs_every_member_and_a_ca_signature() {
         let (_d, c, pki) = fixture();
         let id = "019f0000-0000-7000-8000-000000000001";
-        pdb::upsert_peer(&c, id, "a", "10.0.0.1", 1, None, "").unwrap();
+        pdb::upsert_peer(
+            &c,
+            pdb::PeerEndpoint {
+                peer_id: id,
+                hostname: "a",
+                addr: "10.0.0.1",
+                port: 1,
+            },
+            None,
+            "",
+        )
+        .unwrap();
         assert!(unbound_allowed(&c, &pki, id));
         let err = enable_require_bound(&c, &pki).unwrap_err();
         assert!(err.to_string().contains(id), "{err}");

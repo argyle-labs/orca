@@ -71,6 +71,13 @@ async fn spec_detail(
 mod tests {
     use super::*;
     use contract::ToolCtx;
+
+    #[derive(serde::Deserialize)]
+    struct SpecShape {
+        openapi: String,
+        paths: std::collections::BTreeMap<String, Option<serde::de::IgnoredAny>>,
+    }
+
     use contract::config::Ports;
     use contract::config::{Config, Model};
     use std::path::PathBuf;
@@ -99,12 +106,7 @@ mod tests {
         let SpecDetailOutput::Openapi(report) = out else {
             panic!("default format should be openapi");
         };
-        #[derive(serde::Deserialize)]
-        struct Shape {
-            openapi: String,
-            paths: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
-        }
-        let v: Shape = serde_json::from_str(&report.spec).unwrap();
+        let v: SpecShape = serde_json::from_str(&report.spec).unwrap();
         assert!(!v.openapi.is_empty(), "missing openapi field");
         assert!(!v.paths.is_empty(), "missing paths field");
     }

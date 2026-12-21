@@ -1,21 +1,3 @@
-//! Generic route-realization domain. One trait, one registry — many realizers
-//! (a caddy reverse-proxy route, an adguard/pihole/cloudflare DNS record, an
-//! opnsense static route, a tailscale DNS entry). orca does not care *what*
-//! realizes a route; a [`Route`] is fanned out to every registered realizer that
-//! [`handles`](RouteRealizer::handles) it, in one pass.
-//!
-//! Mirrors the `service`/`storage`/`notifications` shape exactly: a trait + a
-//! process-global registry (+ a JSON-proxy FFI boundary in a follow-up), so a
-//! thin plugin joins the capability by implementing one small ability and
-//! registering it — the logic (fan-out, capability discovery, honest failure)
-//! lives here in core, not in the plugin.
-//!
-//! **Capability availability is dynamic and honest.** [`capabilities`] reports
-//! the route kinds realizable *right now*, derived live from the registry — this
-//! is what a caller reads to know what is active before calling. [`register`] of
-//! a kind that NO realizer handles is a hard [`RouteError::Unavailable`], never a
-//! silent success: an absent capability refuses the call rather than pretending.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -94,10 +76,6 @@ pub enum RouteError {
 
 // ── Adapter trait ────────────────────────────────────────────────────────────
 
-/// One route-realization integration — the single ability a realizer plugin
-/// implements. The generic [`register`]/[`withdraw`]/[`capabilities`] functions
-/// drive it; the plugin owns only *its* facet (write a caddy route, a DNS
-/// record, a static route) and stays thin.
 pub trait RouteRealizer: Send + Sync {
     /// Provider name (`"caddy"`, `"adguard"`, `"opnsense"`). Unique in the registry.
     fn provider(&self) -> &str;
@@ -132,7 +110,9 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn RouteRealizer>>>> =
 
 /// Register (or replace, by provider name) a route realizer.
 pub fn register_realizer(realizer: Arc<dyn RouteRealizer>) {
-    let mut g = GLOBAL.write().expect("route registry poisoned");
+    let mut g = GLOBAL
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let name = realizer.provider().to_owned();
     if let Some(slot) = g.iter_mut().find(|r| r.provider() == name) {
         *slot = realizer;
@@ -143,12 +123,17 @@ pub fn register_realizer(realizer: Arc<dyn RouteRealizer>) {
 
 /// Every registered realizer.
 pub fn realizers() -> Vec<Arc<dyn RouteRealizer>> {
-    GLOBAL.read().expect("route registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Remove a realizer by provider name. Returns whether one was removed.
 pub fn deregister_realizer(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("route registry poisoned");
+    let mut g = GLOBAL
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = g.len();
     g.retain(|r| r.provider() != name);
     before != g.len()

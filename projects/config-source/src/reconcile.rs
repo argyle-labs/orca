@@ -42,9 +42,6 @@ pub struct LiveRow {
     pub is_replica: bool,
 }
 
-/// Per-noun JSON Schemas resolved from the live daemon (the config-store schema
-/// registry, populated by each domain as it loads). Injected as a value so the
-/// diff/validation logic needs no daemon under test.
 #[derive(Debug, Clone, Default)]
 pub struct SchemaIndex {
     by_noun: BTreeMap<String, Value>,

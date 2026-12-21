@@ -3,7 +3,7 @@
 //!
 //! Moved from `platform::profile_native::ServerProfile` in slice 3.
 
-use crate::manager::{NamespaceManager, Role};
+use crate::manager::{Grant, NamespaceManager, Role};
 use crate::{NamespaceDetail, NamespaceMutationResult, NamespaceShareEntry, NamespaceSummary};
 use anyhow::{Context, Result, anyhow};
 use contract::config::{Config, LOCAL_USER};
@@ -27,7 +27,7 @@ fn summary(p: &crate::manager::Namespace, active_id: Option<&str>) -> NamespaceS
     }
 }
 
-pub(crate) async fn list(cfg: &Config) -> Result<Vec<NamespaceSummary>> {
+pub(crate) fn list(cfg: &Config) -> Result<Vec<NamespaceSummary>> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let namespaces = mgr.list_for_user(&conn, &me)?;
@@ -40,7 +40,7 @@ pub(crate) async fn list(cfg: &Config) -> Result<Vec<NamespaceSummary>> {
     Ok(summaries)
 }
 
-pub(crate) async fn show(cfg: &Config, spec: Option<&str>) -> Result<NamespaceDetail> {
+pub(crate) fn show(cfg: &Config, spec: Option<&str>) -> Result<NamespaceDetail> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = match spec {
@@ -62,7 +62,7 @@ pub(crate) async fn show(cfg: &Config, spec: Option<&str>) -> Result<NamespaceDe
     })
 }
 
-pub(crate) async fn create(
+pub(crate) fn create(
     cfg: &Config,
     name: &str,
     description: Option<&str>,
@@ -80,7 +80,7 @@ pub(crate) async fn create(
     })
 }
 
-pub(crate) async fn delete(cfg: &Config, spec: &str) -> Result<NamespaceMutationResult> {
+pub(crate) fn delete(cfg: &Config, spec: &str) -> Result<NamespaceMutationResult> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = mgr
@@ -94,7 +94,7 @@ pub(crate) async fn delete(cfg: &Config, spec: &str) -> Result<NamespaceMutation
     })
 }
 
-pub(crate) async fn use_namespace(cfg: &Config, spec: &str) -> Result<NamespaceMutationResult> {
+pub(crate) fn use_namespace(cfg: &Config, spec: &str) -> Result<NamespaceMutationResult> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = mgr
@@ -108,7 +108,7 @@ pub(crate) async fn use_namespace(cfg: &Config, spec: &str) -> Result<NamespaceM
     })
 }
 
-pub(crate) async fn share(
+pub(crate) fn share(
     cfg: &Config,
     spec: &str,
     user: &str,
@@ -121,7 +121,15 @@ pub(crate) async fn share(
         .ok_or_else(|| anyhow!("namespace not found: {spec}"))?;
     let role_enum = Role::parse(role)
         .ok_or_else(|| anyhow!("invalid role: {role} (want viewer|collaborator)"))?;
-    mgr.share(&conn, &p.id, &me, user, role_enum)?;
+    mgr.share(
+        &conn,
+        &p.id,
+        &me,
+        Grant {
+            user_id: user,
+            role: role_enum,
+        },
+    )?;
     Ok(NamespaceMutationResult {
         id: p.id,
         name: p.name,
@@ -129,11 +137,7 @@ pub(crate) async fn share(
     })
 }
 
-pub(crate) async fn unshare(
-    cfg: &Config,
-    spec: &str,
-    user: &str,
-) -> Result<NamespaceMutationResult> {
+pub(crate) fn unshare(cfg: &Config, spec: &str, user: &str) -> Result<NamespaceMutationResult> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = mgr
@@ -147,7 +151,7 @@ pub(crate) async fn unshare(
     })
 }
 
-pub(crate) async fn shares(cfg: &Config, spec: &str) -> Result<(String, Vec<NamespaceShareEntry>)> {
+pub(crate) fn shares(cfg: &Config, spec: &str) -> Result<(String, Vec<NamespaceShareEntry>)> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = mgr
@@ -169,33 +173,7 @@ pub(crate) async fn shares(cfg: &Config, spec: &str) -> Result<(String, Vec<Name
 mod tests {
     use super::*;
     use contract::config::Ports;
-    use std::future::Future;
     use std::path::PathBuf;
-    use std::pin::Pin;
-    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-
-    // The `namespace` crate has no tokio dev-dependency and its `native::*`
-    // functions are `async fn`s whose bodies contain no real `.await` points
-    // (every call inside is synchronous). A single poll therefore drives each
-    // to completion. This tiny no-op-waker executor lets plain `#[test]`s run
-    // them without pulling in a runtime.
-    fn block_on<F: Future>(fut: F) -> F::Output {
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(std::ptr::null(), &VTABLE)
-        }
-        fn noop(_: *const ()) {}
-        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
-        let mut cx = Context::from_waker(&waker);
-        let mut fut = fut;
-        // SAFETY: `fut` is owned and never moved after being pinned here.
-        let mut fut = unsafe { Pin::new_unchecked(&mut fut) };
-        loop {
-            if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
-                return v;
-            }
-        }
-    }
 
     /// Extract an error message without requiring the `Ok` type to be `Debug`
     /// (the `Namespace*` result types intentionally don't derive `Debug`, so
@@ -232,19 +210,19 @@ mod tests {
     #[test]
     fn create_then_show_and_list_roundtrip() {
         let (cfg, _tmp) = test_cfg();
-        let detail = block_on(create(&cfg, "homelab", Some("home stuff"))).unwrap();
+        let detail = create(&cfg, "homelab", Some("home stuff")).unwrap();
         assert_eq!(detail.name, "homelab");
         assert_eq!(detail.owner_user_id, LOCAL_USER);
         assert_eq!(detail.access, "owner");
         assert_eq!(detail.description.as_deref(), Some("home stuff"));
 
         // show by name resolves the same row.
-        let shown = block_on(show(&cfg, Some("homelab"))).unwrap();
+        let shown = show(&cfg, Some("homelab")).unwrap();
         assert_eq!(shown.id, detail.id);
         assert_eq!(shown.access, "owner");
 
         // list contains it; not active yet.
-        let listed = block_on(list(&cfg)).unwrap();
+        let listed = list(&cfg).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, detail.id);
         assert_eq!(listed[0].owner_user_id, LOCAL_USER);
@@ -254,17 +232,17 @@ mod tests {
     #[test]
     fn list_is_empty_on_fresh_store() {
         let (cfg, _tmp) = test_cfg();
-        let listed = block_on(list(&cfg)).unwrap();
+        let listed = list(&cfg).unwrap();
         assert!(listed.is_empty());
     }
 
     #[test]
     fn list_sorts_by_id() {
         let (cfg, _tmp) = test_cfg();
-        block_on(create(&cfg, "alpha", None)).unwrap();
-        block_on(create(&cfg, "bravo", None)).unwrap();
-        block_on(create(&cfg, "charlie", None)).unwrap();
-        let listed = block_on(list(&cfg)).unwrap();
+        create(&cfg, "alpha", None).unwrap();
+        create(&cfg, "bravo", None).unwrap();
+        create(&cfg, "charlie", None).unwrap();
+        let listed = list(&cfg).unwrap();
         assert_eq!(listed.len(), 3);
         let mut ids: Vec<String> = listed.iter().map(|s| s.id.clone()).collect();
         let sorted = {
@@ -281,7 +259,7 @@ mod tests {
     fn show_without_active_errors() {
         // No namespaces exist, so `resolve_active` has nothing to fall back to.
         let (cfg, _tmp) = test_cfg();
-        let err = err_str(block_on(show(&cfg, None)));
+        let err = err_str(show(&cfg, None));
         assert!(err.contains("no active namespace"), "{err}");
     }
 
@@ -290,78 +268,78 @@ mod tests {
         // With no explicit active selection, `resolve_active` returns the first
         // accessible namespace rather than erroring.
         let (cfg, _tmp) = test_cfg();
-        let d = block_on(create(&cfg, "homelab", None)).unwrap();
-        let shown = block_on(show(&cfg, None)).unwrap();
+        let d = create(&cfg, "homelab", None).unwrap();
+        let shown = show(&cfg, None).unwrap();
         assert_eq!(shown.id, d.id);
     }
 
     #[test]
     fn show_unknown_spec_errors() {
         let (cfg, _tmp) = test_cfg();
-        let err = err_str(block_on(show(&cfg, Some("ghost"))));
+        let err = err_str(show(&cfg, Some("ghost")));
         assert!(err.contains("namespace not found: ghost"), "{err}");
     }
 
     #[test]
     fn use_namespace_sets_active_and_show_none_resolves_it() {
         let (cfg, _tmp) = test_cfg();
-        let d = block_on(create(&cfg, "homelab", None)).unwrap();
-        let res = block_on(use_namespace(&cfg, "homelab")).unwrap();
+        let d = create(&cfg, "homelab", None).unwrap();
+        let res = use_namespace(&cfg, "homelab").unwrap();
         assert!(res.changed);
         assert_eq!(res.id, d.id);
 
         // active now reflected in list and in show(None).
-        let listed = block_on(list(&cfg)).unwrap();
+        let listed = list(&cfg).unwrap();
         assert_eq!(listed.len(), 1);
         assert!(listed[0].is_active);
 
-        let shown = block_on(show(&cfg, None)).unwrap();
+        let shown = show(&cfg, None).unwrap();
         assert_eq!(shown.id, d.id);
     }
 
     #[test]
     fn use_unknown_spec_errors() {
         let (cfg, _tmp) = test_cfg();
-        let err = err_str(block_on(use_namespace(&cfg, "ghost")));
+        let err = err_str(use_namespace(&cfg, "ghost"));
         assert!(err.contains("namespace not found: ghost"), "{err}");
     }
 
     #[test]
     fn delete_removes_row_and_content() {
         let (cfg, _tmp) = test_cfg();
-        let d = block_on(create(&cfg, "homelab", None)).unwrap();
+        let d = create(&cfg, "homelab", None).unwrap();
         let root = PathBuf::from(&d.root);
         assert!(root.exists());
 
-        let res = block_on(delete(&cfg, "homelab")).unwrap();
+        let res = delete(&cfg, "homelab").unwrap();
         assert!(res.changed);
         assert_eq!(res.id, d.id);
         assert_eq!(res.name, "homelab");
         assert!(!root.exists());
 
         // gone from listing and no longer resolvable.
-        assert!(block_on(list(&cfg)).unwrap().is_empty());
-        let err = err_str(block_on(show(&cfg, Some("homelab"))));
+        assert!(list(&cfg).unwrap().is_empty());
+        let err = err_str(show(&cfg, Some("homelab")));
         assert!(err.contains("namespace not found"), "{err}");
     }
 
     #[test]
     fn delete_unknown_spec_errors() {
         let (cfg, _tmp) = test_cfg();
-        let err = err_str(block_on(delete(&cfg, "ghost")));
+        let err = err_str(delete(&cfg, "ghost"));
         assert!(err.contains("namespace not found: ghost"), "{err}");
     }
 
     #[test]
     fn share_grants_role_and_shares_lists_it() {
         let (cfg, _tmp) = test_cfg();
-        let d = block_on(create(&cfg, "homelab", None)).unwrap();
+        let d = create(&cfg, "homelab", None).unwrap();
 
-        let res = block_on(share(&cfg, "homelab", "bob", "viewer")).unwrap();
+        let res = share(&cfg, "homelab", "bob", "viewer").unwrap();
         assert!(res.changed);
         assert_eq!(res.id, d.id);
 
-        let (ns_id, entries) = block_on(shares(&cfg, "homelab")).unwrap();
+        let (ns_id, entries) = shares(&cfg, "homelab").unwrap();
         assert_eq!(ns_id, d.id);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].user_id, "bob");
@@ -371,9 +349,9 @@ mod tests {
     #[test]
     fn share_collaborator_role_recorded() {
         let (cfg, _tmp) = test_cfg();
-        block_on(create(&cfg, "homelab", None)).unwrap();
-        block_on(share(&cfg, "homelab", "carol", "collaborator")).unwrap();
-        let (_id, entries) = block_on(shares(&cfg, "homelab")).unwrap();
+        create(&cfg, "homelab", None).unwrap();
+        share(&cfg, "homelab", "carol", "collaborator").unwrap();
+        let (_id, entries) = shares(&cfg, "homelab").unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].user_id, "carol");
         assert_eq!(entries[0].role, "collaborator");
@@ -382,11 +360,11 @@ mod tests {
     #[test]
     fn shares_are_sorted_by_user_id() {
         let (cfg, _tmp) = test_cfg();
-        block_on(create(&cfg, "homelab", None)).unwrap();
-        block_on(share(&cfg, "homelab", "zoe", "viewer")).unwrap();
-        block_on(share(&cfg, "homelab", "amy", "viewer")).unwrap();
-        block_on(share(&cfg, "homelab", "max", "viewer")).unwrap();
-        let (_id, entries) = block_on(shares(&cfg, "homelab")).unwrap();
+        create(&cfg, "homelab", None).unwrap();
+        share(&cfg, "homelab", "zoe", "viewer").unwrap();
+        share(&cfg, "homelab", "amy", "viewer").unwrap();
+        share(&cfg, "homelab", "max", "viewer").unwrap();
+        let (_id, entries) = shares(&cfg, "homelab").unwrap();
         let users: Vec<String> = entries.iter().map(|e| e.user_id.clone()).collect();
         assert_eq!(users, vec!["amy", "max", "zoe"]);
     }
@@ -394,8 +372,8 @@ mod tests {
     #[test]
     fn share_invalid_role_errors() {
         let (cfg, _tmp) = test_cfg();
-        block_on(create(&cfg, "homelab", None)).unwrap();
-        let err = err_str(block_on(share(&cfg, "homelab", "bob", "admin")));
+        create(&cfg, "homelab", None).unwrap();
+        let err = err_str(share(&cfg, "homelab", "bob", "admin"));
         assert!(err.contains("invalid role: admin"), "{err}");
         assert!(err.contains("viewer|collaborator"), "{err}");
     }
@@ -403,41 +381,41 @@ mod tests {
     #[test]
     fn share_unknown_spec_errors() {
         let (cfg, _tmp) = test_cfg();
-        let err = err_str(block_on(share(&cfg, "ghost", "bob", "viewer")));
+        let err = err_str(share(&cfg, "ghost", "bob", "viewer"));
         assert!(err.contains("namespace not found: ghost"), "{err}");
     }
 
     #[test]
     fn unshare_removes_grant() {
         let (cfg, _tmp) = test_cfg();
-        block_on(create(&cfg, "homelab", None)).unwrap();
-        block_on(share(&cfg, "homelab", "bob", "viewer")).unwrap();
+        create(&cfg, "homelab", None).unwrap();
+        share(&cfg, "homelab", "bob", "viewer").unwrap();
 
-        let res = block_on(unshare(&cfg, "homelab", "bob")).unwrap();
+        let res = unshare(&cfg, "homelab", "bob").unwrap();
         assert!(res.changed);
-        let (_id, entries) = block_on(shares(&cfg, "homelab")).unwrap();
+        let (_id, entries) = shares(&cfg, "homelab").unwrap();
         assert!(entries.is_empty());
     }
 
     #[test]
     fn unshare_absent_user_reports_unchanged() {
         let (cfg, _tmp) = test_cfg();
-        block_on(create(&cfg, "homelab", None)).unwrap();
-        let res = block_on(unshare(&cfg, "homelab", "nobody")).unwrap();
+        create(&cfg, "homelab", None).unwrap();
+        let res = unshare(&cfg, "homelab", "nobody").unwrap();
         assert!(!res.changed);
     }
 
     #[test]
     fn unshare_unknown_spec_errors() {
         let (cfg, _tmp) = test_cfg();
-        let err = err_str(block_on(unshare(&cfg, "ghost", "bob")));
+        let err = err_str(unshare(&cfg, "ghost", "bob"));
         assert!(err.contains("namespace not found: ghost"), "{err}");
     }
 
     #[test]
     fn shares_unknown_spec_errors() {
         let (cfg, _tmp) = test_cfg();
-        let err = err_str(block_on(shares(&cfg, "ghost")));
+        let err = err_str(shares(&cfg, "ghost"));
         assert!(err.contains("namespace not found: ghost"), "{err}");
     }
 }
