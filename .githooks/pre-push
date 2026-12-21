@@ -118,16 +118,6 @@ export ORCA_HOME="$GATE_TMP/orca-home"
 # SQLCipher PBKDF2 cost that makes auth tests run tens of seconds each.
 export ORCA_TEST_FAST_KDF=1
 
-# Keep the gate HERMETIC: the model-backend integration tests (server crate's
-# llm_integration binary) probe a live LM Studio / Ollama and, when one is
-# actually running on the dev box, run real inference — each up to the 90s
-# CHAT_TIMEOUT (300s under the nextest lmstudio override). That turned the hook
-# into a multi-minute "hang" whose outcome depended on whether a local model
-# server happened to be up. Point both backends at an unreachable address so
-# the 2s availability probe fails fast and every live-model test skips
-# gracefully — deterministically, regardless of ambient services. This matches
-# CI, where no model server runs and these tests already skip. It removes the
-# ambient dependency without weakening any hermetic test.
 export LMSTUDIO_URL="http://127.0.0.1:1"
 export OLLAMA_URL="http://127.0.0.1:1"
 

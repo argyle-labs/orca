@@ -131,46 +131,51 @@
         "projects/graphql/src/shopify_proxy.rs#05a7d8e12e191390": 1
       }
     },
-    "orca-inventory": {
-      "clippy::multiple_crate_versions": {
-        "clippy.toml#0081927d6e7591ed": 1,
-        "clippy.toml#021b565ee5d87634": 1,
-        "clippy.toml#106561dedfb904b1": 1,
-        "clippy.toml#2760dbb900645dc2": 1,
-        "clippy.toml#27eaf5c58e2fa346": 1,
-        "clippy.toml#29810afa2c8a1672": 1,
-        "clippy.toml#2cf2ced60e487ffb": 1,
-        "clippy.toml#2ef35908fd04a87d": 1,
-        "clippy.toml#44bb006fd35829f7": 1,
-        "clippy.toml#52f7c32609cdece9": 1,
-        "clippy.toml#547ca6a4c92a0bd5": 1,
-        "clippy.toml#581388f7fd0b9e9d": 1,
-        "clippy.toml#5869dd49427debca": 1,
-        "clippy.toml#59f6d518c93b2ebe": 1,
-        "clippy.toml#5d35acf192288ea7": 1,
-        "clippy.toml#669dfc3f5f2c775b": 1,
-        "clippy.toml#76153fe0d75b346e": 1,
-        "clippy.toml#7b3fca5540ba22e5": 1,
-        "clippy.toml#7f59ca835e81632a": 1,
-        "clippy.toml#81443bce4e379961": 1,
-        "clippy.toml#8b1b642962751457": 1,
-        "clippy.toml#8bf50a63b0c9fb3e": 1,
-        "clippy.toml#8c099aede348349e": 1,
-        "clippy.toml#9e4f9404b0aab102": 1,
-        "clippy.toml#a196346ee9525d81": 1,
-        "clippy.toml#b1c0b089c958471c": 1,
-        "clippy.toml#bfd9219dbe2e9f13": 1,
-        "clippy.toml#c24fb0d5408f50b3": 1,
-        "clippy.toml#c626c48d12756d6f": 1,
-        "clippy.toml#ca3969ac10f7251c": 1,
-        "clippy.toml#ce2be41429090e72": 1,
-        "clippy.toml#d84cebadb4a512c2": 1,
-        "clippy.toml#dc7bf321dbb30e69": 1,
-        "clippy.toml#e279297891ec8da7": 1,
-        "clippy.toml#e925266717abd2f2": 1,
-        "clippy.toml#ebcd193a12d61f26": 1,
-        "clippy.toml#fd9c4c58ef0b2f0e": 1,
-        "clippy.toml#ff24cbbde755e7b0": 1
+    "orca-inventory-tests": {
+      "clippy::allow_attributes": {
+        "projects/inventory-tests/tests/integration/peer_forward_execute.rs#69cf87bb73bb55b2": 3
+      },
+      "clippy::allow_attributes_without_reason": {
+        "projects/inventory-tests/tests/integration/id_args.rs#05a7d8e12e191390": 1,
+        "projects/inventory-tests/tests/integration/id_refusal.rs#05a7d8e12e191390": 1,
+        "projects/inventory-tests/tests/integration/invite_gate.rs#05a7d8e12e191390": 1,
+        "projects/inventory-tests/tests/integration/openapi_surface.rs#05a7d8e12e191390": 1,
+        "projects/inventory-tests/tests/integration/peer_forward_execute.rs#ef5667a9609fd4c1": 3
+      },
+      "clippy::excessive_nesting": {
+        "projects/inventory-tests/tests/integration/account_gate.rs#76fe8bdc92d7c686": 1,
+        "projects/inventory-tests/tests/integration/openapi_surface.rs#47ddccf9526d6885": 1,
+        "projects/inventory-tests/tests/integration/openapi_surface.rs#8ae7fc40e06050df": 1,
+        "projects/inventory-tests/tests/integration/openapi_surface.rs#96daf18782d3ee4a": 1
+      },
+      "clippy::expect_used": {
+        "projects/inventory-tests/tests/integration/account_gate.rs#86ae0cdb5f9266da": 1,
+        "projects/inventory-tests/tests/integration/doc_paths.rs#79d7b79bf74ce873": 1,
+        "projects/inventory-tests/tests/integration/invite_gate.rs#86ae0cdb5f9266da": 1,
+        "projects/inventory-tests/tests/integration/mesh_tier_gate.rs#86ae0cdb5f9266da": 1,
+        "projects/inventory-tests/tests/integration/openapi_surface.rs#183e62f6ba88d216": 1,
+        "projects/inventory-tests/tests/integration/peer_forward_execute.rs#86ae0cdb5f9266da": 1,
+        "projects/inventory-tests/tests/integration/secrets_write_gate.rs#86ae0cdb5f9266da": 1
+      },
+      "clippy::indexing_slicing": {
+        "projects/inventory-tests/tests/integration/account_gate.rs#a84921ef0853c196": 1,
+        "projects/inventory-tests/tests/integration/id_refusal.rs#2e953014e18963cc": 1,
+        "projects/inventory-tests/tests/integration/id_refusal.rs#b68a59d6a266e8e4": 1
+      },
+      "clippy::needless_pass_by_value": {
+        "projects/inventory-tests/tests/integration/account_gate.rs#6682e5d843763861": 1,
+        "projects/inventory-tests/tests/integration/invite_gate.rs#6682e5d843763861": 1,
+        "projects/inventory-tests/tests/integration/openapi_surface.rs#58b4b3ecd4eb6238": 1
+      },
+      "clippy::struct_excessive_bools": {
+        "projects/inventory-tests/tests/integration/dry_run_gate.rs#870f4c1c2ab99b53": 1
+      },
+      "clippy::unwrap_used": {
+        "projects/inventory-tests/tests/integration/peer_forward_execute.rs#0a944e25cd340624": 1
+      },
+      "unsafe_code": {
+        "projects/inventory-tests/tests/integration/container_surface.rs#a7d0e09d24b40392": 1,
+        "projects/inventory-tests/tests/integration/id_refusal.rs#a7d0e09d24b40392": 1
       }
     },
     "orca-mcp": {
@@ -455,7 +460,7 @@
         "projects/server/src/mcp/mod.rs#69cf87bb73bb55b2": 1,
         "projects/server/src/serve/middleware.rs#69cf87bb73bb55b2": 1,
         "projects/server/src/serve/mod.rs#69cf87bb73bb55b2": 2,
-        "projects/server/tests/tools_test.rs#69cf87bb73bb55b2": 3
+        "projects/server/tests/integration/tools_test.rs#69cf87bb73bb55b2": 3
       },
       "clippy::allow_attributes_without_reason": {
         "projects/server/src/daemon_client.rs#ef5667a9609fd4c1": 2,
@@ -467,11 +472,11 @@
         "projects/server/src/serve/middleware.rs#e0b7f97fb0b4cd02": 1,
         "projects/server/src/serve/mod.rs#ef5667a9609fd4c1": 2,
         "projects/server/src/serve/openapi.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/http/mod.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/http_api_v1.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/lmstudio_smoke.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/lmstudio_smoke.rs#92e1966ae19534da": 1,
-        "projects/server/tests/tools_test.rs#ef5667a9609fd4c1": 3
+        "projects/server/tests/integration/http/mod.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/http_api_v1.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/lmstudio_smoke.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/lmstudio_smoke.rs#92e1966ae19534da": 1,
+        "projects/server/tests/integration/tools_test.rs#ef5667a9609fd4c1": 3
       },
       "clippy::disallowed_methods": {
         "projects/server/build.rs#31fcb575638c4450": 1,
@@ -483,20 +488,44 @@
         "projects/server/src/serve/mod.rs#09e6997cd41bdc92": 3,
         "projects/server/src/serve/mod.rs#6a488d6cc451b7a1": 1,
         "projects/server/src/serve/mod.rs#ec55633db85a8ee2": 2,
-        "projects/server/tests/daemon_test.rs#23acc7e9da66b7b9": 2,
-        "projects/server/tests/daemon_test.rs#6a488d6cc451b7a1": 1,
-        "projects/server/tests/daemon_test.rs#ec55633db85a8ee2": 2,
-        "projects/server/tests/llm_integration.rs#09e6997cd41bdc92": 3,
-        "projects/server/tests/lmstudio_smoke.rs#09e6997cd41bdc92": 1,
-        "projects/server/tests/lmstudio_smoke.rs#31fcb575638c4450": 2
+        "projects/server/tests/integration/daemon_test.rs#23acc7e9da66b7b9": 2,
+        "projects/server/tests/integration/daemon_test.rs#6a488d6cc451b7a1": 1,
+        "projects/server/tests/integration/daemon_test.rs#ec55633db85a8ee2": 2,
+        "projects/server/tests/integration/llm_integration.rs#09e6997cd41bdc92": 3,
+        "projects/server/tests/integration/lmstudio_smoke.rs#09e6997cd41bdc92": 1,
+        "projects/server/tests/integration/lmstudio_smoke.rs#31fcb575638c4450": 2
+      },
+      "clippy::excessive_nesting": {
+        "projects/server/tests/integration/http_open_endpoints.rs#2c4d5d4d97b05b0c": 1,
+        "projects/server/tests/integration/http_open_endpoints.rs#2e147703b85a930a": 1
+      },
+      "clippy::expect_used": {
+        "projects/server/tests/integration/common/mod.rs#d839bce0a5d5147f": 1,
+        "projects/server/tests/integration/lmstudio_smoke.rs#8633db1a53a7df73": 1,
+        "projects/server/tests/integration/lmstudio_smoke.rs#ea200d0a64b60a3b": 1,
+        "projects/server/tests/integration/member_session/mod.rs#99a4658c1dfa8080": 1
+      },
+      "clippy::format_collect": {
+        "projects/server/tests/integration/tools_test.rs#8d31da3bd3944c41": 1
+      },
+      "clippy::ignore_without_reason": {
+        "projects/server/tests/integration/lmstudio_smoke.rs#0cd4be24a0f8bfb4": 10
+      },
+      "clippy::indexing_slicing": {
+        "projects/server/tests/integration/llm_integration.rs#12f7820f03809370": 2
       },
       "clippy::items_after_statements": {
         "projects/server/src/main.rs#ccb52ebd564e374b": 1,
         "projects/server/src/serve/mod.rs#169ff5df73479ce5": 1,
         "projects/server/src/serve/mod.rs#80233daae3f69be4": 1,
         "projects/server/src/spec_detail.rs#4d054f34f6886535": 1,
-        "projects/server/tests/llm_integration.rs#5e3098fc5251f208": 1,
-        "projects/server/tests/lmstudio_smoke.rs#e192fbbf05aba17a": 2
+        "projects/server/tests/integration/llm_integration.rs#5e3098fc5251f208": 1,
+        "projects/server/tests/integration/lmstudio_smoke.rs#e192fbbf05aba17a": 2
+      },
+      "clippy::print_stderr": {
+        "projects/server/tests/integration/llm_integration.rs#0ec66e6938f2672c": 1,
+        "projects/server/tests/integration/llm_integration.rs#8982feafe47fb470": 1,
+        "projects/server/tests/integration/llm_integration.rs#b9ff5b26154dfdff": 1
       },
       "clippy::similar_names": {
         "projects/server/src/serve/mod.rs#35ac006c72750920": 1,
@@ -504,9 +533,34 @@
         "projects/server/src/serve/mod.rs#68cb4f01f7c252c1": 2,
         "projects/server/src/serve/mod.rs#977dce0e3fa4deb8": 1
       },
+      "clippy::string_slice": {
+        "projects/server/tests/integration/llm_integration.rs#2f788f9a960c6822": 1,
+        "projects/server/tests/integration/llm_integration.rs#660b5ff3c616b146": 1,
+        "projects/server/tests/integration/llm_integration.rs#f496fbf84b61cb28": 1
+      },
+      "clippy::too_many_arguments": {
+        "projects/server/tests/integration/common/mod.rs#15e74eb52a5f9f41": 1
+      },
+      "clippy::unwrap_used": {
+        "projects/server/tests/integration/common/mod.rs#3fab89d0302efb45": 1,
+        "projects/server/tests/integration/common/mod.rs#61c20d8e2368878a": 1,
+        "projects/server/tests/integration/common/mod.rs#790c6316a6230148": 1,
+        "projects/server/tests/integration/common/mod.rs#8ac221db1285e5fc": 1,
+        "projects/server/tests/integration/common/mod.rs#f666d41f4d6795f2": 1,
+        "projects/server/tests/integration/http_open_endpoints.rs#06f21b88f21a2253": 1,
+        "projects/server/tests/integration/http_open_endpoints.rs#31ed0ca9e68aecd9": 1,
+        "projects/server/tests/integration/http_open_endpoints.rs#5aef311a69df70c5": 1,
+        "projects/server/tests/integration/http_open_endpoints.rs#5ebe732b61ba622e": 1,
+        "projects/server/tests/integration/member_session/mod.rs#4c3a0c29b21994c1": 1,
+        "projects/server/tests/integration/member_session/mod.rs#57765af8030c4adc": 1,
+        "projects/server/tests/integration/member_session/mod.rs#6b90fc3cbcbd40c4": 1,
+        "projects/server/tests/integration/member_session/mod.rs#a99c9faf046c3f12": 1,
+        "projects/server/tests/integration/member_session/mod.rs#b06658da524017f8": 1,
+        "projects/server/tests/integration/member_session/mod.rs#f666d41f4d6795f2": 1
+      },
       "clippy::used_underscore_binding": {
         "projects/server/src/serve/middleware.rs#8c8b96b5a97a8aea": 5,
-        "projects/server/tests/llm_integration.rs#3e00dd68dd974eb7": 5
+        "projects/server/tests/integration/llm_integration.rs#3e00dd68dd974eb7": 5
       },
       "clippy::wildcard_enum_match_arm": {
         "projects/server/src/main.rs#af64124c8602484e": 1,
@@ -529,7 +583,7 @@
         "projects/server/src/mcp/mod.rs#f7e20f07d659978b": 1,
         "projects/server/src/serve/mod.rs#1573b0e0b2bb825a": 1,
         "projects/server/src/serve/mod.rs#4ce6ef93bd025f71": 1,
-        "projects/server/tests/common/mod.rs#e6bc29ea63ef81fd": 1
+        "projects/server/tests/integration/common/mod.rs#e6bc29ea63ef81fd": 1
       }
     },
     "orca-service": {
@@ -575,6 +629,9 @@
       },
       "clippy::unnecessary_wraps": {
         "projects/system/src/update.rs#ee8444744c8b5f0a": 1
+      },
+      "clippy::undocumented_unsafe_blocks": {
+        "projects/system/src/update.rs#2944683783674e0a": 20
       }
     },
     "orca-system-lifecycle": {
@@ -888,16 +945,6 @@
       "clippy::disallowed_methods": {
         "projects/thin-plugin-fixture/tests/thin_graph.rs#09e6997cd41bdc92": 1,
         "projects/thin-plugin-fixture/tests/thin_graph.rs#31fcb575638c4450": 1
-      },
-      "clippy::multiple_crate_versions": {
-        "clippy.toml#0081927d6e7591ed": 1,
-        "clippy.toml#29810afa2c8a1672": 1,
-        "clippy.toml#7f59ca835e81632a": 1,
-        "clippy.toml#9e4f9404b0aab102": 1,
-        "clippy.toml#c24fb0d5408f50b3": 1,
-        "clippy.toml#ce2be41429090e72": 1,
-        "clippy.toml#e279297891ec8da7": 1,
-        "clippy.toml#ebcd193a12d61f26": 1
       }
     },
     "orca-tool-registry": {
@@ -1049,24 +1096,6 @@
         "projects/graphql/src/shopify_proxy.rs#05a7d8e12e191390": 1
       }
     },
-    "orca-inventory": {
-      "clippy::multiple_crate_versions": {
-        "clippy.toml#0081927d6e7591ed": 1,
-        "clippy.toml#29810afa2c8a1672": 1,
-        "clippy.toml#59f6d518c93b2ebe": 1,
-        "clippy.toml#669dfc3f5f2c775b": 1,
-        "clippy.toml#7f59ca835e81632a": 1,
-        "clippy.toml#9e4f9404b0aab102": 1,
-        "clippy.toml#a196346ee9525d81": 1,
-        "clippy.toml#b1c0b089c958471c": 1,
-        "clippy.toml#c24fb0d5408f50b3": 1,
-        "clippy.toml#ce2be41429090e72": 1,
-        "clippy.toml#e279297891ec8da7": 1,
-        "clippy.toml#ebcd193a12d61f26": 1,
-        "clippy.toml#fd9c4c58ef0b2f0e": 1,
-        "clippy.toml#ff24cbbde755e7b0": 1
-      }
-    },
     "orca-mcp": {
       "clippy::undocumented_unsafe_blocks": {
         "projects/mcp/src/client.rs#185a4110fd00536b": 1,
@@ -1193,7 +1222,8 @@
         "projects/plugin-toolkit/src/serde_ext.rs#05a7d8e12e191390": 1,
         "projects/plugin-toolkit/src/serve.rs#05a7d8e12e191390": 1,
         "projects/plugin-toolkit/src/socketio.rs#05a7d8e12e191390": 1,
-        "projects/plugin-toolkit/src/tool_call.rs#05a7d8e12e191390": 1
+        "projects/plugin-toolkit/src/tool_call.rs#05a7d8e12e191390": 1,
+        "projects/plugin-toolkit/tests/doc_authoring_anchor.rs#3bbd9d6fe5aff7e4": 1
       },
       "clippy::undocumented_unsafe_blocks": {
         "projects/plugin-toolkit/src/process.rs#2944683783674e0a": 1
@@ -1223,7 +1253,7 @@
         "projects/server/src/daemon_client.rs#69cf87bb73bb55b2": 2,
         "projects/server/src/serve/middleware.rs#69cf87bb73bb55b2": 1,
         "projects/server/src/serve/mod.rs#69cf87bb73bb55b2": 2,
-        "projects/server/tests/tools_test.rs#69cf87bb73bb55b2": 3
+        "projects/server/tests/integration/tools_test.rs#69cf87bb73bb55b2": 3
       },
       "clippy::allow_attributes_without_reason": {
         "projects/server/src/daemon_client.rs#ef5667a9609fd4c1": 2,
@@ -1231,13 +1261,13 @@
         "projects/server/src/mcp/tools.rs#05a7d8e12e191390": 1,
         "projects/server/src/serve/mod.rs#ef5667a9609fd4c1": 2,
         "projects/server/src/serve/openapi.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/http/mod.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/http_api_v1.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/tools_test.rs#ef5667a9609fd4c1": 3
+        "projects/server/tests/integration/http/mod.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/http_api_v1.rs#05a7d8e12e191390": 1,
+        "projects/server/tests/integration/tools_test.rs#ef5667a9609fd4c1": 3
       },
       "clippy::disallowed_methods": {
         "projects/server/build.rs#975f1bd4f8972d81": 2,
-        "projects/server/tests/daemon_test.rs#23acc7e9da66b7b9": 2
+        "projects/server/tests/integration/daemon_test.rs#23acc7e9da66b7b9": 2
       },
       "clippy::items_after_statements": {
         "projects/server/src/serve/mod.rs#80233daae3f69be4": 1
@@ -1250,7 +1280,7 @@
       },
       "unsafe_code": {
         "projects/server/src/main.rs#8b401adc6c0461bd": 1,
-        "projects/server/tests/common/mod.rs#e6bc29ea63ef81fd": 1
+        "projects/server/tests/integration/common/mod.rs#e6bc29ea63ef81fd": 1
       }
     },
     "orca-service": {
@@ -1375,15 +1405,6 @@
     "orca-thin-plugin-fixture": {
       "clippy::disallowed_methods": {
         "projects/thin-plugin-fixture/tests/thin_graph.rs#31fcb575638c4450": 1
-      },
-      "clippy::multiple_crate_versions": {
-        "clippy.toml#0081927d6e7591ed": 1,
-        "clippy.toml#29810afa2c8a1672": 1,
-        "clippy.toml#7f59ca835e81632a": 1,
-        "clippy.toml#9e4f9404b0aab102": 1,
-        "clippy.toml#c24fb0d5408f50b3": 1,
-        "clippy.toml#e279297891ec8da7": 1,
-        "clippy.toml#ebcd193a12d61f26": 1
       }
     },
     "orca-tool-registry": {

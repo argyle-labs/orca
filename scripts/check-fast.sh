@@ -15,6 +15,8 @@ cd "$ROOT"
 BASE="${1:-origin/main}"
 
 . scripts/sccache-env.sh
+RUSTC_WORKSPACE_WRAPPER="${RUSTC_WORKSPACE_WRAPPER:-$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)}"
+export RUSTC_WORKSPACE_WRAPPER
 
 # Files that touch the Rust build graph: any .rs source + Cargo.toml manifests
 changed_files=$(
@@ -82,7 +84,7 @@ trap 'rm -f "$clippy_json"' EXIT
 cargo run --locked -q -p orca-lint-ratchet -- check --root . --from-json "$clippy_json" \
   --baseline .config/lint-baseline.json "${r_args[@]}"
 
-echo "==> cargo test"
-cargo test "${p_args[@]}" --all-features --lib --bins --tests
+echo "==> tests (nextest, reusing the clippy-replay build)"
+cargo nextest run --locked --all-features "${p_args[@]}" --no-fail-fast
 
 echo "==> fast check passed"

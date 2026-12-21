@@ -9,8 +9,8 @@
 //! subprocess). Also covers the auth-failure paths: no token → 401, bad token
 //! → 401, wrong-role → 403 (exercises `require_auth` + `require_tool_role`).
 
-mod common;
-mod http;
+use crate::common;
+use crate::http;
 
 use axum::http::{HeaderValue, StatusCode};
 use common::{

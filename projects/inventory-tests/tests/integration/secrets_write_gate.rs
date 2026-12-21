@@ -1,8 +1,6 @@
 use auth as _;
 
-mod support;
-
-use support::caller_ctx as ctx;
+use crate::support::caller_ctx as ctx;
 
 #[tokio::test]
 async fn super_admin_without_a_second_factor_passes_the_gate() {
