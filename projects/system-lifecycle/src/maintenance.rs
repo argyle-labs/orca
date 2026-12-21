@@ -1,27 +1,3 @@
-//! Periodic housekeeping for unbounded on-disk state.
-//!
-//! Two loops share this module:
-//!
-//!   * **sweep** (hourly) — TTL/retention on slow-growing accretions:
-//!     `update::prune_check_cache` (14-day `--check` blob TTL),
-//!     `sweep_session_events` (audit log), and `sweep_expired_mesh_offers`
-//!     (dead pairing offers). These bound *live row* growth.
-//!
-//!   * **db-size** (every 10 min) — keeps the database FILE small and loud
-//!     about it. SQLite frees pages on delete but does NOT return them to the
-//!     OS unless vacuumed; a long-lived daemon that never vacuums can hold a
-//!     multi-GB file over a few MB of live data (observed: 6.3 GB file, 4 MB
-//!     data). Each pass reclaims freed pages (`incremental_vacuum`), flushes
-//!     the WAL (`wal_checkpoint(TRUNCATE)`), runs a full `VACUUM` when the file
-//!     crosses a size/bloat threshold, and emits a **loud warning** when the
-//!     file is too big or the WAL won't flush.
-//!
-//! Both use the shared [`db::pool`] connection (opened once at startup) rather
-//! than `open_default()` per tick, so maintenance stays reliable even if
-//! fresh connection opens degrade on a busy host.
-//!
-//! Failures are best-effort: they log and the loop keeps running.
-
 use std::time::Duration;
 
 use notifications::{Event, EventClass, Severity};
@@ -99,8 +75,6 @@ const DEFAULT_MAX_BYTES: i64 = 250 * 1024 * 1024;
 /// Below this size, never bother with a full VACUUM even if the free ratio is
 /// high — the reclaim isn't worth the write lock on a small file (default 20 MiB).
 const DEFAULT_MIN_VACUUM_BYTES: i64 = 20 * 1024 * 1024;
-/// Free-page ratio that triggers a full VACUUM (once above MIN_VACUUM_BYTES).
-/// 0.25 = a quarter of the file is reclaimable dead space.
 const FREE_RATIO_TRIGGER: f64 = 0.25;
 
 /// Register both maintenance loops on the periodic scheduler. Idempotent.
@@ -272,7 +246,7 @@ async fn db_size_tick() -> anyhow::Result<()> {
     for ev in &pass.warnings {
         // Fan out to whatever notification backends are configured; a host
         // with none still gets the tracing::warn emitted in `db_size_pass`.
-        let _ = notifications::emit(ev).await;
+        drop(notifications::emit(ev).await);
     }
     Ok(())
 }
@@ -504,7 +478,7 @@ async fn disk_tick() -> anyhow::Result<()> {
     for a in &alerts {
         // Best-effort fan-out: a host with no backends configured gets an empty
         // vec (harmless no-op); the persist below still records the new level.
-        let _ = notifications::emit(&a.event).await;
+        drop(notifications::emit(&a.event).await);
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", a.mount);
         let r = db::pool::with_pooled_or_open(|conn| {
             if a.level == DiskLevel::Ok {
@@ -599,7 +573,7 @@ fn probe_local_disks() -> Vec<FilesystemUsage> {
             continue;
         }
         let avail = d.available_space();
-        let used_pct = (((total - avail) as f64 / total as f64) * 100.0).round() as i64;
+        let used_pct = i64::try_from(used_percent(total, avail)).unwrap_or(i64::MAX);
         out.push(FilesystemUsage {
             mount,
             used_pct,
@@ -628,14 +602,14 @@ fn parse_df_root(stdout: &str) -> Option<FilesystemUsage> {
     // Skip the header line; take the first non-empty data row.
     let row = stdout.lines().skip(1).find(|l| !l.trim().is_empty())?;
     let cols: Vec<&str> = row.split_whitespace().collect();
-    if cols.len() < 6 {
+    let [_, total, _, avail, capacity, mount, ..] = cols.as_slice() else {
         return None;
-    }
-    let total_kib: u64 = cols[1].parse().ok()?;
-    let avail_kib: u64 = cols[3].parse().ok()?;
-    let used_pct: i64 = cols[4].trim_end_matches('%').parse().ok()?;
+    };
+    let total_kib: u64 = total.parse().ok()?;
+    let avail_kib: u64 = avail.parse().ok()?;
+    let used_pct: i64 = capacity.trim_end_matches('%').parse().ok()?;
     Some(FilesystemUsage {
-        mount: cols[5].to_owned(),
+        mount: (*mount).to_owned(),
         used_pct,
         avail_gb: avail_kib / 1024 / 1024,
         total_gb: total_kib / 1024 / 1024,
@@ -706,9 +680,7 @@ async fn guest_disk_tick() -> anyhow::Result<()> {
             );
             continue;
         }
-        let usage = if let Some(u) = parse_df_root(&out.stdout) {
-            u
-        } else {
+        let Some(usage) = parse_df_root(&out.stdout) else {
             tracing::warn!("[maintenance] guest_disk df on {vmid} ({name}): unparseable output");
             continue;
         };
@@ -753,7 +725,7 @@ async fn guest_disk_tick() -> anyhow::Result<()> {
                 usage.mount, usage.used_pct, usage.avail_gb, usage.total_gb
             ));
         // Best-effort fan-out, then persist the new level (mirrors the host path).
-        let _ = notifications::emit(&event).await;
+        drop(notifications::emit(&event).await);
         let r = db::pool::with_pooled_or_open(|conn| {
             if new == DiskLevel::Ok {
                 db::settings::delete(conn, &key)?;
@@ -797,6 +769,23 @@ fn parse_cpu_pct(field: &str) -> Option<f64> {
 }
 
 /// Next low-CPU streak: below the floor extends the streak, at/above resets it.
+fn tick_count(value: i64) -> u32 {
+    u32::try_from(value.max(0)).unwrap_or(u32::MAX)
+}
+
+fn cpu_percent(value: i64) -> f64 {
+    f64::from(i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX }))
+}
+
+pub(crate) fn used_percent(total: u64, avail: u64) -> u64 {
+    if total == 0 {
+        return 0;
+    }
+    let used = u128::from(total.saturating_sub(avail)) * 100;
+    let total = u128::from(total);
+    u64::try_from((used + total / 2) / total).unwrap_or(u64::MAX)
+}
+
 fn next_streak(prev: u32, cpu_pct: f64, min_cpu_pct: f64) -> u32 {
     if cpu_pct < min_cpu_pct {
         prev.saturating_add(1)
@@ -900,16 +889,16 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
             enabled,
             prefix,
             max_age_secs: max_age_min.max(0) * 60,
-            stall_ticks: stall_ticks.max(0) as u32,
-            min_cpu_pct: min_cpu_pct as f64,
+            stall_ticks: tick_count(stall_ticks),
+            min_cpu_pct: cpu_percent(min_cpu_pct),
         })
     })
-    .unwrap_or(WedgeConfig {
+    .unwrap_or_else(|_| WedgeConfig {
         enabled: false,
         prefix: DEFAULT_WEDGE_PREFIX.to_owned(),
         max_age_secs: DEFAULT_WEDGE_MAX_AGE_MIN * 60,
-        stall_ticks: DEFAULT_WEDGE_STALL_TICKS as u32,
-        min_cpu_pct: DEFAULT_WEDGE_MIN_CPU_PCT as f64,
+        stall_ticks: tick_count(DEFAULT_WEDGE_STALL_TICKS),
+        min_cpu_pct: cpu_percent(DEFAULT_WEDGE_MIN_CPU_PCT),
     });
 
     // Guard 1: opt-in. Most hosts aren't gitea runners.
@@ -974,7 +963,7 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
 
         // Cleanup: drop streak + dedup rows for containers no longer present.
         for (key, _) in db::settings::list_prefix(conn, WEDGE_STREAK_PREFIX)? {
-            let id = &key[WEDGE_STREAK_PREFIX.len()..];
+            let id = key.strip_prefix(WEDGE_STREAK_PREFIX).unwrap_or(&key);
             if !present.contains(id)
                 && let Err(e) = db::settings::delete(conn, &key)
             {
@@ -982,7 +971,7 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
             }
         }
         for (key, _) in db::settings::list_prefix(conn, WEDGE_ALERTED_PREFIX)? {
-            let id = &key[WEDGE_ALERTED_PREFIX.len()..];
+            let id = key.strip_prefix(WEDGE_ALERTED_PREFIX).unwrap_or(&key);
             if !present.contains(id)
                 && let Err(e) = db::settings::delete(conn, &key)
             {
@@ -1182,7 +1171,7 @@ async fn emit_wedge_event(action: &WedgeAction, killed: bool) {
     )
     .with_host(host)
     .with_body(body);
-    let _ = notifications::emit(&event).await;
+    drop(notifications::emit(&event).await);
 }
 
 #[cfg(test)]
@@ -1348,13 +1337,12 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::assertions_on_constants)]
     fn db_size_pass_defaults_are_ordered() {
-        // Sanity on the compiled thresholds the pass relies on: warn < max,
-        // and the vacuum floor sits below both.
-        assert!(DEFAULT_WARN_BYTES < DEFAULT_MAX_BYTES);
-        assert!(DEFAULT_MIN_VACUUM_BYTES < DEFAULT_WARN_BYTES);
-        assert!(FREE_RATIO_TRIGGER > 0.0 && FREE_RATIO_TRIGGER < 1.0);
+        const {
+            assert!(DEFAULT_WARN_BYTES < DEFAULT_MAX_BYTES);
+            assert!(DEFAULT_MIN_VACUUM_BYTES < DEFAULT_WARN_BYTES);
+            assert!(FREE_RATIO_TRIGGER > 0.0 && FREE_RATIO_TRIGGER < 1.0);
+        }
     }
 
     #[test]
@@ -1374,15 +1362,10 @@ mod tests {
     fn with_temp_db<R>(f: impl FnOnce() -> R) -> R {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
-        let prev = std::env::var_os("ORCA_DB_PATH");
-        unsafe { std::env::set_var("ORCA_DB_PATH", &path) };
+        let restore = system::test_env::snapshot();
+        system::test_env::set("ORCA_DB_PATH", &path);
         let out = f();
-        unsafe {
-            match prev {
-                Some(v) => std::env::set_var("ORCA_DB_PATH", v),
-                None => std::env::remove_var("ORCA_DB_PATH"),
-            }
-        }
+        drop(restore);
         out
     }
 
@@ -1434,15 +1417,10 @@ mod tests {
     {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
-        let prev = std::env::var_os("ORCA_DB_PATH");
-        unsafe { std::env::set_var("ORCA_DB_PATH", &path) };
+        let restore = system::test_env::snapshot();
+        system::test_env::set("ORCA_DB_PATH", &path);
         let out = f().await;
-        unsafe {
-            match prev {
-                Some(v) => std::env::set_var("ORCA_DB_PATH", v),
-                None => std::env::remove_var("ORCA_DB_PATH"),
-            }
-        }
+        drop(restore);
         out
     }
 

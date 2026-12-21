@@ -1,16 +1,3 @@
-//! Health of the Gitea Actions runner this host runs, if it runs one.
-//!
-//! The half of #631 that [`crate::supervisor`] does not cover. A runner can be
-//! *up and still broken*: the original incident was a missing
-//! `$HOME/.cache/actcache` directory, which made act_runner's cache server 500
-//! on every request and cancelled every image publish, while the daemon itself
-//! reported perfectly healthy. Liveness alone would have said "fine".
-//!
-//! Everything here reads files the runner already maintains. Nothing is
-//! inferred from process state, and **the registration token is never read into
-//! a report** — `.runner` holds a live credential next to the fields worth
-//! surfacing, so the parse takes only what it needs.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +5,6 @@ use anyhow::Result;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Where act_runner keeps its registration and config.
 pub const DEFAULT_CONFIG_DIR: &str = "/etc/act_runner";
 
 /// Where the macOS host runner keeps its registration, under orca's home
@@ -30,8 +16,6 @@ pub const MACOS_CONFIG_DIR: &str = "ci-runner-macos";
 /// Only macOS hosts run that action.
 pub const MACOS_SLOT_SUBPATH: &str = "Library/Caches/orca-ci/target";
 
-/// act_runner's built-in cache directory when `cache.dir` is unset — the exact
-/// path whose absence caused the outage.
 pub const DEFAULT_CACHE_SUBPATH: &str = ".cache/actcache";
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
@@ -66,7 +50,6 @@ struct RunnerFile {
 /// string would mean an operator comparing a blocked job's `runs-on` against
 /// this list sees no match and concludes the runner cannot serve it.
 pub fn parse_registration(raw: &str) -> Result<Registration> {
-    #[allow(clippy::disallowed_types)]
     let f: RunnerFile = serde_json::from_str(raw)?;
     Ok(Registration {
         id: f.id,
@@ -114,12 +97,6 @@ struct ConfigFile {
     host: WorkdirSection,
 }
 
-/// Where this runner's cache lives, or `None` when caching is off.
-///
-/// `cache.enabled` defaults to TRUE when the key is absent — matching
-/// act_runner — so an empty config still yields a directory to check. Assuming
-/// the opposite would silently skip the check on exactly the default config the
-/// broken host had.
 pub fn cache_dir(config_yaml: &str, runner_home: Option<&Path>) -> Result<Option<PathBuf>> {
     let cfg: ConfigFile = if config_yaml.trim().is_empty() {
         ConfigFile::default()
@@ -139,6 +116,7 @@ pub fn cache_dir(config_yaml: &str, runner_home: Option<&Path>) -> Result<Option
 
 /// Directories this runner owns per its config: the cache dir and the
 /// `container`/`host` workdir parents. Only absolute paths are returned.
+#[must_use]
 pub fn owned_dirs(config_yaml: &str, runner_home: Option<&Path>) -> Vec<PathBuf> {
     let cfg: ConfigFile = if config_yaml.trim().is_empty() {
         ConfigFile::default()
@@ -161,8 +139,6 @@ pub fn owned_dirs(config_yaml: &str, runner_home: Option<&Path>) -> Vec<PathBuf>
         .collect()
 }
 
-/// Environment act_runner hands its jobs: `runner.env_file` (relative to
-/// `config_dir`), overridden by `runner.envs`.
 pub fn job_env(config_yaml: &str, config_dir: &Path) -> HashMap<String, String> {
     let Ok(cfg) = utils::yaml::from_str::<ConfigFile>(config_yaml) else {
         return HashMap::new();
@@ -188,10 +164,11 @@ pub fn job_env(config_yaml: &str, config_dir: &Path) -> HashMap<String, String> 
     env
 }
 
-/// Local sccache dir the CI actions use: `SCCACHE_LOCAL_DIR` (what
-/// `rust-setup` and `mint-cargo-slot` export as `SCCACHE_DIR`), else
-/// `SCCACHE_DIR`, else sccache's platform default under the runner's home.
-pub fn sccache_dir(env: &HashMap<String, String>, runner_home: Option<&Path>) -> Option<PathBuf> {
+#[must_use]
+pub fn sccache_dir<S: std::hash::BuildHasher>(
+    env: &HashMap<String, String, S>,
+    runner_home: Option<&Path>,
+) -> Option<PathBuf> {
     ["SCCACHE_LOCAL_DIR", "SCCACHE_DIR"]
         .iter()
         .filter_map(|k| env.get(*k))
@@ -208,6 +185,7 @@ pub fn sccache_dir(env: &HashMap<String, String>, runner_home: Option<&Path>) ->
 }
 
 /// `mint-cargo-slot`'s slot root for a runner whose home is `runner_home`.
+#[must_use]
 pub fn slot_root(runner_home: Option<&Path>) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         runner_home.map(|h| h.join(MACOS_SLOT_SUBPATH))
@@ -217,6 +195,7 @@ pub fn slot_root(runner_home: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// Config dirs a registered runner on this host may live in.
+#[must_use]
 pub fn config_dirs(orca_home: Option<&Path>) -> Vec<PathBuf> {
     std::iter::once(PathBuf::from(DEFAULT_CONFIG_DIR))
         .chain(orca_home.map(|h| h.join(MACOS_CONFIG_DIR)))
@@ -243,11 +222,7 @@ pub enum CacheHealth {
     Unknown(String),
 }
 
-/// Probe the cache directory by WRITING to it.
-///
-/// Existence is not the property that matters — act_runner has to open
-/// `bolt.db` there. A stat says the path is present; only a write says the
-/// runner can actually use it.
+#[must_use]
 pub fn probe_cache(dir: Option<&Path>) -> CacheHealth {
     let Some(dir) = dir else {
         return CacheHealth::Disabled;
@@ -262,7 +237,7 @@ pub fn probe_cache(dir: Option<&Path>) -> CacheHealth {
     let probe = dir.join(".orca-cache-probe");
     match std::fs::write(&probe, b"") {
         Ok(()) => {
-            _ = std::fs::remove_file(&probe);
+            drop(std::fs::remove_file(&probe));
             CacheHealth::Ok
         }
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => CacheHealth::NotWritable,
@@ -290,7 +265,8 @@ pub fn runner_home() -> Option<PathBuf> {
 
 /// No `/proc` to read: report unknown rather than guessing a home.
 #[cfg(not(target_os = "linux"))]
-pub fn runner_home() -> Option<PathBuf> {
+#[must_use]
+pub const fn runner_home() -> Option<PathBuf> {
     None
 }
 
@@ -302,6 +278,7 @@ inventory::submit! {
 
 /// Whether a registered runner lives on this host, in the system config dir or
 /// the macOS one under `orca_home`.
+#[must_use]
 pub fn is_installed(orca_home: Option<&Path>) -> bool {
     config_dirs(orca_home)
         .iter()
@@ -349,9 +326,7 @@ pub fn local_runner(config_dir: &Path, runner_home: Option<&Path>) -> Result<Opt
 
 /// Whether the config explicitly switches caching off.
 fn is_cache_disabled(config_yaml: &str) -> bool {
-    utils::yaml::from_str::<ConfigFile>(config_yaml)
-        .map(|c| c.cache.enabled == Some(false))
-        .unwrap_or(false)
+    utils::yaml::from_str::<ConfigFile>(config_yaml).is_ok_and(|c| c.cache.enabled == Some(false))
 }
 
 #[cfg(test)]
@@ -387,7 +362,6 @@ mod tests {
     #[test]
     fn the_registration_token_never_reaches_the_report() {
         let r = parse_registration(RUNNER_JSON).unwrap();
-        #[allow(clippy::disallowed_types)]
         let json = serde_json::to_string(&r).unwrap();
         assert!(
             !json.contains("SHOULD-NEVER-BE-REPORTED"),
@@ -448,7 +422,7 @@ mod tests {
         assert_eq!(probe_cache(Some(tmp.path())), CacheHealth::Ok);
         let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
             .unwrap()
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .collect();
         assert!(leftovers.is_empty(), "probe left a file behind");
     }

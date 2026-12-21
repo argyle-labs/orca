@@ -204,6 +204,7 @@ impl GuestExec for ProxmoxGuestExec {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct GuestExecArgs {
     #[arg(long)]
     #[orca(
@@ -270,6 +271,7 @@ const PACKAGE_SOURCES: &[&[&str]] = &[
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct GuestReadPackagesArgs {
     #[arg(long)]
     #[orca(description = "Target guest id (a Proxmox vmid — LXC or VM).")]
@@ -388,6 +390,21 @@ pub struct GuestWriteFileArgs {
     pub allow_unparseable: bool,
 }
 
+impl std::fmt::Debug for GuestWriteFileArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuestWriteFileArgs")
+            .field("id", &self.id)
+            .field("path", &self.path)
+            .field("contents", &format!("<{} bytes>", self.contents.len()))
+            .field("mode", &self.mode)
+            .field("owner", &self.owner)
+            .field("scope", &self.scope)
+            .field("node", &self.node)
+            .field("allow_unparseable", &self.allow_unparseable)
+            .finish()
+    }
+}
+
 /// Refuse to plant a config a service cannot read. `/etc/jellyfin/network.xml` on
 /// defaults and silently discarded six months of real config while looking
 /// healthy. Unknown extensions pass through untouched; `allow_unparseable` is the
@@ -443,9 +460,6 @@ async fn guest_write_file(args: GuestWriteFileArgs, ctx: &ToolCtx) -> Result<()>
     contract::guest_exec::write_file(provider, guest, req).await
 }
 
-/// Register the core-owned `proxmox-lxc` guest-exec provider. Called once at
-/// daemon startup, *after* the capability probe: a host with no proxmox has no
-/// `pct` seam, so advertising the backend there would only produce dead tools.
 pub fn register_builtin_providers() {
     if !system::capability::is_available("proxmox") {
         return;
@@ -454,7 +468,6 @@ pub fn register_builtin_providers() {
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_types)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -463,7 +476,12 @@ mod tests {
         plugin_toolkit::tool_manifest::minimal_ctx()
     }
 
-    fn plugin_parent(role: &str, args: serde_json::Value) -> spec::surfaces::Invocation {
+    fn plugin_parent(role: &str, execute: bool) -> spec::surfaces::Invocation {
+        let args = if execute {
+            json!({ "execute": true })
+        } else {
+            json!({})
+        };
         let mut c = hermetic_ctx();
         c.set_verified_caller(Some(contract::CallerIdentity {
             user_id: format!("u-{role}"),
@@ -477,14 +495,15 @@ mod tests {
             .with_tool_calls(&["guest.read_packages".to_owned(), "guest.exec".to_owned()])
     }
 
-    fn call(tool: &str, inv: &spec::surfaces::Invocation) -> Result<serde_json::Value> {
+    fn call(tool: &str, inv: &spec::surfaces::Invocation) -> Result<GuestPackagesOutput> {
         dispatch::init().expect("core-verb key claimable in this test process");
-        plugin_loader::tool_call::handle_with(
+        let out = plugin_loader::tool_call::handle_with(
             json!({ "tool": tool, "args": { "id": "100" } }),
             "security",
             Some(inv),
             hermetic_ctx(),
-        )
+        )?;
+        Ok(serde_json::from_value(out)?)
     }
 
     #[derive(Clone, Copy)]
@@ -546,7 +565,7 @@ mod tests {
                         out.exit_code = None;
                         out.signal = Some(9);
                     }
-                    _ => {}
+                    Fault::None | Fault::Truncated | Fault::TimedOut | Fault::Signalled => {}
                 }
                 Ok(out)
             })
@@ -564,12 +583,9 @@ mod tests {
     #[test]
     fn guest_exec_is_not_reachable_through_a_plugin() {
         assert!(!dispatch::tool_roles::is_tool_callable("guest.exec"));
-        let err = call(
-            "guest.exec",
-            &plugin_parent("admin", json!({ "execute": true })),
-        )
-        .unwrap_err()
-        .to_string();
+        let err = call("guest.exec", &plugin_parent("admin", true))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("permission denied (ref "), "{err}");
         assert!(!err.contains("tool_callable"), "{err}");
     }
@@ -600,7 +616,7 @@ mod tests {
 
     #[test]
     fn an_unconfirmed_admin_parent_is_refused_because_read_packages_has_no_dry_run() {
-        let err = call("guest.read_packages", &plugin_parent("admin", json!({})))
+        let err = call("guest.read_packages", &plugin_parent("admin", false))
             .unwrap_err()
             .to_string();
         assert!(err.contains("does not support dryRun"), "{err}");
@@ -610,31 +626,27 @@ mod tests {
     #[serial_test::serial(guest_exec_registry)]
     fn a_confirmed_admin_parent_reads_packages_with_secrets_scrubbed() {
         let _registry = RegistryGuard::install(Fault::None);
-        let out = call(
-            "guest.read_packages",
-            &plugin_parent("admin", json!({ "execute": true })),
-        )
-        .unwrap();
-        assert_eq!(out["dpkgStatus"], "Package: openssl\nVersion: 3.0.15\n");
-        assert!(out["apkInstalled"].is_null(), "{out}");
-        assert_eq!(out["rpmPackages"], utils::scrub::REDACTED);
-        assert_eq!(out["osRelease"], "ID=debian\n");
-        assert_eq!(out["truncated"], false);
+        let out = call("guest.read_packages", &plugin_parent("admin", true)).unwrap();
+        assert_eq!(
+            out.dpkg_status.as_deref(),
+            Some("Package: openssl\nVersion: 3.0.15\n")
+        );
+        assert!(out.apk_installed.is_none(), "{out:?}");
+        assert_eq!(out.rpm_packages.as_deref(), Some(utils::scrub::REDACTED));
+        assert_eq!(out.os_release.as_deref(), Some("ID=debian\n"));
+        assert!(!out.truncated);
     }
 
-    fn read_packages_with(fault: Fault) -> Result<serde_json::Value> {
+    fn read_packages_with(fault: Fault) -> Result<GuestPackagesOutput> {
         let _registry = RegistryGuard::install(fault);
-        call(
-            "guest.read_packages",
-            &plugin_parent("admin", json!({ "execute": true })),
-        )
+        call("guest.read_packages", &plugin_parent("admin", true))
     }
 
     #[test]
     #[serial_test::serial(guest_exec_registry)]
     fn a_truncated_source_is_flagged() {
         let out = read_packages_with(Fault::Truncated).unwrap();
-        assert_eq!(out["truncated"], true, "{out}");
+        assert!(out.truncated, "{out:?}");
     }
 
     #[test]

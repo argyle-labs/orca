@@ -1,28 +1,3 @@
-//! Fleet-wide update fan-out — the engine behind `system.update` with no `--id`.
-//!
-//! A single operator action that updates the whole mesh: every joined peer's
-//! daemon first (PHASE 1), then every installed plugin on every host (PHASE 2).
-//!
-//! FIRES by default — it rolls current→latest on every host/plugin. Pass
-//! `dryRun`/`--dry-run` to preview current→latest per host/plugin instead,
-//! without applying anything. Per
-//! [[orca-must-never-bring-down-host]] the daemon self-updates are applied
-//! SEQUENTIALLY, one host at a time, health-gated between hosts (poll the peer
-//! back onto the new version before moving on), and the LOCAL host is updated
-//! LAST — after the plugin phase, not merely last within the daemon phase — so
-//! the controller doesn't restart itself mid-fan-out. That distinction is the
-//! whole of #649: "last" used to mean "last in phase 1", and the local apply's
-//! 2-second detached restart then landed partway through a plugin phase that
-//! iterates every host. A host that fails or times out is recorded and the
-//! fan-out CONTINUES to the next host.
-//!
-//! NO tool is declared here. There is exactly ONE update operation —
-//! `system.update` — and this fan-out reaches it through
-//! [`crate::fleet::FleetUpdateHook`], registered by the server (which is the
-//! only crate that depends on both `mesh` and `system`). The ergonomic bare
-//! `orca update` is a CLI-ONLY alias for `system update`; it
-//! mints no tool, endpoint, or OpenAPI tag of its own.
-
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -153,7 +128,8 @@ fn lock_is_stale(started: &str, now: &utils::time::Timestamp) -> bool {
     let Ok(started) = utils::time::Timestamp::parse_rfc3339(started) else {
         return false;
     };
-    now.unix_seconds().saturating_sub(started.unix_seconds()) > FLEET_LOCK_TTL.as_secs() as i64
+    now.unix_seconds().saturating_sub(started.unix_seconds())
+        > i64::try_from(FLEET_LOCK_TTL.as_secs()).unwrap_or(i64::MAX)
 }
 
 /// What a lock file holds. Every field is `default`, so a lock written by an
@@ -332,17 +308,14 @@ async fn health_gate(
             }
         }
         if start.elapsed() > HEALTH_GATE_TIMEOUT {
-            return Err(match last_err {
-                Some(e) => format!(
-                    "health-gate timed out after {}s waiting for {target}; last probe error: {e}",
-                    HEALTH_GATE_TIMEOUT.as_secs()
-                ),
-                None => format!(
+            return Err(last_err.map_or_else(|| format!(
                     "health-gate timed out after {}s waiting for {target}; peer answered but \
                      never reported {target}",
                     HEALTH_GATE_TIMEOUT.as_secs()
-                ),
-            });
+                ), |e| format!(
+                    "health-gate timed out after {}s waiting for {target}; last probe error: {e}",
+                    HEALTH_GATE_TIMEOUT.as_secs()
+                )));
         }
     }
 }
@@ -372,9 +345,9 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
     match dispatch_at::<crate::commands::SystemUpdate>(t, args, ctx).await {
         Ok(SystemUpdateResult::Update(out)) => {
             row.current = Some(out.current_version.clone());
-            row.target = out.latest.clone();
+            row.target.clone_from(&out.latest);
             if execute {
-                row.applied = out.applied.clone();
+                row.applied.clone_from(&out.applied);
             }
             (row.status, row.reason) = system_row_outcome(&out, execute);
         }
@@ -452,10 +425,15 @@ fn system_row_outcome(
 }
 
 /// Enumerate installed plugins on one host and probe/apply each to newest.
-async fn run_plugins(
-    t: &Target,
+#[derive(Clone, Copy)]
+struct RollMode {
     execute: bool,
     prerelease: bool,
+}
+
+async fn run_plugins(
+    t: &Target,
+    mode: RollMode,
     ctx: &contract::ToolCtx,
     out: &mut FleetUpdateOutput,
 ) {
@@ -497,31 +475,16 @@ async fn run_plugins(
     // An APPLY stays strictly sequential. Concurrent plugin installs on one
     // host race the plugin manager, and a fast wrong answer is not the trade
     // being made here.
-    if execute {
+    if mode.execute {
         for p in installed {
-            let row = probe_or_apply(
-                t,
-                &p.name,
-                p.installed_version.clone(),
-                true,
-                prerelease,
-                ctx,
-            )
-            .await;
+            let row = probe_or_apply(t, &p.name, p.installed_version.clone(), mode, ctx).await;
             out.plugins.push(row);
         }
         return;
     }
-    let probes = installed.iter().map(|p| {
-        probe_or_apply(
-            t,
-            &p.name,
-            p.installed_version.clone(),
-            false,
-            prerelease,
-            ctx,
-        )
-    });
+    let probes = installed
+        .iter()
+        .map(|p| probe_or_apply(t, &p.name, p.installed_version.clone(), mode, ctx));
     out.plugins.extend(futures::future::join_all(probes).await);
 }
 
@@ -534,16 +497,15 @@ async fn probe_or_apply(
     t: &Target,
     name: &str,
     installed: Option<String>,
-    execute: bool,
-    prerelease: bool,
+    mode: RollMode,
     ctx: &contract::ToolCtx,
 ) -> FleetPluginResult {
     let args = PluginUpdateArgs {
         allow_unsigned: false,
         name: name.to_owned(),
-        execute,
+        execute: mode.execute,
         version: None,
-        prerelease,
+        prerelease: mode.prerelease,
     };
     let mut row = FleetPluginResult {
         host: t.host.clone(),
@@ -703,7 +665,16 @@ pub async fn fleet_update(
             // the plugin phase at all — the dominant cost, and unrelated to
             // the question (#626).
             if !daemons_only {
-                run_plugins(t, false, prerelease, ctx, &mut plugins).await;
+                run_plugins(
+                    t,
+                    RollMode {
+                        execute: false,
+                        prerelease,
+                    },
+                    ctx,
+                    &mut plugins,
+                )
+                .await;
             }
             (row, plugins)
         });
@@ -778,7 +749,16 @@ pub async fn fleet_update(
         );
     } else {
         for t in &targets {
-            run_plugins(t, true, prerelease, ctx, &mut out).await;
+            run_plugins(
+                t,
+                RollMode {
+                    execute: true,
+                    prerelease,
+                },
+                ctx,
+                &mut out,
+            )
+            .await;
             persist(&out, record.as_deref());
             publish_new_progress(&out, &mut progress_seen);
         }
@@ -924,7 +904,10 @@ fn note_system_progress(row: &FleetSystemResult) {
             "applied {}",
             row.applied.as_deref().unwrap_or("?")
         ),
-        status => tracing::info!(
+        status @ (UpdateRowStatus::UpToDate
+        | UpdateRowStatus::UpdateAvailable
+        | UpdateRowStatus::Asleep
+        | UpdateRowStatus::Unknown) => tracing::info!(
             host = %row.host,
             current = row.current.as_deref().unwrap_or("?"),
             target = row.target.as_deref().unwrap_or("?"),
@@ -937,6 +920,7 @@ fn note_system_progress(row: &FleetSystemResult) {
 /// Mesh's implementation of the `system` fleet-update seam. Registered on the
 /// `ToolCtx` by the server (see `server::mcp::build_tool_ctx`), alongside
 /// `ServerHostRefreshHook`.
+#[derive(Clone, Copy, Debug)]
 pub struct MeshFleetUpdateHook;
 
 #[async_trait::async_trait]
@@ -959,7 +943,12 @@ fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
         .ok()?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.starts_with("fleet-update-") && n.ends_with(".json"))
+        .filter(|n| {
+            n.starts_with("fleet-update-")
+                && std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
         .collect();
     // The filename encodes an RFC3339 instant, so lexicographic order IS
     // chronological order — already pinned by
@@ -968,7 +957,7 @@ fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     names.pop().map(|n| dir.join(n))
 }
 
-#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Default)]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FleetUpdateStatusOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -989,6 +978,7 @@ pub struct FleetUpdateStatusOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Copy, Debug)]
 pub struct FleetUpdateStatusArgs {}
 
 #[orca_tool(
@@ -1019,7 +1009,6 @@ async fn fleet_update_status(
     };
     let raw = std::fs::read_to_string(&path)
         .with_context(|| format!("read run record {}", path.display()))?;
-    #[allow(clippy::disallowed_types)]
     let run: FleetUpdateOutput = serde_json::from_str(&raw)
         .with_context(|| format!("parse run record {}", path.display()))?;
     let record_age_secs = std::fs::metadata(&path)
@@ -1061,7 +1050,7 @@ mod tests {
             .1;
         let body = body.split_once("\nasync fn ").expect("next fn").0;
         let (apply, probe) = body
-            .split_once("let probes = installed.iter()")
+            .split_once("let probes = installed")
             .expect("probe path present");
         assert!(
             !apply.contains("join_all"),
@@ -1139,7 +1128,10 @@ mod tests {
         );
         assert!(!a.contains(':'), "colons are awkward in shells: {a}");
         assert!(
-            a.starts_with("fleet-update-") && a.ends_with(".json"),
+            a.starts_with("fleet-update-")
+                && std::path::Path::new(&a)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json")),
             "{a}"
         );
         let b = run_record_filename(
@@ -1202,16 +1194,22 @@ mod tests {
             "the plugin phase must complete BEFORE the local apply: applying \
              locally schedules a 2s detached restart, so anything after it is a race"
         );
-        let local_apply = body[phase3..]
+        let after_phase3 = body.get(phase3..).expect("phase 3 in range");
+        let local_apply = after_phase3
             .find("let row = run_system(t, true, ctx).await")
-            .map(|i| i + phase3)
             .expect("local apply call present");
         assert!(
-            body[phase3..local_apply].contains("persist(&out, record.as_deref())"),
+            after_phase3
+                .get(..local_apply)
+                .expect("local apply in range")
+                .contains("persist(&out, record.as_deref())"),
             "the local apply must be preceded by a flush of the run record"
         );
         assert!(
-            !body[local_apply..].contains("run_plugins("),
+            !after_phase3
+                .get(local_apply..)
+                .expect("local apply in range")
+                .contains("run_plugins("),
             "no plugin work may follow the local apply"
         );
     }
@@ -1230,7 +1228,9 @@ mod tests {
         let acquire = body
             .find("acquire_fleet_lock(")
             .expect("lock acquisition present");
-        let guard = body[..acquire]
+        let guard = body
+            .get(..acquire)
+            .expect("acquire in range")
             .rfind("let _lock = if execute {")
             .expect("lock must be taken only under `if execute`");
         assert!(guard < acquire);
@@ -1303,7 +1303,16 @@ mod tests {
         assert_eq!(row.status, UpdateRowStatus::Asleep);
         assert_eq!(row.reason.as_deref(), Some("asleep, skipped"));
         let mut plugins = FleetUpdateOutput::default();
-        run_plugins(&target, true, false, &ctx, &mut plugins).await;
+        run_plugins(
+            &target,
+            RollMode {
+                execute: true,
+                prerelease: false,
+            },
+            &ctx,
+            &mut plugins,
+        )
+        .await;
         assert!(plugins.errors.is_empty());
         utils::reachability::remove(&peer_id);
     }

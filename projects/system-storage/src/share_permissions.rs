@@ -28,7 +28,7 @@ pub fn register_builtin() {
 struct PosixPermissions;
 
 impl PermissionsProvider for PosixPermissions {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "posix"
     }
 

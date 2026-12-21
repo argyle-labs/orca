@@ -1,51 +1,3 @@
-//! Userspace-process mount applier — the reconciler for storage backends whose
-//! [`MountStyle`] is [`MountStyle::UserspaceProcess`] (object stores realized by a
-//! long-lived FUSE/gateway daemon) rather than a kernel mount driven through
-//! autofs.
-//!
-//! ## Why this is separate from `autofs`
-//!
-//! [`crate::autofs`] renders the declarative `managed_mounts` store into an autofs
-//! direct map and lets the kernel own mount mechanics. That path is correct for
-//! network shares (nfs/smb) and is left COMPLETELY unchanged here. An object-store
-//! backend has no kernel mount entry: it is realized by a helper process the
-//! backend supervises, entered through [`StorageBackend::mount`] / torn down
-//! through [`StorageBackend::unmount`]. Core reaches the backend through the
-//! process-global storage registry (a [`plugin_toolkit::storage::backend`]
-//! lookup, which resolves the subprocess proxy) and drives those two calls.
-//!
-//! ## Secret handling
-//!
-//! A userspace mount's credential is a [`plugin_toolkit::storage::SecretRef`] the
-//! secrets domain resolves. It is resolved to plaintext HERE, immediately before
-//! [`StorageBackend::mount`], and passed to the backend over the same in-process
-//! secret channel the #122 inline-SMB creds path uses
-//! ([`plugin_toolkit::secrets::get_required`]). The resolved value is never
-//! logged and never written to a world-readable path — the FUSE daemon receives
-//! it directly from the backend proxy. A mount whose secret fails to resolve is
-//! skipped (fail closed) rather than mounted without credentials.
-//!
-//! ## Supervision (minimal lifecycle — see the module note)
-//!
-//! orca core has no generic long-lived-process supervisor seam today (the
-//! `service` domain deploys containerized workloads; it is not a crash-restart
-//! supervisor for an arbitrary daemon). So this applier implements the minimal
-//! lifecycle the mount contract needs, delegating the actual process handling to
-//! the backend:
-//!
-//! * **apply**   — for every enabled userspace mount not already up, call
-//!   [`StorageBackend::mount`] (the backend spawns its daemon).
-//! * **teardown**— for a mount removed/disabled, call [`StorageBackend::unmount`]
-//!   (the backend kills its daemon and cleans up).
-//! * **detect-dead** — on each reconcile, a mount declared-up whose backend
-//!   reports it is not mounted is re-`mount`ed (crash recovery).
-//!
-//! GAP: restart-on-crash latency is bounded by the reconcile cadence, not
-//! event-driven — there is no `SIGCHLD`/pidfd watch. A fuller supervisor
-//! (event-driven restart, backoff, a supervised-process registry core owns)
-//! is left for a follow-up; the seam to build it against is the backend's
-//! `mount`/`unmount`, which this applier already funnels through.
-
 use crate::managed_mounts::ManagedMount;
 use plugin_toolkit::storage::{MountOutcome, MountStyle, StorageCapability, backend};
 
@@ -61,11 +13,7 @@ pub struct UserspaceOutcome {
     pub errors: Vec<String>,
 }
 
-/// Is `m` a mount core should drive through a userspace helper process rather
-/// than autofs? True iff its owning backend is registered and advertises
-/// [`MountStyle::UserspaceProcess`]. A mount whose backend is not registered is
-/// treated as kernel-mount (the autofs path handles/ignores it), so this never
-/// mis-claims an nfs/smb mount.
+#[must_use]
 pub fn is_userspace_mount(m: &ManagedMount) -> bool {
     backend(&m.backend).is_some_and(|b| b.mount_style() == MountStyle::UserspaceProcess)
 }
@@ -77,11 +25,6 @@ fn share_id(m: &ManagedMount) -> &str {
     &m.source
 }
 
-/// Reconcile every userspace-process mount in `mounts`: bring up each enabled one
-/// (spawning its helper via the backend), tear down each disabled one, and re-up
-/// any declared-up mount its backend reports dead. Kernel-mount rows are ignored
-/// here — [`crate::autofs`] owns them. Idempotent: a mount already up that the
-/// backend still reports mounted is left untouched.
 pub async fn reconcile(mounts: &[ManagedMount]) -> UserspaceOutcome {
     let mut out = UserspaceOutcome::default();
     for m in mounts.iter().filter(|m| is_userspace_mount(m)) {
@@ -163,10 +106,6 @@ async fn reconcile_down(m: &ManagedMount, out: &mut UserspaceOutcome) {
     }
 }
 
-/// Tear down a set of targets on their owning backends — the removed-mount
-/// teardown path a delete drives (the row is already gone from the store, so the
-/// reconcile pass can't see it; the caller supplies the `(backend, target)`
-/// pairs it captured before deletion). Best-effort; errors are collected.
 pub async fn teardown(pairs: &[(String, String)]) -> Vec<String> {
     let mut errors = Vec::new();
     for (backend_name, target) in pairs {
@@ -207,7 +146,7 @@ mod tests {
             options: None,
             credential: credential.map(str::to_owned),
             remount_policy: None,
-            routes: Default::default(),
+            routes: utils::route::Routes::default(),
             enabled: true,
         }
     }
@@ -324,7 +263,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let _reg = Registered::new(Arc::new(FakeObject {
             name: "obj-dispatch".into(),
-            mount_calls: calls.clone(),
+            mount_calls: Arc::clone(&calls),
             ..Default::default()
         }));
         let m = mount("d1", "obj-dispatch", "object", None);
@@ -342,7 +281,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let _reg = Registered::new(Arc::new(FakeNas {
             name: "nas-guard".into(),
-            mount_calls: calls.clone(),
+            mount_calls: Arc::clone(&calls),
         }));
         let m = mount("k1", "nas-guard", "network_share", None);
         // The classifier keeps it out of the userspace path...
@@ -360,8 +299,8 @@ mod tests {
         let unmounts = Arc::new(AtomicUsize::new(0));
         let _reg = Registered::new(Arc::new(FakeObject {
             name: "obj-teardown".into(),
-            mount_calls: mounts.clone(),
-            unmount_calls: unmounts.clone(),
+            mount_calls: Arc::clone(&mounts),
+            unmount_calls: Arc::clone(&unmounts),
             ..Default::default()
         }));
         let mut m = mount("t1", "obj-teardown", "object", None);
@@ -379,7 +318,7 @@ mod tests {
         let unmounts = Arc::new(AtomicUsize::new(0));
         let _reg = Registered::new(Arc::new(FakeObject {
             name: "obj-removed".into(),
-            unmount_calls: unmounts.clone(),
+            unmount_calls: Arc::clone(&unmounts),
             ..Default::default()
         }));
         let errors = teardown(&[("obj-removed".into(), "/mnt/gone".into())]).await;
@@ -396,7 +335,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let _reg = Registered::new(Arc::new(FakeObject {
             name: "obj-cred".into(),
-            mount_calls: calls.clone(),
+            mount_calls: Arc::clone(&calls),
             ..Default::default()
         }));
         // `no-such-secret` is not registered, so get_required errors → fail closed.
@@ -425,11 +364,11 @@ mod tests {
         let last = Arc::new(std::sync::Mutex::new(None));
         let _reg = Registered::new(Arc::new(FakeObject {
             name: "obj-id".into(),
-            last_id: last.clone(),
+            last_id: Arc::clone(&last),
             ..Default::default()
         }));
         let m = mount("s1", "obj-id", "object", None);
-        let _ = reconcile(&[m]).await;
+        drop(reconcile(&[m]).await);
         assert_eq!(last.lock().unwrap().as_deref(), Some("s3://bucket/s1"));
     }
 }

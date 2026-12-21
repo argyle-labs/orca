@@ -32,10 +32,6 @@ const LXC_UPDATE_TIMEOUT: Duration = Duration::from_hours(1);
 
 pub const LXC_EXEC_OUTPUT_CAP: usize = 1024 * 1024;
 
-/// Commands the seam permits as `argv[0]`, bare or under `COMMAND_DIRS`. Scoped
-/// to the deployment-lifecycle verbs (package upgrade + service restart + a
-/// couple of read-only probes). Extend deliberately — every entry widens what a
-/// plugin can run as root inside a container.
 pub const ALLOWED_COMMANDS: &[&str] = &[
     "apt-get",
     "apt",
@@ -61,9 +57,6 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "update",
 ];
 
-/// A single privileged in-container exec: run `argv` inside LXC `vmid`. Both
-/// fields are supplied by the daemon; the root executor validates them before
-/// acting. `argv[0]` is the program, the rest its arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LxcExecOp {
     /// Target Proxmox LXC vmid.
@@ -73,9 +66,6 @@ pub struct LxcExecOp {
     pub argv: Vec<String>,
 }
 
-/// Outcome of an [`LxcExecOp`]. Mirrors the autofs result shape (errors are
-/// collected into the payload, not thrown across the `sudo` boundary): a
-/// spawn/validation failure lands in `error` with `exit_code: None`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LxcExecResult {
     /// True when the command ran and exited zero.
@@ -105,7 +95,7 @@ impl LxcExecResult {
         }
     }
 
-    fn from_run(status: std::process::ExitStatus, stdout: Captured, stderr: Captured) -> Self {
+    fn from_run(status: std::process::ExitStatus, stdout: &Captured, stderr: &Captured) -> Self {
         Self {
             success: status.success(),
             exit_code: status.code(),
@@ -140,7 +130,7 @@ where
     };
     let mut bytes = Vec::new();
     (&mut reader)
-        .take(cap as u64)
+        .take(u64::try_from(cap).unwrap_or(u64::MAX))
         .read_to_end(&mut bytes)
         .await?;
     let extra = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
@@ -168,13 +158,13 @@ async fn run_capped(mut cmd: Command, what: &str, timeout: Duration, cap: usize)
         (out, err, status)
     };
     match tokio::time::timeout(timeout, run).await {
-        Ok((Ok(out), Ok(err), Ok(status))) => LxcExecResult::from_run(status, out, err),
+        Ok((Ok(out), Ok(err), Ok(status))) => LxcExecResult::from_run(status, &out, &err),
         Ok((Err(e), _, _) | (_, Err(e), _)) => {
             LxcExecResult::refused(format!("read {what} output: {e}"))
         }
         Ok((_, _, Err(e))) => LxcExecResult::refused(format!("wait {what}: {e}")),
         Err(_) => {
-            _ = child.start_kill();
+            drop(child.start_kill());
             LxcExecResult::refused(format!(
                 "{what} timed out after {}s — killed",
                 timeout.as_secs()
@@ -393,7 +383,7 @@ fn check_apt(cmd: &str, args: &[String]) -> Result<(), String> {
                 return refuse(cmd, arg);
             }
             subcommand = true;
-        } else if arg.contains('/') || arg.ends_with(".deb") {
+        } else if arg.contains('/') || has_extension(arg, "deb") {
             return refuse(cmd, arg);
         }
     }
@@ -418,13 +408,9 @@ fn check_dpkg(args: &[String]) -> Result<(), String> {
 }
 
 fn check_dpkg_query(args: &[String]) -> Result<(), String> {
-    match args
-        .iter()
+    args.iter()
         .find(|arg| DPKG_DENIED_LONG.contains(&long_name(arg)))
-    {
-        Some(arg) => refuse("dpkg-query", arg),
-        None => Ok(()),
-    }
+        .map_or(Ok(()), |arg| refuse("dpkg-query", arg))
 }
 
 pub const RPM_QA_FORMAT: &str = "%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}\n";
@@ -478,7 +464,7 @@ fn check_apk(args: &[String]) -> Result<(), String> {
             }
         } else if let Some(sub) = subcommand {
             // Package names only: a path or `.apk` file would install unsigned local content.
-            if sub == "update" || arg.contains('/') || arg.ends_with(".apk") {
+            if sub == "update" || arg.contains('/') || has_extension(arg, "apk") {
                 return refuse("apk", arg);
             }
         } else if APK_SUBCOMMANDS.contains(&arg.as_str()) {
@@ -545,16 +531,15 @@ fn check_rc_update(args: &[String]) -> Result<(), String> {
 }
 
 fn check_rc_status(args: &[String]) -> Result<(), String> {
-    match args.iter().find(|arg| {
-        if is_option(arg) {
-            !RC_STATUS_OPTIONS.contains(&arg.as_str())
-        } else {
-            !is_rc_name(arg)
-        }
-    }) {
-        Some(arg) => refuse("rc-status", arg),
-        None => Ok(()),
-    }
+    args.iter()
+        .find(|arg| {
+            if is_option(arg) {
+                !RC_STATUS_OPTIONS.contains(&arg.as_str())
+            } else {
+                !is_rc_name(arg)
+            }
+        })
+        .map_or(Ok(()), |arg| refuse("rc-status", arg))
 }
 
 fn check_find(args: &[String]) -> Result<(), String> {
@@ -617,10 +602,11 @@ fn check_update(prog: &str, args: &[String]) -> Result<(), String> {
             &format!("refused command '{prog}': the updater runs only as {COMMUNITY_UPDATER}"),
         ));
     }
-    match args.first() {
-        Some(arg) => refuse("update", arg),
-        None => Ok(()),
-    }
+    args.first().map_or(Ok(()), |arg| refuse("update", arg))
+}
+
+fn has_extension(arg: &str, ext: &str) -> bool {
+    arg.rsplit_once('.').is_some_and(|(_, found)| found == ext)
 }
 
 fn exec_timeout(op: &LxcExecOp) -> Duration {
@@ -636,7 +622,7 @@ fn is_sensitive_path(path: &str) -> bool {
             path.strip_prefix(p)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '.', '-']))
         })
-        || (path.starts_with("/etc/ssh/") && path.contains("_key") && !path.ends_with(".pub"))
+        || (path.starts_with("/etc/ssh/") && path.contains("_key") && !has_extension(path, "pub"))
 }
 
 fn check_read(cmd: &str, args: &[String]) -> Result<(), String> {
@@ -646,12 +632,11 @@ fn check_read(cmd: &str, args: &[String]) -> Result<(), String> {
             && arg.parse::<u64>().is_err()
             && (!arg.starts_with('/') || is_sensitive_path(arg))
     });
-    match path {
-        Some(arg) => Err(format!(
+    path.map_or(Ok(()), |arg| {
+        Err(format!(
             "refused {cmd} path '{arg}': must be absolute and not sensitive"
-        )),
-        None => Ok(()),
-    }
+        ))
+    })
 }
 
 /// Validate an op against the allowlist without running it. Exposed so the
@@ -663,7 +648,7 @@ pub fn validate(op: &LxcExecOp) -> Result<(), String> {
         .first()
         .ok_or_else(|| "empty argv: no command to run".to_owned())?;
     let cmd = resolve_command(prog)?;
-    let args = &op.argv[1..];
+    let args = op.argv.get(1..).unwrap_or_default();
     match cmd {
         "apt-get" | "apt" => check_apt(cmd, args),
         "dpkg" => check_dpkg(args),
@@ -681,11 +666,6 @@ pub fn validate(op: &LxcExecOp) -> Result<(), String> {
     }
 }
 
-/// Daemon-side bridge to the root helper: spawn `sudo -n <self> admin lxc-exec`
-/// and pipe the op as JSON on stdin, returning the parsed [`LxcExecResult`]. The
-/// non-root daemon can't run `pct` itself, so it rides the same scoped sudoers
-/// grant `orca admin lxc-exec` exposes — the sibling of [`crate::autofs::run_privileged`].
-/// A spawn/parse failure surfaces in the result's `error` rather than a panic.
 pub async fn run_privileged_lxc(op: &LxcExecOp) -> LxcExecResult {
     let payload = match serde_json::to_vec(op) {
         Ok(v) => v,
@@ -713,11 +693,6 @@ pub async fn run_privileged_lxc(op: &LxcExecOp) -> LxcExecResult {
     }
 }
 
-/// Execute a validated [`LxcExecOp`] as root via `pct exec`. Called only from the
-/// `orca admin lxc-exec` CLI path (behind `sudo -n`). Validates the command
-/// allowlist, then runs `pct exec <vmid> -- <argv>` with a bounded timeout,
-/// capturing stdout/stderr. Never panics — every failure is returned in the
-/// result so the daemon sees a structured outcome across the `sudo` boundary.
 pub async fn execute_privileged_lxc(op: LxcExecOp) -> LxcExecResult {
     if let Err(e) = validate(&op) {
         return LxcExecResult::refused(e);
@@ -753,10 +728,6 @@ const LXC_PUSH_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// so a wedged push never piles up in D-state.
 const LXC_PUSH_TIMEOUT: Duration = Duration::from_mins(1);
 
-/// A single privileged file push: write `contents` to `path` inside LXC `vmid`,
-/// applying `mode`/`owner` natively via `pct push`. Supplied by the daemon; the
-/// root executor validates before acting. `contents` is redacted from `Debug` so
-/// a secret payload never lands in a log line or `{:?}` error.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LxcPushOp {
     /// Target Proxmox LXC vmid.
@@ -931,10 +902,6 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// Daemon-side bridge: spawn `sudo -n <self> admin lxc-push` and pipe the op as
-/// JSON on stdin, returning the parsed [`LxcPushResult`]. Exact sibling of
-/// [`run_privileged_lxc`]; a spawn/parse failure surfaces in `error`, never a
-/// panic. The op's `contents` ride stdin, never argv or a log line.
 pub async fn run_privileged_lxc_push(op: &LxcPushOp) -> LxcPushResult {
     let payload = match serde_json::to_vec(op) {
         Ok(v) => v,
@@ -987,11 +954,6 @@ async fn guest_path_is_symlink(vmid: u32, path: &str) -> bool {
     }
 }
 
-/// Execute an [`LxcPushOp`] as root via `pct push`. Called only from the
-/// `orca admin lxc-push` CLI path (behind `sudo -n`). SAFETY-CRITICAL: the host
-/// staging path is chosen entirely root-side (O_EXCL + 0600 in a root-owned dir),
-/// never caller-supplied — a predictable/influenced host path would be a root
-/// arbitrary-write/TOCTOU vector. The temp file is always unlinked. Never panics.
 pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
     if let Err(e) = validate_push_path(&op.path) {
         return LxcPushResult::refused(e);
@@ -1101,7 +1063,7 @@ mod tests {
     use super::*;
 
     fn sh(script: &str) -> Command {
-        let mut cmd = Command::new("sh");
+        let mut cmd = Command::from(utils::command::new("sh"));
         cmd.args(["-c", script]);
         cmd
     }

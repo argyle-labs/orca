@@ -77,9 +77,8 @@ pub async fn check_for_update_dev(source_url: &str) -> Result<Option<String>> {
     }
 }
 
-/// Download and apply a binary from a local dev-serve endpoint. Fetches
-/// `/version.json` to pin the expected sha256, then sha256-verifies the
-/// downloaded bytes before writing — fail-closed, no install without match.
+const DEV_BINARY_MAX_BYTES: usize = 128 * 1024 * 1024;
+
 pub async fn apply_update_dev(source_url: &str) -> Result<()> {
     let client = utils::http::shared();
 
@@ -92,18 +91,17 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
         .context("dev-source returned invalid version.json")?;
     require_sha256_nonempty(&info.sha256)?;
 
-    const MAX: usize = 128 * 1024 * 1024;
-    println!("[orca] downloading dev build from {source_url}...");
+    crate::console::say!("[orca] downloading dev build from {source_url}...");
     let resp = client
         .get(utils::url::join(source_url, "binary"))
-        .max_body(MAX)
+        .max_body(DEV_BINARY_MAX_BYTES)
         .timeout(std::time::Duration::from_mins(2))
         .send_bytes()
         .await
         .context("dev binary download failed")?;
 
     verify_sha256(&resp.body, &info.sha256).map_err(|e| anyhow::anyhow!("dev-source {e}"))?;
-    println!("[orca] dev-source checksum OK");
+    crate::console::say!("[orca] dev-source checksum OK");
 
     let current = current_binary_path()?;
     let tmp = current.with_extension("tmp");
@@ -132,10 +130,10 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
     // disk but the daemon keeps running the old in-memory bytes — visible
     // to operators as "Apply does nothing." `info.sha256` doubles as the
     // marker target since dev builds don't carry a semver tag.
-    println!("[orca] dev build applied — scheduling restart");
+    crate::console::say!("[orca] dev build applied — scheduling restart");
     system::update::write_pending_restart_marker(&info.sha256);
     let method = system::update::schedule_self_restart();
-    println!("[orca] restart method: {method}");
+    crate::console::say!("[orca] restart method: {method}");
     Ok(())
 }
 
@@ -146,11 +144,8 @@ mod tests {
 
     fn isolated_orca_home(scenario: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", dir.path());
-            std::env::set_var("ORCA_TEST_SCENARIO", scenario);
-        }
+        system::test_env::set("ORCA_HOME", dir.path());
+        system::test_env::set("ORCA_TEST_SCENARIO", scenario);
         dir
     }
 

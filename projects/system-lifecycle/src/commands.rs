@@ -1,10 +1,3 @@
-//! Lifecycle tool surface: install / delete + the unified `system.update` tool
-//! that owns every system-update concern (orca binary, channel, pin,
-//! dev-source, hostname/fqdn, addressing overrides, OS package upgrade).
-//!
-//! Per [[feedback-one-tool-per-resource]] there is exactly ONE `system.update`
-//! — never a `system.update.apply` / `.pin` / `.unpin` / `host.set` family.
-
 use anyhow::{Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,6 +40,7 @@ pub enum SystemCreateAction {
 #[orca(
     description = "Args for [`system_create`]. `action` defaults to `install`; the rest do the user-level install. Pass `service_user` (and optional `home_dir` / `admin_pubkey`) to also provision a system service user with SSH access (Linux, root)."
 )]
+#[derive(Debug)]
 pub struct SystemInstallArgs {
     #[serde(default)]
     #[arg(long, value_enum, default_value = "install")]
@@ -126,6 +120,7 @@ pub enum SystemDeleteAction {
 }
 
 #[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug)]
 pub struct SystemDeleteArgs {
     #[serde(default)]
     #[arg(long, value_enum, default_value = "remove")]
@@ -133,7 +128,7 @@ pub struct SystemDeleteArgs {
     pub action: SystemDeleteAction,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(untagged)]
 #[schemars(description = "Untagged so each variant serializes as its bare payload.")]
 pub enum SystemDeleteOutput {
@@ -177,6 +172,7 @@ async fn system_delete(
 
 #[derive::orca_struct(args)]
 #[orca(description = "Args for [`system_fetch_release_asset`].")]
+#[derive(Debug)]
 pub struct FetchReleaseAssetArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -201,7 +197,7 @@ pub struct FetchReleaseAssetArgs {
 // requires `asset_b64`, and this is its orca-native upgrade path. camelCase is
 // accepted.
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[schemars(
     description = "Result of [`system_fetch_release_asset`]. `asset_b64` is base64-STANDARD of the raw binary bytes; `sha256` is the hex digest the holder verified against the release `.sha256` blob (callers MUST re-verify after decode before swapping)."
 )]
@@ -305,6 +301,7 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
 #[orca(
     description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `clear_dev_source`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `os_packages`"
 )]
+#[derive(Debug)]
 pub struct SystemUpdateArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -573,7 +570,7 @@ pub enum SystemUpdateAction {
     SetRetention,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(untagged)]
 #[schemars(
     description = "Untagged so the default (`action` omitted) `Update` variant serializes as a bare `SystemUpdateOutput` — preserving every existing wire decoder (the mesh `peer_update_state` cache decodes `SystemUpdateOutput` straight from a `{}` call)."
@@ -1413,10 +1410,6 @@ async fn find_release_by_tag(
         req.bearer(token)
     };
     let resp = req.send().await.context("fetch release by tag")?;
-    // Share the canonical release/asset structs with the channel-latest path so
-    // the two can't drift: the asset URL comes from `browser_download_url`
-    // (GitHub AND Gitea), not the GitHub-only API `url` field (#489).
-    use system::update::Release;
     // Check the HTTP status before parsing: the GitHub mirror syncs git tags but
     // not release assets, so `/releases/tags/<tag>` 404s with an error body that
     // would otherwise surface as a cryptic "parse release json".
@@ -1428,7 +1421,7 @@ async fn find_release_by_tag(
             system::update::source_is_github()
         ));
     }
-    let release: Release = resp
+    let release: system::update::Release = resp
         .json()
         .with_context(|| format!("parse release json for {v_tag} at {api}"))?;
     let stripped = release.tag_name.trim_start_matches('v').to_owned();
@@ -1448,7 +1441,7 @@ async fn find_release_by_tag(
         .assets
         .iter()
         .find(|a| a.name == asset_name)
-        .expect("resolved name came from the asset list");
+        .with_context(|| format!("asset {asset_name} vanished from the {v_tag} asset list"))?;
     let checksum_name = format!("{}.sha256", asset.name);
     let checksum_url = release
         .assets
@@ -1472,7 +1465,7 @@ async fn set_os_hostname(name: &str) -> Result<()> {
     tokio::task::spawn_blocking(move || -> Result<()> {
         #[cfg(target_os = "linux")]
         {
-            let st = std::process::Command::new("hostnamectl")
+            let st = utils::command::new("hostnamectl")
                 .args(["set-hostname", &name])
                 .status()
                 .context("invoke hostnamectl")?;
@@ -1481,7 +1474,7 @@ async fn set_os_hostname(name: &str) -> Result<()> {
         #[cfg(target_os = "macos")]
         {
             for key in ["HostName", "LocalHostName", "ComputerName"] {
-                let st = std::process::Command::new("scutil")
+                let st = utils::command::new("scutil")
                     .args(["--set", key, &name])
                     .status()
                     .with_context(|| format!("invoke scutil --set {key}"))?;
@@ -1503,7 +1496,7 @@ async fn set_os_hostname(name: &str) -> Result<()> {
 async fn run_os_package_update() -> Result<String> {
     tokio::task::spawn_blocking(|| -> Result<String> {
         let run = |cmd: &str, args: &[&str]| -> Result<String> {
-            let out = std::process::Command::new(cmd)
+            let out = utils::command::new(cmd)
                 .args(args)
                 .output()
                 .with_context(|| format!("invoke {cmd}"))?;
@@ -1558,7 +1551,6 @@ pub enum OsPackageManager {
     AptGet,
     Apk,
     Brew,
-    /// Arch / CachyOS. Rolling release.
     Pacman,
     /// Fedora atomic (Bazzite). Immutable image.
     RpmOstree,
@@ -1632,7 +1624,7 @@ impl OsPackageManager {
 }
 
 fn which(cmd: &str) -> bool {
-    std::process::Command::new("sh")
+    utils::command::new("sh")
         .args(["-c", &format!("command -v {cmd}")])
         .output()
         .is_ok_and(|o| o.status.success())
@@ -1647,7 +1639,7 @@ pub async fn startup_update_check() {
     let token = resolve_github_token();
     let channel = read_channel_marker().unwrap_or(Channel::Stable);
     if let Ok(Some(info)) = check_for_update(channel, &token).await {
-        println!(
+        crate::console::say!(
             "[orca] update available: v{} on '{}' — run `orca system update` to upgrade",
             info.version,
             channel.as_marker()
@@ -2393,7 +2385,9 @@ mod tests {
                 assert!(out.current_version.is_empty());
                 assert!(out.applied.is_none());
             }
-            _ => panic!("expected Update variant"),
+            SystemUpdateResult::Fleet(_)
+            | SystemUpdateResult::Capability(_)
+            | SystemUpdateResult::Retention(_) => panic!("expected Update variant"),
         }
     }
 
@@ -2408,7 +2402,9 @@ mod tests {
                 assert_eq!(out.applied.as_deref(), Some("0.0.9"));
                 assert_eq!(out.notes, vec!["applied v0.0.9".to_owned()]);
             }
-            _ => panic!("expected Update variant"),
+            SystemUpdateResult::Fleet(_)
+            | SystemUpdateResult::Capability(_)
+            | SystemUpdateResult::Retention(_) => panic!("expected Update variant"),
         }
     }
 
@@ -2565,7 +2561,9 @@ mod tests {
                 assert_eq!(b.current_version, "9.9.9");
                 assert_eq!(b.channel, "beta");
             }
-            _ => panic!("expected Update variant"),
+            SystemUpdateResult::Fleet(_)
+            | SystemUpdateResult::Capability(_)
+            | SystemUpdateResult::Retention(_) => panic!("expected Update variant"),
         }
     }
 
@@ -2589,7 +2587,7 @@ mod tests {
             app_dir: dir.clone(),
             memory_root: dir.clone(),
             db_path: dir.join("serve-test.db"),
-            ports: Default::default(),
+            ports: contract::config::Ports::default(),
         }))
     }
 
@@ -2693,11 +2691,8 @@ mod tests {
     /// attempt surfaces as a `dev-source check failed` error with no real fetch.
     fn unreachable_dev_source_home() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", dir.path());
-            std::env::remove_var("ORCA_DEV");
-        }
+        system::test_env::set("ORCA_HOME", dir.path());
+        system::test_env::remove("ORCA_DEV");
         write_dev_source("http://127.0.0.1:1").expect("write dev source");
         dir
     }

@@ -1,51 +1,9 @@
-//! In-process cron scheduler. Replaces system cron entirely — single
-//! source of truth (the `config_rows` table) and uniform dispatch
-//! (calls into the same `dispatch::dispatch` the CLI/MCP/REST use).
-//!
-//! ## Shape
-//!
-//! One `periodic::spawn` ticks every 60s. Each tick:
-//!   1. Loads `noun = 'schedule'` rows from the config store.
-//!   2. For each row, parses its cron expression and asks "since the
-//!      last completed run (or daemon start, whichever is later),
-//!      should we have fired by now?".
-//!   3. If yes, dispatches the row's `job` (canonical tool name) by
-//!      calling `dispatch::dispatch`. Records the run history.
-//!
-//! ## Row shape (config_rows.json)
-//!
-//! ```json
-//! {
-//!   "job":  "host.backup.run",
-//!   "cron": "0 * * * *",
-//!   "args": { ... }            // optional, passed as tool input
-//! }
-//! ```
-//!
-//! `config.upsert` records the verified writer in the local-only
-//! `schedule_owners` table, bound to the row's payload digest. Each job
-//! dispatches as that user at the lower of the saved role and the user's
-//! current role. A row with no owner entry, a digest mismatch (mesh/restore
-//! write), or a missing owner is refused.
-//!
-//! ## Missed-while-down replay
-//!
-//! Out of scope for v1. The scheduler does NOT backfill missed runs —
-//! after a long downtime, the next due tick fires once and only once.
-//! A configurable replay policy is a follow-up.
-
-// Scheduler args are intentionally opaque: each scheduled tool has its own
-// typed Args struct. The schedule row routes a payload to the canonical
-// tool, where validation happens against that tool's input schema.
-#![allow(clippy::disallowed_types)]
-
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use contract::ToolCtx;
+use contract::{JsonAny, ToolCtx};
 use serde::Deserialize;
-use serde_json::Value;
 use tracing::{info, warn};
 use utils::schedule::Schedule;
 use utils::time::{self, Timestamp};
@@ -65,24 +23,29 @@ struct ScheduleRow {
     cron: String,
     /// Optional input to the tool. If omitted, dispatches with `{}`.
     #[serde(default)]
-    args: Option<Value>,
+    args: Option<JsonAny>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SavedSchedule<'a> {
+    pub host_owner: &'a str,
+    pub name: &'a str,
+    pub json: &'a str,
 }
 
 pub fn record_owner(
     conn: &rusqlite::Connection,
-    host_owner: &str,
-    name: &str,
-    json: &str,
+    saved: SavedSchedule<'_>,
     caller: &contract::CallerIdentity,
     custody_cleared: bool,
 ) -> Result<()> {
     db::schedule_owners::set(
         conn,
         &db::schedule_owners::ScheduleOwner {
-            name: name.to_owned(),
+            name: saved.name.to_owned(),
             user_id: caller.user_id.clone(),
             role: caller.role.clone(),
-            row_sha256: db::schedule_owners::digest(host_owner, name, json),
+            row_sha256: db::schedule_owners::digest(saved.host_owner, saved.name, saved.json),
             custody_cleared,
         },
     )
@@ -134,15 +97,16 @@ pub fn ownerless_reason(row: &db::config_store::ConfigRow) -> Option<String> {
 
 async fn dispatch_as_owner(
     job: &str,
-    args: Value,
+    args: JsonAny,
     row: &db::config_store::ConfigRow,
     ctx: &ToolCtx,
-) -> Result<Value> {
+) -> Result<()> {
     let caller = job_caller(row)?;
     let mut job_ctx = ctx.clone();
     job_ctx.set_caller(Some(caller.clone()));
     job_ctx.set_verified_caller(Some(caller));
-    dispatch::dispatch(job, args, &job_ctx).await
+    dispatch::dispatch(job, args.0, &job_ctx).await?;
+    Ok(())
 }
 
 /// Spawn the scheduler. Returns the periodic-loop handle; daemon should
@@ -157,7 +121,7 @@ pub fn spawn(ctx: Arc<ToolCtx>) -> tokio::task::JoinHandle<()> {
             interval: TICK_INTERVAL,
         },
         periodic::boxed(move || {
-            let ctx = ctx.clone();
+            let ctx = Arc::clone(&ctx);
             async move { tick(&ctx, daemon_start).await }
         }),
     )
@@ -201,7 +165,9 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
         // Dispatch. The periodic primitive records *this* tick's outcome
         // under `scheduler.run`; the dispatched job records its own row
         // under its canonical name so `schedule status` can show both.
-        let args = parsed.args.unwrap_or_else(|| serde_json::json!({}));
+        let args = parsed
+            .args
+            .unwrap_or_else(|| JsonAny(serde_json::json!({})));
         let job_name = parsed.job.clone();
         let started_at = time::now();
         let t0 = std::time::Instant::now();
@@ -221,7 +187,7 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
         // shows last-run/outcome under the job's canonical name (not the
         // scheduler's own loop).
         if let Ok(conn) = db::open_default() {
-            _ = db::scheduler_runs::record(
+            drop(db::scheduler_runs::record(
                 &conn,
                 db::scheduler_runs::RunRecord {
                     job_name: &job_name,
@@ -229,9 +195,9 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
                     finished_at: &finished_at.to_rfc3339(),
                     ok,
                     error: error.as_deref(),
-                    duration_ms: t0.elapsed().as_millis() as i64,
+                    duration_ms: i64::try_from(t0.elapsed().as_millis()).unwrap_or(i64::MAX),
                 },
-            );
+            ));
         }
     }
     Ok(())
@@ -305,7 +271,17 @@ mod tests {
             role: role.into(),
             can_mutate: true,
         };
-        record_owner(conn, "h", "nightly", json, &caller, true).unwrap();
+        record_owner(
+            conn,
+            SavedSchedule {
+                host_owner: "h",
+                name: "nightly",
+                json,
+            },
+            &caller,
+            true,
+        )
+        .unwrap();
         db::config_store::get(conn, "schedule", "nightly")
             .unwrap()
             .unwrap()

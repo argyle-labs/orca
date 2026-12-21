@@ -40,7 +40,7 @@ pub struct PkiStatus {
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Copy)]
 pub struct McpStatus {
     pub registered: bool,
 }
@@ -145,9 +145,7 @@ fn mcp_list_has_entry(stdout: &str, name: &str) -> bool {
 }
 
 fn check_mcp_registered() -> bool {
-    let out = std::process::Command::new("claude")
-        .args(["mcp", "list"])
-        .output();
+    let out = utils::command::new("claude").args(["mcp", "list"]).output();
     match out {
         // A non-zero exit means the listing is unreliable; treat it as
         // not-registered rather than trusting partial stdout.

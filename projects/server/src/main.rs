@@ -392,12 +392,20 @@ fn main() -> Result<std::process::ExitCode> {
     utils::capabilities::clear_inherited_ambient();
     match run() {
         Ok(()) => Ok(std::process::ExitCode::SUCCESS),
-        Err(e) => match e.downcast::<ExitWith>() {
-            Ok(ExitWith(code)) => Ok(std::process::ExitCode::from(
-                u8::try_from(code.rem_euclid(256)).unwrap_or(1),
-            )),
-            Err(e) => Err(e),
-        },
+        Err(e) => {
+            if let Some(message) = hook_cmd::blocked_message(&e) {
+                if let Err(write_err) = say_err(message) {
+                    tracing::debug!(error = %write_err, "hook block message write failed");
+                }
+                return Ok(std::process::ExitCode::from(2));
+            }
+            match e.downcast::<ExitWith>() {
+                Ok(ExitWith(code)) => Ok(std::process::ExitCode::from(
+                    u8::try_from(code.rem_euclid(256)).unwrap_or(1),
+                )),
+                Err(e) => Err(e),
+            }
+        }
     }
 }
 
