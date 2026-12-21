@@ -397,7 +397,7 @@ fn gate(surface: &ApiSurface, op: &ApiOp, inv: &Invocation, mode: RunMode) -> Re
     if !dispatch::tool_roles::satisfies(&inv.caller.role, required) {
         return refuse(&format!("requires role `{required}`"));
     }
-    if op.policy.local_only && !inv.local() {
+    if op.policy.local_only.is_local_only() && !inv.local() {
         return refuse("local callers only");
     }
     if required == "super-admin" && !inv.second_factor() {
@@ -606,9 +606,15 @@ impl ResolvedCall<'_> {
                 (k.clone(), v.to_owned())
             })
             .collect();
-        let req = self
-            .surface
-            .build_request_with(self.op, &base, &self.args, secret, &shown)?;
+        let req = self.surface.build_request_with(
+            self.op,
+            &base,
+            &self.args,
+            openapi::surface::Credentials {
+                secret,
+                columns: &shown,
+            },
+        )?;
         Ok(Outcome::Plan(plan(req, self.endpoint, &base)))
     }
 
@@ -633,8 +639,10 @@ impl ResolvedCall<'_> {
             self.op,
             &base,
             &self.args,
-            secret.as_deref(),
-            &target.columns,
+            openapi::surface::Credentials {
+                secret: secret.as_deref(),
+                columns: &target.columns,
+            },
         )?;
         let resp = utils::http::shared()
             .raw_request(utils::http::RawRequest {
@@ -974,7 +982,7 @@ mod tests {
         assert!(gate(&s, &gated, &inv(&admin, false), RunMode::Confirmed).is_ok());
 
         let mut local = op("GET", "read", false);
-        local.policy.local_only = true;
+        local.policy.local_only = openapi::surface::Reach::LocalOnly;
         let remote = Invocation::from_ctx(&ctx(&admin, VerbGates::NONE)).unwrap();
         assert!(gate(&s, &local, &remote, RunMode::Unconfirmed).is_err());
         assert!(gate(&s, &local, &inv(&admin, false), RunMode::Unconfirmed).is_ok());
@@ -1008,7 +1016,7 @@ mod tests {
         let admin = caller("admin", false);
         let remote = Invocation::from_ctx(&ctx(&admin, VerbGates::NONE)).unwrap();
         let mut local = op("GET", "read", false);
-        local.policy.local_only = true;
+        local.policy.local_only = openapi::surface::Reach::LocalOnly;
         let above = op("POST", "super-admin", false);
         let shape = |op: &ApiOp| {
             let msg = gate(&s, op, &remote, RunMode::Unconfirmed)
@@ -1115,7 +1123,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn args_cannot_grant_local_or_second_factor() {
         let mut s = surface("spoof", "spoof.{endpoint}.token");
-        s.ops[0].policy.local_only = true;
+        s.ops[0].policy.local_only = openapi::surface::Reach::LocalOnly;
         s.ops[1].policy.role = ToolRole::SuperAdmin;
         register("spoof", s).unwrap();
         let root = caller("super-admin", false);

@@ -15,11 +15,11 @@
 //! machine without one stay green. A skip prints why: a test that silently
 //! passes by not running is worse than no test.
 
-use std::process::Command;
-
-/// Shell out, returning `(ok, stdout)`.
 fn sh(args: &[&str]) -> (bool, String) {
-    match Command::new(args[0]).args(&args[1..]).output() {
+    let Some((program, rest)) = args.split_first() else {
+        return (false, String::new());
+    };
+    match utils::command::new(program).args(rest).output() {
         Ok(o) => (
             o.status.success(),
             String::from_utf8_lossy(&o.stdout).trim().to_owned(),
@@ -34,6 +34,13 @@ fn docker_available() -> bool {
 
 #[tokio::test]
 async fn a_restore_actually_brings_back_the_backed_up_bytes() {
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            drop(sh(&["docker", "rm", "-f", &self.0]));
+        }
+    }
+
     if !docker_available() {
         eprintln!(
             "SKIP: no reachable docker daemon. This is the only test that proves \
@@ -43,7 +50,7 @@ async fn a_restore_actually_brings_back_the_backed_up_bytes() {
     }
 
     let name = format!("orca-restore-it-{}", std::process::id());
-    _ = sh(&["docker", "rm", "-f", &name]);
+    drop(sh(&["docker", "rm", "-f", &name]));
 
     // A container that stays up and has a shell. `sleep` keeps PID 1 alive so
     // stop/start is meaningful rather than a no-op on an already-exited unit.
@@ -52,14 +59,6 @@ async fn a_restore_actually_brings_back_the_backed_up_bytes() {
     ]);
     assert!(ok, "could not start the fixture container: {err}");
 
-    // Cleanup runs on every exit path. A leaked fixture container would make
-    // the NEXT run of this test fail for an unrelated reason.
-    struct Cleanup(String);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            _ = sh(&["docker", "rm", "-f", &self.0]);
-        }
-    }
     let _guard = Cleanup(name.clone());
 
     {

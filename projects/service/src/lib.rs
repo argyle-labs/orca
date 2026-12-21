@@ -24,7 +24,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 // Used only by `stamp()` in the in-process subprocess backup path.
 #[cfg(feature = "in-process")]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -418,7 +418,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ServiceBackend>>>> =
 
 /// Register (or replace, by provider name) a service backend.
 pub fn register_backend(backend: Arc<dyn ServiceBackend>) {
-    let mut g = GLOBAL.write().expect("service registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = backend.provider().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.provider() == name) {
         *slot = backend;
@@ -428,20 +428,23 @@ pub fn register_backend(backend: Arc<dyn ServiceBackend>) {
 }
 
 pub fn backends() -> Vec<Arc<dyn ServiceBackend>> {
-    GLOBAL.read().expect("service registry poisoned").clone()
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 pub fn backend(name: &str) -> Option<Arc<dyn ServiceBackend>> {
     GLOBAL
         .read()
-        .expect("service registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|b| b.provider() == name)
         .cloned()
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().expect("service registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|b| b.provider() != name);
     before != g.len()
@@ -468,34 +471,39 @@ pub type InvokeThunk = Arc<
 >;
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(
-    name: String,
-    default_port: &str,
-    runtimes_csv: &str,
-    endpoint: String,
-    capabilities: &[String],
-    backup_spec: Option<contract::backup::BackupSpec>,
-    invoke: InvokeThunk,
-) -> Result<(), ServiceError> {
-    let default_port: u16 = default_port
-        .parse()
-        .map_err(|e| ServiceError::Other(format!("bad default_port `{default_port}`: {e}")))?;
-    let runtimes = runtimes_csv
+#[derive(Debug)]
+pub struct ServiceSpec<'a> {
+    pub name: String,
+    pub default_port: &'a str,
+    pub runtimes_csv: &'a str,
+    pub endpoint: String,
+    pub capabilities: &'a [String],
+    pub backup_spec: Option<contract::backup::BackupSpec>,
+}
+
+#[cfg(feature = "in-process")]
+pub fn register_from_def(spec: ServiceSpec<'_>, invoke: InvokeThunk) -> Result<(), ServiceError> {
+    let default_port: u16 = spec.default_port.parse().map_err(|e| {
+        ServiceError::Other(format!("bad default_port `{}`: {e}", spec.default_port))
+    })?;
+    let runtimes = spec
+        .runtimes_csv
         .split(',')
         .filter(|s| !s.is_empty())
         .map(parse_runtime)
         .collect::<Result<Vec<_>, _>>()?;
-    let capabilities = capabilities
+    let capabilities = spec
+        .capabilities
         .iter()
         .map(|c| ServiceCapability::parse(c))
         .collect::<Result<Vec<_>, _>>()?;
     register_backend(Arc::new(ServiceProxy {
-        name,
+        name: spec.name,
         runtimes,
         default_port,
-        endpoint,
+        endpoint: spec.endpoint,
         capabilities,
-        backup_spec,
+        backup_spec: spec.backup_spec,
         invoke,
     }));
     Ok(())
@@ -533,10 +541,8 @@ impl ServiceProxy {
             .map_err(|e| ServiceError::Other(format!("decode `{op}` result: {e}")))
     }
 
-    fn has_backup_spec(&self) -> bool {
-        self.backup_spec
-            .as_ref()
-            .is_some_and(|s| !s.include.is_empty())
+    fn fallback_spec(&self) -> Option<&contract::backup::BackupSpec> {
+        self.backup_spec.as_ref().filter(|s| !s.include.is_empty())
     }
 }
 
@@ -591,9 +597,8 @@ impl ServiceBackend for ServiceProxy {
                     },
                 )
                 .await;
-            match result {
-                Err(e) if e.is_unimplemented_for("backup") && self.has_backup_spec() => {
-                    let spec = self.backup_spec.as_ref().expect("has_backup_spec checked");
+            match (result, self.fallback_spec()) {
+                (Err(e), Some(spec)) if e.is_unimplemented_for("backup") => {
                     generic_backup(
                         BackupFallbackCtx {
                             provider: &self.name,
@@ -607,7 +612,7 @@ impl ServiceBackend for ServiceProxy {
                     )
                     .await
                 }
-                other => other,
+                (other, _) => other,
             }
         })
     }
@@ -631,9 +636,8 @@ impl ServiceBackend for ServiceProxy {
                     },
                 )
                 .await;
-            match result {
-                Err(e) if e.is_unimplemented_for("restore") && self.has_backup_spec() => {
-                    let spec = self.backup_spec.as_ref().expect("has_backup_spec checked");
+            match (result, self.fallback_spec()) {
+                (Err(e), Some(spec)) if e.is_unimplemented_for("restore") => {
                     generic_restore(
                         BackupFallbackCtx {
                             provider: &self.name,
@@ -648,7 +652,7 @@ impl ServiceBackend for ServiceProxy {
                     )
                     .await
                 }
-                other => other,
+                (other, _) => other,
             }
         })
     }
@@ -726,7 +730,10 @@ struct ConfigureArgs {
     config: String,
 }
 
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the plugin FFI invoke boundary carries raw JSON-RPC args and results"
+)]
 pub async fn dispatch_op(
     backend: &dyn ServiceBackend,
     op: &str,
@@ -847,17 +854,15 @@ pub trait BackupMethod: Send + Sync {
 
 #[cfg(feature = "in-process")]
 static METHODS: LazyLock<RwLock<Vec<Arc<dyn BackupMethod>>>> = LazyLock::new(|| {
-    RwLock::new(vec![
-        Arc::new(TarMethod) as Arc<dyn BackupMethod>,
-        Arc::new(PbsMethod),
-    ])
+    let methods: Vec<Arc<dyn BackupMethod>> = vec![Arc::new(TarMethod), Arc::new(PbsMethod)];
+    RwLock::new(methods)
 });
 
 /// Register a backup method (or replace one with the same name). Plugins call
 /// this at load to add restic/borg/etc.
 #[cfg(feature = "in-process")]
 pub fn register_method(method: Arc<dyn BackupMethod>) {
-    let mut g = METHODS.write().expect("backup-method registry poisoned");
+    let mut g = METHODS.write().unwrap_or_else(PoisonError::into_inner);
     let name = method.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|m| m.name() == name) {
         *slot = method;
@@ -870,7 +875,7 @@ pub fn register_method(method: Arc<dyn BackupMethod>) {
 pub fn backup_method(name: &str) -> Option<Arc<dyn BackupMethod>> {
     METHODS
         .read()
-        .expect("backup-method registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|m| m.name() == name)
         .cloned()
@@ -881,7 +886,7 @@ pub fn backup_method(name: &str) -> Option<Arc<dyn BackupMethod>> {
 pub fn methods() -> Vec<String> {
     METHODS
         .read()
-        .expect("backup-method registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|m| m.name().to_owned())
         .collect()
@@ -890,16 +895,18 @@ pub fn methods() -> Vec<String> {
 #[cfg(feature = "in-process")]
 #[must_use]
 pub fn pbs_available() -> bool {
-    std::env::var("PBS_REPOSITORY").is_ok() || std::env::var("ORCA_PBS_STORAGE").is_ok()
+    utils::env::var("PBS_REPOSITORY").is_some() || utils::env::var("ORCA_PBS_STORAGE").is_some()
 }
 
 #[cfg(feature = "in-process")]
-#[must_use]
-pub fn select_method(method_name: Option<&str>, runtime: Runtime) -> Arc<dyn BackupMethod> {
+pub fn select_method(
+    method_name: Option<&str>,
+    runtime: Runtime,
+) -> Result<Arc<dyn BackupMethod>, ServiceError> {
     if let Some(name) = method_name
         && let Some(m) = backup_method(name)
     {
-        return m;
+        return Ok(m);
     }
     let auto = if matches!(runtime, Runtime::Lxc | Runtime::Vm) && pbs_available() {
         "pbs"
@@ -908,7 +915,7 @@ pub fn select_method(method_name: Option<&str>, runtime: Runtime) -> Arc<dyn Bac
     };
     backup_method(auto)
         .or_else(|| backup_method("tar"))
-        .expect("tar backup method always registered")
+        .ok_or_else(|| ServiceError::Other("no backup method is registered".to_owned()))
 }
 
 #[cfg(feature = "in-process")]
@@ -937,7 +944,7 @@ async fn generic_backup(
     let rt = runtime
         .or_else(|| ctx.runtimes.first().copied())
         .ok_or_else(|| ServiceError::Other(format!("{provider}: no runtime to back up against")))?;
-    let method = select_method(method_name, rt);
+    let method = select_method(method_name, rt)?;
     method
         .backup(BackupContext {
             runtime: rt,
@@ -966,7 +973,7 @@ async fn generic_restore(
     let rt = runtime
         .or_else(|| ctx.runtimes.first().copied())
         .ok_or_else(|| ServiceError::Other(format!("{provider}: no runtime to restore against")))?;
-    let method = select_method(method_name, rt);
+    let method = select_method(method_name, rt)?;
     method
         .restore(
             BackupContext {
@@ -983,7 +990,7 @@ async fn generic_restore(
 
 #[cfg(feature = "in-process")]
 fn run_program(program: &str, args: &[String]) -> Command {
-    let mut c = Command::new(program);
+    let mut c = Command::from(utils::command::new(program));
     c.args(args);
     c
 }
@@ -1311,7 +1318,7 @@ struct PbsMethod;
 #[cfg(feature = "in-process")]
 impl PbsMethod {
     fn pbs_storage() -> String {
-        std::env::var("ORCA_PBS_STORAGE").unwrap_or_else(|_| "pbs".to_owned())
+        utils::env::var("ORCA_PBS_STORAGE").unwrap_or_else(|| "pbs".to_owned())
     }
 
     /// The PBS backup group this unit's snapshots belong in.
@@ -1363,7 +1370,8 @@ impl PbsMethod {
     /// glibc Debian package and that is precisely the constraint being worked
     /// around.
     fn client_image() -> String {
-        std::env::var("ORCA_PBS_CLIENT_IMAGE").unwrap_or_else(|_| "debian:bookworm-slim".to_owned())
+        utils::env::var("ORCA_PBS_CLIENT_IMAGE")
+            .unwrap_or_else(|| "debian:bookworm-slim".to_owned())
     }
 
     /// Container runtime to borrow when the client is not installed, or `None`
@@ -1433,7 +1441,7 @@ impl PbsMethod {
             });
         }
         for key in ["PBS_REPOSITORY", "PBS_PASSWORD", "PBS_FINGERPRINT"] {
-            if std::env::var_os(key).is_some() {
+            if utils::env::var_os(key).is_some() {
                 // Name only — the VALUE is inherited, never written to argv.
                 args.push("-e".to_owned());
                 args.push(key.to_owned());
@@ -1577,6 +1585,49 @@ impl PbsMethod {
 }
 
 #[cfg(feature = "in-process")]
+impl PbsMethod {
+    async fn backup_files(
+        ctx: &BackupContext<'_>,
+        stamp: String,
+    ) -> Result<BackupArtifact, ServiceError> {
+        if ctx.data_paths.is_empty() {
+            return Err(ServiceError::Other(format!(
+                "{}: no data_paths for pbs file backup",
+                ctx.provider
+            )));
+        }
+        let args = Self::backup_args(ctx.provider, ctx.instance, ctx.data_paths, ctx.exclude);
+        if utils::path::which("proxmox-backup-client").is_some() {
+            run("proxmox-backup-client", &args).await?;
+        } else {
+            let bin = Self::container_runtime().ok_or_else(|| {
+                ServiceError::Unsupported(
+                    "backup".to_owned(),
+                    format!(
+                        "{}: `proxmox-backup-client` is not installed and no \
+                         container runtime is available to run it in. The \
+                         client is a glibc Debian package with no musl build, \
+                         so on Alpine/Slackware hosts a container runtime is \
+                         the only way to run it.",
+                        ctx.provider
+                    ),
+                )
+            })?;
+            let image = Self::client_image();
+            let wrapped = Self::containerize(&image, ctx.data_paths, &args);
+            run(bin, &wrapped).await?;
+        }
+        Ok(BackupArtifact {
+            service: ctx.provider.to_owned(),
+            instance: ctx.instance.to_owned(),
+            path: format!("pbs:host/{}", Self::backup_id(ctx.provider, ctx.instance)),
+            timestamp: stamp,
+            ..Default::default()
+        })
+    }
+}
+
+#[cfg(feature = "in-process")]
 impl BackupMethod for PbsMethod {
     fn name(&self) -> &'static str {
         "pbs"
@@ -1608,50 +1659,7 @@ impl BackupMethod for PbsMethod {
                         ..Default::default()
                     })
                 }
-                // File-level backup of a container/host via proxmox-backup-client.
-                Runtime::Docker | Runtime::Podman => {
-                    if ctx.data_paths.is_empty() {
-                        return Err(ServiceError::Other(format!(
-                            "{}: no data_paths for pbs file backup",
-                            ctx.provider
-                        )));
-                    }
-                    let args =
-                        Self::backup_args(ctx.provider, ctx.instance, ctx.data_paths, ctx.exclude);
-                    // Installed client wins. Otherwise borrow a container
-                    // installed, and those are the hosts holding the app data.
-                    if utils::path::which("proxmox-backup-client").is_some() {
-                        run("proxmox-backup-client", &args).await?;
-                    } else {
-                        let bin = Self::container_runtime().ok_or_else(|| {
-                            ServiceError::Unsupported(
-                                "backup".to_owned(),
-                                format!(
-                                    "{}: `proxmox-backup-client` is not installed and no \
-                                     container runtime is available to run it in. The \
-                                     client is a glibc Debian package with no musl build, \
-                                     so on Alpine/Slackware hosts a container runtime is \
-                                     the only way to run it.",
-                                    ctx.provider
-                                ),
-                            )
-                        })?;
-                        let image = Self::client_image();
-                        let wrapped = Self::containerize(&image, ctx.data_paths, &args);
-                        run(bin, &wrapped).await?;
-                    }
-                    // The artifact records the GROUP, not the bare instance:
-                    // that is the handle a restore has to address, and
-                    // reporting something a restore cannot use makes the
-                    // artifact unusable for the thing it exists for.
-                    Ok(BackupArtifact {
-                        service: ctx.provider.to_owned(),
-                        instance: ctx.instance.to_owned(),
-                        path: format!("pbs:host/{}", Self::backup_id(ctx.provider, ctx.instance)),
-                        timestamp: stamp,
-                        ..Default::default()
-                    })
-                }
+                Runtime::Docker | Runtime::Podman => Self::backup_files(&ctx, stamp).await,
             }
         })
     }
@@ -1756,13 +1764,6 @@ mod tests {
     #[test]
     fn backup_spec_defaults_to_paths_over_data_paths() {
         use contract::backup::BackupStrategy;
-        // A backend with no data_paths yields an empty paths spec.
-        let bare = Fake { name: "f".into() };
-        let s = bare.backup_spec();
-        assert!(s.include.is_empty());
-        assert_eq!(s.strategies, vec![BackupStrategy::Paths]);
-
-        // A backend that declares data_paths declares a coherent spec for free.
         struct WithData;
         impl ServiceBackend for WithData {
             fn provider(&self) -> &'static str {
@@ -1778,6 +1779,11 @@ mod tests {
                 vec!["/config".into(), "/data".into()]
             }
         }
+        let bare = Fake { name: "f".into() };
+        let s = bare.backup_spec();
+        assert!(s.include.is_empty());
+        assert_eq!(s.strategies, vec![BackupStrategy::Paths]);
+
         let s = WithData.backup_spec();
         assert_eq!(s.include, vec!["/config".to_owned(), "/data".to_owned()]);
         assert_eq!(s.strategies, vec![BackupStrategy::Paths]);
@@ -2136,12 +2142,14 @@ mod tests {
         });
 
         register_from_def(
-            "proxy-abs".into(),
-            "8080",
-            "docker,lxc",
-            "http://abs".into(),
-            &["status".into(), "configure".into()],
-            None,
+            ServiceSpec {
+                name: "proxy-abs".into(),
+                default_port: "8080",
+                runtimes_csv: "docker,lxc",
+                endpoint: "http://abs".into(),
+                capabilities: &["status".into(), "configure".into()],
+                backup_spec: None,
+            },
             thunk,
         )
         .expect("def registers");
@@ -2174,12 +2182,14 @@ mod tests {
         // Bad port.
         assert!(
             register_from_def(
-                "bad-port".into(),
-                "not-a-number",
-                "docker",
-                "e".into(),
-                &[],
-                None,
+                ServiceSpec {
+                    name: "bad-port".into(),
+                    default_port: "not-a-number",
+                    runtimes_csv: "docker",
+                    endpoint: "e".into(),
+                    capabilities: &[],
+                    backup_spec: None
+                },
                 Arc::clone(&thunk)
             )
             .is_err()
@@ -2187,12 +2197,14 @@ mod tests {
         // Bad runtime.
         assert!(
             register_from_def(
-                "bad-rt".into(),
-                "80",
-                "docker,banana",
-                "e".into(),
-                &[],
-                None,
+                ServiceSpec {
+                    name: "bad-rt".into(),
+                    default_port: "80",
+                    runtimes_csv: "docker,banana",
+                    endpoint: "e".into(),
+                    capabilities: &[],
+                    backup_spec: None
+                },
                 Arc::clone(&thunk)
             )
             .is_err()
@@ -2200,12 +2212,14 @@ mod tests {
         // Bad capability.
         assert!(
             register_from_def(
-                "bad-cap".into(),
-                "80",
-                "docker",
-                "e".into(),
-                &["fly".into()],
-                None,
+                ServiceSpec {
+                    name: "bad-cap".into(),
+                    default_port: "80",
+                    runtimes_csv: "docker",
+                    endpoint: "e".into(),
+                    capabilities: &["fly".into()],
+                    backup_spec: None
+                },
                 thunk
             )
             .is_err()
@@ -2217,13 +2231,14 @@ mod tests {
     fn register_from_def_ignores_empty_runtime_csv_entries() {
         let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("null".into()));
         register_from_def(
-            "empty-csv".into(),
-            "80",
-            // trailing/empty segments must be filtered, not parsed.
-            "docker,,",
-            "e".into(),
-            &[],
-            None,
+            ServiceSpec {
+                name: "empty-csv".into(),
+                default_port: "80",
+                runtimes_csv: "docker,,",
+                endpoint: "e".into(),
+                capabilities: &[],
+                backup_spec: None,
+            },
             thunk,
         )
         .expect("empty csv segments filtered");
@@ -2266,7 +2281,7 @@ mod tests {
         // supports() mirrors pbs_available(); both read the same env, so they agree.
         assert_eq!(pbs.supports(Runtime::Lxc), pbs_available());
         // pbs_storage falls back to "pbs" unless ORCA_PBS_STORAGE is set.
-        if std::env::var("ORCA_PBS_STORAGE").is_err() {
+        if utils::env::var("ORCA_PBS_STORAGE").is_none() {
             assert_eq!(PbsMethod::pbs_storage(), "pbs");
         }
     }
@@ -2353,15 +2368,18 @@ mod tests {
         }
         register_method(Arc::new(Restic));
         let method = Some("restic-test");
-        assert_eq!(select_method(method, Runtime::Docker).name(), "restic-test");
+        assert_eq!(
+            select_method(method, Runtime::Docker).unwrap().name(),
+            "restic-test"
+        );
     }
 
     #[cfg(feature = "in-process")]
     #[test]
     fn select_method_defaults_to_tar_for_containers() {
         // Docker/Podman are never PBS-native, so they always route to tar.
-        assert_eq!(select_method(None, Runtime::Docker).name(), "tar");
-        assert_eq!(select_method(None, Runtime::Podman).name(), "tar");
+        assert_eq!(select_method(None, Runtime::Docker).unwrap().name(), "tar");
+        assert_eq!(select_method(None, Runtime::Podman).unwrap().name(), "tar");
     }
 
     #[cfg(feature = "in-process")]
@@ -2370,7 +2388,10 @@ mod tests {
         // An explicit but unknown method name doesn't match; falls to the auto
         // choice (tar for a container).
         let method = Some("ghost");
-        assert_eq!(select_method(method, Runtime::Docker).name(), "tar");
+        assert_eq!(
+            select_method(method, Runtime::Docker).unwrap().name(),
+            "tar"
+        );
     }
 
     #[cfg(feature = "in-process")]
@@ -2435,12 +2456,14 @@ mod tests {
         });
 
         register_from_def(
-            "proxy-full".into(),
-            "8080",
-            "docker",
-            "http://x".into(),
-            &["deploy".into(), "backup".into(), "restore".into()],
-            None,
+            ServiceSpec {
+                name: "proxy-full".into(),
+                default_port: "8080",
+                runtimes_csv: "docker",
+                endpoint: "http://x".into(),
+                capabilities: &["deploy".into(), "backup".into(), "restore".into()],
+                backup_spec: None,
+            },
             thunk,
         )
         .expect("def registers");
@@ -2479,12 +2502,14 @@ mod tests {
     async fn proxy_reports_decode_error_on_bad_thunk_output() {
         let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("not json".to_owned()));
         register_from_def(
-            "proxy-baddec".into(),
-            "80",
-            "docker",
-            String::new(),
-            &["status".into()],
-            None,
+            ServiceSpec {
+                name: "proxy-baddec".into(),
+                default_port: "80",
+                runtimes_csv: "docker",
+                endpoint: String::new(),
+                capabilities: &["status".into()],
+                backup_spec: None,
+            },
             thunk,
         )
         .expect("def registers");
@@ -2505,12 +2530,14 @@ mod tests {
         let thunk: InvokeThunk =
             Arc::new(|_, _, _call| Err(ServiceError::Transport("upstream boom".into())));
         register_from_def(
-            "proxy-err".into(),
-            "80",
-            "docker",
-            String::new(),
-            &["status".into()],
-            None,
+            ServiceSpec {
+                name: "proxy-err".into(),
+                default_port: "80",
+                runtimes_csv: "docker",
+                endpoint: String::new(),
+                capabilities: &["status".into()],
+                backup_spec: None,
+            },
             thunk,
         )
         .expect("def registers");
@@ -2562,12 +2589,14 @@ mod tests {
         });
 
         register_from_def(
-            "proxy-fallback".into(),
-            "80",
-            "docker",
-            "http://x".into(),
-            &["backup".into()],
-            Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
+            ServiceSpec {
+                name: "proxy-fallback".into(),
+                default_port: "80",
+                runtimes_csv: "docker",
+                endpoint: "http://x".into(),
+                capabilities: &["backup".into()],
+                backup_spec: Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
+            },
             thunk,
         )
         .expect("def registers");
@@ -2591,12 +2620,14 @@ mod tests {
             Arc::new(|op: &str, _args_json: String, _call| Err(ServiceError::unimplemented(op)));
 
         register_from_def(
-            "proxy-restore-fallback".into(),
-            "80",
-            "docker",
-            "http://x".into(),
-            &["restore".into()],
-            Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
+            ServiceSpec {
+                name: "proxy-restore-fallback".into(),
+                default_port: "80",
+                runtimes_csv: "docker",
+                endpoint: "http://x".into(),
+                capabilities: &["restore".into()],
+                backup_spec: Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
+            },
             thunk,
         )
         .expect("def registers");
@@ -2632,12 +2663,14 @@ mod tests {
         });
 
         register_from_def(
-            "proxy-native-backup".into(),
-            "80",
-            "docker",
-            "http://x".into(),
-            &["backup".into()],
-            Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
+            ServiceSpec {
+                name: "proxy-native-backup".into(),
+                default_port: "80",
+                runtimes_csv: "docker",
+                endpoint: "http://x".into(),
+                capabilities: &["backup".into()],
+                backup_spec: Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
+            },
             thunk,
         )
         .expect("def registers");
@@ -2659,12 +2692,14 @@ mod tests {
         let thunk: InvokeThunk =
             Arc::new(|_, _, _call| Err(ServiceError::Transport("upstream boom".into())));
         register_from_def(
-            "proxy-real-error".into(),
-            "80",
-            "docker",
-            "http://x".into(),
-            &["backup".into()],
-            Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
+            ServiceSpec {
+                name: "proxy-real-error".into(),
+                default_port: "80",
+                runtimes_csv: "docker",
+                endpoint: "http://x".into(),
+                capabilities: &["backup".into()],
+                backup_spec: Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
+            },
             thunk,
         )
         .expect("def registers");
@@ -3262,7 +3297,7 @@ mod tests {
         fn set(vars: &[(&'static str, Option<&str>)]) -> Self {
             let prior = vars
                 .iter()
-                .map(|(k, _)| (*k, std::env::var_os(k)))
+                .map(|(k, _)| (*k, utils::env::var_os(k)))
                 .collect();
             for (k, v) in vars {
                 // SAFETY: every test that mutates the environment OR spawns a
@@ -3554,7 +3589,7 @@ mod tests {
             ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
                 let seen = Arc::clone(&self.0);
                 Box::pin(async move {
-                    *seen.lock().expect("capture poisoned") = ctx.exclude.to_vec();
+                    *seen.lock().unwrap_or_else(PoisonError::into_inner) = ctx.exclude.to_vec();
                     Ok(BackupArtifact {
                         service: ctx.provider.to_owned(),
                         instance: ctx.instance.to_owned(),
@@ -3579,7 +3614,7 @@ mod tests {
             .await
             .expect("captured");
         assert_eq!(
-            *seen.lock().expect("capture poisoned"),
+            *seen.lock().unwrap_or_else(PoisonError::into_inner),
             vec!["/config/cache".to_owned()],
             "the backend's declared excludes must reach the method"
         );

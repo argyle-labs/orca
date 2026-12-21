@@ -17,15 +17,10 @@
 //! plugin that registers as an `AgentProvider` — nothing here is
 //! agent-specific by name.
 
-// The erased-invoke boundary carries args/results/errors as `serde_json::Value`
-// (the wire already produces a parsed value; no String hop). This module names
-// that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
-#![allow(clippy::disallowed_types)]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(
@@ -113,12 +108,6 @@ pub struct CommandDef {
     pub origin: String,
 }
 
-/// A plugin's contribution to Claude/chat composition. One plugin registers a
-/// single provider exposing any subset of the artifact kinds Claude Code
-/// accepts — agents, hooks, skills, slash commands, and CLAUDE.md fragments —
-/// the "one plugin, many contributions" property of the capability model.
-/// Each accessor defaults to empty, so a provider implements only what it has;
-/// new Claude-acceptable artifact kinds are added as further defaulted methods.
 pub trait AgentProvider: Send + Sync {
     /// Unique provider name (used for precedence + reporting).
     fn name(&self) -> &str;
@@ -146,7 +135,7 @@ static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn AgentProvider>>>> =
 
 /// Register (or replace, by provider name) an agent/hook/prompt provider.
 pub fn register_provider(provider: Arc<dyn AgentProvider>) {
-    let mut g = PROVIDERS.write().expect("agent registry poisoned");
+    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -156,11 +145,14 @@ pub fn register_provider(provider: Arc<dyn AgentProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn AgentProvider>> {
-    PROVIDERS.read().expect("agent registry poisoned").clone()
+    PROVIDERS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = PROVIDERS.write().expect("agent registry poisoned");
+    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -178,6 +170,10 @@ pub fn deregister_provider(name: &str) -> bool {
 // table just adds an `"agents"` arm. No new mechanism: this is the identical
 // register-from-def pattern used by every other core capability.
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "the plugin FFI invoke boundary carries raw JSON-RPC args and results"
+)]
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
@@ -251,9 +247,9 @@ fn valid_hooks(hooks: Vec<HookDef>) -> Vec<HookDef> {
 }
 
 /// Unicode general category Cf (format characters).
-const fn is_format_char(c: char) -> bool {
+fn is_format_char(c: char) -> bool {
     matches!(
-        c as u32,
+        u32::from(c),
         0x00AD
             | 0x0600..=0x0605
             | 0x061C
@@ -341,20 +337,32 @@ impl AgentProvider for StaticProvider {
     }
 }
 
-pub fn register_from_json(
-    name: String,
-    agents_json: &str,
-    hooks_json: &str,
-    skills_json: &str,
-    commands_json: &str,
-    prompt_fragments_json: &str,
-) {
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderPayloads<'a> {
+    pub agents: &'a str,
+    pub hooks: &'a str,
+    pub skills: &'a str,
+    pub commands: &'a str,
+    pub prompt_fragments: &'a str,
+}
+
+impl ProviderPayloads<'_> {
+    pub const EMPTY: Self = Self {
+        agents: "[]",
+        hooks: "[]",
+        skills: "[]",
+        commands: "[]",
+        prompt_fragments: "[]",
+    };
+}
+
+pub fn register_from_json(name: String, payloads: &ProviderPayloads<'_>) {
     register_provider(Arc::new(StaticProvider {
-        agents: decode_stamped(agents_json, &name),
-        hooks: valid_hooks(decode_stamped(hooks_json, &name)),
-        skills: decode_stamped(skills_json, &name),
-        commands: decode_stamped(commands_json, &name),
-        prompt_fragments: decode_stamped(prompt_fragments_json, &name),
+        agents: decode_stamped(payloads.agents, &name),
+        hooks: valid_hooks(decode_stamped(payloads.hooks, &name)),
+        skills: decode_stamped(payloads.skills, &name),
+        commands: decode_stamped(payloads.commands, &name),
+        prompt_fragments: decode_stamped(payloads.prompt_fragments, &name),
         name,
     }));
 }
@@ -455,7 +463,7 @@ mod tests {
 
     #[test]
     fn ffi_provider_parses_invoke_json_and_composes() {
-        let invoke: InvokeThunk = Arc::new(|op: &str, _args: serde_json::Value, _call| match op {
+        let invoke: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
             "agents" => Ok(serde_json::json!([{
                 "name": "ffi-owl-xyz",
                 "body": "---\nname: ffi-owl-xyz\n---\nb",
@@ -475,7 +483,7 @@ mod tests {
     #[test]
     fn ffi_provider_transport_error_composes_to_nothing() {
         let invoke: InvokeThunk =
-            Arc::new(|_op: &str, _args: serde_json::Value, _call| Err(serde_json::json!("boom")));
+            Arc::new(|_op: &str, _args, _call| Err(serde_json::json!("boom")));
         register_from_def("broken-xyz".to_owned(), invoke);
         assert!(compose_agents().iter().all(|a| a.origin != "broken-xyz"));
         deregister_provider("broken-xyz");
@@ -510,11 +518,13 @@ mod tests {
         let frags_json = r#"[{"heading":"H","body":"f","origin":"jp"}]"#;
         register_from_json(
             "json-plugin-xyz".to_owned(),
-            agents_json,
-            hooks_json,
-            skills_json,
-            commands_json,
-            frags_json,
+            &ProviderPayloads {
+                agents: agents_json,
+                hooks: hooks_json,
+                skills: skills_json,
+                commands: commands_json,
+                prompt_fragments: frags_json,
+            },
         );
 
         let agents = compose_agents();
@@ -555,11 +565,13 @@ mod tests {
     fn register_from_json_malformed_degrades_to_empty() {
         register_from_json(
             "json-broken-xyz".to_owned(),
-            "not json",
-            "not json",
-            "not json",
-            "not json",
-            "not json",
+            &ProviderPayloads {
+                agents: "not json",
+                hooks: "not json",
+                skills: "not json",
+                commands: "not json",
+                prompt_fragments: "not json",
+            },
         );
         assert!(
             compose_agents()
@@ -626,7 +638,7 @@ mod tests {
 
     #[test]
     fn ffi_provider_fetches_every_op_kind() {
-        let invoke: InvokeThunk = Arc::new(|op: &str, _args: serde_json::Value, _call| match op {
+        let invoke: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
             "agents" => Ok(serde_json::json!([{"name":"fa","body":"b","origin":"o"}])),
             "hooks" => Ok(serde_json::json!([{
                 "event":"Stop","command":"c","origin":"o"
@@ -661,9 +673,8 @@ mod tests {
     #[test]
     fn ffi_provider_undecodable_payload_yields_empty() {
         // A well-formed transport reply that isn't the expected array shape.
-        let invoke: InvokeThunk = Arc::new(|_op: &str, _args: serde_json::Value, _call| {
-            Ok(serde_json::json!({"not":"an array"}))
-        });
+        let invoke: InvokeThunk =
+            Arc::new(|_op: &str, _args, _call| Ok(serde_json::json!({"not":"an array"})));
         register_from_def("ffi-baddecode-xyz".to_owned(), invoke);
         assert!(
             compose_agents()

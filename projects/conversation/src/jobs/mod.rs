@@ -328,10 +328,7 @@ mod tests {
         tokio::task::yield_now().await;
         // The task is an instant Ok(()), so it should be done quickly
         tokio::time::timeout(tokio::time::Duration::from_millis(100), async {
-            loop {
-                if job.is_finished() {
-                    break;
-                }
+            while !job.is_finished() {
                 tokio::task::yield_now().await;
             }
         })

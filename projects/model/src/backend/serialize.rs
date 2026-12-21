@@ -1,5 +1,7 @@
-// LLM wire-format serialization helpers; HashMap/Value are protocol-level passthrough.
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "provider message arrays embed free-form tool inputs and schemas"
+)]
 use crate::types::Message;
 use contract::ToolDef;
 use serde_json::{Value, json};

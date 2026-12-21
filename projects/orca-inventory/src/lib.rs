@@ -217,7 +217,7 @@ async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutpu
         .ok_or_else(|| contract::swr::warming("service registrations"))?;
     let (roots, children_of, claim_children) = build_forest(&instances, &regs);
     let bucketed = bucket_roots(
-        roots,
+        &roots,
         &children_of,
         &claim_children,
         &cluster_by_peer,
@@ -267,12 +267,15 @@ fn build_cluster_summaries(clusters: &[contract::ClusterEntry]) -> HashMap<Strin
         let Some(cname) = entry.name.as_deref() else {
             continue;
         };
-        let total = entry.nodes.len() as u32;
-        let online = entry
-            .nodes
-            .iter()
-            .filter(|n| n.online == Some(true))
-            .count() as u32;
+        let total = u32::try_from(entry.nodes.len()).unwrap_or(u32::MAX);
+        let online = u32::try_from(
+            entry
+                .nodes
+                .iter()
+                .filter(|n| n.online == Some(true))
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
         let summary = ClusterSummary {
             name: cname.to_owned(),
             quorate: entry.quorate,
@@ -323,19 +326,24 @@ fn canonicalize_instances(instances: &[MeshInstance]) -> Vec<MeshInstance> {
             *p = canonical_peer_id(p).to_owned();
         }
         if let Some(sys) = c.system.as_mut() {
-            for claim in sys.claims.iter_mut().flatten() {
-                for (k, v) in &mut claim.labels {
-                    if utils::scrub::is_secret(k, v) {
-                        utils::scrub::REDACTED.clone_into(v);
-                    }
-                }
-            }
+            sys.claims
+                .iter_mut()
+                .flatten()
+                .for_each(redact_secret_labels);
         }
         if seen.insert(c.peer_id.clone()) {
             out.push(c);
         }
     }
     out
+}
+
+fn redact_secret_labels(claim: &mut contract::TopologyClaim) {
+    for (k, v) in &mut claim.labels {
+        if utils::scrub::is_secret(k, v) {
+            utils::scrub::REDACTED.clone_into(v);
+        }
+    }
 }
 
 fn build_forest(
@@ -414,6 +422,17 @@ fn build_forest(
     (roots, children_of, claim_children)
 }
 
+struct ClaimCandidate {
+    claim: contract::TopologyClaim,
+    reporting_peer: String,
+    reporting_host: String,
+}
+
+struct PeerIndex {
+    macs: HashSet<String>,
+    by_key: HashMap<String, String>,
+}
+
 /// Turn each host's unmatched `system.claims[]` into non-peer child nodes.
 ///
 /// A claim whose MACs resolve to an existing orca peer is skipped — that
@@ -439,47 +458,53 @@ fn synthesize_claim_nodes(
     instances: &[MeshInstance],
     regs: &[contract::service_identity::ServiceRegistration],
 ) -> HashMap<String, Vec<ClaimNode>> {
-    // MACs owned by real peers → skip claims that are actually peers.
-    let mut peer_macs: HashSet<String> = HashSet::new();
-    // Resolution index for `runs_on`: hostname AND every network address a
-    // peer is known by (LAN v4/v6, tailscale, primary_ipv4) → peer_id. A
-    // provider may report `runs_on` as a bare hostname or as whatever host
-    // segment it has (e.g. a remote instance's `base_url` IP), so we match
-    // against all of them, lowercased.
-    let mut peer_by_key: HashMap<String, String> = HashMap::new();
+    let peers = index_peers(instances);
+    let mut out: HashMap<String, Vec<ClaimNode>> = HashMap::new();
+    for cand in choose_claims(instances, &peers.macs).into_values() {
+        let (parent, node) = claim_node(&cand, &peers.by_key, regs);
+        out.entry(parent).or_default().push(node);
+    }
+    for v in out.values_mut() {
+        consolidate_controllers(v);
+    }
+    for v in out.values_mut() {
+        group_stacks(v);
+    }
+    out
+}
+
+fn index_peers(instances: &[MeshInstance]) -> PeerIndex {
+    let mut macs: HashSet<String> = HashSet::new();
+    let mut by_key: HashMap<String, String> = HashMap::new();
     for inst in instances {
         let Some(sys) = inst.system.as_ref() else {
             continue;
         };
-        for mac in &sys.macs {
-            if !mac.is_empty() {
-                peer_macs.insert(mac.to_lowercase());
-            }
-        }
-        let mut add = |k: &str| {
-            if !k.is_empty() {
-                peer_by_key
-                    .entry(k.to_lowercase())
-                    .or_insert_with(|| inst.peer_id.clone());
-            }
-        };
-        if let Some(h) = sys.hostname.as_deref() {
-            add(h);
-        }
-        if let Some(ip) = sys.primary_ipv4.as_deref() {
-            add(ip);
-        }
-        for a in &inst.addresses {
-            add(&a.value);
+        macs.extend(
+            sys.macs
+                .iter()
+                .filter(|mac| !mac.is_empty())
+                .map(|mac| mac.to_lowercase()),
+        );
+        let keys = sys
+            .hostname
+            .iter()
+            .chain(sys.primary_ipv4.iter())
+            .chain(inst.addresses.iter().map(|a| &a.value));
+        for k in keys.filter(|k| !k.is_empty()) {
+            by_key
+                .entry(k.to_lowercase())
+                .or_insert_with(|| inst.peer_id.clone());
         }
     }
+    PeerIndex { macs, by_key }
+}
 
-    struct Cand {
-        claim: contract::TopologyClaim,
-        reporting_peer: String,
-        reporting_host: String,
-    }
-    let mut chosen: HashMap<String, Cand> = HashMap::new();
+fn choose_claims(
+    instances: &[MeshInstance],
+    peer_macs: &HashSet<String>,
+) -> HashMap<String, ClaimCandidate> {
+    let mut chosen: HashMap<String, ClaimCandidate> = HashMap::new();
     for inst in instances {
         let Some(sys) = inst.system.as_ref() else {
             continue;
@@ -497,121 +522,90 @@ fn synthesize_claim_nodes(
                 "{}\u{1}{}\u{1}{}\u{1}{}",
                 c.provider, c.provider_instance, c.kind, c.id
             );
-            let cand = Cand {
+            let cand = ClaimCandidate {
                 claim: c.clone(),
                 reporting_peer: inst.peer_id.clone(),
                 reporting_host: rhost.clone(),
             };
-            match chosen.get(&key) {
-                None => {
-                    chosen.insert(key, cand);
-                }
-                Some(prev) => {
-                    let replace = match (prev.claim.runs_on.is_some(), cand.claim.runs_on.is_some())
-                    {
-                        (false, true) => true,
-                        (true, false) => false,
-                        _ => {
-                            cand.reporting_host.to_lowercase() < prev.reporting_host.to_lowercase()
-                        }
-                    };
-                    if replace {
-                        chosen.insert(key, cand);
-                    }
-                }
+            if chosen.get(&key).is_none_or(|prev| prefers(&cand, prev)) {
+                chosen.insert(key, cand);
             }
         }
     }
+    chosen
+}
 
-    let mut out: HashMap<String, Vec<ClaimNode>> = HashMap::new();
-    for cand in chosen.into_values() {
-        let c = &cand.claim;
-        let parent = c
-            .runs_on
-            .as_deref()
-            .and_then(|h| peer_by_key.get(&h.to_lowercase()).cloned())
-            .unwrap_or_else(|| cand.reporting_peer.clone());
-        // Correlate a runtime service registration to this node: its host must
-        // resolve to the same parent peer (or match the claim's own reported
-        // host), and its port must match one of the claim's endpoints.
-        let claim_hosts: HashSet<String> = std::iter::once(cand.reporting_host.to_lowercase())
-            .chain(c.runs_on.iter().map(|h| h.to_lowercase()))
-            .collect();
-        let service = regs
-            .iter()
-            .find(|r| {
-                let host_lc = r.host.to_lowercase();
-                let host_ok =
-                    peer_by_key.get(&host_lc) == Some(&parent) || claim_hosts.contains(&host_lc);
-                let port_ok = c
-                    .endpoints
-                    .iter()
-                    .any(|e| e.port == r.port || e.published_port == Some(r.port));
-                host_ok && port_ok
-            })
-            .cloned();
-        let service_role = service
-            .as_ref()
-            .map(|r| r.role.clone())
-            .or_else(|| c.service_role.clone());
-        // The node id is the source-assigned UUIDv7 (`c.uuid`). The provider/
-        // instance/kind/native-id fields remain as searchable attrs on the
-        // node, never baked into the id. Transitional guard: a pre-uuid
-        // reporter mid-rollout sends an empty `uuid`; fall back to the legacy
-        // composed key so the node still renders (it converges to the UUIDv7
-        // once that peer updates).
-        let node_id = if c.uuid.is_empty() {
-            format!(
-                "claim:{}:{}:{}:{}",
-                c.provider, c.provider_instance, c.kind, c.id
-            )
-        } else {
-            c.uuid.clone()
-        };
-        let node = ClaimNode {
-            id: node_id,
-            label: c.name.clone(),
-            kind: c.kind.clone(),
+fn prefers(cand: &ClaimCandidate, prev: &ClaimCandidate) -> bool {
+    match (prev.claim.runs_on.is_some(), cand.claim.runs_on.is_some()) {
+        (false, true) => true,
+        (true, false) => false,
+        _ => cand.reporting_host.to_lowercase() < prev.reporting_host.to_lowercase(),
+    }
+}
+
+fn claim_node(
+    cand: &ClaimCandidate,
+    peer_by_key: &HashMap<String, String>,
+    regs: &[contract::service_identity::ServiceRegistration],
+) -> (String, ClaimNode) {
+    let c = &cand.claim;
+    let parent = c
+        .runs_on
+        .as_deref()
+        .and_then(|h| peer_by_key.get(&h.to_lowercase()).cloned())
+        .unwrap_or_else(|| cand.reporting_peer.clone());
+    let claim_hosts: HashSet<String> = std::iter::once(cand.reporting_host.to_lowercase())
+        .chain(c.runs_on.iter().map(|h| h.to_lowercase()))
+        .collect();
+    let service = regs
+        .iter()
+        .find(|r| {
+            let host_lc = r.host.to_lowercase();
+            let host_ok =
+                peer_by_key.get(&host_lc) == Some(&parent) || claim_hosts.contains(&host_lc);
+            let port_ok = c
+                .endpoints
+                .iter()
+                .any(|e| e.port == r.port || e.published_port == Some(r.port));
+            host_ok && port_ok
+        })
+        .cloned();
+    let service_role = service
+        .as_ref()
+        .map(|r| r.role.clone())
+        .or_else(|| c.service_role.clone());
+    let node_id = if c.uuid.is_empty() {
+        format!(
+            "claim:{}:{}:{}:{}",
+            c.provider, c.provider_instance, c.kind, c.id
+        )
+    } else {
+        c.uuid.clone()
+    };
+    let node = ClaimNode {
+        id: node_id,
+        label: c.name.clone(),
+        kind: c.kind.clone(),
+        provider: c.provider.clone(),
+        provider_instance: c.provider_instance.clone(),
+        native_id: c.id.clone(),
+        runs_on: c.runs_on.clone(),
+        endpoints: c.endpoints.clone(),
+        routes: c.routes.clone(),
+        image: c.image.clone(),
+        labels: c.labels.clone(),
+        service_role,
+        service,
+        service_identity: c.service_identity.clone(),
+        state: c.state.clone(),
+        controllers: vec![Controller {
             provider: c.provider.clone(),
             provider_instance: c.provider_instance.clone(),
             native_id: c.id.clone(),
-            runs_on: c.runs_on.clone(),
-            endpoints: c.endpoints.clone(),
-            routes: c.routes.clone(),
-            image: c.image.clone(),
-            labels: c.labels.clone(),
-            service_role,
-            service,
-            service_identity: c.service_identity.clone(),
-            state: c.state.clone(),
-            controllers: vec![Controller {
-                provider: c.provider.clone(),
-                provider_instance: c.provider_instance.clone(),
-                native_id: c.id.clone(),
-            }],
-            children: Vec::new(),
-        };
-        out.entry(parent).or_default().push(node);
-    }
-    // Consolidate control pathways: the same logical container can be reported
-    // by more than one provider on the same host (docker's socket AND unraid's
-    // GraphQL; docker AND dockge). Collapse container-kind nodes that share a
-    // normalized name under one parent into a single node whose `controllers`
-    // enumerate every pathway. This also sorts each parent's children.
-    for v in out.values_mut() {
-        consolidate_controllers(v);
-    }
-    // Group containers that carry a `service_identity` under a synthesized
-    // `stack` node — the compose stack they belong to. Docker and dockge claims
-    // sharing a service_identity dedup onto the SAME stack node (the container
-    // consolidation above already merged their control pathways, so a single
-    // container node now carries both controllers before it is nested). Runs
-    // after container consolidation so a stack nests the ALREADY-collapsed
-    // container, never two provider-specific copies.
-    for v in out.values_mut() {
-        group_stacks(v);
-    }
-    out
+        }],
+        children: Vec::new(),
+    };
+    (parent, node)
 }
 
 fn group_stacks(nodes: &mut Vec<ClaimNode>) {
@@ -682,7 +676,7 @@ fn group_stacks(nodes: &mut Vec<ClaimNode>) {
             native_id: sid.clone(),
             runs_on,
             endpoints: Vec::new(),
-            routes: Default::default(),
+            routes: contract::topology::Routes::default(),
             image: None,
             labels: BTreeMap::new(),
             service_role: None,
@@ -779,7 +773,9 @@ fn consolidate_controllers(nodes: &mut Vec<ClaimNode>) {
             (a.provider.as_str(), a.provider_instance.as_str())
                 .cmp(&(b.provider.as_str(), b.provider_instance.as_str()))
         });
-        let mut rep = group[0].clone();
+        let Some(mut rep) = group.first().cloned() else {
+            continue;
+        };
         let mut controllers: Vec<Controller> = Vec::new();
         for m in &group {
             for c in &m.controllers {
@@ -841,8 +837,7 @@ fn build_node(
     visited.insert(inst.peer_id.clone());
     let kids = children_of
         .get(&inst.peer_id)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .map_or_else(<&[MeshInstance]>::default, Vec::as_slice);
     let mut children: Vec<InventoryNode> = Vec::new();
     for k in kids {
         if !visited.contains(&k.peer_id) {
@@ -883,7 +878,7 @@ fn claim_to_node(c: &ClaimNode) -> InventoryNode {
 /// (None) trails. When no clusters are configured, returns a single
 /// ungrouped bucket holding every root.
 fn bucket_roots(
-    roots: Vec<MeshInstance>,
+    roots: &[MeshInstance],
     children_of: &HashMap<String, Vec<MeshInstance>>,
     claim_children: &HashMap<String, Vec<ClaimNode>>,
     cluster_by_peer: &BTreeMap<String, String>,
@@ -910,7 +905,7 @@ fn bucket_roots(
 
     let mut buckets: HashMap<Option<String>, Vec<InventoryNode>> = HashMap::new();
     let mut seen_keys: Vec<Option<String>> = Vec::new();
-    for root in &roots {
+    for root in roots {
         let cname = cluster_by_peer.get(&root.peer_id).cloned();
         if !buckets.contains_key(&cname) {
             seen_keys.push(cname.clone());
@@ -1056,31 +1051,32 @@ mod tests {
     }
 
     /// Push a fully-specified claim (no MAC → never matches a peer) onto a peer.
-    fn with_claim(
-        mut i: MeshInstance,
-        kind: &str,
-        native_id: &str,
-        name: &str,
-        provider: &str,
-        instance: &str,
-        runs_on: Option<&str>,
-    ) -> MeshInstance {
+    struct ClaimSpec<'a> {
+        kind: &'a str,
+        native_id: &'a str,
+        name: &'a str,
+        provider: &'a str,
+        instance: &'a str,
+        runs_on: Option<&'a str>,
+    }
+
+    fn with_claim(mut i: MeshInstance, spec: &ClaimSpec<'_>) -> MeshInstance {
         let sys = i.system.as_mut().unwrap();
         sys.claims.get_or_insert_default().push(TopologyClaim {
-            kind: kind.into(),
-            id: native_id.into(),
-            name: name.into(),
+            kind: spec.kind.into(),
+            id: spec.native_id.into(),
+            name: spec.name.into(),
             macs: vec![],
-            provider: provider.into(),
-            provider_instance: instance.into(),
-            runs_on: runs_on.map(ToString::to_string),
+            provider: spec.provider.into(),
+            provider_instance: spec.instance.into(),
+            runs_on: spec.runs_on.map(str::to_owned),
             ..Default::default()
         });
         i
     }
 
     fn bucket_empty(
-        roots: Vec<MeshInstance>,
+        roots: &[MeshInstance],
         children_of: &HashMap<String, Vec<MeshInstance>>,
         claim_children: &HashMap<String, Vec<ClaimNode>>,
     ) -> Vec<InventoryCluster> {
@@ -1097,7 +1093,7 @@ mod tests {
     fn single_root_no_children_emits_one_node() {
         let only = inst("only", "local", "only");
         let (roots, kids, claims) = build_forest(&[only], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out.len(), 1);
         assert!(out[0].name.is_none());
         assert_eq!(out[0].roots.len(), 1);
@@ -1112,7 +1108,7 @@ mod tests {
         let kid_b = with_iface_mac(inst("kb", "system", "beta"), "aa:bb:cc:dd:ee:01");
         let kid_a = with_iface_mac(inst("ka", "system", "alpha"), "aa:bb:cc:dd:ee:02");
         let (roots, kids, claims) = build_forest(&[host, kid_b, kid_a], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].roots.len(), 1);
         let root = &out[0].roots[0];
@@ -1128,7 +1124,7 @@ mod tests {
         let local = inst("z", "local", "zulu");
         let m = inst("m", "system", "mike");
         let (roots, kids, claims) = build_forest(&[a, local, m], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 3);
         assert_eq!(out[0].roots[0].id(), "z");
         assert_eq!(out[0].roots[1].id(), "a");
@@ -1140,7 +1136,7 @@ mod tests {
         let host = with_claim_mac(inst("host", "system", "host"), "aa:bb:cc:dd:ee:01");
         let guest = with_iface_mac(inst("guest", "system", "guest"), "AA:BB:CC:DD:EE:01");
         let (roots, kids, claims) = build_forest(&[host, guest], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 1);
         assert_eq!(out[0].roots[0].id(), "host");
         assert_eq!(out[0].roots[0].children.len(), 1);
@@ -1156,7 +1152,7 @@ mod tests {
         let mut guest = with_iface_mac(inst("guest", "system", "guest"), "aa:bb:cc:dd:ee:01");
         guest.system.as_mut().unwrap().parent_peer_id = Some("host_b".into());
         let (roots, kids, claims) = build_forest(&[host_a, host_b, guest], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         // Two roots: host_a and host_b. guest nests under host_b.
         let root_b = out[0].roots.iter().find(|n| n.id() == "host_b").unwrap();
         assert_eq!(root_b.children.len(), 1);
@@ -1170,7 +1166,7 @@ mod tests {
         let mut orphan = inst("orphan", "system", "orphan");
         orphan.system.as_mut().unwrap().parent_peer_id = Some("ghost".into());
         let (roots, kids, claims) = build_forest(&[orphan], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 1);
         assert_eq!(out[0].roots[0].id(), "orphan");
     }
@@ -1180,15 +1176,17 @@ mod tests {
         // A host reports a guest that does not run orca → synthetic leaf node.
         let host = with_claim(
             inst("host", "local", "host"),
-            "lxc",
-            "113",
-            "jellyfin",
-            "proxmox",
-            "local",
-            None,
+            &ClaimSpec {
+                kind: "lxc",
+                native_id: "113",
+                name: "jellyfin",
+                provider: "proxmox",
+                instance: "local",
+                runs_on: None,
+            },
         );
         let (roots, kids, claims) = build_forest(&[host], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         let root = &out[0].roots[0];
         assert_eq!(root.id(), "host");
         assert_eq!(root.children.len(), 1);
@@ -1287,7 +1285,7 @@ mod tests {
         );
         let regs = vec![reg("sonarr", "node-12", 8989)];
         let (roots, kids, claims) = build_forest(&[host], &regs);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         let child = &out[0].roots[0].children[0];
         let c = child.claim().expect("claim node");
         assert_eq!(c.service_role.as_deref(), Some("sonarr"));
@@ -1305,7 +1303,7 @@ mod tests {
         );
         let regs = vec![reg("sonarr", "node-12", 9999)];
         let (roots, kids, claims) = build_forest(&[host], &regs);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         let c = out[0].roots[0].children[0].claim().unwrap();
         assert!(c.service.is_none());
         assert!(c.service_role.is_none());
@@ -1333,7 +1331,7 @@ mod tests {
         assert_eq!(parent_of.get(claim_id).map(String::as_str), Some("host"));
         // Host has the claim as a descendant; host itself has no parent (root).
         assert!(!parent_of.contains_key("host"));
-        let host_node = by_id.get("host").unwrap();
+        let host_node = &by_id["host"];
         assert_eq!(host_node.children.len(), 1);
         assert_eq!(host_node.children[0].id(), claim_id);
     }
@@ -1345,7 +1343,7 @@ mod tests {
         let host = with_claim_mac(inst("host", "local", "host"), "aa:bb:cc:dd:ee:01");
         let guest = with_iface_mac(inst("guest", "system", "guest"), "AA:BB:CC:DD:EE:01");
         let (roots, kids, claims) = build_forest(&[host, guest], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         let root = &out[0].roots[0];
         assert_eq!(root.children.len(), 1);
         assert_eq!(root.children[0].id(), "guest");
@@ -1358,16 +1356,18 @@ mod tests {
         // runs_on pins it to the peer whose hostname matches.
         let a = with_claim(
             inst("a", "local", "alpha"),
-            "vm",
-            "200",
-            "web",
-            "proxmox",
-            "local",
-            Some("beta"),
+            &ClaimSpec {
+                kind: "vm",
+                native_id: "200",
+                name: "web",
+                provider: "proxmox",
+                instance: "local",
+                runs_on: Some("beta"),
+            },
         );
         let b = inst("b", "system", "beta");
         let (roots, kids, claims) = build_forest(&[a, b], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         let root_a = out[0].roots.iter().find(|n| n.id() == "a").unwrap();
         let root_b = out[0].roots.iter().find(|n| n.id() == "b").unwrap();
         // parented to beta (b) via runs_on, not to the reporting peer alpha (a).
@@ -1384,19 +1384,21 @@ mod tests {
         let mk = |peer: &str, host: &str| {
             with_claim(
                 inst(peer, "system", host),
-                "lxc",
-                "110",
-                "plex",
-                "proxmox",
-                "local",
-                None,
+                &ClaimSpec {
+                    kind: "lxc",
+                    native_id: "110",
+                    name: "plex",
+                    provider: "proxmox",
+                    instance: "local",
+                    runs_on: None,
+                },
             )
         };
         let (roots, kids, claims) = build_forest(
             &[mk("p3", "gamma"), mk("p1", "alpha"), mk("p2", "beta")],
             &[],
         );
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         let total_claims: usize = out[0]
             .roots
             .iter()
@@ -1439,7 +1441,7 @@ mod tests {
             name: name.into(),
             provider: provider.into(),
             provider_instance: instance.into(),
-            service_identity: service_identity.map(ToString::to_string),
+            service_identity: service_identity.map(str::to_owned),
             ..Default::default()
         });
         i
@@ -1572,21 +1574,25 @@ mod tests {
         // pathways, so a caller can see it is controllable over "both".
         let host = with_claim(
             inst("host", "local", "host"),
-            "container",
-            "abc123",
-            "Sonarr",
-            "docker",
-            "local",
-            None,
+            &ClaimSpec {
+                kind: "container",
+                native_id: "abc123",
+                name: "Sonarr",
+                provider: "docker",
+                instance: "local",
+                runs_on: None,
+            },
         );
         let host = with_claim(
             host,
-            "container",
-            "def456",
-            "/sonarr",
-            "unraid",
-            "tower",
-            None,
+            &ClaimSpec {
+                kind: "container",
+                native_id: "def456",
+                name: "/sonarr",
+                provider: "unraid",
+                instance: "tower",
+                runs_on: None,
+            },
         );
         let claims = synthesize_claim_nodes(std::slice::from_ref(&host), &[]);
         let nodes = claims.get("host").expect("claims under host");
@@ -1612,21 +1618,25 @@ mod tests {
         // BOTH control pathways, with run-state resolved to `running`.
         let host = with_claim(
             inst("node-14", "local", "node-14"),
-            "lxc",
-            "101",
-            "adguard",
-            "proxmox",
-            "local",
-            Some("node-14"),
+            &ClaimSpec {
+                kind: "lxc",
+                native_id: "101",
+                name: "adguard",
+                provider: "proxmox",
+                instance: "local",
+                runs_on: Some("node-14"),
+            },
         );
         let host = with_claim(
             host,
-            "lxc",
-            "101",
-            "adguard",
-            "proxmox",
-            "cluster-11",
-            Some("node-14"),
+            &ClaimSpec {
+                kind: "lxc",
+                native_id: "101",
+                name: "adguard",
+                provider: "proxmox",
+                instance: "cluster-11",
+                runs_on: Some("node-14"),
+            },
         );
         let host = with_claim_state(host, "running");
         let claims = synthesize_claim_nodes(std::slice::from_ref(&host), &[]);
@@ -1651,21 +1661,25 @@ mod tests {
         // Different vmids are different guests — must NOT merge.
         let host = with_claim(
             inst("node-14", "local", "node-14"),
-            "lxc",
-            "101",
-            "adguard",
-            "proxmox",
-            "cluster-11",
-            Some("node-14"),
+            &ClaimSpec {
+                kind: "lxc",
+                native_id: "101",
+                name: "adguard",
+                provider: "proxmox",
+                instance: "cluster-11",
+                runs_on: Some("node-14"),
+            },
         );
         let host = with_claim(
             host,
-            "vm",
-            "105",
-            "haos",
-            "proxmox",
-            "cluster-11",
-            Some("node-14"),
+            &ClaimSpec {
+                kind: "vm",
+                native_id: "105",
+                name: "haos",
+                provider: "proxmox",
+                instance: "cluster-11",
+                runs_on: Some("node-14"),
+            },
         );
         let claims = synthesize_claim_nodes(std::slice::from_ref(&host), &[]);
         assert_eq!(claims.get("node-14").expect("claims").len(), 2);
@@ -1675,14 +1689,26 @@ mod tests {
     fn distinct_containers_keep_separate_single_pathways() {
         let host = with_claim(
             inst("host", "local", "host"),
-            "container",
-            "a",
-            "sonarr",
-            "docker",
-            "local",
-            None,
+            &ClaimSpec {
+                kind: "container",
+                native_id: "a",
+                name: "sonarr",
+                provider: "docker",
+                instance: "local",
+                runs_on: None,
+            },
         );
-        let host = with_claim(host, "container", "b", "radarr", "docker", "local", None);
+        let host = with_claim(
+            host,
+            &ClaimSpec {
+                kind: "container",
+                native_id: "b",
+                name: "radarr",
+                provider: "docker",
+                instance: "local",
+                runs_on: None,
+            },
+        );
         let claims = synthesize_claim_nodes(std::slice::from_ref(&host), &[]);
         let nodes = claims.get("host").expect("claims under host");
         assert_eq!(nodes.len(), 2);
@@ -1701,12 +1727,14 @@ mod tests {
         };
         let host = with_claim(
             inst("host", "local", "host"),
-            "container",
-            "abc123",
-            "nginx",
-            "docker",
-            "local",
-            None,
+            &ClaimSpec {
+                kind: "container",
+                native_id: "abc123",
+                name: "nginx",
+                provider: "docker",
+                instance: "local",
+                runs_on: None,
+            },
         );
         let host = with_claim_routes(host, contract::topology::Routes::from(vec![route.clone()]));
 
@@ -1718,7 +1746,7 @@ mod tests {
 
         // Surface: the materialized forest node carries the route too.
         let (roots, kids, claims) = build_forest(&[host], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         let snode = out[0].roots[0]
             .children
             .iter()
@@ -1751,7 +1779,7 @@ mod tests {
         let (roots, kids, claims) = build_forest(&insts, &[]);
         let mut cbp = BTreeMap::new();
         augment_clusters_from_system(&insts, &mut cbp);
-        let out = bucket_roots(roots, &kids, &claims, &cbp, &HashMap::new());
+        let out = bucket_roots(&roots, &kids, &claims, &cbp, &HashMap::new());
         let ygg = out
             .iter()
             .find(|c| c.name.as_deref() == Some("ygg"))
@@ -1776,7 +1804,7 @@ mod tests {
     #[test]
     fn empty_input_emits_empty_bucket() {
         let (roots, kids, claims) = build_forest(&[], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out.len(), 1);
         assert!(out[0].name.is_none());
         assert!(out[0].roots.is_empty());
@@ -1795,7 +1823,7 @@ mod tests {
             "BC:24:11:F8:0F:AC",
         );
         let (roots, kids, claims) = build_forest(&[node_13, nas_12], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         let node_13_root = out[0].roots.iter().find(|n| n.id() == "node-13").unwrap();
         assert_eq!(
             node_13_root.children.len(),
@@ -1816,7 +1844,7 @@ mod tests {
         let mut node_11 = with_iface_mac(inst("node-11", "system", "node-11"), "aa:bb:cc:dd:ee:02");
         node_11.system.as_mut().unwrap().virtualization = Some("kvm".into());
         let (roots, kids, claims) = build_forest(&[node_13, node_11], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         let node_13_root = out[0].roots.iter().find(|n| n.id() == "node-13").unwrap();
         assert_eq!(node_13_root.children.len(), 1, "the vm nests");
         assert_eq!(node_13_root.children[0].id(), "node-11");
@@ -1829,7 +1857,7 @@ mod tests {
         let secure = inst("019e7105-abc", "system", "node-13");
         let bare = inst("019e7105-abc", "system", "node-13");
         let (roots, kids, claims) = build_forest(&[secure, bare], &[]);
-        let out = bucket_empty(roots, &kids, &claims);
+        let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 1, "secure/insecure twins collapse");
         assert_eq!(
             out[0].roots[0].id(),
@@ -1866,7 +1894,7 @@ mod tests {
             },
         );
         let (roots, kids, claims) = build_forest(&[a, b, c], &[]);
-        let out = bucket_roots(roots, &kids, &claims, &cluster_by_peer, &summaries);
+        let out = bucket_roots(&roots, &kids, &claims, &cluster_by_peer, &summaries);
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].name.as_deref(), Some("alpha"));
         assert_eq!(out[0].roots.len(), 1);

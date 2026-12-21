@@ -42,13 +42,11 @@ const ALLOWED_MISSING: &[(&str, &str)] = &[
     ),
 ];
 
-fn repo_root() -> PathBuf {
-    // <root>/projects/inventory-tests -> <root>
+fn repo_root() -> Option<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("workspace root above projects/inventory-tests")
-        .to_path_buf()
+        .map(Path::to_path_buf)
 }
 
 /// Collect `.rs` and `.md` files, skipping build output and vendored trees.
@@ -125,7 +123,7 @@ fn referenced_paths(text: &str) -> BTreeSet<String> {
 
 #[test]
 fn every_repo_path_named_in_a_comment_exists() {
-    let root = repo_root();
+    let root = repo_root().unwrap();
     let allowed: BTreeSet<&str> = ALLOWED_MISSING.iter().map(|(p, _)| *p).collect();
 
     let mut dangling: Vec<String> = Vec::new();
@@ -163,7 +161,7 @@ fn the_allowlist_itself_stays_honest() {
     // An allowlisted path that has since been CREATED is no longer an
     // exception, and leaving it listed would silently exempt a real path from
     // the check forever.
-    let root = repo_root();
+    let root = repo_root().unwrap();
     let now_exists: Vec<&str> = ALLOWED_MISSING
         .iter()
         .map(|(p, _)| *p)

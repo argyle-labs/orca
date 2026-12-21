@@ -1,12 +1,3 @@
-// Embedded repo documentation — compiled into the binary from docs/ at build time.
-// Separate from ~/.orca/memory (per-user notes); these are project-level WHY docs
-// embedded into the binary at build time.
-// Accessible via root="docs" in all tree/read/search endpoints and MCP tools.
-// HashMap/Value used for doc metadata blobs; protocol-level passthrough.
-#![allow(clippy::disallowed_types)]
-
-use serde_json::{Value, json};
-
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../docs"]
 struct OrcaDocs;
@@ -65,8 +56,8 @@ fn doc_title(path: &str) -> String {
             let content = String::from_utf8_lossy(&f.data);
             content
                 .lines()
-                .find(|l| l.starts_with("# "))
-                .map(|l| l[2..].trim().to_owned())
+                .find_map(|l| l.strip_prefix("# "))
+                .map(|title| title.trim().to_owned())
         })
         .unwrap_or_else(|| {
             let stem = path
@@ -79,50 +70,10 @@ fn doc_title(path: &str) -> String {
 }
 
 #[must_use]
-pub fn tree() -> Value {
-    use std::collections::BTreeMap;
-
-    let mut top_files: Vec<Value> = Vec::new();
-    let mut dirs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-
-    for path in list() {
-        match path.splitn(2, '/').collect::<Vec<_>>().as_slice() {
-            [dir, _] if path.contains('/') => {
-                let dir = dir.to_string();
-                dirs.entry(dir).or_default().push(json!({
-                    "name": doc_title(&path),
-                    "path": path,
-                    "type": "file"
-                }));
-            }
-            _ => {
-                top_files.push(json!({
-                    "name": doc_title(&path),
-                    "path": path,
-                    "type": "file"
-                }));
-            }
-        }
-    }
-
-    let mut nodes = top_files;
-    for (dir_name, children) in dirs {
-        nodes.push(json!({
-            "name": dir_name,
-            "path": dir_name,
-            "type": "dir",
-            "children": children
-        }));
-    }
-    json!(nodes)
-}
-
-#[must_use]
 pub fn file_count() -> usize {
     list().len()
 }
 
-/// Typed mirror of [`tree`] returning `crate::tree::TreeNode` directly.
 #[must_use]
 pub fn tree_typed() -> Vec<crate::tree::TreeNode> {
     use crate::tree::{NodeType, TreeNode};
@@ -272,21 +223,20 @@ mod tests {
     // ── tree ──────────────────────────────────────────────────────────────────
 
     #[test]
-    fn tree_returns_array() {
-        let t = tree();
-        assert!(t.is_array(), "tree() should return a JSON array");
-        let arr = t.as_array().unwrap();
-        assert!(!arr.is_empty(), "tree array should not be empty");
+    fn tree_is_nonempty() {
+        assert!(!tree_typed().is_empty(), "tree should not be empty");
     }
 
     #[test]
-    fn tree_nodes_have_required_fields() {
-        let t = tree();
-        for node in t.as_array().unwrap() {
-            assert!(node["name"].is_string(), "node missing name: {node}");
-            assert!(node["type"].is_string(), "node missing type: {node}");
-            let ty = node["type"].as_str().unwrap();
-            assert!(ty == "file" || ty == "dir", "unknown type: {ty}");
+    fn tree_nodes_have_names_and_only_dirs_have_children() {
+        for node in tree_typed() {
+            assert!(!node.name.is_empty(), "node missing name: {}", node.path);
+            assert_eq!(
+                node.children.is_some(),
+                node.node_type == crate::tree::NodeType::Dir,
+                "{}",
+                node.path
+            );
         }
     }
 }

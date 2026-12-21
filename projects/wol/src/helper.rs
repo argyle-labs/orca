@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 
 use crate::{Ethernet, MAX_MACS, Mac, format_mac, parse_mac};
 
-/// Most bytes `persist` reads from stdin: eight MACs with separators fit easily.
 pub const MAX_STDIN: usize = 512;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -125,7 +124,7 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
         })
         .and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = written {
-        _ = std::fs::remove_file(&tmp);
+        drop(std::fs::remove_file(&tmp));
         return Err(e).with_context(|| format!("write {}", path.display()));
     }
     std::fs::File::open(dir)
@@ -232,12 +231,12 @@ mod tests {
 
     #[test]
     fn the_link_file_is_replaced_whole() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("50-orca-wol.link");
         std::fs::write(&path, "old").unwrap();
         write_atomic(&path, b"new").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o644);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

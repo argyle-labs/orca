@@ -57,7 +57,7 @@ pub struct GetAgentOutput {
     verb = "list",
     description = "List all available orca agents with their names and descriptions."
 )]
-async fn list_agents(
+pub fn list_agents(
     args: ListAgentsArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ListAgentsOutput> {
@@ -92,7 +92,7 @@ async fn list_agents(
     verb = "detail",
     description = "Return the full system prompt for a named orca agent."
 )]
-async fn get_agent(args: GetAgentArgs, ctx: &contract::ToolCtx) -> anyhow::Result<GetAgentOutput> {
+fn get_agent(args: GetAgentArgs, ctx: &contract::ToolCtx) -> anyhow::Result<GetAgentOutput> {
     // Prefer the composed roster (embedded + external repos + plugin-supplied),
     // matching `agent.list`. Fall back to the profile-aware on-disk search for
     // agents that only exist as files. `body` carries frontmatter; strip it to

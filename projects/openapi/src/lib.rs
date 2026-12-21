@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_types)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "OpenAPI documents are arbitrary upstream JSON trees walked and rewritten in place"
+)]
 
 use anyhow::{Context, Result};
 use oas3::Spec;

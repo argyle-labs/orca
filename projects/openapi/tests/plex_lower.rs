@@ -26,9 +26,10 @@ fn load_fixture() -> anyhow::Result<String> {
 fn plex_31_spec_lowers_and_deserializes_into_openapiv3() -> anyhow::Result<()> {
     let raw = load_fixture()?;
 
-    // The spec is YAML; lowering operates on the parsed value regardless of
-    // the source format.
-    #[allow(clippy::disallowed_types)]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "an upstream OpenAPI document is free-form JSON"
+    )]
     let mut value: serde_json::value::Value =
         utils::yaml::from_str(&raw).expect("parse plex spec YAML");
 
@@ -46,7 +47,8 @@ fn plex_31_spec_lowers_and_deserializes_into_openapiv3() -> anyhow::Result<()> {
     assert_eq!(spec.openapi, "3.0.3");
 
     // And it survives the existing normalize pass without panicking.
-    _ = openapi::normalize::for_progenitor(&mut spec);
+    let normalized = openapi::normalize::for_progenitor(&mut spec);
+    drop(normalized);
 
     // The lowering should have done real work on a spec this size.
     let total = report.nullable_type_arrays.len()

@@ -45,10 +45,17 @@ impl MemberEndpoint {
     }
 }
 
-/// An open member endpoint; the member stays awake while this lives.
 pub struct MemberLease {
     pub base_url: String,
     pub hold: Box<dyn Send + Sync>,
+}
+
+impl std::fmt::Debug for MemberLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemberLease")
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
 }
 
 pub trait MemberOpener: Send + Sync {
@@ -58,7 +65,7 @@ pub trait MemberOpener: Send + Sync {
 static OPENER: OnceLock<Arc<dyn MemberOpener>> = OnceLock::new();
 
 pub fn set_member_opener(opener: Arc<dyn MemberOpener>) {
-    _ = OPENER.set(opener);
+    drop(OPENER.set(opener));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +79,16 @@ pub struct MemberBackend {
     model: String,
     wire: Wire,
     opener: Option<Arc<dyn MemberOpener>>,
+}
+
+impl std::fmt::Debug for MemberBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemberBackend")
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("wire", &self.wire)
+            .finish_non_exhaustive()
+    }
 }
 
 impl MemberBackend {

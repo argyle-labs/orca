@@ -1,7 +1,10 @@
 // Hosts the integration tests in `tests/` that link every #[orca_tool] bucket
 // and walk the inventory, plus the schema predicates they share.
 
-#![allow(clippy::disallowed_types)] // inspects the registry's dynamic JSON schemas
+#![expect(
+    clippy::disallowed_types,
+    reason = "inspects the registry's dynamic JSON schemas"
+)]
 
 use serde_json::Value;
 

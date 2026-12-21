@@ -1,4 +1,7 @@
-include!(concat!(env!("OUT_DIR"), "/embedded_commands.rs"));
+#[must_use]
+pub const fn embedded_command_names() -> &'static [&'static str] {
+    &[]
+}
 
 /// List embedded slash commands as `/name` strings.
 #[must_use]

@@ -2,6 +2,7 @@ use openapiv3::{
     MediaType, OpenAPI, Operation, Parameter, QueryStyle, ReferenceOr, Schema, SchemaData,
     SchemaKind, StatusCode, StringFormat, StringType, Type, VariantOrUnknownOrEmpty,
 };
+use std::io::Write;
 
 #[derive(Debug, Default, Clone)]
 pub struct NormalizeReport {
@@ -40,39 +41,48 @@ pub struct NormalizeReport {
 }
 
 impl NormalizeReport {
-    /// Emit `cargo:warning=` lines so each item appears in the build log.
-    /// Intended for use from a consumer's build.rs.
-    pub fn emit_cargo_warnings(&self, crate_name: &str) {
+    pub fn emit_cargo_warnings(
+        &self,
+        crate_name: &str,
+        out: &mut impl Write,
+    ) -> std::io::Result<()> {
         for op in &self.rewrote_multipart {
-            println!(
+            writeln!(
+                out,
                 "cargo:warning={crate_name}: rewrote multipart op {op} -> application/octet-stream (caller assembles body)"
-            );
+            )?;
         }
         for (op, kept, dropped) in &self.collapsed_requests {
-            println!(
+            writeln!(
+                out,
                 "cargo:warning={crate_name}: collapsed request {op} kept={kept} dropped={dropped:?}"
-            );
+            )?;
         }
         for (op, kept, dropped) in &self.collapsed_responses {
-            println!(
+            writeln!(
+                out,
                 "cargo:warning={crate_name}: collapsed response {op} kept={kept} dropped={dropped:?}"
-            );
+            )?;
         }
         for (op, statuses, variants) in &self.merged_success_responses {
-            println!(
+            writeln!(
+                out,
                 "cargo:warning={crate_name}: merged success responses {op} statuses={statuses:?} into oneOf with {variants} variant(s)"
-            );
+            )?;
         }
         for (op, statuses, variants) in &self.merged_error_responses {
-            println!(
+            writeln!(
+                out,
                 "cargo:warning={crate_name}: merged error responses {op} statuses={statuses:?} into oneOf with {variants} variant(s)"
-            );
+            )?;
         }
         for (op, name) in &self.rewrote_deepobject_params {
-            println!(
+            writeln!(
+                out,
                 "cargo:warning={crate_name}: rewrote query param {name} on {op} style deepObject -> form (progenitor only codegens form)"
-            );
+            )?;
         }
+        Ok(())
     }
 }
 
@@ -501,7 +511,7 @@ mod tests {
         serde_json::from_value(json).expect("valid openapi fixture")
     }
 
-    fn base(paths: serde_json::Value) -> serde_json::Value {
+    fn base(paths: &serde_json::Value) -> serde_json::Value {
         serde_json::json!({
             "openapi": "3.0.0",
             "info": { "title": "t", "version": "0" },
@@ -518,7 +528,7 @@ mod tests {
 
     #[test]
     fn synthesize_assigns_ids_and_skips_existing() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": { "get": { "responses": { "200": { "description": "ok" } } } },
             "/b": {
                 "post": {
@@ -545,7 +555,7 @@ mod tests {
 
     #[test]
     fn for_each_op_mut_iterates_all_methods() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/p": {
                 "get":     { "responses": { "200": { "description": "ok" } } },
                 "put":     { "responses": { "200": { "description": "ok" } } },
@@ -576,7 +586,7 @@ mod tests {
 
     #[test]
     fn rewrite_multipart_collapses_to_octet_stream() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/login": {
                 "post": {
                     "requestBody": {
@@ -619,7 +629,7 @@ mod tests {
 
     #[test]
     fn collapse_response_keeps_application_json_silently_when_others_are_equivalent() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "get": {
                     "responses": {
@@ -661,7 +671,7 @@ mod tests {
 
     #[test]
     fn collapse_response_surfaces_non_json_drops_and_handles_default() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "get": {
                     "responses": {
@@ -697,7 +707,7 @@ mod tests {
 
     #[test]
     fn collapse_response_when_no_application_json_falls_back_to_any_json_key() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "get": {
                     "responses": {
@@ -735,7 +745,7 @@ mod tests {
 
     #[test]
     fn collapse_response_with_no_json_at_all_is_noop() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "get": {
                     "responses": {
@@ -772,7 +782,7 @@ mod tests {
 
     #[test]
     fn collapse_request_media_types_drops_xml_keeps_json() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "post": {
                     "requestBody": {
@@ -802,7 +812,7 @@ mod tests {
 
     #[test]
     fn merge_success_unifies_divergent_2xx_into_oneof() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "post": {
                     "responses": {
@@ -850,7 +860,7 @@ mod tests {
 
     #[test]
     fn merge_success_adds_null_variant_for_empty_body() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "post": {
                     "responses": {
@@ -873,7 +883,7 @@ mod tests {
 
     #[test]
     fn merge_success_uses_default_response_as_part_of_bucket() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "get": {
                     "responses": {
@@ -902,7 +912,7 @@ mod tests {
 
     #[test]
     fn merge_success_single_status_is_noop() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "get": {
                     "responses": {
@@ -921,7 +931,7 @@ mod tests {
 
     #[test]
     fn merge_success_identical_schemas_emits_no_oneof() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "get": {
                     "responses": {
@@ -945,7 +955,7 @@ mod tests {
 
     #[test]
     fn merge_error_unifies_4xx_5xx() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/a": {
                 "get": {
                     "responses": {
@@ -1010,7 +1020,7 @@ mod tests {
 
     #[test]
     fn for_progenitor_runs_every_pass_and_is_idempotent() {
-        let mut s = spec(base(serde_json::json!({
+        let mut s = spec(base(&serde_json::json!({
             "/login": {
                 "post": {
                     "requestBody": {
@@ -1053,8 +1063,6 @@ mod tests {
 
     #[test]
     fn emit_cargo_warnings_prints_all_buckets() {
-        // Just exercise the println path — assert it doesn't panic and
-        // covers every loop body.
         let r = NormalizeReport {
             synthesized_ids: vec![("get".into(), "/a".into(), "get_a".into())],
             rewrote_multipart: vec!["POST /login".into()],
@@ -1072,7 +1080,9 @@ mod tests {
             merged_error_responses: vec![("GET /a".into(), vec!["404".into(), "500".into()], 2)],
             rewrote_deepobject_params: vec![("post /a".into(), "prefs".into())],
         };
-        r.emit_cargo_warnings("test-crate");
+        let mut out = Vec::new();
+        r.emit_cargo_warnings("test-crate", &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 6);
     }
 
     #[test]

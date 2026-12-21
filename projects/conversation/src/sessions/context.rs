@@ -25,21 +25,20 @@ impl ProjectContext {
         }
 
         // Fuzzy: find any dir that contains the name as a substring
-        if let Ok(entries) = std::fs::read_dir(memory_root) {
-            for entry in entries.flatten() {
-                let dir_name = entry.file_name();
-                let dir_name = dir_name.to_string_lossy();
-                if dir_name.contains(name) {
-                    let memory_file = entry.path().join("MEMORY.md");
-                    if memory_file.exists() {
-                        let content = std::fs::read_to_string(&memory_file)?;
-                        return Ok(Self {
-                            project: Some(dir_name.to_string()),
-                            memory_content: Some(content),
-                        });
-                    }
-                }
-            }
+        let fuzzy = std::fs::read_dir(memory_root)
+            .into_iter()
+            .flat_map(|entries| entries.flatten())
+            .find_map(|entry| {
+                let dir_name = entry.file_name().to_string_lossy().into_owned();
+                let memory_file = entry.path().join("MEMORY.md");
+                (dir_name.contains(name) && memory_file.exists()).then_some((dir_name, memory_file))
+            });
+        if let Some((dir_name, memory_file)) = fuzzy {
+            let content = std::fs::read_to_string(&memory_file)?;
+            return Ok(Self {
+                project: Some(dir_name),
+                memory_content: Some(content),
+            });
         }
 
         // No match — return empty context (general session)
@@ -63,7 +62,7 @@ impl ProjectContext {
     pub fn build_system_prompt_for_backend(&self, config: &Config, full_persona: bool) -> String {
         let base = if full_persona {
             agents::resolve::load_agent_prompt("wolf", config).unwrap_or_else(|| {
-                eprintln!("warning: wolf.md not found — using minimal fallback prompt");
+                tracing::warn!("wolf.md not found — using minimal fallback prompt");
                 "You are an AI assistant. Be precise, efficient, and honest.".to_owned()
             })
         } else {

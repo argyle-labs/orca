@@ -18,7 +18,7 @@ pub fn history_file() -> Option<std::path::PathBuf> {
 
 #[must_use]
 pub fn check_git_changes(dir: &str) -> Option<usize> {
-    let output = std::process::Command::new("git")
+    let output = utils::command::new("git")
         .args(["-C", dir, "status", "--short"])
         .output()
         .ok()?;
@@ -40,9 +40,7 @@ pub fn agent_emoji(name: &str, config: &contract::config::Config) -> String {
 #[must_use]
 pub fn find_other_orca_pids() -> Vec<u32> {
     let my_pid = std::process::id();
-    let output = std::process::Command::new("pgrep")
-        .args(["-x", "orca"])
-        .output();
+    let output = utils::command::new("pgrep").args(["-x", "orca"]).output();
     match output {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
             .lines()

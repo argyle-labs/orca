@@ -1,9 +1,12 @@
-#![allow(clippy::disallowed_types)] // dispatch takes and returns untyped JSON
+#![expect(
+    clippy::disallowed_types,
+    reason = "dispatch takes and returns untyped JSON"
+)]
 use auth as _;
 use contract::CallerIdentity;
 
-fn ctx(user_id: &str, role: &str) -> contract::ToolCtx {
-    let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
+fn ctx(user_id: &str, role: &str) -> anyhow::Result<contract::ToolCtx> {
+    let cfg = std::sync::Arc::new(contract::config::Config::load()?);
     let mut ctx = contract::ToolCtx::new(cfg);
     ctx.set_caller(Some(CallerIdentity {
         user_id: user_id.into(),
@@ -11,7 +14,7 @@ fn ctx(user_id: &str, role: &str) -> contract::ToolCtx {
         role: role.into(),
         can_mutate: false,
     }));
-    ctx
+    Ok(ctx)
 }
 
 fn verbs() -> [(&'static str, serde_json::Value); 3] {
@@ -28,7 +31,7 @@ fn verbs() -> [(&'static str, serde_json::Value); 3] {
     ]
 }
 
-fn assert_refused(err: anyhow::Error, tool: &str) {
+fn assert_refused(err: &anyhow::Error, tool: &str) {
     let text = err.to_string();
     assert!(text.contains("permission denied (ref "), "{tool}: {err:#}");
     for role in ["admin", "read-only", "user"] {
@@ -44,10 +47,10 @@ async fn non_admins_are_refused_every_invite_verb() {
     db::with_db_path(path, async {
         for role in ["user", "read-only"] {
             for (tool, args) in verbs() {
-                let err = dispatch::dispatch(tool, args, &ctx("u_probe", role))
+                let err = dispatch::dispatch(tool, args, &ctx("u_probe", role).unwrap())
                     .await
                     .expect_err(tool);
-                assert_refused(err, tool);
+                assert_refused(&err, tool);
             }
         }
     })
@@ -67,7 +70,7 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
         )
         .unwrap();
     let (created, listed) = db::with_db_path(path.clone(), async {
-        let admin = ctx("u_admin", "admin");
+        let admin = ctx("u_admin", "admin").unwrap();
         let created = dispatch::dispatch(
             "auth.invite.create",
             serde_json::json!({ "grants": ["role:read-only"], "note": "for jo" }),
@@ -107,13 +110,13 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
         dispatch::dispatch(
             "auth.invite.list",
             serde_json::json!({}),
-            &ctx(&redeemed.user.id, &redeemed.user.role),
+            &ctx(&redeemed.user.id, &redeemed.user.role).unwrap(),
         )
         .await
         .expect_err("neighbouring admin verb")
     })
     .await;
-    assert_refused(err, "auth.invite.list");
+    assert_refused(&err, "auth.invite.list");
 }
 
 #[tokio::test]
@@ -122,7 +125,7 @@ async fn unknown_and_oversized_grants_are_refused_at_create() {
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
     db::with_db_path(path, async {
-        let admin = ctx("u_admin", "admin");
+        let admin = ctx("u_admin", "admin").unwrap();
         for grants in [
             serde_json::json!([]),
             serde_json::json!(["service:sonarr:request"]),

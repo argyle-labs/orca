@@ -149,70 +149,66 @@ impl Session {
 
             let emoji = util::agent_emoji(&self.active_agent, &self.config);
             let prompt = format!("{emoji} {} {} ", self.active_agent.cyan(), "›".dimmed());
-            let readline = rl.readline(&prompt);
-
-            match readline {
-                Ok(line) => {
-                    let input = line.trim().to_owned();
-                    if input.is_empty() {
-                        continue;
-                    }
-                    _ = rl.add_history_entry(&input);
-
-                    if matches!(input.as_str(), "exit" | "quit" | "q" | "bye") {
-                        self.out(&"bye.".dimmed().to_string());
-                        if let Some(p) = &history_path {
-                            rl.save_history(p).ok();
-                        }
-                        break;
-                    }
-
-                    let result = match input.as_str() {
-                        "help" => {
-                            self.print_help();
-                            Ok(())
-                        }
-                        "clear" => {
-                            self.messages.clear();
-                            self.out(&"context cleared.".dimmed().to_string());
-                            Ok(())
-                        }
-                        _ if input.starts_with('/') => self.handle_command(&input).await,
-                        _ => self.chat(input).await,
-                    };
-
-                    if let Err(e) = result {
-                        if e.to_string() == "__exit__" {
-                            if let Some(p) = &history_path {
-                                rl.save_history(p).ok();
-                            }
-                            break;
-                        }
-                        self.out(&format!("error: {e}").red().to_string());
-                    }
-                }
+            let turn = match rl.readline(&prompt) {
+                Ok(line) => self.repl_line(&line, &mut rl).await,
                 Err(rustyline::error::ReadlineError::Interrupted) => {
                     self.out(&"^C".dimmed().to_string());
-                    continue;
+                    Turn::Continue
                 }
                 Err(rustyline::error::ReadlineError::Eof) => {
                     self.out(&"\nbye.".dimmed().to_string());
-                    if let Some(p) = &history_path {
-                        rl.save_history(p).ok();
-                    }
-                    break;
+                    Turn::Exit
                 }
                 Err(e) => {
                     self.out(&format!("readline error: {e}").red().to_string());
-                    if let Some(p) = &history_path {
-                        rl.save_history(p).ok();
-                    }
-                    break;
+                    Turn::Exit
                 }
+            };
+            if turn == Turn::Exit {
+                if let Some(p) = &history_path {
+                    rl.save_history(p).ok();
+                }
+                break;
             }
         }
 
         Ok(())
+    }
+
+    async fn repl_line(&mut self, line: &str, rl: &mut DefaultEditor) -> Turn {
+        let input = line.trim().to_owned();
+        if input.is_empty() {
+            return Turn::Continue;
+        }
+        drop(rl.add_history_entry(&input));
+
+        if matches!(input.as_str(), "exit" | "quit" | "q" | "bye") {
+            self.out(&"bye.".dimmed().to_string());
+            return Turn::Exit;
+        }
+
+        let result = match input.as_str() {
+            "help" => {
+                self.print_help();
+                Ok(())
+            }
+            "clear" => {
+                self.messages.clear();
+                self.out(&"context cleared.".dimmed().to_string());
+                Ok(())
+            }
+            _ if input.starts_with('/') => self.handle_command(&input).await,
+            _ => self.chat(input).await,
+        };
+
+        match result {
+            Err(e) if e.to_string() == "__exit__" => Turn::Exit,
+            Err(e) => {
+                self.out(&format!("error: {e}").red().to_string());
+                Turn::Continue
+            }
+            Ok(()) => Turn::Continue,
+        }
     }
 
     pub async fn run_tui(&mut self) -> Result<()> {
@@ -221,28 +217,7 @@ impl Session {
         self.enable_tui_mode();
 
         let mut terminal = tui::setup_terminal()?;
-
-        let prompt_str = format!(
-            "{} {} ›",
-            util::agent_emoji(&self.active_agent, &self.config),
-            self.active_agent,
-        );
-        let mut app = TuiApp::new(&prompt_str);
-
-        app.push_line(format!(
-            "{} orca · {}",
-            util::agent_emoji(&self.active_agent, &self.config),
-            self.project.as_deref().unwrap_or("general"),
-        ));
-        app.push_line(format!(
-            "@{} · {}:{}",
-            self.active_agent,
-            self.backend.name(),
-            self.backend.model_id(),
-        ));
-        app.push_line("/help · Ctrl+C to quit · PageUp/Down to scroll");
-        app.push_line("");
-
+        let mut app = self.tui_app();
         let mut event_stream = EventStream::new();
 
         loop {
@@ -260,54 +235,26 @@ impl Session {
                 break;
             }
 
-            if app.busy {
-                app.busy = false;
-            }
+            app.busy = false;
 
             tokio::select! {
                 Some(Ok(event)) = event_stream.next() => {
-                    if let Event::Key(key) = event {
-                        match app.handle_key(key) {
-                            TuiAction::Submit(input) => {
-                                app.push_line(format!("› {input}"));
-
-                                if matches!(input.as_str(), "exit" | "quit" | "q" | "bye") {
-                                    break;
-                                }
-
-                                if input == "help" || input == "/help" || input == "/h" {
-                                    self.print_help();
-                                    while let Ok(chunk) = out_rx.try_recv() {
-                                        app.append(&chunk);
-                                    }
-                                    continue;
-                                }
-
-                                app.busy = true;
-                                terminal.draw(|f| tui::render(f, &app))?;
-
-                                if input.starts_with('/') {
-                                    if let Err(e) = self.handle_command(&input).await {
-                                        self.out(&format!("error: {e}"));
-                                    }
-                                } else if let Err(e) = self.chat(input).await {
-                                    self.out(&format!("error: {e}"));
-                                }
-
-                                app.busy = false;
-
-                                while let Ok(chunk) = out_rx.try_recv() {
-                                    app.append(&chunk);
-                                }
-                            }
-                            TuiAction::Cancel => {
-                                app.push_line("[cancelled]");
-                            }
-                            TuiAction::Quit => {
-                                break;
-                            }
-                            TuiAction::None => {}
+                    let Event::Key(key) = event else {
+                        continue;
+                    };
+                    let turn = match app.handle_key(key) {
+                        TuiAction::Submit(input) => {
+                            self.tui_submit(&mut app, &mut terminal, &mut out_rx, input).await?
                         }
+                        TuiAction::Cancel => {
+                            app.push_line("[cancelled]");
+                            Turn::Continue
+                        }
+                        TuiAction::Quit => Turn::Exit,
+                        TuiAction::None => Turn::Continue,
+                    };
+                    if turn == Turn::Exit {
+                        break;
                     }
                 }
                 Some(chunk) = out_rx.recv() => {
@@ -318,6 +265,84 @@ impl Session {
 
         tui::restore_terminal(&mut terminal);
         Ok(())
+    }
+
+    fn tui_app(&self) -> TuiApp {
+        let emoji = util::agent_emoji(&self.active_agent, &self.config);
+        let mut app = TuiApp::new(&format!("{emoji} {} ›", self.active_agent));
+        app.push_line(format!(
+            "{emoji} orca · {}",
+            self.project.as_deref().unwrap_or("general"),
+        ));
+        app.push_line(format!(
+            "@{} · {}:{}",
+            self.active_agent,
+            self.backend.name(),
+            self.backend.model_id(),
+        ));
+        app.push_line("/help · Ctrl+C to quit · PageUp/Down to scroll");
+        app.push_line("");
+        app
+    }
+
+    async fn tui_submit(
+        &mut self,
+        app: &mut TuiApp,
+        terminal: &mut tui::TuiTerminal,
+        out_rx: &mut mpsc::UnboundedReceiver<String>,
+        input: String,
+    ) -> Result<Turn> {
+        app.push_line(format!("› {input}"));
+
+        if matches!(input.as_str(), "exit" | "quit" | "q" | "bye") {
+            return Ok(Turn::Exit);
+        }
+
+        if input == "help" || input == "/help" || input == "/h" {
+            self.print_help();
+            while let Ok(chunk) = out_rx.try_recv() {
+                app.append(&chunk);
+            }
+            return Ok(Turn::Continue);
+        }
+
+        app.busy = true;
+        terminal.draw(|f| tui::render(f, app))?;
+
+        let result = if input.starts_with('/') {
+            self.handle_command(&input).await
+        } else {
+            self.chat(input).await
+        };
+        if let Err(e) = result {
+            self.out(&format!("error: {e}"));
+        }
+
+        app.busy = false;
+
+        while let Ok(chunk) = out_rx.try_recv() {
+            app.append(&chunk);
+        }
+        Ok(Turn::Continue)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Continue,
+    Exit,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("current_model", &self.current_model)
+            .field("active_agent", &self.active_agent)
+            .field("project", &self.project)
+            .field("messages", &self.messages.len())
+            .field("context_window", &self.context_window)
+            .field("narration", &self.narration)
+            .finish_non_exhaustive()
     }
 }
 

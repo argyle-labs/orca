@@ -1,12 +1,12 @@
-#![allow(
+#![expect(
     clippy::disallowed_types,
     reason = "dispatch takes and returns untyped JSON"
 )]
 use auth as _;
 use contract::CallerIdentity;
 
-fn ctx(role: &str) -> contract::ToolCtx {
-    let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
+fn ctx(role: &str) -> anyhow::Result<contract::ToolCtx> {
+    let cfg = std::sync::Arc::new(contract::config::Config::load()?);
     let mut ctx = contract::ToolCtx::new(cfg);
     ctx.set_caller(Some(CallerIdentity {
         user_id: "u_probe".into(),
@@ -14,7 +14,7 @@ fn ctx(role: &str) -> contract::ToolCtx {
         role: role.into(),
         can_mutate: true,
     }));
-    ctx
+    Ok(ctx)
 }
 
 const ID: &str = "019a0000-0000-7000-8000-000000000000";
@@ -59,11 +59,13 @@ fn args(tool: &str) -> serde_json::Value {
 }
 
 fn with_dry_run(mut args: serde_json::Value) -> serde_json::Value {
-    args["dryRun"] = serde_json::json!(true);
+    if let Some(obj) = args.as_object_mut() {
+        obj.insert("dryRun".to_owned(), serde_json::Value::Bool(true));
+    }
     args
 }
 
-fn assert_refused(err: anyhow::Error, tool: &str) {
+fn assert_refused(err: &anyhow::Error, tool: &str) {
     let text = err.to_string();
     assert!(text.contains("permission denied (ref "), "{tool}: {err:#}");
     for named in ["admin", "read-only", "user"] {
@@ -77,22 +79,23 @@ async fn only_super_admins_reach_account_writes_and_their_dry_runs() {
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
     db::with_db_path(path, async {
-        for role in ["admin", "user", "read-only"] {
-            for tool in WRITE_VERBS {
-                for call in [args(tool), with_dry_run(args(tool))] {
-                    let err = dispatch::dispatch(tool, call, &ctx(role))
-                        .await
-                        .expect_err(tool);
-                    assert_refused(err, tool);
-                }
-            }
+        let write_calls = ["admin", "user", "read-only"].into_iter().flat_map(|role| {
+            WRITE_VERBS.iter().flat_map(move |tool| {
+                [args(tool), with_dry_run(args(tool))].map(|call| (role, *tool, call))
+            })
+        });
+        for (role, tool, call) in write_calls {
+            let err = dispatch::dispatch(tool, call, &ctx(role).unwrap())
+                .await
+                .expect_err(tool);
+            assert_refused(&err, tool);
         }
         for role in ["user", "read-only"] {
             for tool in READ_VERBS {
-                let err = dispatch::dispatch(tool, args(tool), &ctx(role))
+                let err = dispatch::dispatch(tool, args(tool), &ctx(role).unwrap())
                     .await
                     .expect_err(tool);
-                assert_refused(err, tool);
+                assert_refused(&err, tool);
             }
         }
     })

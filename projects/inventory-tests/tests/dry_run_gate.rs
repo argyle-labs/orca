@@ -369,10 +369,16 @@ fn find_leaf<'a>(root: &'a clap::Command, tool: &str) -> Option<&'a clap::Comman
 struct ManifestEntry {
     name: String,
     role: String,
-    execute_gated: bool,
-    data_mutation: bool,
     local_only: bool,
     dry_run_aware: bool,
+    #[serde(flatten)]
+    gates: MutationGates,
+}
+
+#[derive(serde::Deserialize)]
+struct MutationGates {
+    execute_gated: bool,
+    data_mutation: bool,
 }
 
 #[test]
@@ -391,8 +397,8 @@ fn the_plugin_manifest_carries_each_tools_policy() {
             dispatch::required_role(name),
             "{name}"
         );
-        assert_eq!(e.execute_gated, gated.contains(&name), "{name}");
-        assert_eq!(e.data_mutation, mutations.contains(&name), "{name}");
+        assert_eq!(e.gates.execute_gated, gated.contains(&name), "{name}");
+        assert_eq!(e.gates.data_mutation, mutations.contains(&name), "{name}");
         assert_eq!(e.local_only, local_only.contains(&name), "{name}");
     }
 }

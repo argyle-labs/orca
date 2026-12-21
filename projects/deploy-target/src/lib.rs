@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -475,7 +475,7 @@ impl Mount {
         }
     }
 
-    /// Cap this tmpfs at `size` (adapter-native spelling).
+    #[must_use]
     pub fn with_size(mut self, size: impl Into<String>) -> Self {
         self.size = Some(size.into());
         self
@@ -650,7 +650,7 @@ fn lowered(path: &Path) -> Vec<String> {
 
 fn starts_with_ci(path: &Path, prefix: &Path) -> bool {
     let (p, q) = (lowered(path), lowered(prefix));
-    p.len() >= q.len() && p[..q.len()] == q[..]
+    p.get(..q.len()).is_some_and(|head| head == q.as_slice())
 }
 
 fn is_volume_name(source: &str) -> bool {
@@ -670,7 +670,8 @@ fn nas_export(source: &str) -> Option<(&str, &str)> {
         source.find(":/")?
     };
     let (host, rest) = source.split_at(idx);
-    (!host.is_empty() && !host.contains('/')).then_some((host, &rest[1..]))
+    let path = rest.strip_prefix(':')?;
+    (!host.is_empty() && !host.contains('/')).then_some((host, path))
 }
 
 fn self_ip(ip: std::net::IpAddr) -> bool {
@@ -790,11 +791,14 @@ fn protected_within(candidate: &Path, roots: &[PathBuf], ancestors: bool) -> Opt
     }
     if let Some(pat) = sensitive_segments()
         .into_iter()
-        .find(|pat| segs.windows(pat.len()).any(|w| w == &pat[..]))
+        .find(|pat| segs.windows(pat.len()).any(|w| w == pat.as_slice()))
     {
         return Some(format!("contains protected segment {}", pat.join("/")));
     }
-    if ancestors && segs.len() == 2 && HOME_PARENTS.contains(&segs[0].as_str()) {
+    if ancestors
+        && let [parent, _] = segs.as_slice()
+        && HOME_PARENTS.contains(&parent.as_str())
+    {
         return Some("binding a home directory root is not allowed; bind a subdirectory".into());
     }
     None
@@ -915,8 +919,8 @@ fn prepare_data_roots(
                         "data root {r}: a top-level directory cannot be a data root; use a subdirectory"
                     ));
                 }
-                if segs.len() == 2
-                    && (HOME_PARENTS.contains(&segs[0].as_str()) || segs == ["var", "lib"])
+                if let [parent, _] = segs.as_slice()
+                    && (HOME_PARENTS.contains(&parent.as_str()) || segs == ["var", "lib"])
                 {
                     return Err(format!(
                         "data root {r}: a home directory or /var/lib cannot be a data root; use a subdirectory"
@@ -955,6 +959,7 @@ impl WorkloadSpec {
         }
     }
 
+    #[must_use]
     pub fn with_image(mut self, image: impl Into<String>) -> Self {
         self.image = Some(image.into());
         self
@@ -1149,11 +1154,6 @@ pub enum DeployError {
 
 // ── Target trait ──────────────────────────────────────────────────────────
 
-/// A deploy-target adapter. proxmox implements Lxc/Vm targets; docker/dockge
-/// implement container targets. A single adapter is one concrete `(host,
-/// runtime, kind)` target. Default trait methods return
-/// [`DeployError::Unsupported`] so a target only overrides the operations its
-/// [`DeployTarget::capabilities`] advertise.
 #[async_trait]
 pub trait DeployTarget: Send + Sync {
     /// The machine this target runs workloads on.
@@ -1301,7 +1301,7 @@ type Entry = (Uuid, Arc<dyn DeployTarget>);
 static GLOBAL: LazyLock<RwLock<Vec<Entry>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_target(target: Arc<dyn DeployTarget>) {
-    let mut g = GLOBAL.write().expect("deploy-target registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let uuid = target.id().uuid();
     if let Some(slot) = g.iter_mut().find(|(u, _)| *u == uuid) {
         slot.1 = target;
@@ -1315,7 +1315,7 @@ pub fn register_target(target: Arc<dyn DeployTarget>) {
 pub fn targets() -> Vec<Arc<dyn DeployTarget>> {
     GLOBAL
         .read()
-        .expect("deploy-target registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|(_, t)| Arc::clone(t))
         .collect()
@@ -1324,14 +1324,14 @@ pub fn targets() -> Vec<Arc<dyn DeployTarget>> {
 pub fn entries() -> Vec<(Uuid, Arc<dyn DeployTarget>)> {
     GLOBAL
         .read()
-        .expect("deploy-target registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
 pub fn target(uuid: &Uuid) -> Option<Arc<dyn DeployTarget>> {
     GLOBAL
         .read()
-        .expect("deploy-target registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|(u, _)| u == uuid)
         .map(|(_, t)| Arc::clone(t))
@@ -1341,7 +1341,7 @@ pub fn target(uuid: &Uuid) -> Option<Arc<dyn DeployTarget>> {
 pub fn target_by_triple(id: &TargetId) -> Option<Arc<dyn DeployTarget>> {
     GLOBAL
         .read()
-        .expect("deploy-target registry poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|(u, _)| *u == id.uuid())
         .map(|(_, t)| Arc::clone(t))
@@ -1362,7 +1362,7 @@ pub fn descriptors() -> Vec<Target> {
 }
 
 pub fn deregister_target(id: &TargetId) -> bool {
-    let mut g = GLOBAL.write().expect("deploy-target registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     let uuid = id.uuid();
     g.retain(|(u, _)| *u != uuid);
@@ -1370,7 +1370,7 @@ pub fn deregister_target(id: &TargetId) -> bool {
 }
 
 pub fn deregister_host(host: &str) -> usize {
-    let mut g = GLOBAL.write().expect("deploy-target registry poisoned");
+    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     let host = normalize_host(host);
     g.retain(|(_, t)| normalize_host(t.host()) != host);
@@ -1390,31 +1390,34 @@ pub type InvokeThunk = Arc<
 >;
 
 #[cfg(feature = "in-process")]
-#[allow(clippy::too_many_arguments)]
-pub fn register_from_def(
-    host: String,
-    runtime: &str,
-    kind: &str,
-    endpoint: String,
-    capabilities: &[String],
-    provisioning: Option<ProvisioningConfig>,
-    data_roots: Vec<String>,
-    invoke: InvokeThunk,
-) -> Result<(), DeployError> {
-    let runtime = parse_runtime(runtime)?;
-    let kind = parse_kind(kind)?;
-    let capabilities = capabilities
+#[derive(Debug)]
+pub struct BackendSpec<'a> {
+    pub host: String,
+    pub runtime: &'a str,
+    pub kind: &'a str,
+    pub endpoint: String,
+    pub capabilities: &'a [String],
+    pub provisioning: Option<ProvisioningConfig>,
+    pub data_roots: Vec<String>,
+}
+
+#[cfg(feature = "in-process")]
+pub fn register_from_def(spec: BackendSpec<'_>, invoke: InvokeThunk) -> Result<(), DeployError> {
+    let runtime = parse_runtime(spec.runtime)?;
+    let kind = parse_kind(spec.kind)?;
+    let capabilities = spec
+        .capabilities
         .iter()
         .map(|c| parse_capability(c))
         .collect::<Result<Vec<_>, _>>()?;
     register_target(Arc::new(DeployProxy {
-        host,
+        host: spec.host,
         runtime,
         kind,
-        endpoint,
+        endpoint: spec.endpoint,
         capabilities,
-        provisioning,
-        data_roots,
+        provisioning: spec.provisioning,
+        data_roots: spec.data_roots,
         invoke,
     }));
     Ok(())
@@ -1626,7 +1629,10 @@ struct WorkloadArg {
     workload: String,
 }
 
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the plugin FFI invoke boundary carries raw JSON-RPC args and results"
+)]
 pub async fn dispatch_op(
     target: &dyn DeployTarget,
     op: &str,
@@ -2099,17 +2105,9 @@ mod tests {
         assert!(parse_capability("status").is_ok());
     }
 
-    // Minimal blocking executor for the trait's async default-method test
-    // without pulling a runtime into a unit test.
     fn futures_block<F: Future>(fut: F) -> F::Output {
-        use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-        fn noop(_: *const ()) {}
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(std::ptr::null(), &VT)
-        }
-        static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) };
-        let mut cx = Context::from_waker(&waker);
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
         let mut fut = Box::pin(fut);
         loop {
             if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
@@ -2421,7 +2419,9 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("protected host path"), "{err}");
-        for resolve in [&unresolvable as &Resolver, &fixed(&[])] {
+        let resolves_to_nothing = fixed(&[]);
+        let resolvers: [&Resolver; 2] = [&unresolvable, &resolves_to_nothing];
+        for resolve in resolvers {
             let err = check("nas:/export", None, resolve).unwrap_err().to_string();
             assert!(err.contains("does not resolve"), "{err}");
         }

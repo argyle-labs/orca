@@ -366,14 +366,14 @@ fn cap_agents_register(args: Value, principal: &str) -> Result<Value> {
             reg.name
         ));
     }
-    agents::register_from_json(
-        reg.name,
-        &reg.agents_json,
-        &reg.hooks_json,
-        &reg.skills_json,
-        &reg.commands_json,
-        &reg.prompt_fragments_json,
-    );
+    let payloads = agents::ProviderPayloads {
+        agents: &reg.agents_json,
+        hooks: &reg.hooks_json,
+        skills: &reg.skills_json,
+        commands: &reg.commands_json,
+        prompt_fragments: &reg.prompt_fragments_json,
+    };
+    agents::register_from_json(reg.name, &payloads);
     Ok(Value::Null)
 }
 

@@ -7,7 +7,10 @@
 //! surface. A plain `String` id would let a hostname or
 //! display name through to a verb that then resolves it.
 
-#![allow(clippy::disallowed_types)] // walks the registry's own dynamic JSON schemas
+#![expect(
+    clippy::disallowed_types,
+    reason = "walks the registry's own dynamic JSON schemas"
+)]
 
 use std::collections::BTreeSet;
 
