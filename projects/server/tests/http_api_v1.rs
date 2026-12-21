@@ -70,13 +70,7 @@ async fn system_health_sweeps_every_system_with_admin_token() -> anyhow::Result<
 async fn system_health_by_id_returns_one_bare_report() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
-    std::fs::write(
-        utils::home::orca_home()
-            .expect("sandboxed state dir")
-            .join("machine_id"),
-        utils::id::new(),
-    )
-    .expect("seed machine_id");
+    std::fs::write(env.home.join("machine_id"), utils::id::new()).expect("seed machine_id");
     let (_, sweep) = oneshot_json(
         env.router().unwrap(),
         "POST",

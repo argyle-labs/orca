@@ -452,9 +452,7 @@ mod tests {
 
     fn files_left_in_an_empty_home(f: impl FnOnce()) -> Vec<std::ffi::OsString> {
         let home = tempfile::tempdir().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", home.path());
-        utils::env::testing::set("ORCA_DB_PATH", home.path().join("orca.db"));
-        f();
+        db::with_thread_db_path(&home.path().join("orca.db"), f);
         let entries: Vec<_> = std::fs::read_dir(home.path())
             .expect("read home")
             .map(|e| e.expect("entry").file_name())
@@ -463,9 +461,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn a_failed_parse_never_opens_a_database() {
-        let _env = crate::test_env::snapshot();
         let entries = files_left_in_an_empty_home(|| {
             assert!("dev-12".parse::<SystemId>().is_err());
             assert!(serde_json::from_str::<Args>(r#"{"id":"dev-12"}"#).is_err());
@@ -474,9 +470,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn the_hint_opens_no_database_without_a_process_pool() {
-        let _env = crate::test_env::snapshot();
         assert!(!db::pool::Db::is_process_initialized());
         let err = "node-12".parse::<SystemId>().unwrap_err();
         let message = format!("invalid args for system.health: id: {err}");

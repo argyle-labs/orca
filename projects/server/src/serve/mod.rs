@@ -1880,6 +1880,20 @@ async fn systems_ws(mut socket: axum::extract::ws::WebSocket, ctx: contract::Too
 
 /// Build the axum `Router` — exposed so integration tests can call it directly.
 pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
+    build_router_with(
+        dev,
+        db_path,
+        db::startup::shared_config(),
+        &db::openapi_specs_registry::specs_dir(),
+    )
+}
+
+pub fn build_router_with(
+    dev: bool,
+    db_path: &std::path::Path,
+    config: anyhow::Result<Arc<contract::config::Config>>,
+    specs_dir: &std::path::Path,
+) -> Router {
     use std::sync::Arc;
 
     // Ensures reqwest (rustls-no-provider) has a crypto provider; idempotent.
@@ -1918,8 +1932,7 @@ pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
     let (api, spec) = openapi::openapi_router().split_for_parts();
     // Stash the assembled spec so the spec-serving handlers can read it.
     openapi::install_spec(spec);
-    // Write orca's own spec to disk so it lives alongside scanner-generated specs.
-    write_orca_spec_to_disk();
+    write_orca_spec_to_disk(specs_dir);
 
     let api = api
         // Spec endpoints — registered after split so they are not themselves
@@ -1955,7 +1968,7 @@ pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
 
     // Mount the OrcaTool registry under /api/v1. Same registry as MCP stdio
     // and CLI — one trait impl, three live surfaces (REST + MCP + CLI).
-    let api = match db::startup::shared_config() {
+    let api = match config {
         Ok(cfg) => {
             // Reuse the same registry + service-trait setup that the CLI and
             // MCP-stdio surfaces use, otherwise tools that look up services on
@@ -2036,9 +2049,8 @@ fn open_router_db(path: &std::path::Path) -> Result<db::Conn> {
     db::open(path)
 }
 
-fn write_orca_spec_to_disk() {
-    let dir = db::openapi_specs_registry::specs_dir();
-    if let Err(e) = std::fs::create_dir_all(&dir) {
+fn write_orca_spec_to_disk(dir: &std::path::Path) {
+    if let Err(e) = std::fs::create_dir_all(dir) {
         tracing::warn!("could not create openapi dir {}: {e}", dir.display());
         return;
     }
@@ -2116,6 +2128,16 @@ mod tests {
     }
 
     use super::*;
+
+    fn test_router(dev: bool) -> Router {
+        let specs = std::env::temp_dir().join(format!("orca-router-specs-{}", std::process::id()));
+        build_router_with(
+            dev,
+            std::path::Path::new("/nonexistent/orca.db"),
+            db::startup::shared_config(),
+            &specs,
+        )
+    }
 
     // ── M1 guard ──────────────────────────────────────────────────────────────
 
@@ -2565,7 +2587,7 @@ mod tests {
         let db_path = scratch_db_path("router-health");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = build_router(false, std::path::Path::new("/nonexistent/orca.db"));
+            let router = test_router(false);
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/api/health")
@@ -2589,7 +2611,7 @@ mod tests {
         let db_path = scratch_db_path("router-noauth");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = build_router(false, std::path::Path::new("/nonexistent/orca.db"));
+            let router = test_router(false);
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/api/mcp/catalog")
@@ -2610,7 +2632,7 @@ mod tests {
         let db_path = scratch_db_path("router-static");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = build_router(false, std::path::Path::new("/nonexistent/orca.db"));
+            let router = test_router(false);
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/definitely/not/a/route")
@@ -2637,7 +2659,7 @@ mod tests {
         let db_path = scratch_db_path("router-dev-health");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let router = build_router(true, std::path::Path::new("/nonexistent/orca.db"));
+            let router = test_router(true);
             let req = axum::extract::Request::builder()
                 .method("GET")
                 .uri("/api/health")
@@ -3397,9 +3419,10 @@ mod tests {
     fn write_orca_spec_to_disk_emits_valid_json() {
         // build_router (called by the router tests above) installs the spec; call
         // the writer directly and confirm the on-disk artifact parses.
-        let _router = build_router(false, std::path::Path::new("/nonexistent/orca.db"));
-        write_orca_spec_to_disk();
-        let path = db::openapi_specs_registry::specs_dir().join("orca.json");
+        let _router = test_router(false);
+        let dir = tempfile::tempdir().unwrap();
+        write_orca_spec_to_disk(dir.path());
+        let path = dir.path().join("orca.json");
         let raw = std::fs::read_to_string(&path).expect("orca spec must be written");
         // Re-parse to prove it's well-formed JSON, not a truncated write. Use
         // IgnoredAny so no `serde_json::Value` is named (workspace lint).

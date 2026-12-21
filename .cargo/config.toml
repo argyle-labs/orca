@@ -46,7 +46,7 @@
 # CI cost: +30-60s the first time sqlite3.c rebuilds with these flags;
 # cached afterwards by Swatinem/rust-cache.
 [env]
-JEMALLOC_SYS_WITH_MALLOC_CONF = "background_thread:true,dirty_decay_ms:10000,muzzy_decay_ms:10000"
+JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:10000,muzzy_decay_ms:10000"
 LIBSQLITE3_FLAGS = """
 -DSQLITE_DEFAULT_MEMSTATUS=0
 -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1

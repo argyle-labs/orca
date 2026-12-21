@@ -45,7 +45,12 @@ pub fn list(filter: &Filter) -> io::Result<Vec<Process>> {
         .collect())
 }
 
-/// One process by pid, or `None` if it is gone, cannot exist on this OS, or (Linux) is a non-leader thread id.
+#[cfg(target_os = "macos")]
+pub fn get(pid: u32) -> io::Result<Option<Process>> {
+    Ok(platform::get(pid))
+}
+
+#[cfg(target_os = "linux")]
 pub fn get(pid: u32) -> io::Result<Option<Process>> {
     let Some(mut p) = platform::head(pid)? else {
         return Ok(None);
@@ -82,52 +87,69 @@ mod platform {
         }
     }
 
+    fn identity() -> ProcessRefreshKind {
+        ProcessRefreshKind::nothing().with_user(UpdateKind::Always)
+    }
+
+    fn detail() -> ProcessRefreshKind {
+        identity().with_cpu().with_cmd(UpdateKind::Always)
+    }
+
     pub(super) fn heads() -> io::Result<Vec<Process>> {
         let mut sys = System::new();
-        let listed = sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing(),
-        );
-        if listed == 0 {
+        if sys.refresh_processes_specifics(ProcessesToUpdate::All, true, identity()) == 0 {
             return Err(io::Error::other("the process table is unreadable"));
         }
-        Ok(sys.processes().values().map(head_of).collect())
+        Ok(sys.processes().values().filter_map(head_of).collect())
     }
 
-    pub(super) fn head(pid: u32) -> io::Result<Option<Process>> {
-        Ok(heads()?.into_iter().find(|p| p.pid == pid))
+    pub(super) fn get(pid: u32) -> Option<Process> {
+        let mut sys = System::new();
+        let target = Pid::from_u32(pid);
+        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, detail());
+        let found = sys.process(target)?;
+        let mut p = head_of(found)?;
+        describe(&mut p, found);
+        Some(p)
     }
 
-    fn head_of(p: &sysinfo::Process) -> Process {
-        Process {
+    fn head_of(p: &sysinfo::Process) -> Option<Process> {
+        Some(Process {
             pid: p.pid().as_u32(),
             ppid: p.parent().map_or(0, Pid::as_u32),
-            uid: p.user_id().map_or(0, |uid| **uid),
+            uid: **p.user_id()?,
             name: p.name().to_string_lossy().into_owned(),
             args: Vec::new(),
             cpu_time: None,
-        }
+        })
     }
 
     pub(super) fn fill(p: &mut Process, scratch: &mut Scratch) {
         let target = Pid::from_u32(p.pid);
-        scratch.0.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[target]),
-            true,
-            ProcessRefreshKind::nothing()
-                .with_cpu()
-                .with_cmd(UpdateKind::Always),
-        );
-        let Some(found) = scratch.0.process(target) else {
-            return;
-        };
+        scratch
+            .0
+            .refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, detail());
+        if let Some(found) = scratch.0.process(target) {
+            describe(p, found);
+        }
+    }
+
+    fn describe(p: &mut Process, found: &sysinfo::Process) {
         p.args = found
             .cmd()
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        p.cpu_time = Some(Duration::from_millis(found.accumulated_cpu_time()));
+        p.cpu_time =
+            accounting_visible(found).then(|| Duration::from_millis(found.accumulated_cpu_time()));
+    }
+
+    fn accounting_visible(found: &sysinfo::Process) -> bool {
+        let me = rustix::process::geteuid();
+        me.is_root()
+            || found
+                .effective_user_id()
+                .is_some_and(|uid| **uid == me.as_raw())
     }
 }
 
@@ -253,8 +275,14 @@ mod tests {
         let uid = rustix::process::getuid().as_raw();
         assert_eq!(p.ppid, ppid);
         assert_eq!(p.uid, uid);
-        assert!(!p.name.is_empty());
-        assert!(!p.args.is_empty());
+        let exe = std::env::current_exe().unwrap();
+        let exe_name = exe.file_name().unwrap().to_string_lossy();
+        assert!(
+            !p.name.is_empty() && exe_name.starts_with(&p.name),
+            "{} is not a prefix of {exe_name}",
+            p.name
+        );
+        assert_eq!(p.args, std::env::args().collect::<Vec<_>>());
         assert!(p.cpu_time.is_some());
     }
 

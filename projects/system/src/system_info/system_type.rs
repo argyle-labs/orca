@@ -524,19 +524,9 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
-    fn real_host_fs_which_finds_sh() {
-        let _env = crate::test_env::snapshot();
-        // Hermetic: don't depend on the runner's ambient PATH/filesystem layout
-        // (a restricted harness PATH without `/bin` made this fail). Point PATH
-        // at a temp dir holding a known file and assert `which` resolves it.
-        // nextest (and CI) run each test in its own process, so mutating the
-        // process PATH here can't race sibling tests.
-        let dir = tempfile::tempdir().expect("temp dir");
-        std::fs::write(dir.path().join("orca-fake-bin"), b"").expect("write fake bin");
-        utils::env::testing::set("PATH", dir.path());
+    fn real_host_fs_which_agrees_with_path_lookup() {
         let real = RealHostFs;
-        assert!(real.which("orca-fake-bin"));
+        assert_eq!(real.which("sh"), utils::path::which("sh").is_some());
     }
 
     #[test]

@@ -849,14 +849,20 @@ pub struct BackupEnv {
 impl BackupEnv {
     #[must_use]
     pub fn from_process() -> Self {
+        Self::from_lookup(utils::env::var_os)
+    }
+
+    #[must_use]
+    pub fn from_lookup(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let text = |key: &str| var(key).and_then(|v| v.into_string().ok());
         Self {
-            path: utils::env::var_os("PATH"),
-            pbs_repository: utils::env::var("PBS_REPOSITORY"),
-            pbs_storage: utils::env::var("ORCA_PBS_STORAGE"),
-            pbs_client_image: utils::env::var("ORCA_PBS_CLIENT_IMAGE"),
+            path: var("PATH"),
+            pbs_repository: text("PBS_REPOSITORY"),
+            pbs_storage: text("ORCA_PBS_STORAGE"),
+            pbs_client_image: text("ORCA_PBS_CLIENT_IMAGE"),
             pbs_inherited: PBS_INHERITED
                 .into_iter()
-                .filter(|key| utils::env::var_os(key).is_some())
+                .filter(|key| var(key).is_some())
                 .collect(),
         }
     }
@@ -2781,7 +2787,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn pbs_file_backup_rejects_empty_data_paths() {
         let env = BackupEnv::default();
         let pbs = PbsMethod;
@@ -2855,7 +2860,6 @@ mod tests {
     // ── run() / run_program(): the subprocess primitive ──────────────────
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn run_succeeds_on_zero_exit() {
         BackupEnv::default()
             .run("sh", &["-c".into(), "exit 0".into()])
@@ -2865,7 +2869,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn run_maps_nonzero_exit_to_transport_error() {
         let e = BackupEnv::default()
             .run("sh", &["-c".into(), "exit 3".into()])
@@ -2877,7 +2880,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn run_maps_spawn_failure_to_transport_error() {
         let e = BackupEnv::default()
             .run("orca-nonexistent-binary-xyz123", &[])
@@ -2890,7 +2892,6 @@ mod tests {
     // ── TarMethod: command-construction branches (both runtimes) ──────────
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn tar_backup_builds_and_runs_both_runtime_branches() {
         let env = BackupEnv::default();
         let tar = TarMethod;
@@ -2950,7 +2951,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_container_tar_restore_stops_the_unit_before_writing_to_it() {
         // #676: the old path `cp`-ed the tarball in and `exec`-ed tar INSIDE a
         // running unit, so the service wrote back over what had just been
@@ -3003,7 +3003,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn the_copy_takes_the_staging_directory_contents_not_the_directory() {
         // `docker cp <dir> c:/` puts the staging dir itself at `/` under its
         // temp name and SUCCEEDS, restoring nothing. The trailing `/.` is what
@@ -3042,7 +3041,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_failed_container_restore_still_restarts_the_unit() {
         let (dir, log) = fake_cli(false);
         let env = BackupEnv {
@@ -3079,7 +3077,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn an_lxc_restore_stays_on_its_live_transport() {
         // `pct push`/`pct exec` both require the container UP, so there is no
         // quiesced form of this transport. It must NOT be stopped — doing so
@@ -3283,7 +3280,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_whole_guest_restore_is_refused_with_the_command_to_run() {
         let env = BackupEnv::default();
         // `pct restore`/`qmrestore` destroy and recreate the guest, and the
@@ -3313,7 +3309,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_restore_stops_the_unit_before_touching_its_files() {
         // The ordering IS the correctness here: restoring into a running
         // service lets it write back over what was just restored from its own
@@ -3434,46 +3429,41 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[test]
-    #[serial_test::serial(env)]
     fn the_pbs_password_never_appears_in_argv() {
-        // argv is world-readable through `ps`. The secret must be INHERITED by
-        // name, never written as `-e NAME=value`.
-        let env = BackupEnv {
-            pbs_repository: Some("pbs@host:store".to_owned()),
-            pbs_inherited: vec!["PBS_REPOSITORY", "PBS_PASSWORD"],
-            ..BackupEnv::default()
-        };
+        const SECRET: &str = "hunter2-should-never-appear";
+        let env = BackupEnv::from_lookup(|key| match key {
+            "PBS_REPOSITORY" => Some("pbs@host:store".into()),
+            "PBS_PASSWORD" => Some(SECRET.into()),
+            _ => None,
+        });
         let wrapped = PbsMethod::containerize(&env, "img", &[], &["backup".to_owned()]);
         assert!(
-            !wrapped.iter().any(|a| a.contains("hunter2")),
+            !wrapped.iter().any(|a| a.contains(SECRET)),
             "secret leaked into argv: {wrapped:?}"
         );
-        // Passed by name so the value is inherited from this process.
+        let forwarded: Vec<&String> = wrapped
+            .windows(2)
+            .filter(|w| w[0] == "-e")
+            .map(|w| &w[1])
+            .collect();
+        assert!(forwarded.iter().all(|v| !v.contains('=')), "{wrapped:?}");
         assert!(
-            wrapped
-                .windows(2)
-                .any(|w| w[0] == "-e" && w[1] == "PBS_PASSWORD"),
+            forwarded.iter().any(|v| *v == "PBS_PASSWORD"),
             "{wrapped:?}"
         );
         assert!(
-            wrapped
-                .windows(2)
-                .any(|w| w[0] == "-e" && w[1] == "PBS_REPOSITORY"),
+            forwarded.iter().any(|v| *v == "PBS_REPOSITORY"),
             "{wrapped:?}"
         );
     }
 
     #[cfg(feature = "in-process")]
     #[test]
-    #[serial_test::serial(env)]
     fn an_absent_pbs_variable_is_not_forwarded_as_an_empty_one() {
-        // `-e PBS_FINGERPRINT` with nothing behind it hands the client an
-        // empty value, which is not the same as not setting it.
-        let env = BackupEnv {
-            pbs_repository: Some("pbs@host:store".to_owned()),
-            pbs_inherited: vec!["PBS_REPOSITORY"],
-            ..BackupEnv::default()
-        };
+        let env = BackupEnv::from_lookup(|key| {
+            (key == "PBS_REPOSITORY").then(|| "pbs@host:store".into())
+        });
+        assert_eq!(env.pbs_inherited, vec!["PBS_REPOSITORY"]);
         let wrapped = PbsMethod::containerize(&env, "img", &[], &["backup".to_owned()]);
         assert!(
             !wrapped.iter().any(|a| a == "PBS_FINGERPRINT"),
@@ -3497,7 +3487,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[test]
-    #[serial_test::serial(env)]
     fn the_image_is_overridable_and_defaults_to_debian() {
         // The client is a glibc Debian package — that constraint is the whole
         // reason this path exists, so the default base cannot be Alpine.
@@ -3608,7 +3597,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_backends_declared_excludes_reach_the_method() {
         // The regression this closes: the generic path built its context from
         // `data_paths()`, so a backend could declare excludes in its spec and
@@ -3680,7 +3668,6 @@ mod tests {
     // ── PbsMethod: whole-guest + file-backup command branches ─────────────
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn pbs_backup_guest_branch_runs_vzdump() {
         let env = BackupEnv::default();
         let pbs = PbsMethod;
@@ -3703,7 +3690,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn pbs_file_backup_branch_runs_backup_client() {
         // PATH is emptied so the outcome does not depend on what happens to be
         // installed on the machine running the suite. Previously this asserted
@@ -3741,7 +3727,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn the_container_runtime_is_used_when_the_client_is_absent() {
         // A PATH holding a container runtime and NO client: the exact shape of
         // surfaces as a Transport error — which is the evidence that the
@@ -3797,7 +3782,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn generic_backup_errors_without_a_runtime() {
         // No declared runtimes and no endpoint.runtime → the generic backup
         // has nothing to back up against.
@@ -3813,7 +3797,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn generic_restore_errors_without_a_runtime() {
         let e = Minimal
             .restore("main", None, None, &BackupArtifact::default())
@@ -3847,7 +3830,6 @@ mod tests {
     // generic backup proceeds to method selection even for a Minimal backend.
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn generic_backup_uses_the_runtime_override_it_is_given() {
         // Minimal declares no data_paths → tar method rejects with a clear error
         // before any subprocess.

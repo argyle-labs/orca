@@ -66,7 +66,7 @@ fn system_profile(args: ProfileArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     let recipe = if on {
         format!(
             "instrumentation enabled for '{plugin}'. RESTART the plugin to activate \
-             (jemalloc reads MALLOC_CONF once at start).\n{jeprof}",
+             (jemalloc reads _RJEM_MALLOC_CONF once at start).\n{jeprof}",
             plugin = args.plugin,
             jeprof =
                 plugin_instrument::jeprof_recipe(&args.plugin, &format!("<{}-exe>", args.plugin)),

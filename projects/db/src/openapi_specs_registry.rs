@@ -442,8 +442,11 @@ mod ops {
     }
 
     pub async fn list_specs() -> Result<Vec<SpecMetaRow>> {
-        let dir = specs_dir();
-        let mut out = disk_spec_rows(&dir);
+        list_specs_in(&specs_dir()).await
+    }
+
+    pub async fn list_specs_in(dir: &Path) -> Result<Vec<SpecMetaRow>> {
+        let mut out = disk_spec_rows(dir);
         if let Ok(conn) = crate::open_default() {
             let from_db = db_spec_rows(&conn, &out);
             out.extend(from_db);
@@ -550,7 +553,9 @@ mod ops {
     }
 }
 
-pub use ops::{list_db_specs, list_specs, refresh_spec, register_spec, unregister_spec};
+pub use ops::{
+    list_db_specs, list_specs, list_specs_in, refresh_spec, register_spec, unregister_spec,
+};
 
 #[cfg(test)]
 #[allow(clippy::disallowed_types)] // tests construct opaque OpenAPI Value docs

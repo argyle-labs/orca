@@ -5364,7 +5364,7 @@ mod mesh_relay_tests {
     #[tokio::test]
     async fn a_relayed_viewer_gets_no_quota_policy() {
         let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         system::host_identity::init(home.path()).ok();
         dispatch::init().expect("core-verb key claimable in this test process");
         mesh::dispatcher::install(Arc::new(system::test_caller::ctx_as(home.path(), "admin")));
@@ -5384,7 +5384,7 @@ mod mesh_relay_tests {
     #[tokio::test]
     async fn the_host_operator_keeps_quota_policy_off_the_mesh() {
         let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         system::host_identity::init(home.path()).ok();
         let host = system::test_caller::ctx_as(home.path(), "admin");
         let out = dispatch::dispatch("storage.quota.list", serde_json::json!({}), &host)

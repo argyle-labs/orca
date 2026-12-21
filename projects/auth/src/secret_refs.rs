@@ -1005,6 +1005,8 @@ mod tests {
             .expect("seed allowlist");
     }
 
+    static FAKE_BACKEND_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn fake_backend() -> std::sync::Arc<FakeBackend> {
         let fake = std::sync::Arc::new(FakeBackend {
             calls: std::sync::Mutex::default(),
@@ -1215,6 +1217,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             seed("vault-one").await;
+            let _slot = FAKE_BACKEND_SLOT.lock().await;
             let fake = fake_backend();
             let rendered = render_template(
                 "A={{ secret \"alpha\" }} B=fv://vault-one/item/field B2=fv://vault-one/item/field",
@@ -1237,6 +1240,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             seed("vault-one").await;
+            let _slot = FAKE_BACKEND_SLOT.lock().await;
             let fake = fake_backend();
             let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
             let ctx = contract::ToolCtx::new(cfg);
@@ -1267,6 +1271,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             seed("vault-one,vault-two/item-a").await;
+            let _slot = FAKE_BACKEND_SLOT.lock().await;
             let fake = fake_backend();
             crate::secrets::write_secret(crate::secrets::SecretWriteArgs {
                 name: "external".into(),
@@ -1341,6 +1346,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             seed("vault-two/item-a").await;
+            let _slot = FAKE_BACKEND_SLOT.lock().await;
             let _fake = fake_backend();
             let fields = read_item("fv://vault-two/item-a").await;
             let unknown_scheme = read_item("zz://vault-two/item-a").await.is_err();

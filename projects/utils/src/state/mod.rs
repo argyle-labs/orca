@@ -46,6 +46,11 @@ pub struct DaemonState {
 /// dependency-free leaf, which is what lets `contract`/`db`/`mesh` and light plugins
 /// all share `utils::route::Route`. Keep this in sync with
 /// `contract::config::paths::orca_home` (`$ORCA_HOME` || `$HOME/.orca`).
+#[must_use]
+pub fn state_path_in(home: &Path) -> PathBuf {
+    home.join("state.json")
+}
+
 pub fn state_path() -> PathBuf {
     crate::env::var_os("ORCA_HOME")
         .map(PathBuf::from)

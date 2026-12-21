@@ -2087,9 +2087,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn secure_is_never_self_granted() {
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             // Default is false on a fresh, migrated db.
@@ -2107,9 +2105,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn a_demoted_host_cannot_produce_a_ca_holder_proof() {
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pki = pki_dir();

@@ -178,7 +178,12 @@ fn catalog_repo_url(catalog: &[CatalogEntry], name: &str) -> Result<String> {
 /// in sealed sandboxes where neither `$ORCA_HOME` nor `$HOME` is set.
 #[must_use]
 pub fn install_dir() -> Option<PathBuf> {
-    files::ops::orca_home().map(|h| h.join("plugins"))
+    files::ops::orca_home().map(|h| install_dir_in(&h))
+}
+
+#[must_use]
+pub fn install_dir_in(home: &Path) -> PathBuf {
+    home.join("plugins")
 }
 
 /// Install-dir filename for a plugin keyed by its `target_software`: the bare
@@ -343,10 +348,14 @@ pub fn scan_and_load() -> (Vec<String>, Vec<String>) {
         tracing::debug!("no orca_home; skipping plugin install-dir scan");
         return (Vec::new(), Vec::new());
     };
+    scan_and_load_in(&dir)
+}
+
+pub fn scan_and_load_in(dir: &Path) -> (Vec<String>, Vec<String>) {
     if !dir.exists() {
         return (Vec::new(), Vec::new());
     }
-    let entries = match std::fs::read_dir(&dir) {
+    let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
             tracing::warn!(dir = %dir.display(), error = %e, "cannot read plugin install dir");
@@ -638,10 +647,10 @@ pub struct PluginListOutput {
     verb = "list",
     description = "List the first-party catalog joined with installed + loaded plugins — THIN + paginated. Each row carries a `tool_count`; call `plugin.detail <name>` for a plugin's full tool list and compat ranges."
 )]
-async fn plugin_list(args: PluginListArgs, _ctx: &ToolCtx) -> Result<PluginListOutput> {
+async fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> Result<PluginListOutput> {
     let catalog = catalog_resolved().await;
     let loaded = plugin_loader::loaded_plugins();
-    let installed_on_disk = installed_software_on_disk();
+    let installed_on_disk = installed_software_in(&install_dir_in(&ctx.config.app_dir));
     let details = build_plugin_list_rows(&catalog, &loaded, &installed_on_disk);
     let rows: Vec<PluginListRow> = details.iter().map(PluginListRow::from_detail).collect();
     let params = contract::paging::PageParams {
@@ -669,10 +678,10 @@ pub struct PluginDetailArgs {
     verb = "detail",
     description = "Full detail for ONE plugin — the heavy shape (full tool list + compat ranges). The fan-out companion to the thin `plugin.list`."
 )]
-async fn plugin_detail(args: PluginDetailArgs, _ctx: &ToolCtx) -> Result<PluginDetailOutput> {
+async fn plugin_detail(args: PluginDetailArgs, ctx: &ToolCtx) -> Result<PluginDetailOutput> {
     let catalog = catalog_resolved().await;
     let loaded = plugin_loader::loaded_plugins();
-    let installed_on_disk = installed_software_on_disk();
+    let installed_on_disk = installed_software_in(&install_dir_in(&ctx.config.app_dir));
     let details = build_plugin_list_rows(&catalog, &loaded, &installed_on_disk);
     details
         .into_iter()
@@ -750,16 +759,18 @@ fn build_plugin_list_rows(
 /// subprocess loader is unavailable.
 #[must_use]
 pub fn installed_software_on_disk() -> Vec<String> {
+    install_dir().map_or_else(Vec::new, |dir| installed_software_in(&dir))
+}
+
+fn installed_software_in(dir: &Path) -> Vec<String> {
     #[cfg(not(unix))]
     {
+        drop(dir);
         Vec::new()
     }
     #[cfg(unix)]
     {
-        let Some(dir) = install_dir() else {
-            return Vec::new();
-        };
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             return Vec::new();
         };
         entries
@@ -1110,7 +1121,8 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
                  orca plugin create --action install --file {file} --name {declared} --execute"
             );
         };
-        check_sideload_name(name, args.replace)?;
+        let dir = install_dir_in(&ctx.config.app_dir);
+        check_sideload_name(&dir, name, args.replace)?;
 
         // ── Spawn + handshake FIRST, from the source path — refuse before
         //    touching the install dir. A failed handshake (including a declared
@@ -1120,7 +1132,7 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
             .map_err(|e| handshake_failure(&format!("refusing to install {file}"), &e))?;
         apply_plugin_schema(&report);
 
-        let dest = persist_sideload(src, &report.software)?;
+        let dest = persist_sideload(&dir, src, &report.software)?;
         make_executable(&dest)
             .with_context(|| format!("failed to mark {} executable", dest.display()))?;
         if let Err(e) = plugin_loader::write_tool_call_pins(&dest, &report.tool_calls) {
@@ -1149,9 +1161,8 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
     }
 }
 
-fn persist_sideload(src: &Path, software: &str) -> Result<PathBuf> {
-    let dir = install_dir().context("cannot resolve plugin install dir (no orca_home)")?;
-    files::ops::mkdir_p(&dir)?;
+fn persist_sideload(dir: &Path, src: &Path, software: &str) -> Result<PathBuf> {
+    files::ops::mkdir_p(dir)?;
     let dest = dir.join(install_filename(software));
     if src.canonicalize().ok() == dest.canonicalize().ok() {
         return Ok(dest);
@@ -1171,7 +1182,7 @@ fn persist_sideload(src: &Path, software: &str) -> Result<PathBuf> {
 
 /// Refuse a sideload name that is reserved for core, or that would silently
 /// overwrite an installed plugin without `replace`.
-fn check_sideload_name(name: &str, replace: bool) -> Result<()> {
+fn check_sideload_name(dir: &Path, name: &str, replace: bool) -> Result<()> {
     if !plugin_loader::is_valid_plugin_id(name) {
         bail!(
             "plugin name '{name}' must match ^[a-z][a-z0-9-]{{0,63}}$ without trailing or doubled `-`"
@@ -1181,7 +1192,7 @@ fn check_sideload_name(name: &str, replace: bool) -> Result<()> {
         bail!("plugin name '{name}' is reserved for orca core; choose another name");
     }
     db::pool::with_pooled_or_open(|c| db::plugins::refuse_undotted_secret_collision(c, name))?;
-    let on_disk = install_dir().is_some_and(|d| d.join(install_filename(name)).exists());
+    let on_disk = dir.join(install_filename(name)).exists();
     if !replace && (on_disk || plugin_loader::is_loaded(name)) {
         bail!("plugin '{name}' is already installed; pass --replace to overwrite it");
     }
@@ -1222,7 +1233,7 @@ pub async fn install_from_catalog(
     })?;
     let fetched =
         fetch_catalog_plugin(&entry, request.version, prereleases, request.unsigned, ctx).await?;
-    let dir = install_dir().context("cannot resolve plugin install dir (no orca_home)")?;
+    let dir = install_dir_in(&ctx.config.app_dir);
     files::ops::mkdir_p(&dir)?;
     let (dest, incumbent) = swap_in_candidate(&dir, &entry.target_software, &fetched.bytes)?;
 
@@ -1832,7 +1843,7 @@ pub struct PluginUninstallOutput {
     verb = "delete",
     description = "[MUTATES STATE] Remove a plugin: delete its executable from the install dir and unregister its tools from the live registry. Idempotent — reports what it actually removed."
 )]
-fn plugin_uninstall(args: PluginUninstallArgs, _ctx: &ToolCtx) -> Result<PluginUninstallOutput> {
+fn plugin_uninstall(args: PluginUninstallArgs, ctx: &ToolCtx) -> Result<PluginUninstallOutput> {
     let PluginUninstallArgs {
         action: PluginDeleteAction::Uninstall,
         name,
@@ -1842,8 +1853,7 @@ fn plugin_uninstall(args: PluginUninstallArgs, _ctx: &ToolCtx) -> Result<PluginU
         bail!("--name is required");
     }
 
-    let installed = install_dir()
-        .map(|dir| dir.join(install_filename(software)))
+    let installed = Some(install_dir_in(&ctx.config.app_dir).join(install_filename(software)))
         .filter(|path| path.is_file());
 
     let unloaded = plugin_loader::unload_plugin(software) > 0;
@@ -2337,22 +2347,15 @@ mod tests {
     // ── install_dir / installed_software_on_disk (tempdir) ────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
     fn install_dir_derives_from_orca_home() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
-        let dir = install_dir().expect("orca_home set");
-        assert_eq!(dir, tmp.path().join("plugins"));
+        assert_eq!(install_dir_in(tmp.path()), tmp.path().join("plugins"));
     }
 
     #[test]
     #[cfg(unix)]
-    #[serial_test::serial(env)]
     fn installed_software_on_disk_scans_executables_only() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
         let plugins = tmp.path().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         // Executable plugin files are found by their bare name; a non-executable
@@ -2364,33 +2367,24 @@ mod tests {
         }
         std::fs::write(plugins.join("README.md"), b"x").unwrap();
 
-        let mut found = installed_software_on_disk();
+        let mut found = installed_software_in(&install_dir_in(tmp.path()));
         found.sort();
         assert_eq!(found, vec!["jellyfin".to_owned(), "proxmox".to_owned()]);
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn installed_software_on_disk_empty_when_no_dir() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
         // plugins/ never created.
-        assert!(installed_software_on_disk().is_empty());
-        utils::env::testing::unset("ORCA_HOME");
+        assert!(installed_software_in(&install_dir_in(tmp.path())).is_empty());
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn scan_and_load_empty_when_dir_absent() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
-        let (loaded, failed) = scan_and_load();
+        let (loaded, failed) = scan_and_load_in(&install_dir_in(tmp.path()));
         assert!(loaded.is_empty());
         assert!(failed.is_empty());
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[cfg(unix)]
@@ -2572,16 +2566,14 @@ mod tests {
     // ── async guard branches (no side effects reached) ────────────────────────
 
     fn guard_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
-        utils::env::testing::set("ORCA_HOME", tmp.path());
-        utils::env::testing::set("HOME", tmp.path());
-        let config = contract::config::Config::load().expect("Config::load under temp ORCA_HOME");
-        ToolCtx::new(Arc::new(config))
+        ToolCtx::new(Arc::new(contract::config::Config {
+            db_path: tmp.path().join("orca.db"),
+            ..contract::config::Config::under(tmp.path())
+        }))
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn sideload_refuses_reserved_name() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let bin = tmp.path().join("komga-main.bin");
@@ -2599,9 +2591,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn sideload_refuses_malformed_name_before_probe_or_copy() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         // An empty file: reaching a probe/spawn would fail differently.
@@ -2621,21 +2611,19 @@ mod tests {
             assert!(format!("{err:#}").contains("must match"), "{name}: {err:#}");
         }
         assert!(
-            !install_dir()
-                .unwrap()
+            !install_dir_in(tmp.path())
                 .join(install_filename("../x"))
                 .exists()
         );
-        check_sideload_name("calibre-web", false).expect("hyphenated name is valid");
+        check_sideload_name(&install_dir_in(tmp.path()), "calibre-web", false)
+            .expect("hyphenated name is valid");
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn sideload_refuses_installed_name_without_replace() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        let dir = install_dir().unwrap();
+        let dir = install_dir_in(tmp.path());
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(install_filename("komga")), b"").unwrap();
         let bin = tmp.path().join("komga-main.bin");
@@ -2650,14 +2638,14 @@ mod tests {
             format!("{err:#}").contains("already installed; pass --replace"),
             "unexpected: {err:#}"
         );
-        check_sideload_name("komga", true).expect("replace allows overwrite");
-        check_sideload_name("kavita", false).expect("a fresh name is allowed");
+        check_sideload_name(&install_dir_in(tmp.path()), "komga", true)
+            .expect("replace allows overwrite");
+        check_sideload_name(&install_dir_in(tmp.path()), "kavita", false)
+            .expect("a fresh name is allowed");
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn install_file_and_name_takes_the_sideload_path() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginInstallArgs {
@@ -2676,9 +2664,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn install_requires_file_or_name() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginInstallArgs::default();
@@ -2690,9 +2676,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn install_rejects_missing_file() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let missing = tmp.path().join("does-not-exist");
@@ -2712,9 +2696,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn create_invoke_requires_tool() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginCreateArgs {
@@ -2737,9 +2719,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn invoke_unknown_verb_is_refused() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         // No loaded plugin owns this verb, so dispatch is refused before any
@@ -2756,9 +2736,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn uninstall_requires_nonempty_name() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginUninstallArgs {
@@ -2773,9 +2751,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn uninstall_reports_not_installed_for_unknown_plugin() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         // Fresh temp ORCA_HOME: nothing on disk, nothing loaded, so an unknown
@@ -2795,15 +2771,13 @@ mod tests {
 
     #[tokio::test]
     #[cfg(unix)]
-    #[serial_test::serial(env)]
     async fn uninstall_removes_on_disk_artifact() {
-        let _env = system::test_env::snapshot();
         // A plugin file present in the install dir (but never loaded live) is
         // removed from disk and the tool reports removed_from_disk=true /
         // unloaded=false. No subprocess is spawned — pure filesystem side effect.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        let dir = install_dir().expect("orca_home set");
+        let dir = install_dir_in(tmp.path());
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(install_filename("ghostplugin"));
         std::fs::write(&path, b"x").unwrap();
@@ -2825,14 +2799,12 @@ mod tests {
 
     #[tokio::test]
     #[cfg(unix)]
-    #[serial_test::serial(env)]
     async fn uninstall_trims_name_before_lookup() {
-        let _env = system::test_env::snapshot();
         // The name is trimmed: a padded, on-disk plugin name still resolves and
         // is removed (guards the `.trim()` + install_filename join path).
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        let dir = install_dir().expect("orca_home set");
+        let dir = install_dir_in(tmp.path());
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(install_filename("trimme"));
         std::fs::write(&path, b"x").unwrap();
@@ -2854,9 +2826,7 @@ mod tests {
     // ── plugin_create install dispatch guards (pre-side-effect bails) ──────────
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn create_install_file_and_name_takes_the_sideload_path() {
-        let _env = system::test_env::snapshot();
         // action=install forwards to plugin_install; --file plus --name is a
         // sideload, so a missing file bails before any fetch or subprocess.
         let tmp = tempfile::tempdir().unwrap();
@@ -2881,9 +2851,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn create_install_requires_file_or_name() {
-        let _env = system::test_env::snapshot();
         // action=install with neither --file nor --name bails before touching
         // the install dir or the network.
         let tmp = tempfile::tempdir().unwrap();
@@ -2908,9 +2876,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn create_install_rejects_missing_file() {
-        let _env = system::test_env::snapshot();
         // action=install --file <missing> bails at the is_file() guard, before
         // any spawn/handshake.
         let tmp = tempfile::tempdir().unwrap();
@@ -2936,9 +2902,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn create_invoke_unknown_verb_is_refused() {
-        let _env = system::test_env::snapshot();
         // action=invoke with a tool no loaded plugin owns is refused before any
         // dispatch to a plugin subprocess.
         let tmp = tempfile::tempdir().unwrap();
@@ -3332,9 +3296,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn sideload_refuses_name_matching_undotted_secret() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let dbf = tempfile::NamedTempFile::new().unwrap();
@@ -3359,8 +3321,7 @@ mod tests {
                 "unexpected: {err:#}"
             );
             assert!(
-                !install_dir()
-                    .unwrap()
+                !install_dir_in(tmp.path())
                     .join(install_filename("komga"))
                     .exists()
             );
@@ -3369,9 +3330,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn install_from_catalog_refuses_name_matching_undotted_secret() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("collide-xyz", "available")]);
@@ -3396,9 +3355,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn install_from_catalog_refuses_a_reserved_or_invalid_name() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         for bad in ["ui", "github_token", "Bad/Name"] {
@@ -3444,9 +3401,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn serve_asset_ignores_a_caller_supplied_repo() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("sonarr", "available")]);
@@ -3472,9 +3427,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn catalog_resolved_returns_fresh_cache_without_network() {
-        let _env = system::test_env::snapshot();
         seed_catalog(vec![entry("cached-only-xyz", "available")]);
         let got = catalog_resolved().await;
         assert!(
@@ -3484,9 +3437,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn plugin_list_projects_cached_catalog_to_rows() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![
@@ -3508,9 +3459,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn plugin_detail_finds_cached_entry() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("gamma", "planned")]);
@@ -3531,9 +3480,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn plugin_detail_errors_for_unknown_name() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("gamma", "planned")]);
@@ -3553,9 +3500,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn install_by_name_invalid_name_is_refused() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("known", "available")]);
@@ -3580,9 +3525,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn install_by_name_is_release_derived_not_status_gated() {
-        let _env = system::test_env::snapshot();
         // Installability is release-derived: the catalog `status` (here
         // "unreleased") is NOT consulted. Install proceeds to resolve the repo's
         // actual release and fails only because "wip" publishes none — proven by
@@ -3616,9 +3559,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn update_is_release_derived_not_status_gated() {
-        let _env = system::test_env::snapshot();
         // Mirrors `install_by_name_is_release_derived_not_status_gated`: update must
         // not consult the catalog `status` hint either.
         //
@@ -3655,9 +3596,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn update_sideloaded_plugin_not_in_catalog_skips_cleanly() {
-        let _env = system::test_env::snapshot();
         // A plugin absent from the catalog is sideloaded: no release source to
         // resolve. `plugin.update` must skip cleanly rather than 404 or error out.
         let tmp = tempfile::tempdir().unwrap();
@@ -3687,9 +3626,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn update_available_plugin_takes_resolve_path() {
-        let _env = system::test_env::snapshot();
         // An `available` entry is NOT short-circuited: it proceeds to resolve the
         // repo's release and fails only because the fake repo publishes none —
         // proven by the error naming the resolve of that repo, not a skip note.
@@ -3716,9 +3653,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn delegate_plugin_fetch_bails_when_no_paired_peers() {
-        let _env = system::test_env::snapshot();
         // With a fresh temp ORCA_HOME the peer db is empty, so delegate-on-miss
         // has no member to relay the fetch to and must fail with actionable
         // guidance rather than attempting any RemoteExec dispatch.
@@ -3745,31 +3680,25 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    #[serial_test::serial(env)]
     fn scan_and_load_ignores_non_executable_dir_contents() {
-        let _env = system::test_env::snapshot();
         // The install dir exists but holds only a non-executable file (a stray
         // README). `scan_and_load` must read the dir, skip the non-plugin file,
         // and return empty lists without ever attempting a spawn.
         let tmp = tempfile::TempDir::new().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
         let plugins = tmp.path().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(plugins.join("README.md"), b"not a plugin").unwrap();
 
-        let (loaded, failed) = scan_and_load();
+        let (loaded, failed) = scan_and_load_in(&install_dir_in(tmp.path()));
         assert!(loaded.is_empty(), "no executable plugins to load");
         assert!(
             failed.is_empty(),
             "a non-executable file is skipped, not failed"
         );
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn delegate_plugin_fetch_bails_when_no_remote_exec_transport() {
-        let _env = system::test_env::snapshot();
         // A paired member exists, so delegate-on-miss gets past the no-member
         // guard.
         // The guard_ctx has no RemoteExec service registered, so the function must
@@ -3816,8 +3745,6 @@ mod tests {
             );
         })
         .await;
-        utils::env::testing::unset("ORCA_HOME");
-        utils::env::testing::unset("HOME");
     }
 
     // ── apply_plugin_schema: real db materialization + no-op branch ────────────
@@ -3856,9 +3783,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn apply_plugin_schema_materializes_declared_table() {
-        let _env = system::test_env::snapshot();
         // A plugin that declares a table has it materialized as a real SQL table
         // in its namespace (`plug__<ns>__<table>`), reachable via the typed db-op
         // surface — a List on the fresh table returns cleanly with no rows.
@@ -3882,14 +3807,10 @@ mod tests {
                 "a freshly materialized table holds no rows"
             );
         });
-        utils::env::testing::unset("ORCA_HOME");
-        utils::env::testing::unset("HOME");
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn apply_plugin_schema_refuses_foreign_namespace() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let _ctx = guard_ctx(&tmp);
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
@@ -3908,14 +3829,10 @@ mod tests {
             .unwrap();
             assert_eq!(n, 0);
         });
-        utils::env::testing::unset("ORCA_HOME");
-        utils::env::testing::unset("HOME");
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn apply_plugin_schema_is_noop_for_empty_declaration() {
-        let _env = system::test_env::snapshot();
         // A plugin that declares no tables is a clean no-op: apply touches the db
         // for nothing, so no `plug__%` table is ever created.
         let tmp = tempfile::tempdir().unwrap();
@@ -3938,14 +3855,10 @@ mod tests {
                 "empty declaration must materialize no plugin tables"
             );
         });
-        utils::env::testing::unset("ORCA_HOME");
-        utils::env::testing::unset("HOME");
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn install_by_name_matches_on_target_software_alias() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![CatalogEntry {

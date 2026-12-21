@@ -291,7 +291,12 @@ fn router_with_csp_config(env: &common::IsolatedEnv, json: &str) -> anyhow::Resu
         "test",
     )?;
     drop(conn);
-    Ok(orca::serve::build_router(false, &path))
+    Ok(orca::serve::build_router_with(
+        false,
+        &path,
+        db::startup::shared_config(),
+        &env.home.join("specs"),
+    ))
 }
 
 #[tokio::test]
@@ -335,4 +340,45 @@ async fn cors_preflight_gets_security_headers() {
     assert_eq!(resp.headers()["content-security-policy"], STRICT_CSP);
     assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
     drop(env);
+}
+
+#[tokio::test]
+async fn invite_routes_reach_the_router_wide_invite_throttle() -> anyhow::Result<()> {
+    let env = with_isolated_env()?;
+    let router = env.router()?;
+    let (status, body) = oneshot_json(
+        router.clone(),
+        "POST",
+        "/api/auth/web/signup_status",
+        None,
+        Some(serde_json::json!({ "invite": "tok-bogus" })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reason"], "invite_invalid", "{body}");
+
+    let (status, body) = oneshot_json(
+        router.clone(),
+        "POST",
+        "/api/auth/web/signup",
+        None,
+        Some(serde_json::json!({ "username": "pat", "invite": "tok-bogus" })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let mut last = StatusCode::OK;
+    for _ in 0..12 {
+        (last, _) = oneshot_json(
+            router.clone(),
+            "POST",
+            "/api/auth/web/signup_status",
+            None,
+            Some(serde_json::json!({ "invite": "tok-bogus" })),
+        )
+        .await?;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    drop(env);
+    Ok(())
 }

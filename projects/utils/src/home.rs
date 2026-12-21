@@ -13,43 +13,57 @@ pub const ENV_ORCA_HOME: &str = "ORCA_HOME";
 /// State dir name under `$HOME`.
 pub const APP_STATE_DIR: &str = ".orca";
 
-/// Resolve orca's state dir. `None` only when no home can be resolved.
-#[must_use]
-pub fn orca_home() -> Option<PathBuf> {
-    if let Some(explicit) = crate::env::var_os(ENV_ORCA_HOME) {
-        let explicit = PathBuf::from(explicit);
-        // An ambient `$ORCA_HOME` from the developer's shell points at the LIVE
-        // state dir and is checked before `$HOME`, so it would defeat every
-        // harness that isolates by setting `$HOME` (#583).
-        if diverts_to_sandbox(&explicit) {
+#[derive(Debug, Clone, Default)]
+pub struct HomeEnv {
+    pub orca_home: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+}
+
+impl HomeEnv {
+    #[must_use]
+    pub fn from_process() -> Self {
+        Self {
+            orca_home: crate::env::var_os(ENV_ORCA_HOME).map(PathBuf::from),
+            home: crate::env::var_os("HOME").map(PathBuf::from),
+        }
+    }
+
+    #[must_use]
+    pub fn orca_home(&self) -> Option<PathBuf> {
+        if let Some(explicit) = &self.orca_home {
+            if self.diverts_to_sandbox(explicit) {
+                return Some(test_sandbox_home());
+            }
+            return Some(explicit.clone());
+        }
+        if is_cargo_test_binary() && self.home_state_dir().is_some() {
             return Some(test_sandbox_home());
         }
-        return Some(explicit);
+        self.home_state_dir()
     }
-    // Only divert when there is a real home to protect: a test that clears both
-    // vars is asserting the no-home path and still gets `None`.
-    if is_cargo_test_binary() && home_state_dir().is_some() {
-        return Some(test_sandbox_home());
+
+    #[must_use]
+    pub fn diverts_to_sandbox(&self, requested: &Path) -> bool {
+        is_cargo_test_binary()
+            && !requested.starts_with(std::env::temp_dir())
+            && self.home_state_dir().is_some()
     }
-    home_state_dir()
+
+    #[must_use]
+    pub fn home_state_dir(&self) -> Option<PathBuf> {
+        self.home.as_ref().map(|h| h.join(APP_STATE_DIR))
+    }
 }
 
-/// True when an explicitly-requested path must be redirected to the sandbox:
-/// this is a test binary and the path is not under the system temp dir (where
-/// `tempfile` and the sandbox live).
-#[doc(hidden)]
 #[must_use]
-pub fn diverts_to_sandbox(requested: &Path) -> bool {
-    is_cargo_test_binary()
-        && !requested.starts_with(std::env::temp_dir())
-        && home_state_dir().is_some()
+pub fn orca_home() -> Option<PathBuf> {
+    HomeEnv::from_process().orca_home()
 }
 
-/// `$HOME/.orca` — what a real orca process resolves to with no `$ORCA_HOME`.
 #[doc(hidden)]
 #[must_use]
 pub fn home_state_dir() -> Option<PathBuf> {
-    crate::env::var_os("HOME").map(|h| PathBuf::from(h).join(APP_STATE_DIR))
+    HomeEnv::from_process().home_state_dir()
 }
 
 #[must_use]

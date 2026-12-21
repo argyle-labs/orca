@@ -163,9 +163,41 @@ impl InstallReport {
 
 // ── public entry points ───────────────────────────────────────────────────────
 
+#[derive(Debug, Clone, Default)]
+pub struct InstallEnv {
+    pub home: Option<PathBuf>,
+    pub path: Option<std::ffi::OsString>,
+}
+
+impl InstallEnv {
+    #[must_use]
+    pub fn from_process() -> Self {
+        Self {
+            home: utils::env::var_os("HOME").map(PathBuf::from),
+            path: utils::env::var_os("PATH"),
+        }
+    }
+
+    fn home_dir(&self) -> Result<PathBuf> {
+        self.home.clone().context("cannot determine home directory")
+    }
+
+    fn command(&self, program: &str) -> std::process::Command {
+        let mut cmd = utils::command::new(program);
+        if let Some(path) = &self.path {
+            cmd.env("PATH", path);
+        }
+        cmd
+    }
+}
+
 #[must_use]
 pub fn cmd_install_report() -> InstallReport {
-    let home = match home_dir() {
+    install_report(&InstallEnv::from_process())
+}
+
+fn install_report(env: &InstallEnv) -> InstallReport {
+    let home = match env.home_dir() {
         Ok(h) => h,
         Err(e) => {
             let mut r = InstallReport::new();
@@ -184,7 +216,7 @@ pub fn cmd_install_report() -> InstallReport {
     // to ~/.orca so the agent roster's ~/.orca/<doc> references resolve.
     step_config_docs(&home, &mut report);
     step_pki_init(&home, &mut report);
-    step_cli_client_cert(&home, &mut report);
+    step_cli_client_cert(env, &home, &mut report);
     step_claude_md(&home, &mut report);
     // NOTE: Claude-artifact materialization (agents, skills, slash-commands,
     // provider hooks) is intentionally NOT done here. That responsibility lives
@@ -196,15 +228,19 @@ pub fn cmd_install_report() -> InstallReport {
     // install/update, reaches every machine) rather than a hand-edit.
     step_claude_attribution_guard(&home, &mut report);
     step_memory_symlinks(&home, &mut report);
-    step_git_hooks(&mut report);
-    step_global_commit_guard(&home, &mut report);
+    step_git_hooks(env, &mut report);
+    step_global_commit_guard(env, &home, &mut report);
     step_mcp_registration(&home, &mut report);
     report
 }
 
 #[must_use]
 pub fn cmd_uninstall_report() -> InstallReport {
-    let home = match home_dir() {
+    uninstall_report(&InstallEnv::from_process())
+}
+
+fn uninstall_report(env: &InstallEnv) -> InstallReport {
+    let home = match env.home_dir() {
         Ok(h) => h,
         Err(e) => {
             let mut r = InstallReport::new();
@@ -375,7 +411,7 @@ fn step_pki_init(home: &Path, report: &mut InstallReport) {
 /// Issue this host's CLI client cert (CN=`cli.<host>`) signed by the local
 /// core CA. Used by the orca CLI to authenticate to the REST API over mTLS.
 /// Idempotent — skips if `client.cert.pem` already exists.
-fn step_cli_client_cert(home: &Path, report: &mut InstallReport) {
+fn step_cli_client_cert(env: &InstallEnv, home: &Path, report: &mut InstallReport) {
     let pki_dir = home.join(APP_STATE_DIR).join(APP_PKI_DIR);
     if utils::pki::cli_client_cert_path(&pki_dir).exists()
         && utils::pki::cli_client_key_path(&pki_dir).exists()
@@ -389,7 +425,7 @@ fn step_cli_client_cert(home: &Path, report: &mut InstallReport) {
     // Hostname for CN — install runs in standalone CLI flows where the
     // server-side host_identity OnceLock may not be populated. CN is
     // cosmetic for routing; the trust gate is the signature, not the name.
-    let host_cn = local_hostname();
+    let host_cn = local_hostname(env);
     match utils::pki::issue_cli_client_cert(&pki_dir, &host_cn) {
         Ok(_) => report.ok(format!(
             "pki/cli: issued client cert cli.{host_cn} at {}",
@@ -489,7 +525,7 @@ fn step_memory_symlinks(home: &Path, report: &mut InstallReport) {
     }
 }
 
-fn step_git_hooks(report: &mut InstallReport) {
+fn step_git_hooks(env: &InstallEnv, report: &mut InstallReport) {
     // Find the repo root by walking up from the current exe's directory.
     // Falls back to CWD. Silently skips if we're not inside a git repo.
     let repo_root = std::env::current_exe()
@@ -509,7 +545,8 @@ fn step_git_hooks(report: &mut InstallReport) {
         return;
     }
 
-    let output = utils::command::new("git")
+    let output = env
+        .command("git")
         .args([
             "-C",
             root.to_str().unwrap_or("."),
@@ -572,11 +609,12 @@ fn step_claude_attribution_guard(home: &Path, report: &mut InstallReport) {
 /// `core.hooksPath` at it, so an AI attribution trailer is rejected in every
 /// repo on this machine — not just the orca repo. Idempotent; honors an
 /// existing global `core.hooksPath` by writing into it instead of overriding.
-fn step_global_commit_guard(home: &Path, report: &mut InstallReport) {
+fn step_global_commit_guard(env: &InstallEnv, home: &Path, report: &mut InstallReport) {
     let default_dir = home.join(".config/git/hooks");
 
     // Honor an operator-set global core.hooksPath; otherwise use the default.
-    let existing = utils::command::new("git")
+    let existing = env
+        .command("git")
         .args(["config", "--global", "core.hooksPath"])
         .output()
         .ok()
@@ -629,7 +667,8 @@ fn step_global_commit_guard(home: &Path, report: &mut InstallReport) {
         return;
     }
 
-    let out = utils::command::new("git")
+    let out = env
+        .command("git")
         .args([
             "config",
             "--global",
@@ -884,9 +923,7 @@ fn step_remove_binary(home: &Path, report: &mut InstallReport) {
 // `contract::config` resolver.
 
 pub(crate) fn home_dir() -> Result<PathBuf> {
-    utils::env::var("HOME")
-        .map(PathBuf::from)
-        .context("cannot determine home directory")
+    InstallEnv::from_process().home_dir()
 }
 
 pub(crate) fn install_bin_path(home: &Path) -> PathBuf {
@@ -898,8 +935,8 @@ pub(crate) fn is_symlink(path: &Path) -> bool {
         .is_ok_and(|m| m.file_type().is_symlink())
 }
 
-fn local_hostname() -> String {
-    utils::command::new("hostname")
+fn local_hostname(env: &InstallEnv) -> String {
+    env.command("hostname")
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
@@ -997,11 +1034,12 @@ mod tests {
     // ── home_dir ──────────────────────────────────────────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
     fn home_dir_reads_home_env() {
-        let _env = system::test_env::snapshot();
-        utils::env::testing::set("HOME", "/tmp/some-home");
-        assert_eq!(home_dir().unwrap(), PathBuf::from("/tmp/some-home"));
+        let env = InstallEnv {
+            home: Some(PathBuf::from("/tmp/some-home")),
+            path: None,
+        };
+        assert_eq!(env.home_dir().unwrap(), PathBuf::from("/tmp/some-home"));
     }
 
     // ── is_symlink ────────────────────────────────────────────────────────
@@ -1262,7 +1300,7 @@ mod tests {
     fn local_hostname_nonempty() {
         // Real subprocess to `hostname`; always yields a non-empty string
         // (falls back to "unknown" if the command is unavailable).
-        assert!(!local_hostname().is_empty());
+        assert!(!local_hostname(&InstallEnv::from_process()).is_empty());
     }
 
     // ── path_to_slug (more shapes) ────────────────────────────────────────
@@ -1711,7 +1749,7 @@ mod tests {
         assert!(init.errors.is_empty());
 
         let mut r1 = InstallReport::new();
-        step_cli_client_cert(home.path(), &mut r1);
+        step_cli_client_cert(&InstallEnv::from_process(), home.path(), &mut r1);
         assert!(
             r1.errors.is_empty(),
             "issue should succeed: {:?}",
@@ -1724,7 +1762,7 @@ mod tests {
         assert!(utils::pki::cli_client_key_path(&pki_dir).exists());
 
         let mut r2 = InstallReport::new();
-        step_cli_client_cert(home.path(), &mut r2);
+        step_cli_client_cert(&InstallEnv::from_process(), home.path(), &mut r2);
         assert!(r2.skipped.iter().any(|m| m.contains("already present")));
     }
 
@@ -2247,7 +2285,7 @@ mod tests {
     fn cli_client_cert_errors_without_ca() {
         let home = tempfile::tempdir().unwrap();
         let mut report = InstallReport::new();
-        step_cli_client_cert(home.path(), &mut report);
+        step_cli_client_cert(&InstallEnv::from_process(), home.path(), &mut report);
         assert!(report.skipped.is_empty(), "nothing exists yet to skip on");
         assert!(report.done.is_empty(), "issue cannot succeed without a CA");
         assert!(
@@ -2318,11 +2356,8 @@ mod tests {
     // not leak into sibling tests; we restore it regardless.
 
     #[test]
-    #[serial_test::serial(env)]
     fn cmd_install_report_errors_without_home() {
-        let _env = system::test_env::snapshot();
-        utils::env::testing::unset("HOME");
-        let r = cmd_install_report();
+        let r = install_report(&InstallEnv::default());
         assert!(!r.success());
         assert!(r.done.is_empty());
         assert!(
@@ -2333,11 +2368,8 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn cmd_uninstall_report_errors_without_home() {
-        let _env = system::test_env::snapshot();
-        utils::env::testing::unset("HOME");
-        let r = cmd_uninstall_report();
+        let r = uninstall_report(&InstallEnv::default());
         assert!(!r.success());
         assert!(
             r.errors
@@ -2396,20 +2428,17 @@ mod tests {
     // WITHOUT mutating any real machine state (no config is written because the
     // spawn never succeeds).
 
-    fn with_empty_path<T>(f: impl FnOnce() -> T) -> T {
-        let restore = system::test_env::snapshot();
-        utils::env::testing::set("PATH", "");
-        let out = f();
-        drop(restore);
-        out
+    fn empty_path() -> InstallEnv {
+        InstallEnv {
+            home: None,
+            path: Some(std::ffi::OsString::new()),
+        }
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn local_hostname_falls_back_when_hostname_absent() {
-        let _env = system::test_env::snapshot();
         // `hostname` cannot be spawned with an empty PATH → "unknown" fallback.
-        assert_eq!(with_empty_path(local_hostname), "unknown");
+        assert_eq!(local_hostname(&empty_path()), "unknown");
     }
 
     // ── step_mcp_registration / step_remove_mcp (own ~/.claude.json) ──────────
@@ -2514,16 +2543,16 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn cmd_uninstall_report_happy_path_on_clean_home() {
-        let _env = system::test_env::snapshot();
         // A pristine temp HOME with nothing installed: every uninstall step
         // takes its no-op / skip arm and the report is a success. PATH is
         // cleared so the `claude mcp list` probe deterministically reports
         // "not registered" instead of touching the real machine.
         let home = tempfile::tempdir().unwrap();
-        utils::env::testing::set("HOME", home.path());
-        let report = with_empty_path(cmd_uninstall_report);
+        let report = uninstall_report(&InstallEnv {
+            home: Some(home.path().to_path_buf()),
+            ..empty_path()
+        });
 
         assert!(
             report.success(),
@@ -2578,12 +2607,10 @@ mod tests {
     // HOME's default hooks dir.
 
     #[test]
-    #[serial_test::serial(env)]
     fn global_commit_guard_materializes_hooks_then_errors_on_git_absent() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let mut report = InstallReport::new();
-        with_empty_path(|| step_global_commit_guard(home.path(), &mut report));
+        step_global_commit_guard(&empty_path(), home.path(), &mut report);
 
         // With no reachable git, the `existing core.hooksPath` probe returns
         // None → default dir under HOME, and set_path=true.
@@ -2629,9 +2656,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn global_commit_guard_leaves_foreign_commit_msg_untouched() {
-        let _env = system::test_env::snapshot();
         // A pre-existing, non-orca commit-msg hook in the default dir must be
         // left verbatim and reported as a skip (the guard never clobbers an
         // operator's own hook).
@@ -2642,7 +2667,7 @@ mod tests {
         std::fs::write(&commit_msg, "#!/bin/sh\n# operator's own commit-msg\n").unwrap();
 
         let mut report = InstallReport::new();
-        with_empty_path(|| step_global_commit_guard(home.path(), &mut report));
+        step_global_commit_guard(&empty_path(), home.path(), &mut report);
 
         assert_eq!(
             std::fs::read_to_string(&commit_msg).unwrap(),
@@ -2667,11 +2692,9 @@ mod tests {
     // host takes, it must produce exactly one outcome and never a success.
 
     #[test]
-    #[serial_test::serial(env)]
     fn git_hooks_produces_single_outcome_without_mutating_repo() {
-        let _env = system::test_env::snapshot();
         let mut report = InstallReport::new();
-        with_empty_path(|| step_git_hooks(&mut report));
+        step_git_hooks(&empty_path(), &mut report);
         let total = report.done.len() + report.skipped.len() + report.errors.len();
         assert_eq!(total, 1, "exactly one git-hooks outcome expected");
         // `git config` cannot succeed with an empty PATH, so the success

@@ -166,7 +166,7 @@ if-addrs = "0.15"
 include_dir = "0.7"
 indexmap = "2"
 libc = "0.2"
-command-fds = "0.3"
+command-fds = "=0.3.3"
 num-traits = "0.2"
 wol = { path = "projects/wol", package = "orca-wol" }
 zbus = { version = "5", default-features = false, features = ["tokio"] }

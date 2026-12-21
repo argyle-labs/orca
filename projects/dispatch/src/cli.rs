@@ -165,7 +165,8 @@ pub(crate) fn post_local_daemon<'a>(
         let cid = ctx.correlation_id().map(str::to_owned);
         let started = std::time::SystemTime::now();
         let _tail = spawn_progress_tail(name, started);
-        let out_value = match client.post_tool(name, body.0, cid).await {
+        let daemon = DaemonEndpoint::for_ctx(ctx);
+        let out_value = match client.post_tool(&daemon, name, body.0, cid).await {
             Ok(v) => v,
             Err(e) => match recover_severed_output(name, &e, started) {
                 Some(v) => v,
@@ -460,7 +461,7 @@ pub async fn fetch_unit_ops(daemon: &DaemonEndpoint) -> Vec<crate::unit_surface:
     let Some(client) = daemon_client() else {
         return crate::unit_surface::unit_ops();
     };
-    client.get_json("/api/catalog").await.map_or_else(
+    client.get_json(daemon, "/api/catalog").await.map_or_else(
         |_| crate::unit_surface::unit_ops(),
         |v| {
             serde_json::from_value::<Vec<crate::unit_surface::UnitOp>>(v)
@@ -650,7 +651,7 @@ pub async fn fetch_plugin_verb_ops(daemon: &DaemonEndpoint) -> Vec<PluginVerbOp>
     let Some(client) = daemon_client() else {
         return Vec::new();
     };
-    let Ok(v) = client.get_json("/api/mcp/catalog").await else {
+    let Ok(v) = client.get_json(daemon, "/api/mcp/catalog").await else {
         return Vec::new();
     };
     let Some(tools) = v.get("tools").and_then(|t| t.as_array()) else {
@@ -970,7 +971,9 @@ async fn post_daemon_raw(
     let client =
         daemon_client().ok_or_else(|| anyhow::anyhow!("no daemon client installed for {name}"))?;
     let cid = ctx.correlation_id().map(str::to_owned);
-    client.post_tool(name, body.clone(), cid).await
+    client
+        .post_tool(&DaemonEndpoint::for_ctx(ctx), name, body.clone(), cid)
+        .await
 }
 
 #[cfg(test)]
@@ -1463,6 +1466,20 @@ mod tests {
     }
 
     #[test]
+    fn the_daemon_endpoint_reads_its_url_and_port_from_the_environment() {
+        let url = DaemonEndpoint::from_lookup(
+            |key| (key == "ORCA_DAEMON_URL").then(|| "http://example.test:9999/".to_owned()),
+            None,
+        );
+        assert_eq!(url.url(), "http://example.test:9999");
+        let port = DaemonEndpoint::from_lookup(
+            |key| (key == "ORCA_HTTP_PORT").then(|| "13579".to_owned()),
+            None,
+        );
+        assert_eq!(port.url(), "http://127.0.0.1:13579");
+    }
+
+    #[test]
     fn daemon_url_and_port_precedence() {
         assert_eq!(
             DaemonEndpoint::resolve(Some("http://example.test:9999/".into()), None, None).url(),
@@ -1720,6 +1737,7 @@ mod tests {
     impl DaemonClient for MockDaemon {
         fn post_tool<'a>(
             &'a self,
+            _daemon: &'a DaemonEndpoint,
             name: &'a str,
             args: serde_json::Value,
             _correlation_id: Option<String>,
@@ -1740,6 +1758,7 @@ mod tests {
 
         fn get_json<'a>(
             &'a self,
+            _daemon: &'a DaemonEndpoint,
             _path: &'a str,
         ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>> {
             Box::pin(async move { anyhow::bail!("mock get_json is unused") })

@@ -294,13 +294,9 @@ mod tests {
         verified_rank(&known_cas(pki), &e.ca_fp, &e.signed_fields(), &e.signature).is_some()
     }
 
-    fn pinned_mesh() -> (
-        system::test_env::EnvSnapshot,
-        tempfile::TempDir,
-        std::path::PathBuf,
-    ) {
+    fn pinned_mesh() -> (std::path::PathBuf, tempfile::TempDir, std::path::PathBuf) {
         let home = tempfile::tempdir().unwrap();
-        let guard = system::test_env::pin_home(home.path());
+        let guard = system::test_env::fresh_home();
         let pki = crate::pki_dir();
         utils::pki::init_mesh_ca(&pki, "holder").unwrap();
         (guard, home, pki)
@@ -309,7 +305,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn a_replicated_registry_row_must_verify_against_the_mesh_ca() {
-        let _env = system::test_env::snapshot();
         let (_g, _home, pki) = pinned_mesh();
         let (_d, source, _) = fixture();
         let (_d2, c, _) = fixture();
@@ -330,7 +325,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn a_replicated_registry_row_is_never_rewritten() {
-        let _env = system::test_env::snapshot();
         let (_g, _home, pki) = pinned_mesh();
         let (_d, source, _) = fixture();
         let (_d2, c, _) = fixture();

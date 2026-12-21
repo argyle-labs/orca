@@ -49,7 +49,11 @@ static RSS_ABOVE_CEILING: AtomicBool = AtomicBool::new(false);
 /// Resolve the RSS ceiling, honoring `ORCA_RSS_CEILING_MB`. A value of `0`
 /// (default or override) means "no ceiling" and yields `None`.
 fn rss_ceiling_mb() -> Option<u64> {
-    let limit = utils::env::var("ORCA_RSS_CEILING_MB")
+    rss_ceiling_mb_from(utils::env::var("ORCA_RSS_CEILING_MB"))
+}
+
+fn rss_ceiling_mb_from(raw: Option<String>) -> Option<u64> {
+    let limit = raw
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_RSS_CEILING_MB);
     (limit > 0).then_some(limit)
@@ -1066,27 +1070,12 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn rss_ceiling_mb_honors_env_override() {
-        let _env = crate::test_env::snapshot();
-        // A concrete positive override is parsed and returned.
-        utils::env::testing::set("ORCA_RSS_CEILING_MB", "2048");
-        assert_eq!(rss_ceiling_mb(), Some(2048));
-
-        // Explicit `0` disables the ceiling → None.
-        utils::env::testing::set("ORCA_RSS_CEILING_MB", "0");
-        assert_eq!(rss_ceiling_mb(), None);
-
-        // Whitespace is trimmed before parsing.
-        utils::env::testing::set("ORCA_RSS_CEILING_MB", "  512  ");
-        assert_eq!(rss_ceiling_mb(), Some(512));
-
-        // Unparseable → falls back to the default ceiling.
-        utils::env::testing::set("ORCA_RSS_CEILING_MB", "not-a-number");
-        assert_eq!(rss_ceiling_mb(), Some(DEFAULT_RSS_CEILING_MB));
-
-        // Absent → default.
-        utils::env::testing::unset("ORCA_RSS_CEILING_MB");
-        assert_eq!(rss_ceiling_mb(), Some(DEFAULT_RSS_CEILING_MB));
+        let from = |raw: &str| rss_ceiling_mb_from(Some(raw.to_owned()));
+        assert_eq!(from("2048"), Some(2048));
+        assert_eq!(from("0"), None);
+        assert_eq!(from("  512  "), Some(512));
+        assert_eq!(from("not-a-number"), Some(DEFAULT_RSS_CEILING_MB));
+        assert_eq!(rss_ceiling_mb_from(None), Some(DEFAULT_RSS_CEILING_MB));
     }
 }

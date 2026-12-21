@@ -25,9 +25,8 @@ use anyhow::{Context, bail, ensure};
 use contract::ToolCtx;
 use serde_json::{Value, json};
 
-fn ctx() -> anyhow::Result<ToolCtx> {
-    let config = contract::config::Config::load().context("Config::load under temp ORCA_HOME")?;
-    Ok(ToolCtx::new(Arc::new(config)))
+fn ctx(home: &Path) -> ToolCtx {
+    ToolCtx::new(Arc::new(contract::config::Config::under(home)))
 }
 
 async fn call(name: &str, args: Value, ctx: &ToolCtx) -> anyhow::Result<Value> {
@@ -72,7 +71,7 @@ async fn a_bogus_file_is_refused_and_not_installed(
         msg.contains("compatibility gate failed") || msg.contains("ABI/layout"),
         "refusal must cite the compat gate: {msg}"
     );
-    let install_dir = system_plugins::plugin_manager::install_dir().context("install dir")?;
+    let install_dir = system_plugins::plugin_manager::install_dir_in(home);
     ensure!(
         !install_dir.join("libjellyfin.dylib").exists(),
         "refused install must not have created a jellyfin artifact"
@@ -126,11 +125,13 @@ async fn a_sideload_lands_and_its_tools_are_invocable(
     Ok(())
 }
 
-fn the_startup_scan_reloads_an_installed_plugin() -> anyhow::Result<()> {
+fn the_startup_scan_reloads_an_installed_plugin(home: &Path) -> anyhow::Result<()> {
     let removed = plugin_loader::unload_plugin("jellyfin");
     ensure!(removed == 1, "jellyfin should have been loaded");
     ensure!(!plugin_loader::is_loaded("jellyfin"));
-    let (loaded, _) = system_plugins::plugin_manager::scan_and_load();
+    let (loaded, _) = system_plugins::plugin_manager::scan_and_load_in(
+        &system_plugins::plugin_manager::install_dir_in(home),
+    );
     ensure!(
         loaded.contains(&"jellyfin".to_owned()),
         "startup scan must reload the installed plugin"
@@ -146,9 +147,7 @@ async fn plugin_install_surface_end_to_end() -> anyhow::Result<()> {
         return Ok(());
     };
     let tmp = tempfile::tempdir()?;
-    utils::env::testing::set("ORCA_HOME", tmp.path());
-    utils::env::testing::set("HOME", tmp.path());
-    let ctx = ctx()?;
+    let ctx = ctx(tmp.path());
     dispatch::set_dynamic_dispatch(
         Box::new(plugin_loader::invoke_plugin),
         Box::new(plugin_loader::loaded_tool_defs),
@@ -156,5 +155,5 @@ async fn plugin_install_surface_end_to_end() -> anyhow::Result<()> {
     the_catalog_lists_jellyfin_as_not_installed(&ctx).await?;
     a_bogus_file_is_refused_and_not_installed(tmp.path(), &ctx).await?;
     a_sideload_lands_and_its_tools_are_invocable(&cdylib, &ctx).await?;
-    the_startup_scan_reloads_an_installed_plugin()
+    the_startup_scan_reloads_an_installed_plugin(tmp.path())
 }

@@ -3,7 +3,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::dev::{
-    apply_update_dev, check_for_update_dev, clear_dev_source, read_dev_source, write_dev_source,
+    apply_update_dev, check_for_update_dev, clear_dev_source_in, read_dev_source_in,
+    write_dev_source_in,
 };
 use crate::install::{InstallReport, cmd_install_report, cmd_uninstall_report};
 use crate::sysadmin::{SystemKillOutput, kill_stale};
@@ -786,11 +787,11 @@ async fn run_system_update(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        write_dev_source(src).context("write dev source")?;
+        write_dev_source_in(&ctx.config.app_dir, src).context("write dev source")?;
         notes.push(format!("dev source set to {src}"));
     }
     if args.clear_dev_source {
-        clear_dev_source().context("clear dev source")?;
+        clear_dev_source_in(&ctx.config.app_dir).context("clear dev source")?;
         notes.push("dev source cleared".into());
     }
 
@@ -908,11 +909,14 @@ async fn run_system_update(
 
     // ── 3a. daemon signal (was `system.daemon.{stop,park,reclaim}`) ───────
     if let Some(action) = args.daemon.as_deref() {
+        let state = utils::state::state_path_in(&ctx.config.app_dir);
         let result = match action {
-            "stop" => crate::daemon::stop().map(|pid| format!("daemon stop sent (pid {pid})")),
-            "park" => crate::daemon::park().map(|pid| format!("daemon parked (pid {pid})")),
+            "stop" => {
+                crate::daemon::stop(&state).map(|pid| format!("daemon stop sent (pid {pid})"))
+            }
+            "park" => crate::daemon::park(&state).map(|pid| format!("daemon parked (pid {pid})")),
             "reclaim" => {
-                crate::daemon::reclaim().map(|pid| format!("daemon reclaim sent (pid {pid})"))
+                crate::daemon::reclaim(&state).map(|pid| format!("daemon reclaim sent (pid {pid})"))
             }
             other => Err(anyhow::anyhow!(
                 "daemon action '{other}' not one of: stop|park|reclaim"
@@ -998,7 +1002,7 @@ async fn run_system_update(
     // to this tagged build" — that alone lifts the gate.
     let dev_gate_skip = system::update::is_dev() && args.version.is_none();
     if binary_intent && !dev_gate_skip {
-        if let Some(src) = read_dev_source()
+        if let Some(src) = read_dev_source_in(&ctx.config.app_dir)
             && args.version.is_none()
         {
             // dev-source branch ignores `args.version` and pulls whatever sha
@@ -2687,14 +2691,10 @@ mod tests {
         assert!(out.applied.is_none(), "dryRun applied {:?}", out.applied);
     }
 
-    /// Point the binary path at a dev source nothing listens on, so an apply
-    /// attempt surfaces as a `dev-source check failed` error with no real fetch.
-    fn unreachable_dev_source_home() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", dir.path());
-        utils::env::testing::unset("ORCA_DEV");
-        write_dev_source("http://127.0.0.1:1").expect("write dev source");
-        dir
+    fn unreachable_dev_source_ctx() -> contract::ToolCtx {
+        let ctx = serve_ctx();
+        write_dev_source_in(&ctx.config.app_dir, "http://127.0.0.1:1").expect("write dev source");
+        ctx
     }
 
     fn attempted_apply(out: &SystemUpdateOutput) -> bool {
@@ -2704,11 +2704,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_direct_update_fires_by_default() {
-        let _env = system::test_env::snapshot();
-        let _home = unreachable_dev_source_home();
-        let ctx = serve_ctx();
+        let ctx = unreachable_dev_source_ctx();
         let id = "019f0000-0000-7000-8000-0000000000aa";
         std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
         let args = SystemUpdateArgs {
@@ -2736,16 +2733,13 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_self_only_leg_without_execute_only_probes() {
-        let _env = system::test_env::snapshot();
-        let _home = unreachable_dev_source_home();
+        let ctx = unreachable_dev_source_ctx();
         let args = SystemUpdateArgs {
             self_only: true,
             list_channels: true,
             ..Default::default()
         };
-        let ctx = serve_ctx();
         let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
             panic!("a single-system update returns the update shape");
         };

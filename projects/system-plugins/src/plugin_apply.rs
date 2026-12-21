@@ -130,8 +130,12 @@ fn validate_op_name(op: &str) -> Result<()> {
 }
 
 pub fn invoking_orca_home() -> Result<PathBuf> {
-    if utils::env::var_os("SUDO_UID").is_some() {
-        return orca_home_for_uid(invoking_uid()?);
+    invoking_orca_home_for(utils::env::var("SUDO_UID"))
+}
+
+fn invoking_orca_home_for(sudo_uid: Option<String>) -> Result<PathBuf> {
+    if sudo_uid.is_some() {
+        return orca_home_for_uid(invoking_uid_from(sudo_uid)?);
     }
     files::ops::orca_home().context("no orca home for this process")
 }
@@ -144,7 +148,11 @@ pub fn orca_home_for_uid(uid: u32) -> Result<PathBuf> {
 /// euid (0 when root runs it directly). A present but non-numeric `SUDO_UID`
 /// is refused rather than falling back.
 pub fn invoking_uid() -> Result<u32> {
-    utils::env::var("SUDO_UID").map_or_else(
+    invoking_uid_from(utils::env::var("SUDO_UID"))
+}
+
+fn invoking_uid_from(sudo_uid: Option<String>) -> Result<u32> {
+    sudo_uid.map_or_else(
         || Ok(rustix::process::geteuid().as_raw()),
         |raw| {
             raw.parse()
@@ -932,11 +940,8 @@ esac
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn a_sudo_uid_with_no_account_is_an_error() {
-        let _env = system::test_env::snapshot();
-        utils::env::testing::set("SUDO_UID", "3999999999");
-        assert!(invoking_orca_home().is_err());
+        assert!(invoking_orca_home_for(Some("3999999999".to_owned())).is_err());
     }
 
     #[tokio::test]

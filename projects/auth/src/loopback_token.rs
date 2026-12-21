@@ -149,10 +149,8 @@ mod tests {
     #[test]
     fn read_from_disk_returns_none_when_file_absent() {
         let dir = tempfile::tempdir().unwrap();
-        let _env = utils::env::testing::snapshot();
-        utils::env::testing::set("HOME", dir.path());
-        utils::env::testing::set("ORCA_HOME", dir.path().join(".orca"));
-        assert_eq!(read_from_disk(), None);
+        let path = secrets_dir_under(&dir.path().join(".orca")).join(TOKEN_FILENAME);
+        assert_eq!(read_token(&path), None);
     }
 
     #[test]
@@ -175,12 +173,14 @@ mod tests {
         let secrets = orca.path().join("secrets");
         std::fs::create_dir_all(&secrets).unwrap();
         write_secret_file(&secrets.join("loopback.token"), "orca_loopback_via_env").unwrap();
-        let _env = utils::env::testing::snapshot();
-        utils::env::testing::set("HOME", home.path());
-        utils::env::testing::set("ORCA_HOME", orca.path());
-        assert_eq!(token_path().unwrap(), secrets.join("loopback.token"));
+        let env = utils::home::HomeEnv {
+            orca_home: Some(orca.path().to_path_buf()),
+            home: Some(home.path().to_path_buf()),
+        };
+        let path = secrets_dir_under(&env.orca_home().unwrap()).join(TOKEN_FILENAME);
+        assert_eq!(path, secrets.join("loopback.token"));
         assert_eq!(
-            read_from_disk(),
+            read_token(&path),
             Some("orca_loopback_via_env".to_owned()),
             "read_from_disk must resolve under $ORCA_HOME, not $HOME/.orca"
         );

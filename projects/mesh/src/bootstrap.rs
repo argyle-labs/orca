@@ -1615,7 +1615,7 @@ mod tests {
 
     fn run_with_home<T>(with_ca: bool, body: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
         let home = tempfile::tempdir().unwrap();
-        let restore = system::test_env::pin_home(home.path());
+        drop(system::test_env::fresh_home());
         let pki = pki_dir();
         std::fs::create_dir_all(&pki).unwrap();
         // `handle_request_offer` reads the local machine id; init the global
@@ -1628,15 +1628,12 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let out = body(&rt);
-        drop(restore);
-        out
+        body(&rt)
     }
 
     #[test]
     #[serial_test::serial(env)]
     fn handle_request_offer_success_persists_outbound_offer() {
-        let _env = system::test_env::snapshot();
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -1678,7 +1675,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_request_offer_rejects_duplicate_outbound_offer() {
-        let _env = system::test_env::snapshot();
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -1716,7 +1712,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_request_offer_tokenless_with_pending_offer_is_refused_by_token() {
-        let _env = system::test_env::snapshot();
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -1785,37 +1780,28 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn handle_request_offer_without_token_is_refused() {
-        let _env = system::test_env::snapshot();
         request_offer_refusal(None, None, false);
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn handle_request_offer_with_forged_token_is_refused() {
-        let _env = system::test_env::snapshot();
         request_offer_refusal(Some("forged"), Some(("real", 300)), false);
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn handle_request_offer_with_expired_token_is_refused() {
-        let _env = system::test_env::snapshot();
         request_offer_refusal(Some("stale"), Some(("stale", -1)), false);
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn handle_request_offer_with_used_token_is_refused() {
-        let _env = system::test_env::snapshot();
         request_offer_refusal(Some("once"), Some(("once", 300)), true);
     }
 
     #[test]
     #[serial_test::serial(env)]
     fn handle_request_offer_without_mesh_ca_errors() {
-        let _env = system::test_env::snapshot();
         run_with_home(false, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -1864,7 +1850,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_join_confirm_signs_csrs_pins_peer_and_consumes_offer() {
-        let _env = system::test_env::snapshot();
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -1966,7 +1951,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_join_confirm_clears_stale_forget_tombstone() {
-        let _env = system::test_env::snapshot();
         // A host re-joins under its stable machine_id after a prior mesh-forget.
         // The 30-day delete-tombstone on that id must be superseded by the
         // authenticated join-confirm, or the resurrection guard reaps the
@@ -2021,7 +2005,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_join_confirm_without_matching_offer_errors() {
-        let _env = system::test_env::snapshot();
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -2051,7 +2034,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_refresh_cert_bootstrap_signs_for_known_active_peer() {
-        let _env = system::test_env::snapshot();
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -2170,9 +2152,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn bootstrap_refresh_bound_to_this_host_is_signed_once() {
-        let _env = system::test_env::snapshot();
         let out = bootstrap_refresh_case(|key| {
             let env = bound_bootstrap_refresh(
                 key,
@@ -2190,9 +2170,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn bootstrap_refresh_for_another_receiver_is_refused() {
-        let _env = system::test_env::snapshot();
         let out = bootstrap_refresh_case(|key| {
             vec![bound_bootstrap_refresh(
                 key,
@@ -2213,9 +2191,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn an_expired_bootstrap_refresh_is_refused() {
-        let _env = system::test_env::snapshot();
         let out = bootstrap_refresh_case(|key| {
             vec![bound_bootstrap_refresh(
                 key,
@@ -2236,9 +2212,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn a_tampered_bootstrap_refresh_is_refused() {
-        let _env = system::test_env::snapshot();
         let out = bootstrap_refresh_case(|key| {
             let mut tampered = bound_bootstrap_refresh(
                 key,
@@ -2258,9 +2232,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn unbound_bootstrap_refresh_is_refused_once_the_member_has_sent_bound() {
-        let _env = system::test_env::snapshot();
         let out = bootstrap_refresh_case(|key| {
             let bound = || {
                 bound_bootstrap_refresh(
@@ -2285,7 +2257,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_refresh_cert_bootstrap_without_ca_key_errors() {
-        let _env = system::test_env::snapshot();
         run_with_home(false, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -2310,7 +2281,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_refresh_cert_bootstrap_rejects_unknown_signer() {
-        let _env = system::test_env::snapshot();
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -2342,7 +2312,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_refresh_cert_bootstrap_rejects_peer_id_mismatch() {
-        let _env = system::test_env::snapshot();
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
             let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();

@@ -391,7 +391,11 @@ where
 ///   3. `ORCA_DB_PATH` env var (CI / scripts).
 ///   4. `~/.orca/orca.db` (encrypted, production).
 pub fn open_default() -> Result<Connection> {
-    if let Some(path) = unencrypted_override(utils::env::var("ORCA_DB_PATH")) {
+    open_default_from(utils::env::var("ORCA_DB_PATH"))
+}
+
+pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
+    if let Some(path) = unencrypted_override(env_db_path) {
         refuse_live_db(&path, live_db_allowed())?;
         return open_unencrypted(&path);
     }
@@ -408,7 +412,11 @@ fn unencrypted_override(env_db_path: Option<String>) -> Option<std::path::PathBu
 pub(crate) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn default_db_path() -> Result<std::path::PathBuf> {
-    if let Some(path) = unencrypted_override(utils::env::var("ORCA_DB_PATH")) {
+    default_db_path_from(utils::env::var("ORCA_DB_PATH"))
+}
+
+pub fn default_db_path_from(env_db_path: Option<String>) -> Result<std::path::PathBuf> {
+    if let Some(path) = unencrypted_override(env_db_path) {
         return Ok(path);
     }
     Ok(contract::config::state_dir()?.join(APP_DB_FILE))

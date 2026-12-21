@@ -30,14 +30,28 @@ pub struct DevEnv {
 impl DevEnv {
     #[must_use]
     pub fn from_process() -> Self {
+        Self::from_lookup(utils::env::var_os)
+    }
+
+    #[must_use]
+    pub fn from_lookup(var: impl Fn(&str) -> Option<OsString>) -> Self {
+        let homes = utils::home::HomeEnv {
+            orca_home: var(utils::home::ENV_ORCA_HOME).map(PathBuf::from),
+            home: var("HOME").map(PathBuf::from),
+        };
+        let state_dir = homes
+            .orca_home
+            .clone()
+            .or_else(|| homes.home_state_dir())
+            .unwrap_or_else(|| PathBuf::from("/tmp").join(utils::home::APP_STATE_DIR));
         Self {
-            orca_home: utils::home::orca_home(),
-            state_file: utils::state::state_path(),
-            home: utils::env::var_os("HOME").map(PathBuf::from),
-            cargo: utils::env::var_os("CARGO").map(PathBuf::from),
-            cargo_home: utils::env::var_os("CARGO_HOME").map(PathBuf::from),
-            path: utils::env::var_os("PATH"),
-            cargo_build_target: utils::env::var("CARGO_BUILD_TARGET"),
+            orca_home: homes.orca_home(),
+            state_file: utils::state::state_path_in(&state_dir),
+            home: homes.home,
+            cargo: var("CARGO").map(PathBuf::from),
+            cargo_home: var("CARGO_HOME").map(PathBuf::from),
+            path: var("PATH"),
+            cargo_build_target: var("CARGO_BUILD_TARGET").and_then(|v| v.into_string().ok()),
         }
     }
 
@@ -180,7 +194,7 @@ fn dev_enable(env: &DevEnv, github_token: &str) -> Result<DevEnableResult> {
         });
     }
 
-    let cloned = clone_dev_repo(&repo, github_token)?;
+    let cloned = clone_dev_repo(env, &repo, github_token)?;
     let daemon_parked = park_daemon(env)?;
 
     let cargo_bin = resolve_cargo_bin(env)
@@ -216,7 +230,7 @@ fn dev_enable(env: &DevEnv, github_token: &str) -> Result<DevEnableResult> {
     })
 }
 
-fn clone_dev_repo(repo: &Path, github_token: &str) -> Result<bool> {
+fn clone_dev_repo(env: &DevEnv, repo: &Path, github_token: &str) -> Result<bool> {
     use contract::config::APP_REPO_URL;
 
     if repo.exists() {
@@ -234,7 +248,8 @@ fn clone_dev_repo(repo: &Path, github_token: &str) -> Result<bool> {
     } else {
         APP_REPO_URL.to_owned()
     };
-    let status = utils::command::new("git")
+    let status = env
+        .git()
         .args([
             "clone",
             "--depth=1",
@@ -512,19 +527,15 @@ fn allocate_dev_ports(base: u16) -> Result<(u16, u16, u16)> {
 /// Resolve the working-checkout repo root. `--path` if given, else the git
 /// toplevel of the cwd. Errors clearly if it's not a git repo or not an orca
 /// checkout.
-fn resolve_checkout_root(path: Option<&Path>) -> Result<PathBuf> {
+fn resolve_checkout_root(env: &DevEnv, path: Option<&Path>) -> Result<PathBuf> {
     let start = match path {
         Some(p) => p.to_path_buf(),
         None => std::env::current_dir().context("resolve current dir")?,
     };
     let start_str = start.to_str().context("checkout path is not valid UTF-8")?;
-    let out = utils::command::new("git")
+    let out = env
+        .git()
         .args(["-C", start_str, "rev-parse", "--show-toplevel"])
-        // Strip any inherited git context (hooks/tooling export these) so we
-        // resolve the CWD's repo, not the outer one that invoked us.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
         .output()
         .context("run git rev-parse")?;
     anyhow::ensure!(
@@ -597,7 +608,7 @@ fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayRes
         );
     }
 
-    let checkout = resolve_checkout_root(path)?;
+    let checkout = resolve_checkout_root(env, path)?;
     let dev_home = default_dev_home(env).context("no ORCA_HOME or HOME to place dev-instance")?;
     // TOCTOU: `allocate_dev_ports` scans for a free triple, but the child binds
     // them a moment later — a racing process could grab one in between. Acceptable
@@ -794,25 +805,20 @@ pub struct DevOverlayStatus {
 }
 
 /// Short git rev + dirty flag for a checkout, or `(None, None)` if git fails.
-fn git_rev_dirty(checkout: &Path) -> (Option<String>, Option<bool>) {
+fn git_rev_dirty(env: &DevEnv, checkout: &Path) -> (Option<String>, Option<bool>) {
     let Some(dir) = checkout.to_str() else {
         return (None, None);
     };
-    let rev = utils::command::new("git")
+    let rev = env
+        .git()
         .args(["-C", dir, "rev-parse", "--short", "HEAD"])
-        // Strip inherited git context so we describe the checkout, not the caller.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
-    let dirty = utils::command::new("git")
+    let dirty = env
+        .git()
         .args(["-C", dir, "status", "--porcelain"])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
         .output()
         .ok()
         .filter(|o| o.status.success())
@@ -828,7 +834,7 @@ fn dev_overlay_status(env: &DevEnv) -> Result<DevOverlayStatus> {
     let Some(overlay) = read_overlay(env)? else {
         return Ok(DevOverlayStatus::default());
     };
-    let (git_rev, dirty) = git_rev_dirty(&overlay.checkout);
+    let (git_rev, dirty) = git_rev_dirty(env, &overlay.checkout);
     Ok(DevOverlayStatus {
         running: pid_alive(overlay.pid),
         checkout: Some(overlay.checkout.to_string_lossy().into()),
@@ -994,12 +1000,21 @@ mod tests {
 
     #[test]
     fn dev_repo_path_composes_onto_the_resolved_state_dir() {
-        let env = DevEnv::from_process();
-        let repo = dev_repo_path(&env).expect("repo path with a resolved state dir");
+        let home = tempfile::tempdir().unwrap();
+        let orca_home = home.path().join("state");
+        let env = DevEnv::from_lookup(|key| {
+            (key == utils::home::ENV_ORCA_HOME).then(|| orca_home.clone().into_os_string())
+        });
         assert_eq!(
-            repo,
-            utils::home::orca_home().unwrap().join(DEV_REPO_SUBDIR)
+            dev_repo_path(&env).unwrap(),
+            orca_home.join("dev").join("orca")
         );
+        assert_eq!(env.state_file, orca_home.join("state.json"));
+
+        let env = DevEnv::from_lookup(|key| (key == "HOME").then(|| home.path().into()));
+        assert_eq!(env.home.as_deref(), Some(home.path()));
+        assert_eq!(env.state_file, home.path().join(".orca").join("state.json"));
+        assert!(dev_repo_path(&env).unwrap().ends_with("dev/orca"));
     }
 
     #[test]
@@ -1564,7 +1579,7 @@ mod tests {
     #[test]
     fn resolve_checkout_root_errors_outside_git_repo() {
         let dir = tempfile::tempdir().unwrap();
-        let err = resolve_checkout_root(Some(dir.path())).unwrap_err();
+        let err = resolve_checkout_root(&DevEnv::default(), Some(dir.path())).unwrap_err();
         assert!(
             err.to_string().contains("not inside a git repository"),
             "unexpected error: {err}"
@@ -1582,7 +1597,7 @@ mod tests {
             .unwrap()
             .success();
         assert!(ok);
-        let err = resolve_checkout_root(Some(&root)).unwrap_err();
+        let err = resolve_checkout_root(&DevEnv::default(), Some(&root)).unwrap_err();
         assert!(
             err.to_string().contains("not an orca checkout"),
             "unexpected error: {err}"
@@ -1600,7 +1615,10 @@ mod tests {
         std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
         std::fs::create_dir_all(root.join("projects/server")).unwrap();
         std::fs::write(root.join("projects/server/Cargo.toml"), "[package]\n").unwrap();
-        assert_eq!(resolve_checkout_root(Some(&root)).unwrap(), root);
+        assert_eq!(
+            resolve_checkout_root(&DevEnv::default(), Some(&root)).unwrap(),
+            root
+        );
     }
 
     #[test]

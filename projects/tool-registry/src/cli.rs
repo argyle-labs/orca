@@ -16,6 +16,7 @@ pub trait DaemonClient: Send + Sync {
     )]
     fn post_tool<'a>(
         &'a self,
+        daemon: &'a DaemonEndpoint,
         name: &'a str,
         args: serde_json::Value,
         correlation_id: Option<String>,
@@ -27,6 +28,7 @@ pub trait DaemonClient: Send + Sync {
     )]
     fn get_json<'a>(
         &'a self,
+        daemon: &'a DaemonEndpoint,
         path: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>>;
 }
@@ -149,7 +151,8 @@ pub async fn exec_gated<T: OrcaToolDef>(
             )
             .await;
     }
-    if T::LOCAL_ONLY || !DaemonEndpoint::for_ctx(ctx).reachable() {
+    let daemon = DaemonEndpoint::for_ctx(ctx);
+    if T::LOCAL_ONLY || !daemon.reachable() {
         return (dispatcher.dispatch)(T::NAME, body.into(), ctx)
             .await
             .map(|out| out.0);
@@ -161,7 +164,12 @@ pub async fn exec_gated<T: OrcaToolDef>(
         )
     })?;
     client
-        .post_tool(T::NAME, body, ctx.correlation_id().map(str::to_owned))
+        .post_tool(
+            &daemon,
+            T::NAME,
+            body,
+            ctx.correlation_id().map(str::to_owned),
+        )
         .await
 }
 
@@ -173,11 +181,15 @@ pub struct DaemonEndpoint {
 impl DaemonEndpoint {
     #[must_use]
     pub fn from_process() -> Self {
-        Self::resolve(
-            utils::env::var("ORCA_DAEMON_URL"),
-            utils::env::var("ORCA_HTTP_PORT"),
-            contract::config::orca_home().as_deref(),
-        )
+        Self::from_lookup(utils::env::var, contract::config::orca_home().as_deref())
+    }
+
+    #[must_use]
+    pub fn from_lookup(
+        var: impl Fn(&str) -> Option<String>,
+        orca_home: Option<&std::path::Path>,
+    ) -> Self {
+        Self::resolve(var("ORCA_DAEMON_URL"), var("ORCA_HTTP_PORT"), orca_home)
     }
 
     #[must_use]
@@ -453,8 +465,9 @@ pub(crate) fn post_daemon<'a>(
         let client = daemon_client()
             .ok_or_else(|| anyhow::anyhow!("no daemon client installed for {name}"))?;
         let cid = ctx.correlation_id().map(str::to_owned);
+        let daemon = DaemonEndpoint::for_ctx(ctx);
         client
-            .post_tool(name, body.0, cid)
+            .post_tool(&daemon, name, body.0, cid)
             .await
             .map(contract::JsonAny)
     })

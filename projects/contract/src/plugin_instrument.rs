@@ -4,16 +4,6 @@
 //! plugin by respawning it with instrumentation env. This module is the single
 //! propagation point: it holds the per-plugin enable set and builds the env the
 //! supervisor injects when spawning a plugin subprocess.
-//!
-//! **Opt-in invariant.** A plugin not in the enable set gets NO instrumentation
-//! env — [`env_for`] returns empty — so it runs stock (the toolkit's jemalloc
-//! substrate stays inert without `MALLOC_CONF`). The plugin side reads
-//! `plugin_toolkit::instrument` counterparts.
-//!
-//! **Toggle+restart contract.** jemalloc reads `MALLOC_CONF` once, at process
-//! start. Flipping a plugin on (via [`set_enabled`]) therefore only takes effect
-//! on the plugin's *next spawn* — the `system profile` verb requests that
-//! respawn.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -22,9 +12,7 @@ use std::sync::{LazyLock, PoisonError, RwLock};
 /// The plugin-side env marker (mirrors `plugin_toolkit::instrument::INSTRUMENT_ENV`).
 pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 
-/// jemalloc runtime config key. Activating profiling means setting this before
-/// the plugin process starts.
-pub const MALLOC_CONF_ENV: &str = "MALLOC_CONF";
+pub const MALLOC_CONF_ENV: &str = "_RJEM_MALLOC_CONF";
 
 /// Heap-profile sampling granularity: sample one allocation per `2^19` bytes
 /// (~512 KiB) — low overhead, enough resolution to localize a leak.
@@ -142,7 +130,8 @@ mod tests {
         let mc = env
             .iter()
             .find(|(k, _)| k == MALLOC_CONF_ENV)
-            .expect("MALLOC_CONF present");
+            .expect("jemalloc config present");
+        assert_eq!(mc.0, "_RJEM_MALLOC_CONF");
         assert!(mc.1.contains("prof:true"), "{}", mc.1);
         assert!(mc.1.contains("lg_prof_sample:19"), "{}", mc.1);
         // Cleanup so a parallel test isn't affected.

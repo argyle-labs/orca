@@ -19,6 +19,7 @@ fn env_lock() -> MutexGuard<'static, ()> {
 pub(crate) struct IsolatedEnv {
     _guard: MutexGuard<'static, ()>,
     _dir: tempfile::TempDir,
+    pub home: PathBuf,
     pub db_path: PathBuf,
 }
 
@@ -30,8 +31,17 @@ impl IsolatedEnv {
 
     pub(crate) fn scoped_router(&self, dev: bool) -> Router {
         let db_path = self.db_path.clone();
+        let config = contract::config::Config {
+            db_path: self.db_path.clone(),
+            ..contract::config::Config::under(&self.home)
+        };
         let router = db::with_thread_db_path(&self.db_path, || {
-            orca::serve::build_router(dev, &self.db_path)
+            orca::serve::build_router_with(
+                dev,
+                &self.db_path,
+                Ok(std::sync::Arc::new(config)),
+                &self.home.join("specs"),
+            )
         });
         router.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
@@ -44,10 +54,12 @@ impl IsolatedEnv {
 pub(crate) fn with_isolated_env() -> anyhow::Result<IsolatedEnv> {
     let guard = env_lock();
     let dir = tempfile::tempdir()?;
-    let db_path = dir.path().join("orca.db");
+    let home = dir.path().to_path_buf();
+    let db_path = home.join("orca.db");
     Ok(IsolatedEnv {
         _guard: guard,
         _dir: dir,
+        home,
         db_path,
     })
 }

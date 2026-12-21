@@ -13,17 +13,22 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use system::update::{current_binary_path, require_sha256_nonempty, verify_sha256};
 
-fn dev_source_path() -> Option<PathBuf> {
-    Some(files::ops::orca_home()?.join("dev-source"))
+fn dev_source_path(home: &Path) -> PathBuf {
+    home.join("dev-source")
 }
 
 #[must_use]
 pub fn read_dev_source() -> Option<String> {
-    let raw = std::fs::read_to_string(dev_source_path()?).ok()?;
+    read_dev_source_in(&files::ops::orca_home()?)
+}
+
+#[must_use]
+pub fn read_dev_source_in(home: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(dev_source_path(home)).ok()?;
     let trimmed = raw.trim().to_owned();
     if trimmed.is_empty() {
         None
@@ -32,8 +37,8 @@ pub fn read_dev_source() -> Option<String> {
     }
 }
 
-pub fn write_dev_source(url: &str) -> Result<()> {
-    let path = dev_source_path().context("no ORCA_HOME or HOME set")?;
+pub fn write_dev_source_in(home: &Path, url: &str) -> Result<()> {
+    let path = dev_source_path(home);
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
     }
@@ -41,10 +46,9 @@ pub fn write_dev_source(url: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn clear_dev_source() -> Result<()> {
-    if let Some(path) = dev_source_path()
-        && path.exists()
-    {
+pub fn clear_dev_source_in(home: &Path) -> Result<()> {
+    let path = dev_source_path(home);
+    if path.exists() {
         std::fs::remove_file(&path)?;
     }
     Ok(())
@@ -140,32 +144,24 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serial_test::serial;
-
-    fn isolated_orca_home(scenario: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", dir.path());
-        utils::env::testing::set("ORCA_TEST_SCENARIO", scenario);
-        dir
-    }
 
     #[test]
-    #[serial(env)]
     fn dev_source_round_trips() {
-        let _env = system::test_env::snapshot();
-        let _dir = isolated_orca_home("dev_src");
-        assert!(read_dev_source().is_none());
-        write_dev_source("http://localhost:9999").unwrap();
-        assert_eq!(read_dev_source(), Some("http://localhost:9999".to_owned()));
-        clear_dev_source().unwrap();
-        assert!(read_dev_source().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert!(read_dev_source_in(home).is_none());
+        write_dev_source_in(home, "http://localhost:9999").unwrap();
+        assert_eq!(
+            read_dev_source_in(home),
+            Some("http://localhost:9999".to_owned())
+        );
+        clear_dev_source_in(home).unwrap();
+        assert!(read_dev_source_in(home).is_none());
     }
 
     #[test]
-    #[serial(env)]
     fn dev_source_clear_is_noop_when_absent() {
-        let _env = system::test_env::snapshot();
-        let _dir = isolated_orca_home("dev_src_noop");
-        clear_dev_source().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        clear_dev_source_in(dir.path()).unwrap();
     }
 }

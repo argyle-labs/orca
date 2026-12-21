@@ -11,7 +11,7 @@
 //! [`dispatch::cli::set_daemon_client`].
 
 use anyhow::Result;
-use dispatch::cli::{DaemonClient, local_daemon_url};
+use dispatch::cli::{DaemonClient, DaemonEndpoint};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -58,12 +58,13 @@ impl DaemonClient for HttpDaemonClient {
     #[allow(clippy::disallowed_types)]
     fn post_tool<'a>(
         &'a self,
+        daemon: &'a DaemonEndpoint,
         name: &'a str,
         args: serde_json::Value,
         correlation_id: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>> {
         Box::pin(async move {
-            let url = format!("{}/api/v1/{}", local_daemon_url(), name);
+            let url = format!("{}/api/v1/{}", daemon.url(), name);
             let mut req = local_request(utils::http::shared().post(&url)).json(&args);
             if let Some(sid) = read_session_id() {
                 // Daemon middleware accepts cookie or bearer for the same session
@@ -98,10 +99,11 @@ impl DaemonClient for HttpDaemonClient {
     #[allow(clippy::disallowed_types)]
     fn get_json<'a>(
         &'a self,
+        daemon: &'a DaemonEndpoint,
         path: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>> {
         Box::pin(async move {
-            let url = format!("{}{}", local_daemon_url(), path);
+            let url = format!("{}{}", daemon.url(), path);
             let mut req = local_request(utils::http::shared().get(&url));
             if let Some(sid) = read_session_id() {
                 req = req.header("cookie", format!("orca_session={sid}"));
