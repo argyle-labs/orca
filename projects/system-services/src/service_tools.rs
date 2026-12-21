@@ -64,10 +64,7 @@ pub struct ServiceListOutput {
     verb = "list",
     description = "Every service backend registered with this daemon, with the runtimes and lifecycle capabilities each advertises. Empty before any service plugin loads."
 )]
-fn service_list(
-    args: ServiceListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ServiceListOutput> {
+fn service_list(args: ServiceListArgs, _ctx: &contract::ToolCtx) -> ServiceListOutput {
     let mut providers = service::providers();
     providers.sort_by(|a, b| a.name.cmp(&b.name));
     let params = contract::paging::PageParams {
@@ -75,11 +72,11 @@ fn service_list(
         cursor: args.cursor,
     };
     let page = contract::paging::Page::from_slice(providers, &params);
-    Ok(ServiceListOutput {
+    ServiceListOutput {
         providers: page.items,
         next_cursor: page.next_cursor,
         total: page.total,
-    })
+    }
 }
 
 // ── shared endpoint args ─────────────────────────────────────────────
@@ -515,10 +512,7 @@ pub struct DeployListOutput {
     remote_admin = true,
     description = "Every registered deploy target, addressed by its stable UUID."
 )]
-fn deploy_list(
-    _args: DeployListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<DeployListOutput> {
+fn deploy_list(_args: DeployListArgs, _ctx: &contract::ToolCtx) -> DeployListOutput {
     let mut targets: Vec<DeployTargetRow> = deploy_target::descriptors()
         .into_iter()
         .map(|t| DeployTargetRow {
@@ -532,7 +526,7 @@ fn deploy_list(
         })
         .collect();
     targets.sort_by(|a, b| a.host.cmp(&b.host).then(a.id.cmp(&b.id)));
-    Ok(DeployListOutput { targets })
+    DeployListOutput { targets }
 }
 
 // ── update{action=configure|restore} ─────────────────────────────────
@@ -867,7 +861,7 @@ async fn probe_registered_instances(timeout: std::time::Duration) -> ServiceHeal
                 .map_or_else(|| row.name.clone(), |(_, i)| i.to_owned());
             let backend = Arc::clone(&backend);
             let provider = provider.clone();
-            let routes = row.routes.clone();
+            let routes = row.routes;
             let probed = instance.clone();
             handles.push(tokio::spawn(async move {
                 let (health, detail, error) = probe(backend, probed, routes, timeout).await;
@@ -993,7 +987,7 @@ mod tests {
         });
         let uuid = t.id().uuid();
         deploy_target::register_target(t);
-        let out = deploy_list(DeployListArgs {}, &test_ctx()).unwrap();
+        let out = deploy_list(DeployListArgs {}, &test_ctx());
         deploy_target::deregister_target(&deploy_target::target(&uuid).unwrap().id());
         let row = out.targets.iter().find(|r| r.id == uuid).expect("listed");
         assert_eq!(row.endpoint, "https://scrub-host:2376/api");
@@ -1405,7 +1399,7 @@ mod tests {
     fn service_list_empty_without_backends() {
         // No service plugin registers in a unit-test process, so the list is
         // empty and paging reports no cursor and a zero total.
-        let out = service_list(ServiceListArgs::default(), &test_ctx()).unwrap();
+        let out = service_list(ServiceListArgs::default(), &test_ctx());
         assert!(out.providers.is_empty());
         assert!(out.next_cursor.is_none());
         assert_eq!(out.total, Some(0));

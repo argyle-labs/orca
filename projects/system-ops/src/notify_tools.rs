@@ -157,7 +157,7 @@ async fn notify_raise(args: NotifyRaiseArgs) -> anyhow::Result<NotificationView>
         body: args.body,
         user_id: args.user_id,
     };
-    let raised = store::raise(input.clone())?;
+    let raised = store::raise(&input)?;
 
     // User-plane notifications fan once through the ephemeral dispatcher so
     // they hit the user's configured backends (ntfy/slack) on raise. Only for

@@ -542,11 +542,10 @@ where
 }
 
 fn universal_tool_name(name: &str, prefix: &str, inverse: &HashMap<String, String>) -> String {
-    if let Some(explicit) = inverse.get(name) {
-        explicit.clone()
-    } else {
-        name.strip_prefix(prefix).unwrap_or(name).to_owned()
-    }
+    inverse.get(name).map_or_else(
+        || name.strip_prefix(prefix).unwrap_or(name).to_owned(),
+        Clone::clone,
+    )
 }
 
 fn plugin_server_config(
@@ -2154,7 +2153,7 @@ for line in sys.stdin:
         healthy: bool,
     ) {
         let (rd, mut wr) = sock.into_split();
-        let mut reader = tokio::io::BufReader::new(rd);
+        let mut reader = BufReader::new(rd);
         let Some((path, content_length)) = read_request_head(&mut reader).await else {
             return;
         };

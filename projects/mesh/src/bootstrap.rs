@@ -449,6 +449,29 @@ struct RefreshCertBootstrapResult {
     ca: String,
 }
 
+fn consume_refresh_nonce(
+    conn: &rusqlite::Connection,
+    binding: &utils::pki::BoundEnvelope,
+    sender: &str,
+    now: i64,
+) -> Result<()> {
+    refuse_unless!(
+        pdb::record_mesh_nonce(
+            conn,
+            pdb::MeshNonce {
+                method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
+                sender,
+                nonce: &binding.nonce,
+                expires_at: binding.expires_at
+            },
+            now
+        )?,
+        "refresh refused: envelope was already delivered (replay)"
+    );
+    pdb::mark_bound_envelopes(conn, sender)?;
+    Ok(())
+}
+
 fn handle_refresh_cert_bootstrap(
     env: &SignedEnvelope,
     own_id: &str,
@@ -500,20 +523,7 @@ fn handle_refresh_cert_bootstrap(
                         now,
                     ))
                 })?;
-            refuse_unless!(
-                pdb::record_mesh_nonce(
-                    &conn,
-                    pdb::MeshNonce {
-                        method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
-                        sender: &peer.peer_id,
-                        nonce: &binding.nonce,
-                        expires_at: binding.expires_at
-                    },
-                    now
-                )?,
-                "refresh refused: envelope was already delivered (replay)"
-            );
-            pdb::mark_bound_envelopes(&conn, &peer.peer_id)?;
+            consume_refresh_nonce(&conn, binding, &peer.peer_id, now)?;
         }
         None => refuse_unless!(
             crate::trust_registry::unbound_allowed(&conn, &pki_d, &peer.peer_id),

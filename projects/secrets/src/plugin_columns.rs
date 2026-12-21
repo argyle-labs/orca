@@ -67,7 +67,7 @@ impl Migration<'_> {
         if secret_cols.is_empty() {
             return Ok(());
         }
-        let Some(pk) = table.columns.iter().find(|c| c.primary_key) else {
+        let Some(pk) = table.columns.iter().find(|c| c.constraints.primary_key) else {
             bail!(
                 "table `{}` declares secret columns but no primary key",
                 table.table
@@ -98,7 +98,11 @@ impl Migration<'_> {
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
-        let cleared = if col.not_null { "''" } else { "NULL" };
+        let cleared = if col.constraints.not_null {
+            "''"
+        } else {
+            "NULL"
+        };
         for (instance, value) in rows {
             if !valid_instance(&instance) {
                 self.report.skipped += 1;
@@ -146,7 +150,7 @@ impl Migration<'_> {
 mod tests {
     use super::*;
     use db::testing::test_conn;
-    use plugin_abi::{ColumnDef, TableDef};
+    use plugin_abi::{ColumnConstraints, ColumnDef, TableDef};
 
     fn col(name: &str) -> ColumnDef {
         ColumnDef {
@@ -163,7 +167,10 @@ mod tests {
                 table: "endpoints".into(),
                 columns: vec![
                     ColumnDef {
-                        primary_key: true,
+                        constraints: ColumnConstraints {
+                            primary_key: true,
+                            ..ColumnConstraints::default()
+                        },
                         ..col("name")
                     },
                     ColumnDef {

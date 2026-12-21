@@ -57,6 +57,7 @@ pub mod wedge;
 
 // ── Runtime detection ──────────────────────────────────────────────────────
 
+#[must_use]
 pub fn detect_available_runtimes() -> Vec<RuntimeKind> {
     [
         (RuntimeKind::Docker, probe_docker()),

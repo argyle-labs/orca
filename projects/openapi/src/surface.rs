@@ -1054,6 +1054,23 @@ mod tests {
         )
     }
 
+    fn build_with(
+        s: &ApiSurface,
+        secret: &str,
+        columns: &BTreeMap<String, String>,
+    ) -> Result<BuiltRequest> {
+        let op = s.find("s.get").unwrap();
+        s.build_request_with(
+            op,
+            "https://h",
+            &Map::new(),
+            Credentials {
+                secret: Some(secret),
+                columns,
+            },
+        )
+    }
+
     #[test]
     fn auth_template_substitutes_declared_endpoint_columns() {
         let s = column_surface(
@@ -1062,19 +1079,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.auth_columns().unwrap(), vec!["token_id"]);
-        let op = s.find("s.get").unwrap();
         let cols = BTreeMap::from([("token_id".to_owned(), "root@pam!t".to_owned())]);
-        let req = s
-            .build_request_with(
-                op,
-                "https://h",
-                &Map::new(),
-                Credentials {
-                    secret: Some("{endpoint.token_id}"),
-                    columns: &cols,
-                },
-            )
-            .unwrap();
+        let req = build_with(&s, "{endpoint.token_id}", &cols).unwrap();
         assert_eq!(
             req.headers,
             vec![(
@@ -1082,63 +1088,16 @@ mod tests {
                 "PVEAPIToken=root@pam!t={endpoint.token_id}".into()
             )]
         );
-        assert!(
-            s.build_request_with(
-                op,
-                "https://h",
-                &Map::new(),
-                Credentials {
-                    secret: Some("k"),
-                    columns: &BTreeMap::new()
-                }
-            )
-            .is_err()
-        );
+        assert!(build_with(&s, "k", &BTreeMap::new()).is_err());
         for bad in ["a\r\nX-Evil: 1", "a\tb", "a\u{0}b", "a\u{7f}b"] {
             let cols = BTreeMap::from([("token_id".to_owned(), bad.to_owned())]);
-            assert!(
-                s.build_request_with(
-                    op,
-                    "https://h",
-                    &Map::new(),
-                    Credentials {
-                        secret: Some("k"),
-                        columns: &cols
-                    }
-                )
-                .is_err(),
-                "{bad:?}"
-            );
-            assert!(
-                s.build_request_with(
-                    op,
-                    "https://h",
-                    &Map::new(),
-                    Credentials {
-                        secret: Some(bad),
-                        columns: &cols_ok()
-                    }
-                )
-                .is_err(),
-                "{bad:?}"
-            );
+            assert!(build_with(&s, "k", &cols).is_err(), "{bad:?}");
+            assert!(build_with(&s, bad, &cols_ok()).is_err(), "{bad:?}");
         }
-        let mut bypass = s.clone();
+        let mut bypass = s;
         bypass.endpoint.columns.clear();
         assert!(bypass.auth_columns().is_err());
-        assert!(
-            bypass
-                .build_request_with(
-                    op,
-                    "https://h",
-                    &Map::new(),
-                    Credentials {
-                        secret: Some("k"),
-                        columns: &cols_ok()
-                    }
-                )
-                .is_err()
-        );
+        assert!(build_with(&bypass, "k", &cols_ok()).is_err());
     }
 
     fn cols_ok() -> BTreeMap<String, String> {

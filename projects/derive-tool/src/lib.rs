@@ -359,6 +359,7 @@ struct ToolFn {
     args_pat: Box<Pat>,
     args_ty: Type,
     output_ty: Type,
+    fallible: bool,
 }
 
 struct ToolFacts {
@@ -391,18 +392,21 @@ fn inspect_tool_fn(item: &ItemFn) -> syn::Result<ToolFn> {
             "expected first param `args: ArgsTy`",
         ));
     };
-    let output_ty = extract_ok_ty(&item.sig.output).ok_or_else(|| {
-        syn::Error::new_spanned(
+    let ReturnType::Type(_, ret_ty) = &item.sig.output else {
+        return Err(syn::Error::new_spanned(
             &item.sig.output,
-            "expected `-> Result<OutputTy>` or `-> Result<OutputTy, _>`",
-        )
-    })?;
+            "expected `-> OutputTy`, `-> Result<OutputTy>` or `-> Result<OutputTy, _>`",
+        ));
+    };
+    let (output_ty, fallible) = extract_ok_ty(&item.sig.output)
+        .map_or_else(|| ((**ret_ty).clone(), false), |ok_ty| (ok_ty, true));
     Ok(ToolFn {
         fn_ident,
         zst_ident,
         args_pat: pat.clone(),
         args_ty: (**ty).clone(),
         output_ty,
+        fallible,
     })
 }
 
@@ -421,7 +425,7 @@ fn args_binding(args_pat: &Pat, args_ty: &Type) -> ArgsBinding {
         };
     }
     ArgsBinding {
-        param: quote! { #args_pat: #args_ty },
+        param: quote! { __orca_args: #args_ty },
         forward: quote! { __orca_args },
     }
 }
@@ -458,6 +462,12 @@ fn expand(attr: &ToolAttr, item: &ItemFn) -> syn::Result<TokenStream2> {
     let ArgsBinding { param, forward } = &binding;
     let ctx = ctx_ident();
     let call_await = item.sig.asyncness.map(|_| quote! { .await });
+    let call = quote! { #fn_ident(#forward, #ctx) #call_await };
+    let invoke = if tool.fallible {
+        call
+    } else {
+        quote! { ::core::result::Result::Ok(#call) }
+    };
     let tool_def = tool_def_impl(attr, &tool, &facts);
     let local_only_reject = local_only_reject_stanza(attr, &facts);
     let peer_dispatch = peer_dispatch_stanza(attr, &tool, &facts, forward);
@@ -487,7 +497,7 @@ fn expand(attr: &ToolAttr, item: &ItemFn) -> syn::Result<TokenStream2> {
             ) -> #crate_path::anyhow::Result<#output_ty> {
                 #local_only_reject
                 #peer_dispatch
-                #fn_ident(#forward, #ctx) #call_await
+                #invoke
             }
         }
 
@@ -1503,12 +1513,35 @@ mod tests {
     }
 
     #[test]
-    fn expand_rejects_unparseable_return_type() {
+    fn expand_rejects_missing_return_type() {
         let item: ItemFn = parse_quote! {
-            async fn host_info(args: A, ctx: &ToolCtx) -> Option<O> { unimplemented!() }
+            async fn host_info(args: A, ctx: &ToolCtx) { unimplemented!() }
         };
         let err = expand(&attr_ok(), &item).expect_err("expected parse error");
-        assert!(err.to_string().contains("Result"));
+        assert!(err.to_string().contains("OutputTy"));
+    }
+
+    #[test]
+    fn expand_wraps_an_infallible_output_in_ok() {
+        let item: ItemFn = parse_quote! {
+            fn host_info(args: A, ctx: &ToolCtx) -> O { unimplemented!() }
+        };
+        let out = expand(&attr_ok(), &item).unwrap().to_string();
+        assert!(out.contains("type Output = O"), "got: {out}");
+        assert!(
+            out.contains(":: core :: result :: Result :: Ok (host_info (args , ctx))"),
+            "got: {out}"
+        );
+    }
+
+    #[test]
+    fn expand_destructured_args_bind_a_named_param() {
+        let item: ItemFn = parse_quote! {
+            fn host_info(A { id }: A, ctx: &ToolCtx) -> anyhow::Result<O> { unimplemented!() }
+        };
+        let out = expand(&attr_ok(), &item).unwrap().to_string();
+        assert!(out.contains("__orca_args : A"), "got: {out}");
+        assert!(out.contains("host_info (__orca_args , ctx)"), "got: {out}");
     }
 
     #[test]

@@ -27,7 +27,7 @@ impl ProjectContext {
         // Fuzzy: find any dir that contains the name as a substring
         let fuzzy = std::fs::read_dir(memory_root)
             .into_iter()
-            .flat_map(|entries| entries.flatten())
+            .flat_map(Iterator::flatten)
             .find_map(|entry| {
                 let dir_name = entry.file_name().to_string_lossy().into_owned();
                 let memory_file = entry.path().join("MEMORY.md");

@@ -423,7 +423,7 @@ mod tests {
         let peer = peer.to_owned();
         tokio::spawn(async move {
             tokio::time::sleep(after).await;
-            utils::reachability::mark_awake(&peer, Instant::now());
+            let _was_asleep = utils::reachability::mark_awake(&peer, Instant::now());
         });
     }
 

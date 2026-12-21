@@ -1440,7 +1440,7 @@ fn render_web_response(wr: contract::web::WebResponse) -> axum::response::Respon
     use axum::http::{Response, header};
     let mut builder = Response::builder().status(wr.status);
     let mut has_ct = false;
-    for (k, v) in &wr.headers {
+    for (k, v) in wr.headers {
         if k.eq_ignore_ascii_case(header::CONTENT_TYPE.as_str()) {
             has_ct = true;
         }

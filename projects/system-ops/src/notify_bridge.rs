@@ -114,7 +114,7 @@ fn reconcile_with(findings: &[Finding]) -> Result<BridgeReport> {
         if let Some(input) = raise_input_for(f) {
             current.insert(input.key.clone());
             let key = input.key.clone();
-            store::raise(input.clone())?;
+            store::raise(&input)?;
             report.raised.push(key);
         }
     }

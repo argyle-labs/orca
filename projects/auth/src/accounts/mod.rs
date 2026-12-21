@@ -240,8 +240,11 @@ fn account_list(args: AccountListArgs, _ctx: &contract::ToolCtx) -> Result<Accou
     role = "admin",
     description = "One account by id. Never returns a credential value."
 )]
-fn account_detail(args: AccountIdArgs, _ctx: &contract::ToolCtx) -> Result<Account> {
-    load(&args.id)
+fn account_detail(
+    AccountIdArgs { id }: AccountIdArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<Account> {
+    load(&id)
 }
 
 async fn create(args: AccountCreateArgs) -> Result<Account> {
@@ -557,11 +560,11 @@ async fn account_verify(
     description = "The rotation journal of one account, newest first: each rotation's last step and outcome."
 )]
 fn account_rotation_list(
-    args: AccountHolderListArgs,
+    AccountHolderListArgs { account_id }: AccountHolderListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<AccountRotationListOutput> {
     Ok(AccountRotationListOutput {
-        rotations: db::pool::Db::process().read(|c| store::rotations_of(c, &args.account_id))?,
+        rotations: db::pool::Db::process().read(|c| store::rotations_of(c, &account_id))?,
     })
 }
 
@@ -572,11 +575,11 @@ fn account_rotation_list(
     description = "The units recorded as holding an account's credential, with the provider and setting each holds it in."
 )]
 fn account_holder_list(
-    args: AccountHolderListArgs,
+    AccountHolderListArgs { account_id }: AccountHolderListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<AccountHolderListOutput> {
     Ok(AccountHolderListOutput {
-        holders: db::pool::Db::process().read(|c| store::holders_of(c, &args.account_id))?,
+        holders: db::pool::Db::process().read(|c| store::holders_of(c, &account_id))?,
     })
 }
 
@@ -629,19 +632,18 @@ async fn account_holder_create(
     description = "[MUTATES STATE] Forget that a unit holds an account's credential. The unit's setting is not changed."
 )]
 fn account_holder_delete(
-    args: AccountHolderArgs,
+    AccountHolderArgs {
+        account_id,
+        consumer_unit_id,
+        setting,
+        ..
+    }: AccountHolderArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<AccountHolderDeleteOutput> {
-    let deleted = db::pool::Db::process().write(|c| {
-        store::delete_holder(c, &args.account_id, &args.consumer_unit_id, &args.setting)
-    });
-    let deleted = audit_failure(
-        ctx,
-        "account holder delete",
-        args.account_id.as_str(),
-        deleted,
-    )?;
-    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %args.account_id, unit_id = %args.consumer_unit_id, setting = %args.setting, deleted, "account holder delete");
+    let deleted = db::pool::Db::process()
+        .write(|c| store::delete_holder(c, &account_id, &consumer_unit_id, &setting));
+    let deleted = audit_failure(ctx, "account holder delete", account_id.as_str(), deleted)?;
+    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account_id, unit_id = %consumer_unit_id, setting = %setting, deleted, "account holder delete");
     Ok(AccountHolderDeleteOutput { deleted })
 }
 

@@ -425,11 +425,11 @@ fn auth_token_list(
     description = "[MUTATES STATE] Revoke a token by id. Returns `revoked=false` if the id wasn't found."
 )]
 fn auth_token_delete(
-    args: TokenRevokeArgs,
+    TokenRevokeArgs { id }: TokenRevokeArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TokenRevokeOutput> {
     let conn = db::open_default()?;
-    let revoked = crate::api_tokens::revoke(&conn, &args.id)?;
+    let revoked = crate::api_tokens::revoke(&conn, &id)?;
     Ok(TokenRevokeOutput { revoked })
 }
 
@@ -503,14 +503,16 @@ pub struct LoginOutput {
     execute_gated = false,
     description = "[MUTATES STATE] Authenticate the operator on THIS host and persist a CLI session at `$ORCA_HOME/session` (mode 0600). Replaces the legacy `first_admin` ambient-identity fallback on CLI + MCP-stdio. Omitting `username`/`password` is reserved for the CLI's browser flow; the daemon body refuses missing creds so an unauth'd REST caller can't trip the side effect.",
 )]
-fn auth_login(args: LoginArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LoginOutput> {
-    let username = args.username.as_deref().ok_or_else(|| {
+fn auth_login(
+    LoginArgs { username, password }: LoginArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<LoginOutput> {
+    let username = username.as_deref().ok_or_else(|| {
         anyhow::anyhow!(
             "username required (or run `orca auth login` with no args to use the browser flow)"
         )
     })?;
-    let password = args
-        .password
+    let password = password
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("password required"))?;
     // Throttle on the CLI path too: same IP-bucket as REST signin keeps brute

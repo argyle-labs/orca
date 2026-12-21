@@ -97,7 +97,8 @@ pub async fn resync() -> Result<()> {
                 }
             }
             Err(e) => {
-                utils::reachability::record_probe(&src.peer_id, false, Instant::now());
+                let _outcome =
+                    utils::reachability::record_probe(&src.peer_id, false, Instant::now());
                 let fails = utils::reachability::reachability(&src.peer_id)
                     .map_or(1, |s| s.consecutive_failures);
                 if fails <= 1 {

@@ -834,13 +834,13 @@ fn secret_grant_delete(
     description = "List secret grants, optionally for one holder. Never returns values."
 )]
 fn secret_grant_list(
-    args: SecretGrantListArgs,
+    SecretGrantListArgs { holder }: SecretGrantListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretGrantListReport> {
     let grants = db::pool::Db::process()
         .read(secrets::list_grants)?
         .into_iter()
-        .filter(|g| args.holder.as_ref().is_none_or(|h| *h == g.holder))
+        .filter(|g| holder.as_ref().is_none_or(|h| *h == g.holder))
         .map(|g| SecretGrantEntry {
             holder: g.holder,
             secret_name: g.secret_name,

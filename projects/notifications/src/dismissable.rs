@@ -21,8 +21,8 @@ fn now_ms() -> i64 {
 }
 
 /// Raise (create or reactivate) a notification. Idempotent on `input.key`.
-pub fn raise(input: RaiseInput) -> Result<Notification> {
-    Db::process().write(|c| row::raise(c, &input, now_ms()))
+pub fn raise(input: &RaiseInput) -> Result<Notification> {
+    Db::process().write(|c| row::raise(c, input, now_ms()))
 }
 
 /// Dismiss a notification by key. Returns the updated row, or `None` if absent.

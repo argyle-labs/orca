@@ -1,3 +1,5 @@
+use std::process::Command;
+
 const FORBIDDEN: &[&str] = &[
     "reqwest",
     "hyper",
@@ -27,7 +29,7 @@ const PLUGIN_PROFILES: &[&str] = &[
 ];
 
 fn cargo_tree(args: &[&str]) -> std::io::Result<std::process::Output> {
-    std::process::Command::new(env!("CARGO"))
+    Command::new(env!("CARGO"))
         .arg("tree")
         .args(args)
         .args(["--prefix", "none", "--target", "all"])

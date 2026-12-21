@@ -1996,7 +1996,7 @@ static FAKE_PLUGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(
 
 #[cfg(test)]
 pub(crate) fn fake_plugin_socket() -> Option<String> {
-    std::env::var(supervisor::SOCKET_ENV).ok()
+    utils::env::var(supervisor::SOCKET_ENV)
 }
 
 #[cfg(test)]

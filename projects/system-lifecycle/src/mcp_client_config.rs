@@ -2,7 +2,7 @@ use contract::JsonAny;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Reconciled {
     pub entry_written: bool,
     pub pruned_global: usize,

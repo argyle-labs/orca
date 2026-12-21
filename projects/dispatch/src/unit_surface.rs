@@ -142,6 +142,7 @@ pub fn unit_dry_run_ok(name: &str) -> bool {
 
 // ── Full ops (with schemas) ─────────────────────────────────────────────────────
 
+#[must_use]
 pub fn unit_ops() -> Vec<UnitOp> {
     let mut ops: Vec<UnitOp> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -536,7 +537,7 @@ pub fn unit_cli_commands_from(ops: Vec<UnitOp>) -> Vec<clap::Command> {
                 serde_json::to_string_pretty(&op.input_schema).unwrap_or_default()
             );
             let leaf_cmd = clap::Command::new(leak(leaf))
-                .about(op.description.clone())
+                .about(op.description)
                 .long_about(help)
                 .arg(
                     clap::Arg::new("json")

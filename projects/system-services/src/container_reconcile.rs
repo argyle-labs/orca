@@ -145,7 +145,7 @@ fn raise_notification(dry_run: bool, summary: &[String]) {
         body: Some(summary.join("\n")),
         user_id: None,
     };
-    if let Err(e) = notifications::dismissable::raise(input) {
+    if let Err(e) = notifications::dismissable::raise(&input) {
         warn!("[containers.reconcile] notify raise failed: {e}");
     }
 }

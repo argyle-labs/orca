@@ -237,10 +237,7 @@ fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
     verb = "upsert",
     description = "[MUTATES STATE] Upsert a config row. Refuses to write rows owned by a different host — cross-host writes route via the mesh once peer-tool dispatch lands (§3.3)."
 )]
-async fn config_set(
-    args: ConfigSetArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ConfigSetOutput> {
+fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<ConfigSetOutput> {
     ensure_generic_writable(&args.noun)?;
     if is_csp_row(&args.noun, &args.name) {
         let caller = ctx.relay_caller();
@@ -302,7 +299,7 @@ async fn config_set(
     verb = "delete",
     description = "[MUTATES STATE] Delete a config row owned by the local host."
 )]
-async fn config_delete(
+fn config_delete(
     args: ConfigDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ConfigDeleteOutput> {
@@ -409,7 +406,7 @@ mod tests {
     }
 
     fn upsert(json: &str, ctx: &contract::ToolCtx) -> anyhow::Result<ConfigSetOutput> {
-        run(config_set(
+        config_set(
             ConfigSetArgs {
                 noun: "server".into(),
                 name: "csp".into(),
@@ -417,7 +414,7 @@ mod tests {
                 host: None,
             },
             ctx,
-        ))
+        )
     }
 
     fn caller(role: &str) -> contract::CallerIdentity {
@@ -448,7 +445,7 @@ mod tests {
             let mut verified_admin = test_ctx(dir.path()).with_auth(caller("user"));
             verified_admin.set_verified_caller(Some(caller("admin")));
             assert!(upsert(ok, &verified_admin).is_ok());
-            let remote = run(config_set(
+            let remote = config_set(
                 ConfigSetArgs {
                     noun: "server".into(),
                     name: "csp".into(),
@@ -456,7 +453,7 @@ mod tests {
                     host: Some("other-host".into()),
                 },
                 &admin,
-            ));
+            );
             assert!(remote.is_err());
         });
     }
@@ -467,7 +464,7 @@ mod tests {
         system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             let write = |ctx: &contract::ToolCtx| {
-                run(config_set(
+                config_set(
                     ConfigSetArgs {
                         noun: "schedule".into(),
                         name: "nightly".into(),
@@ -475,7 +472,7 @@ mod tests {
                         host: None,
                     },
                     ctx,
-                ))
+                )
             };
             assert!(write(&test_ctx(dir.path())).is_err());
             assert!(write(&test_ctx(dir.path()).with_auth(caller("super-admin"))).is_err());
@@ -508,7 +505,7 @@ mod tests {
             .unwrap();
             drop(conn);
             let save = |name: &str, ctx: &contract::ToolCtx| {
-                run(config_set(
+                config_set(
                     ConfigSetArgs {
                         noun: "schedule".into(),
                         name: name.into(),
@@ -516,7 +513,7 @@ mod tests {
                         host: None,
                     },
                     ctx,
-                ))
+                )
                 .unwrap();
                 let conn = db::open_default().unwrap();
                 db::config_store::get(&conn, "schedule", name)
@@ -559,7 +556,7 @@ mod tests {
             .unwrap();
             drop(conn);
             let save = |json: &str, ctx: &contract::ToolCtx| {
-                run(config_set(
+                config_set(
                     ConfigSetArgs {
                         noun: "schedule".into(),
                         name: "nightly".into(),
@@ -567,7 +564,7 @@ mod tests {
                         host: None,
                     },
                     ctx,
-                ))
+                )
                 .unwrap();
                 let conn = db::open_default().unwrap();
                 db::config_store::get(&conn, "schedule", "nightly")
@@ -640,7 +637,7 @@ mod tests {
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             for role in ["user", "admin"] {
                 let ctx = test_ctx(dir.path()).with_auth(caller(role));
-                let set = run(config_set(
+                let set = config_set(
                     ConfigSetArgs {
                         noun: system_storage::storage_quota::CONFIG_NOUN.into(),
                         name: "fleet".into(),
@@ -648,16 +645,16 @@ mod tests {
                         host: None,
                     },
                     &ctx,
-                ));
+                );
                 assert!(set.is_err(), "{role}");
-                let del = run(config_delete(
+                let del = config_delete(
                     ConfigDeleteArgs {
                         noun: system_storage::storage_quota::CONFIG_NOUN.into(),
                         name: "fleet".into(),
                         host: None,
                     },
                     &ctx,
-                ));
+                );
                 assert!(del.is_err(), "{role}");
             }
             let conn = db::open_default().unwrap();

@@ -986,7 +986,7 @@ pub struct FleetUpdateStatusArgs {}
     verb = "update.status",
     description = "Report the outcome of the most recent fleet roll on this host.\n\nA fleet roll takes longer than an MCP client's idle timeout, so the client aborts and the operator is left genuinely unsure what applied — the call reported failure while having done real, partial work (#626). The roll already writes a run record after EVERY host; nothing could read it back, so recovering the outcome meant SSH and a JSON file by hand.\n\nRead-only: it reports what a roll recorded, and never starts or resumes one."
 )]
-async fn fleet_update_status(
+fn fleet_update_status(
     _args: FleetUpdateStatusArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<FleetUpdateStatusOutput> {
@@ -1182,7 +1182,7 @@ mod tests {
         // any later code — a sibling fn, or a test merely naming `run_plugins`
         // in a string — counted as "after the local apply" and failed this for
         // a reason that had nothing to do with the ordering it pins.
-        let body = body.split_once("\nasync fn ").map_or(body, |(f, _)| f);
+        let body = body.split_once("\n}\n").map_or(body, |(f, _)| f);
         let phase2 = body
             .find("// ── PHASE 2")
             .expect("plugin phase marker present");

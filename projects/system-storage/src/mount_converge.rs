@@ -1089,6 +1089,7 @@ pub fn spawn() -> JoinHandle<()> {
 /// ledger whose live source still matches; a mount orca neither performed nor
 /// source-verified adopted is never touched.
 type Counters = Mutex<HashMap<String, u32>>;
+type ConfirmedSwap = (String, Election, Option<String>);
 
 fn lock_counters(
     counters: &Counters,
@@ -1316,7 +1317,7 @@ fn confirm_swaps(
     counters: &Counters,
     desired: &[DesiredMount],
     cx: &SwapContext<'_>,
-) -> anyhow::Result<Vec<(String, Election, Option<String>)>> {
+) -> anyhow::Result<Vec<ConfirmedSwap>> {
     Ok(tick_swap_counters(
         &mut *lock_counters(counters)?,
         desired,
@@ -1328,7 +1329,7 @@ fn tick_swap_counters(
     c: &mut HashMap<String, u32>,
     desired: &[DesiredMount],
     cx: &SwapContext<'_>,
-) -> Vec<(String, Election, Option<String>)> {
+) -> Vec<ConfirmedSwap> {
     c.retain(|k, _| {
         k.strip_prefix("failover:")
             .is_none_or(|t| desired.iter().any(|d| d.target == t))
@@ -1717,6 +1718,49 @@ async fn backend_recovery_sweep(desired: &[DesiredMount], timeout: Duration) {
     }
 }
 
+async fn probe_confirmed_presence(
+    counters: &Counters,
+    desired: &[DesiredMount],
+    timeout: Duration,
+) -> anyhow::Result<(Presences, HashSet<String>)> {
+    let mut presence = probe_presence(desired, timeout).await;
+    let confirmed_stale = confirm_stale(counters, desired, &presence.stale_now)?;
+    for d in desired {
+        if presence.stale_now.contains(&d.target) && !confirmed_stale.contains(&d.target) {
+            presence.healthy.insert(d.target.clone());
+        }
+    }
+    Ok((presence, confirmed_stale))
+}
+
+async fn failover_and_drift(
+    counters: &Counters,
+    desired: &[DesiredMount],
+    presence: &Presences,
+    elections: &Elections,
+    table: &TableView,
+) -> anyhow::Result<(HashMap<String, FailoverSignal>, DriftScan)> {
+    let failover = failover_signals(
+        counters,
+        desired,
+        &presence.healthy,
+        elections,
+        &table.active_by_target,
+    )
+    .await?;
+    let drift = scan_option_drift(
+        desired,
+        &DriftInputs {
+            health_by_target: &presence.health_by_target,
+            table,
+            failover: &failover,
+            elections,
+        },
+    )
+    .await;
+    Ok((failover, drift))
+}
+
 async fn tick(counters: &Counters) -> anyhow::Result<()> {
     let this_host = host_identity::machine_id();
     let desired = desired_for_host(this_host)?;
@@ -1730,33 +1774,11 @@ async fn tick(counters: &Counters) -> anyhow::Result<()> {
     warn_stacked_owned(&table.count_by_target, &ledger);
     let orphan_unmounts = release_orphans(&mut ledger, &desired_targets, &active_by_norm);
 
-    let mut presence = probe_presence(&desired, timeout).await;
-    let confirmed_stale = confirm_stale(counters, &desired, &presence.stale_now)?;
-    for d in &desired {
-        if presence.stale_now.contains(&d.target) && !confirmed_stale.contains(&d.target) {
-            presence.healthy.insert(d.target.clone());
-        }
-    }
+    let (presence, confirmed_stale) = probe_confirmed_presence(counters, &desired, timeout).await?;
 
     let elections = Elections::run(&desired, backoff_by_target(counters, &desired)?, timeout).await;
-    let failover = failover_signals(
-        counters,
-        &desired,
-        &presence.healthy,
-        &elections,
-        &table.active_by_target,
-    )
-    .await?;
-    let drift = scan_option_drift(
-        &desired,
-        &DriftInputs {
-            health_by_target: &presence.health_by_target,
-            table: &table,
-            failover: &failover,
-            elections: &elections,
-        },
-    )
-    .await;
+    let (failover, drift) =
+        failover_and_drift(counters, &desired, &presence, &elections, &table).await?;
 
     let mut actions = retain_owned_unmounts(
         plan(
@@ -1802,11 +1824,11 @@ async fn tick(counters: &Counters) -> anyhow::Result<()> {
     persist_mount_state(
         this_host,
         &MountObservations {
-            health_by_target: &presence.health_by_target,
-            active_by_target: &table.active_by_target,
-            active_options_by_target: &table.active_options_by_target(),
-            drift_by_target: &drift.by_target,
-            mount_count_by_target: &table.count_by_target,
+            health: &presence.health_by_target,
+            active_route: &table.active_by_target,
+            active_options: &table.active_options_by_target(),
+            drift: &drift.by_target,
+            mount_count: &table.count_by_target,
         },
     );
     Ok(())
@@ -2019,20 +2041,20 @@ fn warn_unregistered_once(applier: &str) -> bool {
 /// takes no fan-out. Best-effort: a persistence failure is logged, never fatal to
 /// the tick.
 struct MountObservations<'a> {
-    health_by_target: &'a HashMap<String, MountHealth>,
-    active_by_target: &'a HashMap<String, String>,
-    active_options_by_target: &'a HashMap<String, String>,
-    drift_by_target: &'a HashMap<String, bool>,
-    mount_count_by_target: &'a HashMap<String, usize>,
+    health: &'a HashMap<String, MountHealth>,
+    active_route: &'a HashMap<String, String>,
+    active_options: &'a HashMap<String, String>,
+    drift: &'a HashMap<String, bool>,
+    mount_count: &'a HashMap<String, usize>,
 }
 
 fn persist_mount_state(this_host: &str, seen: &MountObservations<'_>) {
     let MountObservations {
-        health_by_target,
-        active_by_target,
-        active_options_by_target,
-        drift_by_target,
-        mount_count_by_target,
+        health: health_by_target,
+        active_route: active_by_target,
+        active_options: active_options_by_target,
+        drift: drift_by_target,
+        mount_count: mount_count_by_target,
     } = seen;
     let rows = match mounts::endpoint_db::list() {
         Ok(rows) => rows,
@@ -2123,7 +2145,7 @@ fn raise_notification(
         body: Some(body),
         user_id: None,
     };
-    if let Err(e) = notifications::dismissable::raise(input) {
+    if let Err(e) = notifications::dismissable::raise(&input) {
         warn!("[converge] notify: raise: {e}");
     }
 }
@@ -3865,11 +3887,11 @@ mod tests {
             persist_mount_state(
                 "h1",
                 &MountObservations {
-                    health_by_target: &map1("/mnt/data", MountHealth::Stale),
-                    active_by_target: &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
-                    active_options_by_target: &map1("/mnt/data", "soft,vers=4.2".to_owned()),
-                    drift_by_target: &map1("/mnt/data", true),
-                    mount_count_by_target: &map1("/mnt/data", 2usize),
+                    health: &map1("/mnt/data", MountHealth::Stale),
+                    active_route: &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
+                    active_options: &map1("/mnt/data", "soft,vers=4.2".to_owned()),
+                    drift: &map1("/mnt/data", true),
+                    mount_count: &map1("/mnt/data", 2usize),
                 },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
@@ -3890,11 +3912,11 @@ mod tests {
             persist_mount_state(
                 "h1",
                 &MountObservations {
-                    health_by_target: &HashMap::new(),
-                    active_by_target: &HashMap::new(),
-                    active_options_by_target: &HashMap::new(),
-                    drift_by_target: &HashMap::new(),
-                    mount_count_by_target: &HashMap::new(),
+                    health: &HashMap::new(),
+                    active_route: &HashMap::new(),
+                    active_options: &HashMap::new(),
+                    drift: &HashMap::new(),
+                    mount_count: &HashMap::new(),
                 },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
@@ -3914,11 +3936,11 @@ mod tests {
             persist_mount_state(
                 "other-host",
                 &MountObservations {
-                    health_by_target: &map1("/mnt/data", MountHealth::Stale),
-                    active_by_target: &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
-                    active_options_by_target: &map1("/mnt/data", "soft".to_owned()),
-                    drift_by_target: &map1("/mnt/data", true),
-                    mount_count_by_target: &map1("/mnt/data", 2usize),
+                    health: &map1("/mnt/data", MountHealth::Stale),
+                    active_route: &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
+                    active_options: &map1("/mnt/data", "soft".to_owned()),
+                    drift: &map1("/mnt/data", true),
+                    mount_count: &map1("/mnt/data", 2usize),
                 },
             );
             // Row untouched: it stays at the inserted Ok health, no drift.
@@ -4836,11 +4858,11 @@ mod tests {
             persist_mount_state(
                 "h1",
                 &MountObservations {
-                    health_by_target: &map1("/mnt/data", MountHealth::Ok),
-                    active_by_target: &HashMap::new(),
-                    active_options_by_target: &HashMap::new(),
-                    drift_by_target: &HashMap::new(),
-                    mount_count_by_target: &HashMap::new(),
+                    health: &map1("/mnt/data", MountHealth::Ok),
+                    active_route: &HashMap::new(),
+                    active_options: &HashMap::new(),
+                    drift: &HashMap::new(),
+                    mount_count: &HashMap::new(),
                 },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();

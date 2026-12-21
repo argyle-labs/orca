@@ -214,14 +214,14 @@ fn park_daemon() -> Result<bool> {
 
 fn path_with_cargo(cargo_bin: &Path) -> Result<std::ffi::OsString> {
     let cargo_dir = cargo_bin.parent().unwrap_or_else(|| Path::new("/"));
-    match utils::env::var_os("PATH") {
-        Some(p) => {
+    utils::env::var_os("PATH").map_or_else(
+        || Ok(cargo_dir.as_os_str().to_owned()),
+        |p| {
             let mut paths = vec![cargo_dir.to_path_buf()];
             paths.extend(std::env::split_paths(&p));
             std::env::join_paths(paths).context("join PATH")
-        }
-        None => Ok(cargo_dir.as_os_str().to_owned()),
-    }
+        },
+    )
 }
 
 fn wait_for_park(daemon_pid: u32) -> Result<()> {

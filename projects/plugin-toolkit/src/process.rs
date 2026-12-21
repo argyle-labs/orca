@@ -911,16 +911,23 @@ mod tests {
         let Some(target) = rustix::process::Pid::from_raw(pid) else {
             return false;
         };
-        if rustix::process::test_kill_process(target).is_err() {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            && let Some((_, rest)) = stat.rsplit_once(')')
-        {
-            return !matches!(rest.trim_start().chars().next(), Some('Z' | 'X'));
-        }
-        true
+        rustix::process::test_kill_process(target).is_ok() && !is_zombie(pid)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_zombie(pid: libc::pid_t) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(')')
+                    .map(|(_, rest)| matches!(rest.trim_start().chars().next(), Some('Z' | 'X')))
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    fn is_zombie(_pid: libc::pid_t) -> bool {
+        false
     }
 
     #[cfg(unix)]

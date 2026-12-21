@@ -1250,7 +1250,7 @@ async fn refresh_liveness_once() -> Result<()> {
             continue;
         }
         let sem = std::sync::Arc::clone(&sem);
-        let peer_id = p.peer_id.clone();
+        let peer_id = p.peer_id;
         tasks.push(tokio::spawn(async move {
             let Ok(_permit) = sem.acquire().await else {
                 return;

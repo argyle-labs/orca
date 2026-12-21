@@ -119,7 +119,7 @@ fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<SourceInges
         let input = raise_input_for(source, ing);
         seen.insert(input.key.clone());
         let key = input.key.clone();
-        store::raise(input.clone())?;
+        store::raise(&input)?;
         out.raised.push(key);
     }
 
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn poll_error_leaves_rows_untouched() {
         let (report, state) = with_db_block(|| async {
-            store::raise(raise_input_for("s@h", ing("1", SourceSeverity::Error))).unwrap();
+            store::raise(&raise_input_for("s@h", ing("1", SourceSeverity::Error))).unwrap();
             let r = ingest_one("s@h", Err(anyhow::anyhow!("boom"))).unwrap();
             let still = store::get("s@h:1").unwrap().unwrap();
             (r, still.state)
@@ -233,7 +233,7 @@ mod tests {
     fn does_not_clear_other_sources_rows() {
         let (report, other_state) = with_db_block(|| async {
             // A row owned by a different source.
-            store::raise(raise_input_for("other@h", ing("9", SourceSeverity::Error))).unwrap();
+            store::raise(&raise_input_for("other@h", ing("9", SourceSeverity::Error))).unwrap();
             // Reconcile s@h with an empty poll — must not touch other@h.
             let report = ingest_one("s@h", Ok(vec![])).unwrap();
             let other = store::get("other@h:9").unwrap().unwrap();

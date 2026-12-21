@@ -212,7 +212,7 @@ impl PreparedSpec {
                     continue;
                 };
                 let http = method.to_ascii_uppercase();
-                collected.seen.insert((http.clone(), path.clone()));
+                collected.seen.insert((http, path.clone()));
                 match self.api_op(path, method, item, op)? {
                     Some(entry) => collected.ops.push(entry),
                     None => collected.unsupported_bodies += 1,

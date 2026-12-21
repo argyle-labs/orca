@@ -469,7 +469,7 @@ pub async fn fetch_unit_ops() -> Vec<crate::unit_surface::UnitOp> {
     )
 }
 
-pub async fn dispatch_unit<S: std::hash::BuildHasher>(
+pub async fn dispatch_unit<S: std::hash::BuildHasher + Sync>(
     matches: &ArgMatches,
     ctx: Arc<ToolCtx>,
     routes: &[String],
@@ -826,7 +826,7 @@ fn plugin_verb_args(
     Ok(args)
 }
 
-pub async fn dispatch_plugin_verb<S: std::hash::BuildHasher>(
+pub async fn dispatch_plugin_verb<S: std::hash::BuildHasher + Sync>(
     matches: &ArgMatches,
     ctx: Arc<ToolCtx>,
     domains: &[String],
@@ -1176,7 +1176,7 @@ mod tests {
 
     #[tokio::test]
     async fn exec_remote_propagates_through_registered_remote_exec_service() {
-        use contract::{CallerIdentity, OrcaToolDef, RemoteExec};
+        use contract::{OrcaToolDef, RemoteExec};
         use schemars::JsonSchema;
         use serde::{Deserialize, Serialize};
         use std::sync::Arc;
@@ -1227,7 +1227,7 @@ mod tests {
 
     #[tokio::test]
     async fn exec_gated_to_a_peer_sends_execute_or_a_neutralized_dry_run() {
-        use contract::{CallerIdentity, OrcaToolDef, RemoteExec};
+        use contract::{OrcaToolDef, RemoteExec};
         use schemars::JsonSchema;
         use serde::{Deserialize, Serialize};
         use std::sync::{Arc, Mutex};

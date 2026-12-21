@@ -106,10 +106,17 @@ pub struct PkiListOutput {
     data_mutation = false,
     description = "[MUTATES STATE] Initialize orca PKI (CA + server cert) or issue a plugin cert. `kind=ca` is safe to re-run; `kind=cert` requires `plugin_id`."
 )]
-fn pki_create(args: PkiCreateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PkiCreateOutput> {
+fn pki_create(
+    PkiCreateArgs {
+        kind,
+        plugin_id,
+        capability,
+    }: PkiCreateArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<PkiCreateOutput> {
     let dir = pki_dir();
     let mut out = PkiCreateOutput::default();
-    match args.kind {
+    match kind {
         PkiKind::Ca => {
             let ca_path = sdk_pki::ca_cert_path(&dir);
             let server_cert_path = sdk_pki::server_cert_path(&dir);
@@ -120,11 +127,10 @@ fn pki_create(args: PkiCreateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<P
             out.created = !existed;
         }
         PkiKind::Cert => {
-            let plugin_id = args
-                .plugin_id
+            let plugin_id = plugin_id
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("plugin_id required for kind=cert"))?;
-            let cap_str = args.capability.as_deref().unwrap_or("general");
+            let cap_str = capability.as_deref().unwrap_or("general");
             let cap: Capability = cap_str.parse()?;
             let _bundle = sdk_pki::issue(&dir, plugin_id, cap)?;
             plugin_id.clone_into(&mut out.plugin_id);
@@ -146,7 +152,7 @@ fn pki_create(args: PkiCreateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<P
     verb = "list",
     description = "List all issued plugin certs."
 )]
-fn pki_list(args: PkiListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PkiListOutput> {
+fn pki_list(args: PkiListArgs, _ctx: &contract::ToolCtx) -> PkiListOutput {
     let dir = pki_dir();
     let mut ids = sdk_pki::list_plugins(&dir);
     ids.sort();
@@ -162,9 +168,9 @@ fn pki_list(args: PkiListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PkiLi
         cursor: args.cursor,
     };
     let page = contract::paging::Page::from_slice(certs, &params);
-    Ok(PkiListOutput {
+    PkiListOutput {
         certs: page.items,
         next_cursor: page.next_cursor,
         total: page.total,
-    })
+    }
 }

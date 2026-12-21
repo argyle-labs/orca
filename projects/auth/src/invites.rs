@@ -669,9 +669,12 @@ fn clean_note(raw: &str) -> Result<Option<String>> {
     Ok((!note.is_empty()).then(|| note.to_owned()))
 }
 
-fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
-    let Some(provider) = args.device_provider.as_deref().map(str::trim) else {
-        if !args.device_tags.is_empty() {
+fn device_access_from(
+    device_provider: Option<&str>,
+    device_tags: Vec<String>,
+) -> Result<Option<DeviceAccess>> {
+    let Some(provider) = device_provider.map(str::trim) else {
+        if !device_tags.is_empty() {
             bail!("device_tags need a device_provider");
         }
         return Ok(None);
@@ -679,14 +682,14 @@ fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
     if !valid_device_word(provider) {
         bail!("device_provider must be lowercase letters, digits, '-', '_', ':' or '.'");
     }
-    for tag in &args.device_tags {
+    for tag in &device_tags {
         if !valid_device_word(tag) {
             bail!("device tag '{tag}' must be lowercase letters, digits, '-', '_', ':' or '.'");
         }
     }
     Ok(Some(DeviceAccess {
         provider: provider.into(),
-        tags: args.device_tags.clone(),
+        tags: device_tags,
     }))
 }
 
@@ -712,7 +715,7 @@ fn auth_invite_create(
         bail!("max_uses must be between 1 and {MAX_USES}");
     }
     let send_to = args.send_to.as_deref().map(SendTo::parse).transpose()?;
-    let device_access = device_access_from(&args)?;
+    let device_access = device_access_from(args.device_provider.as_deref(), args.device_tags)?;
     let note = args.note.as_deref().map(clean_note).transpose()?.flatten();
 
     let mut raw = [0u8; 32];
@@ -810,13 +813,13 @@ fn auth_invite_list(args: InviteListArgs, ctx: &contract::ToolCtx) -> Result<Inv
     description = "[MUTATES STATE] Revoke an invite so its link signs no one up. Accounts it already created are untouched. `revoked=false` if the id is unknown or already revoked."
 )]
 fn auth_invite_delete(
-    args: InviteDeleteArgs,
+    InviteDeleteArgs { id }: InviteDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<InviteDeleteOutput> {
     let conn = db::open_default()?;
-    let revoked = revoke(&conn, &args.id, utils::time::now_millis_since_epoch())?;
+    let revoked = revoke(&conn, &id, utils::time::now_millis_since_epoch())?;
     let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
-    tracing::info!(target: "audit", caller = %caller, invite_id = %args.id, revoked, "invite revoke");
+    tracing::info!(target: "audit", caller = %caller, invite_id = %id, revoked, "invite revoke");
     Ok(InviteDeleteOutput { revoked })
 }
 

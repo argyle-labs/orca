@@ -161,9 +161,7 @@ impl InviteState {
 static INVITES: Mutex<Option<InviteState>> = Mutex::new(None);
 
 fn with_invites<R>(f: impl FnOnce(&mut InviteState) -> R) -> R {
-    let mut guard = INVITES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = INVITES.lock().unwrap_or_else(PoisonError::into_inner);
     f(guard.get_or_insert_with(InviteState::default))
 }
 

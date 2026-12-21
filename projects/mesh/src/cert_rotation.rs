@@ -210,7 +210,7 @@ fn report_renewal_failure(server_pem: &str, client_pem: &str, err: &anyhow::Erro
         )),
         user_id: None,
     };
-    if let Err(e) = notifications::dismissable::raise(input) {
+    if let Err(e) = notifications::dismissable::raise(&input) {
         warn!("[cert-rotation] notify raise failed: {e:#}");
     }
 }
@@ -466,30 +466,7 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
 /// dialer so a peer with a stale legacy addr is still reached.
 async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
     let host = system::host_identity::machine_id().to_owned();
-    // Any non-departed member with a pinned bootstrap fp is a candidate. The
-    // signer authorizes us server-side (known non-departed peer + matching
-    // bootstrap fp) and only a CA-key holder can actually sign — non-holders
-    // just return an error and we move on.
-    let mut plans: Vec<(pdb::PeerRow, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
-        let peers = pdb::list_peers(conn)?;
-        Ok(peers
-            .into_iter()
-            .filter(|p| p.departed_at.is_none() && p.peer_id != host && p.pubkey_fp.is_some())
-            .map(|p| {
-                let targets = crate::dialer::dial_targets_for_peer(conn, &p.peer_id, &p.peer_addr)
-                    .unwrap_or_else(|_| vec![p.peer_addr.clone()]);
-                (p, targets)
-            })
-            .collect())
-    })?;
-    if plans.is_empty() {
-        anyhow::bail!("no peers with a pinned bootstrap fp available to sign a refresh");
-    }
-    plans.sort_by_key(|(p, _)| Reverse(p.last_seen_at));
-    let candidates: Vec<RotationCandidate> = plans
-        .iter()
-        .flat_map(|(p, targets)| peer_candidates(p, targets, policy.canonical_port))
-        .collect();
+    let candidates = bootstrap_refresh_candidates(&host, policy.canonical_port)?;
 
     let pki_d = pki_dir();
     let (csr_client, key_client, csr_server, key_server) = utils::pki::build_refresh_csrs(&host)?;
@@ -555,6 +532,29 @@ async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
         .context("all candidate peers refused bootstrap refresh")?;
     info!("[cert-rotation] refreshed leaf certs over bootstrap via {used}");
     Ok(())
+}
+
+fn bootstrap_refresh_candidates(host: &str, canonical_port: u16) -> Result<Vec<RotationCandidate>> {
+    let mut plans: Vec<(pdb::PeerRow, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
+        let peers = pdb::list_peers(conn)?;
+        Ok(peers
+            .into_iter()
+            .filter(|p| p.departed_at.is_none() && p.peer_id != host && p.pubkey_fp.is_some())
+            .map(|p| {
+                let targets = crate::dialer::dial_targets_for_peer(conn, &p.peer_id, &p.peer_addr)
+                    .unwrap_or_else(|_| vec![p.peer_addr.clone()]);
+                (p, targets)
+            })
+            .collect())
+    })?;
+    if plans.is_empty() {
+        anyhow::bail!("no peers with a pinned bootstrap fp available to sign a refresh");
+    }
+    plans.sort_by_key(|(p, _)| Reverse(p.last_seen_at));
+    Ok(plans
+        .iter()
+        .flat_map(|(p, targets)| peer_candidates(p, targets, canonical_port))
+        .collect())
 }
 
 const REFRESH_ENVELOPE_TTL_SECS: i64 = 120;
@@ -1092,7 +1092,7 @@ mod tests {
             apply_schema();
             let pki = pki_dir();
             utils::pki::init_mesh_ca(&pki, TEST_CN).unwrap();
-            notifications::dismissable::raise(RaiseInput {
+            notifications::dismissable::raise(&RaiseInput {
                 key: NOTIFY_KEY.to_owned(),
                 source: NOTIFY_SOURCE.to_owned(),
                 source_ref: None,
@@ -1443,7 +1443,7 @@ mod tests {
     }
 
     fn raise_stale_notification() {
-        notifications::dismissable::raise(RaiseInput {
+        notifications::dismissable::raise(&RaiseInput {
             key: NOTIFY_KEY.to_owned(),
             source: NOTIFY_SOURCE.to_owned(),
             source_ref: None,

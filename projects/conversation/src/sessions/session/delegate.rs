@@ -23,12 +23,11 @@ struct ConfirmArgs {
 
 struct Delegation<'a> {
     agent: &'a str,
-    icon: &'a str,
     prompt: &'a str,
     tools: &'a [ToolDef],
 }
 
-fn delegation_error(content: String) -> ToolResult {
+const fn delegation_error(content: String) -> ToolResult {
     ToolResult {
         tool_use_id: String::new(),
         content,
@@ -70,7 +69,6 @@ impl Session {
             .collect();
         let delegation = Delegation {
             agent,
-            icon: &agent_icon,
             prompt: &agent_prompt,
             tools: &specialist_tools,
         };
@@ -399,7 +397,7 @@ mod tests {
         fn chat<'a>(
             &'a self,
             _messages: &'a [Message],
-            _tools: &'a [contract::ToolDef],
+            _tools: &'a [ToolDef],
             _system: &'a str,
             _cancel: CancellationToken,
             _output: &'a OutputSink,

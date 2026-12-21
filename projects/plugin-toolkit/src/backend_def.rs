@@ -438,23 +438,27 @@ mod tests {
 
     #[test]
     fn schemas_json_serializes_a_declaration_the_daemon_parses() {
-        use crate::abi::{ColumnDef, TableDef};
+        use crate::abi::{ColumnConstraints, ColumnDef, TableDef};
         let table = TableDef {
             table: "deploy_target".to_owned(),
             columns: vec![
                 ColumnDef {
                     name: "id".to_owned(),
                     sql_type: "TEXT".to_owned(),
-                    not_null: true,
-                    primary_key: true,
+                    constraints: ColumnConstraints {
+                        not_null: true,
+                        primary_key: true,
+                    },
                     default: None,
                     secret: false,
                 },
                 ColumnDef {
                     name: "cores".to_owned(),
                     sql_type: "INTEGER".to_owned(),
-                    not_null: true,
-                    primary_key: false,
+                    constraints: ColumnConstraints {
+                        not_null: true,
+                        primary_key: false,
+                    },
                     default: Some("1".to_owned()),
                     secret: false,
                 },
@@ -469,7 +473,7 @@ mod tests {
         assert_eq!(decl.tables.len(), 1);
         assert_eq!(decl.tables[0].table, "deploy_target");
         assert_eq!(decl.tables[0].columns.len(), 2);
-        assert!(decl.tables[0].columns[0].primary_key);
+        assert!(decl.tables[0].columns[0].constraints.primary_key);
     }
 
     #[test]

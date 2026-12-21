@@ -154,7 +154,7 @@ pub fn remove_plugin_tools<'a>(names: impl IntoIterator<Item = &'a str>) {
 /// True if a loaded plugin declared `tool` local-only.
 #[must_use]
 pub fn is_plugin_local_only(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.is_local_only())
+    plugin_policy(tool).is_some_and(PluginToolPolicy::is_local_only)
 }
 
 fn plugin_policy(tool: &str) -> Option<PluginToolPolicy> {
@@ -169,12 +169,12 @@ fn plugin_policy(tool: &str) -> Option<PluginToolPolicy> {
 /// plans on `dryRun` instead of applying.
 #[must_use]
 pub fn plugin_execute_gated(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.is_execute_gated())
+    plugin_policy(tool).is_some_and(PluginToolPolicy::is_execute_gated)
 }
 
 #[must_use]
 pub fn plugin_dry_run_aware(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.is_dry_run_aware())
+    plugin_policy(tool).is_some_and(PluginToolPolicy::is_dry_run_aware)
 }
 
 #[must_use]
@@ -185,13 +185,13 @@ pub fn plugin_dry_run_ok(tool: &str) -> bool {
 #[must_use]
 pub fn is_tool_callable(tool: &str) -> bool {
     crate::registry::tool_callable(tool)
-        || plugin_policy(tool).is_some_and(|p| p.is_tool_callable())
+        || plugin_policy(tool).is_some_and(PluginToolPolicy::is_tool_callable)
 }
 
 /// Whether a loaded plugin's `any` tool lacks an explicit read declaration.
 #[must_use]
 pub fn plugin_read_unconfirmed(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.read_unconfirmed())
+    plugin_policy(tool).is_some_and(PluginToolPolicy::read_unconfirmed)
 }
 
 /// Install the lookup. Idempotent — first call wins; subsequent calls are
@@ -210,7 +210,7 @@ pub fn install_mutations(names: impl IntoIterator<Item = &'static str>) {
 
 pub fn is_data_mutation(tool: &str) -> bool {
     MUTATIONS.get().is_some_and(|s| s.contains(tool))
-        || plugin_policy(tool).is_some_and(|p| p.is_data_mutation())
+        || plugin_policy(tool).is_some_and(PluginToolPolicy::is_data_mutation)
         || crate::unit_surface::unit_policy(tool).is_some_and(|(_, m)| m)
 }
 
@@ -277,7 +277,8 @@ fn fixed_surface_role(tool: &str) -> Option<&'static str> {
 
 #[must_use]
 pub fn is_remote_admin_safe(tool: &str) -> bool {
-    crate::registry::remote_admin(tool) || plugin_policy(tool).is_some_and(|p| p.is_remote_admin())
+    crate::registry::remote_admin(tool)
+        || plugin_policy(tool).is_some_and(PluginToolPolicy::is_remote_admin)
 }
 
 #[must_use]

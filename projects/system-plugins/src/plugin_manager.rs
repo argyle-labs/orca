@@ -3843,8 +3843,10 @@ mod tests {
                 columns: vec![plugin_toolkit::abi::ColumnDef {
                     name: "id".to_owned(),
                     sql_type: "TEXT".to_owned(),
-                    not_null: true,
-                    primary_key: true,
+                    constraints: plugin_toolkit::abi::ColumnConstraints {
+                        not_null: true,
+                        primary_key: true,
+                    },
                     default: None,
                     secret: false,
                 }],

@@ -614,7 +614,7 @@ mod parity {
         let nums: BTreeSet<i64> = entries
             .iter()
             .filter(|n| **n >= 0.0 && **n < KOMGA_GAP_MAX_NUMBER)
-            .filter_map(|n| n.to_i64())
+            .filter_map(ToPrimitive::to_i64)
             .collect();
         let (Some(&first), Some(&last)) = (nums.first(), nums.last()) else {
             return Vec::new();

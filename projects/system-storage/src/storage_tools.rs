@@ -2335,7 +2335,7 @@ fn opt_non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String
     verb = "create",
     description = "[MUTATES STATE] Author a new mount placement. A placement owns no routes — it references a share, whose canonical route set is the failover truth. Errors if the host already has a placement with the same `name` (`UNIQUE(host, name)`), or — the multi-mount guard — a placement already targeting the same `(host, target)`, unless `--force`."
 )]
-async fn storage_mount_create(
+fn storage_mount_create(
     args: StorageMountCreateArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MountView> {
@@ -2915,8 +2915,6 @@ mod tests {
     fn mount_row(
         active_route: Option<&str>,
         active_options: Option<&str>,
-        drift: bool,
-        multi_mounted: bool,
     ) -> crate::mounts::EndpointRow {
         crate::mounts::EndpointRow {
             guest: None,
@@ -2929,8 +2927,8 @@ mod tests {
             health: storage::MountHealth::Ok,
             active_route: active_route.map(str::to_owned),
             active_options: active_options.map(str::to_owned),
-            drift,
-            multi_mounted,
+            drift: false,
+            multi_mounted: false,
             enabled: true,
         }
     }
@@ -2944,7 +2942,10 @@ mod tests {
             Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049)),
             Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049)),
         ]);
-        let row = mount_row(Some("10.0.0.2"), Some("soft,timeo=50"), true, false);
+        let row = crate::mounts::EndpointRow {
+            drift: true,
+            ..mount_row(Some("10.0.0.2"), Some("soft,timeo=50"))
+        };
         let routes = mount_routes(&row, &share, true);
         assert_eq!(routes.len(), 2);
         // Non-active route: no self-annotation.
@@ -2963,7 +2964,7 @@ mod tests {
     fn mount_route_none_active_when_unmounted() {
         use plugin_toolkit::route::Route;
         let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
-        let row = mount_row(None, None, false, false);
+        let row = mount_row(None, None);
         let routes = mount_routes(&row, &share, true);
         assert!(
             routes
@@ -2974,7 +2975,7 @@ mod tests {
 
     #[test]
     fn mount_view_without_share_has_empty_routes() {
-        let row = mount_row(Some("10.0.0.1"), Some("soft"), false, false);
+        let row = mount_row(Some("10.0.0.1"), Some("soft"));
         let view = mount_view(&row, None, true);
         assert!(view.routes.is_empty());
     }
@@ -2983,7 +2984,10 @@ mod tests {
     fn mount_view_surfaces_multi_mounted_camel_case() {
         use plugin_toolkit::route::Route;
         let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
-        let row = mount_row(Some("10.0.0.1"), Some("soft"), false, true);
+        let row = crate::mounts::EndpointRow {
+            multi_mounted: true,
+            ..mount_row(Some("10.0.0.1"), Some("soft"))
+        };
         let view = mount_view(&row, Some(&share), true);
         assert!(view.multi_mounted);
         let v = serde_json::to_value(&view).unwrap();
@@ -3002,7 +3006,11 @@ mod tests {
             Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049)),
             Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049)),
         ]);
-        let row = mount_row(Some("10.0.0.2"), Some("soft,timeo=50"), true, true);
+        let row = crate::mounts::EndpointRow {
+            drift: true,
+            multi_mounted: true,
+            ..mount_row(Some("10.0.0.2"), Some("soft,timeo=50"))
+        };
 
         // Projected locally (owner) → the stored liveness is truth.
         let local = mount_view(&row, Some(&share), true);
@@ -3462,7 +3470,7 @@ mod tests {
     fn mount_view_maps_refs_and_scalar_fields() {
         use plugin_toolkit::route::Route;
         let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
-        let row = mount_row(Some("10.0.0.1"), Some("soft"), false, false);
+        let row = mount_row(Some("10.0.0.1"), Some("soft"));
         let view = mount_view(&row, Some(&share), true);
         assert_eq!(view.id, "m1");
         assert_eq!(view.name, "data");
@@ -3484,7 +3492,7 @@ mod tests {
         let mut r = Route::new("lan_v4", "nfs", "10.0.0.5", Some(2049));
         r.path = Some("/export/data".into());
         let share = share_row(vec![r]);
-        let row = mount_row(Some("10.0.0.5:/export/data"), Some("hard"), false, false);
+        let row = mount_row(Some("10.0.0.5:/export/data"), Some("hard"));
         let routes = mount_routes(&row, &share, true);
         assert_eq!(routes.len(), 1);
         assert!(routes[0].active, "rendered nfs source matched active_route");
@@ -3500,7 +3508,7 @@ mod tests {
         r.path = Some("/media".into());
         let mut share = share_row(vec![r]);
         share.fstype = "cifs".into();
-        let row = mount_row(Some("//nas/media"), None, false, false);
+        let row = mount_row(Some("//nas/media"), None);
         let routes = mount_routes(&row, &share, true);
         assert!(
             routes[0].active,
@@ -3515,7 +3523,10 @@ mod tests {
         use plugin_toolkit::route::Route;
         // active_route names a source none of the rendered routes produce.
         let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
-        let row = mount_row(Some("10.0.9.9:/nope"), Some("soft"), true, false);
+        let row = crate::mounts::EndpointRow {
+            drift: true,
+            ..mount_row(Some("10.0.9.9:/nope"), Some("soft"))
+        };
         let routes = mount_routes(&row, &share, true);
         assert!(
             routes
@@ -3580,7 +3591,7 @@ mod tests {
 
     #[test]
     fn mount_view_omits_none_remount_policy() {
-        let row = mount_row(None, None, false, false);
+        let row = mount_row(None, None);
         let view = mount_view(&row, None, true);
         assert!(view.remount_policy.is_none());
         let s = serde_json::to_string(&view).unwrap();
@@ -3591,7 +3602,7 @@ mod tests {
 
     #[test]
     fn mount_view_emits_present_remount_policy() {
-        let mut row = mount_row(None, None, false, false);
+        let mut row = mount_row(None, None);
         row.remount_policy = Some(storage::RemountPolicy::default());
         let view = mount_view(&row, None, true);
         assert!(view.remount_policy.is_some());
@@ -3603,7 +3614,7 @@ mod tests {
 
     #[test]
     fn mount_edit_output_serializes() {
-        let row = mount_row(None, None, false, false);
+        let row = mount_row(None, None);
         let out = StorageMountEditOutput {
             mount: mount_view(&row, None, true),
             applied: vec!["target".into(), "enabled".into()],
@@ -4291,9 +4302,7 @@ mod tests {
                 r#"{"name":"data","shareId":"01900000-0000-7000-8000-0000000000f1","host":"01900000-0000-7000-8000-0000000000a1","target":"/mnt/data"}"#,
             )
             .unwrap();
-            let view = rt()
-                .block_on(storage_mount_create(args, &ctx))
-                .expect("create ok");
+            let view = storage_mount_create(args, &ctx).expect("create ok");
             assert_eq!(view.name, "data");
             assert_eq!(view.target, "/mnt/data");
             assert_eq!(view.share.id, "01900000-0000-7000-8000-0000000000f1");
@@ -4327,8 +4336,7 @@ mod tests {
                 ("target", args("data", "", None)),
                 ("guest", args("data", "/mnt/data", Some(""))),
             ] {
-                let err = rt()
-                    .block_on(storage_mount_create(a, &ctx))
+                let err = storage_mount_create(a, &ctx)
                     .err()
                     .unwrap_or_else(|| panic!("blank {field} must be refused"));
                 assert_eq!(err.to_string(), format!("`{field}` must not be blank"));
@@ -4362,7 +4370,7 @@ mod tests {
                 r#"{"name":"dup","shareId":"01900000-0000-7000-8000-0000000000f1","host":"01900000-0000-7000-8000-0000000000a1","target":"/mnt/b"}"#,
             )
             .unwrap();
-            let err = rt().block_on(storage_mount_create(args, &ctx)).unwrap_err();
+            let err = storage_mount_create(args, &ctx).unwrap_err();
             assert!(err.to_string().contains("already exists"), "{err}");
         });
     }
@@ -4381,7 +4389,7 @@ mod tests {
                 r#"{"name":"newname","shareId":"01900000-0000-7000-8000-0000000000f1","host":"01900000-0000-7000-8000-0000000000a1","target":"/mnt/shared"}"#,
             )
             .unwrap();
-            let err = rt().block_on(storage_mount_create(args, &ctx)).unwrap_err();
+            let err = storage_mount_create(args, &ctx).unwrap_err();
             assert!(
                 err.to_string().contains("stacking two mounts at one"),
                 "{err}"
@@ -4391,9 +4399,7 @@ mod tests {
                 r#"{"name":"newname","shareId":"01900000-0000-7000-8000-0000000000f1","host":"01900000-0000-7000-8000-0000000000a1","target":"/mnt/shared","force":true}"#,
             )
             .unwrap();
-            let view = rt()
-                .block_on(storage_mount_create(forced, &ctx))
-                .expect("force create ok");
+            let view = storage_mount_create(forced, &ctx).expect("force create ok");
             assert_eq!(view.name, "newname");
         });
     }
@@ -5308,7 +5314,7 @@ mod tests {
         reason = "the RemoteExec test double must match the trait's raw JSON-RPC signature"
     )]
     fn export_update_forwarded_dry_run_parses_on_the_peer() {
-        use contract::{CallerIdentity, RemoteExec};
+        use contract::RemoteExec;
         use plugin_toolkit::storage::StorageCapability;
         use std::sync::{Arc, Mutex};
 

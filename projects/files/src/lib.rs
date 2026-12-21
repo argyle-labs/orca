@@ -246,7 +246,7 @@ pub fn search(config: &Config, query: &str, filter: &str) -> Result<Vec<FsSearch
         let files =
             roots::collect_all_doc_files(&roots::build_doc_tree(&r.path, &r.path, &r.ignored));
         for file in files {
-            let rel = file.path.clone();
+            let rel = file.path;
             // A root that contains a key dir (e.g. `~`) must not search into it.
             if guard::deny_key_material(&r.path.join(&rel)).is_err() {
                 continue;

@@ -883,33 +883,7 @@ async fn http_dispatch(
     // loaded (a peer-only plugin) is not a 404 when an explicit peer is named
     // — `dispatch` forwards it over the mesh. Only 404 when it is unknown AND
     // no peer was given.
-    // REST parity with MCP's ambient `peer` arg: a top-level `peer` field in
-    // the JSON body (AMBIENT_PEER_KEY) is always stripped so it is never
-    // forwarded as a tool argument. Both selectors are validated, and two that
-    // name different systems are refused rather than one silently winning.
-    let body_peer = args
-        .as_object_mut()
-        .and_then(|obj| obj.remove(AMBIENT_PEER_KEY));
-    let body_peer = peer_selector(body_peer.as_ref()).map_err(|e| orca_error_response(&e))?;
-    let header_peer = headers
-        .get(PEER_HEADER)
-        .map(|v| {
-            v.to_str()
-                .map(|s| Value::String(s.to_owned()))
-                .map_err(|_| {
-                    orca_error_response(&invalid_peer("the X-Orca-Peer header is not valid UTF-8"))
-                })
-        })
-        .transpose()?;
-    let header_peer = peer_selector(header_peer.as_ref()).map_err(|e| orca_error_response(&e))?;
-    let peer = match (header_peer, body_peer) {
-        (Some(h), Some(b)) if !h.eq_ignore_ascii_case(&b) => {
-            return Err(orca_error_response(&invalid_peer(&format!(
-                "the X-Orca-Peer header '{h}' and the body peer '{b}' name different systems"
-            ))));
-        }
-        (h, b) => h.or(b),
-    };
+    let peer = request_peer(&headers, &mut args).map_err(|e| orca_error_response(&e))?;
     // Always stripped from the body, as on MCP; the header wins when both are set.
     let body_correlation_id = take_correlation_id(&mut args);
     let correlation_id = headers
@@ -956,6 +930,32 @@ async fn http_dispatch(
         let oe = contract::OrcaError::internal(e.to_string());
         orca_error_response(&oe)
     })
+}
+
+#[cfg(feature = "server")]
+fn request_peer(
+    headers: &HeaderMap,
+    args: &mut Value,
+) -> std::result::Result<Option<String>, contract::OrcaError> {
+    let body_peer = args
+        .as_object_mut()
+        .and_then(|obj| obj.remove(AMBIENT_PEER_KEY));
+    let body_peer = peer_selector(body_peer.as_ref())?;
+    let header_peer = headers
+        .get(PEER_HEADER)
+        .map(|v| {
+            v.to_str()
+                .map(|s| Value::String(s.to_owned()))
+                .map_err(|_| invalid_peer("the X-Orca-Peer header is not valid UTF-8"))
+        })
+        .transpose()?;
+    let header_peer = peer_selector(header_peer.as_ref())?;
+    match (header_peer, body_peer) {
+        (Some(h), Some(b)) if !h.eq_ignore_ascii_case(&b) => Err(invalid_peer(&format!(
+            "the X-Orca-Peer header '{h}' and the body peer '{b}' name different systems"
+        ))),
+        (h, b) => Ok(h.or(b)),
+    }
 }
 
 /// Fold the `?dryRun=` query opt-in into the args so the gate, the refusal
@@ -1476,7 +1476,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_unknown_tool_with_peer_forwards_over_mesh() {
-        use contract::{CallerIdentity, RemoteExec};
+        use contract::RemoteExec;
         struct SpyExec;
         #[async_trait]
         impl RemoteExec for SpyExec {
@@ -1631,7 +1631,7 @@ mod tests {
 
     #[tokio::test]
     async fn dry_run_is_refused_on_paths_that_bypass_the_gate() {
-        use contract::{CallerIdentity, RemoteExec};
+        use contract::RemoteExec;
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct CountingExec(AtomicUsize);
         #[async_trait]
@@ -2029,20 +2029,12 @@ mod tests {
     fn find_orca_error_sees_wrapped_and_context_held_errors() {
         #[derive(Debug)]
         struct Marker;
-        let wrapped = anyhow::Error::from(contract::OrcaError::invalid("a")).context("ctx");
-        assert_eq!(find_orca_error(&wrapped).unwrap().message, "a");
-
         impl std::fmt::Display for Marker {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("marker")
             }
         }
         impl std::error::Error for Marker {}
-        let held = anyhow::Error::new(Marker).context(contract::OrcaError::invalid("b"));
-        assert_eq!(find_orca_error(&held).unwrap().message, "b");
-
-        // anyhow's downcast only sees context layers and the root error, so an
-        // OrcaError reachable only as another error's source() needs the chain walk.
         #[derive(Debug)]
         struct Sourced(contract::OrcaError);
         impl std::fmt::Display for Sourced {
@@ -2055,6 +2047,13 @@ mod tests {
                 Some(&self.0)
             }
         }
+
+        let wrapped = anyhow::Error::from(contract::OrcaError::invalid("a")).context("ctx");
+        assert_eq!(find_orca_error(&wrapped).unwrap().message, "a");
+
+        let held = anyhow::Error::new(Marker).context(contract::OrcaError::invalid("b"));
+        assert_eq!(find_orca_error(&held).unwrap().message, "b");
+
         let sourced = anyhow::Error::new(Sourced(contract::OrcaError::invalid("c")));
         assert!(sourced.downcast_ref::<contract::OrcaError>().is_none());
         assert_eq!(find_orca_error(&sourced).unwrap().message, "c");
@@ -3214,7 +3213,7 @@ mod tests {
     async fn rest_unbound_caller_forwards_to_a_peer_without_the_host_operator() {
         use axum::body::Body;
         use axum::http::Request as AxumReq;
-        use contract::{CallerIdentity, RemoteExec};
+        use contract::RemoteExec;
         use tower::ServiceExt;
         struct SpyExec;
         #[async_trait]

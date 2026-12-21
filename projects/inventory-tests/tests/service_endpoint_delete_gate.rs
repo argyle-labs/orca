@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use contract::{CallerIdentity, RemoteExec};
+use contract::RemoteExec;
 use system_services::service_instance::{EndpointRow, endpoint_db};
 
 const HERE: &str = "sys-here";

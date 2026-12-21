@@ -1565,6 +1565,15 @@ mod tests {
         deregister("callok");
     }
 
+    fn gatep_target(op: &str) -> OpTarget<'_> {
+        OpTarget {
+            plugin: "gatep",
+            surface: None,
+            op,
+            endpoint: "main",
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn call_runs_gated_ops_only_under_a_confirmed_gated_outer_tool() {
         let mut s = surface("gatep", "gatep.{endpoint}.token");
@@ -1576,48 +1585,21 @@ mod tests {
         let reach = vec!["gatep.create".to_owned()];
 
         let plain = inv(&admin, false).for_plugin_invoke(false, "admin", &reach, &executing);
-        let err = call(
-            OpTarget {
-                plugin: "gatep",
-                surface: None,
-                op: "gatep.create",
-                endpoint: "main",
-            },
-            args(),
-            &plain,
-        )
-        .await
-        .unwrap_err();
+        let err = call(gatep_target("gatep.create"), args(), &plain)
+            .await
+            .unwrap_err();
         assert!(err.downcast_ref::<Forbidden>().is_some(), "{err}");
 
         let unconfirmed = inv(&admin, false).for_plugin_invoke(true, "admin", &reach, &json!({}));
-        let err = call(
-            OpTarget {
-                plugin: "gatep",
-                surface: None,
-                op: "gatep.create",
-                endpoint: "main",
-            },
-            args(),
-            &unconfirmed,
-        )
-        .await
-        .unwrap_err();
+        let err = call(gatep_target("gatep.create"), args(), &unconfirmed)
+            .await
+            .unwrap_err();
         assert!(err.downcast_ref::<Forbidden>().is_some(), "{err}");
 
         let confirmed = inv(&admin, false).for_plugin_invoke(true, "admin", &reach, &executing);
-        let err = call(
-            OpTarget {
-                plugin: "gatep",
-                surface: None,
-                op: "gatep.create",
-                endpoint: "main",
-            },
-            args(),
-            &confirmed,
-        )
-        .await
-        .unwrap_err();
+        let err = call(gatep_target("gatep.create"), args(), &confirmed)
+            .await
+            .unwrap_err();
         assert!(err.downcast_ref::<Forbidden>().is_none(), "{err}");
 
         let dry = inv(&admin, false).for_plugin_invoke(
@@ -1630,33 +1612,15 @@ mod tests {
 
         let outside = vec!["gatep.item".to_owned()];
         let unreached = inv(&admin, false).for_plugin_invoke(true, "admin", &outside, &executing);
-        let err = call(
-            OpTarget {
-                plugin: "gatep",
-                surface: None,
-                op: "gatep.create",
-                endpoint: "main",
-            },
-            args(),
-            &unreached,
-        )
-        .await
-        .unwrap_err();
+        let err = call(gatep_target("gatep.create"), args(), &unreached)
+            .await
+            .unwrap_err();
         let forbidden = err.downcast_ref::<Forbidden>().expect("forbidden");
         assert!(forbidden.reason.contains("reaches"), "{err}");
 
-        let ungated = call(
-            OpTarget {
-                plugin: "gatep",
-                surface: None,
-                op: "gatep.item",
-                endpoint: "main",
-            },
-            json!({"id": 1}),
-            &unreached,
-        )
-        .await
-        .unwrap_err();
+        let ungated = call(gatep_target("gatep.item"), json!({"id": 1}), &unreached)
+            .await
+            .unwrap_err();
         assert!(ungated.downcast_ref::<Forbidden>().is_none(), "{ungated}");
         deregister("gatep");
     }

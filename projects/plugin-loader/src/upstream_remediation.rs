@@ -484,13 +484,10 @@ mod tests {
             json!("x"),
             json!(null),
         ] {
-            assert!(
-                starts_guest(&json!({ "body": { "start": v.clone() } })),
-                "{v}"
-            );
+            assert!(starts_guest(&json!({ "body": { "start": v } })), "{v}");
         }
         for v in [json!(false), json!(0), json!(0.0)] {
-            assert!(!starts_guest(&json!({ "start": v.clone() })), "{v}");
+            assert!(!starts_guest(&json!({ "start": v })), "{v}");
         }
         assert!(!starts_guest(&json!({ "body": {} })));
     }

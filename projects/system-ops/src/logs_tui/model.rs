@@ -152,10 +152,7 @@ impl Filters {
         {
             return false;
         }
-        if !self.search.is_empty() && !r.raw.to_lowercase().contains(&self.search.to_lowercase()) {
-            return false;
-        }
-        true
+        self.search.is_empty() || r.raw.to_lowercase().contains(&self.search.to_lowercase())
     }
 
     /// True when anything is filtered out — drives the "FILTERED" marker, so

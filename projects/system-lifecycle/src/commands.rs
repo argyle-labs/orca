@@ -514,7 +514,7 @@ fn neutralize_system_update(args: &mut SystemUpdateArgs) {
 /// An addressed update forwarded to its owning system. Preserves the id and
 /// pins `self_only` (forwarding `id: None` would read as "every system" on the
 /// far side); spells `execute` because a `self_only` leg applies only on it.
-fn forwarded_leg(mut args: SystemUpdateArgs, ctx: &contract::ToolCtx) -> SystemUpdateArgs {
+const fn forwarded_leg(mut args: SystemUpdateArgs, ctx: &contract::ToolCtx) -> SystemUpdateArgs {
     args.self_only = true;
     args.execute = !ctx.dry_run();
     args

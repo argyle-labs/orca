@@ -2430,7 +2430,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for name in ["ca.cert.pem", "ca.key.pem"] {
             let path = dir.path().join(name);
-            write_pem(&path.clone(), "x").unwrap();
+            write_pem(&path, "x").unwrap();
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "{name}");
         }

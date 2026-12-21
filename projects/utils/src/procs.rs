@@ -191,7 +191,7 @@ mod platform {
                 numerator: 0,
                 denominator: 0,
             };
-            match unsafe { mach_timebase_info(&raw mut tb) } {
+            match unsafe { mach_timebase_info(&mut tb) } {
                 0 if tb.denominator != 0 => (u64::from(tb.numerator), u64::from(tb.denominator)),
                 _ => (1, 1),
             }
@@ -222,7 +222,7 @@ mod platform {
                     mib.as_mut_ptr(),
                     2,
                     std::ptr::from_mut(&mut argmax).cast(),
-                    &raw mut len,
+                    &mut len,
                     std::ptr::null_mut(),
                     0,
                 )
@@ -240,7 +240,7 @@ mod platform {
                 mib.as_mut_ptr(),
                 3,
                 buf.as_mut_ptr().cast(),
-                &raw mut len,
+                &mut len,
                 std::ptr::null_mut(),
                 0,
             )

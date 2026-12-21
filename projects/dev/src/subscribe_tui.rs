@@ -216,8 +216,8 @@ pub fn run(url: String, token: String) -> Result<()> {
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    tokio::spawn(read_frames(url.clone(), token, tx));
     app.connection = format!("connected to {url}");
+    tokio::spawn(read_frames(url, token, tx));
 
     crossterm::terminal::enable_raw_mode()?;
     let mut stdout = std::io::stdout();

@@ -64,7 +64,7 @@ pub struct SystemInfoDetailArgs {
 fn system_info_detail(
     args: SystemInfoDetailArgs,
     _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SystemInfoDetailOutput> {
+) -> SystemInfoDetailOutput {
     let host = (*current_or_collect()).clone();
     let charts = match (args.chart_width, args.chart_height) {
         (Some(w), Some(h)) => {
@@ -73,7 +73,7 @@ fn system_info_detail(
         }
         _ => None,
     };
-    Ok(SystemInfoDetailOutput { host, charts })
+    SystemInfoDetailOutput { host, charts }
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
@@ -112,16 +112,16 @@ pub struct SystemInfoClaimsArgs {
 fn system_info_claims_list(
     args: SystemInfoClaimsArgs,
     _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SystemInfoClaimsOutput> {
+) -> SystemInfoClaimsOutput {
     let claims = current_or_collect().claims.clone();
     let params = contract::paging::PageParams {
         limit: args.limit,
         cursor: args.cursor,
     };
     let page = contract::paging::Page::from_slice(claims, &params);
-    Ok(SystemInfoClaimsOutput {
+    SystemInfoClaimsOutput {
         claims: page.items,
         next_cursor: page.next_cursor,
         total: page.total,
-    })
+    }
 }

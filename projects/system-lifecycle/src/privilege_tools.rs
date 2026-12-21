@@ -436,10 +436,10 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
     remote_admin = true,
     description = "Report every sudo/doas grant on the host this runs on, flagging dangling targets and sole grants. Pure filesystem read: `audit` is a read-shaped verb, so it is neither gated nor a mutation. `role = \"read\"` because the grant list maps out which accounts can become root."
 )]
-async fn identity_privilege_audit(
+fn identity_privilege_audit(
     args: IdentityPrivilegeAuditArgs,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<PrivilegeAudit> {
+) -> PrivilegeAudit {
     let root = args
         .root
         .filter(|_| ctx.service::<mesh::RelayingPeer>().is_err());
@@ -453,7 +453,7 @@ async fn identity_privilege_audit(
         }
         audit.findings.sort_by_key(|f| severity_rank(&f.severity));
     }
-    Ok(audit)
+    audit
 }
 
 #[derive::orca_struct(args)]

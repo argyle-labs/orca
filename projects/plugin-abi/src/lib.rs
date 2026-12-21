@@ -180,13 +180,19 @@ pub struct ProxmoxProvisioning {
 pub struct ColumnDef {
     pub name: String,
     pub sql_type: String,
-    pub not_null: bool,
-    pub primary_key: bool,
+    #[serde(flatten)]
+    pub constraints: ColumnConstraints,
     /// Literal SQL default; required for a `not_null` column added to a table
     /// that may already hold rows.
     #[serde(deserialize_with = "present")]
     pub default: Option<String>,
     pub secret: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ColumnConstraints {
+    pub not_null: bool,
+    pub primary_key: bool,
 }
 
 /// One index over a plugin-declared table.

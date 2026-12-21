@@ -845,12 +845,25 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
         )?;
         return Ok(());
     }
-    let prev_key = std::fs::read_to_string(utils::pki::mesh_ca_previous_key_path(&pki_d))?;
+    replicate_ca_state(&pki_d, recipients, expires_at).await?;
+    writeln!(
+        std::io::stdout().lock(),
+        "Peer leaf certs auto-refresh on their next rotation tick (≤7d threshold)."
+    )?;
+    Ok(())
+}
+
+async fn replicate_ca_state(
+    pki_d: &std::path::Path,
+    recipients: Vec<pdb::PeerRow>,
+    expires_at: i64,
+) -> Result<()> {
+    let prev_key = std::fs::read_to_string(utils::pki::mesh_ca_previous_key_path(pki_d))?;
     let payload = crate::listener::CaStatePayload {
-        current_cert_pem: std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?,
-        current_key_pem: std::fs::read_to_string(utils::pki::mesh_ca_key_path(&pki_d))?,
+        current_cert_pem: std::fs::read_to_string(utils::pki::mesh_ca_cert_path(pki_d))?,
+        current_key_pem: std::fs::read_to_string(utils::pki::mesh_ca_key_path(pki_d))?,
         previous_cert_pem: Some(std::fs::read_to_string(
-            utils::pki::mesh_ca_previous_cert_path(&pki_d),
+            utils::pki::mesh_ca_previous_cert_path(pki_d),
         )?),
         previous_key_pem: Some(prev_key.clone()),
         previous_expires_at: Some(expires_at),
@@ -869,10 +882,6 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
             )?,
         }
     }
-    writeln!(
-        std::io::stdout().lock(),
-        "Peer leaf certs auto-refresh on their next rotation tick (≤7d threshold)."
-    )?;
     Ok(())
 }
 

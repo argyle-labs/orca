@@ -111,7 +111,7 @@ fn read_token(path: &Path) -> Option<String> {
 }
 
 #[cfg(unix)]
-pub(crate) fn write_secret_file(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_secret_file(path: &Path, content: &str) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -123,7 +123,7 @@ pub(crate) fn write_secret_file(path: &std::path::Path, content: &str) -> std::i
 }
 
 #[cfg(not(unix))]
-pub(crate) fn write_secret_file(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_secret_file(path: &Path, content: &str) -> std::io::Result<()> {
     std::fs::write(path, content)
 }
 

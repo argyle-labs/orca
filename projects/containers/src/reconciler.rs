@@ -458,6 +458,21 @@ impl Pass<'_, '_> {
     }
 }
 
+fn container_row(
+    container: &Container,
+    action: ReconcileAction,
+    reason: ReconcileReason,
+) -> ReconcileRow {
+    ReconcileRow {
+        host: container.host.clone(),
+        runtime: container.runtime,
+        id: container.id.clone(),
+        name: container.name.clone(),
+        action,
+        reason,
+    }
+}
+
 fn superseded_row(container: &Container, live_id: &str) -> ReconcileRow {
     ReconcileRow {
         host: container.host.clone(),
@@ -883,14 +898,11 @@ async fn run_start_pipeline(
     }
     if !blocked_sources.is_empty() {
         emit_stale_mount_blocked(dispatcher, container, &blocked_sources).await;
-        return ReconcileRow {
-            host: container.host.clone(),
-            runtime: container.runtime,
-            id: container.id.clone(),
-            name: container.name.clone(),
-            action: ReconcileAction::BlockedStaleMount,
-            reason: ReconcileReason::StaleMount { blocked_sources },
-        };
+        return container_row(
+            container,
+            ReconcileAction::BlockedStaleMount,
+            ReconcileReason::StaleMount { blocked_sources },
+        );
     }
 
     let tentative = matches!(container.state, ContainerState::Exited)
@@ -908,16 +920,13 @@ async fn run_start_pipeline(
         .await
         .is_some()
     {
-        return ReconcileRow {
-            host: container.host.clone(),
-            runtime: container.runtime,
-            id: container.id.clone(),
-            name: container.name.clone(),
-            action: ReconcileAction::HeldPendingBreaker,
-            reason: ReconcileReason::BreakerHeld {
+        return container_row(
+            container,
+            ReconcileAction::HeldPendingBreaker,
+            ReconcileReason::BreakerHeld {
                 exit_code: container.exit_code,
             },
-        };
+        );
     }
 
     let mut start_failed = false;
@@ -950,14 +959,7 @@ async fn run_start_pipeline(
     } else {
         ReconcileReason::StartedClean
     };
-    ReconcileRow {
-        host: container.host.clone(),
-        runtime: container.runtime,
-        id: container.id.clone(),
-        name: container.name.clone(),
-        action: ReconcileAction::Started,
-        reason,
-    }
+    container_row(container, ReconcileAction::Started, reason)
 }
 
 /// Arm the breaker + handle a `Hold` by emitting a notification with
@@ -3281,7 +3283,7 @@ mod tests {
         }
         fn retain_active(
             &self,
-            _live_keys: &std::collections::HashSet<(String, RuntimeKind, String)>,
+            _live_keys: &HashSet<(String, RuntimeKind, String)>,
         ) -> Result<(), WedgeError> {
             Ok(())
         }

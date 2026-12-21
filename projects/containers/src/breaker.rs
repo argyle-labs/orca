@@ -267,6 +267,7 @@ impl FileStore {
     /// Default location: `<orca_home>/containers/breaker_state.json`.
     /// Resolution mirrors `files::ops::orca_home` (inlined to avoid
     /// pulling the `files` crate into containers).
+    #[must_use]
     pub fn default_path() -> Option<PathBuf> {
         utils::home::orca_home().map(|home| home.join("containers"))
     }

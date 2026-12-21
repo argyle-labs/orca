@@ -94,7 +94,7 @@ pub fn compact_doc_tree(nodes: Vec<TreeNode>) -> Vec<TreeNode> {
             continue;
         }
 
-        let mut n = node.clone();
+        let mut n = node;
         n.children = Some(children);
         result.push(n);
     }

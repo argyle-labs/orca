@@ -835,6 +835,62 @@ fn enc<T: Serialize>(out: &T) -> std::result::Result<serde_json::Value, Fail> {
     serde_json::to_value(out).map_err(|e| Fail::Msg(e.to_string()))
 }
 
+async fn route_op(
+    provider: &dyn AccountProvider,
+    op: &str,
+    args: serde_json::Value,
+) -> std::result::Result<serde_json::Value, Fail> {
+    match op {
+        DECL_OP => {
+            let decl = provider.decl().await.map_err(|e| fail(&e))?;
+            decl.validate()?;
+            enc(&decl)
+        }
+        LIST_OP => enc(&provider.list(dec(op, args)?).await.map_err(|e| fail(&e))?),
+        DETAIL_OP => enc(&provider
+            .detail(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        CREATE_OP => enc(&provider
+            .create(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        UPDATE_OP => enc(&provider
+            .update(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        DELETE_OP => enc(&provider
+            .delete(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        SET_SECRET_OP => enc(&provider
+            .set_secret(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        VERIFY_OP => enc(&provider
+            .verify(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        REGENERATE_OP => enc(&provider
+            .regenerate(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        CONSUMERS_OP => enc(&provider
+            .consumers(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        APPLY_CONSUMER_OP => enc(&provider
+            .apply_consumer(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        VERIFY_CONSUMER_OP => enc(&provider
+            .verify_consumer(dec(op, args)?)
+            .await
+            .map_err(|e| fail(&e))?),
+        other => Err(Fail::Msg(format!("unknown account op: {other}"))),
+    }
+}
+
 pub async fn dispatch_op(
     provider: &dyn AccountProvider,
     op: &str,
@@ -852,58 +908,7 @@ pub async fn dispatch_op(
     let min_len = requested_min_len(&args);
     let account_arg = args.get("account").cloned();
     let rollback = args.get("rollback").cloned();
-    let out = async {
-        match op {
-            DECL_OP => {
-                let decl = provider.decl().await.map_err(|e| fail(&e))?;
-                decl.validate()?;
-                enc(&decl)
-            }
-            LIST_OP => enc(&provider.list(dec(op, args)?).await.map_err(|e| fail(&e))?),
-            DETAIL_OP => enc(&provider
-                .detail(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            CREATE_OP => enc(&provider
-                .create(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            UPDATE_OP => enc(&provider
-                .update(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            DELETE_OP => enc(&provider
-                .delete(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            SET_SECRET_OP => enc(&provider
-                .set_secret(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            VERIFY_OP => enc(&provider
-                .verify(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            REGENERATE_OP => enc(&provider
-                .regenerate(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            CONSUMERS_OP => enc(&provider
-                .consumers(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            APPLY_CONSUMER_OP => enc(&provider
-                .apply_consumer(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            VERIFY_CONSUMER_OP => enc(&provider
-                .verify_consumer(dec(op, args)?)
-                .await
-                .map_err(|e| fail(&e))?),
-            other => Err(Fail::Msg(format!("unknown account op: {other}"))),
-        }
-    }
-    .await;
+    let out = route_op(provider, op, args).await;
     let mut out = out.map_err(err)?;
     if op == REGENERATE_OP && generated_too_short(&out, min_len) {
         return Err(serde_json::json!({ ROTATED_KEY: {

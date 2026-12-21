@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 // so a thin (rusqlite-free) plugin can build them; `db` owns the engine that
 // turns them into real SQL tables. Aliased to the names this module already used.
 pub use plugin_abi::{
-    ColumnDef as ColumnSpec, IndexDef as IndexSpec, SchemaDecl, TableDef as TableSchema,
+    ColumnConstraints, ColumnDef as ColumnSpec, IndexDef as IndexSpec, SchemaDecl,
+    TableDef as TableSchema,
 };
 
 /// What a single [`apply`] did — surfaced so the loader can log exactly which
@@ -111,10 +112,10 @@ fn column_ddl(c: &ColumnSpec) -> Result<String> {
     validate_ident("column", &c.name)?;
     validate_type(&c.sql_type)?;
     let mut ddl = format!("\"{}\" {}", c.name, c.sql_type.to_ascii_uppercase());
-    if c.primary_key {
+    if c.constraints.primary_key {
         ddl.push_str(" PRIMARY KEY");
     }
-    if c.not_null {
+    if c.constraints.not_null {
         ddl.push_str(" NOT NULL");
     }
     if let Some(d) = &c.default {
@@ -208,7 +209,7 @@ fn apply(conn: &Connection, namespace: &str, schema: &TableSchema) -> Result<Mig
                 continue;
             }
             // New column → additive ADD COLUMN. A NOT NULL add needs a default.
-            if c.not_null && c.default.is_none() {
+            if c.constraints.not_null && c.default.is_none() {
                 bail!(
                     "new column `{}.{}` is NOT NULL but has no default; \
                      a default is required to add it to an existing table",
@@ -289,16 +290,20 @@ mod tests {
                 ColumnSpec {
                     name: "id".into(),
                     sql_type: "TEXT".into(),
-                    not_null: true,
-                    primary_key: true,
+                    constraints: ColumnConstraints {
+                        not_null: true,
+                        primary_key: true,
+                    },
                     default: None,
                     secret: false,
                 },
                 ColumnSpec {
                     name: "url".into(),
                     sql_type: "TEXT".into(),
-                    not_null: true,
-                    primary_key: false,
+                    constraints: ColumnConstraints {
+                        not_null: true,
+                        primary_key: false,
+                    },
                     default: None,
                     secret: false,
                 },
@@ -377,16 +382,20 @@ mod tests {
         v2.columns.push(ColumnSpec {
             name: "label".into(),
             sql_type: "TEXT".into(),
-            not_null: false,
-            primary_key: false,
+            constraints: ColumnConstraints {
+                not_null: false,
+                primary_key: false,
+            },
             default: None,
             secret: false,
         });
         v2.columns.push(ColumnSpec {
             name: "enabled".into(),
             sql_type: "INTEGER".into(),
-            not_null: true,
-            primary_key: false,
+            constraints: ColumnConstraints {
+                not_null: true,
+                primary_key: false,
+            },
             default: Some("1".into()),
             secret: false,
         });
@@ -448,8 +457,10 @@ mod tests {
         bad.columns.push(ColumnSpec {
             name: "evil".into(),
             sql_type: "TEXT".into(),
-            not_null: false,
-            primary_key: false,
+            constraints: ColumnConstraints {
+                not_null: false,
+                primary_key: false,
+            },
             default: Some("(SELECT value FROM secrets)".into()),
             secret: false,
         });
@@ -464,8 +475,10 @@ mod tests {
         bad.columns.push(ColumnSpec {
             name: "required".into(),
             sql_type: "TEXT".into(),
-            not_null: true,
-            primary_key: false,
+            constraints: ColumnConstraints {
+                not_null: true,
+                primary_key: false,
+            },
             default: None,
             secret: false,
         });

@@ -1873,7 +1873,7 @@ fn reconcile_collision_notifications(collisions: &[collision::Collision]) -> any
     use notifications::dismissable as notify;
     let current: HashSet<String> = collisions.iter().map(collision::Collision::key).collect();
     for c in collisions {
-        notify::raise(notify::RaiseInput {
+        notify::raise(&notify::RaiseInput {
             key: c.key(),
             source: "backup-collision".to_owned(),
             source_ref: Some(c.backing_key.clone()),

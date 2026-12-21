@@ -145,7 +145,10 @@ fn truncated(s: &str, max: usize) -> &str {
     s.get(..s.floor_char_boundary(max)).unwrap_or(s)
 }
 
-#[allow(clippy::disallowed_types)]
+#[allow(
+    clippy::disallowed_types,
+    reason = "request/response body inspection — dynamic JSON shape"
+)]
 fn format_body(bytes: &Bytes) -> String {
     const MAX_RAW: usize = 4096;
     if bytes.is_empty() {

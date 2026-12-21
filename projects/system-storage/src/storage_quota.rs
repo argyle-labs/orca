@@ -2700,7 +2700,7 @@ pub struct StorageQuotaConfigUpsertOutput {
     role = "admin",
     description = "[MUTATES STATE] Replace the storage quota config at one scope after validating it: bases may not be `/`, `$HOME`, its ancestors or system directories (fleet and class bases are checked for shape only, as existence is per member), the floor is capped at 90%, and every root must be a valid path or glob. Only rows this member wrote count; replicated rows are ignored."
 )]
-async fn storage_quota_config_upsert(
+fn storage_quota_config_upsert(
     args: StorageQuotaConfigUpsertArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaConfigUpsertOutput> {
@@ -5235,20 +5235,17 @@ mod tests {
                 role: "admin".into(),
                 can_mutate: true,
             }));
-            let out = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(storage_quota_config_upsert(
-                    StorageQuotaConfigUpsertArgs {
-                        scope: Some("fleet".into()),
-                        config: QuotaConfig {
-                            enabled: Some(false),
-                            ..QuotaConfig::default()
-                        },
+            let out = storage_quota_config_upsert(
+                StorageQuotaConfigUpsertArgs {
+                    scope: Some("fleet".into()),
+                    config: QuotaConfig {
+                        enabled: Some(false),
+                        ..QuotaConfig::default()
                     },
-                    &ctx,
-                ))
-                .unwrap();
+                },
+                &ctx,
+            )
+            .unwrap();
             assert!(out.warning.is_some_and(|w| w.contains("#1249")));
             let (loaded, ignored) = load_config().unwrap();
             assert!(loaded.unwrap().layers.contains(&"fleet".to_owned()));
