@@ -80,22 +80,28 @@ pub fn orca_config_path() -> PathBuf {
     )
 }
 
-/// Cargo sets `CARGO_MANIFEST_DIR` for the processes it runs, and test binaries
-/// live in `target/<profile>/deps/` while `cargo run` executes the profile root.
 #[doc(hidden)]
 #[must_use]
 pub fn is_cargo_test_binary() -> bool {
     if crate::env::var_os("CARGO_MANIFEST_DIR").is_none() {
         return false;
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| {
-            exe.parent()
-                .and_then(|dir| dir.file_name())
-                .map(|name| name == std::ffi::OsStr::new("deps"))
-        })
-        .unwrap_or(false)
+    crate::env::var_os("NEXTEST").is_some()
+        || std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn is_test_binary_path(exe: &Path) -> bool {
+    let mut dirs = exe.ancestors().skip(1).map(Path::file_name);
+    match dirs.next().flatten() {
+        Some(dir) if dir == "deps" => true,
+        Some(dir) if dir == "out" => {
+            let mut rest = dirs.skip(2);
+            rest.next().flatten().is_some_and(|build| build == "build")
+        }
+        _ => false,
+    }
 }
 
 /// One state dir per test process, shared by every resolved path. Keeps the
@@ -115,4 +121,24 @@ pub fn test_sandbox_home() -> PathBuf {
             dir
         })
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_binaries_are_recognized_in_both_cargo_layouts() {
+        assert!(is_test_binary_path(Path::new(
+            "/w/target/debug/deps/orca_utils-0123abcd"
+        )));
+        assert!(is_test_binary_path(Path::new(
+            "/w/target/debug/build/orca-utils/0123abcd/out/orca_utils-0123abcd"
+        )));
+        assert!(!is_test_binary_path(Path::new("/w/target/debug/orca")));
+        assert!(!is_test_binary_path(Path::new(
+            "/w/target/debug/build/orca-utils/out/orca_utils-0123abcd"
+        )));
+        assert!(!is_test_binary_path(Path::new("/usr/local/bin/orca")));
+    }
 }

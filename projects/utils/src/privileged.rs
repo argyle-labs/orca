@@ -214,11 +214,8 @@ fn shippable(test_scope: bool, harness: Option<&str>) -> std::io::Result<()> {
 }
 
 fn is_cargo_deps_binary(exe: &std::path::Path) -> bool {
-    let Some(dir) = exe.parent() else {
-        return false;
-    };
-    dir.file_name() == Some("deps".as_ref())
-        && dir
+    crate::home::is_test_binary_path(exe)
+        && exe
             .ancestors()
             .any(|a| a.file_name() == Some("target".as_ref()))
 }
