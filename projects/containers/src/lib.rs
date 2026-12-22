@@ -319,7 +319,7 @@ pub struct AdapterListError {
     pub message: String,
 }
 
-#[derive_tool::orca_tool(domain = "container", verb = "list", crate = ::macro_runtime, description = "List containers across every registered adapter on this host. When the adapter registry is empty (no host bootstrap ran, no adapters wired in tests), [`adapters::builtin_adapters`] is consulted as a fallback so the tool is useful straight out of the box.\n\nSorted by `(host, name)`. Per-adapter failures land in [`ContainersListOutput::adapter_errors`]; a single bad adapter never aborts the call.")]
+#[derive_tool::orca_tool(id = "8a6e4d95-04e7-7ffe-b58c-81a9f6ba41b9", domain = "container", verb = "list", crate = ::macro_runtime, description = "List containers across every registered adapter on this host. When the adapter registry is empty (no host bootstrap ran, no adapters wired in tests), [`adapters::builtin_adapters`] is consulted as a fallback so the tool is useful straight out of the box.\n\nSorted by `(host, name)`. Per-adapter failures land in [`ContainersListOutput::adapter_errors`]; a single bad adapter never aborts the call.")]
 async fn containers_list(
     args: ContainersListArgs,
     ctx: &contract::ToolCtx,
@@ -687,6 +687,7 @@ fn exposed_publishes(
 }
 
 #[derive_tool::orca_tool(
+    id = "65760cf7-97ec-7838-afc1-95c5f2bfbf75",
     domain = "container.publish",
     verb = "audit",
     role = "read",
@@ -910,7 +911,7 @@ pub struct ContainersLogsOutput {
     pub logs: String,
 }
 
-#[derive_tool::orca_tool(domain = "container", verb = "detail", crate = ::macro_runtime, description = "Detail for a container. `view=logs` tails the container's logs, routing to the owning runtime adapter (docker via the engine API, lxc via the CT's own journal over `pct exec`). `remote_ok` is the default, so this works across the mesh through `mesh/exec`.")]
+#[derive_tool::orca_tool(id = "fe720dfb-8f6f-73b3-9d8d-4b894d1c12cc", domain = "container", verb = "detail", crate = ::macro_runtime, description = "Detail for a container. `view=logs` tails the container's logs, routing to the owning runtime adapter (docker via the engine API, lxc via the CT's own journal over `pct exec`). `remote_ok` is the default, so this works across the mesh through `mesh/exec`.")]
 async fn container_detail(
     args: ContainerDetailArgs,
     ctx: &contract::ToolCtx,
@@ -1055,7 +1056,7 @@ pub struct ContainerCreateArgs {
     pub stdin: Option<String>,
 }
 
-#[derive_tool::orca_tool(domain = "container", verb = "create", crate = ::macro_runtime, description = "[MUTATES STATE] Run a one-shot command inside a container/CT and return its captured output (`action=exec`). Routes to the owning runtime adapter (`docker exec` / `pct exec`). The building block for operator shells and the migration engine's in-guest steps.")]
+#[derive_tool::orca_tool(id = "7f6f81d2-3546-7cd6-80ff-51d8c870eb15", domain = "container", verb = "create", crate = ::macro_runtime, description = "[MUTATES STATE] Run a one-shot command inside a container/CT and return its captured output (`action=exec`). Routes to the owning runtime adapter (`docker exec` / `pct exec`). The building block for operator shells and the migration engine's in-guest steps.")]
 async fn container_create(
     args: ContainerCreateArgs,
     _ctx: &contract::ToolCtx,

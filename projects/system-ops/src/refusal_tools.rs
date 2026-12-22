@@ -23,6 +23,7 @@ pub struct RefusalDetailOutput {
 }
 
 #[orca_tool(
+    id = "a39f758a-f1d7-7596-a450-8c89e4964733",
     domain = "system",
     verb = "refusal_detail",
     role = "admin",

@@ -74,6 +74,7 @@ pub struct SystemInstallArgs {
 }
 
 #[orca_tool(
+    id = "24e64726-4e2b-796d-aea5-d1ff5b3e6ba6",
     domain = "system",
     verb = "install",
     local_only = true,
@@ -138,6 +139,7 @@ pub enum SystemDeleteOutput {
 }
 
 #[orca_tool(
+    id = "e17ce6a4-395d-7590-8796-030a670dec73",
     domain = "system",
     verb = "uninstall",
     local_only = true,
@@ -206,6 +208,7 @@ pub struct FetchReleaseAssetOutput {
 }
 
 #[orca_tool(
+    id = "ce50cc3a-8b02-7573-9fc4-3ce4728cba70",
     domain = "system",
     verb = "serve_release",
     remote_admin = true,
@@ -618,6 +621,7 @@ pub enum SystemUpdateResult {
 // `dryRun: true` to its own plan path; `execute` gates only `self_only` legs
 // (see its own doc comment).
 #[orca_tool(
+    id = "1a7874cf-8e97-741f-bb79-e9abe23bf2ae",
     domain = "system",
     verb = "update",
     refresh_runtime = true,

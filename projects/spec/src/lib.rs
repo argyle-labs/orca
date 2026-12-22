@@ -211,6 +211,7 @@ mod mcp_sync {
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[orca_tool(
+    id = "d287de48-fbed-7f58-b650-0b436a27f27d",
     domain = "spec",
     verb = "list",
     description = "List every registered OpenAPI / GraphQL spec — filesystem-resident, DB-backed, and plugin-declared — with per-source metadata."
@@ -231,6 +232,7 @@ async fn list_specs(args: ListSpecsArgs, ctx: &contract::ToolCtx) -> Result<List
 }
 
 #[orca_tool(
+    id = "936eb0a1-3a46-74d4-938b-3e4123749981",
     domain = "spec",
     verb = "create",
     description = "[MUTATES STATE] Fetch a JSON OpenAPI spec from `url` and persist it under `name` in orca.db."
@@ -243,6 +245,7 @@ async fn spec_create(
 }
 
 #[orca_tool(
+    id = "d1ee7969-c098-744b-b1f9-10ecc82e1646",
     domain = "spec",
     verb = "delete",
     description = "[MUTATES STATE] Remove a spec from orca.db. Returns `removed: true` when a row was deleted."
@@ -393,6 +396,7 @@ impl std::fmt::Debug for SpecUpdateOutput {
 }
 
 #[orca_tool(
+    id = "8b074d46-be21-7bf1-ba34-fc4f706171d0",
     domain = "spec",
     verb = "update",
     description = "[MUTATES STATE] Update a spec surface. `format=openapi` (default) drives the registry: `action=refresh` re-fetches a registered OpenAPI spec from its stored URL; `action=sync_mcp` connects to an MCP server and upserts every advertised repo. `format=graphql` proxies a GraphQL request to a Shopify shop using the supplied shop+token and returns the raw upstream JSON body."

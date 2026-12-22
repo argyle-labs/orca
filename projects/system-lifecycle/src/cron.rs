@@ -809,6 +809,7 @@ pub struct SystemCronListOutput {
 }
 
 #[orca_tool(
+    id = "9caee5df-4340-788c-8f27-31ad6d091f87",
     domain = "system.cron",
     verb = "list",
     role = "admin",
@@ -964,6 +965,7 @@ fn plan_against(
 }
 
 #[orca_tool(
+    id = "2824d99c-e0ab-76e3-ae2f-41ef3257f894",
     domain = "system.cron",
     verb = "diff",
     role = "admin",
@@ -983,6 +985,7 @@ async fn system_cron_diff(
 // Control-plane write: `data_mutation = false` keeps the `can_mutate` opt-in
 // from reaching it, so only a real admin can rewrite a crontab.
 #[orca_tool(
+    id = "69416f00-5531-7c45-b138-b98e0a83da0e",
     domain = "system.cron",
     verb = "update",
     role = "admin",

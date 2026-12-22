@@ -60,6 +60,7 @@ pub struct ServiceListOutput {
 }
 
 #[orca_tool(
+    id = "5c1cc694-bf9a-738a-9187-4fe603f458c1",
     domain = "service",
     verb = "list",
     description = "Every service backend registered with this daemon, with the runtimes and lifecycle capabilities each advertises. Empty before any service plugin loads."
@@ -398,6 +399,7 @@ pub enum ServiceCreateOutput {
 }
 
 #[orca_tool(
+    id = "da671f4d-9949-7bba-aa51-cbfaa837777d",
     domain = "service",
     verb = "create",
     tool_callable = true,
@@ -505,6 +507,7 @@ pub struct DeployListOutput {
 }
 
 #[orca_tool(
+    id = "3fcae783-38ba-7838-bdf6-1d69632d00c9",
     domain = "deploy",
     verb = "list",
     role = "read",
@@ -569,6 +572,7 @@ pub struct OkOutput {
 }
 
 #[orca_tool(
+    id = "9216d9be-0c8a-7b67-93b0-d440f3cd07d4",
     domain = "service",
     verb = "update",
     description = "[MUTATES STATE] Update a running service instance. `action=configure` applies a service-specific config payload idempotently; `action=restore` restores the instance from a backup artifact path (`--from`)."
@@ -646,6 +650,7 @@ pub struct ServiceDetailArgs {
 }
 
 #[orca_tool(
+    id = "4f81a65e-323f-78bf-9baa-b6b10ab51174",
     domain = "service",
     verb = "detail",
     tool_callable = true,
@@ -781,6 +786,7 @@ async fn probe(
 }
 
 #[orca_tool(
+    id = "9664f304-75e3-76dc-b26d-40c4f21bad4f",
     domain = "service",
     verb = "health",
     tool_callable = true,

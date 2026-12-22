@@ -43,6 +43,7 @@ pub enum SpecDetailOutput {
 }
 
 #[orca_tool(
+    id = "1db2aa28-5b56-7871-96fe-47a67d3fd2a0",
     domain = "spec",
     verb = "detail",
     description = "Detail for a spec surface. `format=openapi` (default) dumps orca's own OpenAPI JSON document (used by build pipelines that don't want to spin up the HTTP server); `format=graphql` parses a registered `<repo>.graphql` SDL into a structured types/queries/mutations view."

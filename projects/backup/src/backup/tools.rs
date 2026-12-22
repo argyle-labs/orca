@@ -141,6 +141,7 @@ pub enum BackupDetailOutput {
 }
 
 #[orca_tool(
+    id = "0ef0fda8-dfe5-7812-abea-34b0c736759f",
     domain = "backup",
     verb = "detail",
     description = "Read-only backup detail. `view=providers` lists every backup kind registered with this daemon and the instances each advertises (empty before any provider registers); `view=targets` lists every registered target kind, which fit the current placement, and the targets backups currently fan out to."
@@ -462,6 +463,7 @@ pub struct BackupListOutput {
 }
 
 #[orca_tool(
+    id = "a7e72498-09a9-7a4b-9492-258a3004916a",
     domain = "backup",
     verb = "list",
     description = "List available backups, newest first — the set a restore selects from. Aggregates across every configured target (refreshing each first)."
@@ -640,6 +642,7 @@ pub struct BackupRunArgs {
 }
 
 #[orca_tool(
+    id = "3399569b-c12d-7664-87b7-3528d00475d7",
     domain = "backup",
     verb = "run",
     data_mutation = true,
@@ -873,6 +876,7 @@ pub struct BackupCheckOutput {
 }
 
 #[orca_tool(
+    id = "c852a3ac-4449-7a65-a0dc-5fc550e688ee",
     domain = "backup",
     verb = "check",
     data_mutation = true,
@@ -946,6 +950,7 @@ pub enum BackupRestoreOutput {
 // Restore is the most destructive verb in the system: it overwrites live app
 // data in place. Gated so an operator sees the plan before anything is touched.
 #[orca_tool(
+    id = "b38b3d82-9043-7fb3-9ae7-83a6ba1229cc",
     domain = "backup",
     verb = "restore",
     data_mutation = true,
@@ -1142,6 +1147,7 @@ pub struct BackupSyncOutput {
 }
 
 #[orca_tool(
+    id = "b09761a2-dfee-71b4-979a-886027ace11d",
     domain = "backup",
     verb = "sync",
     data_mutation = true,

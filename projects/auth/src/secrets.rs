@@ -431,6 +431,7 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
 
 // Admin despite being read-shaped: `ref_path` discloses external vault layout.
 #[orca_tool(
+    id = "2cf75106-8204-7f20-9ea3-e3dd2f9f6a4f",
     domain = "secrets",
     verb = "list",
     role = "admin",
@@ -463,6 +464,7 @@ fn secret_list(args: SecretListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
 
 // Admin despite being read-shaped: returns the plaintext value.
 #[orca_tool(
+    id = "0f3e084c-a3cc-7dd9-84ca-9ae63fcbd146",
     domain = "secrets",
     verb = "detail",
     role = "admin",
@@ -534,6 +536,7 @@ pub(crate) async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<Secret
 }
 
 #[orca_tool(
+    id = "fd222c10-ab67-78b3-880c-dfc0d72723ac",
     domain = "secrets",
     verb = "upsert",
     cli = manual,
@@ -550,6 +553,7 @@ async fn secret_upsert(
 }
 
 #[orca_tool(
+    id = "ac4c6ce5-4c99-7519-8b93-a2b30ea9853c",
     domain = "secrets",
     verb = "put",
     cli = manual,
@@ -574,6 +578,7 @@ async fn secret_put(
 }
 
 #[orca_tool(
+    id = "9ec4bbd4-7ebf-7cba-b5d7-7c71c243086f",
     domain = "secrets",
     verb = "restore",
     role = "super-admin",
@@ -593,6 +598,7 @@ async fn secret_restore(
 }
 
 #[orca_tool(
+    id = "a174d549-9b54-7c71-9a29-9059e5e2ad3c",
     domain = "secrets.backends",
     verb = "list",
     role = "admin",
@@ -757,6 +763,7 @@ stdin_value_cli!(SecretUpsert, "upsert");
 stdin_value_cli!(SecretPut, "put");
 
 #[orca_tool(
+    id = "1930070b-1a3d-75c3-ba78-f4b0db6e28f4",
     domain = "secrets",
     verb = "delete",
     role = "super-admin",
@@ -784,6 +791,7 @@ fn caller_name(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
 }
 
 #[orca_tool(
+    id = "4e9e5acb-967f-7454-8fe1-e8d465c7a3e3",
     domain = "secrets.grant",
     verb = "create",
     role = "admin",
@@ -806,6 +814,7 @@ fn secret_grant_create(
 }
 
 #[orca_tool(
+    id = "8d1e2394-1cd1-73cb-865f-47c1c861bb70",
     domain = "secrets.grant",
     verb = "delete",
     role = "admin",
@@ -828,6 +837,7 @@ fn secret_grant_delete(
 }
 
 #[orca_tool(
+    id = "2b99e33b-6e03-72d8-8781-4dc35d3d567b",
     domain = "secrets.grant",
     verb = "list",
     role = "admin",

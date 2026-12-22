@@ -216,6 +216,7 @@ pub struct StorageListOutput {
 }
 
 #[orca_tool(
+    id = "746683d1-ae6a-7700-8768-1fe33e50ea13",
     domain = "storage",
     verb = "list",
     description = "Every storage backend registered with this daemon, with the capabilities each advertises. Empty before any storage adapter has bootstrapped."
@@ -379,6 +380,7 @@ async fn discover_live_shares(provider: Option<&str>) -> StorageSharesOutput {
 }
 
 #[orca_tool(
+    id = "72d03f72-b1d3-777f-915c-8fb6799a11ac",
     domain = "storage.share",
     verb = "list",
     description = "Canonical share definitions from the replicated `shares` table (default), or — with `live=true` — a live enumeration across registered backends. The two are distinct surfaces: the table is the authored source of truth; `live` reflects what each backend actually exposes right now."
@@ -476,6 +478,7 @@ pub struct StorageReplicationDetailOutput {
 }
 
 #[orca_tool(
+    id = "52923f31-71e9-76c9-88ab-d4ab9f88118e",
     domain = "storage.replication",
     verb = "detail",
     description = "Detail for one replication relationship, folding in its observed [`ReplicationStatus`](storage::ReplicationStatus) resolved host-local on read."
@@ -1079,6 +1082,7 @@ const fn neutralize_repair_permissions(args: &mut StorageShareRepairPermsArgs) {
 // which the intercept-before-body gate cannot express. `dry_run_aware` routes
 // `dryRun: true` to its own plan path.
 #[orca_tool(
+    id = "83363072-dc30-700f-9c3e-fc856602e8e8",
     domain = "storage.share",
     verb = "repair-permissions",
     data_mutation = true,
@@ -1214,6 +1218,7 @@ async fn detect_permission_drift(
 }
 
 #[orca_tool(
+    id = "1dad8edd-ab2c-7486-8b53-b187b71d6765",
     domain = "storage.share",
     verb = "update",
     description = "[MUTATES STATE] Edit a share row, or drive a coordinated source op. `action` omitted → CRUD PATCH; `drain` / `resume` / `reboot_source` → the coordinated orchestration."
@@ -1267,6 +1272,7 @@ pub struct StorageExportsOutput {
 }
 
 #[orca_tool(
+    id = "7f4a89c9-1f1a-70d7-85f5-cd1e7cbe2036",
     domain = "storage",
     verb = "exports",
     remote_admin = true,
@@ -1386,6 +1392,7 @@ async fn current_export(
 }
 
 #[orca_tool(
+    id = "fe877334-2f3e-72f1-ab54-d88bf1ca80cc",
     domain = "storage.export",
     verb = "update",
     role = "admin",
@@ -1436,6 +1443,7 @@ async fn storage_export_update(
 }
 
 #[orca_tool(
+    id = "456e9f57-31b6-7b4b-a9fa-ae456d658292",
     domain = "storage.export",
     verb = "delete",
     role = "admin",
@@ -2089,6 +2097,7 @@ async fn mount_unmount_addressed(
 }
 
 #[orca_tool(
+    id = "edda9b45-5ac2-7c10-ad86-453cfe384657",
     domain = "storage.mount",
     verb = "update",
     description = "[MUTATES STATE] Edit a mount placement or drive one of the mount imperatives. `action` omitted → PATCH the `mounts` placement row (CRUD); `apply` / `unmount` / `recover` → the autofs-backed imperatives, byte-for-byte unchanged."
@@ -2189,6 +2198,7 @@ async fn authoritative_foreign_views(
 }
 
 #[orca_tool(
+    id = "9c2c2710-8fb8-78bd-aefd-6d937d5b465a",
     domain = "storage.mount",
     verb = "list",
     description = "Every mount placement, oldest-authored order stable by `(host, name)`, as a plain array of the reference-object view. Optionally scoped to one host.\n\nLiveness for a placement is host-LOCAL to its owner and never replicates, so this read gathers each foreign owner's own view live over the mesh (default) — an owner that can't be reached renders `Unknown` rather than a stale column."
@@ -2245,6 +2255,7 @@ pub struct StorageMountDetailArgs {
 }
 
 #[orca_tool(
+    id = "b0cd196f-e9e4-77e0-ac69-673bbcdafeef",
     domain = "storage.mount",
     verb = "detail",
     description = "A single placement by `id`, or by its per-host `(host, name)` pair.\n\nLiveness is host-LOCAL to the owner; when the placement targets another host this read fetches that owner's authoritative view live over the mesh (default). An unreached owner degrades to `Unknown` rather than reporting a stale column."
@@ -2351,6 +2362,7 @@ fn opt_non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String
 }
 
 #[orca_tool(
+    id = "093307af-725e-72c1-88b2-eca435e0238a",
     domain = "storage.mount",
     verb = "create",
     description = "[MUTATES STATE] Author a new mount placement. A placement owns no routes — it references a share, whose canonical route set is the failover truth. Errors if the host already has a placement with the same `name` (`UNIQUE(host, name)`), or — the multi-mount guard — a placement already targeting the same `(host, target)`, unless `--force`."
@@ -2444,6 +2456,7 @@ pub struct StorageMountDeleteOutput {
 }
 
 #[orca_tool(
+    id = "65b3e2b1-4fb9-7c86-b347-2dfa30ae78d9",
     domain = "storage.mount",
     verb = "delete",
     description = "[MUTATES STATE] Remove a mount placement by `id`. Idempotent — a missing id reports `changed: false`."
@@ -2491,6 +2504,7 @@ pub struct StorageDetailArgs {
 }
 
 #[orca_tool(
+    id = "ff65ac04-91d0-72b9-893e-0101a1fd19ba",
     domain = "storage",
     verb = "detail",
     description = "Capacity/usage for a volume on a named backend. Errors if the provider is unknown or does not advertise the `usage` capability. Object stores that cannot report usage return a documented stub from the backend — this view surfaces whatever the backend implements without special-casing any kind."

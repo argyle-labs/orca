@@ -257,6 +257,7 @@ fn normalized(value: &str) -> String {
 }
 
 #[orca_tool(
+    id = "06801d8c-6b06-7594-8fa1-094c7e9d4d51",
     domain = "auth.trusted_proxies",
     verb = "detail",
     role = "admin",
@@ -273,6 +274,7 @@ fn auth_trusted_proxies_detail(
 }
 
 #[orca_tool(
+    id = "03da32c6-1e61-7af4-bcf5-ac6ae16800d1",
     domain = "auth.trusted_proxies",
     verb = "update",
     role = "admin",

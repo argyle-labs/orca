@@ -311,6 +311,7 @@ pub struct StorageLockArgs {
 }
 
 #[orca_tool(
+    id = "621150d1-a3be-7c2f-b5d1-cae334483184",
     domain = "storage",
     verb = "lock",
     role = "admin",
@@ -338,6 +339,7 @@ pub struct StorageUnlockArgs {
 }
 
 #[orca_tool(
+    id = "88403315-1d1b-7b54-91ba-dab093f0eb53",
     domain = "storage",
     verb = "unlock",
     role = "admin",
@@ -363,6 +365,7 @@ pub struct StorageLockResetOutput {
 }
 
 #[orca_tool(
+    id = "53f7d38b-c2cc-7af2-b312-f5bcd4dd7e71",
     domain = "storage.lock",
     verb = "reset",
     role = "admin",
@@ -415,6 +418,7 @@ fn listing(leases: Vec<Lease>, now: u64, janitor_roots: &[PathBuf]) -> StorageLo
 }
 
 #[orca_tool(
+    id = "3bb02849-a534-719b-9c2e-0b7df66b408a",
     domain = "storage.lock",
     verb = "list",
     role = "admin",

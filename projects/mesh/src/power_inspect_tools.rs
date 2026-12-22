@@ -311,6 +311,7 @@ async fn inspect() -> PowerInspectOutput {
 }
 
 #[orca_tool(
+    id = "7e7d1596-ee3f-7d45-a3b0-d9cd0458d13e",
     domain = "system.power",
     verb = "inspect",
     role = "read",

@@ -161,6 +161,7 @@ fn is_csp_row(noun: &str, name: &str) -> bool {
 // ── Tools ────────────────────────────────────────────────────────────────────
 
 #[orca_tool(
+    id = "a1e0067b-7e50-7b33-830a-e215312cced2",
     domain = "config",
     verb = "list",
     role = "admin",
@@ -186,6 +187,7 @@ fn config_list(args: ConfigListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
 }
 
 #[orca_tool(
+    id = "a1da7024-1599-79da-bb3c-088148840c07",
     domain = "config",
     verb = "detail",
     role = "admin",
@@ -228,6 +230,7 @@ fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
 }
 
 #[orca_tool(
+    id = "86ca3501-499c-73c8-a6bb-469d095f83c1",
     domain = "config",
     verb = "upsert",
     description = "[MUTATES STATE] Upsert a config row. Refuses to write rows owned by a different host — cross-host writes route via the mesh once peer-tool dispatch lands (§3.3)."
@@ -290,6 +293,7 @@ fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Co
 }
 
 #[orca_tool(
+    id = "d248205e-5f18-73d8-99b1-dfc79667ec81",
     domain = "config",
     verb = "delete",
     description = "[MUTATES STATE] Delete a config row owned by the local host."

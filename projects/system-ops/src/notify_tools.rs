@@ -235,6 +235,7 @@ pub struct NotifyListOutput {
 }
 
 #[orca_tool(
+    id = "708f4e1b-dadf-77c2-beb2-f14bcf7d5b1b",
     domain = "notify",
     verb = "list",
     description = "List dismissable notifications, newest first. Filters are ANDed."
@@ -420,6 +421,7 @@ pub enum NotifyCreateOutput {
 }
 
 #[orca_tool(
+    id = "80d46826-812c-7972-80c6-fb7d7eaabd83",
     domain = "notify",
     verb = "create",
     description = "[MUTATES STATE] Create a notification. `action=raise` upserts a stateful dismissable notification (idempotent on `key`); `action=ingest` polls every registered external source and reconciles into the store; `action=send` fires an ephemeral event through the installed dispatcher (no persistent state)."
@@ -512,6 +514,7 @@ pub enum NotifyUpdateOutput {
 }
 
 #[orca_tool(
+    id = "64956298-2fde-7edf-bba9-6b1f3e1d15b2",
     domain = "notify",
     verb = "update",
     description = "[MUTATES STATE] Update notification state. `action=dismiss` acknowledges a notification (a later re-raise reactivates it, and an external source that supports it is pushed the dismiss); `action=suppress` ignores it permanently; and `action=sync_diagnostics` runs the diagnostics→notification reconcile pass."

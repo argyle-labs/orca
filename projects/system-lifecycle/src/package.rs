@@ -110,6 +110,7 @@ pub struct PackageBuildOutput {
 }
 
 #[orca_tool(
+    id = "d8a658fd-a2d9-7f6e-b76b-16018ca2ad95",
     domain = "system",
     verb = "build",
     local_only = true,

@@ -1181,6 +1181,7 @@ mod tests {
         }
         struct ExampleTool;
         impl OrcaToolDef for ExampleTool {
+            const ID: &'static str = "02e4b269-fa43-7ff0-ba42-427ac4c00d9d";
             type Args = Args;
             type Output = Out;
             const NAME: &'static str = "example.echo";
@@ -1227,6 +1228,7 @@ mod tests {
         }
         struct Gated;
         impl OrcaToolDef for Gated {
+            const ID: &'static str = "816f34b3-12f8-7ba7-8c34-81473bad70da";
             type Args = Args;
             type Output = ();
             const NAME: &'static str = "ex.gated";
@@ -1306,6 +1308,7 @@ mod tests {
         struct B;
         struct T2;
         impl OrcaToolDef for T2 {
+            const ID: &'static str = "9e42d5e8-a98a-760c-87d6-2f73e117baab";
             type Args = A;
             type Output = B;
             const NAME: &'static str = "ex.t2";
@@ -1767,6 +1770,7 @@ mod tests {
         }
         struct EchoTool;
         impl OrcaToolDef for EchoTool {
+            const ID: &'static str = "02e4b269-fa43-7ff0-ba42-427ac4c00d9d";
             type Args = Args;
             type Output = Out;
             const NAME: &'static str = "example.echo";
@@ -1796,6 +1800,7 @@ mod tests {
         }
         struct OtherTool;
         impl OrcaToolDef for OtherTool {
+            const ID: &'static str = "4e01a310-6a76-7f39-ba63-306b5639eb04";
             type Args = Args;
             type Output = Out;
             // NAME != "example.echo" → the mock returns an undecodable shape.
@@ -2011,6 +2016,7 @@ mod tests {
     struct WireProbe;
 
     impl contract::OrcaToolDef for WireProbe {
+        const ID: &'static str = "ab2498a3-ba64-7740-bc02-6feea91ee959";
         const NAME: &'static str = "probe.detail";
         const DESCRIPTION: &'static str = "";
         type Args = ();

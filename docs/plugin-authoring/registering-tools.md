@@ -9,6 +9,7 @@ args struct, its **second** is `&ToolCtx`, and it returns **`anyhow::Result<T>`*
 use plugin_toolkit::prelude::*;
 
 #[orca_tool(
+    id = "c717bcfc-013e-7202-a0b2-4243e3dc8109",
     domain = "jellyfin",
     verb = "server_info",
     description = "Return Jellyfin server identity + version."
@@ -21,8 +22,15 @@ pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Resul
 }
 ```
 
-`description` is required; a missing or empty value, or a `///` doc comment on
-the fn, is a compile error. Describe args and output fields the same way:
+`id` and `description` are required. A missing `id`, a missing or empty
+`description`, or a `///` doc comment on the fn is a compile error.
+
+`id` is the tool's stable identity: a lowercase canonical UUIDv7 that never
+changes, even when the tool is renamed. The compile error for a missing `id`
+prints the exact line to add, derived from `<domain>.<verb>` with
+`derive_support::derived_tool_id`, the same id that generated tools (GraphQL and
+OpenAPI surfaces, `#[endpoint_resource]` CRUD) carry. Commit that literal and
+keep it. Describe args and output fields the same way:
 `#[orca_struct]` types take `#[orca(description = "...")]`, which feeds both the
 JSON schema and the clap `--help`; a doc comment on an `#[orca_struct]` item is a
 compile error.
