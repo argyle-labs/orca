@@ -4475,7 +4475,6 @@ version = "0.2.1-rc.21"
 dependencies = [
  "orca-plugin-toolkit",
  "orca-tool-registry",
- "orca-utils",
 ]
 
 [[package]]

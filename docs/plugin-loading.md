@@ -86,13 +86,13 @@ Daemon side (`projects/plugin-loader/src/supervisor.rs`):
    leaves a stale backend or tool pointing at a closed socket. A subprocess
    crash takes down only that plugin.
 
-Plugin side: `plugin_runtime::serve`, over `plugin-toolkit`'s serve loop
+Plugin side: `Plugin::serve`, over `plugin-toolkit`'s serve loop
 (`projects/plugin-toolkit/src/serve.rs`) connects the orca-provided socket
 (`$ORCA_PLUGIN_SOCKET`), sends `Hello`, awaits and checks `Welcome`, then
 runs the `Invoke → dispatch → Result` loop until `Shutdown`. A plugin author
 never hand-writes this loop — the typed `Plugin` builder
 (`projects/plugin-toolkit/src/plugin.rs`) declares the plugin's facets and its
-`plugin_runtime::serve` drives the whole `fn main()`. The author only implements
+`.serve()` drives the whole `fn main()`. The author only implements
 tool handlers; the serve loop handles framing, correlation, and the capability
 round-trips.
 
