@@ -27,6 +27,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`architecture.md`](architecture.md) — the three-role binary, three-surface tool model, ports, identity, state ownership.
 - [`single-binary.md`](single-binary.md) — why one binary per host, and the build sequence.
 - [`build-profiles.md`](build-profiles.md) — Cargo profiles (release, rc, dev), which build uses each, and the build-speed gates.
+- [`environment.md`](environment.md) — every environment variable orca reads, how each entry point validates them at startup, and what each child process receives.
 - [`CAPABILITY-REGISTRIES.md`](CAPABILITY-REGISTRIES.md) — canonical repo-wide capability-registry architecture.
 - [`MANAGED-UNIT.md`](MANAGED-UNIT.md) — the universal `contract::unit` capability surface.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.

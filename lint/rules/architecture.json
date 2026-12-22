@@ -4,6 +4,7 @@
   "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build", "orca-plugin-runtime"],
   "layers": [
     ["orca-workspace-hack"],
+    ["orca-env"],
     ["orca-plugin-abi", "orca-lint-ratchet"],
     ["orca-verb-shape", "orca-plugin-proto", "orca-wol", "orca-derive-support"],
     ["orca-derive", "orca-derive-tool", "orca-derive-resource"],
