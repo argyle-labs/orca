@@ -24,6 +24,7 @@ pub(crate) struct Args {
     pub(crate) scope: ScopeRequest,
     pub(crate) allow_raise: bool,
     pub(crate) from_json: Option<PathBuf>,
+    pub(crate) os: String,
 }
 
 impl Args {
@@ -39,6 +40,7 @@ impl Args {
         let mut crates = BTreeSet::new();
         let mut allow_raise = false;
         let mut from_json = None;
+        let mut os = std::env::consts::OS.to_owned();
         while let Some(flag) = raw.next() {
             if flag == "--allow-raise" {
                 allow_raise = true;
@@ -52,6 +54,7 @@ impl Args {
                 "--baseline" => baseline = Some(PathBuf::from(value)),
                 "--since" => since = Some(value),
                 "--from-json" => from_json = Some(PathBuf::from(value)),
+                "--os" => os = value,
                 "--crate" => {
                     crates.insert(value);
                 }
@@ -71,6 +74,7 @@ impl Args {
             scope,
             allow_raise,
             from_json,
+            os,
         })
     }
 }

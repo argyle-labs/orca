@@ -59,6 +59,24 @@ pub fn get(pid: u32) -> io::Result<Option<Process>> {
     Ok(Some(p))
 }
 
+pub fn wait_exit(pid: u32, within: Duration) -> io::Result<bool> {
+    platform::wait_exit(pid, within)
+}
+
+pub fn group_members(pgid: u32) -> io::Result<Vec<u32>> {
+    Ok(list(&Filter::default())?
+        .into_iter()
+        .map(|p| p.pid)
+        .filter(|&pid| pgid_of(pid) == Some(pgid))
+        .collect())
+}
+
+fn pgid_of(pid: u32) -> Option<u32> {
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
+    let group = rustix::process::getpgid(Some(pid)).ok()?;
+    u32::try_from(group.as_raw_nonzero().get()).ok()
+}
+
 fn descends_from(parents: &HashMap<u32, u32>, mut ppid: u32, ancestor: u32) -> bool {
     for _ in 0..=parents.len() {
         if ppid == ancestor {
@@ -144,6 +162,29 @@ mod platform {
             accounting_visible(found).then(|| Duration::from_millis(found.accumulated_cpu_time()));
     }
 
+    pub(super) fn wait_exit(pid: u32, within: Duration) -> io::Result<bool> {
+        use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
+        let ident = usize::try_from(pid).map_err(io::Error::other)?;
+        let watch = KEvent::new(
+            ident,
+            EventFilter::EVFILT_PROC,
+            EvFlags::EV_ADD | EvFlags::EV_ONESHOT,
+            FilterFlag::NOTE_EXIT,
+            0,
+            0,
+        );
+        let timeout = libc::timespec {
+            tv_sec: libc::time_t::try_from(within.as_secs()).unwrap_or(libc::time_t::MAX),
+            tv_nsec: libc::c_long::from(within.subsec_nanos()),
+        };
+        let mut fired = [watch];
+        match Kqueue::new()?.kevent(&[watch], &mut fired, Some(timeout)) {
+            Ok(n) => Ok(n > 0),
+            Err(nix::errno::Errno::ESRCH) => Ok(true),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn accounting_visible(found: &sysinfo::Process) -> bool {
         let me = rustix::process::geteuid();
         me.is_root()
@@ -182,6 +223,28 @@ mod platform {
             Err(e) if vanished(&e) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    pub(super) fn wait_exit(pid: u32, within: Duration) -> io::Result<bool> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let Some(target) = i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        else {
+            return Ok(true);
+        };
+        let watch = match rustix::process::pidfd_open(target, rustix::process::PidfdFlags::empty())
+        {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::SRCH) => return Ok(true),
+            Err(e) => return Err(e.into()),
+        };
+        let timeout = Timespec {
+            tv_sec: i64::try_from(within.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(within.subsec_nanos()),
+        };
+        let mut fds = [PollFd::new(&watch, PollFlags::IN)];
+        Ok(poll(&mut fds, Some(&timeout))? > 0)
     }
 
     fn vanished(e: &io::Error) -> bool {
@@ -329,6 +392,28 @@ mod tests {
         assert_eq!(c.args, ["sleep", "123456"]);
         assert!(mine.iter().all(|p| p.pid != me));
         assert!(below_child.unwrap().iter().all(|p| p.pid != me));
+    }
+
+    #[test]
+    fn wait_exit_sees_a_child_exit_and_times_out_on_a_live_one() {
+        let mut sleeper = crate::command::new("sleep")
+            .arg("123456")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let live = wait_exit(sleeper.id(), Duration::from_millis(50)).unwrap();
+        sleeper.kill().unwrap();
+        let gone = wait_exit(sleeper.id(), Duration::from_secs(5)).unwrap();
+        sleeper.wait().ok();
+        assert!(!live, "a running process has not exited");
+        assert!(gone, "a killed process is reported as exited");
+    }
+
+    #[test]
+    fn group_members_finds_this_process_in_its_own_group() {
+        let me = std::process::id();
+        let pgid = pgid_of(me).expect("own pgid");
+        assert!(group_members(pgid).unwrap().contains(&me));
     }
 
     #[test]

@@ -72,6 +72,35 @@ gate: it compares the exact list of duplicated `crate vX.Y.Z` entries from
 fails; a resolved one fails until `scripts/check-dup-crates.sh update` shrinks
 the list. `update` refuses to add entries.
 
+## Linux clippy from macOS
+
+Code under `#[cfg(target_os = "linux")]` is not compiled by a macOS clippy run,
+so its lints otherwise surface only in CI's build job.
+[`scripts/clippy-linux.sh`](../scripts/clippy-linux.sh) runs
+`cargo-zigbuild clippy --all-features --all-targets` for
+`x86_64-unknown-linux-gnu` (override with `CLIPPY_LINUX_TARGET`) and then the
+lint ratchet with `--os linux`, so it reports exactly what CI's ratchet would:
+new Linux violations, and Linux baseline entries that can come down. It then
+lists every baselined Linux-only warning (Linux baseline entries with no macOS
+counterpart) by file and line.
+
+Both steps run under `rustup run` with the channel from `rust-toolchain.toml`.
+A `RUSTUP_TOOLCHAIN` in the environment (mise exports `stable` when it manages
+Rust) would otherwise replace the pinned clippy with a newer one that reports
+lints CI's toolchain doesn't have.
+
+```
+scripts/clippy-linux.sh                 # whole workspace
+scripts/clippy-linux.sh orca-utils      # named crates only
+```
+
+It needs `cargo-zigbuild`, `zig`, and OpenSSL headers (`brew install openssl`,
+or set `OPENSSL_INCLUDE_DIR`): the bundled SQLCipher compiles against
+`openssl/crypto.h`. Nothing links, so no Linux `libcrypto` is needed. The
+cargo JSON goes to `$TMPDIR/orca-clippy-linux.json` (override with
+`CLIPPY_LINUX_JSON`). Run it before pushing a change that touches Linux-only
+code.
+
 ## The pre-push gate is hermetic
 
 [`.githooks/pre-push`](../.githooks/pre-push) exports

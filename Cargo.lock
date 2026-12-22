@@ -4061,6 +4061,7 @@ dependencies = [
  "axum",
  "crossterm",
  "futures-util",
+ "notify",
  "orca-contract",
  "orca-utils",
  "orca-workspace-hack",

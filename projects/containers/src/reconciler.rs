@@ -219,15 +219,8 @@ pub struct HeldPendingBreakerPayload {
 
 // ── Mount probe ───────────────────────────────────────────────────────────
 
-/// `ESTALE` on Linux. Defined as a raw constant rather than pulled in
-/// via `libc` because the workspace doesn't take a libc dep for a
-/// single integer ([[feedback-no-thin-wrappers]] — don't grow the dep
-/// graph for something you can spell directly).
 #[cfg(target_os = "linux")]
 pub const ESTALE_RAW: i32 = 116;
-/// `ESTALE` on macOS / *BSD — same name, different value, picked off
-/// the `sys/errno.h` header. Wired so the probe compiles on dev
-/// laptops; the path that matters in production is the Linux one.
 #[cfg(not(target_os = "linux"))]
 pub const ESTALE_RAW: i32 = 70;
 
