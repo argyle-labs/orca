@@ -180,6 +180,9 @@ rustix = { workspace = true, features = ["process", "pipe"] }
 command-fds = { workspace = true }
 libc = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["thread"] }
+
 [dev-dependencies]
 # Rotation tests write real files and must not touch the operator's state dir.
 tempfile = { workspace = true }

@@ -3,8 +3,7 @@ use plugin_toolkit::plugin::Plugin;
 use plugin_toolkit::serve::PluginSpec;
 
 pub fn serve(plugin: Plugin) -> Result<()> {
-    utils::capabilities::clear_inherited_ambient();
-    plugin.serve(&tool_registry::INVENTORY_DISPATCHER)
+    plugin.serve()
 }
 
 pub fn into_spec(plugin: Plugin) -> Result<PluginSpec> {

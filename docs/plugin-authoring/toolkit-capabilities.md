@@ -135,9 +135,9 @@ written.
 
 ### The serve loop (the `Plugin` builder, from the crate root)
 
-`fn main()` passes a short chain on `plugin_toolkit::plugin::Plugin` —
+`fn main()` is a short chain on `plugin_toolkit::plugin::Plugin` —
 `.tools(..)`, `.service(..)`, `.storage(..)`, `.replication(..)`, `.unit(..)`,
-etc. — to `plugin_runtime::serve`:
+etc. — ending in `.serve()`:
 [`../../projects/plugin-toolkit/src/plugin.rs`](../../projects/plugin-toolkit/src/plugin.rs).
 See [Native plugin](native-plugin.md).
 

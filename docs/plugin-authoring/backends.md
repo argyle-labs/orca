@@ -17,11 +17,10 @@ plugin_toolkit::instrument::bootstrap!();
 use plugin_toolkit::plugin::Plugin;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
-    plugin_runtime::serve(
-        Plugin::named("onepassword")
-            .version(env!("CARGO_PKG_VERSION"))
-            .secrets(onepassword::OnePasswordBackend::new("onepassword"))
-    )
+    Plugin::named("onepassword")
+        .version(env!("CARGO_PKG_VERSION"))
+        .secrets(onepassword::OnePasswordBackend::new("onepassword"))
+        .serve()
 }
 ```
 
@@ -56,17 +55,15 @@ that implements the matching `contract` trait (see
 [`../../projects/plugin-toolkit/src/plugin.rs`](../../projects/plugin-toolkit/src/plugin.rs)):
 
 ```rust
-plugin_runtime::serve(
-    Plugin::named("audiobookshelf")
-        .version(env!("CARGO_PKG_VERSION"))
-        .service(AudiobookshelfBackend::new("audiobookshelf"))
-)
+Plugin::named("audiobookshelf")
+    .version(env!("CARGO_PKG_VERSION"))
+    .service(AudiobookshelfBackend::new("audiobookshelf"))
+    .serve()
 
-plugin_runtime::serve(
-    Plugin::named("smb")
-        .version(env!("CARGO_PKG_VERSION"))
-        .storage(SmbBackend::new("smb"))
-)
+Plugin::named("smb")
+    .version(env!("CARGO_PKG_VERSION"))
+    .storage(SmbBackend::new("smb"))
+    .serve()
 ```
 
 ## `BackendDef` identity and capabilities
