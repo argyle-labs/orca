@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 fn main() {
     let manifest = env!("CARGO_MANIFEST_DIR");
 
-    let release_build = build_env("PROFILE").is_some_and(|p| p == "release");
+    let release_build = utils::env::var("PROFILE").is_some_and(|p| p == "release");
     let pinned = pinned_release_version();
     let version = pinned
         .clone()
@@ -57,7 +57,7 @@ fn watch_git_head(repo: &Path) {
 }
 
 fn pinned_release_version() -> Option<String> {
-    build_env("ORCA_RELEASE_VERSION")
+    utils::env::var("ORCA_RELEASE_VERSION")
         .filter(|v| !v.trim().is_empty())
         .map(|v| v.trim().trim_start_matches('v').to_owned())
 }
@@ -92,9 +92,4 @@ fn resolve_version(release_build: bool, repo: &Path) -> String {
         .and_then(|full| full.get(..7).map(str::to_owned))
         .unwrap_or_else(|| "unknown".into());
     format!("{cargo_version}-dev+g{sha}")
-}
-
-#[expect(clippy::disallowed_methods, reason = "cargo build-script env")]
-fn build_env(key: &str) -> Option<String> {
-    std::env::var(key).ok()
 }

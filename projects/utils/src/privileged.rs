@@ -71,37 +71,6 @@ privileged_timeouts! {
 /// How long a timed-out helper gets after SIGTERM (which sudo relays) before SIGKILL.
 pub const TERM_GRACE: Duration = Duration::from_secs(10);
 
-#[derive(Debug)]
-pub struct RootDeadlineGuard {
-    _cancel: std::sync::mpsc::Sender<()>,
-}
-
-#[must_use]
-#[expect(
-    clippy::exit,
-    reason = "a root helper past its deadline exits 124 so sudo reports a timeout"
-)]
-pub fn arm_root_deadline(operation: &'static str, limit: Duration) -> RootDeadlineGuard {
-    arm_root_deadline_with(operation, limit, || std::process::exit(124))
-}
-
-fn arm_root_deadline_with(
-    operation: &'static str,
-    limit: Duration,
-    on_expired: impl FnOnce() + Send + 'static,
-) -> RootDeadlineGuard {
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        if rx.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            tracing::error!(
-                "orca admin {operation}: exceeded its root-side limit of {limit:?}; exiting"
-            );
-            on_expired();
-        }
-    });
-    RootDeadlineGuard { _cancel: tx }
-}
-
 /// Last byte a privileged helper writes to stdout, right after it has
 /// produced its real result and before the process begins teardown. Lets the
 /// caller (`run_child`) tell "the op genuinely finished right at the deadline"
@@ -847,29 +816,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("test-op"), "{err}");
-    }
-
-    #[test]
-    fn dropping_the_guard_before_the_deadline_cancels_the_watchdog() {
-        let (fired, watched) = std::sync::mpsc::channel::<()>();
-        let guard = arm_root_deadline_with("test-op", Duration::from_mins(1), move || {
-            fired.send(()).ok();
-        });
-        drop(guard);
-        assert!(
-            watched.recv().is_err(),
-            "a successful completion must never be force-exited after the fact"
-        );
-    }
-
-    #[test]
-    fn an_unfinished_op_past_its_deadline_fires_the_watchdog() {
-        let (fired, watched) = std::sync::mpsc::channel::<()>();
-        let guard = arm_root_deadline_with("test-op", Duration::from_millis(20), move || {
-            fired.send(()).ok();
-        });
-        assert!(watched.recv().is_ok());
-        drop(guard);
     }
 
     #[cfg(not(target_os = "linux"))]

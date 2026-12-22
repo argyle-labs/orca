@@ -55,6 +55,9 @@ libc = { workspace = true }
 
 # logind (inhibitors, idle state and config) over the system bus.
 
+[build-dependencies]
+utils = { workspace = true }
+
 [dev-dependencies]
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }

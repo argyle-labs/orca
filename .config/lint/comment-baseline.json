@@ -377,7 +377,7 @@
   "projects/server/Cargo.toml": 62,
   "projects/server/src/daemon_client.rs": 23,
   "projects/server/src/lib.rs": 25,
-  "projects/server/src/main.rs": 106,
+  "projects/server/src/main.rs": 103,
   "projects/server/src/mcp/mod.rs": 237,
   "projects/server/src/mcp/tools.rs": 5,
   "projects/server/src/serve/auth_routes.rs": 67,

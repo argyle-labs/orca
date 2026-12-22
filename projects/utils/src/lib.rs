@@ -19,6 +19,7 @@ pub mod json_schema;
 pub mod json_validate;
 pub mod json_wire;
 pub mod jsonrpc;
+pub mod marker;
 pub mod mesh_compat;
 pub mod mesh_status;
 pub mod path;

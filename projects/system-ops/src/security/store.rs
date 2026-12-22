@@ -41,6 +41,9 @@ pub struct MergeCounts {
     pub updated: usize,
     pub resolved: usize,
     pub reopened: usize,
+    #[serde(skip)]
+    #[schemars(skip)]
+    _not_copy: utils::marker::NotCopy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -509,6 +512,7 @@ mod tests {
             updated,
             resolved,
             reopened,
+            ..MergeCounts::default()
         }
     }
 

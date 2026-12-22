@@ -95,17 +95,20 @@ impl std::fmt::Display for KeyStolen {
 impl std::error::Error for KeyStolen {}
 
 #[derive(Debug)]
-pub struct CoreVerbKey(());
+struct Unique;
 
 #[derive(Debug)]
-pub struct DaemonKey(());
+pub struct CoreVerbKey(Unique);
+
+#[derive(Debug)]
+pub struct DaemonKey(Unique);
 
 static CORE_VERB_KEY_CLAIMED: AtomicBool = AtomicBool::new(false);
 static DAEMON_KEY_CLAIMED: AtomicBool = AtomicBool::new(false);
 
 impl CoreVerbKey {
     pub fn claim() -> Option<Self> {
-        (!CORE_VERB_KEY_CLAIMED.swap(true, Ordering::SeqCst)).then_some(Self(()))
+        (!CORE_VERB_KEY_CLAIMED.swap(true, Ordering::SeqCst)).then_some(Self(Unique))
     }
 
     #[must_use]
@@ -131,7 +134,7 @@ impl CoreVerbKey {
 
 impl DaemonKey {
     pub fn claim() -> Option<Self> {
-        (!DAEMON_KEY_CLAIMED.swap(true, Ordering::SeqCst)).then_some(Self(()))
+        (!DAEMON_KEY_CLAIMED.swap(true, Ordering::SeqCst)).then_some(Self(Unique))
     }
 
     #[cfg(feature = "reactor")]
@@ -382,7 +385,7 @@ mod tests {
 
     #[tokio::test]
     async fn keys_enter_their_scopes() {
-        let core = CoreVerbKey(());
+        let core = CoreVerbKey(Unique);
         let v = core.verb(
             verb().caller().clone(),
             "admin",
@@ -390,7 +393,7 @@ mod tests {
         );
         let call = core.scope(v, async { capture("unit", "a") }).await;
         assert!(call.unwrap().verb().is_some());
-        let daemon = DaemonKey(());
+        let daemon = DaemonKey(Unique);
         assert!(
             daemon
                 .scope(async { capture("unit", "a") })

@@ -206,11 +206,6 @@
         "projects/auth/tests/login_e2e.rs#e6bc29ea63ef81fd": 1
       }
     },
-    "orca-conversation": {
-      "missing_copy_implementations": {
-        "projects/conversation/src/sessions/ledger.rs#49e858cb9082ff59": 1
-      }
-    },
     "orca-dev": {
       "clippy::disallowed_methods": {
         "projects/dev/src/mode.rs#23acc7e9da66b7b9": 3
@@ -280,11 +275,6 @@
         "projects/mcp/src/client.rs#da9393d3a3660883": 1
       }
     },
-    "orca-media": {
-      "missing_copy_implementations": {
-        "projects/media/src/search_driver.rs#9765e3adcffe998c": 1
-      }
-    },
     "orca-model": {
       "clippy::excessive_nesting": {
         "projects/model/src/local.rs#11a448127cc7a4d2": 1,
@@ -336,11 +326,6 @@
         "projects/system/src/update.rs#a69d4e9cfce434f2": 1
       }
     },
-    "orca-system-ops": {
-      "missing_copy_implementations": {
-        "projects/system-ops/src/security/store.rs#fe556ce77e1433b4": 1
-      }
-    },
     "orca-thin-plugin-fixture": {
       "clippy::multiple_crate_versions": {
         "clippy.toml#0081927d6e7591ed": 1,
@@ -366,10 +351,6 @@
         "projects/utils/src/procs.rs#5c117ca2a970c001": 2,
         "projects/utils/src/procs.rs#6fc417e14e504e81": 1,
         "projects/utils/src/procs.rs#7d4a0413a53057ca": 1
-      },
-      "missing_copy_implementations": {
-        "projects/utils/src/invocation_scope.rs#2a2173bd87b16f0f": 1,
-        "projects/utils/src/invocation_scope.rs#3a950a05535f05dd": 1
       },
       "unsafe_code": {
         "projects/utils/src/procs.rs#488f1dbc442cf22a": 1,

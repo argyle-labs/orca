@@ -4,7 +4,6 @@
 )]
 
 use anyhow::Result;
-use contract::config::Ports;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use std::marker::PhantomData;
@@ -143,7 +142,7 @@ pub fn test_ctx() -> ToolCtx {
         app_dir: PathBuf::from("/tmp"),
         memory_root: PathBuf::from("/tmp"),
         db_path: PathBuf::from("/tmp/test.db"),
-        ports: Ports::default(),
+        ports: contract::config::Ports::default(),
     }))
 }
 
