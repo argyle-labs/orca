@@ -105,6 +105,7 @@ for aside in "$LOCK".stale.*; do
 done
 GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
 export CARGO_TARGET_DIR="$GATE_DIR/target"
+unset RUSTUP_TOOLCHAIN
 if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
   export RUSTC_WRAPPER=sccache
   export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$GATE_DIR/src}"
