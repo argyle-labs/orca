@@ -275,6 +275,7 @@ fn keep_line(line: &str, show_audit: bool, grep: Option<&str>, min_level: Option
 }
 
 #[orca_tool(
+    id = "be00a854-5c32-745d-af20-e2e448ae9e74",
     domain = "system",
     verb = "logs",
     role = "admin",

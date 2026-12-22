@@ -77,6 +77,7 @@ pub struct AuthLoginOutput {
 }
 
 #[orca_tool(
+    id = "e1230f7e-6cb8-76b8-ba4c-b7b509703249",
     domain = "auth.session",
     verb = "detail",
     description = "Snapshot every configured credential the host knows about (Anthropic key + OAuth tokens)."
@@ -111,6 +112,7 @@ fn auth_session_detail(
 }
 
 #[orca_tool(
+    id = "68ff2943-f9eb-78ce-8258-777a96cc2f33",
     domain = "auth.session",
     verb = "delete",
     data_mutation = false,
@@ -136,6 +138,7 @@ fn auth_session_delete(
 }
 
 #[orca_tool(
+    id = "61fe0dbf-2d91-7d59-8a0c-8f5278b435ec",
     domain = "auth.session",
     verb = "create",
     data_mutation = false,
@@ -335,6 +338,7 @@ fn check_role_within_caller(requested: &str, caller_role: &str) -> anyhow::Resul
 }
 
 #[orca_tool(
+    id = "53666bae-1a9e-704e-a400-7aed04cac3bb",
     domain = "auth.token",
     verb = "create",
     data_mutation = false,
@@ -383,6 +387,7 @@ fn auth_token_create(
 }
 
 #[orca_tool(
+    id = "3e5811c2-3da5-7cf6-aad3-8de468b20ed3",
     domain = "auth.token",
     verb = "list",
     description = "List all REST/MCP bearer tokens registered on this host. Token hashes are not returned."
@@ -419,6 +424,7 @@ fn auth_token_list(
 }
 
 #[orca_tool(
+    id = "cb84f719-00ee-7f05-82ef-acbd3e76cf78",
     domain = "auth.token",
     verb = "delete",
     data_mutation = false,
@@ -496,6 +502,7 @@ pub struct LoginOutput {
 // change" to show an operator — the act of authenticating IS the call, and a
 // dry-run that returns a plan instead of a session just breaks sign-in (#636).
 #[orca_tool(
+    id = "dfcaa69e-53cd-7a20-9814-2f3cdf723297",
     domain = "auth",
     verb = "login",
     role = "any",
@@ -730,6 +737,7 @@ pub struct LogoutOutput {
 // Not execute-gated, for the same reason as `login`, and because refusing to
 // revoke a session until a second opt-in arrives is a security footgun.
 #[orca_tool(
+    id = "21d8cb08-6e45-7525-929b-176fce4d23bc",
     domain = "auth",
     verb = "logout",
     execute_gated = false,

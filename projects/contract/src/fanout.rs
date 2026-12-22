@@ -375,6 +375,7 @@ mod tests {
     struct Probe;
 
     impl crate::OrcaToolDef for Probe {
+        const ID: &'static str = "ab2498a3-ba64-7740-bc02-6feea91ee959";
         const NAME: &'static str = "probe.detail";
         const DESCRIPTION: &'static str = "";
         type Args = ();

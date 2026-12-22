@@ -204,6 +204,7 @@ pub struct AccountRotationListOutput {
 }
 
 #[orca_tool(
+    id = "2c3e2303-879b-7042-bb47-f602a8d5d6c5",
     domain = "account",
     verb = "list",
     role = "admin",
@@ -235,6 +236,7 @@ fn account_list(args: AccountListArgs, _ctx: &contract::ToolCtx) -> Result<Accou
 }
 
 #[orca_tool(
+    id = "af3400f9-800a-7cd7-8689-1924362bf6a8",
     domain = "account",
     verb = "detail",
     role = "admin",
@@ -324,6 +326,7 @@ async fn create(args: AccountCreateArgs) -> Result<Account> {
 }
 
 #[orca_tool(
+    id = "b8d048e1-cd74-75f2-9bb8-bfd146bec0e9",
     domain = "account",
     verb = "create",
     role = "super-admin",
@@ -383,6 +386,7 @@ async fn update(args: AccountUpdateArgs) -> Result<Account> {
 }
 
 #[orca_tool(
+    id = "9c914353-7c26-7b5f-aa9c-9ed442917db8",
     domain = "account",
     verb = "update",
     role = "super-admin",
@@ -463,6 +467,7 @@ async fn delete(id: &Id) -> Result<AccountDeleteOutput> {
 }
 
 #[orca_tool(
+    id = "0b5b1735-04af-7751-a36a-f1ddc193693e",
     domain = "account",
     verb = "delete",
     role = "super-admin",
@@ -486,6 +491,7 @@ async fn account_delete(
 }
 
 #[orca_tool(
+    id = "50fcf7ea-92a7-7025-a6d3-1777db58f9ae",
     domain = "account",
     verb = "rotate",
     role = "super-admin",
@@ -513,6 +519,7 @@ async fn account_rotate(
 }
 
 #[orca_tool(
+    id = "6f1da8dd-ea82-7092-af9d-a1df62155567",
     domain = "account",
     verb = "recover",
     role = "super-admin",
@@ -533,6 +540,7 @@ async fn account_recover(
 }
 
 #[orca_tool(
+    id = "42f03e67-b68e-7417-8990-bb69d26b8760",
     domain = "account",
     verb = "verify",
     role = "admin",
@@ -554,6 +562,7 @@ async fn account_verify(
 }
 
 #[orca_tool(
+    id = "b0314c13-8cc4-7a02-80bf-3b14ad246fb7",
     domain = "account.rotation",
     verb = "list",
     role = "admin",
@@ -569,6 +578,7 @@ fn account_rotation_list(
 }
 
 #[orca_tool(
+    id = "34657d26-8ec2-70e2-b93a-0a74af79d51f",
     domain = "account.holder",
     verb = "list",
     role = "admin",
@@ -584,6 +594,7 @@ fn account_holder_list(
 }
 
 #[orca_tool(
+    id = "5b36d626-3dbe-7892-8ab3-901d645b6d5f",
     domain = "account.holder",
     verb = "create",
     role = "super-admin",
@@ -623,6 +634,7 @@ async fn account_holder_create(
 }
 
 #[orca_tool(
+    id = "adc1a479-74f9-79f1-9c58-8052aad9a064",
     domain = "account.holder",
     verb = "delete",
     role = "super-admin",

@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub trait OrcaToolDef: Send + Sync + 'static {
-    const ID: Option<&'static str> = None;
+    const ID: &'static str;
     const NAME: &'static str;
     const DESCRIPTION: &'static str;
     const REMOTE_OK: bool = false;

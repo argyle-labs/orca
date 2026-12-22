@@ -60,7 +60,7 @@ struct ToolAttr {
     tool_calls: Vec<LitStr>,
     tool_callable: bool,
     auth: AuthPolicy,
-    id: Option<LitStr>,
+    id: LitStr,
     risk: Option<&'static str>,
     title: Option<LitStr>,
     description: LitStr,
@@ -150,13 +150,18 @@ impl ToolAttrBuilder {
                 "role = \"super-admin\" requires local_only = true",
             ));
         }
+        let domain = self
+            .domain
+            .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `domain = \"…\"`"))?;
+        let verb = self
+            .verb
+            .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `verb = \"…\"`"))?;
+        let id = self
+            .id
+            .ok_or_else(|| missing_id(&domain.value(), &verb.value()))?;
         Ok(ToolAttr {
-            domain: self
-                .domain
-                .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `domain = \"…\"`"))?,
-            verb: self
-                .verb
-                .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `verb = \"…\"`"))?,
+            domain,
+            verb,
             cli_mode: self.cli_mode,
             remote: self.remote,
             refresh_runtime: self.refresh_runtime,
@@ -167,7 +172,7 @@ impl ToolAttrBuilder {
             tool_calls: self.tool_calls,
             tool_callable: self.tool_callable,
             auth: self.auth,
-            id: self.id,
+            id,
             risk: self.risk,
             title: self.title,
             description: self.description.ok_or_else(|| {
@@ -203,6 +208,18 @@ fn lit_bool(value: &Expr, key: &str) -> syn::Result<bool> {
             format!("{key} expects a bool literal"),
         ))
     }
+}
+
+fn missing_id(domain: &str, verb: &str) -> syn::Error {
+    let suggested = derive_support::derived_tool_id(&format!("{domain}.{verb}"));
+    syn::Error::new(
+        Span::call_site(),
+        format!(
+            "missing `id`: every tool needs a stable lowercase UUIDv7 that never changes, \
+             even if the tool is renamed. Add `id = \"{suggested}\"` (derived from \
+             `{domain}.{verb}`) to this #[orca_tool]."
+        ),
+    )
 }
 
 fn parse_domain(value: &Expr) -> syn::Result<LitStr> {
@@ -523,7 +540,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
     let tool_name = &facts.tool_name;
     let execute_gated = facts.execute_gated;
     let description = &attr.description;
-    let id_tokens = optional_lit(attr.id.as_ref());
+    let id = &attr.id;
     let remote_ok = attr.remote.ok;
     let remote_admin = attr.remote.admin;
     let data_mutation = attr.data_mutation.unwrap_or(false);
@@ -557,7 +574,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
     );
     quote! {
         impl #crate_path::contract::OrcaToolDef for #zst_ident {
-            const ID: ::core::option::Option<&'static str> = #id_tokens;
+            const ID: &'static str = #id;
             const NAME: &'static str = #tool_name;
             const DESCRIPTION: &'static str = #description;
             const REMOTE_OK: bool = #remote_ok;
@@ -789,12 +806,25 @@ mod tests {
     #[test]
     fn tool_attr_accepts_canonical_uuidv7_id() {
         let attr = parse_id_attr(&format!(", id = \"{GOOD_ID}\"")).unwrap();
-        assert_eq!(attr.id.unwrap().value(), GOOD_ID);
+        assert_eq!(attr.id.value(), GOOD_ID);
     }
 
     #[test]
-    fn tool_attr_id_is_optional() {
-        assert!(parse_id_attr("").unwrap().id.is_none());
+    fn a_tool_without_an_id_is_a_compile_error_naming_the_id_to_add() {
+        let Err(err) = parse_id_attr("") else {
+            panic!("a tool without an id must not parse");
+        };
+        let suggested = derive_support::derived_tool_id("d.list");
+        let message = err.to_string();
+        assert!(message.starts_with("missing `id`"), "{message}");
+        assert!(
+            message.contains(&format!("id = \"{suggested}\"")),
+            "{message}"
+        );
+        assert!(
+            err.to_compile_error().to_string().contains("compile_error"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -879,7 +909,9 @@ mod tests {
     }
 
     fn parse_attr(ts: proc_macro2::TokenStream) -> syn::Result<ToolAttr> {
-        syn::parse2(ts)
+        let mut with_id = quote!(id = #GOOD_ID,);
+        with_id.extend(ts);
+        syn::parse2(with_id)
     }
 
     #[test]

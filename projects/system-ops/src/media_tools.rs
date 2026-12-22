@@ -56,6 +56,7 @@ pub struct MediaListOutput {
 }
 
 #[orca_tool(
+    id = "2f2d1282-886e-7fdf-bea5-fa4fab5cda4c",
     domain = "media",
     verb = "list",
     description = "Every registered media provider (app × media-type × role) and its capabilities. Empty before any media plugin has bootstrapped."
@@ -153,6 +154,7 @@ pub struct MediaDetailOutput {
 }
 
 #[orca_tool(
+    id = "1b1ca2c5-2599-7f36-ac0a-6cc305b458d5",
     domain = "media",
     verb = "detail",
     description = "The media TYPE as an entity: both halves of the served-by/downloaded-by relation at the registration level — what *can* acquire and what *can* serve it, each server with its reachable URL and, with `--user`, the orca-managed per-user credentials to set up a device. `media detail --media-type audiobooks --user skey` returns skey's username + URL for Audiobookshelf alongside the acquirers that feed it."
@@ -293,6 +295,7 @@ async fn gather_units(want_type: Option<MediaType>) -> (Vec<MediaUnit>, Vec<Medi
 }
 
 #[orca_tool(
+    id = "2557bc78-a897-752d-a59d-3cd0f3c38534",
     domain = "media.unit",
     verb = "list",
     description = "The convergence view: every canonical media UNIT, merged across all backends that contribute a unit view (`units` capability). One unit collapses a work's variants (resolutions/formats/subtitle tracks), its file locations, every way it is served (app stream and/or raw file over SMB/NFS) and who actually got and holds it into a single holistic object."
@@ -349,6 +352,7 @@ pub struct MediaUnitDetailOutput {
 }
 
 #[orca_tool(
+    id = "efa55c6a-084d-70b0-bfd7-99093130d2bd",
     domain = "media.unit",
     verb = "detail",
     description = "One managed media UNIT addressed by external id, carrying its own resolved `downloadedBy` / `servedBy` — the concrete fact (\"where did THIS book come from, where can I play it\"), which the type-level relation cannot answer."
@@ -482,6 +486,7 @@ fn parse_change(s: &str) -> anyhow::Result<PathChange> {
 }
 
 #[orca_tool(
+    id = "f261334b-1803-7e35-8251-6203dca16cc0",
     domain = "media.unit",
     verb = "rescan",
     description = "[MUTATES STATE] Tell every server of this media type that ONE item's path changed, so each re-reads just that item. Fire this from an acquirer (or a webhook) whenever a file is replaced, renamed or deleted — a PROPER/REPACK upgrade leaves every library row pointing at a filename that no longer exists, and playback then fails with `Error opening input: No such file or directory` even though the bytes are right there. A server that cannot rescan is skipped, and one that is unreachable is a row in `results`, never a failed call."

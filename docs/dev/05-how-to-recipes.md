@@ -16,6 +16,7 @@ Put the tool with the domain it belongs to (e.g. a files tool goes in [`projects
 use derive_tool::orca_tool;
 
 #[orca_tool(
+    id = "ae0a1c4a-a11e-7672-8df2-119f98b2b4d3",
     domain = "example",
     verb = "greet",
     role = "read",
@@ -28,6 +29,7 @@ async fn example_greet(args: GreetArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
 ```
 
 - The tool name is `<domain>.<verb>` — here `example.greet`.
+- `id` is required: a stable lowercase UUIDv7 that never changes. Leave it out and the compile error prints the line to add.
 - The args and output structs derive `serde` (and the toolkit's schema derive); their fields become the tool's JSON schema and its typed HTTP/CLI arguments.
 - Attributes carry metadata: `role = "read"` (auth role), `data_mutation = true` (marks a state-changing tool), etc. See the `#[orca_tool]` attribute parsing in [`projects/derive/src/lib.rs`](../../projects/derive/src/lib.rs).
 - Use `anyhow` errors; the dispatch runtime turns your `Result` into the right per-surface response.

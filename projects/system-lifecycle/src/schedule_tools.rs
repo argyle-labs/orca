@@ -188,6 +188,7 @@ mod native_support {
 // ── Tools ────────────────────────────────────────────────────────────────────
 
 #[orca_tool(
+    id = "005706de-75a2-7fd2-b0b3-943af4197213",
     domain = "schedule",
     verb = "list",
     description = "List schedule rows with their next firing time."
@@ -225,6 +226,7 @@ fn schedule_list(
 }
 
 #[orca_tool(
+    id = "1584ed5b-b9ee-7507-b55c-d4cf9fb2e1ba",
     domain = "schedule",
     verb = "detail",
     description = "Show per-job last-run status from the scheduler_runs history. `view=status` (the default and only view) reports the run history."
@@ -256,6 +258,7 @@ fn schedule_status(
 }
 
 #[orca_tool(
+    id = "e600a7c1-8727-7291-bbcf-7031dcef8368",
     domain = "schedule.owner",
     verb = "list",
     role = "admin",
@@ -287,6 +290,7 @@ fn schedule_owner_list(
 }
 
 #[orca_tool(
+    id = "60601db1-933a-7842-b736-2061454206fb",
     domain = "schedule",
     verb = "create",
     description = "[MUTATES STATE] Invoke a scheduled job immediately, out-of-band from the loop. Useful for testing schedule wiring without waiting for the next firing. `action=run` (the default and only action) runs the row's job now."
