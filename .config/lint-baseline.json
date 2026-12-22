@@ -456,18 +456,6 @@
       "clippy::expect_used": {
         "projects/utils/src/reactor.rs#05acc024893f5fac": 1
       },
-      "clippy::missing_const_for_fn": {
-        "projects/utils/src/procs.rs#95255dcdef9e3c2a": 1
-      },
-      "clippy::or_fun_call": {
-        "projects/utils/src/procs.rs#abb20f6c91dd115f": 1
-      },
-      "clippy::similar_names": {
-        "projects/utils/src/procs.rs#977dce0e3fa4deb8": 1
-      },
-      "clippy::str_to_string": {
-        "projects/utils/src/procs.rs#bae266d878946229": 1
-      },
       "missing_copy_implementations": {
         "projects/utils/src/invocation_scope.rs#2a2173bd87b16f0f": 1,
         "projects/utils/src/invocation_scope.rs#3a950a05535f05dd": 1
