@@ -255,7 +255,6 @@ pub fn runner_home() -> Option<PathBuf> {
     utils::user::home_for_uid(runner.uid).ok()
 }
 
-/// No `/proc` to read: report unknown rather than guessing a home.
 #[cfg(not(target_os = "linux"))]
 #[must_use]
 pub const fn runner_home() -> Option<PathBuf> {

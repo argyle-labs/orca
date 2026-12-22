@@ -459,7 +459,7 @@
   "projects/system-services/src/service_instance.rs": 42,
   "projects/system-services/src/service_tools.rs": 95,
   "projects/system-storage/src/autofs.rs": 485,
-  "projects/system-storage/src/ci_runner.rs": 49,
+  "projects/system-storage/src/ci_runner.rs": 48,
   "projects/system-storage/src/managed_mounts.rs": 37,
   "projects/system-storage/src/mount_converge.rs": 600,
   "projects/system-storage/src/mount_diagnostics.rs": 108,

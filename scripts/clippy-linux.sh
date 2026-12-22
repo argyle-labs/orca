@@ -32,5 +32,22 @@ export "CFLAGS_${target_env}=-I${openssl_include}"
 cd "$ROOT"
 cargo-zigbuild clippy --locked --all-features --all-targets --target "$TARGET" \
   "${packages[@]}" --message-format=json >"$OUT"
+status=0
 cargo run --locked -q -p orca-lint-ratchet -- check --os linux --root . \
-  --from-json "$OUT" --baseline .config/lint-baseline.json ${ratchet[@]+"${ratchet[@]}"}
+  --from-json "$OUT" --baseline .config/lint-baseline.json ${ratchet[@]+"${ratchet[@]}"} || status=$?
+
+linux_only="$(jq -r '
+  def sites($os): [.[$os] | to_entries[] | .value | to_entries[] | .key as $lint
+    | .value | keys[] | "\($lint) \(.)"] | unique;
+  (sites("linux") - sites("macos")) | map(split("#")[0]) | unique[]' .config/lint-baseline.json)"
+if [ -n "$linux_only" ]; then
+  echo "clippy-linux: baselined Linux-only warnings:" >&2
+  jq -r --arg pairs "$linux_only" '
+    ($pairs | split("\n")) as $want
+    | select(.reason == "compiler-message") | .message
+    | select(.code.code != null) | .code.code as $lint
+    | .spans[] | select(.is_primary)
+    | select(($lint + " " + .file_name) as $k | $want | index($k))
+    | "  \(.file_name):\(.line_start) \($lint)"' "$OUT" | sort -u >&2
+fi
+exit "$status"
