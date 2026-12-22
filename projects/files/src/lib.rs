@@ -391,9 +391,6 @@ mod tests {
         base
     }
 
-    /// Registers `dir` as a root so absolute paths beneath it are in scope.
-    /// The DB is per test thread: guard tests plant a fake `.db_key` in the
-    /// shared state dir, which would break the encrypted default DB.
     fn register_root(dir: &Path) {
         db::set_thread_db_path(Some(&format!("{}.db", dir.display())));
         let conn = db::open_default().unwrap();

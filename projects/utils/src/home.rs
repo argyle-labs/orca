@@ -103,28 +103,79 @@ pub fn is_test_binary_path(exe: &Path) -> bool {
     }
 }
 
+const SANDBOX_PREFIX: &str = "orca-test-home-";
+
 /// One state dir per test process, shared by every resolved path. Keeps the
 /// `.orca` leaf so shape assertions (`…/.orca/pki`) hold.
 #[doc(hidden)]
 pub fn test_sandbox_home() -> PathBuf {
     static SANDBOX: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     SANDBOX
-        .get_or_init(|| {
-            let dir = std::env::temp_dir()
-                .join(format!("orca-test-home-{}", std::process::id()))
-                .join(APP_STATE_DIR);
-            // A failure here surfaces at the first real read, which reports the path.
-            if let Err(e) = std::fs::create_dir_all(&dir) {
-                tracing::warn!("could not create test state dir {}: {e}", dir.display());
-            }
-            dir
-        })
+        .get_or_init(|| fresh_sandbox(&std::env::temp_dir(), std::process::id(), &crate::id::new()))
         .clone()
+}
+
+fn fresh_sandbox(tmp: &Path, pid: u32, instance: &str) -> PathBuf {
+    remove_sandboxes_of_pid(tmp, pid);
+    let dir = tmp
+        .join(format!("{SANDBOX_PREFIX}{pid}-{instance}"))
+        .join(APP_STATE_DIR);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::warn!("could not create test state dir {}: {e}", dir.display());
+    }
+    dir
+}
+
+fn remove_sandboxes_of_pid(tmp: &Path, pid: u32) {
+    let legacy = format!("{SANDBOX_PREFIX}{pid}");
+    let instances = format!("{legacy}-");
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if (name == legacy || name.starts_with(&instances))
+            && let Err(e) = std::fs::remove_dir_all(entry.path())
+        {
+            tracing::warn!("could not remove stale test state dir {name}: {e}");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_sandbox_clears_every_earlier_sandbox_of_its_pid_and_no_other() -> std::io::Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let stale = [
+            tmp.path().join("orca-test-home-42"),
+            tmp.path().join("orca-test-home-42-old-instance"),
+        ];
+        let kept = [
+            tmp.path().join("orca-test-home-421"),
+            tmp.path().join("orca-test-home-7-other"),
+        ];
+        for dir in stale.iter().chain(&kept) {
+            std::fs::create_dir_all(dir.join(APP_STATE_DIR))?;
+            std::fs::write(dir.join(APP_STATE_DIR).join(".db_key"), "poisoned")?;
+        }
+        let home = fresh_sandbox(tmp.path(), 42, "new-instance");
+        assert_eq!(
+            home,
+            tmp.path()
+                .join("orca-test-home-42-new-instance")
+                .join(APP_STATE_DIR)
+        );
+        assert!(home.is_dir());
+        assert!(!home.join(".db_key").exists());
+        assert!(stale.iter().all(|d| !d.exists()));
+        assert!(kept.iter().all(|d| d.exists()));
+        Ok(())
+    }
 
     #[test]
     fn test_binaries_are_recognized_in_both_cargo_layouts() {

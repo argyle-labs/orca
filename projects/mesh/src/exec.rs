@@ -1969,10 +1969,14 @@ mod tests {
 
     #[tokio::test]
     async fn offer_by_fp_picks_its_row_among_a_shared_addr() {
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
+        utils::pki::init_mesh_ca(&pki_dir(), "offer-test-host").unwrap();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             seed_shared_addr(&db::open_default().unwrap());
-            assert!(offer("127.0.0.1", Some(1), Some("fp-b")).await.is_err());
+            let err = offer("127.0.0.1", Some(1), Some("fp-b")).await.unwrap_err();
+            assert_eq!(err.to_string(), "dial 127.0.0.1:1", "{err:#}");
             let conn = db::open_default().unwrap();
             let mut out: Vec<_> = pdb::list_pending_offers(&conn, "out")
                 .unwrap()
