@@ -83,9 +83,11 @@ pub struct LxcExecResult {
     pub stderr_b64: String,
     pub stdout_len: usize,
     pub stderr_len: usize,
-    pub stdout_truncated: bool,
-    pub stderr_truncated: bool,
+    #[serde(flatten)]
+    pub truncation: Truncation,
 }
+
+pub use plugin_toolkit::lxc_exec::Truncation;
 
 impl LxcExecResult {
     fn refused(msg: impl Into<String>) -> Self {
@@ -106,8 +108,10 @@ impl LxcExecResult {
             stderr_b64: utils::encoding::base64_encode(&stderr.bytes),
             stdout_len: stdout.bytes.len(),
             stderr_len: stderr.bytes.len(),
-            stdout_truncated: stdout.truncated,
-            stderr_truncated: stderr.truncated,
+            truncation: Truncation {
+                stdout_truncated: stdout.truncated,
+                stderr_truncated: stderr.truncated,
+            },
         }
     }
 }
@@ -955,34 +959,34 @@ async fn guest_path_is_symlink(vmid: u32, path: &str) -> bool {
 }
 
 pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
-    if let Err(e) = validate_push_path(&op.path) {
-        return LxcPushResult::refused(e);
+    match push_into_guest(&op).await {
+        Ok(()) => LxcPushResult::ok(),
+        Err(refusal) => LxcPushResult::refused(refusal),
     }
+}
+
+async fn push_into_guest(op: &LxcPushOp) -> Result<(), String> {
+    validate_push_path(&op.path)?;
     if op.contents.len() > LXC_PUSH_MAX_BYTES {
-        return LxcPushResult::refused(format!(
+        return Err(format!(
             "contents {} bytes exceeds the {LXC_PUSH_MAX_BYTES}-byte push cap",
             op.contents.len()
         ));
     }
-    let mut push = match utils::privileged::host_command("pct") {
-        Ok(c) => c,
-        Err(e) => return LxcPushResult::refused(e.to_string()),
-    };
-
+    let push = utils::privileged::host_command("pct").map_err(|e| e.to_string())?;
     if guest_path_is_symlink(op.vmid, &op.path).await {
-        return LxcPushResult::refused(format!(
+        return Err(format!(
             "guest path '{}' is a symlink; refusing to follow it",
             op.path
         ));
     }
+    let staged = stage_push_contents(&push_staging_dir()?, &op.contents)?;
+    run_pct_push(push, &pct_push_argv(op, &staged.0)).await
+}
 
-    let dir = match push_staging_dir() {
-        Ok(d) => d,
-        Err(e) => return LxcPushResult::refused(e),
-    };
-
-    // Root-chosen host temp path: unpredictable name, created O_EXCL so we never
-    // follow or clobber a pre-existing path, mode 0600 so only root can read it.
+fn stage_push_contents(dir: &std::path::Path, contents: &[u8]) -> Result<TempFileGuard, String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
     let name = format!(
         "push-{}-{}.tmp",
         std::process::id(),
@@ -991,70 +995,62 @@ pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
             .map_or(0, |d| d.as_nanos())
     );
     let host_tmp = dir.join(name);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&host_tmp)
+        .map_err(|e| format!("create host temp file: {e}"))?;
+    let guard = TempFileGuard(host_tmp);
+    f.write_all(contents)
+        .and_then(|()| f.flush())
+        .map_err(|e| format!("write host temp file: {e}"))?;
+    Ok(guard)
+}
 
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let mut f = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&host_tmp)
-        {
-            Ok(f) => f,
-            Err(e) => return LxcPushResult::refused(format!("create host temp file: {e}")),
-        };
-        // Guard is armed the moment the file exists, so every path below unlinks it.
-        let _guard = TempFileGuard(host_tmp.clone());
-        if let Err(e) = f.write_all(&op.contents).and_then(|()| f.flush()) {
-            return LxcPushResult::refused(format!("write host temp file: {e}"));
+fn pct_push_argv(op: &LxcPushOp, host_tmp: &std::path::Path) -> Vec<String> {
+    let mut argv: Vec<String> = vec![
+        "push".to_owned(),
+        op.vmid.to_string(),
+        host_tmp.to_string_lossy().into_owned(),
+        op.path.clone(),
+    ];
+    if let Some(mode) = op.mode.as_deref().filter(|m| !m.trim().is_empty()) {
+        argv.push("--perms".to_owned());
+        argv.push(mode.trim().to_owned());
+    }
+    if let Some((user, group)) = split_owner(op.owner.as_deref()) {
+        argv.push("--user".to_owned());
+        argv.push(user);
+        if let Some(group) = group {
+            argv.push("--group".to_owned());
+            argv.push(group);
         }
-        drop(f);
+    }
+    argv
+}
 
-        let mut argv: Vec<String> = vec![
-            "push".to_owned(),
-            op.vmid.to_string(),
-            host_tmp.to_string_lossy().into_owned(),
-            op.path.clone(),
-        ];
-        if let Some(mode) = op.mode.as_deref().filter(|m| !m.trim().is_empty()) {
-            argv.push("--perms".to_owned());
-            argv.push(mode.trim().to_owned());
-        }
-        if let Some((user, group)) = split_owner(op.owner.as_deref()) {
-            argv.push("--user".to_owned());
-            argv.push(user);
-            if let Some(group) = group {
-                argv.push("--group".to_owned());
-                argv.push(group);
-            }
-        }
-
-        let child = push
-            .args(&argv)
-            .kill_on_drop(true)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn();
-        let child = match child {
-            Ok(c) => c,
-            Err(e) => return LxcPushResult::refused(format!("spawn pct: {e}")),
-        };
-
-        match tokio::time::timeout(LXC_PUSH_TIMEOUT, child.wait_with_output()).await {
-            Ok(Ok(out)) if out.status.success() => LxcPushResult::ok(),
-            Ok(Ok(out)) => LxcPushResult::refused(format!(
-                "pct push exit {}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            )),
-            Ok(Err(e)) => LxcPushResult::refused(format!("wait pct: {e}")),
-            Err(_) => LxcPushResult::refused(format!(
-                "pct push timed out after {}s — killed",
-                LXC_PUSH_TIMEOUT.as_secs()
-            )),
-        }
+async fn run_pct_push(mut push: Command, argv: &[String]) -> Result<(), String> {
+    let child = push
+        .args(argv)
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn pct: {e}"))?;
+    match tokio::time::timeout(LXC_PUSH_TIMEOUT, child.wait_with_output()).await {
+        Ok(Ok(out)) if out.status.success() => Ok(()),
+        Ok(Ok(out)) => Err(format!(
+            "pct push exit {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+        Ok(Err(e)) => Err(format!("wait pct: {e}")),
+        Err(_) => Err(format!(
+            "pct push timed out after {}s — killed",
+            LXC_PUSH_TIMEOUT.as_secs()
+        )),
     }
 }
 
@@ -1085,7 +1081,7 @@ mod tests {
             utils::encoding::base64_decode(&r.stderr_b64).unwrap(),
             b"e \n"
         );
-        assert!(!r.stdout_truncated && !r.stderr_truncated);
+        assert_eq!(r.truncation, Truncation::default());
         assert_eq!(r.stderr, "e \n");
     }
 
@@ -1100,9 +1096,9 @@ mod tests {
         .await;
         assert!(r.success, "{r:?}");
         assert_eq!(r.stdout_len, 1024);
-        assert!(r.stdout_truncated);
+        assert!(r.truncation.stdout_truncated);
         assert_eq!(r.stderr_len, 10);
-        assert!(!r.stderr_truncated);
+        assert!(!r.truncation.stderr_truncated);
     }
 
     #[tokio::test]

@@ -6,6 +6,7 @@ pub use derive_resource;
 pub use derive_tool;
 pub use tool_registry;
 
+pub use ::utils::json;
 pub use anyhow;
 pub use async_trait;
 pub use clap;

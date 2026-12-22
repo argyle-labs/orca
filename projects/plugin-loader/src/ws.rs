@@ -733,7 +733,8 @@ async fn pump(
 mod tests {
     use super::*;
     use crate::capability::handle_cap_full;
-    use plugin_toolkit::serde_json::{self, Value, json};
+    use plugin_toolkit::serde_json::{self, json};
+    use utils::json::JsonRpcValue;
 
     #[derive(Clone, Copy)]
     enum Peer {
@@ -883,7 +884,7 @@ mod tests {
         session
     }
 
-    fn recv(session: u64, principal: &str) -> Result<Value> {
+    fn recv(session: u64, principal: &str) -> Result<JsonRpcValue> {
         handle_cap_full(
             "ws.recv",
             json!({"session": session, "timeout_ms": 5000}),
@@ -974,7 +975,7 @@ mod tests {
             recv(s, "ws-greet").unwrap(),
             json!({"t": "text", "text": "hello"})
         );
-        assert_eq!(recv(s, "ws-greet").unwrap(), Value::Null);
+        assert_eq!(recv(s, "ws-greet").unwrap(), JsonRpcValue::Null);
         assert_eq!(session_count("ws-greet"), 0);
     }
 

@@ -127,20 +127,20 @@ impl Drop for WsClient {
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_types)]
 mod tests {
     use super::*;
     use crate::capsink::with_cap_sink;
-    use serde_json::{Value, json};
+    use serde_json::json;
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::rc::Rc;
+    use utils::json::JsonRpcValue;
 
-    type Calls = Rc<RefCell<Vec<(String, Value)>>>;
+    type Calls = Rc<RefCell<Vec<(String, JsonRpcValue)>>>;
 
     /// A cap sink that records each `(cap, op)` and answers from `replies`.
     fn fake_sink(
-        replies: Vec<std::result::Result<Value, &'static str>>,
+        replies: Vec<std::result::Result<JsonRpcValue, &'static str>>,
     ) -> (crate::capsink::CapSink, Calls) {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&calls);
@@ -167,10 +167,10 @@ mod tests {
     fn round_trip_over_the_cap_sink() {
         let (sink, calls) = fake_sink(vec![
             Ok(json!({"t": "open", "session": 9})),
-            Ok(Value::Null),
+            Ok(JsonRpcValue::Null),
             Ok(json!({"t": "text", "text": "pong"})),
-            Ok(Value::Null),
-            Ok(Value::Null),
+            Ok(JsonRpcValue::Null),
+            Ok(JsonRpcValue::Null),
         ]);
         with_cap_sink(sink, || {
             block_on(async {
@@ -238,7 +238,7 @@ mod tests {
     fn binary_message_is_refused_by_text_recv() {
         let (sink, _) = fake_sink(vec![
             Ok(json!({"t": "binary", "bytes": "AP8="})),
-            Ok(Value::Null),
+            Ok(JsonRpcValue::Null),
         ]);
         let err = with_cap_sink(sink, || block_on(WsClient { session: 1 }.recv()))
             .unwrap_err()
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn drop_closes_the_session_once() {
-        let (sink, calls) = fake_sink(vec![Ok(Value::Null), Ok(Value::Null)]);
+        let (sink, calls) = fake_sink(vec![Ok(JsonRpcValue::Null), Ok(JsonRpcValue::Null)]);
         with_cap_sink(sink, || {
             drop(WsClient { session: 4 });
             block_on(WsClient { session: 5 }.close()).unwrap();
@@ -276,7 +276,10 @@ mod tests {
 
     #[test]
     fn recv_timeout_sends_the_wait() {
-        let (sink, calls) = fake_sink(vec![Ok(json!({"t": "text", "text": "x"})), Ok(Value::Null)]);
+        let (sink, calls) = fake_sink(vec![
+            Ok(json!({"t": "text", "text": "x"})),
+            Ok(JsonRpcValue::Null),
+        ]);
         let got = with_cap_sink(sink, || {
             block_on(WsClient { session: 2 }.recv_timeout(Duration::from_millis(1500)))
         })

@@ -79,7 +79,7 @@ pub struct SystemInstallArgs {
     local_only = true,
     description = "[MUTATES STATE] Create/install orca on this host (`action=install`). Always wires the user-level install (binary, ~/.claude symlinks, MCP registration, PKI). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool. `local_only`: an install is a host-local action, never peer-dispatchable."
 )]
-async fn system_create(args: SystemInstallArgs, _ctx: &contract::ToolCtx) -> Result<InstallReport> {
+fn system_create(args: SystemInstallArgs, _ctx: &contract::ToolCtx) -> InstallReport {
     let SystemCreateAction::Install = args.action;
     let mut report = cmd_install_report();
     if let Some(user) = &args.service_user {
@@ -105,7 +105,7 @@ async fn system_create(args: SystemInstallArgs, _ctx: &contract::ToolCtx) -> Res
             .errors
             .push(format!("daemon supervisor install failed: {e}")),
     }
-    Ok(report)
+    report
 }
 
 #[derive::orca_struct(args)]
@@ -143,10 +143,7 @@ pub enum SystemDeleteOutput {
     local_only = true,
     description = "[MUTATES STATE] Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, MCP registration, CLAUDE.md symlinks, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`). `local_only`: both act on host-local processes/state and are never peer-dispatchable."
 )]
-async fn system_delete(
-    args: SystemDeleteArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<SystemDeleteOutput> {
+fn system_delete(args: SystemDeleteArgs, _ctx: &contract::ToolCtx) -> SystemDeleteOutput {
     match args.action {
         SystemDeleteAction::Remove => {
             let mut report = cmd_uninstall_report();
@@ -156,9 +153,9 @@ async fn system_delete(
                     .errors
                     .push(format!("daemon supervisor removal failed: {e}")),
             }
-            Ok(SystemDeleteOutput::Remove(report))
+            SystemDeleteOutput::Remove(report)
         }
-        SystemDeleteAction::Kill => Ok(SystemDeleteOutput::Kill(kill_stale())),
+        SystemDeleteAction::Kill => SystemDeleteOutput::Kill(kill_stale()),
     }
 }
 
@@ -300,7 +297,7 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
 #[derive::camel_aliases]
 #[derive::orca_struct(args)]
 #[orca(
-    description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `clear_dev_source`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `os_packages`"
+    description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`"
 )]
 #[derive(Debug)]
 pub struct SystemUpdateArgs {
@@ -325,33 +322,10 @@ pub struct SystemUpdateArgs {
     )]
     pub scope: Option<String>,
 
-    #[serde(default)]
-    #[arg(long)]
-    #[orca(
-        description = "Fleet scope only: resolve plugins to their newest PRERELEASE (`-rc`) rather than newest stable. Unset defaults to the daemon's update channel — a beta-channel host resolves prereleases automatically (#450) so a fleet already on `-rc` plugins isn't a no-op."
-    )]
-    pub prerelease: bool,
-
-    #[serde(default)]
-    #[arg(long)]
-    #[orca(
-        description = "Fleet scope only: proceed even though another fleet roll holds the single-flight lock. For a genuinely stuck lock — a controller killed mid-roll whose lock has not yet aged out. It defeats the guarantee that the fleet is never updated concurrently (#616), so it is never the routine answer to \"already in flight\"."
-    )]
-    pub break_lock: bool,
-
-    #[serde(default)]
-    #[arg(long)]
-    #[orca(
-        description = "Skip the plugin phase entirely: report daemon versions only.\n\n\"What version is every host on\" is the commonest question asked of this verb, and answering it does not require enumerating plugins. The full probe costs one `plugin list` plus one dry-run `plugin update` PER PLUGIN per host — around 40 release-source lookups across this fleet — which is what pushes the cheapest, safest form of the call past an MCP client's idle timeout (#626).\n\nStill applies by default — this just means \"roll the daemons, leave plugins alone\" instead of skipping the plugin phase's read."
-    )]
-    pub daemons_only: bool,
-
-    #[serde(default)]
-    #[arg(long)]
-    #[orca(
-        description = "Reserved forward-compat knob for excluding known-edge/unreachable peers. There is no reliable per-peer reachability signal on the roster today, so the fan-out always attempts every joined peer and records a per-host connect error for any that don't answer. Accepted for stability."
-    )]
-    pub include_edge: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "fleet-option", value_enum)]
+    #[orca(description = "Fleet scope only: roll modifiers. Repeat the flag to combine them.")]
+    pub fleet_options: Vec<FleetOption>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -381,11 +355,6 @@ pub struct SystemUpdateArgs {
     )]
     pub dev_source: Option<String>,
 
-    #[serde(default)]
-    #[arg(long)]
-    #[orca(description = "Clear the dev-source URL.")]
-    pub clear_dev_source: bool,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     #[orca(
@@ -414,12 +383,12 @@ pub struct SystemUpdateArgs {
     )]
     pub versions_per_page: Option<usize>,
 
-    #[serde(default)]
-    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
     #[orca(
-        description = "Return only the set of selectable channels (in `channels`) plus the host's current channel/version — skips the GitHub version listing entirely. Cheap, cacheable, no network. Ignored if a mutating arg is also present."
+        description = "`channels` returns only the set of selectable channels (in `channels`) plus the host's current channel/version — skips the GitHub version listing entirely. Cheap, cacheable, no network. Ignored if a mutating arg is also present."
     )]
-    pub list_channels: bool,
+    pub view: Option<UpdateView>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -460,19 +429,12 @@ pub struct SystemUpdateArgs {
     #[orca(description = "Manual Tailscale IPv6 override.")]
     pub tailscale_v6: Option<String>,
 
-    #[serde(default)]
-    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "host-action", value_enum)]
     #[orca(
-        description = "Run the OS package upgrade (apt / apk / brew / unraid plugin). Stays a THIS-SYSTEM action even on a fleet-wide update (the fan-out updates orca daemons and plugins, not every peer's distro)."
+        description = "THIS-system maintenance actions to run. Repeat the flag to combine them."
     )]
-    pub os_packages: bool,
-
-    #[serde(default)]
-    #[arg(long)]
-    #[orca(
-        description = "Force a re-detect of host addressing channels (LAN + Tailscale + settings overrides). Was `system.host.refresh`. Drives the `HostRefreshHook` registered at server startup."
-    )]
-    pub refresh_host: bool,
+    pub host_actions: Vec<HostAction>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -506,6 +468,61 @@ pub struct SystemUpdateArgs {
     pub retention: RetentionSetArgs,
 }
 
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[orca(description = "Modifiers for an update of every system.")]
+pub enum FleetOption {
+    #[orca(
+        description = "Resolve plugins to their newest PRERELEASE (`-rc`) rather than newest stable. Unset defaults to the daemon's update channel — a beta-channel host resolves prereleases automatically (#450) so a fleet already on `-rc` plugins isn't a no-op."
+    )]
+    Prerelease,
+    #[orca(
+        description = "Proceed even though another fleet roll holds the single-flight lock. For a genuinely stuck lock — a controller killed mid-roll whose lock has not yet aged out. It defeats the guarantee that the fleet is never updated concurrently (#616), so it is never the routine answer to \"already in flight\"."
+    )]
+    BreakLock,
+    #[orca(
+        description = "Skip the plugin phase entirely: roll the daemons and report their versions, leave plugins alone. Answering \"what version is every host on\" does not need the per-plugin probe that pushes the call past an MCP client's idle timeout (#626)."
+    )]
+    DaemonsOnly,
+}
+
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[orca(description = "Maintenance actions that act on THIS system.")]
+pub enum HostAction {
+    #[orca(
+        description = "Run the OS package upgrade (apt / apk / brew / unraid plugin). Stays a THIS-SYSTEM action even on a fleet-wide update (the fan-out updates orca daemons and plugins, not every peer's distro)."
+    )]
+    OsPackages,
+    #[orca(
+        description = "Force a re-detect of host addressing channels (LAN + Tailscale + settings overrides) through the `HostRefreshHook` registered at server startup."
+    )]
+    RefreshHost,
+    #[orca(description = "Clear the dev-source URL.")]
+    ClearDevSource,
+}
+
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[orca(description = "Narrowed response views for `system.update`.")]
+pub enum UpdateView {
+    #[orca(description = "Only the selectable channels plus the current channel/version.")]
+    Channels,
+}
+
+impl SystemUpdateArgs {
+    fn has_fleet_option(&self, option: FleetOption) -> bool {
+        self.fleet_options.contains(&option)
+    }
+
+    fn has_host_action(&self, action: HostAction) -> bool {
+        self.host_actions.contains(&action)
+    }
+}
+
 /// A dry run forwarded to a peer that ignores `dryRun` still only probes.
 fn neutralize_system_update(args: &mut SystemUpdateArgs) {
     args.execute = false;
@@ -523,7 +540,7 @@ const fn forwarded_leg(mut args: SystemUpdateArgs, ctx: &contract::ToolCtx) -> S
 
 /// A this-system mutation `dryRun` cannot preview: each applies directly.
 fn dry_run_unpreviewable_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
-    if args.os_packages {
+    if args.has_host_action(HostAction::OsPackages) {
         return Some("os_packages");
     }
     fleet_incompatible_arg(args)
@@ -543,10 +560,16 @@ fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
         ("daemon", args.daemon.is_some()),
         ("action", args.action.is_some()),
         ("local_login", args.local_login.is_some()),
-        ("refresh_host", args.refresh_host),
+        (
+            "refresh_host",
+            args.has_host_action(HostAction::RefreshHost),
+        ),
         ("channel", args.channel.is_some()),
         ("dev_source", args.dev_source.is_some()),
-        ("clear_dev_source", args.clear_dev_source),
+        (
+            "clear_dev_source",
+            args.has_host_action(HostAction::ClearDevSource),
+        ),
         ("release_source", args.release_source.is_some()),
         ("plugin_signatures", args.plugin_signatures.is_some()),
     ]
@@ -648,85 +671,80 @@ async fn system_update(
     // carrying one is a this-system call rather than a fan-out — that keeps
     // `orca system update --hostname x` working without an address.
     if !this_system && fleet_incompatible_arg(&args).is_none() {
-        let hook = ctx
-            .service::<Arc<dyn system::fleet::FleetUpdateHook + Send + Sync>>()
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "no fleet-update hook registered on this context — updating every system \
-                     needs the daemon's mesh wiring; run it against a running orca daemon \
-                     (or pass `--id <system>` for a single system)"
-                )
-            })?;
-        let _ = args.include_edge; // reserved — see SystemUpdateArgs docs
-        let mut out = hook
-            .fleet_update(
-                system::fleet::FleetUpdateRequest {
-                    // A direct fan-out fires by default; `dryRun` is the
-                    // only opt-in to a preview.
-                    execute: !ctx.dry_run(),
-                    prerelease: args.prerelease,
-                    lock: if args.break_lock {
-                        system::fleet::FleetLockPolicy::Break
-                    } else {
-                        system::fleet::FleetLockPolicy::Respect
-                    },
-                    scope: if args.daemons_only {
-                        system::fleet::FleetUpdateScope::DaemonsOnly
-                    } else {
-                        system::fleet::FleetUpdateScope::DaemonsAndPlugins
-                    },
-                },
-                ctx,
-            )
-            .await?;
-        // OS packages stay a per-host concern: apply them here, after the
-        // fan-out, so the aggregate can still carry them when asked.
-        if args.os_packages {
-            match run_os_package_update().await {
-                Ok(o) => out.notes.push(format!("os packages (local): {o}")),
-                Err(e) => out.errors.push(format!("os packages failed: {e}")),
-            }
-        }
-        return Ok(SystemUpdateResult::Fleet(Box::new(out)));
+        return update_every_system(&args, ctx).await;
     }
-
-    // Discrete actions dispatch first and short-circuit the binary/host update
-    // flow. Each returns its own typed variant.
-    match args.action {
-        Some(SystemUpdateAction::EnableCap) => {
-            let name = require_cap_name(&args)?;
-            return Ok(SystemUpdateResult::Capability(
-                system::capability::enable(name).await?.into(),
-            ));
-        }
-        Some(SystemUpdateAction::DisableCap) => {
-            let name = require_cap_name(&args)?;
-            let reason = args
-                .reason
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("`reason` is required for action=disable_cap"))?;
-            return Ok(SystemUpdateResult::Capability(
-                system::capability::disable(name, reason)?.into(),
-            ));
-        }
-        Some(SystemUpdateAction::RecheckCap) => {
-            let name = require_cap_name(&args)?;
-            return Ok(SystemUpdateResult::Capability(
-                system::capability::recheck(name).await?.into(),
-            ));
-        }
-        Some(SystemUpdateAction::SetRetention) => {
-            return Ok(SystemUpdateResult::Retention(apply_retention_set(
-                &args.retention,
-            )?));
-        }
-        None => {}
+    if let Some(action) = args.action {
+        return run_update_action(action, &args).await;
     }
     Ok(SystemUpdateResult::Update(Box::new(
         run_system_update(args, ctx).await?,
     )))
+}
+
+async fn update_every_system(
+    args: &SystemUpdateArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<SystemUpdateResult> {
+    let hook = ctx
+        .service::<Arc<dyn system::fleet::FleetUpdateHook + Send + Sync>>()
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "no fleet-update hook registered on this context — updating every system \
+                 needs the daemon's mesh wiring; run it against a running orca daemon \
+                 (or pass `--id <system>` for a single system)"
+            )
+        })?;
+    let lock = if args.has_fleet_option(FleetOption::BreakLock) {
+        system::fleet::FleetLockPolicy::Break
+    } else {
+        system::fleet::FleetLockPolicy::Respect
+    };
+    let scope = if args.has_fleet_option(FleetOption::DaemonsOnly) {
+        system::fleet::FleetUpdateScope::DaemonsOnly
+    } else {
+        system::fleet::FleetUpdateScope::DaemonsAndPlugins
+    };
+    let request = system::fleet::FleetUpdateRequest {
+        execute: !ctx.dry_run(),
+        prerelease: args.has_fleet_option(FleetOption::Prerelease),
+        lock,
+        scope,
+    };
+    let mut out = hook.fleet_update(request, ctx).await?;
+    if args.has_host_action(HostAction::OsPackages) {
+        match run_os_package_update().await {
+            Ok(o) => out.notes.push(format!("os packages (local): {o}")),
+            Err(e) => out.errors.push(format!("os packages failed: {e}")),
+        }
+    }
+    Ok(SystemUpdateResult::Fleet(Box::new(out)))
+}
+
+async fn run_update_action(
+    action: SystemUpdateAction,
+    args: &SystemUpdateArgs,
+) -> Result<SystemUpdateResult> {
+    Ok(match action {
+        SystemUpdateAction::EnableCap => SystemUpdateResult::Capability(
+            system::capability::enable(require_cap_name(args)?)
+                .await?
+                .into(),
+        ),
+        SystemUpdateAction::DisableCap => {
+            let name = require_cap_name(args)?;
+            let reason = non_blank(args.reason.as_deref())
+                .ok_or_else(|| anyhow::anyhow!("`reason` is required for action=disable_cap"))?;
+            SystemUpdateResult::Capability(system::capability::disable(name, reason)?.into())
+        }
+        SystemUpdateAction::RecheckCap => SystemUpdateResult::Capability(
+            system::capability::recheck(require_cap_name(args)?)
+                .await?
+                .into(),
+        ),
+        SystemUpdateAction::SetRetention => {
+            SystemUpdateResult::Retention(apply_retention_set(&args.retention)?)
+        }
+    })
 }
 
 /// Extract the required capability provider name for the `*_cap` actions.
@@ -738,413 +756,64 @@ fn require_cap_name(args: &SystemUpdateArgs) -> Result<&str> {
         .ok_or_else(|| anyhow::anyhow!("`name` is required for capability actions"))
 }
 
+#[derive(Default)]
+struct UpdateLog {
+    notes: Vec<String>,
+    errors: Vec<String>,
+}
+
+impl UpdateLog {
+    fn record(&mut self, outcome: Result<String>, failure: &str) {
+        match outcome {
+            Ok(note) => self.notes.push(note),
+            Err(e) => self.errors.push(format!("{failure}: {e}")),
+        }
+    }
+}
+
+#[derive(Default)]
+struct IdentityApplied {
+    hostname: Option<String>,
+    fqdn: Option<String>,
+    addressing_set: Vec<String>,
+}
+
+fn non_blank(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
 /// The default (`action` omitted) binary/host update flow.
 async fn run_system_update(
     args: SystemUpdateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<SystemUpdateOutput> {
     prune_check_cache();
+    let mut log = UpdateLog::default();
 
-    let mut notes: Vec<String> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-    let mut addressing_set: Vec<String> = Vec::new();
-    let mut hostname_applied: Option<String> = None;
-    let mut fqdn_applied: Option<String> = None;
-    let mut os_package_result: Option<String> = None;
-    let mut applied: Option<String> = None;
+    apply_config_mutations(&args, &ctx.config.app_dir, &mut log)?;
+    let identity = apply_host_identity(&args, &mut log).await;
+    apply_daemon_signal(&args, &ctx.config.app_dir, &mut log);
+    refresh_host_addressing(&args, ctx, &mut log);
+    let os_package_result = apply_os_packages(&args, &mut log).await;
 
-    // ── 1. config-only mutations ────────────────────────────────────────────
-    let mut channel_changed = false;
-    if let Some(raw) = args
-        .channel
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let prior = read_channel_marker().unwrap_or(Channel::Stable);
-        if raw == "dev" {
-            // The dev update-channel is retired. Local hot-reload builds are
-            // driven by `orca dev enable` (cargo-watch), which is independent
-            // of the update channel — point the operator there and leave the
-            // channel marker on whatever release channel they were tracking.
-            notes.push(
-                "the `dev` update-channel is retired — use `orca dev enable` for a local \
-                 cargo-watch build (that is separate from stable/beta); channel unchanged"
-                    .into(),
-            );
-        } else {
-            let ch = Channel::parse(raw);
-            write_channel_marker(&ch).context("write channel marker")?;
-            if ch != prior {
-                channel_changed = true;
-                notes.push(format!("channel set to {}", ch.as_marker()));
-            }
-        }
-    }
-    if let Some(src) = args
-        .dev_source
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        write_dev_source_in(&ctx.config.app_dir, src).context("write dev source")?;
-        notes.push(format!("dev source set to {src}"));
-    }
-    if args.clear_dev_source {
-        clear_dev_source_in(&ctx.config.app_dir).context("clear dev source")?;
-        notes.push("dev source cleared".into());
-    }
-
-    // Release-source override: `github`/`default`/empty reverts to the built-in
-    // GitHub default (stored as empty — `release_api_base` treats empty as
-    // unset); any other value must be a repo API base URL and is stored verbatim.
-    // Read + written on the canonical db, matching `resolve_github_token` — a
-    // leaked per-thread db path must never silently blank the release source.
-    if let Some(raw) = args.release_source.as_deref().map(str::trim) {
-        let store = match raw.to_ascii_lowercase().as_str() {
-            "github" | "default" | "" => String::new(),
-            _ => raw.to_owned(),
-        };
-        // `http://` is permitted for an internal Gitea origin reached over the
-        // trusted LAN/mesh (the vanity https name isn't resolvable on every host).
-        if store.is_empty() || store.starts_with("https://") || store.starts_with("http://") {
-            match db::pool::Db::process()
-                .write(|c| db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, &store))
-            {
-                Ok(()) => notes.push(if store.is_empty() {
-                    "release source reset to GitHub default".into()
-                } else {
-                    format!("release source set to {store}")
-                }),
-                Err(e) => errors.push(format!("write release source: {e}")),
-            }
-        } else {
-            errors.push(format!(
-                "release_source must be an http(s) repo API base URL (or `github` to reset), got `{raw}`"
-            ));
-        }
-    }
-
-    if let Some(raw) = args.plugin_signatures.as_deref() {
-        use system_plugins::plugin_fetch::{SIGNATURE_POLICY_KEY, SignaturePolicy};
-        match SignaturePolicy::parse(raw) {
-            None => errors.push(format!(
-                "plugin_signatures must be `enforce` or `warn`, got `{raw}`"
-            )),
-            Some(p) => match db::pool::Db::process()
-                .write(|c| db::settings::set(c, SIGNATURE_POLICY_KEY, p.as_str()))
-            {
-                Ok(()) => notes.push(format!("plugin signature policy set to {}", p.as_str())),
-                Err(e) => errors.push(format!("write plugin signature policy: {e}")),
-            },
-        }
-    }
-
-    // ── 2. host identity ───────────────────────────────────────────────────
-    if let Some(name) = args
-        .hostname
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        match set_os_hostname(name).await {
-            Ok(()) => {
-                if let Ok(conn) = db::open_default()
-                    && let Err(e) = db::settings::set(&conn, "host.display_name", name)
-                {
-                    errors.push(format!("write host.display_name setting: {e}"));
-                }
-                hostname_applied = Some(name.to_owned());
-                notes.push(format!("hostname set to {name}"));
-            }
-            Err(e) => errors.push(format!("hostname set failed: {e}")),
-        }
-    }
-    if let Some(v) = args
-        .fqdn
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        match db::open_default().and_then(|c| db::settings::set(&c, "host.fqdn", v)) {
-            Ok(()) => {
-                fqdn_applied = Some(v.to_owned());
-                notes.push(format!("fqdn set to {v}"));
-            }
-            Err(e) => errors.push(format!("fqdn set failed: {e}")),
-        }
-    }
-    if let Some(enabled) = args.local_login {
-        // Mirrors the middleware's `LOCAL_LOGIN_SETTING` (server crate can't be
-        // named here — system is upstream of server — so the key is duplicated
-        // as a string constant on both sides; a change must update both).
-        match db::open_default()
-            .and_then(|c| db::settings::set(&c, "auth.local_login_enabled", &enabled.to_string()))
-        {
-            Ok(()) => notes.push(format!(
-                "local login {}",
-                if enabled { "enabled" } else { "disabled" }
-            )),
-            Err(e) => errors.push(format!("local_login set failed: {e}")),
-        }
-    }
-    for (label, val) in [
-        ("lan_v4", args.lan_v4.as_deref()),
-        ("lan_v6", args.lan_v6.as_deref()),
-        ("tailscale_v4", args.tailscale_v4.as_deref()),
-        ("tailscale_v6", args.tailscale_v6.as_deref()),
-    ] {
-        if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
-            match db::open_default()
-                .and_then(|c| db::host_addressing::upsert_host_addressing(&c, label, v, "manual"))
-            {
-                Ok(()) => {
-                    addressing_set.push(format!("{label}={v}"));
-                    notes.push(format!("{label} override = {v}"));
-                }
-                Err(e) => errors.push(format!("{label} set failed: {e}")),
-            }
-        }
-    }
-
-    // ── 3a. daemon signal (was `system.daemon.{stop,park,reclaim}`) ───────
-    if let Some(action) = args.daemon.as_deref() {
-        let state = utils::state::state_path_in(&ctx.config.app_dir);
-        let result = match action {
-            "stop" => {
-                crate::daemon::stop(&state).map(|pid| format!("daemon stop sent (pid {pid})"))
-            }
-            "park" => crate::daemon::park(&state).map(|pid| format!("daemon parked (pid {pid})")),
-            "reclaim" => {
-                crate::daemon::reclaim(&state).map(|pid| format!("daemon reclaim sent (pid {pid})"))
-            }
-            other => Err(anyhow::anyhow!(
-                "daemon action '{other}' not one of: stop|park|reclaim"
-            )),
-        };
-        match result {
-            Ok(msg) => notes.push(msg),
-            Err(e) => errors.push(format!("daemon action failed: {e}")),
-        }
-    }
-
-    // ── 3b. host-addressing refresh (was `system.host.refresh`) ───────────
-    if args.refresh_host {
-        match db::open_default() {
-            Ok(conn) => {
-                if let Ok(hook) =
-                    ctx.service::<Arc<dyn system::host::HostRefreshHook + Send + Sync>>()
-                    && let Err(e) = hook.refresh(&conn)
-                {
-                    errors.push(format!("host refresh hook failed: {e}"));
-                }
-                notes.push("host addressing channels re-detected".to_owned());
-            }
-            Err(e) => errors.push(format!("host refresh db open failed: {e}")),
-        }
-    }
-
-    // ── 3. OS package upgrade ──────────────────────────────────────────────
-    if args.os_packages {
-        match run_os_package_update().await {
-            Ok(out) => {
-                notes.push(format!("os packages: {out}"));
-                os_package_result = Some(out);
-            }
-            Err(e) => errors.push(format!("os packages failed: {e}")),
-        }
-    }
-
-    // ── 4. orca binary update ──────────────────────────────────────────────
-    // Intent: apply binary when (a) version specified, (b) channel changed,
-    // or (c) no other mutation requested (default `orca system update`).
-    let any_non_binary = args.hostname.is_some()
-        || args.fqdn.is_some()
-        || args.lan_v4.is_some()
-        || args.lan_v6.is_some()
-        || args.tailscale_v4.is_some()
-        || args.tailscale_v6.is_some()
-        || args.os_packages
-        || args.refresh_host
-        || args.daemon.is_some()
-        || args.dev_source.is_some()
-        || args.clear_dev_source;
-    // Per [[task-26-channel-switch-is-filter-only]]: channel is a visibility
-    // filter, not an install trigger — a channel switch alone persists the
-    // marker and returns the filtered version list, nothing else.
-    let _ = any_non_binary;
-    let _ = channel_changed; // marker is written upstream; install intent is version-only now
-    // A direct call fires by default; `dryRun` is the only opt-in to a
-    // preview. A `self_only` leg keeps the pre-flip contract: older
-    // controllers probe legs with `execute: false` and no wire `dryRun`, so
-    // ignoring `execute` there would turn every probe into an apply.
     let binary_intent =
         !ctx.dry_run() && (!args.self_only || args.execute || args.version.is_some());
-
-    // Effective channel = max(stored pref, channel implied by running version).
-    // If the binary is a prerelease but the marker says stable (common on
-    // hosts installed without explicit channel selection), treat the host as
-    // beta for update-check purposes so we don't compare an rc.9 binary
-    // against the latest *stable* release and report a phantom "downgrade
-    // available". Only two channels exist now: stable and beta.
-    let stored = read_channel_marker().unwrap_or(Channel::Stable);
-    let implied = Channel::from_version(utils::build_info::version());
-    let ch_marker = if stored == Channel::Beta || implied == Channel::Beta {
-        Channel::Beta
-    } else {
-        Channel::Stable
-    };
+    let ch_marker = effective_channel();
     let token = resolve_github_token();
-
     let dev_gate_skip = ctx.config.dev_mode.is_on() && args.version.is_none();
-    if binary_intent && !dev_gate_skip {
-        if let Some(src) = read_dev_source_in(&ctx.config.app_dir)
-            && args.version.is_none()
-        {
-            // dev-source branch ignores `args.version` and pulls whatever sha
-            // the upstream is currently serving — that's the right semantics
-            // when the user just clicks "Apply" with no explicit version
-            // (track HEAD), but WRONG when the user picked a tagged build:
-            // an explicit `version` is the user saying "leave whatever dev
-            // stream this is and go to this tagged release." Fall through
-            // to the GitHub-release path in that case. Symmetric with the
-            // `dev_gate_skip` exception above. Without this gate, any host
-            // ever deployed via `--source` is permanently trapped routing
-            // through `apply_update_dev` and can never accept a release.
-            match check_for_update_dev(&src).await {
-                Ok(Some(v)) => match apply_update_dev(&src).await {
-                    Ok(()) => {
-                        applied = Some(v.clone());
-                        notes.push(format!("applied dev-source v{v}"));
-                    }
-                    Err(e) => errors.push(format!("dev-source apply failed: {e}")),
-                },
-                Ok(None) => notes.push("dev-source: already up to date".into()),
-                Err(e) => errors.push(format!("dev-source check failed: {e}")),
-            }
-        } else if let Some(ver) = args
-            .version
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            // One-shot apply: no sticky pin. A host always tracks
-            // channel-latest; requesting an explicit version applies it once
-            // and never blocks a later update to latest.
-            let normalised = normalise_version(ver);
-            match apply_specific_version(&ch_marker, &normalised, &token).await {
-                Ok(v) => {
-                    applied = Some(v.clone());
-                    notes.push(format!("applied v{v}"));
-                }
-                // Direct fetch failed. When we have no token (so couldn't reach
-                // a private/rate-limited asset, or this host is offline from
-                // GitHub) fall back to a paired peer that may hold one. Only
-                // meaningful for GitHub sources — a peer's github_token can't
-                // help a Gitea origin, so surface the real error instead (#489).
-                Err(e) if token.is_empty() && system::update::source_is_github() => {
-                    match delegate_fetch_and_apply(Some(&normalised), &ch_marker, ctx).await {
-                        Ok(Some(v)) => {
-                            applied = Some(v.clone());
-                            notes.push(format!("applied v{v} (via delegate after direct fail)"));
-                        }
-                        Ok(None) => notes.push(format!(
-                            "apply {normalised} failed ({e}); delegate: up to date"
-                        )),
-                        Err(de) => errors.push(format!(
-                            "apply {normalised} failed ({e}); delegate failed: {de}"
-                        )),
-                    }
-                }
-                Err(e) => errors.push(format!("apply {normalised} failed: {e}")),
-            }
-        } else {
-            // No version arg → update to channel latest.
-            match check_for_update(ch_marker, &token).await {
-                Ok(Some(info)) => match apply_update(&info, &token).await {
-                    Ok(()) => {
-                        applied = Some(info.version.clone());
-                        notes.push(format!("applied v{}", info.version));
-                    }
-                    // GitHub-only peer fallback; non-GitHub surfaces the real error (#489).
-                    Err(e) if token.is_empty() && system::update::source_is_github() => {
-                        match delegate_fetch_and_apply(None, &ch_marker, ctx).await {
-                            Ok(Some(v)) => {
-                                applied = Some(v.clone());
-                                notes
-                                    .push(format!("applied v{v} (via delegate after direct fail)"));
-                            }
-                            Ok(None) => {
-                                notes.push(format!("apply failed ({e}); delegate: up to date"));
-                            }
-                            Err(de) => {
-                                errors.push(format!("apply failed ({e}); delegate failed: {de}"));
-                            }
-                        }
-                    }
-                    Err(e) => errors.push(format!("apply failed: {e}")),
-                },
-                Ok(None) => notes.push(format!("already up to date on {}", ch_marker.as_marker())),
-                // Check itself failed (offline / rate-limited). Try a peer —
-                // GitHub only; non-GitHub surfaces the real error (#489).
-                Err(e) if token.is_empty() && system::update::source_is_github() => {
-                    match delegate_fetch_and_apply(None, &ch_marker, ctx).await {
-                        Ok(Some(v)) => {
-                            applied = Some(v.clone());
-                            notes.push(format!("applied v{v} (via delegate-on-miss)"));
-                        }
-                        Ok(None) => notes.push("delegate-on-miss: already up to date".into()),
-                        Err(de) => {
-                            errors.push(format!("check failed ({e}); delegate failed: {de}"));
-                        }
-                    }
-                }
-                Err(e) => errors.push(format!("check failed: {e}")),
-            }
-        }
-    }
-
-    // ── 5. probe current state for the response ───────────────────────────
-    // Public repo → list unauthenticated when we have no token (a token just
-    // raises the rate limit). `list_channels` short-circuits the GitHub listing
-    // entirely — callers that only need the channel set (and current version)
-    // pay no network cost.
-    let per_page = args
-        .versions_per_page
-        .unwrap_or(DEFAULT_VERSIONS_PER_PAGE)
-        .clamp(1, MAX_VERSIONS_PER_PAGE);
-    let page = args.versions_page.unwrap_or(0);
-
-    // Full channel-scoped list (cached in `list_versions`); `latest` and
-    // `versions_total` come from the whole list, `available_versions` is the
-    // requested page of it.
-    let full_versions = if args.list_channels {
-        Vec::new()
+    let applied = if binary_intent && !dev_gate_skip {
+        apply_binary_update(&args, ch_marker, &token, ctx, &mut log).await
     } else {
-        match list_versions(ch_marker, &token).await {
-            Ok(v) => v,
-            Err(e) => {
-                errors.push(format!("list versions failed: {e}"));
-                Vec::new()
-            }
-        }
+        None
     };
-    let versions_total = full_versions.len();
-    // `latest` is the newest release overall, independent of the page window,
-    // so `update_available` stays correct even when paging deep into history.
-    let latest = full_versions.first().map(|v| v.tag.clone());
-    let available_versions = page_slice(&full_versions, page, per_page);
-    let update_available = latest
-        .as_deref()
-        .map(|l| system::update_state::is_update_available(utils::build_info::version(), l));
 
-    // `binary_intent` is false for a dry-run preview or a self_only leg sent without execute.
+    let listing = list_version_page(&args, ch_marker, &token, &mut log).await;
     if !binary_intent
-        && update_available == Some(true)
-        && let Some(l) = latest.as_deref()
+        && listing.update_available == Some(true)
+        && let Some(l) = listing.latest.as_deref()
     {
         let current = utils::build_info::version();
-        notes.push(if ctx.dry_run() {
+        log.notes.push(if ctx.dry_run() {
             format!("dry-run: update available {current} → {l} (re-run without --dry-run to apply)")
         } else {
             format!("self_only leg without execute: probe only, update available {current} → {l}")
@@ -1153,28 +822,6 @@ async fn run_system_update(
 
     let pending_restart = system::update::read_pending_restart()
         .map(|(target, age_secs)| PendingRestart { target, age_secs });
-
-    // Report the host's CURRENT identity, not just what THIS call changed. A
-    // read-only probe (and a channel-only apply) must still return the live
-    // hostname/fqdn so callers can see identity without a separate lookup —
-    // previously these were null unless the invocation set them.
-    // See [[project-system-update-null-hostname-fqdn]].
-    let hostname_out = hostname_applied.or_else(|| {
-        db::open_default()
-            .ok()
-            .and_then(|c| db::settings::get(&c, "host.display_name").ok().flatten())
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| Some(system::host::os_hostname()))
-    });
-    let fqdn_out = fqdn_applied.or_else(|| {
-        db::open_default()
-            .ok()
-            .and_then(|c| db::settings::get(&c, "host.fqdn").ok().flatten())
-            .filter(|v| !v.trim().is_empty())
-    });
-
-    // Structural fetch capability, reported on every probe so the dry run can
-    // say "this host cannot update, and here is why" (#652).
     let (fetch_blocked, fetch_blocked_reason) = fetch_capability();
 
     Ok(SystemUpdateOutput {
@@ -1184,26 +831,429 @@ async fn run_system_update(
             .iter()
             .map(|c| c.as_marker().to_owned())
             .collect(),
-        // Pin removed: hosts always track channel-latest. Field kept for wire
-        // compatibility with older peers; always None now.
         pinned_to: None,
-        available_versions,
-        versions_total,
-        versions_page: page,
-        versions_per_page: per_page,
-        latest,
+        available_versions: listing.page,
+        versions_total: listing.total,
+        versions_page: listing.page_index,
+        versions_per_page: listing.per_page,
+        latest: listing.latest,
         applied,
-        hostname: hostname_out,
-        fqdn: fqdn_out,
-        addressing_set,
+        hostname: identity.hostname.or_else(current_hostname),
+        fqdn: identity.fqdn.or_else(current_fqdn),
+        addressing_set: identity.addressing_set,
         os_package_result,
-        notes,
-        errors,
+        notes: log.notes,
+        errors: log.errors,
         pending_restart,
-        update_available,
+        update_available: listing.update_available,
         fetch_blocked: Some(fetch_blocked),
         fetch_blocked_reason,
     })
+}
+
+fn apply_config_mutations(
+    args: &SystemUpdateArgs,
+    app_dir: &std::path::Path,
+    log: &mut UpdateLog,
+) -> Result<()> {
+    if let Some(raw) = non_blank(args.channel.as_deref()) {
+        apply_channel(raw, log)?;
+    }
+    if let Some(src) = non_blank(args.dev_source.as_deref()) {
+        write_dev_source_in(app_dir, src).context("write dev source")?;
+        log.notes.push(format!("dev source set to {src}"));
+    }
+    if args.has_host_action(HostAction::ClearDevSource) {
+        clear_dev_source_in(app_dir).context("clear dev source")?;
+        log.notes.push("dev source cleared".into());
+    }
+    if let Some(raw) = args.release_source.as_deref().map(str::trim) {
+        apply_release_source(raw, log);
+    }
+    if let Some(raw) = args.plugin_signatures.as_deref() {
+        apply_plugin_signatures(raw, log);
+    }
+    Ok(())
+}
+
+fn apply_channel(raw: &str, log: &mut UpdateLog) -> Result<()> {
+    if raw == "dev" {
+        log.notes.push(
+            "the `dev` update-channel is retired — use `orca dev enable` for a local \
+             cargo-watch build (that is separate from stable/beta); channel unchanged"
+                .into(),
+        );
+        return Ok(());
+    }
+    let prior = read_channel_marker().unwrap_or(Channel::Stable);
+    let ch = Channel::parse(raw);
+    write_channel_marker(&ch).context("write channel marker")?;
+    if ch != prior {
+        log.notes.push(format!("channel set to {}", ch.as_marker()));
+    }
+    Ok(())
+}
+
+fn apply_release_source(raw: &str, log: &mut UpdateLog) {
+    let store = match raw.to_ascii_lowercase().as_str() {
+        "github" | "default" | "" => String::new(),
+        _ => raw.to_owned(),
+    };
+    if !(store.is_empty() || store.starts_with("https://") || store.starts_with("http://")) {
+        log.errors.push(format!(
+            "release_source must be an http(s) repo API base URL (or `github` to reset), got `{raw}`"
+        ));
+        return;
+    }
+    let written = db::pool::Db::process()
+        .write(|c| db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, &store))
+        .map(|()| {
+            if store.is_empty() {
+                "release source reset to GitHub default".to_owned()
+            } else {
+                format!("release source set to {store}")
+            }
+        });
+    log.record(written, "write release source");
+}
+
+fn apply_plugin_signatures(raw: &str, log: &mut UpdateLog) {
+    use system_plugins::plugin_fetch::{SIGNATURE_POLICY_KEY, SignaturePolicy};
+    let Some(policy) = SignaturePolicy::parse(raw) else {
+        log.errors.push(format!(
+            "plugin_signatures must be `enforce` or `warn`, got `{raw}`"
+        ));
+        return;
+    };
+    let written = db::pool::Db::process()
+        .write(|c| db::settings::set(c, SIGNATURE_POLICY_KEY, policy.as_str()))
+        .map(|()| format!("plugin signature policy set to {}", policy.as_str()));
+    log.record(written, "write plugin signature policy");
+}
+
+async fn apply_host_identity(args: &SystemUpdateArgs, log: &mut UpdateLog) -> IdentityApplied {
+    let mut applied = IdentityApplied::default();
+    if let Some(name) = non_blank(args.hostname.as_deref()) {
+        applied.hostname = apply_hostname(name, log).await;
+    }
+    if let Some(v) = non_blank(args.fqdn.as_deref()) {
+        match db::open_default().and_then(|c| db::settings::set(&c, "host.fqdn", v)) {
+            Ok(()) => {
+                applied.fqdn = Some(v.to_owned());
+                log.notes.push(format!("fqdn set to {v}"));
+            }
+            Err(e) => log.errors.push(format!("fqdn set failed: {e}")),
+        }
+    }
+    if let Some(enabled) = args.local_login {
+        let written = db::open_default()
+            .and_then(|c| db::settings::set(&c, "auth.local_login_enabled", &enabled.to_string()))
+            .map(|()| {
+                format!(
+                    "local login {}",
+                    if enabled { "enabled" } else { "disabled" }
+                )
+            });
+        log.record(written, "local_login set failed");
+    }
+    for (label, val) in [
+        ("lan_v4", args.lan_v4.as_deref()),
+        ("lan_v6", args.lan_v6.as_deref()),
+        ("tailscale_v4", args.tailscale_v4.as_deref()),
+        ("tailscale_v6", args.tailscale_v6.as_deref()),
+    ] {
+        if let Some(v) = non_blank(val) {
+            match db::open_default()
+                .and_then(|c| db::host_addressing::upsert_host_addressing(&c, label, v, "manual"))
+            {
+                Ok(()) => {
+                    applied.addressing_set.push(format!("{label}={v}"));
+                    log.notes.push(format!("{label} override = {v}"));
+                }
+                Err(e) => log.errors.push(format!("{label} set failed: {e}")),
+            }
+        }
+    }
+    applied
+}
+
+async fn apply_hostname(name: &str, log: &mut UpdateLog) -> Option<String> {
+    if let Err(e) = set_os_hostname(name).await {
+        log.errors.push(format!("hostname set failed: {e}"));
+        return None;
+    }
+    if let Ok(conn) = db::open_default()
+        && let Err(e) = db::settings::set(&conn, "host.display_name", name)
+    {
+        log.errors
+            .push(format!("write host.display_name setting: {e}"));
+    }
+    log.notes.push(format!("hostname set to {name}"));
+    Some(name.to_owned())
+}
+
+fn apply_daemon_signal(args: &SystemUpdateArgs, app_dir: &std::path::Path, log: &mut UpdateLog) {
+    let Some(action) = args.daemon.as_deref() else {
+        return;
+    };
+    let state = utils::state::state_path_in(app_dir);
+    let result = match action {
+        "stop" => crate::daemon::stop(&state).map(|pid| format!("daemon stop sent (pid {pid})")),
+        "park" => crate::daemon::park(&state).map(|pid| format!("daemon parked (pid {pid})")),
+        "reclaim" => {
+            crate::daemon::reclaim(&state).map(|pid| format!("daemon reclaim sent (pid {pid})"))
+        }
+        other => Err(anyhow::anyhow!(
+            "daemon action '{other}' not one of: stop|park|reclaim"
+        )),
+    };
+    log.record(result, "daemon action failed");
+}
+
+fn refresh_host_addressing(args: &SystemUpdateArgs, ctx: &contract::ToolCtx, log: &mut UpdateLog) {
+    if !args.has_host_action(HostAction::RefreshHost) {
+        return;
+    }
+    match db::open_default() {
+        Ok(conn) => {
+            if let Ok(hook) = ctx.service::<Arc<dyn system::host::HostRefreshHook + Send + Sync>>()
+                && let Err(e) = hook.refresh(&conn)
+            {
+                log.errors.push(format!("host refresh hook failed: {e}"));
+            }
+            log.notes
+                .push("host addressing channels re-detected".to_owned());
+        }
+        Err(e) => log.errors.push(format!("host refresh db open failed: {e}")),
+    }
+}
+
+async fn apply_os_packages(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Option<String> {
+    if !args.has_host_action(HostAction::OsPackages) {
+        return None;
+    }
+    match run_os_package_update().await {
+        Ok(out) => {
+            log.notes.push(format!("os packages: {out}"));
+            Some(out)
+        }
+        Err(e) => {
+            log.errors.push(format!("os packages failed: {e}"));
+            None
+        }
+    }
+}
+
+fn effective_channel() -> Channel {
+    let stored = read_channel_marker().unwrap_or(Channel::Stable);
+    let implied = Channel::from_version(utils::build_info::version());
+    if stored == Channel::Beta || implied == Channel::Beta {
+        Channel::Beta
+    } else {
+        Channel::Stable
+    }
+}
+
+fn can_delegate(token: &str) -> bool {
+    token.is_empty() && system::update::source_is_github()
+}
+
+async fn apply_binary_update(
+    args: &SystemUpdateArgs,
+    ch_marker: Channel,
+    token: &str,
+    ctx: &contract::ToolCtx,
+    log: &mut UpdateLog,
+) -> Option<String> {
+    if args.version.is_none()
+        && let Some(src) = read_dev_source_in(&ctx.config.app_dir)
+    {
+        return apply_from_dev_source(&src, log).await;
+    }
+    if let Some(ver) = non_blank(args.version.as_deref()) {
+        return apply_one_shot_version(ver, ch_marker, token, ctx, log).await;
+    }
+    apply_channel_latest(ch_marker, token, ctx, log).await
+}
+
+async fn apply_from_dev_source(src: &str, log: &mut UpdateLog) -> Option<String> {
+    match check_for_update_dev(src).await {
+        Ok(Some(v)) => match apply_update_dev(src).await {
+            Ok(()) => {
+                log.notes.push(format!("applied dev-source v{v}"));
+                Some(v)
+            }
+            Err(e) => {
+                log.errors.push(format!("dev-source apply failed: {e}"));
+                None
+            }
+        },
+        Ok(None) => {
+            log.notes.push("dev-source: already up to date".into());
+            None
+        }
+        Err(e) => {
+            log.errors.push(format!("dev-source check failed: {e}"));
+            None
+        }
+    }
+}
+
+async fn apply_one_shot_version(
+    ver: &str,
+    ch_marker: Channel,
+    token: &str,
+    ctx: &contract::ToolCtx,
+    log: &mut UpdateLog,
+) -> Option<String> {
+    let normalised = normalise_version(ver);
+    match apply_specific_version(&ch_marker, &normalised, token).await {
+        Ok(v) => {
+            log.notes.push(format!("applied v{v}"));
+            Some(v)
+        }
+        Err(e) if can_delegate(token) => {
+            let failed = format!("apply {normalised} failed ({e})");
+            delegate_after_failure(Some(&normalised), ch_marker, ctx, &failed, log).await
+        }
+        Err(e) => {
+            log.errors.push(format!("apply {normalised} failed: {e}"));
+            None
+        }
+    }
+}
+
+async fn apply_channel_latest(
+    ch_marker: Channel,
+    token: &str,
+    ctx: &contract::ToolCtx,
+    log: &mut UpdateLog,
+) -> Option<String> {
+    match check_for_update(ch_marker, token).await {
+        Ok(Some(info)) => match apply_update(&info, token).await {
+            Ok(()) => {
+                log.notes.push(format!("applied v{}", info.version));
+                Some(info.version)
+            }
+            Err(e) if can_delegate(token) => {
+                let failed = format!("apply failed ({e})");
+                delegate_after_failure(None, ch_marker, ctx, &failed, log).await
+            }
+            Err(e) => {
+                log.errors.push(format!("apply failed: {e}"));
+                None
+            }
+        },
+        Ok(None) => {
+            log.notes
+                .push(format!("already up to date on {}", ch_marker.as_marker()));
+            None
+        }
+        Err(e) if can_delegate(token) => {
+            match delegate_fetch_and_apply(None, &ch_marker, ctx).await {
+                Ok(Some(v)) => {
+                    log.notes
+                        .push(format!("applied v{v} (via delegate-on-miss)"));
+                    Some(v)
+                }
+                Ok(None) => {
+                    log.notes
+                        .push("delegate-on-miss: already up to date".into());
+                    None
+                }
+                Err(de) => {
+                    log.errors
+                        .push(format!("check failed ({e}); delegate failed: {de}"));
+                    None
+                }
+            }
+        }
+        Err(e) => {
+            log.errors.push(format!("check failed: {e}"));
+            None
+        }
+    }
+}
+
+async fn delegate_after_failure(
+    version: Option<&str>,
+    ch_marker: Channel,
+    ctx: &contract::ToolCtx,
+    failed: &str,
+    log: &mut UpdateLog,
+) -> Option<String> {
+    match delegate_fetch_and_apply(version, &ch_marker, ctx).await {
+        Ok(Some(v)) => {
+            log.notes
+                .push(format!("applied v{v} (via delegate after direct fail)"));
+            Some(v)
+        }
+        Ok(None) => {
+            log.notes.push(format!("{failed}; delegate: up to date"));
+            None
+        }
+        Err(de) => {
+            log.errors.push(format!("{failed}; delegate failed: {de}"));
+            None
+        }
+    }
+}
+
+struct VersionListing {
+    page: Vec<system::update::VersionEntry>,
+    total: usize,
+    page_index: usize,
+    per_page: usize,
+    latest: Option<String>,
+    update_available: Option<bool>,
+}
+
+async fn list_version_page(
+    args: &SystemUpdateArgs,
+    ch_marker: Channel,
+    token: &str,
+    log: &mut UpdateLog,
+) -> VersionListing {
+    let per_page = args
+        .versions_per_page
+        .unwrap_or(DEFAULT_VERSIONS_PER_PAGE)
+        .clamp(1, MAX_VERSIONS_PER_PAGE);
+    let page_index = args.versions_page.unwrap_or(0);
+    let full_versions = if args.view == Some(UpdateView::Channels) {
+        Vec::new()
+    } else {
+        list_versions(ch_marker, token).await.unwrap_or_else(|e| {
+            log.errors.push(format!("list versions failed: {e}"));
+            Vec::new()
+        })
+    };
+    let latest = full_versions.first().map(|v| v.tag.clone());
+    let update_available = latest
+        .as_deref()
+        .map(|l| system::update_state::is_update_available(utils::build_info::version(), l));
+    VersionListing {
+        page: page_slice(&full_versions, page_index, per_page),
+        total: full_versions.len(),
+        page_index,
+        per_page,
+        latest,
+        update_available,
+    }
+}
+
+fn current_hostname() -> Option<String> {
+    db::open_default()
+        .ok()
+        .and_then(|c| db::settings::get(&c, "host.display_name").ok().flatten())
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| Some(system::host::os_hostname()))
+}
+
+fn current_fqdn() -> Option<String> {
+    db::open_default()
+        .ok()
+        .and_then(|c| db::settings::get(&c, "host.fqdn").ok().flatten())
+        .filter(|v| !v.trim().is_empty())
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
@@ -1525,11 +1575,6 @@ async fn run_os_package_update() -> Result<String> {
             tail = run(cmd, args)?;
         }
         if mgr.stages_only() {
-            // The image is immutable: `upgrade` writes a NEW deployment that
-            // only becomes live on reboot. Saying "updated" here would claim
-            // currency the running system does not have — and rebooting is an
-            // explicit operator act, never implied by `--os-packages`
-            // ([[orca-must-never-bring-down-host]]).
             tail = format!(
                 "{tail}\n\n[staged] {} wrote a new deployment. The running system is UNCHANGED \
                  until it is rebooted; orca does not reboot a host to finish an OS update.",
@@ -2023,9 +2068,7 @@ mod tests {
         let args: SystemUpdateArgs = serde_json::from_str("{}").unwrap();
         assert!(args.channel.is_none());
         assert!(args.version.is_none());
-        assert!(!args.clear_dev_source);
-        assert!(!args.os_packages);
-        assert!(!args.refresh_host);
+        assert!(args.host_actions.is_empty());
         assert!(args.action.is_none());
     }
 
@@ -2322,11 +2365,11 @@ mod tests {
     #[test]
     fn update_args_parses_versions_pagination_and_list_channels() {
         let args: SystemUpdateArgs =
-            serde_json::from_str(r#"{"versionsPage":2,"versionsPerPage":5,"listChannels":true}"#)
+            serde_json::from_str(r#"{"versionsPage":2,"versionsPerPage":5,"view":"channels"}"#)
                 .unwrap();
         assert_eq!(args.versions_page, Some(2));
         assert_eq!(args.versions_per_page, Some(5));
-        assert!(args.list_channels);
+        assert_eq!(args.view, Some(UpdateView::Channels));
     }
 
     #[test]
@@ -2346,16 +2389,21 @@ mod tests {
     #[test]
     fn update_args_parses_channel_version_devsource_daemon() {
         let args: SystemUpdateArgs = serde_json::from_str(
-            r#"{"channel":"beta","version":"0.0.9","devSource":"http://x/","clearDevSource":true,"daemon":"park","osPackages":true,"refreshHost":true}"#,
+            r#"{"channel":"beta","version":"0.0.9","devSource":"http://x/","hostActions":["clear_dev_source","os_packages","refresh_host"],"daemon":"park"}"#,
         )
         .unwrap();
         assert_eq!(args.channel.as_deref(), Some("beta"));
         assert_eq!(args.version.as_deref(), Some("0.0.9"));
         assert_eq!(args.dev_source.as_deref(), Some("http://x/"));
-        assert!(args.clear_dev_source);
         assert_eq!(args.daemon.as_deref(), Some("park"));
-        assert!(args.os_packages);
-        assert!(args.refresh_host);
+        assert_eq!(
+            args.host_actions,
+            [
+                HostAction::ClearDevSource,
+                HostAction::OsPackages,
+                HostAction::RefreshHost
+            ]
+        );
     }
 
     #[test]
@@ -2677,7 +2725,7 @@ mod tests {
         let args = SystemUpdateArgs {
             version: Some("0.0.1".to_owned()),
             self_only: true,
-            list_channels: true,
+            view: Some(UpdateView::Channels),
             ..Default::default()
         };
         let mut ctx = serve_ctx();
@@ -2707,7 +2755,7 @@ mod tests {
         std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
         let args = SystemUpdateArgs {
             id: Some(id.parse().unwrap()),
-            list_channels: true,
+            view: Some(UpdateView::Channels),
             ..Default::default()
         };
         let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
@@ -2734,7 +2782,7 @@ mod tests {
         let ctx = unreachable_dev_source_ctx();
         let args = SystemUpdateArgs {
             self_only: true,
-            list_channels: true,
+            view: Some(UpdateView::Channels),
             ..Default::default()
         };
         let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
@@ -2964,10 +3012,10 @@ mod tests {
     #[test]
     fn snake_case_args_from_an_older_caller_still_bind() {
         let a: SystemUpdateArgs = serde_json::from_str(
-            r#"{"os_packages":true,"versions_page":2,"lan_v4":"10.0.0.5","dev_source":"http://x/"}"#,
+            r#"{"host_actions":["os_packages"],"versions_page":2,"lan_v4":"10.0.0.5","dev_source":"http://x/"}"#,
         )
         .unwrap();
-        assert!(a.os_packages);
+        assert_eq!(a.host_actions, [HostAction::OsPackages]);
         assert_eq!(a.versions_page, Some(2));
         assert_eq!(a.lan_v4.as_deref(), Some("10.0.0.5"));
         assert_eq!(a.dev_source.as_deref(), Some("http://x/"));
@@ -3054,7 +3102,7 @@ mod tests {
             ),
             (
                 SystemUpdateArgs {
-                    refresh_host: true,
+                    host_actions: vec![HostAction::RefreshHost],
                     ..Default::default()
                 },
                 Some("refresh_host"),
@@ -3073,9 +3121,8 @@ mod tests {
         // The fleet-valid args do not mark a call as this-system.
         let args = SystemUpdateArgs {
             execute: true,
-            prerelease: true,
-            include_edge: true,
-            os_packages: true,
+            fleet_options: vec![FleetOption::Prerelease],
+            host_actions: vec![HostAction::OsPackages],
             ..Default::default()
         };
         assert_eq!(fleet_incompatible_arg(&args), None);

@@ -330,9 +330,11 @@ async fn lmstudio_chat_returns_non_empty_response() {
     let (sink, buf) = buffer_sink();
 
     let chat_fut = backend.chat(
-        &messages,
-        &[],
-        "You are a test assistant. Be very brief.",
+        ::model::Prompt {
+            messages: &messages,
+            tools: &[],
+            system: "You are a test assistant. Be very brief.",
+        },
         cancel,
         &sink,
     );
@@ -388,7 +390,15 @@ async fn lmstudio_chat_streams_to_sink() {
     let cancel = CancellationToken::new();
     let (sink, buf) = buffer_sink();
 
-    let chat_fut = backend.chat(&messages, &[], "", cancel, &sink);
+    let chat_fut = backend.chat(
+        ::model::Prompt {
+            messages: &messages,
+            tools: &[],
+            system: "",
+        },
+        cancel,
+        &sink,
+    );
     match tokio::time::timeout(CHAT_TIMEOUT, chat_fut).await {
         Err(_) => {
             eprintln!("SKIP: chat exceeded {CHAT_TIMEOUT:?} — model probably wedged");
@@ -419,7 +429,17 @@ async fn lmstudio_empty_response_errors() {
     let cancel = CancellationToken::new();
     let (sink, _) = buffer_sink();
 
-    let result = backend.chat(&messages, &[], "", cancel, &sink).await;
+    let result = backend
+        .chat(
+            ::model::Prompt {
+                messages: &messages,
+                tools: &[],
+                system: "",
+            },
+            cancel,
+            &sink,
+        )
+        .await;
     assert!(result.is_err(), "unreachable backend should return error");
 }
 
@@ -449,7 +469,17 @@ async fn lmstudio_cancellation_returns_partial_response() {
         cancel_clone.cancel();
     });
 
-    let result = backend.chat(&messages, &[], "", cancel, &sink).await;
+    let result = backend
+        .chat(
+            ::model::Prompt {
+                messages: &messages,
+                tools: &[],
+                system: "",
+            },
+            cancel,
+            &sink,
+        )
+        .await;
 
     // Cancellation should not produce an error — it's a graceful stop.
     match result {
@@ -500,9 +530,11 @@ async fn lmstudio_tool_call_round_trip() {
 
     let resp = match backend
         .chat(
-            &messages,
-            &tools,
-            "Use the get_weather tool when asked about weather.",
+            ::model::Prompt {
+                messages: &messages,
+                tools: &tools,
+                system: "Use the get_weather tool when asked about weather.",
+            },
             cancel,
             &sink,
         )
@@ -567,9 +599,11 @@ async fn lmstudio_multi_turn_conversation() {
     let (sink, _) = buffer_sink();
 
     let chat_fut = backend.chat(
-        &messages,
-        &[],
-        "You are a helpful assistant with perfect memory.",
+        ::model::Prompt {
+            messages: &messages,
+            tools: &[],
+            system: "You are a helpful assistant with perfect memory.",
+        },
         cancel,
         &sink,
     );
@@ -595,6 +629,35 @@ async fn lmstudio_multi_turn_conversation() {
 }
 
 // ── Model switching simulation ────────────────────────────────────────────────
+
+enum ChatOutcome {
+    Reply(String),
+    Skip(String),
+    Failed(String),
+}
+
+async fn chat_once(url: &str, model: &str, prompt: &str, cancel: CancellationToken) -> ChatOutcome {
+    let messages = vec![Message::user(prompt)];
+    let (sink, _) = buffer_sink();
+    let backend = LMStudioBackend::new(url, model);
+    let fut = backend.chat(
+        ::model::Prompt {
+            messages: &messages,
+            tools: &[],
+            system: "",
+        },
+        cancel,
+        &sink,
+    );
+    match tokio::time::timeout(CHAT_TIMEOUT, fut).await {
+        Err(_) => ChatOutcome::Skip(format!("{model} chat exceeded {CHAT_TIMEOUT:?} — wedged")),
+        Ok(Err(e)) if is_model_unavailable(&e) || is_server_busy(&e) => {
+            ChatOutcome::Skip(format!("model {model} unavailable or LM Studio busy: {e}"))
+        }
+        Ok(Err(e)) => ChatOutcome::Failed(format!("{model} chat failed: {e}")),
+        Ok(Ok(r)) => ChatOutcome::Reply(r.text),
+    }
+}
 
 #[tokio::test]
 async fn switching_models_mid_session() {
@@ -622,60 +685,33 @@ async fn switching_models_mid_session() {
 
     eprintln!("Testing model switch: {} → {}", models[0], models[1]);
 
-    let messages = vec![Message::user("Say: model A")];
     let cancel = CancellationToken::new();
-    let (sink1, _) = buffer_sink();
-    let backend_a = LMStudioBackend::new(&url, &models[0]);
-    let fut_a = backend_a.chat(&messages, &[], "", cancel.clone(), &sink1);
-    let resp_a = match tokio::time::timeout(CHAT_TIMEOUT, fut_a).await {
-        Err(_) => {
-            eprintln!("SKIP: model A chat exceeded {CHAT_TIMEOUT:?} — wedged");
-            return;
+    let mut texts = Vec::new();
+    for (model, prompt) in [(&models[0], "Say: model A"), (&models[1], "Say: model B")] {
+        match chat_once(&url, model, prompt, cancel.clone()).await {
+            ChatOutcome::Reply(text) => texts.push(text),
+            ChatOutcome::Skip(why) => {
+                eprintln!("SKIP: {why}");
+                return;
+            }
+            ChatOutcome::Failed(why) => panic!("{why}"),
         }
-        Ok(Err(e)) if is_model_unavailable(&e) || is_server_busy(&e) => {
-            eprintln!(
-                "SKIP: model {} unavailable or LM Studio busy: {e}",
-                models[0]
-            );
-            return;
-        }
-        Ok(Err(e)) => panic!("model A chat failed: {e}"),
-        Ok(Ok(r)) => r,
-    };
+    }
+    let [text_a, text_b] = [&texts[0], &texts[1]];
 
-    let messages2 = vec![Message::user("Say: model B")];
-    let (sink2, _) = buffer_sink();
-    let backend_b = LMStudioBackend::new(&url, &models[1]);
-    let fut_b = backend_b.chat(&messages2, &[], "", cancel, &sink2);
-    let resp_b = match tokio::time::timeout(CHAT_TIMEOUT, fut_b).await {
-        Err(_) => {
-            eprintln!("SKIP: model B chat exceeded {CHAT_TIMEOUT:?} — wedged");
-            return;
-        }
-        Ok(Err(e)) if is_model_unavailable(&e) || is_server_busy(&e) => {
-            eprintln!(
-                "SKIP: model {} unavailable or LM Studio busy: {e}",
-                models[1]
-            );
-            return;
-        }
-        Ok(Err(e)) => panic!("model B chat failed: {e}"),
-        Ok(Ok(r)) => r,
-    };
-
-    if resp_a.text.is_empty() || resp_b.text.is_empty() {
+    if text_a.is_empty() || text_b.is_empty() {
         eprintln!("SKIP: one or both models returned empty text (likely reasoning models)");
         return;
     }
     eprintln!(
         "Model A ({}) response: {:?}",
         models[0],
-        preview(&resp_a.text, 80)
+        preview(text_a, 80)
     );
     eprintln!(
         "Model B ({}) response: {:?}",
         models[1],
-        preview(&resp_b.text, 80)
+        preview(text_b, 80)
     );
 }
 
@@ -710,7 +746,15 @@ async fn reasoning_model_fallback_to_reasoning_content() {
     let cancel = CancellationToken::new();
     let (sink, _) = buffer_sink();
 
-    let chat_fut = backend.chat(&messages, &[], "", cancel, &sink);
+    let chat_fut = backend.chat(
+        ::model::Prompt {
+            messages: &messages,
+            tools: &[],
+            system: "",
+        },
+        cancel,
+        &sink,
+    );
     let resp = match tokio::time::timeout(CHAT_TIMEOUT, chat_fut).await {
         Err(_) => {
             eprintln!("SKIP: reasoning model chat exceeded {CHAT_TIMEOUT:?} — wedged");

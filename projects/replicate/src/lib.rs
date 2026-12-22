@@ -1,11 +1,7 @@
-#![expect(
-    clippy::disallowed_types,
-    reason = "replicated tables export and merge arbitrary SQL rows as JSON"
-)]
+use utils::json::ReplicaJson;
+pub type ExportFn = fn(&::rusqlite::Connection) -> ::anyhow::Result<ReplicaJson>;
 
-pub type ExportFn = fn(&::rusqlite::Connection) -> ::anyhow::Result<::serde_json::Value>;
-
-pub type MergeFn = fn(&::rusqlite::Connection, ::serde_json::Value) -> ::anyhow::Result<usize>;
+pub type MergeFn = fn(&::rusqlite::Connection, ReplicaJson) -> ::anyhow::Result<usize>;
 
 pub type PeerDeleteFn = fn(&::rusqlite::Connection, &str) -> bool;
 

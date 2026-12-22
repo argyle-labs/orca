@@ -676,6 +676,7 @@ async fn service_instance_endpoint_delete(
 mod tests {
     use super::*;
     use crate::service_instance::EndpointRow;
+    use utils::json::JsonRpcValue;
 
     fn instance(name: &str, host: &str, enabled: bool) -> EndpointRow {
         EndpointRow {
@@ -720,28 +721,24 @@ mod tests {
         ctx_at(&std::env::temp_dir())
     }
 
-    /// Stands in for the mesh: records each forwarded call and answers as the
-    /// origin would, or fails at once as an unreachable origin does.
-    #[allow(clippy::disallowed_types)]
     #[derive(Default)]
     struct FakeOrigin {
         unreachable: bool,
         down: Option<&'static str>,
         fails_real_delete: std::sync::Mutex<Option<&'static str>>,
         gone: std::sync::Mutex<HashSet<String>>,
-        calls: std::sync::Mutex<Vec<(String, String, serde_json::Value)>>,
+        calls: std::sync::Mutex<Vec<(String, String, JsonRpcValue)>>,
     }
 
-    #[allow(clippy::disallowed_types)]
     #[async_trait::async_trait]
     impl contract::RemoteExec for FakeOrigin {
         async fn exec(
             &self,
             peer: &str,
             tool: &str,
-            args: serde_json::Value,
+            args: JsonRpcValue,
             _origin: contract::RemoteCallOrigin,
-        ) -> Result<serde_json::Value> {
+        ) -> Result<JsonRpcValue> {
             if self.unreachable || self.down == Some(peer) {
                 bail!("no route to {peer}");
             }

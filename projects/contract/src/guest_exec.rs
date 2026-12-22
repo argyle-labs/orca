@@ -41,12 +41,9 @@
 //! for an external subprocess plugin, via the [`register_from_def`] JSON proxy the
 //! plugin-loader installs for `domain = "guest_exec"`.
 
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
+use crate::op_wire::{decode_args, encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -345,9 +342,9 @@ pub struct WriteFileArgs {
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -364,35 +361,23 @@ pub const WRITE_FILE_OP: &str = "write_file";
 pub async fn dispatch_op(
     provider: &dyn GuestExec,
     op: &str,
-    args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
-    fn dec<T: serde::de::DeserializeOwned>(
-        op: &str,
-        args: serde_json::Value,
-    ) -> std::result::Result<T, serde_json::Value> {
-        serde_json::from_value(args).map_err(|e| err(format!("decode {op} args: {e}")))
-    }
+    args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
         EXEC_OP => {
-            let a: ExecArgs = dec(op, args)?;
-            let out = provider
-                .exec(a.guest, a.request)
-                .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            let a: ExecArgs = decode_args(op, args)?;
+            let out = provider.exec(a.guest, a.request).await.map_err(op_failed)?;
+            encode_reply(&out)
         }
         WRITE_FILE_OP => {
-            let a: WriteFileArgs = dec(op, args)?;
+            let a: WriteFileArgs = decode_args(op, args)?;
             provider
                 .write_file(a.guest, a.request)
                 .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            Ok(serde_json::Value::Null)
+                .map_err(op_failed)?;
+            Ok(JsonRpcValue::Null)
         }
-        other => Err(err(format!("unknown guest_exec op: {other}"))),
+        other => Err(op_error(format!("unknown guest_exec op: {other}"))),
     }
 }
 
@@ -423,7 +408,7 @@ impl GuestExecProxy {
     fn call<T: for<'de> Deserialize<'de>>(
         &self,
         op: &'static str,
-        args: serde_json::Value,
+        args: JsonRpcValue,
     ) -> BoxFuture<'_, Result<T>> {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
@@ -597,7 +582,7 @@ mod tests {
         )
         .await
         .expect("write_file dispatches");
-        assert_eq!(w, serde_json::Value::Null);
+        assert_eq!(w, JsonRpcValue::Null);
 
         assert!(
             dispatch_op(&g, "teleport", serde_json::json!({}))

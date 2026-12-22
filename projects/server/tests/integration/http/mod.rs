@@ -1,7 +1,6 @@
-#![allow(clippy::disallowed_types)]
-
 use axum::Router;
 use axum::http::StatusCode;
+use utils::json::JsonRpcValue;
 
 use crate::common::{RawRequest, oneshot_with_headers};
 
@@ -10,13 +9,13 @@ pub(crate) async fn oneshot_json(
     method: &str,
     path: &str,
     bearer: Option<&str>,
-    body: Option<serde_json::Value>,
-) -> anyhow::Result<(StatusCode, serde_json::Value)> {
+    body: Option<JsonRpcValue>,
+) -> anyhow::Result<(StatusCode, JsonRpcValue)> {
     let (status, bytes) = oneshot_raw(router, method, path, bearer, body).await?;
     let json = if bytes.is_empty() {
-        serde_json::Value::Null
+        JsonRpcValue::Null
     } else {
-        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+        serde_json::from_slice(&bytes).unwrap_or(JsonRpcValue::Null)
     };
     Ok((status, json))
 }
@@ -26,7 +25,7 @@ pub(crate) async fn oneshot_raw(
     method: &str,
     path: &str,
     bearer: Option<&str>,
-    body: Option<serde_json::Value>,
+    body: Option<JsonRpcValue>,
 ) -> anyhow::Result<(StatusCode, Vec<u8>)> {
     oneshot_with_headers(
         router,

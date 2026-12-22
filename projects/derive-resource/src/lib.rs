@@ -502,7 +502,7 @@ impl<'a> ReplicationAttr<'a> {
         quote! {
             fn __replicate_export(
                 conn: &#crate_path::rusqlite::Connection,
-            ) -> #crate_path::anyhow::Result<#crate_path::serde_json::Value> {
+            ) -> #crate_path::anyhow::Result<#crate_path::json::ReplicaJson> {
                 let mut stmt = conn.prepare(#select_sql)?;
                 let rows = stmt.query_map([], |row| {
                     ::std::result::Result::Ok(#ty {
@@ -532,7 +532,7 @@ impl<'a> ReplicationAttr<'a> {
         Ok(quote! {
             fn __replicate_merge(
                 conn: &#crate_path::rusqlite::Connection,
-                rows: #crate_path::serde_json::Value,
+                rows: #crate_path::json::ReplicaJson,
             ) -> #crate_path::anyhow::Result<usize> {
                 use #crate_path::rusqlite::OptionalExtension;
                 let rows: ::std::vec::Vec<#ty> = #crate_path::serde_json::from_value(rows)?;
@@ -590,7 +590,6 @@ fn expand_replicated(input: &DeriveInput) -> syn::Result<TokenStream2> {
         .collect();
     Ok(quote! {
         const _: () = {
-            #[allow(clippy::disallowed_types)]
             impl #ty {
                 #export_fn
 

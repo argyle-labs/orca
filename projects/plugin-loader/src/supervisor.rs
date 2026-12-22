@@ -31,13 +31,13 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+use utils::json::JsonRpcValue;
 
 use anyhow::{Context, Result, anyhow, bail};
 use plugin_proto::{
     ApiSurfaceRef, Frame, HEARTBEAT_MSG, PROTOCOL_VERSION, ProtoError, ToolDef, check_protocol,
     read_frame, write_frame,
 };
-use serde_json::Value;
 
 use crate::capability::{self, CAPABILITIES};
 
@@ -111,9 +111,9 @@ pub struct Handshake {
     pub software: String,
     pub semver: String,
     pub manifest: Vec<ToolDef>,
-    pub backends: Vec<Value>,
+    pub backends: Vec<JsonRpcValue>,
     /// Declared SQL schema, verbatim (applied by the caller that owns the db).
-    pub schema: Value,
+    pub schema: JsonRpcValue,
     pub api_surfaces: Vec<ApiSurfaceRef>,
 }
 
@@ -202,9 +202,9 @@ pub fn invoke_on<S: Read + Write>(
     stream: &mut S,
     id: u64,
     tool: &str,
-    args: Value,
+    args: JsonRpcValue,
     caller: CapCaller<'_>,
-) -> Result<Value> {
+) -> Result<JsonRpcValue> {
     let inv = caller.inv;
     write_frame(
         stream,
@@ -274,16 +274,16 @@ pub fn invoke_on<S: Read + Write>(
 
 fn tool_result(
     ok: bool,
-    value: Value,
+    value: JsonRpcValue,
     error: Option<String>,
     error_kind: Option<String>,
-) -> Result<Value> {
+) -> Result<JsonRpcValue> {
     if ok {
         return Ok(value);
     }
     Err(ToolFailed {
         message: error.unwrap_or_else(|| "unknown error".into()),
-        kind: error_kind.and_then(|k| serde_json::from_value(Value::String(k)).ok()),
+        kind: error_kind.and_then(|k| serde_json::from_value(JsonRpcValue::String(k)).ok()),
         error: serde_json::from_value(value).ok(),
     }
     .into())
@@ -305,7 +305,7 @@ fn relay_streaming_cap<S: Read + Write>(
     stream: &mut S,
     cap_id: u64,
     cap: &str,
-    args: Value,
+    args: JsonRpcValue,
     principal: &str,
 ) -> Result<()> {
     let mut sink_err: Option<anyhow::Error> = None;
@@ -348,7 +348,7 @@ fn relay_streaming_cap<S: Read + Write>(
     write_frame(stream, &end).with_context(|| format!("ending streaming capability '{cap}'"))
 }
 
-fn run_cap(cap: &str, args: Value, caller: CapCaller<'_>) -> Result<Value> {
+fn run_cap(cap: &str, args: JsonRpcValue, caller: CapCaller<'_>) -> Result<JsonRpcValue> {
     let CapCaller { principal, inv } = caller;
     if cap == capability::API_CALL {
         capability::handle_api_call(args, principal, inv)
@@ -361,7 +361,7 @@ fn run_cap(cap: &str, args: Value, caller: CapCaller<'_>) -> Result<Value> {
     }
 }
 
-fn cap_reply(cap_id: u64, result: Result<Value>) -> Result<Frame> {
+fn cap_reply(cap_id: u64, result: Result<JsonRpcValue>) -> Result<Frame> {
     let e = match result {
         Ok(value) => {
             return Ok(Frame::CapResult {
@@ -385,7 +385,7 @@ fn cap_reply(cap_id: u64, result: Result<Value>) -> Result<Frame> {
         Err(e) => Frame::CapResult {
             id: cap_id,
             ok: false,
-            value: Value::Null,
+            value: JsonRpcValue::Null,
             error: Some(e.to_string()),
             error_kind: e
                 .downcast_ref::<capability::HttpCapError>()
@@ -473,8 +473,8 @@ pub struct PluginProcess {
     pub software: String,
     pub semver: String,
     pub manifest: Vec<ToolDef>,
-    pub backends: Vec<Value>,
-    pub schema: Value,
+    pub backends: Vec<JsonRpcValue>,
+    pub schema: JsonRpcValue,
     pub api_surfaces: Vec<ApiSurfaceRef>,
     exe: PathBuf,
     session: Mutex<Session>,
@@ -613,9 +613,9 @@ impl PluginProcess {
     pub fn invoke(
         &self,
         tool: &str,
-        args: Value,
+        args: JsonRpcValue,
         inv: Option<&spec::surfaces::Invocation>,
-    ) -> Result<Value> {
+    ) -> Result<JsonRpcValue> {
         let mut session = self.lock_session()?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let SessionState::Stale(stale) = session.state {
@@ -1115,7 +1115,7 @@ mod tests {
             version: "0.1.0".into(),
             manifest: vec![],
             backends: vec![],
-            schema: Value::Null,
+            schema: JsonRpcValue::Null,
             api_surfaces: Vec::new(),
             inventory_count: 0,
         }
@@ -1328,7 +1328,7 @@ mod tests {
                     version: "0.1.0".into(),
                     manifest: vec![],
                     backends: vec![],
-                    schema: Value::Null,
+                    schema: JsonRpcValue::Null,
                     api_surfaces: Vec::new(),
                     inventory_count: 0,
                 },
@@ -1432,7 +1432,7 @@ mod tests {
             &mut orca_end,
             2,
             "missing",
-            Value::Null,
+            JsonRpcValue::Null,
             CapCaller {
                 principal: "fake",
                 inv: None,
@@ -1470,7 +1470,7 @@ mod tests {
                     &Frame::Log {
                         level: level.into(),
                         msg: format!("hello from {level}"),
-                        fields: Value::Null,
+                        fields: JsonRpcValue::Null,
                     },
                 )
                 .unwrap();
@@ -1482,7 +1482,7 @@ mod tests {
                 &Frame::Cap {
                     id: 99,
                     cap: "does.not.exist".into(),
-                    args: Value::Null,
+                    args: JsonRpcValue::Null,
                     invoke: None,
                 },
             )
@@ -1512,7 +1512,7 @@ mod tests {
             &mut orca_end,
             42,
             "work",
-            Value::Null,
+            JsonRpcValue::Null,
             CapCaller {
                 principal: "p",
                 inv: None,
@@ -1534,7 +1534,7 @@ mod tests {
                 &Frame::Cap {
                     id: 0,
                     cap: "db.op".into(),
-                    args: Value::Null,
+                    args: JsonRpcValue::Null,
                     invoke: Some(41),
                 },
             )
@@ -1545,7 +1545,7 @@ mod tests {
             &mut orca_end,
             42,
             "work",
-            Value::Null,
+            JsonRpcValue::Null,
             CapCaller {
                 principal: "p",
                 inv: None,
@@ -1589,7 +1589,7 @@ mod tests {
             &mut orca_end,
             1,
             "who",
-            Value::Null,
+            JsonRpcValue::Null,
             CapCaller {
                 principal: "p",
                 inv: Some(&alice),
@@ -1613,7 +1613,10 @@ mod tests {
         spec::surfaces::Invocation::from_ctx(&ctx).unwrap()
     }
 
-    fn api_call_reply(inv: Option<&spec::surfaces::Invocation>, call: Value) -> (bool, String) {
+    fn api_call_reply(
+        inv: Option<&spec::surfaces::Invocation>,
+        call: JsonRpcValue,
+    ) -> (bool, String) {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
@@ -1638,7 +1641,7 @@ mod tests {
                 &Frame::Result {
                     id,
                     ok: true,
-                    value: Value::Null,
+                    value: JsonRpcValue::Null,
                     error: None,
                     error_kind: None,
                 },
@@ -1650,7 +1653,7 @@ mod tests {
             &mut orca_end,
             1,
             "apip.tool",
-            Value::Null,
+            JsonRpcValue::Null,
             CapCaller {
                 principal: "apip",
                 inv,
@@ -1736,7 +1739,7 @@ mod tests {
                 &Frame::Result {
                     id: inv_id,
                     ok: false,
-                    value: Value::Null,
+                    value: JsonRpcValue::Null,
                     error: Some("boom".into()),
                     error_kind: None,
                 },
@@ -1748,7 +1751,7 @@ mod tests {
             &mut orca_end,
             1,
             "streamy",
-            Value::Null,
+            JsonRpcValue::Null,
             CapCaller {
                 principal: "p",
                 inv: None,
@@ -1788,7 +1791,7 @@ mod tests {
             &mut orca_end,
             3,
             "work",
-            Value::Null,
+            JsonRpcValue::Null,
             CapCaller {
                 principal: "p",
                 inv: None,
@@ -1818,7 +1821,7 @@ mod tests {
             &mut orca_end,
             5,
             "work",
-            Value::Null,
+            JsonRpcValue::Null,
             CapCaller {
                 principal: "p",
                 inv: None,

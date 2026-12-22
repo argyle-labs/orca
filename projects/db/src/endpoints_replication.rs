@@ -7,11 +7,9 @@
 //! the same generic column-list replicator (`macro_runtime::replicate_table`)
 //! the per-plugin `endpoint_resource!(… lww = …)` tables use.
 
-#![allow(clippy::disallowed_types)]
-
 use anyhow::Result;
 use rusqlite::Connection;
-use serde_json::Value;
+use utils::json::ReplicaJson;
 
 /// Column list mirrors the `endpoints` schema (see `apply_schema`) exactly.
 const COLUMNS: &[&str] = &[
@@ -27,11 +25,11 @@ const COLUMNS: &[&str] = &[
     "config",
 ];
 
-fn export(conn: &Connection) -> Result<Value> {
+fn export(conn: &Connection) -> Result<ReplicaJson> {
     ::replicate::replicate_table::export_table(conn, "endpoints", COLUMNS, "id")
 }
 
-fn merge(conn: &Connection, rows: Value) -> Result<usize> {
+fn merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
     ::replicate::replicate_table::merge_table(
         conn,
         ::replicate::replicate_table::TableShape {

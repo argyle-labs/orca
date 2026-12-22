@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_types)] // MCP JSON-RPC protocol — opaque tool args/results required
 /// MCP stdio server — exposes orca tools to Claude Code via JSON-RPC 2.0.
 ///
 /// Usage: orca mcp-serve
@@ -8,11 +7,12 @@
 // static tool defs) stay here.
 mod tools;
 use ::mcp::context7;
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use contract::ToolCtx;
 use contract::config::Config;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -244,7 +244,7 @@ pub async fn serve(config: &Config) -> Result<()> {
         if line.is_empty() {
             continue;
         }
-        let req: Value = match serde_json::from_str(&line) {
+        let req: JsonRpcValue = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(_) => continue,
         };
@@ -252,7 +252,7 @@ pub async fn serve(config: &Config) -> Result<()> {
         // `initialize` arms the catalog watcher; detect it before dispatch so
         // the stdio-only watcher stays wired without leaking that concern into
         // the shared (HTTP-reused) `handle_jsonrpc` seam.
-        if req.get("method").and_then(Value::as_str) == Some("initialize")
+        if req.get("method").and_then(JsonRpcValue::as_str) == Some("initialize")
             && req.get("id").is_some()
         {
             initialized.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -305,22 +305,22 @@ pub(crate) struct RpcContext<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct FederatedTools(HashMap<String, (String, String)>);
 
-fn str_field<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
-    v.get(key).and_then(Value::as_str)
+fn str_field<'v>(v: &'v JsonRpcValue, key: &str) -> Option<&'v str> {
+    v.get(key).and_then(JsonRpcValue::as_str)
 }
 
-fn text_result(text: &str, is_error: bool) -> Value {
+fn text_result(text: &str, is_error: bool) -> JsonRpcValue {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
 pub(crate) async fn handle_jsonrpc(
-    req: &Value,
+    req: &JsonRpcValue,
     rpc: &RpcContext<'_>,
     federated: &mut FederatedTools,
     caller: RpcCaller<'_>,
-) -> Option<Value> {
+) -> Option<JsonRpcValue> {
     let method = str_field(req, "method").unwrap_or("");
-    let params = req.get("params").cloned().unwrap_or(Value::Null);
+    let params = req.get("params").cloned().unwrap_or(JsonRpcValue::Null);
     let id = req.get("id")?.clone();
     Some(match method {
         "initialize" => initialize_reply(id, caller.in_daemon).await,
@@ -331,7 +331,7 @@ pub(crate) async fn handle_jsonrpc(
     })
 }
 
-async fn initialize_reply(id: Value, in_daemon: bool) -> Value {
+async fn initialize_reply(id: JsonRpcValue, in_daemon: bool) -> JsonRpcValue {
     let version = if in_daemon {
         utils::build_info::version().to_owned()
     } else {
@@ -353,8 +353,8 @@ async fn tools_list(
     pool: &::mcp::client::McpPool,
     federated: &mut FederatedTools,
     caller: RpcCaller<'_>,
-) -> Value {
-    let all_orca: Vec<Value> = if caller.in_daemon {
+) -> JsonRpcValue {
+    let all_orca: Vec<JsonRpcValue> = if caller.in_daemon {
         core_tool_catalog()
     } else {
         match fetch_daemon_catalog().await {
@@ -419,14 +419,14 @@ fn call_refusal(name: &str, federated: &FederatedTools, caller: RpcCaller<'_>) -
 }
 
 async fn tools_call(
-    id: Value,
-    params: &Value,
+    id: JsonRpcValue,
+    params: &JsonRpcValue,
     rpc: &RpcContext<'_>,
     federated: &FederatedTools,
     caller: RpcCaller<'_>,
-) -> Value {
+) -> JsonRpcValue {
     let name = str_field(params, "name").unwrap_or("");
-    let args = params.get("arguments").unwrap_or(&Value::Null);
+    let args = params.get("arguments").unwrap_or(&JsonRpcValue::Null);
     if let Some(detail) = call_refusal(name, federated, caller) {
         return error_reply(id, -32000, &utils::refusal::deny(name, &detail));
     }
@@ -448,9 +448,9 @@ async fn call_federated(
     pool: &::mcp::client::McpPool,
     server_name: &str,
     internal_name: &str,
-    args: &Value,
-    id: &Value,
-) -> Value {
+    args: &JsonRpcValue,
+    id: &JsonRpcValue,
+) -> JsonRpcValue {
     let client = match pool.get_or_connect(server_name).await {
         Ok(client) => client,
         Err(e) => {
@@ -472,7 +472,7 @@ async fn call_federated(
     }
 }
 
-async fn call_registered(name: &str, args: &Value, tool_ctx: &ToolCtx) -> Value {
+async fn call_registered(name: &str, args: &JsonRpcValue, tool_ctx: &ToolCtx) -> JsonRpcValue {
     let (clean_args, peer, correlation_id) = match dispatch::take_ambient(args.clone()) {
         Ok(ambient) => ambient,
         Err(e) => return text_result(&format!("Error: {e}"), true),
@@ -492,14 +492,14 @@ async fn call_registered(name: &str, args: &Value, tool_ctx: &ToolCtx) -> Value 
     }
 }
 
-async fn call_legacy(name: &str, args: &Value, config: &Config) -> Value {
+async fn call_legacy(name: &str, args: &JsonRpcValue, config: &Config) -> JsonRpcValue {
     match dispatch(name, args, config).await {
         Ok(text) => text_result(&text, false),
         Err(e) => text_result(&format!("Error: {e}"), true),
     }
 }
 
-async fn call_via_daemon(name: &str, args: &Value, config: &Config) -> Value {
+async fn call_via_daemon(name: &str, args: &JsonRpcValue, config: &Config) -> JsonRpcValue {
     match call_core_tool_via_daemon(name, args).await {
         Ok(Some(result)) => json!({
             "content": [{
@@ -576,14 +576,14 @@ fn load_plugin_tool_rows() -> Vec<db::plugin_tools::PluginToolRow> {
 /// prefers the daemon's copy of this list (via `fetch_daemon_catalog`), so a
 /// stale child projects the live daemon's surface instead of its frozen one.
 #[must_use]
-pub fn core_tool_catalog() -> Vec<Value> {
+pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
     let registry_defs = dispatch::mcp_definitions();
     let registry_names: std::collections::HashSet<String> = registry_defs
         .iter()
         .filter_map(|t| str_field(t, "name").map(str::to_owned))
         .collect();
 
-    let mut all_orca: Vec<Value> = registry_defs;
+    let mut all_orca: Vec<JsonRpcValue> = registry_defs;
     // Static tools not yet migrated to the registry.
     if let Some(arr) = tools::tool_defs().as_array() {
         for t in arr {
@@ -594,7 +594,7 @@ pub fn core_tool_catalog() -> Vec<Value> {
     }
     // Plugin-declared tools (`<plugin_id>.<tool>`) from orca.db.
     for row in load_plugin_tool_rows() {
-        let schema: Value =
+        let schema: JsonRpcValue =
             serde_json::from_str(&row.input_schema).unwrap_or_else(|_| json!({"type": "object"}));
         all_orca.push(dispatch::with_id(
             json!({
@@ -611,7 +611,7 @@ pub fn core_tool_catalog() -> Vec<Value> {
 /// GET the running daemon's live MCP catalog (`{version, tools}`). Returns
 /// `None` on any transport/auth failure so callers fall back to the compiled-in
 /// `core_tool_catalog()`. This is what keeps a stale `mcp-serve` child honest.
-async fn fetch_daemon_catalog() -> Option<(String, Vec<Value>)> {
+async fn fetch_daemon_catalog() -> Option<(String, Vec<JsonRpcValue>)> {
     let url = format!("{}/api/mcp/catalog", plugin_tool_http_base());
     let token = auth::loopback_token::get()
         .map(ToOwned::to_owned)
@@ -624,9 +624,15 @@ async fn fetch_daemon_catalog() -> Option<(String, Vec<Value>)> {
         .send()
         .await
         .ok()?;
-    let payload: Value = resp.json().ok()?;
-    let version = payload.get("version").and_then(Value::as_str)?.to_owned();
-    let tools = payload.get("tools").and_then(Value::as_array)?.clone();
+    let payload: JsonRpcValue = resp.json().ok()?;
+    let version = payload
+        .get("version")
+        .and_then(JsonRpcValue::as_str)?
+        .to_owned();
+    let tools = payload
+        .get("tools")
+        .and_then(JsonRpcValue::as_array)?
+        .clone();
     Some((version, tools))
 }
 
@@ -644,7 +650,10 @@ async fn daemon_version() -> Option<String> {
 /// Returns `Ok(None)` when the daemon also doesn't know the tool (so the caller
 /// can fall through to legacy federation dispatch), `Ok(Some(result))` on
 /// success, and `Err` on transport failure.
-async fn call_core_tool_via_daemon(name: &str, args: &Value) -> Result<Option<Value>> {
+async fn call_core_tool_via_daemon(
+    name: &str,
+    args: &JsonRpcValue,
+) -> Result<Option<JsonRpcValue>> {
     use anyhow::Context;
     let url = format!("{}/api/v1/{name}", plugin_tool_http_base());
     let token = auth::loopback_token::get()
@@ -662,14 +671,20 @@ async fn call_core_tool_via_daemon(name: &str, args: &Value) -> Result<Option<Va
         .await
         .with_context(|| format!("POST {url}"))?;
     let status = resp.status;
-    let payload: Value =
+    let payload: JsonRpcValue =
         serde_json::from_slice(&resp.body).context("tool response was not JSON")?;
     if (200..300).contains(&status) {
         return Ok(Some(payload));
     }
     // A `tool.unknown` from the daemon means fall through to legacy dispatch.
-    let code = payload.get("code").and_then(Value::as_str).unwrap_or("");
-    let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
+    let code = payload
+        .get("code")
+        .and_then(JsonRpcValue::as_str)
+        .unwrap_or("");
+    let kind = payload
+        .get("kind")
+        .and_then(JsonRpcValue::as_str)
+        .unwrap_or("");
     if status == 404 || code == "tool.unknown" || kind == "not_found" {
         return Ok(None);
     }
@@ -679,21 +694,21 @@ async fn call_core_tool_via_daemon(name: &str, args: &Value) -> Result<Option<Va
     let msg = payload
         .get("message")
         .or_else(|| payload.get("error"))
-        .and_then(Value::as_str)
+        .and_then(JsonRpcValue::as_str)
         .unwrap_or("unknown error");
     anyhow::bail!("tool '{name}' failed ({status}): {msg}");
 }
 
 /// A daemon error body that carries a remediation, rebuilt so the MCP reply
 /// can return it as `structuredContent` instead of flattening it to text.
-fn structured_daemon_error(payload: &Value) -> Option<contract::OrcaError> {
+fn structured_daemon_error(payload: &JsonRpcValue) -> Option<contract::OrcaError> {
     payload.get("remediation")?;
     serde_json::from_value(payload.clone()).ok()
 }
 
 /// The `tools/call` result for a successful tool. Follow-up steps under
 /// `actionRequired` also ride as `structuredContent` so agents relay them intact.
-fn tool_ok_result(value: &Value) -> Value {
+fn tool_ok_result(value: &JsonRpcValue) -> JsonRpcValue {
     let text = dispatch::value_to_text(value);
     if value.get(contract::ACTION_REQUIRED_FIELD).is_some() {
         json!({
@@ -708,7 +723,7 @@ fn tool_ok_result(value: &Value) -> Value {
 
 /// The `tools/call` result for a failed tool. A classified error with a
 /// remediation also rides as `structuredContent` (kind, code, remediation).
-fn tool_error_result(e: &anyhow::Error) -> Value {
+fn tool_error_result(e: &anyhow::Error) -> JsonRpcValue {
     let structured = e
         .chain()
         .find_map(|c| c.downcast_ref::<contract::OrcaError>())
@@ -723,7 +738,7 @@ fn tool_error_result(e: &anyhow::Error) -> Value {
 
 // Context7 federation dispatch. All other tools flow through
 // `orca_dispatch`'s inventory and never reach this match.
-async fn dispatch(name: &str, args: &Value, config: &Config) -> Result<String> {
+async fn dispatch(name: &str, args: &JsonRpcValue, config: &Config) -> Result<String> {
     match name {
         "resolve_library" | "get_library_docs" => {
             context7::proxy_context7(name, args, config).await
@@ -774,23 +789,23 @@ fn classify_read<E: std::fmt::Display>(
     }
 }
 
-fn reply(id: Value, result: Value) -> Value {
+fn reply(id: JsonRpcValue, result: JsonRpcValue) -> JsonRpcValue {
     let mut frame = serde_json::Map::new();
-    frame.insert("jsonrpc".to_owned(), Value::from("2.0"));
+    frame.insert("jsonrpc".to_owned(), JsonRpcValue::from("2.0"));
     frame.insert("id".to_owned(), id);
     frame.insert("result".to_owned(), result);
-    Value::Object(frame)
+    JsonRpcValue::Object(frame)
 }
 
-fn error_reply(id: Value, code: i64, message: &str) -> Value {
+fn error_reply(id: JsonRpcValue, code: i64, message: &str) -> JsonRpcValue {
     let mut frame = serde_json::Map::new();
-    frame.insert("jsonrpc".to_owned(), Value::from("2.0"));
+    frame.insert("jsonrpc".to_owned(), JsonRpcValue::from("2.0"));
     frame.insert("id".to_owned(), id);
     frame.insert(
         "error".to_owned(),
         json!({ "code": code, "message": message }),
     );
-    Value::Object(frame)
+    JsonRpcValue::Object(frame)
 }
 
 #[cfg(test)]
@@ -946,7 +961,7 @@ mod tests {
         assert!(!cat.is_empty(), "registry should yield at least one tool");
         for t in &cat {
             assert!(
-                t.get("name").and_then(Value::as_str).is_some(),
+                t.get("name").and_then(JsonRpcValue::as_str).is_some(),
                 "tool missing name: {t}"
             );
             assert!(
@@ -1052,7 +1067,8 @@ mod tests {
         for t in &core_tool_catalog() {
             let s = serde_json::to_string(t).expect("catalog entry must serialize");
             assert!(s.starts_with('{'), "entry must be a JSON object: {s}");
-            let round: Value = serde_json::from_str(&s).expect("catalog entry must re-parse");
+            let round: JsonRpcValue =
+                serde_json::from_str(&s).expect("catalog entry must re-parse");
             assert_eq!(&round, t, "catalog entry not round-trip stable");
         }
     }
@@ -1804,9 +1820,9 @@ mod tests {
             &'a self,
             peer: &'b str,
             tool: &'c str,
-            args: Value,
+            args: JsonRpcValue,
             _origin: contract::RemoteCallOrigin,
-        ) -> std::pin::Pin<Box<dyn Future<Output = Result<Value>> + Send + 'd>>
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'd>>
         where
             'a: 'd,
             'b: 'd,
@@ -1818,7 +1834,7 @@ mod tests {
         }
     }
 
-    fn call_text(resp: &Value) -> &str {
+    fn call_text(resp: &JsonRpcValue) -> &str {
         resp["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
@@ -1855,7 +1871,7 @@ mod tests {
         .await
         .expect("tools/call must reply");
         assert_eq!(resp["result"]["isError"], false, "{resp}");
-        let out: Value = serde_json::from_str(call_text(&resp)).expect("json text");
+        let out: JsonRpcValue = serde_json::from_str(call_text(&resp)).expect("json text");
         assert_eq!(out["peer"], REMOTE_SYSTEM);
         assert_eq!(out["tool"], "routing_test_kind.list");
         assert_eq!(out["args"], json!({ "limit": 1 }));

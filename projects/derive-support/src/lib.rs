@@ -76,6 +76,10 @@ pub fn default_crate_path() -> syn::Path {
     syn::parse_quote!(::#ident)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "proc-macro reads the cargo-provided CARGO_MANIFEST_DIR; utils::env would be a dependency cycle"
+)]
 fn calling_manifest() -> Option<toml::Table> {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
     let text = std::fs::read_to_string(std::path::Path::new(&dir).join("Cargo.toml")).ok()?;

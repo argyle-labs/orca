@@ -1,9 +1,9 @@
 use super::openai_compat::{drain_sse, saturating_u32};
 use super::{BoxFuture, ModelBackend, OutputSink, serialize, sink_write, sink_writeln};
-use crate::types::{BackendResponse, Message, StopReason};
+use crate::types::{BackendResponse, StopReason};
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
-use contract::{ToolCall, ToolDef};
+use contract::ToolCall;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
@@ -147,12 +147,15 @@ impl ModelBackend for ClaudeBackend {
 
     fn chat<'a>(
         &'a self,
-        messages: &'a [Message],
-        tools: &'a [ToolDef],
-        system: &'a str,
+        prompt: crate::backend::Prompt<'a>,
         cancel: CancellationToken,
         output: &'a OutputSink,
     ) -> BoxFuture<'a, Result<BackendResponse>> {
+        let crate::backend::Prompt {
+            messages,
+            tools,
+            system,
+        } = prompt;
         Box::pin(async move {
             let body = MessagesRequest {
                 model: &self.model,
@@ -300,14 +303,14 @@ mod tests {
             if let Ok((mut stream, _)) = listener.accept() {
                 // Read request headers (until CRLFCRLF) so the client isn't reset.
                 let mut buf = [0u8; 1024];
-                _ = stream.read(&mut buf);
+                drop(stream.read(&mut buf));
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
-                _ = stream.write_all(resp.as_bytes());
-                _ = stream.flush();
+                drop(stream.write_all(resp.as_bytes()));
+                drop(stream.flush());
             }
         });
         format!("http://{addr}/v1/messages")

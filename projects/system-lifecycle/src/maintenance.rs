@@ -254,60 +254,16 @@ async fn db_size_tick() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One synchronous db-size maintenance pass over the pooled connection.
-/// Reclaims freed pages, flushes the WAL, full-VACUUMs on threshold, and
-/// builds any loud warnings to emit. Never returns an error — a maintenance
-/// hiccup must not kill the loop; problems are logged.
 fn db_size_pass() -> DbSizePass {
-    let mut pass = DbSizePass::default();
     let r = db::pool::with_pooled_or_open(|conn| {
         let warn_bytes = threshold(conn, "db.maintenance.warn_bytes", DEFAULT_WARN_BYTES);
         let max_bytes = threshold(conn, "db.maintenance.max_bytes", DEFAULT_MAX_BYTES);
-
-        // 1) Reclaim already-freed pages (cheap; no-op until a full VACUUM has
-        //    activated incremental auto-vacuum on this file).
         if let Err(e) = db::maintenance::incremental_vacuum(conn, INCREMENTAL_VACUUM_PAGES) {
             tracing::debug!("[maintenance] incremental_vacuum: {e:#}");
         }
-
-        // 2) Flush the WAL back into the main db and truncate the -wal file.
-        //    busy != 0 means a reader/writer blocked the checkpoint — the WAL
-        //    is not fully flushing, which is worth a loud warning.
-        let wal_busy = match db::maintenance::wal_checkpoint_truncate(conn) {
-            Ok((busy, wal_pages, ckpt)) => {
-                tracing::debug!(
-                    "[maintenance] wal_checkpoint: busy={busy} wal_pages={wal_pages} checkpointed={ckpt}"
-                );
-                busy != 0
-            }
-            Err(e) => {
-                tracing::debug!("[maintenance] wal_checkpoint: {e:#}");
-                false
-            }
-        };
-
-        // 3) Measure, and full-VACUUM if the file is over the hard cap or is
-        //    bloated with reclaimable free space above the floor.
-        let size = db::maintenance::db_size(conn)?;
-        let bloated =
-            size.total_bytes >= DEFAULT_MIN_VACUUM_BYTES && size.free_ratio() >= FREE_RATIO_TRIGGER;
-        if size.total_bytes >= max_bytes || bloated {
-            tracing::info!(
-                "[maintenance] full VACUUM: total={} MiB free_ratio={:.2} (over_cap={} bloated={})",
-                size.total_bytes / 1_048_576,
-                size.free_ratio(),
-                size.total_bytes >= max_bytes,
-                bloated
-            );
-            if let Err(e) = db::maintenance::vacuum(conn) {
-                tracing::warn!("[maintenance] full VACUUM failed: {e:#}");
-            }
-        }
-
-        // 4) Re-measure and raise loud warnings on the post-maintenance state.
+        let wal_busy = checkpoint_wal(conn);
+        vacuum_when_oversized(conn, max_bytes)?;
         let after = db::maintenance::db_size(conn)?;
-        // Low-noise heartbeat (every DB_SIZE_INTERVAL) so db size is visible in
-        // the log without hunting; the loud warnings below escalate on trouble.
         tracing::info!(
             "[maintenance] db_size: {} MiB used, free {:.0}% (warn≥{} MiB, cap≥{} MiB)",
             after.total_bytes / 1_048_576,
@@ -315,49 +271,86 @@ fn db_size_pass() -> DbSizePass {
             warn_bytes / 1_048_576,
             max_bytes / 1_048_576,
         );
+        let mut warnings = Vec::new();
         if after.total_bytes >= warn_bytes {
-            let mb = after.total_bytes / 1_048_576;
-            tracing::warn!(
-                "[maintenance] orca.db is {mb} MiB (warn threshold {} MiB) — free_ratio {:.2}",
-                warn_bytes / 1_048_576,
-                after.free_ratio()
-            );
-            pass.warnings.push(
-                Event::new(
-                    EventClass::Alert,
-                    Severity::Warn,
-                    format!("orca.db is {mb} MiB"),
-                    "system.maintenance.db_size",
-                )
-                .with_body(format!(
-                    "Database file is {mb} MiB (warn threshold {} MiB). Reclaimable free space {:.0}%. Check retention on high-churn tables (`db.detail --view stats`).",
-                    warn_bytes / 1_048_576,
-                    after.free_ratio() * 100.0
-                )),
-            );
+            warnings.push(db_size_warning(&after, warn_bytes));
         }
         if wal_busy {
-            tracing::warn!(
-                "[maintenance] WAL checkpoint blocked — write-ahead log is not flushing"
-            );
-            pass.warnings.push(
-                Event::new(
-                    EventClass::Alert,
-                    Severity::Warn,
-                    "orca.db WAL not flushing".to_owned(),
-                    "system.maintenance.db_size",
-                )
-                .with_body(
-                    "A WAL checkpoint was blocked by an active reader/writer; the -wal file may grow unbounded. Investigate long-lived transactions.".to_owned(),
-                ),
-            );
+            warnings.push(wal_blocked_warning());
         }
-        Ok(())
+        Ok(DbSizePass { warnings })
     });
-    if let Err(e) = r {
+    r.unwrap_or_else(|e| {
         tracing::warn!("[maintenance] db_size pass failed: {e:#}");
+        DbSizePass::default()
+    })
+}
+
+fn checkpoint_wal(conn: &rusqlite::Connection) -> bool {
+    match db::maintenance::wal_checkpoint_truncate(conn) {
+        Ok((busy, wal_pages, ckpt)) => {
+            tracing::debug!(
+                "[maintenance] wal_checkpoint: busy={busy} wal_pages={wal_pages} checkpointed={ckpt}"
+            );
+            busy != 0
+        }
+        Err(e) => {
+            tracing::debug!("[maintenance] wal_checkpoint: {e:#}");
+            false
+        }
     }
-    pass
+}
+
+fn vacuum_when_oversized(conn: &rusqlite::Connection, max_bytes: i64) -> anyhow::Result<()> {
+    let size = db::maintenance::db_size(conn)?;
+    let bloated =
+        size.total_bytes >= DEFAULT_MIN_VACUUM_BYTES && size.free_ratio() >= FREE_RATIO_TRIGGER;
+    if size.total_bytes >= max_bytes || bloated {
+        tracing::info!(
+            "[maintenance] full VACUUM: total={} MiB free_ratio={:.2} (over_cap={} bloated={})",
+            size.total_bytes / 1_048_576,
+            size.free_ratio(),
+            size.total_bytes >= max_bytes,
+            bloated
+        );
+        if let Err(e) = db::maintenance::vacuum(conn) {
+            tracing::warn!("[maintenance] full VACUUM failed: {e:#}");
+        }
+    }
+    Ok(())
+}
+
+fn db_size_warning(after: &db::maintenance::DbSize, warn_bytes: i64) -> Event {
+    let mb = after.total_bytes / 1_048_576;
+    tracing::warn!(
+        "[maintenance] orca.db is {mb} MiB (warn threshold {} MiB) — free_ratio {:.2}",
+        warn_bytes / 1_048_576,
+        after.free_ratio()
+    );
+    Event::new(
+        EventClass::Alert,
+        Severity::Warn,
+        format!("orca.db is {mb} MiB"),
+        "system.maintenance.db_size",
+    )
+    .with_body(format!(
+        "Database file is {mb} MiB (warn threshold {} MiB). Reclaimable free space {:.0}%. Check retention on high-churn tables (`db.detail --view stats`).",
+        warn_bytes / 1_048_576,
+        after.free_ratio() * 100.0
+    ))
+}
+
+fn wal_blocked_warning() -> Event {
+    tracing::warn!("[maintenance] WAL checkpoint blocked — write-ahead log is not flushing");
+    Event::new(
+        EventClass::Alert,
+        Severity::Warn,
+        "orca.db WAL not flushing".to_owned(),
+        "system.maintenance.db_size",
+    )
+    .with_body(
+        "A WAL checkpoint was blocked by an active reader/writer; the -wal file may grow unbounded. Investigate long-lived transactions.".to_owned(),
+    )
 }
 
 /// Resolve an integer size threshold: `settings` override if present and
@@ -625,16 +618,10 @@ fn guest_disk_key(vmid: &str, mount: &str) -> String {
     format!("{DISK_ALERT_LEVEL_PREFIX}guest:{vmid}:{mount}")
 }
 
-/// Poll `df` inside each LXC guest this proxmox host manages and alert on high
-/// rootfs usage. Best-effort per guest: any error/non-zero exit/timeout/malformed
-/// output is logged and skipped — a single guest's failure never aborts the tick,
-/// and this never panics. Silent no-op on non-proxmox hosts (the common case).
 async fn guest_disk_tick() -> anyhow::Result<()> {
-    // Most hosts don't manage LXC guests — bail cheaply and quietly.
     if !system::capability::is_available("proxmox") {
         return Ok(());
     }
-
     let guests: Vec<(String, String)> = system::topology::collect_claims()
         .await
         .into_iter()
@@ -644,7 +631,6 @@ async fn guest_disk_tick() -> anyhow::Result<()> {
     if guests.is_empty() {
         return Ok(());
     }
-
     let (warn, crit) = db::pool::with_pooled_or_open(|conn| {
         Ok((
             threshold(conn, "disk.alert.warn_pct", DEFAULT_DISK_WARN_PCT),
@@ -652,96 +638,101 @@ async fn guest_disk_tick() -> anyhow::Result<()> {
         ))
     })
     .unwrap_or((DEFAULT_DISK_WARN_PCT, DEFAULT_DISK_CRIT_PCT));
-
-    // Sequential fan-out: the guest count per host is small and simplicity beats
-    // concurrency here (no extra `futures` dependency).
     for (vmid, name) in guests {
-        let req = contract::guest_exec::ExecRequest {
-            command: vec!["df".into(), "-P".into(), "/".into()],
-            timeout_ms: Some(10_000),
-            ..Default::default()
-        };
-        let guest = contract::guest_exec::GuestRef {
-            id: vmid.clone(),
-            ..Default::default()
-        };
-        let out =
-            match contract::guest_exec::exec(crate::guest_exec_provider::PROVIDER_NAME, guest, req)
-                .await
-            {
-                Ok(o) => o,
-                Err(e) => {
-                    tracing::debug!("[maintenance] guest_disk exec on {vmid} ({name}): {e:#}");
-                    continue;
-                }
-            };
-        if out.timed_out || out.exit_code != Some(0) {
-            tracing::debug!(
-                "[maintenance] guest_disk df on {vmid} ({name}): exit={:?} timed_out={}",
-                out.exit_code,
-                out.timed_out
-            );
-            continue;
-        }
-        let Some(usage) = parse_df_root(&out.stdout) else {
-            tracing::warn!("[maintenance] guest_disk df on {vmid} ({name}): unparseable output");
+        let Some(usage) = guest_root_usage(&vmid, &name).await else {
             continue;
         };
-
-        let new = level_for(usage.used_pct, warn, crit);
-        let key = guest_disk_key(&vmid, &usage.mount);
-        let prev = db::pool::with_pooled_or_open(|conn| {
-            Ok(DiskLevel::parse(
-                db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
-            ))
-        })
-        .unwrap_or(DiskLevel::Ok);
-        if !should_emit(prev, new) {
-            continue;
-        }
-
-        let (class, severity) = match new {
-            DiskLevel::Ok => (EventClass::Alert, Severity::Info),
-            DiskLevel::Warn => (EventClass::Alert, Severity::Warn),
-            DiskLevel::Critical => (EventClass::Alert, Severity::Critical),
-        };
-        let host = format!("guest:{vmid} ({name})");
-        let title = if new == DiskLevel::Ok {
-            format!("disk recovered on guest {vmid} ({name}):{}", usage.mount)
-        } else {
-            format!(
-                "disk {}% on guest {vmid} ({name}):{}",
-                usage.used_pct, usage.mount
-            )
-        };
-        tracing::warn!(
-            "[maintenance] guest disk {}% on {vmid} ({name}):{} ({} GB free / {} GB) — {prev:?}→{new:?}",
-            usage.used_pct,
-            usage.mount,
-            usage.avail_gb,
-            usage.total_gb
-        );
-        let event = Event::new(class, severity, title, "system.maintenance.guest_disk")
-            .with_host(host)
-            .with_body(format!(
-                "Guest {vmid} ({name}) filesystem {} is {}% full ({} GB free of {} GB).",
-                usage.mount, usage.used_pct, usage.avail_gb, usage.total_gb
-            ));
-        // Best-effort fan-out, then persist the new level (mirrors the host path).
-        drop(notifications::emit(&event).await);
-        let r = db::pool::with_pooled_or_open(|conn| {
-            if new == DiskLevel::Ok {
-                db::settings::delete(conn, &key)?;
-            } else {
-                db::settings::set(conn, &key, new.as_token())?;
-            }
-            Ok(())
-        });
-        if let Err(e) = r {
-            tracing::debug!("[maintenance] guest disk alert persist for {vmid}: {e:#}");
-        }
+        alert_guest_disk(&vmid, &name, &usage, level_for(usage.used_pct, warn, crit)).await;
     }
     Ok(())
+}
+
+async fn guest_root_usage(vmid: &str, name: &str) -> Option<FilesystemUsage> {
+    let req = contract::guest_exec::ExecRequest {
+        command: vec!["df".into(), "-P".into(), "/".into()],
+        timeout_ms: Some(10_000),
+        ..Default::default()
+    };
+    let guest = contract::guest_exec::GuestRef {
+        id: vmid.to_owned(),
+        ..Default::default()
+    };
+    let out = contract::guest_exec::exec(crate::guest_exec_provider::PROVIDER_NAME, guest, req)
+        .await
+        .map_err(|e| tracing::debug!("[maintenance] guest_disk exec on {vmid} ({name}): {e:#}"))
+        .ok()?;
+    if out.timed_out || out.exit_code != Some(0) {
+        tracing::debug!(
+            "[maintenance] guest_disk df on {vmid} ({name}): exit={:?} timed_out={}",
+            out.exit_code,
+            out.timed_out
+        );
+        return None;
+    }
+    let usage = parse_df_root(&out.stdout);
+    if usage.is_none() {
+        tracing::warn!("[maintenance] guest_disk df on {vmid} ({name}): unparseable output");
+    }
+    usage
+}
+
+async fn alert_guest_disk(vmid: &str, name: &str, usage: &FilesystemUsage, new: DiskLevel) {
+    let key = guest_disk_key(vmid, &usage.mount);
+    let prev = db::pool::with_pooled_or_open(|conn| {
+        Ok(DiskLevel::parse(
+            db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
+        ))
+    })
+    .unwrap_or(DiskLevel::Ok);
+    if !should_emit(prev, new) {
+        return;
+    }
+    tracing::warn!(
+        "[maintenance] guest disk {}% on {vmid} ({name}):{} ({} GB free / {} GB) — {prev:?}→{new:?}",
+        usage.used_pct,
+        usage.mount,
+        usage.avail_gb,
+        usage.total_gb
+    );
+    drop(notifications::emit(&guest_disk_event(vmid, name, usage, new)).await);
+    let r = db::pool::with_pooled_or_open(|conn| {
+        if new == DiskLevel::Ok {
+            db::settings::delete(conn, &key)?;
+        } else {
+            db::settings::set(conn, &key, new.as_token())?;
+        }
+        Ok(())
+    });
+    if let Err(e) = r {
+        tracing::debug!("[maintenance] guest disk alert persist for {vmid}: {e:#}");
+    }
+}
+
+fn guest_disk_event(vmid: &str, name: &str, usage: &FilesystemUsage, new: DiskLevel) -> Event {
+    let severity = match new {
+        DiskLevel::Ok => Severity::Info,
+        DiskLevel::Warn => Severity::Warn,
+        DiskLevel::Critical => Severity::Critical,
+    };
+    let title = if new == DiskLevel::Ok {
+        format!("disk recovered on guest {vmid} ({name}):{}", usage.mount)
+    } else {
+        format!(
+            "disk {}% on guest {vmid} ({name}):{}",
+            usage.used_pct, usage.mount
+        )
+    };
+    Event::new(
+        EventClass::Alert,
+        severity,
+        title,
+        "system.maintenance.guest_disk",
+    )
+    .with_host(format!("guest:{vmid} ({name})"))
+    .with_body(format!(
+        "Guest {vmid} ({name}) filesystem {} is {}% full ({} GB free of {} GB).",
+        usage.mount, usage.used_pct, usage.avail_gb, usage.total_gb
+    ))
 }
 
 // ── Runner-wedge pure detection helpers (unit-tested; no I/O) ────────────────
@@ -860,68 +851,13 @@ struct WedgeAction {
     streak: u32,
 }
 
-/// Detect and remediate wedged gitea-actions job containers. Layered kill guard:
-/// (1) opt-in `ci.runner.wedge.enabled`, (2) container name matches the prefix,
-/// (3) `remediation::policy().acts()`. Default policy is `notify` ⇒ detect +
-/// notify, never kill. Best-effort throughout: never `?`-propagates a work
-/// error, never panics, silent no-op on the majority of hosts.
 async fn runner_wedge_tick() -> anyhow::Result<()> {
-    let cfg = db::pool::with_pooled_or_open(|conn| {
-        let enabled =
-            db::settings::get(conn, "ci.runner.wedge.enabled")?.is_some_and(|v| is_truthy(&v));
-        let prefix = db::settings::get(conn, "ci.runner.wedge.container_prefix")?
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_WEDGE_PREFIX.to_owned());
-        let max_age_min = threshold(
-            conn,
-            "ci.runner.wedge.max_age_min",
-            DEFAULT_WEDGE_MAX_AGE_MIN,
-        );
-        let stall_ticks = threshold(
-            conn,
-            "ci.runner.wedge.stall_ticks",
-            DEFAULT_WEDGE_STALL_TICKS,
-        );
-        let min_cpu_pct = threshold(
-            conn,
-            "ci.runner.wedge.min_cpu_pct",
-            DEFAULT_WEDGE_MIN_CPU_PCT,
-        );
-        Ok(WedgeConfig {
-            enabled,
-            prefix,
-            max_age_secs: max_age_min.max(0) * 60,
-            stall_ticks: tick_count(stall_ticks),
-            min_cpu_pct: cpu_percent(min_cpu_pct),
-        })
-    })
-    .unwrap_or_else(|_| WedgeConfig {
-        enabled: false,
-        prefix: DEFAULT_WEDGE_PREFIX.to_owned(),
-        max_age_secs: DEFAULT_WEDGE_MAX_AGE_MIN * 60,
-        stall_ticks: tick_count(DEFAULT_WEDGE_STALL_TICKS),
-        min_cpu_pct: cpu_percent(DEFAULT_WEDGE_MIN_CPU_PCT),
-    });
-
-    // Guard 1: opt-in. Most hosts aren't gitea runners.
-    if !cfg.enabled {
+    let cfg = db::pool::with_pooled_or_open(read_wedge_config)
+        .unwrap_or_else(|_| WedgeConfig::defaults());
+    if !cfg.enabled || cfg.prefix.trim().is_empty() || !system::capability::is_available("docker") {
         return Ok(());
     }
-    // A blank prefix would match nothing anyway (matches_runner_prefix), but bail
-    // early — no point probing docker when no container could ever be a candidate.
-    if cfg.prefix.trim().is_empty() {
-        return Ok(());
-    }
-    if !system::capability::is_available("docker") {
-        return Ok(());
-    }
-
-    // Enumerate candidate containers (name prefix-matched) and their CPU%.
     let observed = observe_wedge_candidates(&cfg).await;
-
-    // Read policy + update per-container streaks/dedup in one sync pass; also
-    // clean up state rows for containers that have since disappeared.
     let now_unix = utils::time::now_secs_since_epoch();
     let (policy, actions) = db::pool::with_pooled_or_open(|conn| {
         let policy = remediation::policy(conn).unwrap_or_else(|e| {
@@ -930,88 +866,129 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
             );
             remediation::RemediationPolicy::default()
         });
-        let mut actions: Vec<WedgeAction> = Vec::new();
-        let present: std::collections::HashSet<&str> =
-            observed.iter().map(|o| o.id.as_str()).collect();
-
-        for o in &observed {
-            let streak_key = format!("{WEDGE_STREAK_PREFIX}{}", o.id);
-            let prev: u32 = db::settings::get(conn, &streak_key)?
-                .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(0);
-            // Unknown CPU (missing stats row) can't confirm "no progress" → reset,
-            // so a container is never killed on a reading we couldn't take.
-            let streak = match o.cpu_pct {
-                Some(cpu) => next_streak(prev, cpu, cfg.min_cpu_pct),
-                None => 0,
-            };
-            db::settings::set(conn, &streak_key, &streak.to_string())?;
-
-            let age = o.started_unix.map_or(0, |s| age_secs(s, now_unix));
-            let wedged = o.started_unix.is_some()
-                && is_wedged(age, cfg.max_age_secs, streak, cfg.stall_ticks);
-
-            let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", o.id);
-            let already = db::settings::get(conn, &alerted_key)?.is_some();
-            if wedged && !already {
-                actions.push(WedgeAction {
-                    id: o.id.clone(),
-                    name: o.name.clone(),
-                    age_min: age / 60,
-                    cpu_pct: o.cpu_pct.unwrap_or(0.0),
-                    streak,
-                });
-            }
-        }
-
-        // Cleanup: drop streak + dedup rows for containers no longer present.
-        for (key, _) in db::settings::list_prefix(conn, WEDGE_STREAK_PREFIX)? {
-            let id = key.strip_prefix(WEDGE_STREAK_PREFIX).unwrap_or(&key);
-            if !present.contains(id)
-                && let Err(e) = db::settings::delete(conn, &key)
-            {
-                tracing::debug!("[maintenance] runner_wedge: streak cleanup {key}: {e:#}");
-            }
-        }
-        for (key, _) in db::settings::list_prefix(conn, WEDGE_ALERTED_PREFIX)? {
-            let id = key.strip_prefix(WEDGE_ALERTED_PREFIX).unwrap_or(&key);
-            if !present.contains(id)
-                && let Err(e) = db::settings::delete(conn, &key)
-            {
-                tracing::debug!("[maintenance] runner_wedge: dedup cleanup {key}: {e:#}");
-            }
-        }
+        let actions = advance_wedge_streaks(conn, &cfg, &observed, now_unix)?;
+        forget_vanished_containers(conn, &observed)?;
         Ok((policy, actions))
     })
     .unwrap_or_else(|e| {
         tracing::debug!("[maintenance] runner_wedge: state pass failed: {e:#}");
         (remediation::RemediationPolicy::default(), Vec::new())
     });
-
-    // Guard 3: policy gate. Disabled ⇒ neither act nor notify (silent).
     for action in &actions {
-        let killed = if policy.acts() {
-            docker_kill(&action.id).await
-        } else {
-            false
-        };
-        if policy.notifies() || killed {
-            emit_wedge_event(action, killed).await;
+        remediate_wedge(action, &policy).await;
+    }
+    Ok(())
+}
+
+impl WedgeConfig {
+    fn defaults() -> Self {
+        Self {
+            enabled: false,
+            prefix: DEFAULT_WEDGE_PREFIX.to_owned(),
+            max_age_secs: DEFAULT_WEDGE_MAX_AGE_MIN * 60,
+            stall_ticks: tick_count(DEFAULT_WEDGE_STALL_TICKS),
+            min_cpu_pct: cpu_percent(DEFAULT_WEDGE_MIN_CPU_PCT),
         }
-        // Dedup marker only once we acted or notified; Disabled leaves no marker
-        // so a later policy change can still act on the same wedge.
-        if killed || policy.notifies() {
-            let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", action.id);
-            let r = db::pool::with_pooled_or_open(|conn| {
-                db::settings::set(conn, &alerted_key, "1")?;
-                Ok(())
+    }
+}
+
+fn read_wedge_config(conn: &rusqlite::Connection) -> anyhow::Result<WedgeConfig> {
+    let enabled =
+        db::settings::get(conn, "ci.runner.wedge.enabled")?.is_some_and(|v| is_truthy(&v));
+    let prefix = db::settings::get(conn, "ci.runner.wedge.container_prefix")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_WEDGE_PREFIX.to_owned());
+    let max_age_min = threshold(
+        conn,
+        "ci.runner.wedge.max_age_min",
+        DEFAULT_WEDGE_MAX_AGE_MIN,
+    );
+    let stall_ticks = threshold(
+        conn,
+        "ci.runner.wedge.stall_ticks",
+        DEFAULT_WEDGE_STALL_TICKS,
+    );
+    let min_cpu_pct = threshold(
+        conn,
+        "ci.runner.wedge.min_cpu_pct",
+        DEFAULT_WEDGE_MIN_CPU_PCT,
+    );
+    Ok(WedgeConfig {
+        enabled,
+        prefix,
+        max_age_secs: max_age_min.max(0) * 60,
+        stall_ticks: tick_count(stall_ticks),
+        min_cpu_pct: cpu_percent(min_cpu_pct),
+    })
+}
+
+fn advance_wedge_streaks(
+    conn: &rusqlite::Connection,
+    cfg: &WedgeConfig,
+    observed: &[WedgeObserved],
+    now_unix: i64,
+) -> anyhow::Result<Vec<WedgeAction>> {
+    let mut actions: Vec<WedgeAction> = Vec::new();
+    for o in observed {
+        let streak_key = format!("{WEDGE_STREAK_PREFIX}{}", o.id);
+        let prev: u32 = db::settings::get(conn, &streak_key)?
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        let streak = o
+            .cpu_pct
+            .map_or(0, |cpu| next_streak(prev, cpu, cfg.min_cpu_pct));
+        db::settings::set(conn, &streak_key, &streak.to_string())?;
+
+        let age = o.started_unix.map_or(0, |s| age_secs(s, now_unix));
+        let wedged =
+            o.started_unix.is_some() && is_wedged(age, cfg.max_age_secs, streak, cfg.stall_ticks);
+        let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", o.id);
+        if wedged && db::settings::get(conn, &alerted_key)?.is_none() {
+            actions.push(WedgeAction {
+                id: o.id.clone(),
+                name: o.name.clone(),
+                age_min: age / 60,
+                cpu_pct: o.cpu_pct.unwrap_or(0.0),
+                streak,
             });
-            if let Err(e) = r {
-                tracing::debug!("[maintenance] runner_wedge: dedup persist failed: {e:#}");
+        }
+    }
+    Ok(actions)
+}
+
+fn forget_vanished_containers(
+    conn: &rusqlite::Connection,
+    observed: &[WedgeObserved],
+) -> anyhow::Result<()> {
+    let present: std::collections::HashSet<&str> = observed.iter().map(|o| o.id.as_str()).collect();
+    for prefix in [WEDGE_STREAK_PREFIX, WEDGE_ALERTED_PREFIX] {
+        for (key, _) in db::settings::list_prefix(conn, prefix)? {
+            let id = key.strip_prefix(prefix).unwrap_or(&key);
+            if !present.contains(id)
+                && let Err(e) = db::settings::delete(conn, &key)
+            {
+                tracing::debug!("[maintenance] runner_wedge: state cleanup {key}: {e:#}");
             }
         }
     }
     Ok(())
+}
+
+async fn remediate_wedge(action: &WedgeAction, policy: &remediation::RemediationPolicy) {
+    let killed = policy.acts() && docker_kill(&action.id).await;
+    if !(policy.notifies() || killed) {
+        return;
+    }
+    emit_wedge_event(action, killed).await;
+    let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", action.id);
+    let r = db::pool::with_pooled_or_open(|conn| {
+        db::settings::set(conn, &alerted_key, "1")?;
+        Ok(())
+    });
+    if let Err(e) = r {
+        tracing::debug!("[maintenance] runner_wedge: dedup persist failed: {e:#}");
+    }
 }
 
 /// Enumerate prefix-matched candidate containers and attach an age + CPU reading

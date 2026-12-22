@@ -164,6 +164,7 @@ async fn system_telemetry_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utils::json::JsonRpcValue;
 
     #[test]
     fn a_host_status_row_persisted_in_snake_case_still_decodes() {
@@ -288,19 +289,18 @@ mod tests {
 
     #[async_trait::async_trait]
     impl contract::RemoteExec for SpyMesh {
-        #[allow(clippy::disallowed_types)]
         async fn exec(
             &self,
             peer: &str,
             tool: &str,
-            args: serde_json::Value,
+            args: JsonRpcValue,
             _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> anyhow::Result<JsonRpcValue> {
             self.calls.lock().unwrap().push((
                 peer.to_owned(),
                 tool.to_owned(),
                 args.get("id").and_then(|v| v.as_str()).map(str::to_owned),
-                args.get("limit").and_then(serde_json::Value::as_u64),
+                args.get("limit").and_then(JsonRpcValue::as_u64),
             ));
             let Some(stamp) = self.stamp else {
                 anyhow::bail!("unreachable");

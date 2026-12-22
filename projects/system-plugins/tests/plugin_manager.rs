@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_types)]
 //! Slice-4 integration proof: the `plugin.*` install surface on top of the
 //! proven slice-3 cdylib loader.
 //!
@@ -20,24 +19,25 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use utils::json::JsonRpcValue;
 
 use anyhow::{Context, bail, ensure};
 use contract::ToolCtx;
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn ctx(home: &Path) -> ToolCtx {
     ToolCtx::new(Arc::new(contract::config::Config::under(home)))
 }
 
-async fn call(name: &str, args: Value, ctx: &ToolCtx) -> anyhow::Result<Value> {
+async fn call(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> anyhow::Result<JsonRpcValue> {
     dispatch::dispatch(name, args, ctx).await
 }
 
-fn at<'a>(value: &'a Value, pointer: &str) -> &'a Value {
-    value.pointer(pointer).unwrap_or(&Value::Null)
+fn at<'a>(value: &'a JsonRpcValue, pointer: &str) -> &'a JsonRpcValue {
+    value.pointer(pointer).unwrap_or(&JsonRpcValue::Null)
 }
 
-async fn listed_plugin(name: &str, ctx: &ToolCtx) -> anyhow::Result<Value> {
+async fn listed_plugin(name: &str, ctx: &ToolCtx) -> anyhow::Result<JsonRpcValue> {
     let listed = call("plugin.list", json!({}), ctx).await?;
     at(&listed, "/plugins")
         .as_array()

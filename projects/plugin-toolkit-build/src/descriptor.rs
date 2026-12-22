@@ -1,10 +1,8 @@
-#![allow(clippy::disallowed_types)] // raw OpenAPI tree — no fixed struct to model.
-
 use std::fmt::Write as _;
 use std::path::Path;
+use utils::json::OpenApiDoc;
 
 use anyhow::{Context, Result};
-use serde_json::Value;
 
 const SPEC_SUFFIXES: &[&str] = &[".openapi.json", ".openapi.yaml", ".openapi.yml"];
 const METHODS: &[&str] = &["get", "post", "put", "delete", "patch"];
@@ -36,7 +34,7 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     crate::cargo_out::rerun_if_changed(&spec_path)?;
     let raw = std::fs::read_to_string(&spec_path)
         .with_context(|| format!("read {}", spec_path.display()))?;
-    let spec: Value = if raw.trim_start().starts_with('{') {
+    let spec: OpenApiDoc = if raw.trim_start().starts_with('{') {
         serde_json::from_str(&raw).with_context(|| format!("parse {flavor} as JSON"))?
     } else {
         utils::yaml::from_str(&raw).with_context(|| format!("parse {flavor} as YAML"))?
@@ -46,7 +44,7 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
         .get("components")
         .and_then(|c| c.get("schemas"))
         .cloned()
-        .unwrap_or_else(|| Value::Object(serde_json::Map::default()));
+        .unwrap_or_else(|| OpenApiDoc::Object(serde_json::Map::default()));
 
     let descriptors = collect(&spec, flavor);
     let src = emit(&descriptors, &defs, flavor)?;
@@ -68,9 +66,9 @@ fn find_spec(specs_dir: &Path, flavor: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Walk every path/method operation into a [`Descriptor`].
-fn collect(spec: &Value, flavor: &str) -> Vec<Descriptor> {
+fn collect(spec: &OpenApiDoc, flavor: &str) -> Vec<Descriptor> {
     let mut out = Vec::new();
-    let Some(paths) = spec.get("paths").and_then(Value::as_object) else {
+    let Some(paths) = spec.get("paths").and_then(OpenApiDoc::as_object) else {
         return out;
     };
     let mut used = std::collections::HashSet::new();
@@ -79,7 +77,7 @@ fn collect(spec: &Value, flavor: &str) -> Vec<Descriptor> {
             continue;
         };
         // Path-level params apply to every method on the path.
-        let shared_params = item.get("parameters").cloned().unwrap_or(Value::Null);
+        let shared_params = item.get("parameters").cloned().unwrap_or(OpenApiDoc::Null);
         for &method in METHODS {
             let Some(op) = item.get(method) else { continue };
             let name = tool_name(flavor, method, path, op, &mut used);
@@ -89,10 +87,16 @@ fn collect(spec: &Value, flavor: &str) -> Vec<Descriptor> {
     out
 }
 
-fn build(name: &str, method: &str, path: &str, op: &Value, shared_params: &Value) -> Descriptor {
+fn build(
+    name: &str,
+    method: &str,
+    path: &str,
+    op: &OpenApiDoc,
+    shared_params: &OpenApiDoc,
+) -> Descriptor {
     let mut args = ArgsSchema::new();
     args.add_parameters(shared_params);
-    args.add_parameters(op.get("parameters").unwrap_or(&Value::Null));
+    args.add_parameters(op.get("parameters").unwrap_or(&OpenApiDoc::Null));
     if let Some(body_schema) = request_body_schema(op) {
         args.add_body(body_schema);
     }
@@ -116,10 +120,10 @@ fn build(name: &str, method: &str, path: &str, op: &Value, shared_params: &Value
     }
 }
 
-fn role_for(op: &Value, mutation: bool) -> &'static str {
+fn role_for(op: &OpenApiDoc, mutation: bool) -> &'static str {
     let user_callable = op
         .get("x-orca-user-callable")
-        .and_then(Value::as_bool)
+        .and_then(OpenApiDoc::as_bool)
         .unwrap_or(false);
     if !mutation || user_callable {
         "read"
@@ -128,10 +132,10 @@ fn role_for(op: &Value, mutation: bool) -> &'static str {
     }
 }
 
-fn summary_line(op: &Value) -> String {
+fn summary_line(op: &OpenApiDoc) -> String {
     op.get("summary")
         .or_else(|| op.get("description"))
-        .and_then(Value::as_str)
+        .and_then(OpenApiDoc::as_str)
         .unwrap_or("")
         .lines()
         .next()
@@ -140,8 +144,8 @@ fn summary_line(op: &Value) -> String {
 }
 
 struct ArgsSchema {
-    props: serde_json::Map<String, Value>,
-    required: Vec<Value>,
+    props: serde_json::Map<String, OpenApiDoc>,
+    required: Vec<OpenApiDoc>,
     params: Vec<Param>,
 }
 
@@ -154,15 +158,15 @@ impl ArgsSchema {
         );
         Self {
             props,
-            required: vec![Value::String("endpoint".into())],
+            required: vec![OpenApiDoc::String("endpoint".into())],
             params: Vec::new(),
         }
     }
 
-    fn push(&mut self, name: &str, loc: &'static str, schema: Value, required: bool) {
+    fn push(&mut self, name: &str, loc: &'static str, schema: OpenApiDoc, required: bool) {
         self.props.insert(name.to_owned(), schema);
         if required {
-            self.required.push(Value::String(name.to_owned()));
+            self.required.push(OpenApiDoc::String(name.to_owned()));
         }
         self.params.push(Param {
             name: name.to_owned(),
@@ -171,12 +175,12 @@ impl ArgsSchema {
         });
     }
 
-    fn add_parameters(&mut self, list: &Value) {
+    fn add_parameters(&mut self, list: &OpenApiDoc) {
         let Some(list) = list.as_array() else { return };
         for p in list {
             let (Some(pname), Some(loc)) = (
-                p.get("name").and_then(Value::as_str),
-                p.get("in").and_then(Value::as_str),
+                p.get("name").and_then(OpenApiDoc::as_str),
+                p.get("in").and_then(OpenApiDoc::as_str),
             ) else {
                 continue;
             };
@@ -188,7 +192,7 @@ impl ArgsSchema {
             };
             let required = p
                 .get("required")
-                .and_then(Value::as_bool)
+                .and_then(OpenApiDoc::as_bool)
                 .unwrap_or(loc == "path");
             let schema = p.get("schema").cloned().unwrap_or(serde_json::json!({}));
             self.push(
@@ -200,15 +204,18 @@ impl ArgsSchema {
         }
     }
 
-    fn add_body(&mut self, body_schema: &Value) {
-        let Some(bprops) = body_schema.get("properties").and_then(Value::as_object) else {
+    fn add_body(&mut self, body_schema: &OpenApiDoc) {
+        let Some(bprops) = body_schema
+            .get("properties")
+            .and_then(OpenApiDoc::as_object)
+        else {
             self.push("body", "Body", body_schema.clone(), true);
             return;
         };
         let breq: std::collections::HashSet<&str> = body_schema
             .get("required")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .and_then(OpenApiDoc::as_array)
+            .map(|a| a.iter().filter_map(OpenApiDoc::as_str).collect())
             .unwrap_or_default();
         for (bname, bschema) in bprops {
             self.push(
@@ -223,15 +230,15 @@ impl ArgsSchema {
     fn finish(self) -> (String, Vec<Param>) {
         let schema = serde_json::json!({
             "type": "object",
-            "properties": Value::Object(self.props),
+            "properties": OpenApiDoc::Object(self.props),
             "required": self.required,
         });
         (schema.to_string(), self.params)
     }
 }
 
-fn with_description(mut schema: Value, desc: Option<&Value>) -> Value {
-    if let (Value::Object(m), Some(d)) = (&mut schema, desc)
+fn with_description(mut schema: OpenApiDoc, desc: Option<&OpenApiDoc>) -> OpenApiDoc {
+    if let (OpenApiDoc::Object(m), Some(d)) = (&mut schema, desc)
         && !m.contains_key("description")
     {
         m.insert("description".into(), d.clone());
@@ -240,7 +247,7 @@ fn with_description(mut schema: Value, desc: Option<&Value>) -> Value {
 }
 
 /// The `application/json` schema of an operation's request body, if any.
-fn request_body_schema(op: &Value) -> Option<&Value> {
+fn request_body_schema(op: &OpenApiDoc) -> Option<&OpenApiDoc> {
     op.get("requestBody")?
         .get("content")?
         .get("application/json")?
@@ -249,7 +256,7 @@ fn request_body_schema(op: &Value) -> Option<&Value> {
 
 /// The `application/json` schema of the first successful (2xx) or `default`
 /// response, if any.
-fn response_schema(op: &Value) -> Option<Value> {
+fn response_schema(op: &OpenApiDoc) -> Option<OpenApiDoc> {
     let responses = op.get("responses")?.as_object()?;
     let pick = responses
         .iter()
@@ -267,12 +274,12 @@ fn tool_name(
     flavor: &str,
     method: &str,
     path: &str,
-    op: &Value,
+    op: &OpenApiDoc,
     used: &mut std::collections::HashSet<String>,
 ) -> String {
     let base = op
         .get("operationId")
-        .and_then(Value::as_str)
+        .and_then(OpenApiDoc::as_str)
         .map(sanitize)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| derive_name(method, path));
@@ -314,13 +321,12 @@ fn sanitize(s: &str) -> String {
 /// Render the descriptor table to Rust source. Schemas are embedded as
 /// Rust-escaped string literals (via `{:?}`) so any JSON — quotes, backslashes,
 /// unicode — round-trips without a raw-string-fence collision.
-fn emit(descriptors: &[Descriptor], defs: &Value, flavor: &str) -> Result<String> {
+fn emit(descriptors: &[Descriptor], defs: &OpenApiDoc, flavor: &str) -> Result<String> {
     let module = flavor.to_ascii_uppercase();
     let mut s = String::new();
     _ = write!(
         s,
         "// @generated by plugin_toolkit_build::descriptor — do not edit.\n\
-         #[allow(clippy::all)]\n\
          pub static {module}_DESCRIPTORS: &[::plugin_toolkit::descriptor::EndpointDescriptor] = &[\n"
     );
     for d in descriptors {
@@ -380,7 +386,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn tiny_spec() -> Value {
+    fn tiny_spec() -> OpenApiDoc {
         json!({
             "openapi": "3.0.0",
             "paths": {

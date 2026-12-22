@@ -1,5 +1,3 @@
-use std::process::Command;
-
 const FORBIDDEN: &[&str] = &[
     "reqwest",
     "hyper",
@@ -28,19 +26,21 @@ const PLUGIN_PROFILES: &[&str] = &[
     "tools,db,containers,delegated-http",
 ];
 
-fn cargo_tree(args: &[&str]) -> std::io::Result<std::process::Output> {
-    Command::new(env!("CARGO"))
-        .arg("tree")
-        .args(args)
-        .args(["--prefix", "none", "--target", "all"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
+fn cargo_tree(args: &[&str]) -> std::io::Result<plugin_toolkit::process::Output> {
+    plugin_toolkit::reactor::block_on(
+        plugin_toolkit::process::Command::new(env!("CARGO"))
+            .arg("tree")
+            .args(args)
+            .args(["--prefix", "none", "--target", "all"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output(),
+    )
 }
 
 fn forbidden_in(selector: &[&str]) -> std::io::Result<Vec<String>> {
     let out = cargo_tree(&[selector, &["-e", "normal"]].concat())?;
     assert!(
-        out.status.success(),
+        out.status.success,
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

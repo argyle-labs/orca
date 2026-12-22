@@ -225,7 +225,15 @@ async fn run_background_chat(
         let round_cancel = cancel.child_token();
 
         let response = backend
-            .chat(&messages, &tool_defs, &system_prompt, round_cancel, &output)
+            .chat(
+                ::model::Prompt {
+                    messages: &messages,
+                    tools: &tool_defs,
+                    system: &system_prompt,
+                },
+                round_cancel,
+                &output,
+            )
             .await?;
 
         if cancel.is_cancelled() {
@@ -609,12 +617,15 @@ mod tests {
     impl ModelBackend for MockBackend {
         fn chat<'a>(
             &'a self,
-            _messages: &'a [Message],
-            _tools: &'a [contract::ToolDef],
-            _system: &'a str,
+            prompt: ::model::Prompt<'a>,
             _cancel: CancellationToken,
             _output: &'a OutputSink,
         ) -> ::model::backend::BoxFuture<'a, Result<::model::BackendResponse>> {
+            let ::model::Prompt {
+                messages: _messages,
+                tools: _tools,
+                system: _system,
+            } = prompt;
             Box::pin(async move {
                 use std::sync::atomic::Ordering;
                 let remaining = self.tool_rounds.load(Ordering::SeqCst);

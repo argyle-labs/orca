@@ -1,12 +1,7 @@
-//! Shopify Admin GraphQL passthrough. The variables and response body are
-//! arbitrary upstream JSON (GraphQL response shapes vary per query) — the
-//! documented opaque-payload escape hatch.
-#![allow(clippy::disallowed_types)] // GraphQL request variables + response body are opaque upstream JSON.
-
 use anyhow::{Context, Result, anyhow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use utils::json::GraphqlValue;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[schemars(
@@ -14,7 +9,7 @@ use serde_json::Value;
 )]
 pub struct GraphqlProxyResult {
     pub status: u16,
-    pub body: Value,
+    pub body: GraphqlValue,
 }
 
 fn validate_repo(repo: &str) -> bool {
@@ -64,7 +59,7 @@ impl std::fmt::Debug for ShopifyTarget<'_> {
 pub async fn proxy_graphql(
     target: ShopifyTarget<'_>,
     query: &str,
-    variables: Option<Value>,
+    variables: Option<GraphqlValue>,
     operation_name: Option<&str>,
 ) -> Result<GraphqlProxyResult> {
     if !validate_repo(target.repo) {
@@ -95,7 +90,7 @@ pub async fn proxy_graphql(
         .with_context(|| format!("POST {url}"))?;
 
     let status = resp.status;
-    let body: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+    let body: GraphqlValue = serde_json::from_slice(&resp.body).unwrap_or(GraphqlValue::Null);
     Ok(GraphqlProxyResult { status, body })
 }
 

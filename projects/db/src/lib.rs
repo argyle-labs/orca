@@ -384,6 +384,15 @@ pub fn set_thread_db_path(path: Option<&str>) {
     THREAD_DB_PATH.with(|p| *p.borrow_mut() = path.map(str::to_owned));
 }
 
+pub fn with_fragment_db<R>(path: &Path, f: impl FnOnce() -> R) -> Result<R> {
+    with_thread_db_path(path, || {
+        let conn = open_default()?;
+        schema_fragments::apply_fragments(&conn)?;
+        drop(conn);
+        Ok(f())
+    })
+}
+
 pub fn with_thread_db_path<F, R>(path: &Path, f: F) -> R
 where
     F: FnOnce() -> R,

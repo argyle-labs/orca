@@ -1,10 +1,9 @@
-#![allow(clippy::disallowed_types)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use utils::json::OpenApiDoc;
 
 use ::openapi::surface::{ApiSurface, ParamIn, Policy, ToolRole};
-use serde_json::{Map, Value};
+use serde_json::Map;
 
 use super::openapi::{GetLists, Options, build, parse_list};
 
@@ -77,8 +76,8 @@ fn rust_kind(ty: &str) -> Option<&'static str> {
     }
 }
 
-fn schema_kind(schema: &Value, defs: &Map<String, Value>) -> Option<&'static str> {
-    let schema = match schema.get("$ref").and_then(Value::as_str) {
+fn schema_kind(schema: &OpenApiDoc, defs: &Map<String, OpenApiDoc>) -> Option<&'static str> {
+    let schema = match schema.get("$ref").and_then(OpenApiDoc::as_str) {
         Some(r) => defs.get(r.rsplit('/').next()?)?,
         None => schema,
     };
@@ -156,7 +155,12 @@ pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> 
             data_mutation: kv.get("data_mutation").is_some_and(|v| v == "true"),
             local_only: ::openapi::surface::Reach::Mesh,
         };
-        let fields = structs.remove(&format!("SurfaceArgs_{verb}")).unwrap();
+        let fields = structs
+            .remove(&format!(
+                "SurfaceArgs{}",
+                heck::ToUpperCamelCase::to_upper_camel_case(verb.as_str())
+            ))
+            .unwrap();
         out.insert(format!("{flavor}.{verb}"), Tool { fields, policy });
     }
     out

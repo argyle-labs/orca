@@ -1,5 +1,6 @@
 use std::fs;
 use tempfile::tempdir;
+use utils::json::JsonRpcValue;
 
 use ::model::tools::bash::BashPermissions;
 use agents::embedded::{list_embedded_agents, load_agent_prompt};
@@ -253,34 +254,23 @@ fn test_model_parse() {
 // that the Claude Code MCP client runs. A `serde_json::Value` field renders
 // as a typeless "any" schema; that previously failed the entire `tools/list`.
 
-// MCP `tools/list` output is genuinely free-form JSON Schema — there is no
-// typed struct for an arbitrary tool's input schema, so this validation walks
-// it as opaque `Value`. This is exactly the upstream-free-form case the
-// `disallowed_types` lint carves out an allowance for.
-#[allow(clippy::disallowed_types)]
-use serde_json::Value;
-
-/// True if a property schema resolves to a JSON type the MCP client accepts.
-/// A bare `true`/`{}` (untyped `Value`) does not.
-#[allow(clippy::disallowed_types)]
-fn resolves_to_type(prop: &Value) -> bool {
+fn resolves_to_type(prop: &JsonRpcValue) -> bool {
     match prop {
-        Value::Object(m) => ["type", "$ref", "oneOf", "anyOf", "allOf", "enum", "const"]
+        JsonRpcValue::Object(m) => ["type", "$ref", "oneOf", "anyOf", "allOf", "enum", "const"]
             .iter()
             .any(|k| m.contains_key(*k)),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
-            false
-        }
+        JsonRpcValue::Null
+        | JsonRpcValue::Bool(_)
+        | JsonRpcValue::Number(_)
+        | JsonRpcValue::String(_)
+        | JsonRpcValue::Array(_) => false,
     }
 }
 
-/// Recursively collect every `properties` entry that fails the type check,
-/// reported as dotted paths for a legible failure message.
-#[allow(clippy::disallowed_types)]
-fn collect_typeless(node: &Value, path: &str, out: &mut Vec<String>) {
+fn collect_typeless(node: &JsonRpcValue, path: &str, out: &mut Vec<String>) {
     let Some(obj) = node.as_object() else { return };
 
-    if let Some(Value::Object(props)) = obj.get("properties") {
+    if let Some(JsonRpcValue::Object(props)) = obj.get("properties") {
         for (name, prop) in props {
             let prop_path = format!("{path}.{name}");
             if !resolves_to_type(prop) {
@@ -295,7 +285,7 @@ fn collect_typeless(node: &Value, path: &str, out: &mut Vec<String>) {
         }
     }
     for key in ["oneOf", "anyOf", "allOf"] {
-        if let Some(Value::Array(variants)) = obj.get(key) {
+        if let Some(JsonRpcValue::Array(variants)) = obj.get(key) {
             for (i, v) in variants.iter().enumerate() {
                 collect_typeless(v, &format!("{path}.{key}[{i}]"), out);
             }

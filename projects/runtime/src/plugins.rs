@@ -1,8 +1,7 @@
-#![allow(clippy::disallowed_types)]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json as sj;
+use utils::json::ConfigJson;
 
 use derive_tool::orca_tool;
 
@@ -124,7 +123,7 @@ pub struct PluginDetailOutput {
     #[schemars(
         description = "Populated when `data_key` was supplied — the JSON value at that key."
     )]
-    pub data_value: Option<sj::Value>,
+    pub data_value: Option<ConfigJson>,
 }
 
 #[orca_tool(
@@ -142,7 +141,7 @@ fn plugin_detail(
     let plugin = load_row(&conn, &id)?;
     let data_value = if let Some(k) = data_key.as_deref() {
         match db::plugin_data::get(&conn, &plugin.id, k)? {
-            Some(row) => Some(sj::from_str::<sj::Value>(&row.value).with_context(|| {
+            Some(row) => Some(sj::from_str::<ConfigJson>(&row.value).with_context(|| {
                 format!("plugin_data row for {}/{k} is not valid JSON", plugin.id)
             })?),
             None => None,
@@ -242,7 +241,7 @@ pub struct PluginUpdateArgs {
     pub data_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(skip)]
-    pub data_value: Option<sj::Value>,
+    pub data_value: Option<ConfigJson>,
 }
 
 impl std::fmt::Debug for PluginUpdateArgs {

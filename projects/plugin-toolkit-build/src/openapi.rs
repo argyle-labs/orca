@@ -1,15 +1,13 @@
-#![allow(clippy::disallowed_types)]
-
 use std::{fs, path::Path};
+use utils::json::OpenApiDoc;
 
 use anyhow::{Context, Result};
-use serde_json::value::Value;
 
 /// Spec filename suffixes the codegen pipeline accepts. The basename minus the
 /// matched suffix becomes the flavor (module) name.
 const SPEC_SUFFIXES: &[&str] = &[".openapi.json", ".openapi.yaml", ".openapi.yml"];
 
-pub(crate) fn parse_spec_value(raw: &str, flavor: &str) -> Result<Value> {
+pub(crate) fn parse_spec_value(raw: &str, flavor: &str) -> Result<OpenApiDoc> {
     if raw.trim_start().starts_with('{') {
         serde_json::from_str(raw).with_context(|| format!("parse {flavor} as JSON"))
     } else {
@@ -199,7 +197,7 @@ pub(crate) fn codegen_one(
     // `openapiv3` document (it may be 3.1), so there is no typed struct to
     // deserialize into at this stage — the lowering pass rewrites the
     // open-ended upstream tree before it becomes typed.
-    let mut value: Value = parse_spec_value(raw, flavor)?;
+    let mut value: OpenApiDoc = parse_spec_value(raw, flavor)?;
 
     if openapi::lower_31::is_31(&value) {
         let lowering = openapi::lower_31::lower_to_30(&mut value)
@@ -459,7 +457,6 @@ fn inject_exec_unwrapper(
     const EMPTY_IMPL: &str = "impl ClientHooks<()> for &Client {}";
     let override_impl = format!(
         "impl ClientHooks<()> for &Client {{\n    \
-         #[allow(clippy::manual_async_fn)]\n    \
          async fn exec(\n        &self,\n        \
          request: ::plugin_toolkit::reqwest::Request,\n        \
          _info: &OperationInfo,\n    ) -> \

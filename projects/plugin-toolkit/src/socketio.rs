@@ -1,50 +1,16 @@
-//! Generic async **Socket.IO client transport**.
-//!
-//! The socket analogue of the shared HTTP facade (`api_client` / `http`): a
-//! protocol-agnostic client for services that speak Socket.IO / Engine.IO v4
-//! over WebSocket and expose no REST API (e.g. dockge). This module knows
-//! nothing about any specific service — the plugin owns its event names and
-//! payloads; payloads are [`serde_json::Value`] because Socket.IO frames are
-//! dynamic by nature.
-//!
-//! Reuse [`crate::api_client::Credentials`] for username/password; login itself
-//! is a per-service event, driven by the plugin via [`SocketSession::emit_ack`]
-//! (e.g. dockge's `login` → JWT-in-ack).
-//!
-//! ```no_run
-//! # async fn ex() -> anyhow::Result<()> {
-//! use plugin_toolkit::socketio::{SocketConfig, SocketSession};
-//! use plugin_toolkit::serde_json::json;
-//! use std::time::Duration;
-//!
-//! let sess = SocketSession::connect(
-//!     SocketConfig::new("wss://dockge.lan:5001").insecure(true),
-//! ).await?;
-//! let ack = sess
-//!     .emit_ack("login", json!({ "username": "svc", "password": "…" }), Duration::from_secs(5))
-//!     .await?;
-//! # let _ = ack; Ok(()) }
-//! ```
-//!
-//! A generic Socket.IO transport necessarily traffics in dynamic JSON — it
-//! cannot know each service's typed shapes (the plugin decodes acks/pushes into
-//! its own structs). `serde_json::Value` therefore lives ONLY at this transport
-//! boundary, which is why `disallowed_types` is allowed for this module alone.
-#![allow(clippy::disallowed_types)]
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use utils::json::UpstreamJson;
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::FutureExt;
 use rust_socketio::Payload;
 use rust_socketio::asynchronous::{Client, ClientBuilder};
-use serde_json::Value;
 
 /// A handler for a server-pushed event (e.g. dockge's `stackList`,
 /// `terminalWrite`). Registered at connect time — Socket.IO callbacks bind to
 /// the builder, not a live client.
-pub type PushHandler = Arc<dyn Fn(Value) + Send + Sync + 'static>;
+pub type PushHandler = Arc<dyn Fn(UpstreamJson) + Send + Sync + 'static>;
 
 /// Connection parameters for a [`SocketSession`].
 #[derive(Debug, Clone)]
@@ -170,7 +136,12 @@ impl SocketSession {
     /// Emit an event with a single argument and await the server's ack. See
     /// [`Self::emit_ack_args`] for events that take multiple positional args
     /// (e.g. dockge's agent wrapper: `("agent", endpoint, event, …)`).
-    pub async fn emit_ack(&self, event: &str, args: Value, timeout: Duration) -> Result<Value> {
+    pub async fn emit_ack(
+        &self,
+        event: &str,
+        args: UpstreamJson,
+        timeout: Duration,
+    ) -> Result<UpstreamJson> {
         self.emit_ack_args(event, vec![args], timeout).await
     }
 
@@ -181,10 +152,10 @@ impl SocketSession {
     pub async fn emit_ack_args(
         &self,
         event: &str,
-        args: Vec<Value>,
+        args: Vec<UpstreamJson>,
         timeout: Duration,
-    ) -> Result<Value> {
-        let (tx, rx) = tokio::sync::oneshot::channel::<Value>();
+    ) -> Result<UpstreamJson> {
+        let (tx, rx) = tokio::sync::oneshot::channel::<UpstreamJson>();
         let tx = Arc::new(Mutex::new(Some(tx)));
 
         self.client
@@ -218,12 +189,12 @@ impl SocketSession {
     }
 
     /// Fire an event with a single argument, without awaiting an ack.
-    pub async fn emit(&self, event: &str, args: Value) -> Result<()> {
+    pub async fn emit(&self, event: &str, args: UpstreamJson) -> Result<()> {
         self.emit_args(event, vec![args]).await
     }
 
     /// Fire an event with **multiple positional arguments**, without an ack.
-    pub async fn emit_args(&self, event: &str, args: Vec<Value>) -> Result<()> {
+    pub async fn emit_args(&self, event: &str, args: Vec<UpstreamJson>) -> Result<()> {
         self.client
             .emit(event.to_owned(), Payload::Text(args))
             .await
@@ -243,31 +214,31 @@ impl SocketSession {
 /// single-arg ack (the common case — `callback({ ok, … })`) arrives wrapped one
 /// level deep: `[{ ok, … }]`. Strip that wrapper so callers get the value they
 /// acked with; multi-arg acks (`[a, b]`) are left as an array.
-fn unwrap_ack(v: Value) -> Value {
+fn unwrap_ack(v: UpstreamJson) -> UpstreamJson {
     match v {
-        Value::Array(mut items) if items.len() == 1 => items.remove(0),
-        other @ (Value::Null
-        | Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => other,
+        UpstreamJson::Array(mut items) if items.len() == 1 => items.remove(0),
+        other @ (UpstreamJson::Null
+        | UpstreamJson::Bool(_)
+        | UpstreamJson::Number(_)
+        | UpstreamJson::String(_)
+        | UpstreamJson::Array(_)
+        | UpstreamJson::Object(_)) => other,
     }
 }
 
 /// Flatten a Socket.IO [`Payload`] into a single JSON value. A one-element text
 /// payload (the common ack shape) is unwrapped; multiple args become an array.
-fn payload_to_value(payload: Payload) -> Value {
+fn payload_to_value(payload: Payload) -> UpstreamJson {
     if let Payload::Text(mut items) = payload {
         if items.len() == 1 {
-            items.pop().unwrap_or(Value::Null)
+            items.pop().unwrap_or(UpstreamJson::Null)
         } else {
-            Value::Array(items)
+            UpstreamJson::Array(items)
         }
     } else if let Payload::Binary(bytes) = payload {
-        Value::String(format!("<binary {} bytes>", bytes.len()))
+        UpstreamJson::String(format!("<binary {} bytes>", bytes.len()))
     } else {
-        Value::Null
+        UpstreamJson::Null
     }
 }
 

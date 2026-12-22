@@ -6,6 +6,7 @@
 //! (`MeshRemoteExec` in `system::mesh`) that delegates to its `MeshService`.
 
 use anyhow::Result;
+use utils::json::JsonRpcValue;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CallerIdentity {
@@ -81,14 +82,13 @@ pub trait RemoteExec: Send + Sync {
     /// reach user code. `caller` is the local operator's identity — `Some(..)`
     /// from a CLI/REST call that already passed local auth (the transport mints
     /// a signed token from it), `None` for unauthenticated paths.
-    #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
     async fn exec(
         &self,
         peer: &str,
         tool: &str,
-        args: serde_json::Value,
+        args: JsonRpcValue,
         origin: RemoteCallOrigin,
-    ) -> Result<serde_json::Value>;
+    ) -> Result<JsonRpcValue>;
 
     /// Best-effort: force-refresh the runtime snapshot (version / channel /
     /// mode / target) the controller caches for `peer`. Called by tools whose
@@ -125,14 +125,13 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[async_trait::async_trait]
     impl RemoteExec for EchoExec {
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             peer: &str,
             tool: &str,
-            args: serde_json::Value,
+            args: JsonRpcValue,
             origin: RemoteCallOrigin,
-        ) -> Result<serde_json::Value> {
+        ) -> Result<JsonRpcValue> {
             let RemoteCallOrigin {
                 caller,
                 correlation_id: _correlation_id,

@@ -494,7 +494,6 @@ fn expand(attr: &ToolAttr, item: &ItemFn) -> syn::Result<TokenStream2> {
     Ok(quote! {
         #item
 
-        #[allow(non_camel_case_types)]
         pub struct #zst_ident;
 
         #tool_def
@@ -692,6 +691,11 @@ fn peer_dispatch_stanza(
     let output_ty = &tool.output_ty;
     let (forward_dry_run, forward_flag) =
         forward_dry_run_stanzas(attr, &tool.zst_ident, facts.execute_gated);
+    let fwd_args_mutability = if forward_dry_run.is_empty() {
+        quote! {}
+    } else {
+        quote! { mut }
+    };
     let refresh_runtime = refresh_runtime_stanza(attr);
     quote! {
         if let ::core::option::Option::Some(__peer_id) =
@@ -699,8 +703,7 @@ fn peer_dispatch_stanza(
         {
             let __svc = #ctx
                 .service::<::std::sync::Arc<dyn #crate_path::contract::RemoteExec>>()?;
-            #[allow(unused_mut)]
-            let mut __fwd_args = #args_forward;
+            let #fwd_args_mutability __fwd_args = #args_forward;
             #forward_dry_run
             let __args_value = #crate_path::serde_json::to_value(&__fwd_args)
                 .map_err(|e| #crate_path::anyhow::anyhow!("peer_dispatch: serialize args: {e}"))?;

@@ -16,18 +16,13 @@
 //! `rusqlite::Connection`) but transport-agnostic — signing, the mTLS dial,
 //! and the periodic schedule all live in the mesh crate.
 
-// This crate is a registry of *heterogeneous* entity rows — each entity has a
-// different typed row, so the common bundle boundary is genuinely free-form
-// JSON. The concrete typing happens inside each entity's generated export/merge.
-#![allow(clippy::disallowed_types)]
-
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
+use utils::json::ReplicaJson;
 
 use ::replicate::ReplicatedRegistration;
 use anyhow::Result;
 use rusqlite::Connection;
-use serde_json::Value;
 use tokio::sync::broadcast;
 
 /// Every registered entity, in stable name order.
@@ -51,7 +46,7 @@ pub fn registered_entity(name: &str) -> Option<&'static str> {
 }
 
 /// Export every registered entity into a `{ name -> rows }` bundle.
-pub fn export_all(conn: &Connection) -> Result<BTreeMap<String, Value>> {
+pub fn export_all(conn: &Connection) -> Result<BTreeMap<String, ReplicaJson>> {
     let mut out = BTreeMap::new();
     for reg in registrations() {
         out.insert(reg.name.to_owned(), (reg.export)(conn)?);
@@ -59,7 +54,7 @@ pub fn export_all(conn: &Connection) -> Result<BTreeMap<String, Value>> {
     Ok(out)
 }
 
-pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, Value>) -> Result<usize> {
+pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, ReplicaJson>) -> Result<usize> {
     let rows: usize = bundle
         .values()
         .map(|v| v.as_array().map_or(0, Vec::len))
@@ -298,7 +293,7 @@ mod tests {
         fx_insert(&a, "u1", "scott", "old-hash", "2026-01-01T00:00:00Z");
 
         // Peer sends scott under a DIFFERENT id "u2", NEWER, different payload.
-        let bundle: BTreeMap<String, Value> = std::iter::once((
+        let bundle: BTreeMap<String, ReplicaJson> = std::iter::once((
             "replica_fixture".to_owned(),
             serde_json::json!([{
                 "id": "u2",
@@ -333,7 +328,7 @@ mod tests {
     fn merge_skips_older_peer_row_on_natural_key_collision() {
         let a = test_conn().unwrap();
         fx_insert(&a, "u1", "scott", "keep-hash", "2026-03-01T00:00:00Z");
-        let bundle: BTreeMap<String, Value> = std::iter::once((
+        let bundle: BTreeMap<String, ReplicaJson> = std::iter::once((
             "replica_fixture".to_owned(),
             serde_json::json!([{
                 "id": "u2",
@@ -471,11 +466,11 @@ mod tests {
     #[test]
     fn bundle_over_row_cap_is_rejected() {
         let a = test_conn().unwrap();
-        let rows: Vec<Value> = (0..=::replicate::replicate_table::MAX_BUNDLE_ROWS)
+        let rows: Vec<ReplicaJson> = (0..=::replicate::replicate_table::MAX_BUNDLE_ROWS)
             .map(|i| serde_json::json!({"id": i.to_string()}))
             .collect();
         let mut bundle = BTreeMap::new();
-        bundle.insert("replica_fixture".to_owned(), Value::Array(rows));
+        bundle.insert("replica_fixture".to_owned(), ReplicaJson::Array(rows));
         assert_eq!(merge_bundle(&a, bundle).unwrap(), 0);
     }
 }

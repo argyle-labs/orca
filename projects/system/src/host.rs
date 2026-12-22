@@ -34,9 +34,6 @@ pub fn os_hostname() -> String {
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
-/// Hook the server registers at startup so `system.update --refresh-host`
-/// can drive `host_identity::refresh_and_persist` without this domain
-/// crate depending on the server crate.
 pub trait HostRefreshHook: Send + Sync {
     fn refresh(&self, conn: &db::Conn) -> anyhow::Result<()>;
 }

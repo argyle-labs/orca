@@ -166,10 +166,7 @@ fn is_csp_row(noun: &str, name: &str) -> bool {
     role = "admin",
     description = "List config rows. Optionally filter by noun and/or host_owner."
 )]
-async fn config_list(
-    args: ConfigListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ConfigListOutput> {
+fn config_list(args: ConfigListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ConfigListOutput> {
     let conn = db::open_default()?;
     let rows: Vec<ConfigRowOut> =
         db::config_store::list(&conn, args.noun.as_deref(), args.host.as_deref())?
@@ -194,13 +191,11 @@ async fn config_list(
     role = "admin",
     description = "Fetch a single config row by noun+name."
 )]
-async fn config_get(
-    args: ConfigGetArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ConfigGetOutput> {
+fn config_get(args: ConfigGetArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ConfigGetOutput> {
+    let ConfigGetArgs { noun, name } = args;
     let conn = db::open_default()?;
-    let row = db::config_store::get(&conn, &args.noun, &args.name)?.map(Into::into);
-    let (effective_csp, csp_restart_pending) = if is_csp_row(&args.noun, &args.name) {
+    let row = db::config_store::get(&conn, &noun, &name)?.map(Into::into);
+    let (effective_csp, csp_restart_pending) = if is_csp_row(&noun, &name) {
         let configured = crate::csp::compose(&[], &crate::csp::Relaxations::load(&conn));
         match crate::csp::enforced() {
             Some(enforced) => {
@@ -347,21 +342,14 @@ mod tests {
     }
 
     fn detail(noun: &str, name: &str, ctx: &contract::ToolCtx) -> ConfigGetOutput {
-        run(config_get(
+        config_get(
             ConfigGetArgs {
                 noun: noun.into(),
                 name: name.into(),
             },
             ctx,
-        ))
+        )
         .unwrap()
-    }
-
-    fn run<T>(f: impl Future<Output = T>) -> T {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(f)
     }
 
     #[test]
@@ -608,7 +596,7 @@ mod tests {
             let row = detail("service", "plex", &ctx).row.unwrap();
             assert!(!row.json.contains("hunter2") && !row.json.contains("\"pw\""));
             assert!(row.json.contains("http://plex"));
-            let listed = run(config_list(
+            let listed = config_list(
                 ConfigListArgs {
                     noun: Some("service".into()),
                     host: None,
@@ -616,7 +604,7 @@ mod tests {
                     cursor: None,
                 },
                 &ctx,
-            ))
+            )
             .unwrap();
             assert!(!listed.rows[0].json.contains("hunter2"));
         });

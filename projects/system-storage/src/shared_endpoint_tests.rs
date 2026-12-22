@@ -174,6 +174,15 @@ mod secretprov {
             }
         }
 
+        const KEY: &str = "secretprov.qb1.password";
+
+        fn stored_secret(key: &str) -> Option<String> {
+            secrets::get(key)
+                .expect("get")
+                .as_ref()
+                .map(|s| s.expose_secret().clone())
+        }
+
         #[test]
         fn secrets_stored_scoped_and_config_round_trips() {
             let dir = tempfile::tempdir().expect("tempdir");
@@ -182,112 +191,114 @@ mod secretprov {
                 drop(db::open_default().expect("open temp db"));
                 let ctx = ctx();
                 let rt = rt();
-                let key = "secretprov.qb1.password";
-
-                let out = rt
-                    .block_on(secretprov_create(
-                        create_args("qb1", Some("s3cret-one")),
-                        &ctx,
-                    ))
-                    .expect("create");
-                assert_eq!(
-                    secrets::get(key)
-                        .expect("get")
-                        .as_ref()
-                        .map(|s| s.expose_secret().as_str()),
-                    Some("s3cret-one")
-                );
-                assert!(out.endpoint.has_password);
-                let json = serde_json::to_string(&out).expect("json");
-                assert!(!json.contains("s3cret-one"));
-
-                let row = endpoint_db::get("qb1").expect("get").expect("some");
-                assert_eq!(row.url, "http://10.0.0.5:8080");
-                assert_eq!(row.username, "admin");
-                assert_eq!(row.port, Some(8080));
-                assert_eq!(row.password, None);
-                let cfg: String = db::open_default()
-                    .expect("open")
-                    .query_row("SELECT config FROM endpoints WHERE name = 'qb1'", [], |r| {
-                        r.get(0)
-                    })
-                    .expect("config");
-                assert!(!cfg.contains("s3cret-one"));
-                assert!(!cfg.contains("password"));
-
-                let upd = rt
-                    .block_on(secretprov_update(
-                        SecretprovUpdateArgs {
-                            name: "qb1".to_owned(),
-                            password: Some("s3cret-two".to_owned()),
-                            ..Default::default()
-                        },
-                        &ctx,
-                    ))
-                    .expect("update");
-                assert_eq!(upd.applied, vec!["password".to_owned()]);
-                assert!(
-                    !serde_json::to_string(&upd)
-                        .expect("json")
-                        .contains("s3cret-two")
-                );
-                assert_eq!(
-                    secrets::get(key)
-                        .expect("get")
-                        .as_ref()
-                        .map(|s| s.expose_secret().as_str()),
-                    Some("s3cret-two")
-                );
-                assert_eq!(
-                    endpoint_db::get("qb1")
-                        .expect("get")
-                        .expect("some")
-                        .username,
-                    "admin"
-                );
-
-                rt.block_on(secretprov_delete(
-                    SecretprovDeleteArgs {
-                        name: "qb1".to_owned(),
-                    },
-                    &ctx,
-                ))
-                .expect("delete");
-                assert!(!secrets::exists(key).expect("exists"));
-
-                for bad in ["", "Qb", "a.b", "-x", "a\nb", &"a".repeat(65)] {
-                    assert!(
-                        rt.block_on(secretprov_create(create_args(bad, Some("x")), &ctx))
-                            .is_err(),
-                        "{bad:?} must be rejected"
-                    );
-                }
-                assert!(endpoint_db::list().expect("list").is_empty());
-
-                let legacy = EndpointRow {
-                    name: "a.b".to_owned(),
-                    url: String::new(),
-                    username: String::new(),
-                    port: None,
-                    password: None,
-                    routes: utils::route::Routes::default(),
-                    enabled: true,
-                };
-                endpoint_db::insert(&legacy).expect("insert legacy");
-                assert!(
-                    rt.block_on(secretprov_update(
-                        SecretprovUpdateArgs {
-                            name: "a.b".to_owned(),
-                            password: Some("x".to_owned()),
-                            ..Default::default()
-                        },
-                        &ctx,
-                    ))
-                    .is_err()
-                );
-                assert!(!secrets::exists("secretprov.a.b.password").expect("exists"));
-                assert!(endpoint_db::remove("a.b").expect("remove"));
+                create_keeps_the_password_out_of_config(&rt, &ctx);
+                update_rotates_only_the_password(&rt, &ctx);
+                delete_removes_the_secret(&rt, &ctx);
+                invalid_names_are_refused(&rt, &ctx);
             });
+        }
+
+        fn create_keeps_the_password_out_of_config(
+            rt: &tokio::runtime::Runtime,
+            ctx: &contract::ToolCtx,
+        ) {
+            let out = rt
+                .block_on(secretprov_create(
+                    create_args("qb1", Some("s3cret-one")),
+                    ctx,
+                ))
+                .expect("create");
+            assert_eq!(stored_secret(KEY).as_deref(), Some("s3cret-one"));
+            assert!(out.endpoint.has_password);
+            let json = serde_json::to_string(&out).expect("json");
+            assert!(!json.contains("s3cret-one"));
+
+            let row = endpoint_db::get("qb1").expect("get").expect("some");
+            assert_eq!(row.url, "http://10.0.0.5:8080");
+            assert_eq!(row.username, "admin");
+            assert_eq!(row.port, Some(8080));
+            assert_eq!(row.password, None);
+            let cfg: String = db::open_default()
+                .expect("open")
+                .query_row("SELECT config FROM endpoints WHERE name = 'qb1'", [], |r| {
+                    r.get(0)
+                })
+                .expect("config");
+            assert!(!cfg.contains("s3cret-one"));
+            assert!(!cfg.contains("password"));
+        }
+
+        fn update_rotates_only_the_password(rt: &tokio::runtime::Runtime, ctx: &contract::ToolCtx) {
+            let upd = rt
+                .block_on(secretprov_update(
+                    SecretprovUpdateArgs {
+                        name: "qb1".to_owned(),
+                        password: Some("s3cret-two".to_owned()),
+                        ..Default::default()
+                    },
+                    ctx,
+                ))
+                .expect("update");
+            assert_eq!(upd.applied, vec!["password".to_owned()]);
+            assert!(
+                !serde_json::to_string(&upd)
+                    .expect("json")
+                    .contains("s3cret-two")
+            );
+            assert_eq!(stored_secret(KEY).as_deref(), Some("s3cret-two"));
+            assert_eq!(
+                endpoint_db::get("qb1")
+                    .expect("get")
+                    .expect("some")
+                    .username,
+                "admin"
+            );
+        }
+
+        fn delete_removes_the_secret(rt: &tokio::runtime::Runtime, ctx: &contract::ToolCtx) {
+            rt.block_on(secretprov_delete(
+                SecretprovDeleteArgs {
+                    name: "qb1".to_owned(),
+                },
+                ctx,
+            ))
+            .expect("delete");
+            assert!(!secrets::exists(KEY).expect("exists"));
+        }
+
+        fn invalid_names_are_refused(rt: &tokio::runtime::Runtime, ctx: &contract::ToolCtx) {
+            for bad in ["", "Qb", "a.b", "-x", "a\nb", &"a".repeat(65)] {
+                assert!(
+                    rt.block_on(secretprov_create(create_args(bad, Some("x")), ctx))
+                        .is_err(),
+                    "{bad:?} must be rejected"
+                );
+            }
+            assert!(endpoint_db::list().expect("list").is_empty());
+
+            let legacy = EndpointRow {
+                name: "a.b".to_owned(),
+                url: String::new(),
+                username: String::new(),
+                port: None,
+                password: None,
+                routes: utils::route::Routes::default(),
+                enabled: true,
+            };
+            endpoint_db::insert(&legacy).expect("insert legacy");
+            assert!(
+                rt.block_on(secretprov_update(
+                    SecretprovUpdateArgs {
+                        name: "a.b".to_owned(),
+                        password: Some("x".to_owned()),
+                        ..Default::default()
+                    },
+                    ctx,
+                ))
+                .is_err()
+            );
+            assert!(!secrets::exists("secretprov.a.b.password").expect("exists"));
+            assert!(endpoint_db::remove("a.b").expect("remove"));
         }
     }
 }

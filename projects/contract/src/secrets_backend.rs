@@ -11,13 +11,10 @@
 //! non-inline secret by dispatching to the provider whose `name()` matches the
 //! secret's backend kind, the same way the `host_facts` domain works.
 
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
+use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 
@@ -289,9 +286,9 @@ pub async fn restore_previous(backend_kind: &str, ref_path: &str) -> Result<()> 
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -312,73 +309,63 @@ pub const REF_SCOPE_OP: &str = "ref_scope";
 pub async fn dispatch_op(
     backend: &dyn SecretsBackend,
     op: &str,
-    args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
+    args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
         RESOLVE_OP => {
             let ref_path = args
                 .get("ref_path")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| err("resolve args missing string field 'ref_path'"))?;
-            let value = backend
-                .resolve(ref_path)
-                .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(value).map_err(|e| err(e.to_string()))
+                .ok_or_else(|| op_error("resolve args missing string field 'ref_path'"))?;
+            let value = backend.resolve(ref_path).await.map_err(op_failed)?;
+            encode_reply(&value)
         }
         CAPABILITIES_OP => {
             let mut caps = backend.capabilities().await;
             if caps.schemes.is_empty() {
                 caps.schemes = backend.schemes().await;
             }
-            serde_json::to_value(caps).map_err(|e| err(e.to_string()))
+            encode_reply(&caps)
         }
         PUT_OP => {
             let ref_path = str_arg(&args, "ref_path")
-                .ok_or_else(|| err("put args missing string field 'ref_path'"))?;
+                .ok_or_else(|| op_error("put args missing string field 'ref_path'"))?;
             let value = str_arg(&args, "value")
-                .ok_or_else(|| err("put args missing string field 'value'"))?;
+                .ok_or_else(|| op_error("put args missing string field 'value'"))?;
             backend
                 .put(ref_path, value)
                 .await
-                .map(|()| serde_json::Value::Null)
-                .map_err(|e| err(format!("{e:#}")))
+                .map(|()| JsonRpcValue::Null)
+                .map_err(op_failed)
         }
         RESTORE_OP => {
             let ref_path = str_arg(&args, "ref_path")
-                .ok_or_else(|| err("restore args missing string field 'ref_path'"))?;
+                .ok_or_else(|| op_error("restore args missing string field 'ref_path'"))?;
             backend
                 .restore_previous(ref_path)
                 .await
-                .map(|()| serde_json::Value::Null)
-                .map_err(|e| err(format!("{e:#}")))
+                .map(|()| JsonRpcValue::Null)
+                .map_err(op_failed)
         }
         ITEM_OP => {
             let ref_path = str_arg(&args, "ref_path")
-                .ok_or_else(|| err("item args missing string field 'ref_path'"))?;
-            let fields = backend
-                .item(ref_path)
-                .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(fields).map_err(|e| err(e.to_string()))
+                .ok_or_else(|| op_error("item args missing string field 'ref_path'"))?;
+            let fields = backend.item(ref_path).await.map_err(op_failed)?;
+            encode_reply(&fields)
         }
         REF_SCOPE_OP => {
             let ref_path = str_arg(&args, "ref_path")
-                .ok_or_else(|| err("ref_scope args missing string field 'ref_path'"))?;
-            let scope = backend
-                .ref_scope(ref_path)
-                .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(scope).map_err(|e| err(e.to_string()))
+                .ok_or_else(|| op_error("ref_scope args missing string field 'ref_path'"))?;
+            let scope = backend.ref_scope(ref_path).await.map_err(op_failed)?;
+            encode_reply(&scope)
         }
-        other => Err(err(format!("secrets backend has no operation '{other}'"))),
+        other => Err(op_error(format!(
+            "secrets backend has no operation '{other}'"
+        ))),
     }
 }
 
-fn str_arg<'a>(args: &'a serde_json::Value, field: &str) -> Option<&'a str> {
+fn str_arg<'a>(args: &'a JsonRpcValue, field: &str) -> Option<&'a str> {
     args.get(field).and_then(|v| v.as_str())
 }
 
@@ -475,7 +462,7 @@ impl SecretsBackend for SecretsBackendProxy {
 
 #[cfg(feature = "in-process")]
 impl SecretsBackendProxy {
-    async fn call(&self, op: &'static str, args: serde_json::Value) -> Result<serde_json::Value> {
+    async fn call(&self, op: &'static str, args: JsonRpcValue) -> Result<JsonRpcValue> {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("secrets_backend", &name);

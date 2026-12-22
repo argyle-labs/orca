@@ -146,8 +146,9 @@ utils::build_info::set_version(env!("ORCA_VERSION"));
 `env!` expands to the value the build script set, so the version is baked into
 the binary. `cargo:rerun-if-changed` and `cargo:rerun-if-env-changed` lines tell
 Cargo when the script must run again.
-[`projects/system/build.rs`](../../../projects/system/build.rs) does the same for
-the target triple (`ORCA_BUILD_TARGET`).
+The target triple needs no build script: [`projects/system/src/update.rs`](../../../projects/system/src/update.rs)
+selects `BUILD_TARGET` with `#[cfg(target_arch, target_os, target_env)]`, so it is
+fixed by the compiler for the target being built, including cross-compiles.
 
 ---
 

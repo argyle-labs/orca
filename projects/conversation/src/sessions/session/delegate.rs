@@ -133,9 +133,11 @@ impl Session {
             let result = self
                 .backend
                 .chat(
-                    &sub_messages,
-                    delegation.tools,
-                    delegation.prompt,
+                    ::model::Prompt {
+                        messages: &sub_messages,
+                        tools: delegation.tools,
+                        system: delegation.prompt,
+                    },
                     cancel.child_token(),
                     &self.output,
                 )
@@ -380,12 +382,15 @@ mod tests {
     impl ModelBackend for MockBackend {
         fn chat<'a>(
             &'a self,
-            _messages: &'a [Message],
-            _tools: &'a [ToolDef],
-            _system: &'a str,
+            prompt: ::model::Prompt<'a>,
             _cancel: CancellationToken,
             _output: &'a OutputSink,
         ) -> ::model::backend::BoxFuture<'a, anyhow::Result<BackendResponse>> {
+            let ::model::Prompt {
+                messages: _messages,
+                tools: _tools,
+                system: _system,
+            } = prompt;
             Box::pin(async move {
                 if self.fail {
                     return Err(anyhow::anyhow!("backend exploded"));

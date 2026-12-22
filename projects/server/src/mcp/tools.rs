@@ -4,10 +4,10 @@
 //! remote Context7 MCP server and have no native counterpart in orca's tool
 //! inventory.
 
-#![allow(clippy::disallowed_types)] // MCP tool-schema JSON blob — dynamic JSON construction required
-use serde_json::{Value, json};
+use serde_json::json;
+use utils::json::JsonSchemaDoc;
 
-pub(super) fn tool_defs() -> Value {
+pub(super) fn tool_defs() -> JsonSchemaDoc {
     json!([
         {
             "name": "resolve_library",

@@ -492,15 +492,11 @@ pub const fn process_rss_bytes() -> Option<u64> {
 /// loop ONLY when [`enabled`] is true, so a stock plugin registers nothing.
 #[cfg(feature = "tools")]
 pub mod diag {
-    // The diagnostics dispatch mirrors the serve loop's `BackendDispatch` wire
-    // boundary: args/results cross as `serde_json::Value` (the wire's own type),
-    // typed against the diagnostics schemas at the ends. Sanctioned opaque seam,
-    // scoped to this dispatch shim — the same allowance `serve.rs` carries.
-    #![allow(clippy::disallowed_types)]
     use super::{JemallocSource, StatsSource, inventory_stats, open_fd_count, process_rss_bytes};
     use crate::contract::diagnostics::{DIAGNOSE_OP, DiagnoseArgs, REPAIR_OP, RepairArgs};
     use crate::contract::{Finding, RepairOutcome, Severity};
-    use crate::serde_json::{self, Value};
+    use crate::serde_json;
+    use utils::json::JsonRpcValue;
 
     /// Diagnostics-provider registry name for a plugin's built-in instrumentation
     /// provider (distinct from any provider the plugin already ships).
@@ -519,7 +515,7 @@ pub mod diag {
     /// serve loop appends to the plugin's advertised backends when instrumentation
     /// is active.
     #[must_use]
-    pub fn backend_def(plugin: &str) -> Value {
+    pub fn backend_def(plugin: &str) -> JsonRpcValue {
         serde_json::json!({
             "domain": "diagnostics",
             "name": provider_name(plugin),
@@ -595,7 +591,11 @@ pub mod diag {
     /// diagnostics proxy invokes. Returns `None` for any tool outside this
     /// prefix, so the serve loop falls through to normal dispatch.
     #[must_use]
-    pub fn dispatch(plugin: &str, tool: &str, args: Value) -> Option<Result<Value, Value>> {
+    pub fn dispatch(
+        plugin: &str,
+        tool: &str,
+        args: JsonRpcValue,
+    ) -> Option<Result<JsonRpcValue, JsonRpcValue>> {
         let op = tool
             .strip_prefix(&invoke_prefix(plugin))
             .and_then(|r| r.strip_prefix('.'))?;
@@ -605,14 +605,14 @@ pub mod diag {
                 // (core already routes to us) and always return our findings.
                 drop(serde_json::from_value::<DiagnoseArgs>(args));
                 let findings = findings(plugin, &JemallocSource);
-                serde_json::to_value(findings).map_err(|e| Value::String(e.to_string()))
+                serde_json::to_value(findings).map_err(|e| JsonRpcValue::String(e.to_string()))
             }
             REPAIR_OP => {
                 // Instrumentation findings are read-only observations; there is
                 // nothing to repair. Return a benign no-op outcome.
                 let repair: RepairArgs = match serde_json::from_value(args) {
                     Ok(a) => a,
-                    Err(e) => return Some(Err(Value::String(e.to_string()))),
+                    Err(e) => return Some(Err(JsonRpcValue::String(e.to_string()))),
                 };
                 let outcome = RepairOutcome {
                     id: repair.repair_id,
@@ -620,9 +620,9 @@ pub mod diag {
                     ok: false,
                     message: "instrumentation findings are observational; nothing to repair".into(),
                 };
-                serde_json::to_value(outcome).map_err(|e| Value::String(e.to_string()))
+                serde_json::to_value(outcome).map_err(|e| JsonRpcValue::String(e.to_string()))
             }
-            other => Err(Value::String(format!(
+            other => Err(JsonRpcValue::String(format!(
                 "unknown instrumentation diagnostics op '{other}'"
             ))),
         })

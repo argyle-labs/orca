@@ -95,7 +95,11 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
             path_collisions.insert(path);
             continue;
         }
-        let flag = |k: &str| def.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let flag = |k: &str| {
+            def.get("flags")
+                .and_then(Value::as_array)
+                .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some(k)))
+        };
         let domain = name.rsplit_once('.').map_or("", |(d, _)| d);
         surface.add_tool(
             ToolOperation {
@@ -108,7 +112,7 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
                     .cloned()
                     .unwrap_or_else(|| json!({ "type": "object" })),
                 output_schema: def.get("output_schema").cloned().unwrap_or(json!({})),
-                dry_run: flag("execute_gated") || flag("dry_run_aware"),
+                dry_run: !flag("ungated") || flag("dry_run_aware"),
                 cli_args: TOOL_CLI_ARGS,
                 responses: TOOL_RESPONSES,
             },
@@ -956,7 +960,7 @@ mod tests {
                 "type": "object",
                 "properties": { "kind": { "$ref": "#/$defs/WidgetKind" } }
             },
-            "execute_gated": true,
+            "flags": [],
         })
     }
 

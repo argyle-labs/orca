@@ -35,3 +35,23 @@ impl Drop for RegisteredGuestApplier {
         deregister_guest_applier(&self.0);
     }
 }
+
+pub(crate) fn nfs_share_row(
+    id: &str,
+    name: &str,
+    routes: Vec<plugin_toolkit::route::Route>,
+) -> crate::shares::EndpointRow {
+    crate::shares::EndpointRow {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        backend: "nfs".into(),
+        fstype: "nfs4".into(),
+        options: "vers=4.2".into(),
+        credential: None,
+        replication: None,
+        sync_targets: "[]".to_owned(),
+        fleet_export: false,
+        routes: plugin_toolkit::route::Routes::from(routes),
+        enabled: true,
+    }
+}
