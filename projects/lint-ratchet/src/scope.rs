@@ -392,6 +392,7 @@ pub(crate) fn baseline_at(
     root: &Path,
     reference: &str,
     baseline: &Path,
+    os: &str,
 ) -> Result<Option<LintCounts>, RatchetError> {
     let top = run(command("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -414,7 +415,7 @@ pub(crate) fn baseline_at(
         return Ok(Some(LintCounts::new()));
     }
     let text = run(command("git").args(["show", &object]).current_dir(&top))?;
-    lint_counts_of_json(&text, &object, std::env::consts::OS)
+    lint_counts_of_json(&text, &object, os)
 }
 
 fn read(path: &Path) -> Result<String, RatchetError> {

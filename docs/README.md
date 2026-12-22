@@ -52,6 +52,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`install-runbook.md`](install-runbook.md) — operator-facing fresh-host install.
 - [`force-update-runbook.md`](force-update-runbook.md) — recover a host stuck on the wrong version.
 - [`self-update.md`](self-update.md) — how the daemon restarts itself after an in-place update.
+- [`ci-runner-health.md`](ci-runner-health.md) — how the CI-runner check finds the `act_runner` owner's home.
 - [`fleet-wipe-rejoin-runbook.md`](fleet-wipe-rejoin-runbook.md) — one-time re-key onto clean UUIDv7 identities.
 
 ## Design records
