@@ -22,6 +22,7 @@ workspace-members = [
     "orca-derive-support",
     "orca-derive-tool",
     "orca-dispatch",
+    "orca-env",
     "orca-graphql",
     "orca-macro-runtime",
     "orca-media",
