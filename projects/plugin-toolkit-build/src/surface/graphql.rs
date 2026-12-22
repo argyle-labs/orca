@@ -448,7 +448,10 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
         is_mutation,
         var_fields,
     } = op;
-    let args_ident = format!("SurfaceArgs_{module}");
+    let args_ident = format!(
+        "SurfaceArgs{}",
+        heck::ToUpperCamelCase::to_upper_camel_case(module.as_str())
+    );
     let mod_path = format!("{qualifier}::{module}");
     let marker_path = format!("{qualifier}::{marker}");
 
@@ -498,7 +501,6 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
         "#[derive(Serialize, Deserialize, JsonSchema)]\n\
          #[serde(crate = \"::plugin_toolkit::serde\")]\n\
          #[schemars(crate = \"::plugin_toolkit::schemars\")]\n\
-         #[allow(non_camel_case_types)]\n\
          pub struct {args_ident} {{\n{fields}}}\n\n\
          #[orca_tool(domain = \"{plugin_name}\", verb = \"{module}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{module}(args: {args_ident}, _ctx: &ToolCtx) -> Result<{mod_path}::ResponseData> {{\n    \

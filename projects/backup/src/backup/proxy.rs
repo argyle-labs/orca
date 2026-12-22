@@ -238,9 +238,6 @@ impl BackupProvider for BackupKindProxy {
 
 // ── TARGET proxy ──────────────────────────────────────────────────────────────
 
-/// Build and register a [`BackupTargetProvider`] from a plugin descriptor plus
-/// its invoke thunk. Loader dispatch entry for `domain = "backup_target"`;
-/// `def.kind` is the TARGET kind (`"nfs"`, `"smb"`, `"s3"`, `"pbs"`).
 pub fn register_target_from_def(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     if def.kind.is_empty() {
         return Err(anyhow!(

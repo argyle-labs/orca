@@ -1,14 +1,10 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "asserts over the emitted dynamic JSON"
-)]
-
 #[cfg(test)]
 mod openapi_emit_tests {
     use std::path::{Path, PathBuf};
     use std::process::Output;
 
-    use serde_json::{Value, json};
+    use serde_json::json;
+    use utils::json::OpenApiDoc;
 
     fn orca_bin() -> std::ffi::OsString {
         utils::env::var_os("NEXTEST_BIN_EXE_orca")
@@ -26,7 +22,7 @@ mod openapi_emit_tests {
         cmd.output().expect("run orca openapi emit")
     }
 
-    fn spec_of(out: &Output) -> Value {
+    fn spec_of(out: &Output) -> OpenApiDoc {
         assert!(
             out.status.success(),
             "emit failed: {}",
@@ -40,7 +36,7 @@ mod openapi_emit_tests {
         String::from_utf8_lossy(&out.stderr).into_owned()
     }
 
-    fn tool(name: &str) -> Value {
+    fn tool(name: &str) -> OpenApiDoc {
         json!({
             "id": format!("{name}-id"),
             "name": name,
@@ -52,15 +48,10 @@ mod openapi_emit_tests {
             },
             "output_schema": { "type": "object" },
             "role": "read",
-            "execute_gated": false,
             "risk": "low",
-            "dry_run_aware": false,
-            "data_mutation": false,
-            "local_only": false,
+            "flags": [],
             "reaches": [],
-            "tool_calls": [],
-            "tool_callable": false,
-            "remote_admin": false
+            "tool_calls": []
         })
     }
 
@@ -70,8 +61,8 @@ mod openapi_emit_tests {
         path
     }
 
-    fn manifest(dir: &Path, file: &str, tools: &[Value]) -> PathBuf {
-        write(dir, file, &Value::Array(tools.to_vec()).to_string())
+    fn manifest(dir: &Path, file: &str, tools: &[OpenApiDoc]) -> PathBuf {
+        write(dir, file, &OpenApiDoc::Array(tools.to_vec()).to_string())
     }
 
     #[test]

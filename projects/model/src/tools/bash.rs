@@ -1,8 +1,7 @@
-use crate::backend::{OutputSink, sink_writeln};
+use crate::backend::{OutputSink, sink_write, sink_writeln};
 use anyhow::{Result, bail};
 use colored::Colorize;
 use std::collections::HashSet;
-use std::process::Command;
 use std::time::Duration;
 
 /// Permissions granted for this session (commands that bypass the prompt).
@@ -30,8 +29,6 @@ impl BashPermissions {
     }
 }
 
-/// Execute a bash command asynchronously.
-/// Permission prompt (if needed) is sync and brief; process wait runs on the blocking thread pool.
 pub async fn run_bash(
     command: &str,
     permissions: &mut BashPermissions,
@@ -39,70 +36,74 @@ pub async fn run_bash(
     output: &OutputSink,
 ) -> Result<String> {
     if !permissions.is_allowed(command) {
-        let prefix = command.split_whitespace().next().unwrap_or(command);
-        sink_writeln(output, &format!("\n{}", "⚡ bash command:".yellow()));
-        sink_writeln(output, &format!("  {}", command.white()));
-
-        println!("  {}  allow", "[1]".dimmed());
-        println!(
-            "  {}  always allow '{}' this session",
-            "[2]".dimmed(),
-            prefix
-        );
-        println!("  {}  deny", "[3]".dimmed());
-        print!("{} ", "[1]:".cyan());
-        std::io::Write::flush(&mut std::io::stdout())?;
-
-        let mut input = String::new();
-        std::io::stdin().read_line(&mut input)?;
-
-        match input.trim() {
-            "" | "1" => {}
-            "2" => {
-                permissions.allow(prefix);
-                sink_writeln(
-                    output,
-                    &format!("'{prefix}' allowed for this session")
-                        .dimmed()
-                        .to_string(),
-                );
-            }
-            _ => bail!("command denied by user"),
-        }
+        confirm_command(command, permissions, output)?;
     } else if permissions.auto_approve {
         sink_writeln(output, &format!("{} {}", "⚡".yellow(), command.dimmed()));
     }
+    let output_result = run_with_timeout(command, working_dir).await?;
+    summarize_output(&output_result)
+}
 
-    let command = command.to_owned();
-    let working_dir = working_dir.map(str::to_owned);
+fn confirm_command(
+    command: &str,
+    permissions: &mut BashPermissions,
+    output: &OutputSink,
+) -> Result<()> {
+    let prefix = command.split_whitespace().next().unwrap_or(command);
+    sink_writeln(output, &format!("\n{}", "⚡ bash command:".yellow()));
+    sink_writeln(output, &format!("  {}", command.white()));
+    sink_writeln(output, &format!("  {}  allow", "[1]".dimmed()));
+    sink_writeln(
+        output,
+        &format!(
+            "  {}  always allow '{}' this session",
+            "[2]".dimmed(),
+            prefix
+        ),
+    );
+    sink_writeln(output, &format!("  {}  deny", "[3]".dimmed()));
+    sink_write(output, &format!("{} ", "[1]:".cyan()));
 
-    let output_result = tokio::task::spawn_blocking(move || -> Result<std::process::Output> {
-        let mut cmd = Command::new("bash");
-        cmd.arg("-c").arg(&command);
-        if let Some(dir) = &working_dir {
-            cmd.current_dir(dir);
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input)?;
+    match input.trim() {
+        "" | "1" => Ok(()),
+        "2" => {
+            permissions.allow(prefix);
+            sink_writeln(
+                output,
+                &format!("'{prefix}' allowed for this session")
+                    .dimmed()
+                    .to_string(),
+            );
+            Ok(())
         }
-        let mut child = cmd
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
+        _ => bail!("command denied by user"),
+    }
+}
 
-        let timeout = Duration::from_mins(2);
-        let start = std::time::Instant::now();
-        loop {
-            if child.try_wait()?.is_some() {
-                break;
-            }
-            if start.elapsed() > timeout {
-                _ = child.kill();
-                bail!("command timed out after {}s", timeout.as_secs());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        Ok(child.wait_with_output()?)
-    })
-    .await??;
+async fn run_with_timeout(
+    command: &str,
+    working_dir: Option<&str>,
+) -> Result<std::process::Output> {
+    let mut cmd = tokio::process::Command::from(utils::command::new("bash"));
+    cmd.arg("-c")
+        .arg(command)
+        .kill_on_drop(true)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(dir) = working_dir {
+        cmd.current_dir(dir);
+    }
+    let child = cmd.spawn()?;
+    let timeout = Duration::from_mins(2);
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(result) => Ok(result?),
+        Err(_) => bail!("command timed out after {}s", timeout.as_secs()),
+    }
+}
 
+fn summarize_output(output_result: &std::process::Output) -> Result<String> {
     let stdout = String::from_utf8_lossy(&output_result.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output_result.stderr).to_string();
 

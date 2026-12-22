@@ -5,6 +5,45 @@ use contract::ToolCall;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub(super) struct OpenAiEndpoint<'a> {
+    pub client: &'a utils::http::Client,
+    pub base_url: &'a str,
+    pub model: &'a str,
+    pub label: &'a str,
+}
+
+pub(super) async fn open_chat_stream(
+    endpoint: OpenAiEndpoint<'_>,
+    prompt: super::Prompt<'_>,
+    temperature: Option<f32>,
+) -> anyhow::Result<utils::http::StreamResponse> {
+    use anyhow::Context;
+    let super::Prompt {
+        messages,
+        tools,
+        system,
+    } = prompt;
+    let has_tools = !tools.is_empty();
+    let body = ChatRequest {
+        model: endpoint.model,
+        messages: super::serialize::openai_messages(messages, system),
+        stream: true,
+        temperature,
+        max_tokens: 8192,
+        tools: has_tools.then(|| super::serialize::openai_tools(tools)),
+        tool_choice: has_tools.then_some("auto"),
+    };
+    let url = utils::url::join(endpoint.base_url, "v1/chat/completions");
+    endpoint
+        .client
+        .post(&url)
+        .header("content-type", "application/json")
+        .json(&body)
+        .send_stream()
+        .await
+        .with_context(|| format!("failed to connect to {}", endpoint.label))
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct ChatRequest<'a, M, T> {
     pub model: &'a str,
@@ -278,9 +317,11 @@ pub(super) mod fixtures {
             let msgs = [message];
             backend
                 .chat(
-                    &msgs,
-                    &[],
-                    "sys",
+                    crate::backend::Prompt {
+                        messages: &msgs,
+                        tools: &[],
+                        system: "sys",
+                    },
                     tokio_util::sync::CancellationToken::new(),
                     &sink,
                 )

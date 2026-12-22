@@ -1,67 +1,67 @@
-#![allow(clippy::disallowed_types, reason = "renders arbitrary wire JSON")]
-
-use serde_json::Value;
-
+use crate::json::JsonRpcValue;
 #[must_use]
-pub fn wire_string(v: &Value) -> String {
+pub fn wire_string(v: &JsonRpcValue) -> String {
     match v {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::Null => String::new(),
-        other @ (Value::Array(_) | Value::Object(_)) => other.to_string(),
+        JsonRpcValue::String(s) => s.clone(),
+        JsonRpcValue::Bool(b) => b.to_string(),
+        JsonRpcValue::Number(n) => n.to_string(),
+        JsonRpcValue::Null => String::new(),
+        other @ (JsonRpcValue::Array(_) | JsonRpcValue::Object(_)) => other.to_string(),
     }
 }
 
-pub fn push_query(out: &mut Vec<(String, String)>, key: &str, v: &Value) {
+pub fn push_query(out: &mut Vec<(String, String)>, key: &str, v: &JsonRpcValue) {
     match v {
-        Value::Array(items) => {
+        JsonRpcValue::Array(items) => {
             for it in items {
                 out.push((key.to_owned(), wire_string(it)));
             }
         }
-        other @ (Value::Null
-        | Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Object(_)) => out.push((key.to_owned(), wire_string(other))),
+        other @ (JsonRpcValue::Null
+        | JsonRpcValue::Bool(_)
+        | JsonRpcValue::Number(_)
+        | JsonRpcValue::String(_)
+        | JsonRpcValue::Object(_)) => out.push((key.to_owned(), wire_string(other))),
     }
 }
 
 #[must_use]
-pub fn bool_ish(v: &Value) -> Option<bool> {
+pub fn bool_ish(v: &JsonRpcValue) -> Option<bool> {
     match v {
-        Value::Bool(b) => Some(*b),
-        Value::Number(n) => n.as_i64().map(|i| i != 0),
-        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+        JsonRpcValue::Bool(b) => Some(*b),
+        JsonRpcValue::Number(n) => n.as_i64().map(|i| i != 0),
+        JsonRpcValue::String(s) => match s.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => Some(true),
             "0" | "false" | "no" | "off" => Some(false),
             _ => None,
         },
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
+        JsonRpcValue::Null | JsonRpcValue::Array(_) | JsonRpcValue::Object(_) => None,
     }
 }
 
 /// Whether a loosely typed flag is on: `true`, any non-zero number, or
 /// `1`/`true`/`yes`/`on` in any case.
 #[must_use]
-pub fn truthy(v: &Value) -> bool {
+pub fn truthy(v: &JsonRpcValue) -> bool {
     match v {
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        other @ (Value::Null
-        | Value::Bool(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => bool_ish(other) == Some(true),
+        JsonRpcValue::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        other @ (JsonRpcValue::Null
+        | JsonRpcValue::Bool(_)
+        | JsonRpcValue::String(_)
+        | JsonRpcValue::Array(_)
+        | JsonRpcValue::Object(_)) => bool_ish(other) == Some(true),
     }
 }
 
 #[must_use]
-pub fn number_ish(v: &Value) -> Option<f64> {
+pub fn number_ish(v: &JsonRpcValue) -> Option<f64> {
     match v {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse::<f64>().ok(),
-        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
+        JsonRpcValue::Number(n) => n.as_f64(),
+        JsonRpcValue::String(s) => s.trim().parse::<f64>().ok(),
+        JsonRpcValue::Null
+        | JsonRpcValue::Bool(_)
+        | JsonRpcValue::Array(_)
+        | JsonRpcValue::Object(_) => None,
     }
 }
 
@@ -107,7 +107,7 @@ mod tests {
         assert_eq!(wire_string(&json!("a b")), "a b");
         assert_eq!(wire_string(&json!(true)), "true");
         assert_eq!(wire_string(&json!(3)), "3");
-        assert_eq!(wire_string(&Value::Null), "");
+        assert_eq!(wire_string(&JsonRpcValue::Null), "");
         assert_eq!(wire_string(&json!({"k":1})), r#"{"k":1}"#);
     }
 
@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(bool_ish(&json!(0)), Some(false));
         assert_eq!(bool_ish(&json!(" Off ")), Some(false));
         assert_eq!(bool_ish(&json!("maybe")), None);
-        assert_eq!(bool_ish(&Value::Null), None);
+        assert_eq!(bool_ish(&JsonRpcValue::Null), None);
     }
 
     #[test]

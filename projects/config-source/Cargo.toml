@@ -25,6 +25,7 @@ db = { workspace = true, default-features = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+utils = { workspace = true }
 toml = { workspace = true }
 jsonschema = { workspace = true }
 anyhow = { workspace = true }

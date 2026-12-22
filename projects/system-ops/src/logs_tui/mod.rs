@@ -26,6 +26,7 @@ use ratatui::{
 };
 use std::io::Write;
 use std::time::Duration;
+use utils::json::JsonRpcValue;
 
 /// How much of the tail to load. The log is unrotated and has reached 123 MB
 /// on this machine, so reading it whole is not an option.
@@ -354,9 +355,8 @@ fn draw_detail(f: &mut Frame<'_>, app: &App) {
     );
 }
 
-#[allow(clippy::disallowed_types)]
 fn pretty_record(r: &Record) -> String {
-    serde_json::from_str::<serde_json::Value>(&r.raw)
+    serde_json::from_str::<JsonRpcValue>(&r.raw)
         .ok()
         .and_then(|v| serde_json::to_string_pretty(&v).ok())
         .unwrap_or_else(|| r.raw.clone())

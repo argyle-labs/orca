@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_types)]
-
 use contract::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, CallerIdentity, ManualSteps, OrcaError,
     Remediation, SaveTarget,
@@ -8,8 +6,9 @@ use derive_tool::orca_tool;
 use plugin_loader::upstream_remediation::{ROUTING_KEYS, set_path};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Map;
 use sha2::{Digest, Sha256};
+use utils::json::JsonRpcValue;
 
 fn dedup_key(tool: &str, code: Option<&str>, steps: &ManualSteps) -> String {
     let mut steps = steps.clone();
@@ -123,7 +122,7 @@ impl dispatch::ActionSink for DbActionSink {
         keep(tool, caller, err.code.as_deref(), &err.message, steps);
     }
 
-    fn follow_up(&self, tool: &str, caller: Option<&CallerIdentity>, out: &mut Value) {
+    fn follow_up(&self, tool: &str, caller: Option<&CallerIdentity>, out: &mut JsonRpcValue) {
         if plugin_loader::upstream_remediation::is_surface_tool(tool) {
             stamp_follow_up(tool, caller, out, true);
             return;
@@ -131,10 +130,10 @@ impl dispatch::ActionSink for DbActionSink {
         if stamp_follow_up(tool, caller, out, false) {
             return;
         }
-        let Some(Value::String(payload)) = out.get_mut("payload") else {
+        let Some(JsonRpcValue::String(payload)) = out.get_mut("payload") else {
             return;
         };
-        let Ok(mut inner) = serde_json::from_str::<Value>(payload) else {
+        let Ok(mut inner) = serde_json::from_str::<JsonRpcValue>(payload) else {
             return;
         };
         if stamp_follow_up(tool, caller, &mut inner, false) {
@@ -149,7 +148,7 @@ impl dispatch::ActionSink for DbActionSink {
 fn stamp_follow_up(
     tool: &str,
     caller: Option<&CallerIdentity>,
-    out: &mut Value,
+    out: &mut JsonRpcValue,
     core_only: bool,
 ) -> bool {
     let Some(slot) = out.get_mut(ACTION_REQUIRED_FIELD) else {
@@ -253,19 +252,19 @@ pub struct ActionCompleteOutput {
     pub retried: Option<contract::JsonAny>,
 }
 
-fn parse_values(values: &[String]) -> anyhow::Result<Map<String, Value>> {
+fn parse_values(values: &[String]) -> anyhow::Result<Map<String, JsonRpcValue>> {
     values
         .iter()
         .map(|kv| {
             let (k, v) = kv
                 .split_once('=')
                 .ok_or_else(|| OrcaError::invalid("a value is not name=value".to_owned()))?;
-            Ok((k.to_owned(), Value::String(v.to_owned())))
+            Ok((k.to_owned(), JsonRpcValue::String(v.to_owned())))
         })
         .collect()
 }
 
-fn path_present(v: &Value, path: &str) -> bool {
+fn path_present(v: &JsonRpcValue, path: &str) -> bool {
     path.split('.')
         .try_fold(v, |cur, seg| cur.get(seg))
         .is_some()
@@ -275,9 +274,9 @@ fn path_present(v: &Value, path: &str) -> bool {
 /// names. Errors on a missing value or one passed in the wrong set.
 pub fn collect_values(
     steps: &ManualSteps,
-    plain: &Map<String, Value>,
-    secret: &Map<String, Value>,
-) -> anyhow::Result<Map<String, Value>> {
+    plain: &Map<String, JsonRpcValue>,
+    secret: &Map<String, JsonRpcValue>,
+) -> anyhow::Result<Map<String, JsonRpcValue>> {
     let completion = steps.completion.as_deref().cloned().unwrap_or_default();
     completion
         .inputs
@@ -311,12 +310,15 @@ pub fn collect_values(
 /// The retry arguments: the stored call plus every passed-back value bound to
 /// an argument. A value may only fill an argument the stored call left out,
 /// and never one that routes the call.
-pub fn retry_args(steps: &ManualSteps, values: &Map<String, Value>) -> anyhow::Result<Value> {
+pub fn retry_args(
+    steps: &ManualSteps,
+    values: &Map<String, JsonRpcValue>,
+) -> anyhow::Result<JsonRpcValue> {
     let completion = steps.completion.as_deref().cloned().unwrap_or_default();
     let mut args = completion
         .retry
         .as_ref()
-        .map_or_else(|| Value::Object(Map::new()), |r| r.args.0.clone());
+        .map_or_else(|| JsonRpcValue::Object(Map::new()), |r| r.args.0.clone());
     for input in &completion.inputs {
         let Some(arg) = &input.arg else { continue };
         if arg.split('.').any(|seg| ROUTING_KEYS.contains(&seg)) || path_present(&args, arg) {
@@ -333,7 +335,11 @@ pub fn retry_args(steps: &ManualSteps, values: &Map<String, Value>) -> anyhow::R
     Ok(args)
 }
 
-fn save_values(tool: &str, steps: &ManualSteps, values: &Map<String, Value>) -> anyhow::Result<()> {
+fn save_values(
+    tool: &str,
+    steps: &ManualSteps,
+    values: &Map<String, JsonRpcValue>,
+) -> anyhow::Result<()> {
     let Some(completion) = &steps.completion else {
         return Ok(());
     };
@@ -342,7 +348,8 @@ fn save_values(tool: &str, steps: &ManualSteps, values: &Map<String, Value>) -> 
     }
     let conn = db::open_default()?;
     for input in &completion.inputs {
-        let (Some(target), Some(Value::String(v))) = (&input.save_to, values.get(&input.name))
+        let (Some(target), Some(JsonRpcValue::String(v))) =
+            (&input.save_to, values.get(&input.name))
         else {
             continue;
         };
@@ -403,12 +410,16 @@ fn written_forms(v: &str) -> Vec<(String, bool)> {
 
 /// `text` with every passed-back value replaced by `***`, as written, JSON
 /// escaped or percent-encoded (form or RFC 3986, hex digits in any case).
-pub fn redact(text: &str, plain: &Map<String, Value>, secret: &Map<String, Value>) -> String {
+pub fn redact(
+    text: &str,
+    plain: &Map<String, JsonRpcValue>,
+    secret: &Map<String, JsonRpcValue>,
+) -> String {
     let long_plain = plain
         .values()
-        .filter_map(Value::as_str)
+        .filter_map(JsonRpcValue::as_str)
         .filter(|v| v.chars().count() >= MIN_REDACTED_LEN);
-    let secrets = secret.values().filter_map(Value::as_str);
+    let secrets = secret.values().filter_map(JsonRpcValue::as_str);
     long_plain
         .chain(secrets)
         .filter(|v| !v.is_empty())
@@ -471,9 +482,9 @@ fn authorize_retry(item: &ActionItem, caller: Option<&CallerIdentity>) -> anyhow
 
 async fn run_completion(
     item: &ActionItem,
-    values: &Map<String, Value>,
+    values: &Map<String, JsonRpcValue>,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<Option<Value>> {
+) -> anyhow::Result<Option<JsonRpcValue>> {
     let call_args = retry_args(&item.steps, values)?;
     save_values(&item.tool, &item.steps, values)?;
     let completion = item
@@ -670,7 +681,7 @@ mod tests {
         )
     }
 
-    fn map(pairs: &[(&str, &str)]) -> Map<String, Value> {
+    fn map(pairs: &[(&str, &str)]) -> Map<String, JsonRpcValue> {
         pairs
             .iter()
             .map(|(k, v)| (k.to_string(), json!(v)))

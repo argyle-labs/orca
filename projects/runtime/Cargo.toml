@@ -17,6 +17,7 @@ derive-tool = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+utils = { workspace = true }
 
 files = { workspace = true }
 db = { workspace = true, default-features = true }

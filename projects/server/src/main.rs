@@ -1083,12 +1083,44 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
         .unwrap_or_else(|| Err(unknown_command(argv.first().map_or("", String::as_str))))
 }
 
+const ROOT_DEADLINE_EXIT: i32 = 124;
+
 async fn cmd_admin(action: AdminAction) -> Result<()> {
-    // Held for the rest of this function: dropping it (on ANY return path,
-    // including success) cancels the watchdog, so a helper that finishes
-    // within its own limit is never force-exited after the fact (N2).
-    let _deadline = root_deadline(&action)
-        .map(|(operation, limit)| utils::privileged::arm_root_deadline(operation, limit));
+    let Some((operation, limit)) = root_deadline(&action) else {
+        return run_admin_action(action).await;
+    };
+    run_with_root_deadline(operation, limit, move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(anyhow::Error::from)
+            .and_then(|rt| rt.block_on(run_admin_action(action)))
+    })
+    .await
+}
+
+async fn run_with_root_deadline(
+    operation: &'static str,
+    limit: std::time::Duration,
+    job: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<()> {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || drop(done_tx.send(job())));
+    match tokio::task::spawn_blocking(move || done_rx.recv_timeout(limit)).await? {
+        Ok(outcome) => outcome,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            tracing::error!(
+                "orca admin {operation}: exceeded its root-side limit of {limit:?}; exiting"
+            );
+            Err(ExitWith(ROOT_DEADLINE_EXIT).into())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(anyhow::anyhow!(
+            "orca admin {operation}: the worker stopped without reporting a result"
+        )),
+    }
+}
+
+async fn run_admin_action(action: AdminAction) -> Result<()> {
     // Every op the daemon reaches through `utils::privileged::run` (never the
     // CLI-only admin commands below), so `run_child` on the other end of the
     // `sudo` pipe can tell a genuine finish from a kill mid-flight (N1).
@@ -1500,6 +1532,26 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_root_op_that_finishes_in_time_returns_its_outcome() {
+        let out = run_with_root_deadline("t", std::time::Duration::from_mins(1), || Ok(())).await;
+        assert!(out.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_root_op_past_its_deadline_exits_124() {
+        let (_hold, never) = std::sync::mpsc::channel::<()>();
+        let err = run_with_root_deadline("t", std::time::Duration::from_millis(20), move || {
+            never.recv().map_err(anyhow::Error::from)
+        })
+        .await
+        .expect_err("the deadline must stop the op");
+        assert!(matches!(
+            err.downcast_ref::<ExitWith>(),
+            Some(ExitWith(ROOT_DEADLINE_EXIT))
+        ));
+    }
     use clap::CommandFactory;
     use contract::config::{Config, Model, Ports};
     use std::path::PathBuf;

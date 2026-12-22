@@ -1066,7 +1066,7 @@ async fn dial_mesh_mtls(
 pub fn resolve_join_token(arg: Option<&str>) -> Result<String> {
     resolve_join_token_from(
         arg,
-        std::env::var("ORCA_JOIN_TOKEN").ok(),
+        utils::env::var("ORCA_JOIN_TOKEN"),
         std::io::stdin().lock(),
     )
 }

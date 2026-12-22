@@ -477,104 +477,94 @@ fn matches_opnsense(cmd: &str, ip: Option<&str>) -> bool {
         .any(|p| regex::Regex::new(p).expect("valid pattern").is_match(cmd))
 }
 
-// ── Secrets scan (git commit guard) ──────────────────────────────────────────
+const SECRET_PATTERNS: &[(&str, &str)] = &[
+    (
+        r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}",
+        "JWT token",
+    ),
+    (
+        r#"[Aa]uthorization["': ]+[Bb]earer [A-Za-z0-9_.\-]{20,}"#,
+        "Bearer token",
+    ),
+    (
+        r#"[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]["': =]+[A-Za-z0-9_.\-]{16,}"#,
+        "API key",
+    ),
+    (
+        r"-----BEGIN (RSA|EC|OPENSSH|PGP) PRIVATE KEY",
+        "Private key",
+    ),
+    (
+        r"[Aa][Ww][Ss]_[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Kk][Ee][Yy]",
+        "AWS key",
+    ),
+];
 
 fn secrets_scan() -> Result<()> {
     let input = read_stdin();
     let command = get_command(&input);
-
     if !command.contains("git") || !command.contains("commit") {
         return Ok(());
     }
-
-    // Prefer gitleaks if available
-    let gitleaks = utils::command::new("gitleaks")
+    let stop_reason = match utils::command::new("gitleaks")
         .args(["protect", "--staged", "-v"])
-        .output();
-
-    if let Ok(output) = gitleaks {
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let findings: String = stderr
-                .lines()
-                .filter(|l| {
-                    l.contains("RuleID")
-                        || l.contains("Secret")
-                        || l.contains("File")
-                        || l.contains("Line")
-                })
-                .take(10)
-                .collect::<Vec<_>>()
-                .join(" — ");
-            let decision = StopDecision {
-                proceed: false,
-                stop_reason: format!(
-                    "Secrets scan blocked this commit. {findings} Remove credentials before committing."
-                ),
-            };
-            crate::console::say!("{}", serde_json::to_string(&decision)?);
-            return Ok(());
-        }
-        return Ok(());
-    }
-
-    // Fallback: grep staged diff
-    let diff_output = utils::command::new("git")
-        .args(["diff", "--cached"])
-        .output();
-
-    let Ok(diff_output) = diff_output else {
-        return Ok(()); // not a git repo
+        .output()
+    {
+        Ok(output) => gitleaks_stop_reason(&output),
+        Err(_) => staged_diff_stop_reason()?,
     };
-    let diff = String::from_utf8_lossy(&diff_output.stdout);
-
-    let secret_patterns: &[(&str, &str)] = &[
-        (
-            r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}",
-            "JWT token",
-        ),
-        (
-            r#"[Aa]uthorization["': ]+[Bb]earer [A-Za-z0-9_.\-]{20,}"#,
-            "Bearer token",
-        ),
-        (
-            r#"[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]["': =]+[A-Za-z0-9_.\-]{16,}"#,
-            "API key",
-        ),
-        (
-            r"-----BEGIN (RSA|EC|OPENSSH|PGP) PRIVATE KEY",
-            "Private key",
-        ),
-        (
-            r"[Aa][Ww][Ss]_[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Kk][Ee][Yy]",
-            "AWS key",
-        ),
-    ];
-
-    let mut detected: Vec<&str> = Vec::new();
-    for (pattern, label) in secret_patterns {
-        let re = regex::Regex::new(&format!(r"^\+.*({pattern})"))?;
-        for line in diff.lines() {
-            if re.is_match(line) {
-                detected.push(label);
-                break;
-            }
-        }
-    }
-
-    if !detected.is_empty() {
-        let detail = detected.join(", ");
+    if let Some(stop_reason) = stop_reason {
         let decision = StopDecision {
             proceed: false,
-            stop_reason: format!(
-                "Secrets scan blocked this commit. Detected: {detail}. \
-                 Remove credentials before committing. \
-                 Install gitleaks for comprehensive scanning: brew install gitleaks"
-            ),
+            stop_reason,
         };
         crate::console::say!("{}", serde_json::to_string(&decision)?);
     }
     Ok(())
+}
+
+fn gitleaks_stop_reason(output: &std::process::Output) -> Option<String> {
+    if output.status.success() {
+        return None;
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let findings: String = stderr
+        .lines()
+        .filter(|l| {
+            l.contains("RuleID") || l.contains("Secret") || l.contains("File") || l.contains("Line")
+        })
+        .take(10)
+        .collect::<Vec<_>>()
+        .join(" — ");
+    Some(format!(
+        "Secrets scan blocked this commit. {findings} Remove credentials before committing."
+    ))
+}
+
+fn staged_diff_stop_reason() -> Result<Option<String>> {
+    let Ok(diff_output) = utils::command::new("git")
+        .args(["diff", "--cached"])
+        .output()
+    else {
+        return Ok(None);
+    };
+    let diff = String::from_utf8_lossy(&diff_output.stdout);
+    let mut detected: Vec<&str> = Vec::new();
+    for (pattern, label) in SECRET_PATTERNS {
+        let re = regex::Regex::new(&format!(r"^\+.*({pattern})"))?;
+        if diff.lines().any(|line| re.is_match(line)) {
+            detected.push(label);
+        }
+    }
+    if detected.is_empty() {
+        return Ok(None);
+    }
+    let detail = detected.join(", ");
+    Ok(Some(format!(
+        "Secrets scan blocked this commit. Detected: {detail}. \
+         Remove credentials before committing. \
+         Install gitleaks for comprehensive scanning: brew install gitleaks"
+    )))
 }
 
 #[cfg(test)]

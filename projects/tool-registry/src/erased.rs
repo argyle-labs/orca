@@ -4,7 +4,6 @@
 )]
 
 use anyhow::Result;
-use contract::config::Ports;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use std::marker::PhantomData;
@@ -143,7 +142,7 @@ pub fn test_ctx() -> ToolCtx {
         app_dir: PathBuf::from("/tmp"),
         memory_root: PathBuf::from("/tmp"),
         db_path: PathBuf::from("/tmp/test.db"),
-        ports: Ports::default(),
+        ports: contract::config::Ports::default(),
     }))
 }
 
@@ -492,6 +491,22 @@ pub fn with_id(mut def: Value, id: Option<impl serde::Serialize>) -> Value {
 }
 
 #[must_use]
+fn tool_flags(t: &dyn ErasedTool) -> Vec<plugin_abi::ToolFlag> {
+    use plugin_abi::ToolFlag;
+    [
+        (!t.execute_gated(), ToolFlag::Ungated),
+        (t.dry_run_aware(), ToolFlag::DryRunAware),
+        (t.data_mutation(), ToolFlag::DataMutation),
+        (t.remote_ok(), ToolFlag::RemoteDispatchable),
+        (t.tool_callable(), ToolFlag::ToolCallable),
+        (t.remote_admin(), ToolFlag::RemoteAdmin),
+    ]
+    .into_iter()
+    .filter_map(|(on, flag)| on.then_some(flag))
+    .collect()
+}
+
+#[must_use]
 pub fn manifest_json(tools: &[Box<dyn ErasedTool>]) -> String {
     let defs: Vec<Value> = tools
         .iter()
@@ -503,15 +518,10 @@ pub fn manifest_json(tools: &[Box<dyn ErasedTool>]) -> String {
                     "input_schema": t.input_schema(),
                     "output_schema": t.output_schema(),
                     "role": t.required_role(),
-                    "execute_gated": t.execute_gated(),
                     "risk": t.risk(),
-                    "dry_run_aware": t.dry_run_aware(),
-                    "data_mutation": t.data_mutation(),
-                    "local_only": !t.remote_ok(),
+                    "flags": tool_flags(t.as_ref()),
                     "reaches": t.reaches(),
                     "tool_calls": t.tool_calls(),
-                    "tool_callable": t.tool_callable(),
-                    "remote_admin": t.remote_admin(),
                 }),
                 t.id(),
             )

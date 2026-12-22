@@ -1,18 +1,14 @@
-// This module's whole job is coercing arbitrary JSON into a bool, so it reads
-// the untyped `serde_json::Value` deliberately — the same stance as the openapi
-// codegen's raw-spec handling.
-#![allow(clippy::disallowed_types)]
-
 use serde::{Deserialize, Deserializer, de::Error as _};
+use utils::json::JsonRpcValue;
 
 pub fn bool_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    let v = serde_json::Value::deserialize(d)?;
+    let v = JsonRpcValue::deserialize(d)?;
     ::utils::json_wire::bool_ish(&v)
         .ok_or_else(|| D::Error::custom(format!("expected a boolean-ish value, got {v}")))
 }
 
 pub fn opt_bool_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
-    let v = serde_json::Value::deserialize(d)?;
+    let v = JsonRpcValue::deserialize(d)?;
     if v.is_null() {
         return Ok(None);
     }
@@ -24,13 +20,13 @@ pub fn opt_bool_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>,
 /// Deserialize an `f64` that may arrive as a JSON number or a numeric string.
 /// Errors only when the value can't be read as a number at all.
 pub fn f64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-    let v = serde_json::Value::deserialize(d)?;
+    let v = JsonRpcValue::deserialize(d)?;
     ::utils::json_wire::number_ish(&v)
         .ok_or_else(|| D::Error::custom(format!("expected a number-ish value, got {v}")))
 }
 
 pub fn opt_f64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
-    let v = serde_json::Value::deserialize(d)?;
+    let v = JsonRpcValue::deserialize(d)?;
     if v.is_null() {
         return Ok(None);
     }

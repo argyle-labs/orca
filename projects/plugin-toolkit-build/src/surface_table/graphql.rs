@@ -1,7 +1,6 @@
-#![allow(clippy::disallowed_types)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use utils::json::GraphqlValue;
 
 use ::openapi::surface::{
     ApiOp, ApiSurface, Auth, Base, EndpointBinding, FORMAT, Param, ParamIn, ResponseKind,
@@ -9,7 +8,7 @@ use ::openapi::surface::{
 };
 use anyhow::{Context, Result, bail};
 use graphql_parser::query::{Definition, Document, OperationDefinition, Type, VariableDefinition};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 
 use crate::surface::common::{ToolPolicy, tool_policy};
 use crate::surface::graphql::operation_markers;
@@ -77,7 +76,8 @@ pub(crate) fn build(
     opts: &Options,
     policy: impl Fn(&str, bool) -> (ToolPolicy, bool),
 ) -> Result<ApiSurface> {
-    let schema: Value = serde_json::from_str(schema).context("parse introspection schema")?;
+    let schema: GraphqlValue =
+        serde_json::from_str(schema).context("parse introspection schema")?;
     let types = schema_types(&schema)?;
     let mut collector = OpCollector {
         types: &types,
@@ -119,7 +119,7 @@ pub(crate) fn build(
 }
 
 struct OpCollector<'a, P> {
-    types: &'a BTreeMap<String, Value>,
+    types: &'a BTreeMap<String, GraphqlValue>,
     renames: &'a BTreeMap<String, String>,
     policy: P,
     pending: Vec<String>,
@@ -193,8 +193,8 @@ impl<P: Fn(&str, bool) -> (ToolPolicy, bool)> OpCollector<'_, P> {
 
 fn resolve_defs(
     pending: &mut Vec<String>,
-    types: &BTreeMap<String, Value>,
-) -> Result<Map<String, Value>> {
+    types: &BTreeMap<String, GraphqlValue>,
+) -> Result<Map<String, GraphqlValue>> {
     let mut sorted = BTreeMap::new();
     while let Some(name) = pending.pop() {
         if sorted.contains_key(&name) {
@@ -227,11 +227,11 @@ fn rust_field_name(wire: &str) -> String {
     }
 }
 
-fn schema_types(schema: &Value) -> Result<BTreeMap<String, Value>> {
+fn schema_types(schema: &GraphqlValue) -> Result<BTreeMap<String, GraphqlValue>> {
     let root = schema.get("data").unwrap_or(schema);
     let list = root
         .pointer("/__schema/types")
-        .and_then(Value::as_array)
+        .and_then(GraphqlValue::as_array)
         .context("introspection has no __schema.types")?;
     Ok(list
         .iter()
@@ -241,7 +241,7 @@ fn schema_types(schema: &Value) -> Result<BTreeMap<String, Value>> {
 
 fn variable_param<'a>(
     var: &VariableDefinition<'a, &'a str>,
-    types: &BTreeMap<String, Value>,
+    types: &BTreeMap<String, GraphqlValue>,
     pending: &mut Vec<String>,
 ) -> Result<Param> {
     let name = rust_field_name(var.name);
@@ -256,9 +256,9 @@ fn variable_param<'a>(
 
 fn ast_schema<'a>(
     ty: &Type<'a, &'a str>,
-    types: &BTreeMap<String, Value>,
+    types: &BTreeMap<String, GraphqlValue>,
     pending: &mut Vec<String>,
-) -> Result<Value> {
+) -> Result<GraphqlValue> {
     match ty {
         Type::NonNullType(inner) => ast_schema_nonnull(inner, types, pending),
         other @ (Type::NamedType(_) | Type::ListType(_)) => {
@@ -269,9 +269,9 @@ fn ast_schema<'a>(
 
 fn ast_schema_nonnull<'a>(
     ty: &Type<'a, &'a str>,
-    types: &BTreeMap<String, Value>,
+    types: &BTreeMap<String, GraphqlValue>,
     pending: &mut Vec<String>,
-) -> Result<Value> {
+) -> Result<GraphqlValue> {
     match ty {
         Type::NonNullType(inner) => ast_schema_nonnull(inner, types, pending),
         Type::ListType(inner) => {
@@ -282,22 +282,22 @@ fn ast_schema_nonnull<'a>(
 }
 
 fn introspection_schema(
-    ty: &Value,
-    types: &BTreeMap<String, Value>,
+    ty: &GraphqlValue,
+    types: &BTreeMap<String, GraphqlValue>,
     pending: &mut Vec<String>,
-) -> Result<Value> {
-    match ty.get("kind").and_then(Value::as_str) {
+) -> Result<GraphqlValue> {
+    match ty.get("kind").and_then(GraphqlValue::as_str) {
         Some("NON_NULL") => introspection_schema_nonnull(&ty["ofType"], types, pending),
         _ => Ok(nullable(introspection_schema_nonnull(ty, types, pending)?)),
     }
 }
 
 fn introspection_schema_nonnull(
-    ty: &Value,
-    types: &BTreeMap<String, Value>,
+    ty: &GraphqlValue,
+    types: &BTreeMap<String, GraphqlValue>,
     pending: &mut Vec<String>,
-) -> Result<Value> {
-    match ty.get("kind").and_then(Value::as_str) {
+) -> Result<GraphqlValue> {
+    match ty.get("kind").and_then(GraphqlValue::as_str) {
         Some("NON_NULL") => introspection_schema_nonnull(&ty["ofType"], types, pending),
         Some("LIST") => Ok(
             json!({"type": "array", "items": introspection_schema(&ty["ofType"], types, pending)?}),
@@ -305,7 +305,7 @@ fn introspection_schema_nonnull(
         _ => {
             let name = ty
                 .get("name")
-                .and_then(Value::as_str)
+                .and_then(GraphqlValue::as_str)
                 .context("type reference without a name")?;
             named_schema(name, types, pending)
         }
@@ -314,9 +314,9 @@ fn introspection_schema_nonnull(
 
 fn named_schema(
     name: &str,
-    types: &BTreeMap<String, Value>,
+    types: &BTreeMap<String, GraphqlValue>,
     pending: &mut Vec<String>,
-) -> Result<Value> {
+) -> Result<GraphqlValue> {
     Ok(match name {
         "Int" => json!({"type": "integer"}),
         "Float" => json!({"type": "number"}),
@@ -325,7 +325,7 @@ fn named_schema(
         _ => match types
             .get(name)
             .and_then(|t| t.get("kind"))
-            .and_then(Value::as_str)
+            .and_then(GraphqlValue::as_str)
         {
             Some("SCALAR") => json!({}),
             Some("ENUM" | "INPUT_OBJECT") => {
@@ -337,34 +337,34 @@ fn named_schema(
     })
 }
 
-fn nullable(schema: Value) -> Value {
+fn nullable(schema: GraphqlValue) -> GraphqlValue {
     match schema {
-        Value::Object(mut m) if m.contains_key("type") => {
-            m.insert("nullable".into(), Value::Bool(true));
-            Value::Object(m)
+        GraphqlValue::Object(mut m) if m.contains_key("type") => {
+            m.insert("nullable".into(), GraphqlValue::Bool(true));
+            GraphqlValue::Object(m)
         }
-        Value::Object(m) if m.is_empty() => Value::Object(m),
-        other @ (Value::Null
-        | Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => json!({"anyOf": [other, {"type": "null"}]}),
+        GraphqlValue::Object(m) if m.is_empty() => GraphqlValue::Object(m),
+        other @ (GraphqlValue::Null
+        | GraphqlValue::Bool(_)
+        | GraphqlValue::Number(_)
+        | GraphqlValue::String(_)
+        | GraphqlValue::Array(_)
+        | GraphqlValue::Object(_)) => json!({"anyOf": [other, {"type": "null"}]}),
     }
 }
 
 fn named_def(
     name: &str,
-    types: &BTreeMap<String, Value>,
+    types: &BTreeMap<String, GraphqlValue>,
     pending: &mut Vec<String>,
-) -> Result<Value> {
+) -> Result<GraphqlValue> {
     let ty = types
         .get(name)
         .with_context(|| format!("type `{name}` missing from schema"))?;
-    if ty.get("kind").and_then(Value::as_str) == Some("ENUM") {
-        let values: Vec<Value> = ty
+    if ty.get("kind").and_then(GraphqlValue::as_str) == Some("ENUM") {
+        let values: Vec<GraphqlValue> = ty
             .get("enumValues")
-            .and_then(Value::as_array)
+            .and_then(GraphqlValue::as_array)
             .into_iter()
             .flatten()
             .filter_map(|v| v.get("name").cloned())
@@ -375,19 +375,19 @@ fn named_def(
     let mut required = Vec::new();
     for field in ty
         .get("inputFields")
-        .and_then(Value::as_array)
+        .and_then(GraphqlValue::as_array)
         .into_iter()
         .flatten()
     {
         let fname = field
             .get("name")
-            .and_then(Value::as_str)
+            .and_then(GraphqlValue::as_str)
             .with_context(|| format!("`{name}` has an unnamed input field"))?;
         let fty = &field["type"];
-        if fty.get("kind").and_then(Value::as_str) == Some("NON_NULL")
-            && field.get("defaultValue").is_none_or(Value::is_null)
+        if fty.get("kind").and_then(GraphqlValue::as_str) == Some("NON_NULL")
+            && field.get("defaultValue").is_none_or(GraphqlValue::is_null)
         {
-            required.push(Value::String(fname.to_owned()));
+            required.push(GraphqlValue::String(fname.to_owned()));
         }
         properties.insert(fname.to_owned(), introspection_schema(fty, types, pending)?);
     }

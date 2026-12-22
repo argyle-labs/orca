@@ -31,7 +31,7 @@ pub fn ensure_crypto_provider() {
 }
 
 pub use backend::{
-    ClaudeBackend, LMStudioBackend, ModelBackend, OllamaBackend, OutputSink, buffer_sink,
+    ClaudeBackend, LMStudioBackend, ModelBackend, OllamaBackend, OutputSink, Prompt, buffer_sink,
     build_backend, sink_write, sink_writeln, stdout_sink,
 };
 pub use discovery::{

@@ -35,18 +35,14 @@
 //! }
 //! ```
 
-// The payload is each op's own schema: it crosses the seam as JSON and is
-// deserialized into the handler's typed argument here, at the boundary.
-#![allow(clippy::disallowed_types)]
-
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
+use utils::json::JsonRpcValue;
 
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 pub use crate::lxc_exec::ORCA_BIN_ENV;
 
@@ -82,7 +78,7 @@ struct Request<'a> {
     plugin: &'a str,
     op: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    payload: Option<&'a Value>,
+    payload: Option<&'a JsonRpcValue>,
 }
 
 /// Run `op` with `payload` as root through `sudo -n $ORCA_BIN admin
@@ -171,7 +167,7 @@ pub fn requested() -> bool {
 }
 
 type Handler =
-    Box<dyn Fn(Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> + Send + Sync>;
+    Box<dyn Fn(JsonRpcValue) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> + Send + Sync>;
 
 /// The closed set of ops a plugin accepts in `--privileged-op` mode.
 #[derive(Default)]
@@ -192,7 +188,7 @@ impl std::fmt::Debug for PrivilegedOps {
 struct Incoming {
     op: String,
     #[serde(default)]
-    payload: Value,
+    payload: JsonRpcValue,
 }
 
 impl PrivilegedOps {
@@ -214,7 +210,7 @@ impl PrivilegedOps {
         let handler = std::sync::Arc::new(handler);
         self.ops.insert(
             name.to_owned(),
-            Box::new(move |payload: Value| {
+            Box::new(move |payload: JsonRpcValue| {
                 let handler = std::sync::Arc::clone(&handler);
                 let name = name_owned.clone();
                 Box::pin(async move {

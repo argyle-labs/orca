@@ -71,9 +71,11 @@ async fn lmstudio_basic_chat() {
     let messages = vec![Message::user("Reply with exactly the word: pong")];
     let response = backend
         .chat(
-            &messages,
-            &[],
-            "You are a helpful assistant.",
+            ::model::Prompt {
+                messages: &messages,
+                tools: &[],
+                system: "You are a helpful assistant.",
+            },
             CancellationToken::new(),
             &sink,
         )
@@ -115,9 +117,11 @@ async fn lmstudio_multi_turn_context() {
 
     let response = backend
         .chat(
-            &messages,
-            &[],
-            "You are a helpful assistant.",
+            ::model::Prompt {
+                messages: &messages,
+                tools: &[],
+                system: "You are a helpful assistant.",
+            },
             CancellationToken::new(),
             &sink,
         )
@@ -158,9 +162,11 @@ async fn lmstudio_tool_call() {
 
     let response = backend
         .chat(
-            &messages,
-            &tools,
-            "You are a helpful assistant. Always use tools when available.",
+            ::model::Prompt {
+                messages: &messages,
+                tools: &tools,
+                system: "You are a helpful assistant. Always use tools when available.",
+            },
             CancellationToken::new(),
             &sink,
         )
@@ -211,9 +217,11 @@ async fn lmstudio_tool_call_then_answer() {
     )];
     let r1 = backend
         .chat(
-            &round1_messages,
-            &tools,
-            "You are a helpful assistant. Always use tools when available.",
+            ::model::Prompt {
+                messages: &round1_messages,
+                tools: &tools,
+                system: "You are a helpful assistant. Always use tools when available.",
+            },
             CancellationToken::new(),
             &sink,
         )
@@ -244,9 +252,11 @@ async fn lmstudio_tool_call_then_answer() {
     let (sink2, _buf2) = buffer_sink();
     let r2 = backend
         .chat(
-            &round2_messages,
-            &tools,
-            "You are a helpful assistant. Always use tools when available.",
+            ::model::Prompt {
+                messages: &round2_messages,
+                tools: &tools,
+                system: "You are a helpful assistant. Always use tools when available.",
+            },
             CancellationToken::new(),
             &sink2,
         )
@@ -274,9 +284,11 @@ async fn lmstudio_thinking_model() {
 
     let response = backend
         .chat(
-            &messages,
-            &[],
-            "You are a helpful assistant.",
+            ::model::Prompt {
+                messages: &messages,
+                tools: &[],
+                system: "You are a helpful assistant.",
+            },
             CancellationToken::new(),
             &sink,
         )
@@ -321,9 +333,11 @@ async fn lmstudio_cancellation() {
     // Should not error — partial result is returned
     let result = backend
         .chat(
-            &messages,
-            &[],
-            "You are a helpful assistant.",
+            ::model::Prompt {
+                messages: &messages,
+                tools: &[],
+                system: "You are a helpful assistant.",
+            },
             cancel,
             &sink,
         )
@@ -519,10 +533,11 @@ async fn lmstudio_system_prompt_respected() {
 
     let response = backend
         .chat(
-            &messages,
-            &[],
-            // System prompt constrains the response format tightly
-            "You are a calculator. Respond with ONLY a single integer. No other text.",
+            ::model::Prompt {
+                messages: &messages,
+                tools: &[],
+                system: "You are a calculator. Respond with ONLY a single integer. No other text.",
+            },
             CancellationToken::new(),
             &sink,
         )
@@ -563,9 +578,11 @@ async fn lmstudio_tool_error_handled() {
     )];
     let r1 = backend
         .chat(
-            &r1_messages,
-            &tools,
-            "You are a helpful assistant. Use tools when available.",
+            ::model::Prompt {
+                messages: &r1_messages,
+                tools: &tools,
+                system: "You are a helpful assistant. Use tools when available.",
+            },
             CancellationToken::new(),
             &sink,
         )
@@ -601,9 +618,11 @@ async fn lmstudio_tool_error_handled() {
 
     let r2 = backend
         .chat(
-            &r2_messages,
-            &tools,
-            "You are a helpful assistant. Use tools when available.",
+            ::model::Prompt {
+                messages: &r2_messages,
+                tools: &tools,
+                system: "You are a helpful assistant. Use tools when available.",
+            },
             CancellationToken::new(),
             &sink2,
         )
@@ -690,18 +709,22 @@ async fn lmstudio_independent_contexts() {
 
     let (ra, rb) = tokio::join!(
         backend.chat(
-            &msg_a,
-            &[],
-            "You are a helpful assistant.",
+            ::model::Prompt {
+                messages: &msg_a,
+                tools: &[],
+                system: "You are a helpful assistant."
+            },
             CancellationToken::new(),
-            &sink_a
+            &sink_a,
         ),
         backend.chat(
-            &msg_b,
-            &[],
-            "You are a helpful assistant.",
+            ::model::Prompt {
+                messages: &msg_b,
+                tools: &[],
+                system: "You are a helpful assistant."
+            },
             CancellationToken::new(),
-            &sink_b
+            &sink_b,
         ),
     );
 

@@ -113,7 +113,30 @@ fn effective_token(token: &str) -> &str {
     if source_is_github() { token } else { "" }
 }
 
-const BUILD_TARGET: &str = env!("ORCA_BUILD_TARGET");
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const BUILD_TARGET: &str = "aarch64-apple-darwin";
+#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+const BUILD_TARGET: &str = "x86_64-apple-darwin";
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+const BUILD_TARGET: &str = "x86_64-unknown-linux-gnu";
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "musl"))]
+const BUILD_TARGET: &str = "x86_64-unknown-linux-musl";
+#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
+const BUILD_TARGET: &str = "aarch64-unknown-linux-gnu";
+#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "musl"))]
+const BUILD_TARGET: &str = "aarch64-unknown-linux-musl";
+#[cfg(not(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "macos"
+    ),
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "linux",
+        any(target_env = "gnu", target_env = "musl")
+    )
+)))]
+const BUILD_TARGET: &str = "unknown-target";
 
 /// Rust target triple this binary was compiled for. Exposed for the
 /// delegate-on-miss flow: a peer that lacks `github_token` asks a paired

@@ -41,6 +41,7 @@
 //! "key" (`credKey`, `dataKey`, `admin_pubkey`, `hasKey`) — redacting identifiers
 //! makes a plan unreadable without protecting anything.
 
+#[cfg(feature = "scrub_text")]
 use std::borrow::Cow;
 use std::fmt::Write as _;
 

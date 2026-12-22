@@ -1,9 +1,6 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
+use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 #[cfg(feature = "in-process")]
@@ -171,9 +168,9 @@ pub fn deregister_scanner(name: &str) -> bool {
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -184,19 +181,16 @@ pub const SCAN_OP: &str = "scan";
 pub async fn dispatch_op(
     scanner: &dyn SecurityScanner,
     op: &str,
-    args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
+    args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
         SCAN_OP => {
-            let req: ScanRequest =
-                serde_json::from_value(args).map_err(|e| err(format!("decode {op} args: {e}")))?;
-            let out = scanner.scan(req).await.map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            let req: ScanRequest = serde_json::from_value(args)
+                .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
+            let out = scanner.scan(req).await.map_err(op_failed)?;
+            encode_reply(&out)
         }
-        other => Err(err(format!("unknown security op: {other}"))),
+        other => Err(op_error(format!("unknown security op: {other}"))),
     }
 }
 

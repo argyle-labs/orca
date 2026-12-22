@@ -1,11 +1,9 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "validates arbitrary JSON against a JSON Schema"
-)]
-
-use serde_json::Value;
-
-pub fn validate(value: &Value, schema: &Value, defs: &Value) -> Result<(), Vec<String>> {
+use crate::json::JsonSchemaDoc;
+pub fn validate(
+    value: &JsonSchemaDoc,
+    schema: &JsonSchemaDoc,
+    defs: &JsonSchemaDoc,
+) -> Result<(), Vec<String>> {
     let mut checker = Checker {
         defs,
         errs: Vec::new(),
@@ -20,35 +18,35 @@ pub fn validate(value: &Value, schema: &Value, defs: &Value) -> Result<(), Vec<S
 
 const MAX_DEPTH: usize = 128;
 
-type Schema = serde_json::Map<String, Value>;
+type Schema = serde_json::Map<String, JsonSchemaDoc>;
 
 struct Checker<'a> {
-    defs: &'a Value,
+    defs: &'a JsonSchemaDoc,
     errs: Vec<String>,
 }
 
 impl Checker<'_> {
-    fn check(&mut self, value: &Value, schema: &Value, path: &str, depth: usize) {
+    fn check(&mut self, value: &JsonSchemaDoc, schema: &JsonSchemaDoc, path: &str, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
         let obj = match schema {
-            Value::Bool(false) => {
+            JsonSchemaDoc::Bool(false) => {
                 self.errs
                     .push(format!("{path}: schema `false` rejects all values"));
                 return;
             }
-            Value::Object(m) => m,
-            Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_) => {
+            JsonSchemaDoc::Object(m) => m,
+            JsonSchemaDoc::Null
+            | JsonSchemaDoc::Bool(_)
+            | JsonSchemaDoc::Number(_)
+            | JsonSchemaDoc::String(_)
+            | JsonSchemaDoc::Array(_) => {
                 return;
             }
         };
 
-        if let Some(Value::String(r)) = obj.get("$ref") {
+        if let Some(JsonSchemaDoc::String(r)) = obj.get("$ref") {
             match resolve_ref(r, self.defs) {
                 Some(target) => self.check(value, target, path, depth + 1),
                 None => self.errs.push(format!("{path}: unresolved $ref `{r}`")),
@@ -61,7 +59,7 @@ impl Checker<'_> {
 
         let nullable = obj
             .get("nullable")
-            .and_then(Value::as_bool)
+            .and_then(JsonSchemaDoc::as_bool)
             .unwrap_or(false);
         if value.is_null() && nullable {
             return;
@@ -75,32 +73,35 @@ impl Checker<'_> {
         }
 
         match value {
-            Value::Object(vmap) => self.check_object(vmap, obj, path, depth),
-            Value::Array(items) => {
+            JsonSchemaDoc::Object(vmap) => self.check_object(vmap, obj, path, depth),
+            JsonSchemaDoc::Array(items) => {
                 if let Some(item_schema) = obj.get("items") {
                     for (i, it) in items.iter().enumerate() {
                         self.check(it, item_schema, &format!("{path}[{i}]"), depth + 1);
                     }
                 }
             }
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+            JsonSchemaDoc::Null
+            | JsonSchemaDoc::Bool(_)
+            | JsonSchemaDoc::Number(_)
+            | JsonSchemaDoc::String(_) => {}
         }
     }
 
-    fn check_combinators(&mut self, value: &Value, obj: &Schema, path: &str, depth: usize) {
-        if let Some(Value::Array(all)) = obj.get("allOf") {
+    fn check_combinators(&mut self, value: &JsonSchemaDoc, obj: &Schema, path: &str, depth: usize) {
+        if let Some(JsonSchemaDoc::Array(all)) = obj.get("allOf") {
             for sub in all {
                 self.check(value, sub, path, depth + 1);
             }
         }
-        if let Some(Value::Array(any)) = obj.get("anyOf")
+        if let Some(JsonSchemaDoc::Array(any)) = obj.get("anyOf")
             && !any
                 .iter()
                 .any(|sub| validate_sub(value, sub, self.defs, depth + 1))
         {
             self.errs.push(format!("{path}: matched none of anyOf"));
         }
-        if let Some(Value::Array(one)) = obj.get("oneOf") {
+        if let Some(JsonSchemaDoc::Array(one)) = obj.get("oneOf") {
             let matches = one
                 .iter()
                 .filter(|sub| validate_sub(value, sub, self.defs, depth + 1))
@@ -113,8 +114,8 @@ impl Checker<'_> {
         }
     }
 
-    fn check_literals(&mut self, value: &Value, obj: &Schema, path: &str) {
-        if let Some(Value::Array(allowed)) = obj.get("enum")
+    fn check_literals(&mut self, value: &JsonSchemaDoc, obj: &Schema, path: &str) {
+        if let Some(JsonSchemaDoc::Array(allowed)) = obj.get("enum")
             && !allowed.iter().any(|a| a == value)
         {
             self.errs.push(format!("{path}: value not in enum"));
@@ -127,14 +128,14 @@ impl Checker<'_> {
     }
 
     fn check_object(&mut self, vmap: &Schema, obj: &Schema, path: &str, depth: usize) {
-        if let Some(Value::Array(req)) = obj.get("required") {
-            for r in req.iter().filter_map(Value::as_str) {
+        if let Some(JsonSchemaDoc::Array(req)) = obj.get("required") {
+            for r in req.iter().filter_map(JsonSchemaDoc::as_str) {
                 if !vmap.contains_key(r) {
                     self.errs.push(format!("{path}: missing required `{r}`"));
                 }
             }
         }
-        let props = obj.get("properties").and_then(Value::as_object);
+        let props = obj.get("properties").and_then(JsonSchemaDoc::as_object);
         if let Some(props) = props {
             for (k, sub) in props {
                 if let Some(child) = vmap.get(k) {
@@ -142,7 +143,7 @@ impl Checker<'_> {
                 }
             }
         }
-        if obj.get("additionalProperties") == Some(&Value::Bool(false))
+        if obj.get("additionalProperties") == Some(&JsonSchemaDoc::Bool(false))
             && let Some(props) = props
         {
             for k in vmap.keys().filter(|k| !props.contains_key(*k)) {
@@ -152,7 +153,12 @@ impl Checker<'_> {
     }
 }
 
-fn validate_sub(value: &Value, schema: &Value, defs: &Value, depth: usize) -> bool {
+fn validate_sub(
+    value: &JsonSchemaDoc,
+    schema: &JsonSchemaDoc,
+    defs: &JsonSchemaDoc,
+    depth: usize,
+) -> bool {
     let mut checker = Checker {
         defs,
         errs: Vec::new(),
@@ -165,23 +171,26 @@ fn validate_sub(value: &Value, schema: &Value, defs: &Value, depth: usize) -> bo
 /// against the shared `defs` pool. `defs` is expected to be the *contents* of
 /// `components/schemas` (or `$defs`), so the leaf name is looked up directly;
 /// a fully-qualified pointer falls back to walking `defs` by its tail segment.
-fn resolve_ref<'a>(r: &str, defs: &'a Value) -> Option<&'a Value> {
+fn resolve_ref<'a>(r: &str, defs: &'a JsonSchemaDoc) -> Option<&'a JsonSchemaDoc> {
     let leaf = r.rsplit('/').next()?;
     defs.get(leaf)
 }
 
-fn type_matches(value: &Value, t: &Value) -> bool {
+fn type_matches(value: &JsonSchemaDoc, t: &JsonSchemaDoc) -> bool {
     match t {
-        Value::String(s) => single_type_matches(value, s),
-        Value::Array(types) => types
+        JsonSchemaDoc::String(s) => single_type_matches(value, s),
+        JsonSchemaDoc::Array(types) => types
             .iter()
-            .filter_map(Value::as_str)
+            .filter_map(JsonSchemaDoc::as_str)
             .any(|s| single_type_matches(value, s)),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => true,
+        JsonSchemaDoc::Null
+        | JsonSchemaDoc::Bool(_)
+        | JsonSchemaDoc::Number(_)
+        | JsonSchemaDoc::Object(_) => true,
     }
 }
 
-fn single_type_matches(value: &Value, t: &str) -> bool {
+fn single_type_matches(value: &JsonSchemaDoc, t: &str) -> bool {
     match t {
         "object" => value.is_object(),
         "array" => value.is_array(),
@@ -199,14 +208,14 @@ fn single_type_matches(value: &Value, t: &str) -> bool {
     }
 }
 
-const fn kind_of(value: &Value) -> &'static str {
+const fn kind_of(value: &JsonSchemaDoc) -> &'static str {
     match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
+        JsonSchemaDoc::Null => "null",
+        JsonSchemaDoc::Bool(_) => "boolean",
+        JsonSchemaDoc::Number(_) => "number",
+        JsonSchemaDoc::String(_) => "string",
+        JsonSchemaDoc::Array(_) => "array",
+        JsonSchemaDoc::Object(_) => "object",
     }
 }
 
@@ -215,7 +224,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn no_defs() -> Value {
+    fn no_defs() -> JsonSchemaDoc {
         json!({})
     }
 
@@ -252,7 +261,7 @@ mod tests {
     #[test]
     fn nullable_allows_null() {
         let s = json!({ "type": "string", "nullable": true });
-        assert!(validate(&Value::Null, &s, &no_defs()).is_ok());
+        assert!(validate(&JsonSchemaDoc::Null, &s, &no_defs()).is_ok());
     }
 
     #[test]
@@ -292,7 +301,7 @@ mod tests {
         assert!(single_type_matches(&json!([]), "array"));
         assert!(single_type_matches(&json!("s"), "string"));
         assert!(single_type_matches(&json!(true), "boolean"));
-        assert!(single_type_matches(&Value::Null, "null"));
+        assert!(single_type_matches(&JsonSchemaDoc::Null, "null"));
         assert!(single_type_matches(&json!(4), "integer"));
         assert!(single_type_matches(&json!(4.0), "integer"));
         assert!(!single_type_matches(&json!(4.5), "integer"));
@@ -302,7 +311,7 @@ mod tests {
 
     #[test]
     fn kind_of_names_every_variant() {
-        assert_eq!(kind_of(&Value::Null), "null");
+        assert_eq!(kind_of(&JsonSchemaDoc::Null), "null");
         assert_eq!(kind_of(&json!(true)), "boolean");
         assert_eq!(kind_of(&json!(1)), "number");
         assert_eq!(kind_of(&json!("s")), "string");
@@ -314,7 +323,7 @@ mod tests {
     fn type_union_array_matches_any() {
         let s = json!({ "type": ["string", "null"] });
         assert!(validate(&json!("x"), &s, &no_defs()).is_ok());
-        assert!(validate(&Value::Null, &s, &no_defs()).is_ok());
+        assert!(validate(&JsonSchemaDoc::Null, &s, &no_defs()).is_ok());
         assert!(validate(&json!(3), &s, &no_defs()).is_err());
     }
 

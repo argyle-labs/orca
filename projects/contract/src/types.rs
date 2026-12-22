@@ -4,12 +4,9 @@
 //! because these are LLM protocol-level opaque blobs — their shapes are
 //! dictated by each tool's own JSON Schema and cannot be typed statically
 //! at this layer. Callers deserialize to concrete types immediately after receipt.
-#![allow(
-    clippy::disallowed_types,
-    reason = "tool-call input and input schema are LLM protocol blobs shaped by each tool schema"
-)]
 
 use serde::{Deserialize, Serialize};
+use utils::json::{JsonRpcValue, JsonSchemaDoc};
 
 /// A model-requested tool invocation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,7 +14,7 @@ pub struct ToolCall {
     /// Opaque identifier the model uses to correlate results back to this call.
     pub id: String,
     pub name: String,
-    pub input: serde_json::Value,
+    pub input: JsonRpcValue,
 }
 
 /// The result of executing a tool, returned to the model in the next turn.
@@ -34,5 +31,5 @@ pub struct ToolResult {
 pub struct ToolDef {
     pub name: String,
     pub description: String,
-    pub input_schema: serde_json::Value,
+    pub input_schema: JsonSchemaDoc,
 }

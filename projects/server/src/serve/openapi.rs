@@ -1,6 +1,6 @@
-#![allow(clippy::disallowed_types)] // OpenAPI spec construction — dynamic JSON required
 use std::collections::HashSet;
 use std::sync::OnceLock;
+use utils::json::OpenApiDoc;
 
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
@@ -59,11 +59,11 @@ fn build_spec() -> utoipa::openapi::OpenApi {
 }
 
 #[must_use]
-pub fn orca_spec_json() -> serde_json::Value {
+pub fn orca_spec_json() -> OpenApiDoc {
     orca_spec_json_with(&dispatch::dynamic_tool_defs())
 }
 
-fn orca_spec_json_with(plugin_tool_defs: &[serde_json::Value]) -> serde_json::Value {
+fn orca_spec_json_with(plugin_tool_defs: &[OpenApiDoc]) -> OpenApiDoc {
     let spec = SPEC.get().cloned().unwrap_or_else(build_spec);
     let mut value = serde_json::to_value(&spec).unwrap_or_default();
     dispatch::openapi::inject_tool_paths(&mut value);
@@ -91,7 +91,7 @@ pub async fn openapi_handler(
     let mut spec = orca_spec_json_with(&plugin_tool_defs);
     let plugin_tools: HashSet<&str> = plugin_tool_defs
         .iter()
-        .filter_map(|d| d.get("name").and_then(serde_json::Value::as_str))
+        .filter_map(|d| d.get("name").and_then(OpenApiDoc::as_str))
         .collect();
     let (role, can_mutate) = caller_of(auth.as_deref());
     retain_paths_for_caller(&mut spec, role, can_mutate, &plugin_tools);
@@ -99,7 +99,7 @@ pub async fn openapi_handler(
 }
 
 fn retain_paths_for_caller(
-    spec: &mut serde_json::Value,
+    spec: &mut OpenApiDoc,
     role: Option<&str>,
     can_mutate: bool,
     plugin_tools: &HashSet<&str>,
@@ -139,7 +139,7 @@ fn retain_paths_for_caller(
     }
 }
 
-fn operation_tags(spec: &serde_json::Value) -> HashSet<String> {
+fn operation_tags(spec: &OpenApiDoc) -> HashSet<String> {
     spec.get("paths")
         .and_then(|p| p.as_object())
         .into_iter()
@@ -152,11 +152,11 @@ fn operation_tags(spec: &serde_json::Value) -> HashSet<String> {
         .collect()
 }
 
-fn reachable_schemas(spec: &serde_json::Value) -> HashSet<String> {
+fn reachable_schemas(spec: &OpenApiDoc) -> HashSet<String> {
     const PREFIX: &str = "#/components/schemas/";
-    fn collect_refs(v: &serde_json::Value, out: &mut Vec<String>) {
+    fn collect_refs(v: &OpenApiDoc, out: &mut Vec<String>) {
         match v {
-            serde_json::Value::Object(map) => {
+            OpenApiDoc::Object(map) => {
                 if let Some(name) = map
                     .get("$ref")
                     .and_then(|r| r.as_str())
@@ -166,11 +166,11 @@ fn reachable_schemas(spec: &serde_json::Value) -> HashSet<String> {
                 }
                 map.values().for_each(|c| collect_refs(c, out));
             }
-            serde_json::Value::Array(arr) => arr.iter().for_each(|c| collect_refs(c, out)),
-            serde_json::Value::Null
-            | serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::String(_) => {}
+            OpenApiDoc::Array(arr) => arr.iter().for_each(|c| collect_refs(c, out)),
+            OpenApiDoc::Null
+            | OpenApiDoc::Bool(_)
+            | OpenApiDoc::Number(_)
+            | OpenApiDoc::String(_) => {}
         }
     }
     let mut pending = Vec::new();
@@ -199,7 +199,7 @@ fn caller_of(auth: Option<&super::middleware::AuthIdentity>) -> (Option<&str>, b
 
 /// Keep only catalog entries whose `name` the caller may invoke.
 pub(super) fn retain_allowed(
-    entries: &mut Vec<serde_json::Value>,
+    entries: &mut Vec<OpenApiDoc>,
     auth: Option<&super::middleware::AuthIdentity>,
 ) {
     let (role, can_mutate) = caller_of(auth);
@@ -230,7 +230,7 @@ mod tests {
     use dispatch::tool_roles::{PluginToolPolicy, ToolRole};
     use serde_json::json;
 
-    fn spec_with_plugin_tools() -> serde_json::Value {
+    fn spec_with_plugin_tools() -> OpenApiDoc {
         let mut spec = json!({
             "paths": { "/api/auth/me": { "get": { "tags": ["auth"] } } },
             "tags": [{ "name": "auth" }],

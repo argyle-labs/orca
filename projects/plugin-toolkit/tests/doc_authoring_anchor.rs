@@ -6,7 +6,6 @@
 //! doc can never silently drift from the toolkit it teaches. `cargo nextest`
 //! (CI) compiles and runs it; doctests are not run by nextest, which is why this
 //! is a real integration test rather than a `rust,ignore` block.
-#![allow(unused_imports)]
 
 use plugin_toolkit::prelude::*;
 

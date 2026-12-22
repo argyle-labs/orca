@@ -161,7 +161,7 @@ fn check_signature_under(
         }
         None => bail!(
             "plugin '{name}' release has no .minisig signature; refusing to install it \
-             (signature policy: enforce; pass --allow-unsigned only for a development build)"
+             (signature policy: enforce; pass --unsigned allow only for a development build)"
         ),
     }
     Ok(())
@@ -283,7 +283,19 @@ async fn download_public(client: &utils::http::Client, url: &str) -> Result<Vec<
     Ok(resp.body)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Prereleases {
     #[default]
     Exclude,
@@ -297,7 +309,19 @@ impl Prereleases {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Unsigned {
     #[default]
     Refuse,
@@ -422,7 +446,7 @@ pub async fn fetch(source: PluginSource<'_>, unsigned: Unsigned) -> Result<Fetch
     let triple = update::build_target();
     if triple == "unknown-target" {
         bail!(
-            "this daemon has no baked build target (ORCA_BUILD_TARGET unset); \
+            "this daemon was built for a target orca publishes no plugin assets for; \
              cannot resolve a matching plugin asset"
         );
     }

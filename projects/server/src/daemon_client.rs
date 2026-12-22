@@ -14,6 +14,7 @@ use anyhow::Result;
 use dispatch::cli::{DaemonClient, DaemonEndpoint};
 use std::future::Future;
 use std::pin::Pin;
+use utils::json::JsonRpcValue;
 
 #[derive(Debug, Clone, Copy)]
 pub struct HttpDaemonClient;
@@ -46,14 +47,13 @@ fn read_loopback_token(dir: &std::path::Path) -> Option<String> {
 }
 
 impl DaemonClient for HttpDaemonClient {
-    #[allow(clippy::disallowed_types)]
     fn post_tool<'a>(
         &'a self,
         daemon: &'a DaemonEndpoint,
         name: &'a str,
-        args: serde_json::Value,
+        args: JsonRpcValue,
         correlation_id: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
         Box::pin(async move {
             let url = format!("{}/api/v1/{}", daemon.url(), name);
             let mut req = local_request(utils::http::shared().post(&url)).json(&args);
@@ -87,12 +87,11 @@ impl DaemonClient for HttpDaemonClient {
         })
     }
 
-    #[allow(clippy::disallowed_types)]
     fn get_json<'a>(
         &'a self,
         daemon: &'a DaemonEndpoint,
         path: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
         Box::pin(async move {
             let url = format!("{}{}", daemon.url(), path);
             let mut req = local_request(utils::http::shared().get(&url));

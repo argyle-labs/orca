@@ -346,16 +346,13 @@ fn find_leaf<'a>(root: &'a clap::Command, tool: &str) -> Option<&'a clap::Comman
 struct ManifestEntry {
     name: String,
     role: String,
-    local_only: bool,
-    dry_run_aware: bool,
-    #[serde(flatten)]
-    gates: MutationGates,
+    flags: Vec<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct MutationGates {
-    execute_gated: bool,
-    data_mutation: bool,
+impl ManifestEntry {
+    fn has(&self, flag: &str) -> bool {
+        self.flags.iter().any(|f| f == flag)
+    }
 }
 
 #[test]
@@ -366,7 +363,7 @@ fn the_plugin_manifest_carries_each_tools_policy() {
     let gated = dispatch::execute_gated_names();
     let mutations = dispatch::data_mutation_names();
     let local_only = dispatch::local_only_names();
-    assert!(manifest.iter().any(|e| e.local_only));
+    assert!(manifest.iter().any(|e| !e.has("remote_dispatchable")));
     for e in &manifest {
         let name = e.name.as_str();
         assert_eq!(
@@ -374,9 +371,13 @@ fn the_plugin_manifest_carries_each_tools_policy() {
             dispatch::required_role(name),
             "{name}"
         );
-        assert_eq!(e.gates.execute_gated, gated.contains(&name), "{name}");
-        assert_eq!(e.gates.data_mutation, mutations.contains(&name), "{name}");
-        assert_eq!(e.local_only, local_only.contains(&name), "{name}");
+        assert_eq!(!e.has("ungated"), gated.contains(&name), "{name}");
+        assert_eq!(e.has("data_mutation"), mutations.contains(&name), "{name}");
+        assert_eq!(
+            !e.has("remote_dispatchable"),
+            local_only.contains(&name),
+            "{name}"
+        );
     }
 }
 
@@ -414,7 +415,7 @@ fn tool_manifest_carries_dry_run_aware() {
     assert!(!aware.is_empty());
     for def in &manifest {
         assert_eq!(
-            def.dry_run_aware,
+            def.has("dry_run_aware"),
             aware.contains(&def.name.as_str()),
             "{}",
             def.name

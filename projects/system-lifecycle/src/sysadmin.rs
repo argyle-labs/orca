@@ -135,10 +135,6 @@ fn send_sigterm(pid: u32) -> bool {
 /// already required at the call site, so no default constant is needed.
 pub(crate) const DEFAULT_SERVICE_HOME: &str = "/var/lib/orca";
 
-/// Create the orca service user and configure SSH access. Idempotent.
-/// Designed to run as root immediately after the binary is placed, before
-/// `daemon install --service-user orca`. Driven by `system.install` —
-/// there is no standalone `system.bootstrap` orca_tool.
 #[cfg(target_os = "linux")]
 pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str) -> Result<()> {
     validate_shell_safe("--service-user", user)?;
@@ -255,7 +251,7 @@ fn sudoers_inputs() -> (String, Vec<ExtraGrant>) {
     if std::path::Path::new("/etc/pve").is_dir() {
         extras.push(ExtraGrant::Proxmox);
     }
-    (utils::path::PRIVILEGED_BIN.to_string(), extras)
+    (utils::path::PRIVILEGED_BIN.to_owned(), extras)
 }
 
 #[cfg(target_os = "linux")]
@@ -420,6 +416,48 @@ fn check_binary_trust(binary: &std::path::Path) -> Result<()> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Freshness {
+    Current,
+    #[default]
+    Stale,
+}
+
+impl Freshness {
+    #[must_use]
+    pub const fn of(current: bool) -> Self {
+        if current { Self::Current } else { Self::Stale }
+    }
+
+    #[must_use]
+    pub const fn is_stale(self) -> bool {
+        matches!(self, Self::Stale)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UnraidPersistence {
+    pub flash_copy: Freshness,
+    pub go_block: Freshness,
+}
+
+impl UnraidPersistence {
+    #[must_use]
+    pub const fn is_stale(self) -> bool {
+        self.flash_copy.is_stale() || self.go_block.is_stale()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SudoersRepairOutcome {
+    #[default]
+    Planned,
+    Executed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SudoersRepairPlan {
@@ -428,21 +466,18 @@ pub struct SudoersRepairPlan {
     pub current: Option<String>,
     pub rendered: String,
     pub diff: Vec<String>,
-    pub up_to_date: bool,
-    pub unraid: bool,
-    pub flash_copy_current: bool,
-    pub go_block_current: bool,
-    pub privileged_copy_current: bool,
-    pub executed: bool,
+    pub drop_in: Freshness,
+    pub unraid: Option<UnraidPersistence>,
+    pub privileged_copy: Freshness,
+    pub outcome: SudoersRepairOutcome,
 }
 
 impl SudoersRepairPlan {
     #[must_use]
     pub const fn needs_repair(&self) -> bool {
-        !(self.up_to_date
-            && self.flash_copy_current
-            && self.go_block_current
-            && self.privileged_copy_current)
+        self.drop_in.is_stale()
+            || self.privileged_copy.is_stale()
+            || matches!(self.unraid, Some(u) if u.is_stale())
     }
 }
 
@@ -499,21 +534,20 @@ fn plan_sudoers(
     unraid: Option<UnraidCopies<'_>>,
     privileged_copy_current: bool,
 ) -> SudoersRepairPlan {
-    let flash = unraid.and_then(|u| u.flash);
-    let go = unraid.and_then(|u| u.go);
-    let unraid = unraid.is_some();
+    let unraid = unraid.map(|copies| UnraidPersistence {
+        flash_copy: Freshness::of(copies.flash == Some(rendered.as_str())),
+        go_block: Freshness::of(copies.go.is_some_and(|g| with_go_block(g).is_none())),
+    });
     SudoersRepairPlan {
         user: user.to_owned(),
         path: SUDOERS_DROP_IN.to_owned(),
         diff: sudoers_diff(current.as_deref().unwrap_or(""), &rendered),
-        up_to_date: current.as_deref() == Some(rendered.as_str()),
+        drop_in: Freshness::of(current.as_deref() == Some(rendered.as_str())),
         unraid,
-        flash_copy_current: !unraid || flash == Some(rendered.as_str()),
-        go_block_current: !unraid || go.is_some_and(|g| with_go_block(g).is_none()),
-        privileged_copy_current,
+        privileged_copy: Freshness::of(privileged_copy_current),
         current,
         rendered,
-        executed: false,
+        outcome: SudoersRepairOutcome::Planned,
     }
 }
 
@@ -560,14 +594,15 @@ pub(crate) fn sudoers_repair(user: Option<String>, execute: bool) -> Result<Sudo
     }
     refresh_privileged_copy()?;
     check_binary_trust(std::path::Path::new(&binary))?;
-    if !plan.up_to_date {
+    if plan.drop_in.is_stale() {
         install_sudoers_drop_in(&plan.rendered)?;
     }
-    if unraid && !(plan.flash_copy_current && plan.go_block_current && plan.privileged_copy_current)
+    if let Some(persistence) = plan.unraid
+        && (persistence.is_stale() || plan.privileged_copy.is_stale())
     {
         persist_sudoers_on_unraid(&plan.rendered)?;
     }
-    plan.executed = true;
+    plan.outcome = SudoersRepairOutcome::Executed;
     Ok(plan)
 }
 
@@ -607,7 +642,7 @@ pub(crate) fn sudoers_drift() -> Vec<SudoersCheck> {
             reason: format!("{e:#}"),
         });
     }
-    if let Ok(true) = privileged_copy_stale(false) {
+    if matches!(privileged_copy_stale(false), Ok(true)) {
         checks.push(SudoersCheck::StalePrivilegedCopy { user: user.clone() });
     }
     let (binary, extras) = sudoers_inputs();
@@ -706,18 +741,18 @@ fn write_validated_sudoers(path: &std::path::Path, contents: &str) -> Result<()>
         .open(path)
         .with_context(|| format!("create {}", path.display()))?;
     if let Err(e) = f.write_all(contents.as_bytes()).and_then(|()| f.sync_all()) {
-        _ = std::fs::remove_file(path);
+        remove_partial(path);
         return Err(e).with_context(|| format!("write {}", path.display()));
     }
     let ok = match utils::command::new("visudo").arg("-cf").arg(path).output() {
         Ok(o) => o.status.success(),
         Err(e) => {
-            _ = std::fs::remove_file(path);
+            remove_partial(path);
             return Err(e).context("run visudo to validate the sudoers drop-in");
         }
     };
     if !ok {
-        _ = std::fs::remove_file(path);
+        remove_partial(path);
         anyhow::bail!("visudo rejected {} (removed)", path.display());
     }
     Ok(())
@@ -751,8 +786,17 @@ fn persist_privileged_on_unraid(bytes: &[u8]) -> Result<()> {
         .parent()
         .context("flash privileged copy has no parent")?;
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
+        tracing::warn!("restrict {}: {e}", dir.display());
+    }
     write_atomic(copy, bytes, 0o700)
+}
+
+#[cfg(target_os = "linux")]
+fn remove_partial(path: &std::path::Path) {
+    if let Err(e) = std::fs::remove_file(path) {
+        tracing::debug!("remove partial {}: {e}", path.display());
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -777,7 +821,7 @@ fn write_atomic(path: &std::path::Path, contents: impl AsRef<[u8]>, mode: u32) -
         })
         .and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = written {
-        _ = std::fs::remove_file(&tmp);
+        remove_partial(&tmp);
         return Err(e).with_context(|| format!("write {}", path.display()));
     }
     Ok(())
@@ -1182,7 +1226,7 @@ mod sudoers_tests {
     fn a_current_drop_in_plans_no_repair() {
         let c = sudoers_contents("orca", "/usr/local/bin/orca", &[]);
         let plan = plan_sudoers("orca", Some(c.clone()), c, None, true);
-        assert!(plan.up_to_date);
+        assert_eq!(plan.drop_in, Freshness::Current);
         assert!(plan.diff.is_empty());
         assert!(!plan.needs_repair());
     }
@@ -1192,7 +1236,7 @@ mod sudoers_tests {
         let old = sudoers_contents("orca", "/old/orca", &[]);
         let new = sudoers_contents("orca", "/usr/local/bin/orca", &[]);
         let plan = plan_sudoers("orca", Some(old), new, None, true);
-        assert!(!plan.up_to_date);
+        assert_eq!(plan.drop_in, Freshness::Stale);
         assert!(plan.needs_repair());
         assert!(
             plan.diff
@@ -1226,7 +1270,14 @@ mod sudoers_tests {
             }),
             true,
         );
-        assert!(ok.flash_copy_current && ok.go_block_current && !ok.needs_repair());
+        assert_eq!(
+            ok.unraid,
+            Some(UnraidPersistence {
+                flash_copy: Freshness::Current,
+                go_block: Freshness::Current,
+            })
+        );
+        assert!(!ok.needs_repair());
 
         let missing = plan_sudoers(
             "orca",
@@ -1238,8 +1289,13 @@ mod sudoers_tests {
             }),
             true,
         );
-        assert!(!missing.flash_copy_current);
-        assert!(!missing.go_block_current);
+        assert_eq!(
+            missing.unraid,
+            Some(UnraidPersistence {
+                flash_copy: Freshness::Stale,
+                go_block: Freshness::Stale,
+            })
+        );
         assert!(missing.needs_repair());
     }
 
@@ -1308,7 +1364,7 @@ mod sudoers_tests {
     fn a_stale_privileged_copy_needs_repair() {
         let c = sudoers_contents("orca", utils::path::PRIVILEGED_BIN, &[]);
         let plan = plan_sudoers("orca", Some(c.clone()), c, None, false);
-        assert!(plan.up_to_date);
+        assert_eq!(plan.drop_in, Freshness::Current);
         assert!(plan.needs_repair());
     }
 
