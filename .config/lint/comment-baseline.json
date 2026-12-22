@@ -279,7 +279,7 @@
   "projects/model/src/discovery.rs": 54,
   "projects/model/src/lib.rs": 17,
   "projects/model/src/llm.rs": 2,
-  "projects/model/src/local.rs": 50,
+  "projects/model/src/local.rs": 37,
   "projects/model/src/models.rs": 43,
   "projects/model/src/resolve.rs": 22,
   "projects/model/src/tools/bash.rs": 8,
