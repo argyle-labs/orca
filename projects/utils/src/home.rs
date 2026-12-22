@@ -86,8 +86,7 @@ pub fn is_cargo_test_binary() -> bool {
     if crate::env::var_os("CARGO_MANIFEST_DIR").is_none() {
         return false;
     }
-    crate::env::var_os("NEXTEST").is_some()
-        || std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
+    std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
 }
 
 #[doc(hidden)]

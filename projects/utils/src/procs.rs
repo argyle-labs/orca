@@ -163,7 +163,7 @@ mod platform {
     pub(super) struct Scratch;
 
     impl Scratch {
-        pub(super) fn new() -> Self {
+        pub(super) const fn new() -> Self {
             Self
         }
     }
@@ -195,11 +195,11 @@ mod platform {
             return Ok(None);
         }
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-        let (name, ppid, ticks) = parse_stat(&stat).ok_or_else(|| bad("stat"))?;
+        let (name, parent_pid, ticks) = parse_stat(&stat).ok_or_else(|| bad("stat"))?;
         let uid = status_field(&status, "Uid:").ok_or_else(|| bad("status"))?;
         Ok(Some(Process {
             pid,
-            ppid,
+            ppid: parent_pid,
             uid,
             name,
             args: Vec::new(),
@@ -214,7 +214,10 @@ mod platform {
     }
 
     pub(super) fn parse_cmdline(raw: &[u8]) -> Vec<String> {
-        let Some(body) = raw.strip_suffix(&[0]).or((!raw.is_empty()).then_some(raw)) else {
+        let Some(body) = raw
+            .strip_suffix(&[0])
+            .or_else(|| (!raw.is_empty()).then_some(raw))
+        else {
             return Vec::new();
         };
         body.split(|&b| b == 0)
@@ -237,7 +240,7 @@ mod platform {
     pub(super) fn parse_stat(stat: &str) -> Option<(String, u32, u64)> {
         let open = stat.find('(')?;
         let close = stat.rfind(')')?;
-        let name = stat.get(open + 1..close)?.to_string();
+        let name = stat.get(open + 1..close)?.to_owned();
         let fields: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
         let ppid = fields.get(1)?.parse().ok()?;
         let utime: u64 = fields.get(11)?.parse().ok()?;
