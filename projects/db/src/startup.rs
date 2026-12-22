@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use contract::config::Config;
+use contract::config::{Config, DevMode};
 
 use crate::{open, to_json_arr, to_json_obj};
 
@@ -17,9 +17,24 @@ pub fn init(config: &Config) {
 
 pub fn load_config() -> anyhow::Result<Config> {
     Ok(with_stored_api_key(
-        Config::load()?,
+        Config::load()?.with_dev_mode(dev_mode()),
         utils::env::var("ORCA_DB_PATH"),
     ))
+}
+
+static DEV_MODE: OnceLock<DevMode> = OnceLock::new();
+
+pub fn install_dev_mode(mode: DevMode) {
+    if DEV_MODE.set(mode).is_err() && dev_mode() != mode {
+        tracing::warn!(
+            ?mode,
+            "dev mode already installed; ignoring a different value"
+        );
+    }
+}
+
+pub fn dev_mode() -> DevMode {
+    DEV_MODE.get().copied().unwrap_or_default()
 }
 
 pub fn shared_config() -> anyhow::Result<Arc<Config>> {

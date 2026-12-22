@@ -10,7 +10,7 @@ use ::model::{Message, StopReason};
 ///
 /// Requirements: LM Studio running on localhost:1234, `lms` CLI on PATH,
 /// and the models referenced below available on disk.
-use contract::config::Ports;
+use contract::config::{DevMode, Ports};
 use contract::{ToolDef, ToolResult};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -665,6 +665,7 @@ async fn lmstudio_mcp_run_agent_offload() {
         memory_root: std::path::PathBuf::from(format!("{home}/.orca/memory")),
         db_path: std::path::PathBuf::from(format!("{home}/.orca/orca.db")),
         ports: Ports::default(),
+        dev_mode: DevMode::Off,
     };
 
     let (sink, buf) = buffer_sink();

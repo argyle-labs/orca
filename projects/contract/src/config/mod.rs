@@ -8,6 +8,7 @@ pub mod docs;
 pub mod paths;
 pub use consts::*;
 pub use paths::{db_path, memory_root, orca_home, pki_dir, profiles_dir, state_dir};
+pub use utils::dev_mode::DevMode;
 
 use anyhow::Result;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,7 @@ pub struct Config {
     /// consts, so a single override flows through to bind, loopback URLs,
     /// mesh dial targets, etc.
     pub ports: Ports,
+    pub dev_mode: DevMode,
 }
 
 /// Network port assignments for the orca daemon. All three protocols listen
@@ -180,6 +182,7 @@ impl Config {
             // Compile-time-default ports. Runtime callers must read from
             // `db::ports::current()` to see operator overrides.
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         })
     }
 
@@ -197,7 +200,14 @@ impl Config {
             memory_root: app_dir.to_path_buf(),
             db_path: app_dir.join("test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         }
+    }
+
+    #[must_use]
+    pub const fn with_dev_mode(mut self, dev_mode: DevMode) -> Self {
+        self.dev_mode = dev_mode;
+        self
     }
 
     #[must_use]

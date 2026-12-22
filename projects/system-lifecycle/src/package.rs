@@ -1791,6 +1791,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-tools-system-package-test.db"),
             ports: contract::config::Ports::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 
@@ -2444,6 +2445,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("pkg-test.db"),
             ports: contract::config::Ports::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 

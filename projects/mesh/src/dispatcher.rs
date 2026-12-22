@@ -22,6 +22,13 @@ pub fn install(ctx: Arc<ToolCtx>) {
     }
 }
 
+pub(crate) fn installed_dev_mode() -> contract::config::DevMode {
+    CTX.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map_or(contract::config::DevMode::Off, |ctx| ctx.config.dev_mode)
+}
+
 pub async fn dispatch(
     name: &str,
     args: Value,

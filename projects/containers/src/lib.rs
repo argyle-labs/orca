@@ -1079,7 +1079,7 @@ async fn container_create(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use contract::config::Ports;
+    use contract::config::{DevMode, Ports};
     use utils::json::JsonRpcValue;
 
     fn published(ports: &[(&str, u16)]) -> Container {
@@ -1783,6 +1783,7 @@ pub(crate) mod tests {
             memory_root: std::path::PathBuf::from("/tmp"),
             db_path: std::path::PathBuf::from("/tmp/orca-containers-lib-test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         }))
     }
 

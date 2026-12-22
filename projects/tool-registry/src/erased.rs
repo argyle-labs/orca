@@ -129,21 +129,9 @@ pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value)
 #[cfg(any(test, feature = "testing"))]
 #[must_use]
 pub fn test_ctx() -> ToolCtx {
-    use contract::config::{Config, Model};
+    use contract::config::Config;
     use std::path::PathBuf;
-    ToolCtx::new(std::sync::Arc::new(Config {
-        anthropic_api_key: None,
-        lmstudio_url: "http://localhost:1234".into(),
-        ollama_url: "http://localhost:11434".into(),
-        default_model: Model::LMStudio {
-            id: String::new(),
-            url: String::new(),
-        },
-        app_dir: PathBuf::from("/tmp"),
-        memory_root: PathBuf::from("/tmp"),
-        db_path: PathBuf::from("/tmp/test.db"),
-        ports: contract::config::Ports::default(),
-    }))
+    ToolCtx::new(std::sync::Arc::new(Config::under(&PathBuf::from("/tmp"))))
 }
 
 #[cfg(any(test, feature = "testing"))]

@@ -217,13 +217,13 @@ fn config_get(args: ConfigGetArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<C
 }
 
 /// Nouns with a dedicated, role-gated write tool are not writable through `config.*`.
-fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
+fn ensure_generic_writable(noun: &str, dev_mode: contract::config::DevMode) -> anyhow::Result<()> {
     let writer = match noun {
         system_storage::storage_quota::CONFIG_NOUN => "storage.quota.config.upsert",
         mesh::power::policy::CONFIG_NOUN => "system.power.config.upsert",
         _ => return Ok(()),
     };
-    if system::update::is_dev() {
+    if dev_mode.is_on() {
         anyhow::bail!("config noun '{noun}' is written only by {writer}");
     }
     anyhow::bail!("config row not writable")
@@ -236,7 +236,7 @@ fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
     description = "[MUTATES STATE] Upsert a config row. Refuses to write rows owned by a different host — cross-host writes route via the mesh once peer-tool dispatch lands (§3.3)."
 )]
 fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<ConfigSetOutput> {
-    ensure_generic_writable(&args.noun)?;
+    ensure_generic_writable(&args.noun, ctx.config.dev_mode)?;
     if is_csp_row(&args.noun, &args.name) {
         let caller = ctx.relay_caller();
         let admin = caller.is_some_and(|c| dispatch::tool_roles::satisfies(&c.role, "admin"));
@@ -302,7 +302,7 @@ fn config_delete(
     args: ConfigDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ConfigDeleteOutput> {
-    ensure_generic_writable(&args.noun)?;
+    ensure_generic_writable(&args.noun, ctx.config.dev_mode)?;
     let conn = db::open_default()?;
     let local = native_support::local_system(&conn);
     let owner = args.host.unwrap_or_else(|| local.clone());
@@ -341,6 +341,7 @@ mod tests {
             memory_root: dir.to_path_buf(),
             db_path: dir.join("ctx.db"),
             ports: contract::config::Ports::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 

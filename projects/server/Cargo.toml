@@ -32,6 +32,7 @@ plugin-toolkit = { workspace = true, features = ["tools", "jemalloc-stats"] }
 # Workspace crates
 utils = { workspace = true, default-features = true }
 dispatch = { workspace = true, default-features = true, features = ["server"] }
+environment = { workspace = true }
 plugin-loader = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }

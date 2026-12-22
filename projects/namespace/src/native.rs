@@ -172,7 +172,7 @@ pub(crate) fn shares(cfg: &Config, spec: &str) -> Result<(String, Vec<NamespaceS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::config::Ports;
+    use contract::config::{DevMode, Ports};
     use std::path::PathBuf;
 
     /// Extract an error message without requiring the `Ok` type to be `Debug`
@@ -203,6 +203,7 @@ mod tests {
             memory_root: tmp.path().to_path_buf(),
             db_path: tmp.path().join("orca.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         };
         (cfg, tmp)
     }

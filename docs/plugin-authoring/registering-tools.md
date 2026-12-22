@@ -40,6 +40,14 @@ The macro emits an `OrcaTool` impl and an `inventory::submit!` registration name
 [drift anchor](README.md#keeping-this-doc-honest). Worked example: jellyfin's
 tool surface (`argyle-labs/jellyfin`, `src/tools.rs`).
 
+## Dev-only tools
+
+`dev_only = true` registers a tool only when the process resolved
+`DevMode::On`. Outside dev mode the tool is absent from MCP `tools/list`, the
+CLI tree and OpenAPI, and calling it returns `unknown tool`. The gate is applied
+once, where the registry builds the tool set; see
+[Dev mode](../dev/06-dev-mode.md).
+
 ## Three surfaces, three mechanisms — do not conflate them
 
 | You want… | Use | Page |

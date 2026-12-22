@@ -147,30 +147,14 @@ mod tests {
     use super::*;
     use crate::sessions::context::ProjectContext;
     use crate::sessions::log::SessionLog;
+    use crate::sessions::session::test_config;
     use ::model::backend::BoxFuture;
     use ::model::{BackendResponse, ModelBackend, OutputSink, buffer_sink};
     use contract::ToolCall;
-    use contract::config::Ports;
-    use contract::config::{Config, Model};
+    use contract::config::Model;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn test_config(dir: &std::path::Path) -> Config {
-        Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://127.0.0.1:1".into(),
-            ollama_url: "http://127.0.0.1:1".into(),
-            default_model: Model::LMStudio {
-                id: "test-model".into(),
-                url: String::new(),
-            },
-            app_dir: dir.to_path_buf(),
-            memory_root: dir.join("memory"),
-            db_path: dir.join("test.db"),
-            ports: Ports::default(),
-        }
-    }
 
     async fn base_session() -> (Session, Arc<Mutex<Vec<u8>>>, tempfile::TempDir) {
         colored::control::set_override(false);

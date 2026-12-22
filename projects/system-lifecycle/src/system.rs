@@ -617,9 +617,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
     // owning provider's name, or "disabled" when no plugin owns root.
     let frontend =
         contract::web::root_owner().map_or_else(|| "disabled".to_owned(), |p| p.name().to_owned());
-    // Dev is a STATE (env `ORCA_DEV` / `-dev+` build / `DaemonMode::Dev`),
-    // surfaced here as `mode: "dev"` — never as a channel.
-    let mode = if system::update::is_dev() {
+    let mode = if ctx.config.dev_mode.is_on() {
         Some("dev".to_owned())
     } else {
         utils::state::read().ok().flatten().map(|s| match s.mode {
@@ -920,6 +918,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("system-test.db"),
             ports: contract::config::Ports::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 

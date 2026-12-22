@@ -13,7 +13,6 @@ use tracing::warn;
 use utils::framing::{read_frame, write_frame};
 use utils::jsonrpc::{ErrorObject, Message, Request, Response};
 use utils::pki::PeerRole;
-use utils::state::DaemonMode;
 
 use super::{
     AddressChannel, HostAddressingSnapshot, MESH_DEV_DISABLE_METHOD, MESH_DEV_ENABLE_METHOD,
@@ -404,18 +403,11 @@ fn check_peer_forget(peer_cn: &str, target: &str, own_id: &str) -> Result<()> {
 }
 
 async fn handle_dev_sync() -> Result<MeshDevSyncResult> {
-    let in_dev_mode = utils::state::read()
-        .ok()
-        .flatten()
-        .is_some_and(|s| matches!(s.mode, DaemonMode::Dev | DaemonMode::Parked));
-
-    handle_dev_sync_with(in_dev_mode).await
+    handle_dev_sync_with(crate::dispatcher::installed_dev_mode()).await
 }
 
-/// Decision half of `mesh/dev-sync`, with the ambient daemon-mode read lifted
-/// out. Keeps the skip path testable on a host that is itself in dev mode.
-async fn handle_dev_sync_with(in_dev_mode: bool) -> Result<MeshDevSyncResult> {
-    if !in_dev_mode {
+async fn handle_dev_sync_with(dev_mode: contract::config::DevMode) -> Result<MeshDevSyncResult> {
+    if !dev_mode.is_on() {
         return Ok(MeshDevSyncResult {
             status: "skipped".into(),
             detail: Some("peer not in dev mode".into()),
@@ -1653,10 +1645,9 @@ mod tests {
     async fn dev_sync_skipped_when_not_in_dev_mode() {
         // A production peer (not in Dev/Parked mode) short-circuits to a
         // "skipped" status with an explanatory detail and no commit count —
-        // dev_sync is a no-op, not an error, on production-only hosts.
-        // Mode is passed in rather than read from the host: this test used to
-        // fail on any machine that was itself in dev mode.
-        let r = handle_dev_sync_with(false).await.unwrap();
+        let r = handle_dev_sync_with(contract::config::DevMode::Off)
+            .await
+            .unwrap();
         assert_eq!(r.status, "skipped");
         assert_eq!(r.detail.as_deref(), Some("peer not in dev mode"));
         assert!(r.commits_pulled.is_none());
