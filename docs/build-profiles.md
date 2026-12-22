@@ -80,7 +80,14 @@ so its lints otherwise surface only in CI's build job.
 `cargo-zigbuild clippy --all-features --all-targets` for
 `x86_64-unknown-linux-gnu` (override with `CLIPPY_LINUX_TARGET`) and then the
 lint ratchet with `--os linux`, so it reports exactly what CI's ratchet would:
-new Linux violations, and Linux baseline entries that can come down.
+new Linux violations, and Linux baseline entries that can come down. It then
+lists every baselined Linux-only warning (Linux baseline entries with no macOS
+counterpart) by file and line.
+
+Both steps run under `rustup run` with the channel from `rust-toolchain.toml`.
+A `RUSTUP_TOOLCHAIN` in the environment (mise exports `stable` when it manages
+Rust) would otherwise replace the pinned clippy with a newer one that reports
+lints CI's toolchain doesn't have.
 
 ```
 scripts/clippy-linux.sh                 # whole workspace

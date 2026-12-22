@@ -30,10 +30,11 @@ target_env="$(printf '%s' "$TARGET" | tr '-' '_')"
 export "CFLAGS_${target_env}=-I${openssl_include}"
 
 cd "$ROOT"
-cargo-zigbuild clippy --locked --all-features --all-targets --target "$TARGET" \
+toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+rustup run "$toolchain" cargo-zigbuild clippy --locked --all-features --all-targets --target "$TARGET" \
   "${packages[@]}" --message-format=json >"$OUT"
 status=0
-cargo run --locked -q -p orca-lint-ratchet -- check --os linux --root . \
+rustup run "$toolchain" cargo run --locked -q -p orca-lint-ratchet -- check --os linux --root . \
   --from-json "$OUT" --baseline .config/lint-baseline.json ${ratchet[@]+"${ratchet[@]}"} || status=$?
 
 linux_only="$(jq -r '
