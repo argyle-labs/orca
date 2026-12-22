@@ -446,7 +446,7 @@ pub async fn fetch(source: PluginSource<'_>, unsigned: Unsigned) -> Result<Fetch
     let triple = update::build_target();
     if triple == "unknown-target" {
         bail!(
-            "this daemon has no baked build target (ORCA_BUILD_TARGET unset); \
+            "this daemon was built for a target orca publishes no plugin assets for; \
              cannot resolve a matching plugin asset"
         );
     }

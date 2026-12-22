@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 fn main() {
     let manifest = env!("CARGO_MANIFEST_DIR");
 
-    let release_build = utils::env::var("PROFILE").is_some_and(|p| p == "release");
+    let release_build = !cfg!(debug_assertions);
     let pinned = pinned_release_version();
     let version = pinned
         .clone()
@@ -57,7 +57,7 @@ fn watch_git_head(repo: &Path) {
 }
 
 fn pinned_release_version() -> Option<String> {
-    utils::env::var("ORCA_RELEASE_VERSION")
+    option_env!("ORCA_RELEASE_VERSION")
         .filter(|v| !v.trim().is_empty())
         .map(|v| v.trim().trim_start_matches('v').to_owned())
 }
