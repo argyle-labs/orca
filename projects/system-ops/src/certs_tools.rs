@@ -18,6 +18,7 @@ use derive_tool::orca_tool;
 pub struct SystemCertsListArgs {}
 
 #[orca_tool(
+    id = "4c84d53e-5e77-7431-aac8-edd86aa29c9c",
     domain = "system.certs",
     verb = "list",
     description = "Mesh cert inventory + trust/secrets status for the host this runs on. Pure filesystem read of the PKI dir, plus the DB-backed `secure` flag layered on top."

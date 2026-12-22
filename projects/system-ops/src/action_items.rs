@@ -190,6 +190,7 @@ pub struct ActionListOutput {
 }
 
 #[orca_tool(
+    id = "2d001a0a-3fc1-79eb-8752-a18b2c4861d6",
     domain = "action",
     verb = "list",
     role = "admin",
@@ -513,6 +514,7 @@ async fn run_completion(
 }
 
 #[orca_tool(
+    id = "ed8d7a97-abb2-7060-8c04-feec9e44fe11",
     domain = "action",
     verb = "complete",
     role = "admin",
@@ -608,6 +610,7 @@ pub struct ActionDismissOutput {
 }
 
 #[orca_tool(
+    id = "f9b46a5a-9be4-7549-8f46-97e849537a9e",
     domain = "action",
     verb = "dismiss",
     role = "admin",

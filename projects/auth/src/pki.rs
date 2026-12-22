@@ -101,6 +101,7 @@ pub struct PkiListOutput {
 }
 
 #[orca_tool(
+    id = "5c65615a-7240-7e13-9019-4c3bd4369578",
     domain = "pki",
     verb = "create",
     data_mutation = false,
@@ -148,6 +149,7 @@ fn pki_create(
 }
 
 #[orca_tool(
+    id = "b82a1ad4-9ba2-776b-ab54-98c059ccae54",
     domain = "pki",
     verb = "list",
     description = "List all issued plugin certs."

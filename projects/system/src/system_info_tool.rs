@@ -57,6 +57,7 @@ pub struct SystemInfoDetailArgs {
 }
 
 #[orca_tool(
+    id = "3f95bbc6-abc2-7279-935f-6220d5bb973e",
     domain = "system.info",
     verb = "detail",
     description = "Fat host snapshot for one host: OS, hardware, per-process CPU, network interfaces, GPUs, filesystem capacity, and the metrics history ring. Pass `chartWidth`+`chartHeight` to additionally get SVG-projected metric charts. On-demand and peer-dispatchable — never embedded in the mesh roster."
@@ -105,6 +106,7 @@ pub struct SystemInfoClaimsArgs {
 }
 
 #[orca_tool(
+    id = "f5f47679-9317-7d9d-952e-7568e64f2200",
     domain = "system.info.claims",
     verb = "list",
     description = "Cursor-paginated list of the topology claims this host reports — the one list on the fat host snapshot that grows with hosted VMs/containers. Mirrors `system.list` / `containers.list`."

@@ -45,6 +45,7 @@ pub struct SystemHistoryOutput {
 }
 
 #[orca_tool(
+    id = "c8a78dec-de4f-7ebe-9420-3d08fc4bc6a1",
     domain = "system",
     verb = "history",
     description = "Read a cursor-paginated window of the host's `system` metric history."

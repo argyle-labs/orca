@@ -232,6 +232,7 @@ pub struct GuestExecArgs {
 }
 
 #[orca_tool(
+    id = "ec2a58fc-7278-7eaa-a73d-eff6bfea6001",
     domain = "guest",
     verb = "exec",
     role = "admin",
@@ -297,6 +298,7 @@ pub struct GuestPackagesOutput {
 }
 
 #[orca_tool(
+    id = "5ed8a9ca-0eb7-71e5-a04c-b49b0a7e321c",
     domain = "guest",
     verb = "read_packages",
     role = "admin",
@@ -425,6 +427,7 @@ fn check_contents_parse(path: &str, contents: &[u8], allow_unparseable: bool) ->
 }
 
 #[orca_tool(
+    id = "777df7a5-1d80-7141-85fd-416559aa9d9e",
     domain = "guest",
     verb = "write_file",
     role = "admin",

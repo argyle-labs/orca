@@ -10,6 +10,7 @@ use db_remote::types::{
 use db_remote::view;
 
 #[orca_tool(
+    id = "be47e1d7-6f46-7df0-a239-6910f2e8d445",
     domain = "schema",
     verb = "list",
     description = "List the registered schema databases."
@@ -48,6 +49,7 @@ async fn list_schemas(
 }
 
 #[orca_tool(
+    id = "8cf22e48-cb03-7cec-a107-6ceff591da69",
     domain = "schema",
     verb = "create",
     description = "[MUTATES STATE] Add or update a schema database in orca.db. Use container OR host/port, not both."
@@ -78,6 +80,7 @@ async fn add_schema(
 }
 
 #[orca_tool(
+    id = "053e1670-e91b-7633-a8b9-9efc706682be",
     domain = "schema",
     verb = "delete",
     description = "[MUTATES STATE] Remove a schema database from orca.db by name."
@@ -97,6 +100,7 @@ async fn remove_schema(
 }
 
 #[orca_tool(
+    id = "7d3256ab-5bbf-7949-8bd7-c642e4ff1028",
     domain = "schema",
     verb = "detail",
     description = "Multi-tab introspection across every configured database. Result is `{ tabs, showTabs, errors?, domains }` — full schema view including the flattened domain list that the old `schema.view.list` returned separately."
