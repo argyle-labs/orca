@@ -1,13 +1,6 @@
 //! `system profile <plugin>` — activate opt-in heap profiling for a plugin.
 //! Execute-gated: with `--dry-run` it returns the plan only.
 //!
-//! Sets the per-plugin instrumentation flag (`contract::plugin_instrument`) so
-//! the plugin's NEXT spawn injects `MALLOC_CONF=prof:true,…` +
-//! `ORCA_PLUGIN_INSTRUMENT=1`. Activation follows the toggle+restart contract:
-//! jemalloc reads `MALLOC_CONF` once at process start, so the verb reports that a
-//! respawn is required and returns the `jeprof` recipe for collecting/diffing
-//! the dumps.
-//!
 //! The auto-respawn + auto-collect of the dump paths is STUBBED for now (see the
 //! `respawned` field): the flag is set and the manual recipe returned. A
 //! follow-up wires the supervisor respawn + dump-path collection.
@@ -66,7 +59,7 @@ fn system_profile(args: ProfileArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     let recipe = if on {
         format!(
             "instrumentation enabled for '{plugin}'. RESTART the plugin to activate \
-             (jemalloc reads MALLOC_CONF once at start).\n{jeprof}",
+             (jemalloc reads _RJEM_MALLOC_CONF once at start).\n{jeprof}",
             plugin = args.plugin,
             jeprof =
                 plugin_instrument::jeprof_recipe(&args.plugin, &format!("<{}-exe>", args.plugin)),

@@ -201,6 +201,12 @@ impl Config {
     }
 
     #[must_use]
+    pub fn with_db_path(mut self, db_path: PathBuf) -> Self {
+        self.db_path = db_path;
+        self
+    }
+
+    #[must_use]
     pub fn orca_toml_path(&self) -> PathBuf {
         self.app_dir.join("orca.toml")
     }

@@ -1,11 +1,13 @@
+use auth::throttle::InviteThrottle;
 use axum::{
-    Json,
+    Extension, Json,
     extract::{ConnectInfo, Request},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use utoipa::ToSchema;
 
 use crate::serve::middleware::{AuthIdentity, AuthKind, SESSION_COOKIE, SESSION_TTL};
@@ -236,8 +238,8 @@ fn client_key(conn: &db::Conn, peer: &SocketAddr, headers: &HeaderMap) -> String
 
 /// Count a failed invite lookup. `Some(429)` once this client or the whole
 /// server is over its limit. Never called for a token that resolved.
-fn invite_failure(key: &str) -> Option<Response> {
-    match auth::throttle::invite_failure(key) {
+fn invite_failure(throttle: &InviteThrottle, key: &str) -> Option<Response> {
+    match throttle.failure(key) {
         auth::throttle::CheckOutcome::Throttled { retry_after_secs } => {
             Some(throttled_response(retry_after_secs))
         }
@@ -266,6 +268,7 @@ fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
 pub async fn invite_status(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    Extension(throttle): Extension<Arc<InviteThrottle>>,
     Json(req): Json<InviteStatusRequest>,
 ) -> Response {
     let conn = match db::open_default() {
@@ -282,7 +285,7 @@ pub async fn invite_status(
         Err(e) => return internal("auth.invite.status", e),
     };
     if inviter.is_none()
-        && let Some(resp) = invite_failure(&key)
+        && let Some(resp) = invite_failure(&throttle, &key)
     {
         return resp;
     }
@@ -316,6 +319,7 @@ pub async fn invite_status(
 pub async fn signup(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    Extension(throttle): Extension<Arc<InviteThrottle>>,
     Json(req): Json<SignupRequest>,
 ) -> Response {
     let username = req.username.trim();
@@ -335,7 +339,7 @@ pub async fn signup(
         if req.password.is_some() {
             return err(StatusCode::BAD_REQUEST, "invite sign-up takes no password");
         }
-        return signup_with_invite(peer, &headers, username, invite).await;
+        return signup_with_invite(peer, &headers, &throttle, username, invite).await;
     }
     let password = req.password.as_deref().unwrap_or("");
     if password.len() < 8 {
@@ -405,6 +409,7 @@ pub async fn signup(
 async fn signup_with_invite(
     peer: SocketAddr,
     headers: &HeaderMap,
+    throttle: &InviteThrottle,
     username: &str,
     invite: &str,
 ) -> Response {
@@ -418,7 +423,7 @@ async fn signup_with_invite(
         Ok(r) => r,
         Err(auth::invites::RedeemError::Invalid) => {
             tracing::warn!(target: "audit", client = %key, "invite sign-up refused");
-            return invite_failure(&key)
+            return invite_failure(throttle, &key)
                 .unwrap_or_else(|| err(StatusCode::FORBIDDEN, INVITE_REFUSED));
         }
         Err(auth::invites::RedeemError::UsernameTaken) => {
@@ -646,7 +651,7 @@ pub async fn signout(req: Request) -> Response {
     tag = "auth"
 )]
 pub async fn change_password(
-    axum::extract::Extension(ident): axum::extract::Extension<AuthIdentity>,
+    Extension(ident): Extension<AuthIdentity>,
     Json(body): Json<ChangePasswordRequest>,
 ) -> Response {
     let user_id = match &ident.kind {
@@ -728,6 +733,10 @@ pub async fn me(req: Request) -> Response {
 mod tests {
     use super::*;
     use axum::http::StatusCode;
+
+    fn fresh_invites() -> Extension<Arc<InviteThrottle>> {
+        Extension(Arc::new(InviteThrottle::default()))
+    }
 
     #[test]
     fn new_id_is_valid() {
@@ -992,9 +1001,11 @@ mod tests {
 
     #[tokio::test]
     async fn signup_rejects_empty_username() {
+        let invites = fresh_invites();
         let resp = signup(
             loopback(),
             HeaderMap::new(),
+            invites.clone(),
             Json(SignupRequest {
                 username: "   ".into(),
                 password: Some("longenough".into()),
@@ -1008,9 +1019,11 @@ mod tests {
 
     #[tokio::test]
     async fn signup_rejects_overlong_username() {
+        let invites = fresh_invites();
         let resp = signup(
             loopback(),
             HeaderMap::new(),
+            invites.clone(),
             Json(SignupRequest {
                 username: "a".repeat(65),
                 password: Some("longenough".into()),
@@ -1027,9 +1040,11 @@ mod tests {
 
     #[tokio::test]
     async fn signup_rejects_short_password() {
+        let invites = fresh_invites();
         let resp = signup(
             loopback(),
             HeaderMap::new(),
+            invites.clone(),
             Json(SignupRequest {
                 username: "alice".into(),
                 password: Some("short".into()),
@@ -1056,7 +1071,7 @@ mod tests {
             can_mutate: true,
         };
         let resp = change_password(
-            axum::extract::Extension(ident),
+            Extension(ident),
             Json(ChangePasswordRequest {
                 current_password: "whatever".into(),
                 new_password: "longenough".into(),
@@ -1075,7 +1090,7 @@ mod tests {
             can_mutate: true,
         };
         let resp = change_password(
-            axum::extract::Extension(ident),
+            Extension(ident),
             Json(ChangePasswordRequest {
                 current_password: "whatever".into(),
                 new_password: "longenough".into(),
@@ -1088,7 +1103,7 @@ mod tests {
     #[tokio::test]
     async fn change_password_rejects_short_new_password() {
         let resp = change_password(
-            axum::extract::Extension(session_ident("u1", "alice", "member")),
+            Extension(session_ident("u1", "alice", "member")),
             Json(ChangePasswordRequest {
                 current_password: "currentpw".into(),
                 new_password: "short".into(),
@@ -1275,12 +1290,14 @@ mod tests {
 
     #[tokio::test]
     async fn signup_first_user_becomes_admin_and_sets_cookie() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("signup-first");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
             signup(
                 remote(),
                 HeaderMap::new(),
+                invites.clone(),
                 Json(SignupRequest {
                     username: "alice".into(),
                     password: Some("password1".into()),
@@ -1310,6 +1327,7 @@ mod tests {
 
     #[tokio::test]
     async fn signup_conflict_when_username_taken() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("signup-conflict");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
@@ -1322,6 +1340,7 @@ mod tests {
             signup(
                 remote(),
                 HeaderMap::new(),
+                invites.clone(),
                 Json(SignupRequest {
                     username: "alice".into(),
                     password: Some("password2".into()),
@@ -1341,6 +1360,7 @@ mod tests {
 
     #[tokio::test]
     async fn signup_forbidden_when_closed_and_not_first_user() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("signup-forbidden");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
@@ -1350,6 +1370,7 @@ mod tests {
             signup(
                 remote(),
                 HeaderMap::new(),
+                invites.clone(),
                 Json(SignupRequest {
                     username: "bob".into(),
                     password: Some("password2".into()),
@@ -1432,7 +1453,7 @@ mod tests {
             let uid = seed_user(&conn, "dave", "oldpassword", "member");
             drop(conn);
             change_password(
-                axum::extract::Extension(session_ident(&uid, "dave", "member")),
+                Extension(session_ident(&uid, "dave", "member")),
                 Json(ChangePasswordRequest {
                     current_password: "oldpassword".into(),
                     new_password: "newpassword".into(),
@@ -1455,7 +1476,7 @@ mod tests {
             let uid = seed_user(&conn, "erin", "oldpassword", "member");
             drop(conn);
             change_password(
-                axum::extract::Extension(session_ident(&uid, "erin", "member")),
+                Extension(session_ident(&uid, "erin", "member")),
                 Json(ChangePasswordRequest {
                     current_password: "wrongpassword".into(),
                     new_password: "newpassword".into(),
@@ -1479,7 +1500,7 @@ mod tests {
         // Session identity references a user id that was never inserted.
         let resp = db::with_db_path(db_path, async move {
             change_password(
-                axum::extract::Extension(session_ident("does-not-exist", "ghost", "member")),
+                Extension(session_ident("does-not-exist", "ghost", "member")),
                 Json(ChangePasswordRequest {
                     current_password: "oldpassword".into(),
                     new_password: "newpassword".into(),
@@ -1615,6 +1636,7 @@ mod tests {
 
     #[tokio::test]
     async fn invite_signup_works_while_public_signup_is_closed() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("invite-ok");
         let cleanup = db_path.clone();
         let (resp, role, hash) = db::with_db_path(db_path, async move {
@@ -1625,6 +1647,7 @@ mod tests {
             let resp = signup(
                 loopback(),
                 HeaderMap::new(),
+                invites.clone(),
                 invite_signup("hank", "tok-ok"),
             )
             .await;
@@ -1652,6 +1675,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_unusable_invite_gets_the_same_refusal() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("invite-refused");
         let cleanup = db_path.clone();
         let bodies = db::with_db_path(db_path, async move {
@@ -1666,6 +1690,7 @@ mod tests {
                 signup(
                     remote(),
                     HeaderMap::new(),
+                    invites.clone(),
                     invite_signup("first", "tok-used")
                 )
                 .await
@@ -1679,7 +1704,13 @@ mod tests {
                 ("u3", "tok-used"),
                 ("u4", "tok-unknown"),
             ] {
-                let resp = signup(remote(), HeaderMap::new(), invite_signup(user, tok)).await;
+                let resp = signup(
+                    remote(),
+                    HeaderMap::new(),
+                    invites.clone(),
+                    invite_signup(user, tok),
+                )
+                .await;
                 out.push((resp.status(), body_string(resp).await));
             }
             out
@@ -1695,9 +1726,11 @@ mod tests {
 
     #[tokio::test]
     async fn invite_signup_refuses_a_password() {
+        let invites = fresh_invites();
         let resp = signup(
             loopback(),
             HeaderMap::new(),
+            invites.clone(),
             Json(SignupRequest {
                 username: "ivy".into(),
                 password: Some("password1".into()),
@@ -1710,6 +1743,7 @@ mod tests {
 
     #[tokio::test]
     async fn signup_status_names_only_the_inviter_for_an_open_invite() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("invite-status");
         let cleanup = db_path.clone();
         let (open, bad) = db::with_db_path(db_path, async move {
@@ -1720,6 +1754,7 @@ mod tests {
             let open = invite_status(
                 remote(),
                 HeaderMap::new(),
+                invites.clone(),
                 Json(InviteStatusRequest {
                     invite: "tok-status".into(),
                 }),
@@ -1728,6 +1763,7 @@ mod tests {
             let bad = invite_status(
                 remote(),
                 HeaderMap::new(),
+                invites.clone(),
                 Json(InviteStatusRequest {
                     invite: "tok-nope".into(),
                 }),
@@ -1746,11 +1782,13 @@ mod tests {
 
     #[tokio::test]
     async fn signup_refuses_control_and_lookalike_usernames_on_both_paths() {
+        let invites = fresh_invites();
         for name in ["al ice", "al\u{7}ice", "\u{430}lice", "alice\u{200b}"] {
             for invite in [None, Some("tok".to_owned())] {
                 let resp = signup(
                     loopback(),
                     HeaderMap::new(),
+                    invites.clone(),
                     Json(SignupRequest {
                         username: name.into(),
                         password: invite.is_none().then(|| "password1".into()),
@@ -1765,6 +1803,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_bad_invites_from_one_address_are_throttled() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("invite-throttle");
         let cleanup = db_path.clone();
         let statuses = db::with_db_path(db_path, async move {
@@ -1774,6 +1813,7 @@ mod tests {
                 let resp = invite_status(
                     peer,
                     HeaderMap::new(),
+                    invites.clone(),
                     Json(InviteStatusRequest {
                         invite: "tok-guess".into(),
                     }),
@@ -1784,6 +1824,7 @@ mod tests {
             let signup_resp = signup(
                 peer,
                 HeaderMap::new(),
+                invites.clone(),
                 invite_signup("guesser", "tok-guess"),
             )
             .await;
@@ -1809,6 +1850,7 @@ mod tests {
 
     #[tokio::test]
     async fn spoofed_forwarded_for_cannot_dodge_the_invite_throttle() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("invite-xff");
         let cleanup = db_path.clone();
         let last = db::with_db_path(db_path, async move {
@@ -1818,6 +1860,7 @@ mod tests {
                 last = invite_status(
                     peer,
                     xff(&format!("192.0.2.{i}")),
+                    invites.clone(),
                     Json(InviteStatusRequest {
                         invite: "tok-spoof".into(),
                     }),
@@ -1834,6 +1877,7 @@ mod tests {
 
     #[tokio::test]
     async fn invite_failures_do_not_lock_out_password_signin() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("invite-vs-signin");
         let cleanup = db_path.clone();
         let (invite_last, signin_status) = db::with_db_path(db_path, async move {
@@ -1846,6 +1890,7 @@ mod tests {
                 last = invite_status(
                     peer,
                     HeaderMap::new(),
+                    invites.clone(),
                     Json(InviteStatusRequest {
                         invite: "tok-bad".into(),
                     }),
@@ -1872,6 +1917,7 @@ mod tests {
 
     #[tokio::test]
     async fn unauthenticated_server_faults_return_a_fixed_error() {
+        let invites = fresh_invites();
         let dir = tempfile::tempdir().unwrap();
         let unopenable = dir.path().to_path_buf();
         let resps = db::with_db_path(unopenable, async move {
@@ -1880,12 +1926,19 @@ mod tests {
                 invite_status(
                     remote(),
                     HeaderMap::new(),
+                    invites.clone(),
                     Json(InviteStatusRequest {
                         invite: "tok".into(),
                     }),
                 )
                 .await,
-                signup(remote(), HeaderMap::new(), invite_signup("olga", "tok")).await,
+                signup(
+                    remote(),
+                    HeaderMap::new(),
+                    invites.clone(),
+                    invite_signup("olga", "tok"),
+                )
+                .await,
                 signin(
                     remote(),
                     HeaderMap::new(),
@@ -1911,6 +1964,7 @@ mod tests {
 
     #[tokio::test]
     async fn rotating_addresses_inside_one_ipv6_64_share_a_bucket() {
+        let invites = fresh_invites();
         let db_path = scratch_db_path("invite-v6");
         let cleanup = db_path.clone();
         let last = db::with_db_path(db_path, async move {
@@ -1920,6 +1974,7 @@ mod tests {
                 last = invite_status(
                     ConnectInfo(SocketAddr::from((ip, 40000))),
                     HeaderMap::new(),
+                    invites.clone(),
                     Json(InviteStatusRequest {
                         invite: "tok-v6".into(),
                     }),

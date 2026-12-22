@@ -4,17 +4,24 @@ use std::path::Path;
 /// unset, the tilde is replaced with an empty string.
 #[must_use]
 pub fn expand_tilde(path: &str) -> String {
+    expand_tilde_in(path, crate::env::var("HOME").as_deref())
+}
+
+#[must_use]
+pub fn expand_tilde_in(path: &str, home: Option<&str>) -> String {
     path.strip_prefix("~/").map_or_else(
         || path.to_owned(),
-        |rest| {
-            let home = crate::env::var("HOME").unwrap_or_default();
-            format!("{home}/{rest}")
-        },
+        |rest| format!("{}/{rest}", home.unwrap_or_default()),
     )
 }
 
 #[must_use]
 pub fn which(name: &str) -> Option<String> {
+    which_in(name, crate::env::var_os("PATH").as_deref())
+}
+
+#[must_use]
+pub fn which_in(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
         return None;
@@ -23,7 +30,7 @@ pub fn which(name: &str) -> Option<String> {
         let p = Path::new(name);
         return is_executable_file(p).then(|| p.to_string_lossy().into_owned());
     }
-    resolve_bin(name, None, crate::env::var_os("PATH").as_deref(), &[])
+    resolve_bin(name, None, path_env, &[])
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -105,7 +112,6 @@ pub fn chmod_dir_owner_only(_dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     #[test]
     fn privileged_exe_is_only_the_installed_root_copy() {
@@ -119,40 +125,21 @@ mod tests {
         );
     }
 
-    // Both `HOME`-mutating tests below touch the same process-global env var.
-    // Serialize them behind one lock so the parallel test runner can't race one
-    // test's `set_var`/`remove_var` against the other's assertions (an env-var
-    // race that flaked the suite non-deterministically). Poison-tolerant: a
-    // panicking test must not wedge the other.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
     #[test]
     fn expand_tilde_replaces_leading_tilde_with_home() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::env::testing::set("HOME", "/tmp/fakehome");
-        assert_eq!(expand_tilde("~/foo/bar"), "/tmp/fakehome/foo/bar");
-        assert_eq!(expand_tilde("/abs/path"), "/abs/path");
-        assert_eq!(expand_tilde("relative/path"), "relative/path");
-        crate::env::testing::restore("HOME");
+        let home = Some("/tmp/fakehome");
+        assert_eq!(expand_tilde_in("~/foo/bar", home), "/tmp/fakehome/foo/bar");
+        assert_eq!(expand_tilde_in("/abs/path", home), "/abs/path");
+        assert_eq!(expand_tilde_in("relative/path", home), "relative/path");
     }
 
     #[test]
     fn expand_tilde_without_home_uses_empty_string() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::env::testing::unset("HOME");
-        assert_eq!(expand_tilde("~/x"), "/x");
-        crate::env::testing::restore("HOME");
+        assert_eq!(expand_tilde_in("~/x", None), "/x");
     }
 
     #[test]
     fn which_finds_common_binary() {
-        let _lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // `sh` exists on every supported platform.
         let result = which("sh");
         assert!(result.is_some(), "expected to resolve `sh` on PATH");
@@ -167,9 +154,6 @@ mod tests {
 
     #[test]
     fn a_narrowed_path_still_resolves_what_is_on_it() {
-        let _lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = dir.path().join("orca-fake-tool");
         std::fs::write(&exe, "#!/bin/sh\nexit 0\n").expect("write");
@@ -178,10 +162,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        crate::env::testing::set("PATH", dir.path());
-        let found = which("orca-fake-tool");
-        let missing = which("orca-definitely-absent");
-        crate::env::testing::restore("PATH");
+        let path_env = Some(dir.path().as_os_str());
+        let found = which_in("orca-fake-tool", path_env);
+        let missing = which_in("orca-definitely-absent", path_env);
         assert_eq!(
             found.as_deref(),
             exe.to_str(),
@@ -194,15 +177,10 @@ mod tests {
     fn a_non_executable_file_is_not_a_command() {
         // Right name, no execute bit. Treating it as a command turns a clear
         // "not found" into a confusing spawn failure further along.
-        let _lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let f = dir.path().join("orca-not-exec");
         std::fs::write(&f, "data").expect("write");
-        crate::env::testing::set("PATH", dir.path());
-        let got = which("orca-not-exec");
-        crate::env::testing::restore("PATH");
+        let got = which_in("orca-not-exec", Some(dir.path().as_os_str()));
         #[cfg(unix)]
         assert!(got.is_none(), "{got:?}");
         #[cfg(not(unix))]

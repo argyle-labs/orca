@@ -70,14 +70,7 @@ async fn system_health_sweeps_every_system_with_admin_token() -> anyhow::Result<
 async fn system_health_by_id_returns_one_bare_report() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
-    std::fs::write(
-        env.db_path
-            .parent()
-            .expect("isolated home")
-            .join("machine_id"),
-        utils::id::new(),
-    )
-    .expect("seed machine_id");
+    std::fs::write(env.home.join("machine_id"), utils::id::new()).expect("seed machine_id");
     let (_, sweep) = oneshot_json(
         env.router().unwrap(),
         "POST",
@@ -836,7 +829,7 @@ async fn admin_token_cannot_write_secrets() -> anyhow::Result<()> {
 async fn admin_token_reads_secret_value() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
-    let conn = db::open_default().unwrap();
+    let conn = db::with_thread_db_path(&env.db_path, db::open_default).unwrap();
     conn.execute(
         "INSERT INTO secrets (name, backend, ref_path, created_at, updated_at)
          VALUES ('s', 'inline', '', '', '')",

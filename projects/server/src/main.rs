@@ -5,9 +5,6 @@ use std::io::Write as _;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-#[unsafe(export_name = "malloc_conf")]
-pub static MALLOC_CONF: &[u8] =
-    b"background_thread:true,dirty_decay_ms:10000,muzzy_decay_ms:10000\0";
 use contract::config::Config;
 use dev::dev_serve as dev_serve_cmd;
 use dev::mode as dev_mode;
@@ -472,7 +469,8 @@ async fn names_registered_op(rest_args: &[String]) -> bool {
     };
     !first.starts_with('-')
         && !BUILTIN_COMMANDS.contains(&first.as_str())
-        && dispatch::cli::is_dynamic_domain(first).await
+        && dispatch::cli::is_dynamic_domain(first, &dispatch::cli::DaemonEndpoint::from_process())
+            .await
 }
 
 async fn route_registered_op() -> Option<Result<()>> {
@@ -1019,7 +1017,8 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
     use dispatch::cli as op_cli;
     use std::sync::Arc;
 
-    let plugin_ops = op_cli::fetch_plugin_verb_ops().await;
+    let daemon = op_cli::DaemonEndpoint::from_process();
+    let plugin_ops = op_cli::fetch_plugin_verb_ops(&daemon).await;
     let plugin_input_schemas: std::collections::HashMap<_, _> = plugin_ops
         .iter()
         .map(|op| {
@@ -1029,7 +1028,7 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
             )
         })
         .collect();
-    let unit_ops = op_cli::fetch_unit_ops().await;
+    let unit_ops = op_cli::fetch_unit_ops(&daemon).await;
     let unit_input_schemas: std::collections::HashMap<_, _> = unit_ops
         .iter()
         .map(|op| (op.name.clone(), op.input_schema.clone()))

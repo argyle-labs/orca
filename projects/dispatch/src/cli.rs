@@ -23,9 +23,9 @@ use clap::{ArgMatches, Command};
 use contract::ToolCtx;
 
 pub use tool_registry::cli::{
-    CliBuildFn, CliOp, CliRunFn, DRY_RUN_FLAG, DaemonClient, daemon_client, exec_gated,
-    exec_local_daemon, exec_remote, local_daemon_reachable, local_daemon_url, local_http_port,
-    set_daemon_client,
+    CliBuildFn, CliOp, CliRunFn, DRY_RUN_FLAG, DaemonClient, DaemonEndpoint, daemon_client,
+    exec_gated, exec_local_daemon, exec_remote, local_daemon_reachable, local_daemon_url,
+    local_http_port, resolve_http_port, set_daemon_client,
 };
 
 use contract::RemoteExec;
@@ -165,7 +165,8 @@ pub(crate) fn post_local_daemon<'a>(
         let cid = ctx.correlation_id().map(str::to_owned);
         let started = std::time::SystemTime::now();
         let _tail = spawn_progress_tail(name, started);
-        let out_value = match client.post_tool(name, body.0, cid).await {
+        let daemon = DaemonEndpoint::for_ctx(ctx);
+        let out_value = match client.post_tool(&daemon, name, body.0, cid).await {
             Ok(v) => v,
             Err(e) => match recover_severed_output(name, &e, started) {
                 Some(v) => v,
@@ -453,14 +454,14 @@ fn walk_to_verb(matches: &ArgMatches) -> Option<(String, &str, &ArgMatches)> {
 /// Fetch the live managed-unit ops. Prefers the running daemon's
 /// `GET /api/catalog` (so `--help` reflects what's actually loaded); falls back
 /// to the in-process catalog when the daemon isn't reachable.
-pub async fn fetch_unit_ops() -> Vec<crate::unit_surface::UnitOp> {
-    if !local_daemon_reachable() {
+pub async fn fetch_unit_ops(daemon: &DaemonEndpoint) -> Vec<crate::unit_surface::UnitOp> {
+    if !daemon.reachable() {
         return crate::unit_surface::unit_ops();
     }
     let Some(client) = daemon_client() else {
         return crate::unit_surface::unit_ops();
     };
-    client.get_json("/api/catalog").await.map_or_else(
+    client.get_json(daemon, "/api/catalog").await.map_or_else(
         |_| crate::unit_surface::unit_ops(),
         |v| {
             serde_json::from_value::<Vec<crate::unit_surface::UnitOp>>(v)
@@ -643,14 +644,14 @@ pub struct PluginVerbOp {
     pub execute_gated: bool,
 }
 
-pub async fn fetch_plugin_verb_ops() -> Vec<PluginVerbOp> {
-    if !local_daemon_reachable() {
+pub async fn fetch_plugin_verb_ops(daemon: &DaemonEndpoint) -> Vec<PluginVerbOp> {
+    if !daemon.reachable() {
         return Vec::new();
     }
     let Some(client) = daemon_client() else {
         return Vec::new();
     };
-    let Ok(v) = client.get_json("/api/mcp/catalog").await else {
+    let Ok(v) = client.get_json(daemon, "/api/mcp/catalog").await else {
         return Vec::new();
     };
     let Some(tools) = v.get("tools").and_then(|t| t.as_array()) else {
@@ -692,18 +693,18 @@ pub async fn fetch_plugin_verb_ops() -> Vec<PluginVerbOp> {
     ops
 }
 
-pub async fn is_dynamic_domain(domain: &str) -> bool {
+pub async fn is_dynamic_domain(domain: &str, daemon: &DaemonEndpoint) -> bool {
     // A dotted domain (`systems.backups.schedules`) is projected as a top-level
     // `orca systems …` command, so the routable top-level token is its FIRST
     // segment — match on that, not the whole dotted domain.
-    if fetch_plugin_verb_ops()
+    if fetch_plugin_verb_ops(daemon)
         .await
         .iter()
         .any(|o| o.domain.split('.').next() == Some(domain))
     {
         return true;
     }
-    crate::unit_surface::unit_kinds_from(&fetch_unit_ops().await)
+    crate::unit_surface::unit_kinds_from(&fetch_unit_ops(daemon).await)
         .iter()
         .any(|k| k == domain)
 }
@@ -868,7 +869,7 @@ async fn run_diag(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
                 },
             )
             .await?
-    } else if local_daemon_reachable() {
+    } else if DaemonEndpoint::for_ctx(ctx).reachable() {
         post_daemon_raw(name, &args, ctx).await?
     } else {
         match crate::diagnostics_surface::diagnostics_dispatch(name, &args).await {
@@ -942,7 +943,7 @@ async fn run_unit(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
     if routed && ctx.peer().is_some() {
         anyhow::bail!("conflicting routing target: use --system-id alone");
     }
-    let out = if local_daemon_reachable() {
+    let out = if DaemonEndpoint::for_ctx(ctx).reachable() {
         post_daemon_raw(name, &args, ctx).await?
     } else if routed {
         anyhow::bail!("--system-id needs the local daemon, which is not reachable");
@@ -970,7 +971,9 @@ async fn post_daemon_raw(
     let client =
         daemon_client().ok_or_else(|| anyhow::anyhow!("no daemon client installed for {name}"))?;
     let cid = ctx.correlation_id().map(str::to_owned);
-    client.post_tool(name, body.clone(), cid).await
+    client
+        .post_tool(&DaemonEndpoint::for_ctx(ctx), name, body.clone(), cid)
+        .await
 }
 
 #[cfg(test)]
@@ -1443,28 +1446,13 @@ mod tests {
 
     #[test]
     fn run_unit_system_id_without_daemon_errors() {
-        with_env_lock(|| {
-            let saved = utils::env::var("ORCA_DAEMON_URL");
-            unsafe {
-                std::env::set_var("ORCA_DAEMON_URL", "http://127.0.0.1:1");
-            }
-            let ctx = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
-            let args = serde_json::json!({ "systemId": "0190a1b2-0000-7000-8000-000000000002" });
-            let res = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(run_unit("docker.ps", args, &ctx));
-            match saved {
-                Some(v) => unsafe { std::env::set_var("ORCA_DAEMON_URL", v) },
-                None => unsafe { std::env::remove_var("ORCA_DAEMON_URL") },
-            }
-            let err = res.unwrap_err();
-            assert!(
-                err.to_string().contains("needs the local daemon"),
-                "got: {err}"
-            );
-        });
+        let args = serde_json::json!({ "systemId": "0190a1b2-0000-7000-8000-000000000002" });
+        let ctx = test_ctx();
+        let err = block_on(run_unit("docker.ps", args, &ctx)).unwrap_err();
+        assert!(
+            err.to_string().contains("needs the local daemon"),
+            "got: {err}"
+        );
     }
 
     // ── build_root: dotted-domain nesting ───────────────────────────────────
@@ -1477,69 +1465,62 @@ mod tests {
         assert!(cmd.try_get_matches_from(["orca", "--peer", "h"]).is_ok());
     }
 
-    // ── env-driven URL/port resolution (serialized: mutates process env) ─────
+    #[test]
+    fn the_daemon_endpoint_reads_its_url_and_port_from_the_environment() {
+        let url = DaemonEndpoint::from_lookup(
+            |key| (key == "ORCA_DAEMON_URL").then(|| "http://example.test:9999/".to_owned()),
+            None,
+        );
+        assert_eq!(url.url(), "http://example.test:9999");
+        let port = DaemonEndpoint::from_lookup(
+            |key| (key == "ORCA_HTTP_PORT").then(|| "13579".to_owned()),
+            None,
+        );
+        assert_eq!(port.url(), "http://127.0.0.1:13579");
+    }
 
     #[test]
     fn daemon_url_and_port_precedence() {
-        // These share process env, so run them in one test serialized behind the
-        // crate-wide ENV_LOCK — this test transiently resolves to the DEFAULT
-        // port, where a real dev daemon may be listening, so a concurrent
-        // reachability probe would flip true and break its caller.
-        let _lock = crate::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let saved: Vec<(&str, Option<String>)> = ["ORCA_DAEMON_URL", "ORCA_HTTP_PORT", "ORCA_HOME"]
-            .iter()
-            .map(|k| (*k, utils::env::var(k)))
-            .collect();
-        let restore = || {
-            for (k, v) in &saved {
-                match v {
-                    Some(val) => unsafe { std::env::set_var(k, val) },
-                    None => unsafe { std::env::remove_var(k) },
-                }
-            }
-        };
+        assert_eq!(
+            DaemonEndpoint::resolve(Some("http://example.test:9999/".into()), None, None).url(),
+            "http://example.test:9999"
+        );
 
-        // 1. ORCA_DAEMON_URL full override wins, trailing slash trimmed.
-        unsafe {
-            std::env::set_var("ORCA_DAEMON_URL", "http://example.test:9999/");
-        }
-        assert_eq!(local_daemon_url(), "http://example.test:9999");
+        assert_eq!(resolve_http_port(Some("13579".into()), None), 13579);
+        assert_eq!(
+            DaemonEndpoint::resolve(Some(String::new()), Some("13579".into()), None).url(),
+            "http://127.0.0.1:13579"
+        );
 
-        // Empty ORCA_DAEMON_URL is ignored → falls to port path.
-        unsafe {
-            std::env::set_var("ORCA_DAEMON_URL", "");
-            std::env::set_var("ORCA_HTTP_PORT", "13579");
-            std::env::remove_var("ORCA_HOME");
-        }
-        assert_eq!(local_http_port(), 13579);
-        assert_eq!(local_daemon_url(), "http://127.0.0.1:13579");
-
-        // Non-numeric port env + an ORCA_HOME without an http.port file →
-        // falls back to the compile-time default.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let empty_home =
-            std::env::temp_dir().join(format!("orca-cli-test-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&empty_home).unwrap();
-        unsafe {
-            std::env::remove_var("ORCA_DAEMON_URL");
-            std::env::set_var("ORCA_HTTP_PORT", "not-a-port");
-            std::env::set_var("ORCA_HOME", &empty_home);
-        }
-        assert_eq!(local_http_port(), contract::config::APP_REST_HTTP_PORT);
-
-        std::fs::remove_dir_all(&empty_home).ok();
-        restore();
+        let empty_home = std::env::temp_dir().join(format!("orca-cli-test-{}", utils::id::new()));
+        assert_eq!(
+            resolve_http_port(Some("not-a-port".into()), Some(&empty_home)),
+            contract::config::APP_REST_HTTP_PORT
+        );
     }
 
     // ── shared ctx helper for the async dispatch tests ──────────────────────
 
+    fn closed_port() -> DaemonEndpoint {
+        DaemonEndpoint::at("http://127.0.0.1:1")
+    }
+
+    fn ctx_with_daemon(daemon: DaemonEndpoint) -> Arc<ToolCtx> {
+        let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        ctx.register_service(daemon);
+        Arc::new(ctx)
+    }
+
     fn test_ctx() -> Arc<ToolCtx> {
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
-        Arc::new(ToolCtx::new(cfg))
+        ctx_with_daemon(closed_port())
+    }
+
+    fn block_on<Fut: Future>(fut: Fut) -> Fut::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(fut)
     }
 
     // ── dispatch_unit ───────────────────────────────────────────────────────
@@ -1727,22 +1708,9 @@ mod tests {
         assert!(out.to_string().contains("invalid --json"), "{out}");
     }
 
-    // ── local_daemon_reachable ──────────────────────────────────────────────
-
     #[test]
-    fn local_daemon_reachable_false_for_closed_port() {
-        // Port 1 on loopback is not bound in test → the probe fails fast.
-        with_env_lock(|| {
-            let saved = utils::env::var("ORCA_DAEMON_URL");
-            unsafe {
-                std::env::set_var("ORCA_DAEMON_URL", "http://127.0.0.1:1");
-            }
-            assert!(!local_daemon_reachable());
-            match saved {
-                Some(v) => unsafe { std::env::set_var("ORCA_DAEMON_URL", v) },
-                None => unsafe { std::env::remove_var("ORCA_DAEMON_URL") },
-            }
-        });
+    fn closed_port_is_unreachable() {
+        assert!(!closed_port().reachable());
     }
 
     // ── plugin_verb_domains_from edge cases ─────────────────────────────────
@@ -1765,24 +1733,11 @@ mod tests {
         );
     }
 
-    // ── installed DaemonClient path: exec_local_daemon + post_daemon_raw ─────────
-    //
-    // A mock `DaemonClient` lets us drive the CLI→daemon round-trip without a live
-    // daemon. `set_daemon_client` is a process-global `OnceLock` (first install
-    // wins), so each test installs the same mock — later installs are harmless
-    // no-ops and every test sees the one mock. `exec_local_daemon` and
-    // `post_daemon_raw` reach the client directly (they don't gate on
-    // reachability), so THOSE two are deterministic regardless of any live
-    // daemon. `run_unit` is NOT: it gates on `local_daemon_reachable()` first,
-    // so any test asserting its in-process fallback must pin ORCA_DAEMON_URL at
-    // a closed port under `ENV_LOCK` (see `with_unreachable_daemon`) — otherwise
-    // a real dev daemon on the default port makes reachability true and the mock
-    // answers `Ok` where the test expected an error.
-
     struct MockDaemon;
     impl DaemonClient for MockDaemon {
         fn post_tool<'a>(
             &'a self,
+            _daemon: &'a DaemonEndpoint,
             name: &'a str,
             args: serde_json::Value,
             _correlation_id: Option<String>,
@@ -1803,6 +1758,7 @@ mod tests {
 
         fn get_json<'a>(
             &'a self,
+            _daemon: &'a DaemonEndpoint,
             _path: &'a str,
         ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>> {
             Box::pin(async move { anyhow::bail!("mock get_json is unused") })
@@ -1881,62 +1837,6 @@ mod tests {
         assert_eq!(out["y"], serde_json::json!(10));
     }
 
-    // ── daemon-unreachable dispatch paths (env-scoped) ───────────────────────
-    //
-    // These force `local_daemon_reachable()` false by pointing ORCA_DAEMON_URL
-    // at a closed loopback port, so the dispatchers take the in-process
-    // fallback (`run_diag` → `diagnostics_dispatch`, `is_dynamic_domain` →
-    // empty catalogs). nextest runs each test in its own process; under a plain
-    // `cargo test` they share one process, so the override must be both
-    // serialized (ENV_LOCK) and restored — hence the sync `block_on` helpers
-    // below rather than a `#[tokio::test]` + RAII guard, which raced.
-
-    /// Run `body`'s future with `ORCA_DAEMON_URL` pointed at a closed loopback
-    /// port, serialized behind the crate-wide `ENV_LOCK` and restored after.
-    /// Deliberately SYNCHRONOUS: it holds the lock across a `block_on` of the
-    /// whole body, so the env override can't be clobbered by a concurrent test
-    /// mid-`await` — and the guard is never held across an `.await` inside an
-    /// `async fn` (which `clippy::await_holding_lock` rejects).
-    fn with_unreachable_daemon<F, Fut>(body: F) -> Fut::Output
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future,
-    {
-        with_daemon_url("http://127.0.0.1:1".to_owned(), body)
-    }
-
-    /// Same serialization as `with_unreachable_daemon`, for an arbitrary URL.
-    fn with_daemon_url<F, Fut>(url: String, body: F) -> Fut::Output
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future,
-    {
-        with_env_lock(|| {
-            let saved = utils::env::var("ORCA_DAEMON_URL");
-            // SAFETY: serialized behind ENV_LOCK and restored below.
-            unsafe { std::env::set_var("ORCA_DAEMON_URL", url) };
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let out = rt.block_on(body());
-            match saved {
-                Some(v) => unsafe { std::env::set_var("ORCA_DAEMON_URL", v) },
-                None => unsafe { std::env::remove_var("ORCA_DAEMON_URL") },
-            }
-            out
-        })
-    }
-
-    /// Take the crate-wide env lock for `body`. Poison is ignored so one failing
-    /// test can't cascade into failures in every other env-touching test.
-    fn with_env_lock<T>(body: impl FnOnce() -> T) -> T {
-        let _guard = crate::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        body()
-    }
-
     fn ups_root() -> Command {
         Command::new("orca").subcommand(
             Command::new("ups")
@@ -1973,7 +1873,7 @@ mod tests {
             "--id",
             "ups0",
         ]);
-        let err = with_unreachable_daemon(|| dispatch_ups(&m, test_ctx()))
+        let err = block_on(dispatch_ups(&m, test_ctx()))
             .expect("top matched → Some")
             .unwrap_err();
         assert!(err.to_string().contains("unknown op: ups.state"), "{err}");
@@ -1982,7 +1882,7 @@ mod tests {
     #[test]
     fn dispatch_ups_config_routes_to_ups_config_op() {
         let m = ups_root().get_matches_from(["orca", "ups", "config", "--provider", "nut"]);
-        let err = with_unreachable_daemon(|| dispatch_ups(&m, test_ctx()))
+        let err = block_on(dispatch_ups(&m, test_ctx()))
             .expect("Some")
             .unwrap_err();
         assert!(err.to_string().contains("unknown op: ups.config"), "{err}");
@@ -2001,7 +1901,7 @@ mod tests {
             "--config",
             r#"{"host":"h"}"#,
         ]);
-        let err = with_unreachable_daemon(|| dispatch_ups(&m, test_ctx()))
+        let err = block_on(dispatch_ups(&m, test_ctx()))
             .expect("Some")
             .unwrap_err();
         assert!(
@@ -2015,7 +1915,7 @@ mod tests {
         // A non-JSON --config still routes (stored as a string scalar).
         let m =
             ups_root().get_matches_from(["orca", "ups", "configure", "--config", "plain-string"]);
-        let err = with_unreachable_daemon(|| dispatch_ups(&m, test_ctx()))
+        let err = block_on(dispatch_ups(&m, test_ctx()))
             .expect("Some")
             .unwrap_err();
         assert!(
@@ -2043,7 +1943,7 @@ mod tests {
             "--provider",
             "no-such-provider",
         ]);
-        with_unreachable_daemon(|| dispatch_diagnostics(&m, test_ctx()))
+        block_on(dispatch_diagnostics(&m, test_ctx()))
             .expect("top matched → Some")
             .expect("diagnose with no matching provider succeeds with empty findings");
     }
@@ -2071,7 +1971,7 @@ mod tests {
             "--repair-id",
             "r1",
         ]);
-        let err = with_unreachable_daemon(|| dispatch_diagnostics(&m, test_ctx()))
+        let err = block_on(dispatch_diagnostics(&m, test_ctx()))
             .expect("Some")
             .unwrap_err();
         assert!(
@@ -2174,6 +2074,7 @@ mod tests {
         let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
         let svc: Arc<dyn RemoteExec> = Arc::<RecordingExec>::clone(&rec);
         ctx.register_service(svc);
+        ctx.register_service(closed_port());
         (rec, Arc::new(ctx))
     }
 
@@ -2206,7 +2107,7 @@ mod tests {
             "host-x",
         ]);
         let (rec, ctx) = peer_ctx();
-        with_unreachable_daemon(|| dispatch_diagnostics(&m, ctx))
+        block_on(dispatch_diagnostics(&m, ctx))
             .expect("Some")
             .unwrap();
         assert_eq!(
@@ -2220,9 +2121,7 @@ mod tests {
         let m = with_peer_flag(ups_root())
             .get_matches_from(["orca", "ups", "state", "--peer", "host-y"]);
         let (rec, ctx) = peer_ctx();
-        with_unreachable_daemon(|| dispatch_ups(&m, ctx))
-            .expect("Some")
-            .unwrap();
+        block_on(dispatch_ups(&m, ctx)).expect("Some").unwrap();
         assert_eq!(
             *rec.0.lock().unwrap(),
             vec![("host-y".to_owned(), "ups.state".to_owned())]
@@ -2236,14 +2135,15 @@ mod tests {
         // With no reachable daemon there are no live plugin verbs and the unit
         // kinds come only from the in-process catalog, so an arbitrary name is
         // never a dynamic domain.
-        assert!(!with_unreachable_daemon(|| is_dynamic_domain(
-            "definitely-not-a-live-domain-xyz"
+        assert!(!block_on(is_dynamic_domain(
+            "definitely-not-a-live-domain-xyz",
+            &closed_port()
         )));
     }
 
     #[test]
     fn fetch_plugin_verb_ops_empty_when_daemon_unreachable() {
-        assert!(with_unreachable_daemon(fetch_plugin_verb_ops).is_empty());
+        assert!(block_on(fetch_plugin_verb_ops(&closed_port())).is_empty());
     }
 
     // A uniquely-named provider exposing a uniquely-named kind, so asserting on
@@ -2279,7 +2179,7 @@ mod tests {
         // Unreachable daemon → the in-process unit catalog is returned, so this
         // provider's op must appear without any daemon round-trip.
         contract::unit::register_provider(Arc::new(CatalogProbe));
-        let fetched = with_unreachable_daemon(fetch_unit_ops);
+        let fetched = block_on(fetch_unit_ops(&closed_port()));
         let names: Vec<&str> = fetched.iter().map(|o| o.name.as_str()).collect();
         let found = names.contains(&"zzz_fetchprobe.list");
         let listed = names.join(", ");
@@ -2374,33 +2274,12 @@ mod tests {
         );
     }
 
-    // ── run_unit: reachable-daemon vs in-process fallback ───────────────────
-    //
-    // A bound-but-unaccepted loopback listener makes `local_daemon_reachable()`
-    // succeed (the connect completes against the accept queue), so `run_unit`
-    // takes the `post_daemon_raw` branch through the installed mock client. This
-    // is the unit-op counterpart to the `exec_local_daemon` mock tests.
-
     // A unit-op leaf carries the same generic `--json` / `key=value` args that
     // the live surface builds, so `build_unit_args` can query them.
     fn unit_op_leaf(name: &'static str) -> Command {
         Command::new(name)
             .arg(clap::Arg::new("json").long("json"))
             .arg(clap::Arg::new("pairs").num_args(0..))
-    }
-
-    /// Point `ORCA_DAEMON_URL` at a bound-but-unaccepted loopback listener for
-    /// the duration of `body`, under the same `ENV_LOCK` serialization.
-    fn with_reachable_daemon<F, Fut>(body: F) -> Fut::Output
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future,
-    {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let out = with_daemon_url(format!("http://127.0.0.1:{port}"), body);
-        drop(listener);
-        out
     }
 
     #[test]
@@ -2416,9 +2295,13 @@ mod tests {
         set_daemon_client(Box::new(MockDaemon));
         let kinds = ["vm.create".to_owned()];
         let schemas = HashMap::new();
-        with_reachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds, &schemas))
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ctx = ctx_with_daemon(DaemonEndpoint::at(format!("http://127.0.0.1:{port}")));
+        block_on(dispatch_unit(&m, ctx, &kinds, &schemas))
             .expect("kind matched → Some")
             .expect("reachable mock daemon round-trip succeeds");
+        drop(listener);
     }
 
     #[test]
@@ -2433,7 +2316,7 @@ mod tests {
         let m = cmd.get_matches_from(["orca", "zzznotreal", "create"]);
         let kinds = ["zzznotreal.create".to_owned()];
         let schemas = HashMap::new();
-        let err = with_unreachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds, &schemas))
+        let err = block_on(dispatch_unit(&m, test_ctx(), &kinds, &schemas))
             .expect("kind matched → Some")
             .unwrap_err();
         assert!(
@@ -2457,10 +2340,9 @@ mod tests {
         let m = cmd.get_matches_from(["orca", "zzzplugin", "go"]);
         let domains = ["zzzplugin".to_owned()];
         let schemas = HashMap::new();
-        let err =
-            with_unreachable_daemon(|| dispatch_plugin_verb(&m, test_ctx(), &domains, &schemas))
-                .expect("domain matched → Some")
-                .unwrap_err();
+        let err = block_on(dispatch_plugin_verb(&m, test_ctx(), &domains, &schemas))
+            .expect("domain matched → Some")
+            .unwrap_err();
         assert!(
             err.to_string().contains("unknown unit op: zzzplugin.go"),
             "{err}"

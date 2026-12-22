@@ -1818,23 +1818,27 @@ mod tests {
         .await;
     }
 
-    // ── cmd_mesh_leave ─────────────────────────────────────────────────────────
-    //
-    // Point `HOME` at a throwaway dir so `pki_dir()` resolves inside the tempdir
-    // (no mesh material exists there, so the mesh-PKI removal is a safe no-op and
-    // the developer's real `~/.orca` is never touched).
-    //
-    // Returns a guard that restores the prior HOME on drop. Bind it for the whole
-    // test body: `let _home = set_home(dir);`.
-    #[must_use]
-    fn set_home(dir: &std::path::Path) -> system::test_env::EnvSnapshot {
-        system::test_env::pin_home(dir)
+    fn set_home(_dir: &std::path::Path) -> std::path::PathBuf {
+        system::test_env::fresh_home()
+    }
+
+    fn join_fixture() -> (tempfile::TempDir, tempfile::TempDir) {
+        drop(rustls::crypto::ring::default_provider().install_default());
+        let home = tempfile::tempdir().unwrap();
+        drop(set_home(home.path()));
+        drop(system::host_identity::init(home.path()));
+        let inviter = tempfile::tempdir().unwrap();
+        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
+        (home, inviter)
+    }
+
+    fn inviter_ca_pem(inviter: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap()
     }
 
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_leave_no_flags_wipes_membership_only() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
@@ -1881,7 +1885,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_leave_wipe_all_clears_secrets_and_plugin_tables() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
@@ -1911,7 +1914,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn cmd_mesh_cert_status_not_a_member_returns_ok() {
-        let _env = system::test_env::snapshot();
         // HOME points at an empty tempdir → no mesh CA cert on disk → the
         // "(not a mesh member …)" early-return branch, without touching PKI.
         let home = tempfile::tempdir().unwrap();
@@ -1925,7 +1927,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn ca_rotate_bails_without_mesh_ca_key() {
-        let _env = system::test_env::snapshot();
         // Valid overlap passes the range check, then the `has_mesh_ca_key` guard
         // fires because the tempdir HOME holds no mesh key.
         let home = tempfile::tempdir().unwrap();
@@ -1946,7 +1947,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_accept_active_offer_without_ca_cert_errors() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
@@ -1990,7 +1990,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn push_pairing_offer_bails_when_not_a_member() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
@@ -2007,7 +2006,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_offer_bails_when_not_a_member() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
@@ -2025,7 +2023,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_leave_wipe_secrets_only_clears_secrets_keeps_plugin_data() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
@@ -2186,13 +2183,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_refuses_a_mismatched_ca_before_any_frame() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let inviter = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
+        let (_home, inviter) = join_fixture();
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
         let token = format!("secret-1.{}", "ab".repeat(32));
         let err = mesh_join_core("127.0.0.1", Some(port), None, &token)
@@ -2209,15 +2200,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_with_the_pinned_ca_sends_only_the_secret() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let inviter = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
-        let ca_pem =
-            std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap();
+        let (_home, inviter) = join_fixture();
+        let ca_pem = inviter_ca_pem(&inviter);
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
         let token = format!("secret-2.{}", utils::pki::mesh_ca_pin(&ca_pem).unwrap());
         let err = mesh_join_core("127.0.0.1", Some(port), None, &token)
@@ -2262,7 +2246,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_dead_port_fails_at_connect() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         // machine_id() (called before the dial) requires a one-time global init.
@@ -2285,7 +2268,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_connect_dead_port_fails_at_connect() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         drop(system::host_identity::init(home.path()));
@@ -2305,7 +2287,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_join_dead_port_fails_at_connect() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         drop(system::host_identity::init(home.path()));
@@ -2329,7 +2310,6 @@ mod tests {
     async fn tracked_dial_refuses_a_peer_answering_with_another_identity() {
         // Fails only when another test already installed one.
         drop(rustls::crypto::ring::default_provider().install_default());
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
@@ -2363,15 +2343,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_refuses_an_inviter_with_another_fp_before_sending() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let inviter = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
-        let ca_pem =
-            std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap();
+        let (_home, inviter) = join_fixture();
+        let ca_pem = inviter_ca_pem(&inviter);
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
         let token = format!("secret-3.{}", utils::pki::mesh_ca_pin(&ca_pem).unwrap());
         let err = mesh_join_core("127.0.0.1", Some(port), Some("fp-other"), &token)
@@ -2422,7 +2395,6 @@ mod tests {
     #[tokio::test]
     async fn rejoin_drops_local_membership_then_joins_through_the_holder() {
         drop(rustls::crypto::ring::default_provider().install_default());
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         drop(system::host_identity::init(home.path()));
@@ -2469,15 +2441,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_dials_through_when_the_inviter_fp_matches() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let inviter = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
-        let ca_pem =
-            std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap();
+        let (_home, inviter) = join_fixture();
+        let ca_pem = inviter_ca_pem(&inviter);
         let key = utils::pki::load_or_init_bootstrap_key(inviter.path()).unwrap();
         let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
@@ -2497,7 +2462,6 @@ mod tests {
     #[tokio::test]
     async fn replicate_ca_key_refuses_another_identity_before_sending_the_key() {
         drop(rustls::crypto::ring::default_provider().install_default());
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
@@ -2558,7 +2522,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn call_mesh_method_pub_bails_without_mesh_client_bundle() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let err = call_mesh_method_pub("127.0.0.1", 1, "mesh/ping", serde_json::json!({}))
@@ -2573,7 +2536,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn push_ca_key_to_promoted_is_a_no_op_without_a_ca_key() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let peer = pdb::PeerRow {
@@ -2619,7 +2581,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_pair_bails_when_not_a_member() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();

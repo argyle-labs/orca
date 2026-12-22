@@ -524,7 +524,7 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
 /// Lean liveness probe. Local daemon state only — no fan-out, no fat-facts
 /// collection — so it answers at memory speed on any host.
 fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
-    let daemon = daemon::collect_runtime_status()?;
+    let daemon = daemon::collect_runtime_status(&utils::state::state_path_in(&ctx.config.app_dir))?;
     let conn = db::open_default()?;
     let display_name = db::host_addressing::list_host_addressing(&conn)?
         .into_iter()
@@ -657,7 +657,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
     let machine_id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
-    let daemon = daemon::collect_runtime_status()?;
+    let daemon = daemon::collect_runtime_status(&utils::state::state_path_in(&ctx.config.app_dir))?;
 
     Ok(SystemStatusReport {
         binary: report.binary,
@@ -951,18 +951,16 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn the_local_health_row_carries_the_machine_id() {
-        let _env = system::test_env::snapshot();
-        let tmp = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(tmp.path());
         let ctx = empty_ctx();
         let id = "0b8c7f2e-1111-4222-8333-444455556666";
         std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
-        let SystemHealthResult::Mesh(m) = system_health(SystemHealthArgs::default(), &ctx)
-            .await
-            .unwrap()
-        else {
+        let SystemHealthResult::Mesh(m) = db::with_db_path(
+            ctx.config.db_path.clone(),
+            system_health(SystemHealthArgs::default(), &ctx),
+        )
+        .await
+        .unwrap() else {
             panic!("a bare sweep reports the mesh");
         };
         assert!(!m.systems[0].id.is_empty());
@@ -988,9 +986,7 @@ mod tests {
     // — it is the termination point, there is nothing further to reach — so the
     // id is an address, not a request to run somewhere.
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn naming_this_system_answers_locally() {
-        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let id = utils::id::new();
         std::fs::write(ctx.config.app_dir.join("machine_id"), &id).expect("write machine_id");
@@ -1015,9 +1011,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn system_detail_returns_report() {
-        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let warmed = db::with_db_path(ctx.config.db_path.clone(), warm_local_summary(&ctx)).await;
         assert!(warmed.is_ok(), "warm failed: {:?}", warmed.err());
@@ -1039,9 +1033,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn warming_leaves_a_fresh_summary_for_the_next_read() {
-        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let warmed = db::with_db_path(ctx.config.db_path.clone(), warm_local_summary(&ctx)).await;
         assert!(warmed.is_ok(), "warm failed: {:?}", warmed.err());
@@ -1051,9 +1043,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_stale_summary_reports_its_staleness_and_age() {
-        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let warmed = db::with_db_path(ctx.config.db_path.clone(), warm_local_summary(&ctx)).await;
         assert!(warmed.is_ok(), "warm failed: {:?}", warmed.err());
@@ -1081,9 +1071,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn system_health_is_lean() {
-        let _env = system::test_env::snapshot();
         // (state file pid, expected running): absent, our own live pid, dead pid.
         for (pid, running) in [
             (None, false),
@@ -1092,22 +1080,27 @@ mod tests {
         ] {
             // A fresh home per case, so the daemon state is the one written here
             // rather than whatever daemon or roster the host happens to have.
-            let tmp = tempfile::tempdir().unwrap();
-            let _home = system::test_env::pin_home(tmp.path());
+            let ctx = empty_ctx();
             if let Some(pid) = pid {
-                utils::state::write(&utils::state::DaemonState {
-                    daemon_pid: pid,
-                    active_pid: pid,
-                    port: 12002,
-                    mode: utils::state::DaemonMode::Daemon,
-                    binary: "/usr/local/bin/orca".to_owned(),
-                    version: "0.0.0-test".to_owned(),
-                    started_at: utils::time::Timestamp::now(),
-                })
+                utils::state::write_to(
+                    &utils::state::state_path_in(&ctx.config.app_dir),
+                    &utils::state::DaemonState {
+                        daemon_pid: pid,
+                        active_pid: pid,
+                        port: 12002,
+                        mode: utils::state::DaemonMode::Daemon,
+                        binary: "/usr/local/bin/orca".to_owned(),
+                        version: "0.0.0-test".to_owned(),
+                        started_at: utils::time::Timestamp::now(),
+                    },
+                )
                 .expect("write daemon state");
             }
-            let ctx = empty_ctx();
-            let out = system_health(SystemHealthArgs::default(), &ctx).await;
+            let out = db::with_db_path(
+                ctx.config.db_path.clone(),
+                system_health(SystemHealthArgs::default(), &ctx),
+            )
+            .await;
             assert!(out.is_ok(), "system_health failed: {:?}", out.err());
             let h = local_row(out.unwrap());
             assert!(!h.version.is_empty());
@@ -1119,9 +1112,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn system_health_populates_disk() {
-        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let h = local_row(
             db::with_db_path(

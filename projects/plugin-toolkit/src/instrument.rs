@@ -2,20 +2,6 @@
 //!
 //! Every plugin *inherits* this from the orca parent with no per-plugin code:
 //!
-//! 1. **Allocator substrate.** The serve macros (and the public
-//!    [`bootstrap!`](crate::instrument::bootstrap) macro, for hand-rolled mains)
-//!    set the plugin's `#[global_allocator]` to jemalloc — the same allocator the
-//!    parent daemon runs (`server::main`). It is **inert** without `MALLOC_CONF`:
-//!    no profiling, negligible overhead, behaves like the system allocator. This
-//!    is always compiled in; it does not depend on the enable flag.
-//!
-//! 2. **Profiling activation (opt-in).** The parent activates heap profiling for
-//!    a specific plugin by respawning it with `MALLOC_CONF=prof:true,…` plus the
-//!    [`INSTRUMENT_ENV`] marker (`ORCA_PLUGIN_INSTRUMENT=1`). See
-//!    `contract::plugin_instrument` for the parent side. **Toggle+restart
-//!    contract:** the env is read once, by jemalloc, at process start — so
-//!    activating profiling requires the plugin to *respawn* with the env set.
-//!
 //! 3. **Auto-diagnostics (opt-in).** When (and only when) [`enabled`] is true,
 //!    the serve loop advertises a built-in `diagnostics` provider and answers its
 //!    `diagnose`/`repair` ops with typed findings — jemalloc stats, open FDs,
@@ -49,9 +35,6 @@ pub fn enabled() -> bool {
 
 // ── Allocator substrate ──────────────────────────────────────────────────────
 
-/// Set this binary's `#[global_allocator]` to jemalloc — the instrumentation
-/// allocator substrate. Inert without `MALLOC_CONF` (see the module docs).
-///
 /// The serve macros emit this for every plugin automatically. A **hand-rolled
 /// `main`** (a plugin that does not use a `serve_*_plugin!` macro) calls it at
 /// module scope instead:

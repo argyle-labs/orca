@@ -40,7 +40,6 @@ plugin-loader = { workspace = true, features = ["testing"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
-serial_test = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
 
 [lints]

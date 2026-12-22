@@ -1,12 +1,10 @@
-//! Own test binary: filling the process-wide invite cap here cannot leak into
-//! the other auth route tests.
-
 use std::net::SocketAddr;
 
-use axum::Json;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, StatusCode};
+use axum::{Extension, Json};
 use orca::serve::auth_routes::{InviteStatusRequest, SignupRequest, invite_status, signup};
+use std::sync::Arc;
 
 fn peer(last: u8) -> ConnectInfo<SocketAddr> {
     ConnectInfo(SocketAddr::from(([198, 51, 100, last], 40000)))
@@ -47,9 +45,10 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
     .unwrap();
     drop(conn);
 
+    let invites = Extension(Arc::new(auth::throttle::InviteThrottle::default()));
     let mut last = auth::throttle::CheckOutcome::Allowed;
     for i in 0..300 {
-        last = auth::throttle::invite_failure(&format!("filler-{i}"));
+        last = invites.failure(&format!("filler-{i}"));
     }
     assert!(matches!(
         last,
@@ -60,6 +59,7 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
         let bad = invite_status(
             peer(10),
             HeaderMap::new(),
+            invites.clone(),
             Json(InviteStatusRequest {
                 invite: "tok-wrong".into(),
             }),
@@ -69,6 +69,7 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
         let ok_status = invite_status(
             peer(11),
             HeaderMap::new(),
+            invites.clone(),
             Json(InviteStatusRequest {
                 invite: "tok-valid".into(),
             }),
@@ -78,6 +79,7 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
         let ok = signup(
             peer(12),
             HeaderMap::new(),
+            invites.clone(),
             Json(SignupRequest {
                 username: "pat".into(),
                 password: None,

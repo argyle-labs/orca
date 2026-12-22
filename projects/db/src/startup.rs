@@ -16,7 +16,10 @@ pub fn init(config: &Config) {
 }
 
 pub fn load_config() -> anyhow::Result<Config> {
-    Ok(with_stored_api_key(Config::load()?))
+    Ok(with_stored_api_key(
+        Config::load()?,
+        utils::env::var("ORCA_DB_PATH"),
+    ))
 }
 
 pub fn shared_config() -> anyhow::Result<Arc<Config>> {
@@ -28,19 +31,19 @@ pub fn shared_config() -> anyhow::Result<Arc<Config>> {
     Ok(Arc::clone(SHARED.get_or_init(|| loaded)))
 }
 
-fn with_stored_api_key(mut config: Config) -> Config {
+fn with_stored_api_key(mut config: Config, env_db_path: Option<String>) -> Config {
     if config.anthropic_api_key.is_none() {
-        config.anthropic_api_key = stored_api_key();
+        config.anthropic_api_key = stored_api_key(env_db_path);
     }
     config
 }
 
-fn stored_api_key() -> Option<String> {
-    let exists = crate::default_db_path().is_ok_and(|path| path.exists());
+fn stored_api_key(env_db_path: Option<String>) -> Option<String> {
+    let exists = crate::default_db_path_from(env_db_path.clone()).is_ok_and(|path| path.exists());
     if !exists {
         return None;
     }
-    match crate::open_default()
+    match crate::open_default_from(env_db_path)
         .and_then(|conn| crate::settings::secret_get(&conn, "anthropic_api_key"))
     {
         Ok(key) => key,
@@ -200,7 +203,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         store_key(&db_path, "sk-stored");
-        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
+        let config = with_db_path_locked(&db_path, || {
+            with_stored_api_key(config_with_key(None), None)
+        });
         assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-stored"));
     }
 
@@ -210,7 +215,7 @@ mod tests {
         let db_path = dir.path().join("orca.db");
         store_key(&db_path, "sk-stored");
         let config = with_db_path_locked(&db_path, || {
-            with_stored_api_key(config_with_key(Some("sk-env")))
+            with_stored_api_key(config_with_key(Some("sk-env")), None)
         });
         assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env"));
     }
@@ -220,7 +225,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         crate::open_unencrypted(&db_path).expect("create db");
-        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
+        let config = with_db_path_locked(&db_path, || {
+            with_stored_api_key(config_with_key(None), None)
+        });
         assert_eq!(config.anthropic_api_key, None);
     }
 
@@ -228,7 +235,9 @@ mod tests {
     fn missing_db_is_none_and_not_created() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
-        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
+        let config = with_db_path_locked(&db_path, || {
+            with_stored_api_key(config_with_key(None), None)
+        });
         assert_eq!(config.anthropic_api_key, None);
         assert!(!db_path.exists());
     }
@@ -238,12 +247,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         store_key(&db_path, "sk-env-path");
-        let _lock = crate::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _env = utils::env::testing::snapshot();
-        utils::env::testing::set("ORCA_DB_PATH", &db_path);
-        let config = with_stored_api_key(config_with_key(None));
+        let config = with_stored_api_key(
+            config_with_key(None),
+            Some(db_path.to_string_lossy().into_owned()),
+        );
         assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env-path"));
     }
 }

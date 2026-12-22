@@ -613,10 +613,12 @@ fn norm_target(t: &str) -> String {
     }
 }
 
-fn ledger_file() -> Option<PathBuf> {
-    contract::config::state_dir()
-        .ok()
-        .map(|d| d.join("managed_mounts.json"))
+fn converge_state_dir(home: &utils::home::HomeEnv) -> Option<PathBuf> {
+    home.orca_home()
+}
+
+fn ledger_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("managed_mounts.json")
 }
 
 /// Absent, unreadable or unparseable → empty. The legacy bare-target array also
@@ -644,15 +646,15 @@ fn save_ledger_at(path: &Path, ledger: &Ledger) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn load_ledger() -> Ledger {
-    ledger_file()
-        .map(|p| load_ledger_at(&p))
+fn load_ledger(state_dir: Option<&Path>) -> Ledger {
+    state_dir
+        .map(|d| load_ledger_at(&ledger_file(d)))
         .unwrap_or_default()
 }
 
-fn save_ledger(ledger: &Ledger) {
-    if let Some(p) = ledger_file()
-        && let Err(e) = save_ledger_at(&p, ledger)
+fn save_ledger(state_dir: Option<&Path>, ledger: &Ledger) {
+    if let Some(d) = state_dir
+        && let Err(e) = save_ledger_at(&ledger_file(d), ledger)
     {
         warn!("[converge] could not persist managed-mount ledger: {e}");
     }
@@ -1077,7 +1079,10 @@ pub fn spawn() -> JoinHandle<()> {
         },
         periodic::boxed(move || {
             let counters = Arc::clone(&counters);
-            async move { tick(&counters).await }
+            async move {
+                let state_dir = converge_state_dir(&utils::home::HomeEnv::from_process());
+                tick(&counters, state_dir.as_deref()).await
+            }
         }),
     )
 }
@@ -1761,7 +1766,7 @@ async fn failover_and_drift(
     Ok((failover, drift))
 }
 
-async fn tick(counters: &Counters) -> anyhow::Result<()> {
+async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<()> {
     let this_host = host_identity::machine_id();
     let desired = desired_for_host(this_host)?;
     let desired_targets: HashSet<String> = desired.iter().map(|d| d.target.clone()).collect();
@@ -1769,7 +1774,7 @@ async fn tick(counters: &Counters) -> anyhow::Result<()> {
     let secret_keep = secret_file_keep(&desired, &secret_files);
     let timeout = Duration::from_secs(PROBE_TIMEOUT_SECS);
     let table = TableView::read();
-    let mut ledger = load_ledger();
+    let mut ledger = load_ledger(state_dir);
     let active_by_norm = table.active_by_norm();
     warn_stacked_owned(&table.count_by_target, &ledger);
     let orphan_unmounts = release_orphans(&mut ledger, &desired_targets, &active_by_norm);
@@ -1818,9 +1823,9 @@ async fn tick(counters: &Counters) -> anyhow::Result<()> {
         resolve_notification(&key);
     }
     backend_recovery_sweep(&desired, timeout).await;
-    reconcile_guest_mounts(this_host).await;
+    reconcile_guest_mounts_at(this_host, state_dir.map(guest_ledger_file).as_deref()).await;
 
-    save_ledger(&ledger);
+    save_ledger(state_dir, &ledger);
     persist_mount_state(
         this_host,
         &MountObservations {
@@ -1850,10 +1855,8 @@ struct GuestLedgerEntry {
 /// manual converges.
 static GUEST_LEDGER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn guest_ledger_file() -> Option<PathBuf> {
-    contract::config::state_dir()
-        .ok()
-        .map(|d| d.join("managed_guest_mounts.json"))
+fn guest_ledger_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("managed_guest_mounts.json")
 }
 
 /// An unparseable ledger is moved aside to `<name>.corrupt.<unix-nanos>` rather
@@ -1912,10 +1915,6 @@ fn save_guest_ledger_at(path: &Path, ledger: &[GuestLedgerEntry]) -> std::io::Re
 ///
 /// Ledger entries are keyed by applier name, so applier names must stay stable
 /// across releases or entries they applied can no longer be removed.
-async fn reconcile_guest_mounts(this_host: &str) {
-    reconcile_guest_mounts_at(this_host, guest_ledger_file().as_deref()).await;
-}
-
 async fn reconcile_guest_mounts_at(this_host: &str, ledger_path: Option<&Path>) {
     let appliers = plugin_toolkit::storage::guest_appliers();
     if appliers.is_empty() {
@@ -4305,9 +4304,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn corrupt_guest_ledger_is_moved_aside() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("managed_guest_mounts.json");
         std::fs::write(&path, b"{not json").unwrap();
@@ -4880,30 +4877,28 @@ mod tests {
     // runs each test in its own process, so the `$ORCA_HOME` override is isolated.
 
     #[test]
-    #[serial_test::serial(env)]
     fn ledger_file_resolves_managed_mounts_under_orca_home() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", dir.path());
-        let path = ledger_file().expect("ledger path resolves from $ORCA_HOME");
-        assert_eq!(path, dir.path().join("managed_mounts.json"));
+        let home = utils::home::HomeEnv {
+            orca_home: Some(dir.path().to_path_buf()),
+            home: None,
+        };
+        let state = converge_state_dir(&home).expect("state dir from $ORCA_HOME");
+        assert_eq!(ledger_file(&state), dir.path().join("managed_mounts.json"));
+        assert!(converge_state_dir(&utils::home::HomeEnv::default()).is_none());
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn save_ledger_then_load_ledger_round_trips_via_orca_home() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", dir.path());
-        // A fresh state dir with no ledger file yet loads as empty.
+        let home = Some(dir.path());
         assert!(
-            load_ledger().is_empty(),
+            load_ledger(home).is_empty(),
             "absent ledger under a fresh $ORCA_HOME is empty"
         );
         let want = led(&["/mnt/one", "/mnt/two"]);
-        save_ledger(&want);
-        // The wrapper wrote it to the resolved path, and the read wrapper reads it back.
-        assert_eq!(load_ledger(), want);
+        save_ledger(home, &want);
+        assert_eq!(load_ledger(home), want);
         // And the file materialized exactly where `ledger_file` points.
         assert!(dir.path().join("managed_mounts.json").exists());
     }
@@ -4954,9 +4949,8 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_no_desired_placements_is_ok_noop_and_persists_empty_ledger() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", dir.path());
+        let home = Some(dir.path());
         host_identity::init(dir.path()).ok();
         with_db("tick_noop.db", || {
             // A placement for a DIFFERENT host: desired_for_host(this_host) filters
@@ -4964,11 +4958,11 @@ mod tests {
             insert_share("sh-1", true, true);
             insert_mount("m-1", "sh-1", "some-other-host", "/mnt/elsewhere", true);
             let counters = Mutex::new(HashMap::new());
-            let res = block_on(tick(&counters));
+            let res = block_on(tick(&counters, home));
             assert!(res.is_ok(), "no-op tick returns Ok: {res:?}");
             // No target was mounted, so the ledger persisted empty.
             assert!(
-                load_ledger().is_empty(),
+                load_ledger(home).is_empty(),
                 "no-op tick persists an empty managed-mount ledger"
             );
             // The other-host row is untouched by this host's persist pass.
@@ -4981,9 +4975,8 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_under_acting_policy_runs_backend_sweep_still_noop() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", dir.path());
+        let home = Some(dir.path());
         host_identity::init(dir.path()).ok();
         with_db("tick_autofix.db", || {
             // Store an acting policy so `policy.acts()` is true and the backend
@@ -4995,9 +4988,9 @@ mod tests {
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
 
             let counters = Mutex::new(HashMap::new());
-            let res = block_on(tick(&counters));
+            let res = block_on(tick(&counters, home));
             assert!(res.is_ok(), "acting-policy tick returns Ok: {res:?}");
-            assert!(load_ledger().is_empty());
+            assert!(load_ledger(home).is_empty());
         });
     }
 }

@@ -77,12 +77,14 @@ async fn a_restore_actually_brings_back_the_backed_up_bytes() {
 
         let method = service::backup_method("tar").expect("tar method registered");
         let paths = ["/data".to_owned()];
+        let env = service::BackupEnv::from_process();
         let ctx = || service::BackupContext {
             runtime: service::Runtime::Docker,
             instance: &name,
             provider: "orca-it",
             data_paths: &paths,
             exclude: &[],
+            env: &env,
         };
 
         let artifact = method.backup(ctx()).await.expect("backup");

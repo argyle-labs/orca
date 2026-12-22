@@ -46,12 +46,8 @@ impl LocalLlm {
 
 /// Try to discover available local LLM providers.
 ///
-/// Probing order:
-/// 1. DB-registered providers (from `orca engines add …`) — checked in parallel
-/// 2. Env-var defaults: `LMSTUDIO_URL` (port 1234) and `OLLAMA_URL` (port 11434)
-///
 /// Returns the first reachable provider with at least one chat model.
-pub async fn discover_local_llm() -> Option<LocalLlm> {
+pub async fn discover_local_llm(config: &contract::config::Config) -> Option<LocalLlm> {
     // 1. DB-registered providers
     if let Ok(conn) = db::open_default()
         && let Ok(providers) = crate::llm::list(&conn)
@@ -88,11 +84,8 @@ pub async fn discover_local_llm() -> Option<LocalLlm> {
         }
     }
 
-    // 2. Env-var defaults
-    let lms_url =
-        std::env::var("LMSTUDIO_URL").unwrap_or_else(|_| "http://localhost:1234".to_owned());
-    let ollama_url =
-        std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://localhost:11434".to_owned());
+    let lms_url = config.lmstudio_url.clone();
+    let ollama_url = config.ollama_url.clone();
 
     let (lms, ollama) = tokio::join!(probe_lmstudio(&lms_url), probe_ollama(&ollama_url),);
 
@@ -430,12 +423,12 @@ mod tests {
 
     #[tokio::test]
     async fn discover_local_llm_all_unreachable_returns_none() {
-        // Point env defaults at a refused port so the env-fallback branch runs
-        // and yields None. (No DB-registered providers in the test worktree.)
-        unsafe {
-            std::env::set_var("LMSTUDIO_URL", "http://127.0.0.1:1");
-            std::env::set_var("OLLAMA_URL", "http://127.0.0.1:1");
-        }
-        assert!(discover_local_llm().await.is_none());
+        let home = std::env::temp_dir();
+        let config = contract::config::Config {
+            lmstudio_url: "http://127.0.0.1:1".to_owned(),
+            ollama_url: "http://127.0.0.1:1".to_owned(),
+            ..contract::config::Config::under(&home)
+        };
+        assert!(discover_local_llm(&config).await.is_none());
     }
 }

@@ -158,52 +158,51 @@ impl InviteState {
     }
 }
 
-static INVITES: Mutex<Option<InviteState>> = Mutex::new(None);
+#[derive(Default)]
+pub struct InviteThrottle(Mutex<InviteState>);
 
-fn with_invites<R>(f: impl FnOnce(&mut InviteState) -> R) -> R {
-    let mut guard = INVITES.lock().unwrap_or_else(PoisonError::into_inner);
-    f(guard.get_or_insert_with(InviteState::default))
+impl std::fmt::Debug for InviteThrottle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InviteThrottle").finish_non_exhaustive()
+    }
 }
 
-/// Record that `key` (a `client_addr::throttle_key`) presented an invite that
-/// did not resolve. Called only after the lookup failed, so a valid invite is
-/// never refused here. `Throttled` once the client or the whole server is
-/// over its limit, or the client table is full and `key` is not in it.
-pub(crate) fn invite_failure_at(key: &str, now: Instant) -> CheckOutcome {
-    let throttled = CheckOutcome::Throttled {
-        retry_after_secs: WINDOW.as_secs(),
-    };
-    with_invites(|s| {
-        s.prune_if_due(now);
-        if s.global.count(now) >= INVITE_GLOBAL_MAX_FAILURES {
-            return throttled;
-        }
-        if !s.by_client.contains_key(key) && s.by_client.len() >= INVITE_MAX_CLIENTS {
-            return throttled;
-        }
-        let bucket = s.by_client.entry(key.to_owned()).or_default();
-        if bucket.count(now) >= MAX_FAILURES {
-            return throttled;
-        }
-        bucket.record_failure(now);
-        s.global.record_failure(now);
-        CheckOutcome::Allowed
-    })
-}
+impl InviteThrottle {
+    fn with_state<R>(&self, f: impl FnOnce(&mut InviteState) -> R) -> R {
+        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 
-#[must_use]
-pub fn invite_failure(key: &str) -> CheckOutcome {
-    invite_failure_at(key, Instant::now())
-}
+    pub(crate) fn failure_at(&self, key: &str, now: Instant) -> CheckOutcome {
+        let throttled = CheckOutcome::Throttled {
+            retry_after_secs: WINDOW.as_secs(),
+        };
+        self.with_state(|s| {
+            s.prune_if_due(now);
+            if s.global.count(now) >= INVITE_GLOBAL_MAX_FAILURES {
+                return throttled;
+            }
+            if !s.by_client.contains_key(key) && s.by_client.len() >= INVITE_MAX_CLIENTS {
+                return throttled;
+            }
+            let bucket = s.by_client.entry(key.to_owned()).or_default();
+            if bucket.count(now) >= MAX_FAILURES {
+                return throttled;
+            }
+            bucket.record_failure(now);
+            s.global.record_failure(now);
+            CheckOutcome::Allowed
+        })
+    }
 
-#[cfg(test)]
-fn invite_sizes() -> (usize, usize) {
-    with_invites(|s| (s.by_client.len(), s.global.failures.len()))
-}
+    #[must_use]
+    pub fn failure(&self, key: &str) -> CheckOutcome {
+        self.failure_at(key, Instant::now())
+    }
 
-#[cfg(test)]
-pub(crate) fn reset_invites_for_tests() {
-    with_invites(|s| *s = InviteState::default());
+    #[cfg(test)]
+    fn sizes(&self) -> (usize, usize) {
+        self.with_state(|s| (s.by_client.len(), s.global.failures.len()))
+    }
 }
 
 #[cfg(test)]
@@ -309,17 +308,17 @@ mod tests {
         ));
     }
 
-    fn failures(key: &str, n: usize, now: Instant) -> Vec<CheckOutcome> {
-        (0..n).map(|_| invite_failure_at(key, now)).collect()
+    fn failures(invites: &InviteThrottle, key: &str, n: usize, now: Instant) -> Vec<CheckOutcome> {
+        (0..n).map(|_| invites.failure_at(key, now)).collect()
     }
 
     #[test]
     fn invite_failures_throttle_per_client_and_never_touch_signin() {
         let _g = test_guard();
         reset_for_tests();
-        reset_invites_for_tests();
+        let invites = InviteThrottle::default();
         let now = Instant::now();
-        let out = failures("8.8.8.8", MAX_FAILURES + 1, now);
+        let out = failures(&invites, "8.8.8.8", MAX_FAILURES + 1, now);
         assert!(
             out[..MAX_FAILURES]
                 .iter()
@@ -327,45 +326,43 @@ mod tests {
         );
         assert!(matches!(out[MAX_FAILURES], CheckOutcome::Throttled { .. }));
         assert_eq!(check_at("8.8.8.8", "alice", now), CheckOutcome::Allowed);
-        assert_eq!(invite_failure_at("9.9.9.9", now), CheckOutcome::Allowed);
+        assert_eq!(invites.failure_at("9.9.9.9", now), CheckOutcome::Allowed);
     }
 
     #[test]
     fn one_noisy_client_cannot_fill_the_global_bucket() {
         let _g = test_guard();
-        reset_invites_for_tests();
+        let invites = InviteThrottle::default();
         let now = Instant::now();
-        failures("noisy", INVITE_GLOBAL_MAX_FAILURES + 50, now);
-        assert_eq!(invite_sizes().1, MAX_FAILURES);
-        assert_eq!(invite_failure_at("quiet", now), CheckOutcome::Allowed);
-        reset_invites_for_tests();
+        failures(&invites, "noisy", INVITE_GLOBAL_MAX_FAILURES + 50, now);
+        assert_eq!(invites.sizes().1, MAX_FAILURES);
+        assert_eq!(invites.failure_at("quiet", now), CheckOutcome::Allowed);
     }
 
     #[test]
     fn invite_state_stays_bounded() {
         let _g = test_guard();
-        reset_invites_for_tests();
+        let invites = InviteThrottle::default();
         let now = Instant::now();
-        failures("8.8.8.8", MAX_FAILURES * 10, now);
+        failures(&invites, "8.8.8.8", MAX_FAILURES * 10, now);
         for i in 0..INVITE_GLOBAL_MAX_FAILURES * 4 {
-            invite_failure_at(&format!("k{i}"), now);
+            invites.failure_at(&format!("k{i}"), now);
         }
-        let (clients, global) = invite_sizes();
+        let (clients, global) = invites.sizes();
         assert!(global <= INVITE_GLOBAL_MAX_FAILURES, "{global}");
         assert!(clients <= INVITE_MAX_CLIENTS, "{clients}");
         assert!(matches!(
-            invite_failure_at("fresh", now),
+            invites.failure_at("fresh", now),
             CheckOutcome::Throttled { .. }
         ));
-        reset_invites_for_tests();
     }
 
     #[test]
     fn a_full_client_table_refuses_untracked_clients() {
         let _g = test_guard();
-        reset_invites_for_tests();
+        let invites = InviteThrottle::default();
         let now = Instant::now();
-        with_invites(|s| {
+        invites.with_state(|s| {
             for i in 0..INVITE_MAX_CLIENTS {
                 s.by_client
                     .entry(format!("c{i}"))
@@ -374,13 +371,12 @@ mod tests {
             }
         });
         assert!(matches!(
-            invite_failure_at("newcomer", now),
+            invites.failure_at("newcomer", now),
             CheckOutcome::Throttled { .. }
         ));
-        assert_eq!(invite_failure_at("c1", now), CheckOutcome::Allowed);
+        assert_eq!(invites.failure_at("c1", now), CheckOutcome::Allowed);
         let later = now + WINDOW + INVITE_PRUNE_EVERY;
-        assert_eq!(invite_failure_at("newcomer", later), CheckOutcome::Allowed);
-        reset_invites_for_tests();
+        assert_eq!(invites.failure_at("newcomer", later), CheckOutcome::Allowed);
     }
 
     #[test]

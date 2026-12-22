@@ -16,6 +16,7 @@ pub trait DaemonClient: Send + Sync {
     )]
     fn post_tool<'a>(
         &'a self,
+        daemon: &'a DaemonEndpoint,
         name: &'a str,
         args: serde_json::Value,
         correlation_id: Option<String>,
@@ -27,6 +28,7 @@ pub trait DaemonClient: Send + Sync {
     )]
     fn get_json<'a>(
         &'a self,
+        daemon: &'a DaemonEndpoint,
         path: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>>;
 }
@@ -149,7 +151,8 @@ pub async fn exec_gated<T: OrcaToolDef>(
             )
             .await;
     }
-    if T::LOCAL_ONLY || !local_daemon_reachable() {
+    let daemon = DaemonEndpoint::for_ctx(ctx);
+    if T::LOCAL_ONLY || !daemon.reachable() {
         return (dispatcher.dispatch)(T::NAME, body.into(), ctx)
             .await
             .map(|out| out.0);
@@ -161,29 +164,111 @@ pub async fn exec_gated<T: OrcaToolDef>(
         )
     })?;
     client
-        .post_tool(T::NAME, body, ctx.correlation_id().map(str::to_owned))
+        .post_tool(
+            &daemon,
+            T::NAME,
+            body,
+            ctx.correlation_id().map(str::to_owned),
+        )
         .await
 }
 
-#[must_use]
-pub fn local_daemon_url() -> String {
-    if let Ok(url) = std::env::var("ORCA_DAEMON_URL") {
-        let trimmed = url.trim_end_matches('/').to_owned();
-        if !trimmed.is_empty() {
-            return trimmed;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonEndpoint {
+    url: String,
+    state_dir: Option<std::path::PathBuf>,
+}
+
+impl DaemonEndpoint {
+    #[must_use]
+    pub fn from_process() -> Self {
+        let orca_home = contract::config::orca_home();
+        Self {
+            state_dir: orca_home.clone(),
+            ..Self::from_lookup(utils::env::var, orca_home.as_deref())
         }
     }
-    format!("http://127.0.0.1:{}", local_http_port())
+
+    #[must_use]
+    pub fn from_lookup(
+        var: impl Fn(&str) -> Option<String>,
+        orca_home: Option<&std::path::Path>,
+    ) -> Self {
+        Self::resolve(var("ORCA_DAEMON_URL"), var("ORCA_HTTP_PORT"), orca_home)
+    }
+
+    #[must_use]
+    pub fn resolve(
+        daemon_url: Option<String>,
+        http_port: Option<String>,
+        orca_home: Option<&std::path::Path>,
+    ) -> Self {
+        if let Some(url) = daemon_url {
+            let trimmed = url.trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return Self::at(trimmed);
+            }
+        }
+        Self::at(format!(
+            "http://127.0.0.1:{}",
+            resolve_http_port(http_port, orca_home)
+        ))
+    }
+
+    #[must_use]
+    pub fn at(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            state_dir: None,
+        }
+    }
+
+    #[must_use]
+    pub fn for_ctx(ctx: &ToolCtx) -> Self {
+        Self {
+            state_dir: Some(ctx.config.app_dir.clone()),
+            ..ctx
+                .service::<Self>()
+                .unwrap_or_else(|_| Self::from_process())
+        }
+    }
+
+    #[must_use]
+    pub fn state_dir(&self) -> Option<&std::path::Path> {
+        self.state_dir.as_deref()
+    }
+
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    #[must_use]
+    pub fn reachable(&self) -> bool {
+        use std::net::ToSocketAddrs;
+        use std::time::Duration;
+        let host_port = self
+            .url
+            .strip_prefix("http://")
+            .or_else(|| self.url.strip_prefix("https://"))
+            .unwrap_or(&self.url);
+        let Some(addr) = host_port
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut it| it.next())
+        else {
+            return false;
+        };
+        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+    }
 }
 
 #[must_use]
-pub fn local_http_port() -> u16 {
-    if let Ok(raw) = std::env::var("ORCA_HTTP_PORT")
-        && let Ok(p) = raw.trim().parse::<u16>()
-    {
+pub fn resolve_http_port(http_port: Option<String>, orca_home: Option<&std::path::Path>) -> u16 {
+    if let Some(p) = http_port.and_then(|raw| raw.trim().parse::<u16>().ok()) {
         return p;
     }
-    if let Some(dir) = contract::config::orca_home()
+    if let Some(dir) = orca_home
         && let Ok(raw) = std::fs::read_to_string(dir.join("http.port"))
         && let Ok(p) = raw.trim().parse::<u16>()
     {
@@ -193,22 +278,21 @@ pub fn local_http_port() -> u16 {
 }
 
 #[must_use]
+pub fn local_daemon_url() -> String {
+    DaemonEndpoint::from_process().url
+}
+
+#[must_use]
+pub fn local_http_port() -> u16 {
+    resolve_http_port(
+        utils::env::var("ORCA_HTTP_PORT"),
+        contract::config::orca_home().as_deref(),
+    )
+}
+
+#[must_use]
 pub fn local_daemon_reachable() -> bool {
-    use std::net::ToSocketAddrs;
-    use std::time::Duration;
-    let url = local_daemon_url();
-    let host_port = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .unwrap_or(&url);
-    let Some(addr) = host_port
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut it| it.next())
-    else {
-        return false;
-    };
-    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+    DaemonEndpoint::from_process().reachable()
 }
 
 pub async fn exec_local_daemon<T: OrcaToolDef>(
@@ -288,7 +372,7 @@ where
         }
         let out = if let Some(peer) = peer {
             exec_remote::<T>(&peer, args, &ctx).await?
-        } else if T::LOCAL_ONLY || !local_daemon_reachable() {
+        } else if T::LOCAL_ONLY || !DaemonEndpoint::for_ctx(&ctx).reachable() {
             T::run(args, &ctx).await?
         } else {
             exec_local_daemon::<T>(dispatcher, args, &ctx).await?
@@ -398,8 +482,9 @@ pub(crate) fn post_daemon<'a>(
         let client = daemon_client()
             .ok_or_else(|| anyhow::anyhow!("no daemon client installed for {name}"))?;
         let cid = ctx.correlation_id().map(str::to_owned);
+        let daemon = DaemonEndpoint::for_ctx(ctx);
         client
-            .post_tool(name, body.0, cid)
+            .post_tool(&daemon, name, body.0, cid)
             .await
             .map(contract::JsonAny)
     })

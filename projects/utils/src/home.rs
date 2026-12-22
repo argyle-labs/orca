@@ -13,43 +13,59 @@ pub const ENV_ORCA_HOME: &str = "ORCA_HOME";
 /// State dir name under `$HOME`.
 pub const APP_STATE_DIR: &str = ".orca";
 
-/// Resolve orca's state dir. `None` only when no home can be resolved.
-#[must_use]
-pub fn orca_home() -> Option<PathBuf> {
-    if let Some(explicit) = crate::env::var_os(ENV_ORCA_HOME) {
-        let explicit = PathBuf::from(explicit);
-        // An ambient `$ORCA_HOME` from the developer's shell points at the LIVE
-        // state dir and is checked before `$HOME`, so it would defeat every
-        // harness that isolates by setting `$HOME` (#583).
-        if diverts_to_sandbox(&explicit) {
+#[derive(Debug, Clone, Default)]
+pub struct HomeEnv {
+    pub orca_home: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+}
+
+impl HomeEnv {
+    #[must_use]
+    pub fn from_process() -> Self {
+        Self {
+            orca_home: crate::env::var_os(ENV_ORCA_HOME)
+                .filter(|_| !is_cargo_test_binary())
+                .map(PathBuf::from),
+            home: crate::env::var_os("HOME").map(PathBuf::from),
+        }
+    }
+
+    #[must_use]
+    pub fn orca_home(&self) -> Option<PathBuf> {
+        if let Some(explicit) = &self.orca_home {
+            if self.diverts_to_sandbox(explicit) {
+                return Some(test_sandbox_home());
+            }
+            return Some(explicit.clone());
+        }
+        if is_cargo_test_binary() && self.home_state_dir().is_some() {
             return Some(test_sandbox_home());
         }
-        return Some(explicit);
+        self.home_state_dir()
     }
-    // Only divert when there is a real home to protect: a test that clears both
-    // vars is asserting the no-home path and still gets `None`.
-    if is_cargo_test_binary() && home_state_dir().is_some() {
-        return Some(test_sandbox_home());
+
+    #[must_use]
+    pub fn diverts_to_sandbox(&self, requested: &Path) -> bool {
+        is_cargo_test_binary()
+            && !requested.starts_with(std::env::temp_dir())
+            && self.home_state_dir().is_some()
     }
-    home_state_dir()
+
+    #[must_use]
+    pub fn home_state_dir(&self) -> Option<PathBuf> {
+        self.home.as_ref().map(|h| h.join(APP_STATE_DIR))
+    }
 }
 
-/// True when an explicitly-requested path must be redirected to the sandbox:
-/// this is a test binary and the path is not under the system temp dir (where
-/// `tempfile` and the sandbox live).
-#[doc(hidden)]
 #[must_use]
-pub fn diverts_to_sandbox(requested: &Path) -> bool {
-    is_cargo_test_binary()
-        && !requested.starts_with(std::env::temp_dir())
-        && home_state_dir().is_some()
+pub fn orca_home() -> Option<PathBuf> {
+    HomeEnv::from_process().orca_home()
 }
 
-/// `$HOME/.orca` — what a real orca process resolves to with no `$ORCA_HOME`.
 #[doc(hidden)]
 #[must_use]
 pub fn home_state_dir() -> Option<PathBuf> {
-    crate::env::var_os("HOME").map(|h| PathBuf::from(h).join(APP_STATE_DIR))
+    HomeEnv::from_process().home_state_dir()
 }
 
 #[must_use]
@@ -64,22 +80,27 @@ pub fn orca_config_path() -> PathBuf {
     )
 }
 
-/// Cargo sets `CARGO_MANIFEST_DIR` for the processes it runs, and test binaries
-/// live in `target/<profile>/deps/` while `cargo run` executes the profile root.
 #[doc(hidden)]
 #[must_use]
 pub fn is_cargo_test_binary() -> bool {
     if crate::env::var_os("CARGO_MANIFEST_DIR").is_none() {
         return false;
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| {
-            exe.parent()
-                .and_then(|dir| dir.file_name())
-                .map(|name| name == std::ffi::OsStr::new("deps"))
-        })
-        .unwrap_or(false)
+    std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn is_test_binary_path(exe: &Path) -> bool {
+    let mut dirs = exe.ancestors().skip(1).map(Path::file_name);
+    match dirs.next().flatten() {
+        Some(dir) if dir == "deps" => true,
+        Some(dir) if dir == "out" => {
+            let mut rest = dirs.skip(2);
+            rest.next().flatten().is_some_and(|build| build == "build")
+        }
+        _ => false,
+    }
 }
 
 /// One state dir per test process, shared by every resolved path. Keeps the
@@ -99,4 +120,24 @@ pub fn test_sandbox_home() -> PathBuf {
             dir
         })
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_binaries_are_recognized_in_both_cargo_layouts() {
+        assert!(is_test_binary_path(Path::new(
+            "/w/target/debug/deps/orca_utils-0123abcd"
+        )));
+        assert!(is_test_binary_path(Path::new(
+            "/w/target/debug/build/orca-utils/0123abcd/out/orca_utils-0123abcd"
+        )));
+        assert!(!is_test_binary_path(Path::new("/w/target/debug/orca")));
+        assert!(!is_test_binary_path(Path::new(
+            "/w/target/debug/build/orca-utils/out/orca_utils-0123abcd"
+        )));
+        assert!(!is_test_binary_path(Path::new("/usr/local/bin/orca")));
+    }
 }

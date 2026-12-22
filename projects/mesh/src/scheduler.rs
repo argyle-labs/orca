@@ -331,24 +331,11 @@ mod tests {
         });
     }
 
-    // ── tick() behavioral tests ─────────────────────────────────────────────
-    // tick() reads pki_dir() (HOME-derived) and the process DB. Serialize HOME
-    // behind the crate lock and point both at temp dirs on a current-thread rt,
-    // mirroring cert_rotation's harness.
-    fn with_home_db<T>(dir: &std::path::Path, body: impl Future<Output = T>) -> T {
-        let _guard = system::test_env::pin_home(dir);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let db_path = dir.join("orca-test.db");
-        rt.block_on(db::with_db_path(db_path, body))
-    }
+    use crate::fresh_home::with_fresh_home_db as with_home_db;
 
     #[test]
     #[serial_test::serial(env)]
     fn tick_is_noop_without_ca_key() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             // No mesh CA key on disk → the CA gate returns early. An unclaimed
@@ -379,7 +366,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_does_not_offer_when_not_secure() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             let pki = pki_dir();
@@ -412,7 +398,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_never_offers_to_discovered_peer() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();

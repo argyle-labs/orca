@@ -603,25 +603,12 @@ mod tests {
 
     const TEST_CN: &str = "24647a14a251e863cdf8dcee692f2915";
 
-    // `tick()` reads `pki_dir()`, which is derived from the process-global
-    /// Run `body` with HOME repointed at `dir` and restored afterwards. `body` gets
-    /// a live current-thread runtime handle so `tick()` executes while HOME (hence
-    /// `pki_dir()`) points at the temp dir.
-    fn with_home<T>(dir: &std::path::Path, body: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
-        let _guard = system::test_env::pin_home(dir);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        body(&rt)
-    }
+    use crate::fresh_home::with_fresh_home;
 
     #[serial_test::serial(env)]
     #[test]
     fn tick_is_noop_for_non_member_host() {
-        let _env = system::test_env::snapshot();
-        let dir = tempfile::tempdir().unwrap();
-        with_home(dir.path(), |rt| {
+        with_fresh_home(|rt| {
             let pki = pki_dir();
             assert!(!utils::pki::mesh_server_cert_path(&pki).exists());
             rt.block_on(tick()).unwrap();
@@ -633,9 +620,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn tick_leaves_fresh_certs_untouched() {
-        let _env = system::test_env::snapshot();
-        let dir = tempfile::tempdir().unwrap();
-        with_home(dir.path(), |rt| {
+        with_fresh_home(|rt| {
             let pki = pki_dir();
             utils::pki::init_mesh_ca(&pki, TEST_CN).unwrap();
             let before_server =
@@ -655,9 +640,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn tick_reissues_corrupt_leaves_via_local_ca() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        with_home(dir.path(), |rt| {
+        with_fresh_home(|rt| {
             system::host_identity::init(dir.path()).unwrap();
             let pki = pki_dir();
             utils::pki::init_mesh_ca(&pki, TEST_CN).unwrap();
@@ -677,20 +661,11 @@ mod tests {
         });
     }
 
-    // Run `body` with both HOME (→ pki_dir) and an ephemeral DB pointed at temp
-    // locations, on a current-thread runtime. `db::with_db_path` uses a
-    // task-local override that survives on the single-threaded executor.
-    fn with_home_db<T>(dir: &std::path::Path, body: impl Future<Output = T>) -> T {
-        with_home(dir, |rt| {
-            let db_path = dir.join("orca-test.db");
-            rt.block_on(db::with_db_path(db_path, body))
-        })
-    }
+    use crate::fresh_home::with_fresh_home_db as with_home_db;
 
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_mtls_bails_without_any_peers() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -706,7 +681,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_mtls_tries_every_member() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -739,7 +713,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_mtls_excludes_self_and_departed() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -784,7 +757,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_bootstrap_excludes_self() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -815,7 +787,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_falls_back_to_bootstrap_when_mtls_fails() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -851,7 +822,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_mtls_attempts_dial_then_bails_when_unreachable() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -885,7 +855,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_bootstrap_bails_without_pinned_fp_peers() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -902,7 +871,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_dispatches_to_bootstrap_when_client_cert_absent() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -920,7 +888,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_dispatches_to_mtls_when_client_cert_valid() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -939,7 +906,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_bootstrap_attempts_dial_then_bails_when_unreachable() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -973,7 +939,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_drops_previous_ca_when_overlap_expired() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             let pki = pki_dir();
@@ -998,7 +963,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_keeps_previous_ca_while_overlap_active() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             let pki = pki_dir();
@@ -1045,7 +1009,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_raises_renewal_notification_when_refresh_fails() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -1075,7 +1038,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_dismisses_renewal_notification_on_success() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -1252,7 +1214,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn stalled_peer_times_out_instead_of_wedging_refresh() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -1402,19 +1363,17 @@ mod tests {
         })
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn mtls_refused_then_bootstrap_refresh_installs_certs_from_the_signer() {
-        let _env = system::test_env::snapshot();
         let out = mtls_refused_then_bootstrap(None, 0);
         out.refreshed.unwrap();
         assert_ne!(out.client, out.rogue_client);
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn a_refresh_with_a_clock_five_minutes_off_still_refreshes() {
-        let _env = system::test_env::snapshot();
         for offset in [-300, 300] {
             let out = mtls_refused_then_bootstrap(None, offset);
             out.refreshed.unwrap();
@@ -1422,10 +1381,9 @@ mod tests {
         }
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn mtls_refused_then_bootstrap_refresh_for_another_signer_is_refused() {
-        let _env = system::test_env::snapshot();
         let out = mtls_refused_then_bootstrap(Some(&utils::id::new()), 0);
         let err = format!("{:#}", out.refreshed.unwrap_err());
         assert!(err.contains("permission denied (ref "), "got: {err}");
@@ -1450,7 +1408,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_dismisses_stale_notification_when_certs_are_fresh() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -1470,7 +1427,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_leaves_suppressed_notification_suppressed() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -1491,7 +1447,6 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_raises_notification_when_a_leaf_is_unreadable() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();

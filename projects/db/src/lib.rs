@@ -257,7 +257,24 @@ fn classify_key_check_error(e: rusqlite::Error) -> anyhow::Error {
     anyhow::Error::new(e).context("failed to read database after applying key")
 }
 
+#[cfg(any(test, feature = "test-util"))]
+thread_local! {
+    static OPENS_ON_THIS_THREAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-util"))]
+#[must_use]
+pub fn opens_on_this_thread() -> usize {
+    OPENS_ON_THIS_THREAD.with(std::cell::Cell::get)
+}
+
+fn count_open() {
+    #[cfg(any(test, feature = "test-util"))]
+    OPENS_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
+}
+
 pub fn open_encrypted(path: &Path) -> Result<Connection> {
+    count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -391,7 +408,11 @@ where
 ///   3. `ORCA_DB_PATH` env var (CI / scripts).
 ///   4. `~/.orca/orca.db` (encrypted, production).
 pub fn open_default() -> Result<Connection> {
-    if let Some(path) = unencrypted_override(utils::env::var("ORCA_DB_PATH")) {
+    open_default_from(utils::env::var("ORCA_DB_PATH"))
+}
+
+pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
+    if let Some(path) = unencrypted_override(env_db_path) {
         refuse_live_db(&path, live_db_allowed())?;
         return open_unencrypted(&path);
     }
@@ -408,7 +429,11 @@ fn unencrypted_override(env_db_path: Option<String>) -> Option<std::path::PathBu
 pub(crate) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn default_db_path() -> Result<std::path::PathBuf> {
-    if let Some(path) = unencrypted_override(utils::env::var("ORCA_DB_PATH")) {
+    default_db_path_from(utils::env::var("ORCA_DB_PATH"))
+}
+
+pub fn default_db_path_from(env_db_path: Option<String>) -> Result<std::path::PathBuf> {
+    if let Some(path) = unencrypted_override(env_db_path) {
         return Ok(path);
     }
     Ok(contract::config::state_dir()?.join(APP_DB_FILE))
@@ -472,6 +497,7 @@ pub fn ensure_rollback_journal() -> Result<()> {
 }
 
 pub fn open_unencrypted(path: &Path) -> Result<Connection> {
+    count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
