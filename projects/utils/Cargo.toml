@@ -111,9 +111,10 @@ rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sysinfo = { workspace = true }
+nix = { workspace = true, features = ["event"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["thread", "param"] }
+rustix = { workspace = true, features = ["thread", "param", "event"] }
 
 [dev-dependencies]
 static_assertions = { workspace = true }

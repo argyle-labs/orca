@@ -35,7 +35,7 @@ fn run() -> Result<bool, RatchetError> {
         Some(path) => clippy::count_from_json(path, &workspace, &selection)?,
         None => clippy::count(&args.root, &workspace, &selection)?,
     };
-    let baseline = Baseline::read(&args.baseline, std::env::consts::OS)?;
+    let baseline = Baseline::read(&args.baseline, &args.os)?;
     match args.action {
         Subcommand::Update => {
             let (updated, rises) = baseline.updated(&counts, &selection, args.allow_raise);
@@ -55,12 +55,13 @@ fn run() -> Result<bool, RatchetError> {
         Subcommand::Check => {
             let raised = match &args.scope {
                 ScopeRequest::Since(reference) => {
-                    let earlier = scope::baseline_at(&args.root, reference, &args.baseline)?;
+                    let earlier =
+                        scope::baseline_at(&args.root, reference, &args.baseline, &args.os)?;
                     earlier.map_or_else(
                         || {
                             eprintln!(
                                 "lint-ratchet: {reference} has no {} baseline to compare against",
-                                std::env::consts::OS
+                                args.os
                             );
                             Vec::new()
                         },
