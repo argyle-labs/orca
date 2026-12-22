@@ -4379,6 +4379,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "clap",
+ "gethostname",
  "mail-send",
  "orca-db",
  "orca-derive",
@@ -4390,6 +4391,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "smtp-proto",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -4620,6 +4622,7 @@ dependencies = [
  "anyhow",
  "axum",
  "axum-server",
+ "base64 0.23.1",
  "clap",
  "futures-util",
  "http-body-util",

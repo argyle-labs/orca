@@ -3,6 +3,8 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header};
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper_util::rt::TokioIo;
 use tokio_tungstenite::WebSocketStream;
@@ -148,9 +150,20 @@ fn http1_accept_key(parts: &Parts) -> Result<HeaderValue, WebSocketUpgradeReject
         .headers
         .get(header::SEC_WEBSOCKET_KEY)
         .ok_or(WebSocketUpgradeRejection::WebSocketKeyHeaderMissing)?;
+    if !is_valid_websocket_key(key.as_bytes()) {
+        return Err(WebSocketUpgradeRejection::InvalidWebSocketKeyHeader);
+    }
     HeaderValue::try_from(derive_accept_key(key.as_bytes()))
         .map_err(|_| WebSocketUpgradeRejection::InvalidWebSocketKeyHeader)
 }
+
+fn is_valid_websocket_key(key: &[u8]) -> bool {
+    STANDARD
+        .decode(key)
+        .is_ok_and(|nonce| nonce.len() == WEBSOCKET_NONCE_LEN)
+}
+
+const WEBSOCKET_NONCE_LEN: usize = 16;
 
 fn check_http2_connect(parts: &Parts) -> Result<(), WebSocketUpgradeRejection> {
     if parts.method != Method::CONNECT {
@@ -177,4 +190,161 @@ fn header_contains(headers: &HeaderMap, key: &HeaderName, value: &str) -> bool {
         .get(key)
         .and_then(|h| std::str::from_utf8(h.as_bytes()).ok())
         .is_some_and(|h| h.to_ascii_lowercase().contains(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Request;
+
+    const RFC_6455_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+    const RFC_6455_ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+
+    fn http1_parts(edit: impl FnOnce(&mut Parts)) -> Parts {
+        let (mut parts, ()) = Request::builder()
+            .method(Method::GET)
+            .uri("/ws")
+            .header(header::CONNECTION, "keep-alive, Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(header::SEC_WEBSOCKET_KEY, RFC_6455_KEY)
+            .body(())
+            .unwrap()
+            .into_parts();
+        let mut upgradable = Request::new(());
+        parts.extensions.insert(hyper::upgrade::on(&mut upgradable));
+        edit(&mut parts);
+        parts
+    }
+
+    async fn rejection(mut parts: Parts) -> WebSocketUpgradeRejection {
+        WebSocketUpgrade::from_request_parts(&mut parts, &())
+            .await
+            .err()
+            .unwrap()
+    }
+
+    fn status(rejection: WebSocketUpgradeRejection) -> StatusCode {
+        rejection.into_response().status()
+    }
+
+    #[tokio::test]
+    async fn valid_http1_handshake_switches_protocols_with_rfc_accept_key() {
+        let mut parts = http1_parts(|_| {});
+        let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+        let resp = upgrade.on_upgrade(|_| async {});
+        assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(
+            resp.headers()[header::SEC_WEBSOCKET_ACCEPT],
+            RFC_6455_ACCEPT
+        );
+        assert_eq!(resp.headers()[header::UPGRADE], "websocket");
+        assert_eq!(resp.headers()[header::CONNECTION], "upgrade");
+    }
+
+    #[tokio::test]
+    async fn non_get_http1_request_is_405() {
+        let r = rejection(http1_parts(|p| p.method = Method::POST)).await;
+        assert_eq!(r, WebSocketUpgradeRejection::MethodNotGet);
+        assert_eq!(status(r), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn missing_connection_upgrade_is_400() {
+        let r = rejection(http1_parts(|p| {
+            p.headers
+                .insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+        }))
+        .await;
+        assert_eq!(r, WebSocketUpgradeRejection::InvalidConnectionHeader);
+        assert_eq!(status(r), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn non_websocket_upgrade_is_400() {
+        let r = rejection(http1_parts(|p| {
+            p.headers
+                .insert(header::UPGRADE, HeaderValue::from_static("h2c"));
+        }))
+        .await;
+        assert_eq!(r, WebSocketUpgradeRejection::InvalidUpgradeHeader);
+        assert_eq!(status(r), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn wrong_websocket_version_is_400() {
+        let r = rejection(http1_parts(|p| {
+            p.headers
+                .insert(header::SEC_WEBSOCKET_VERSION, HeaderValue::from_static("8"));
+        }))
+        .await;
+        assert_eq!(r, WebSocketUpgradeRejection::InvalidWebSocketVersionHeader);
+        assert_eq!(status(r), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn missing_key_is_400() {
+        let r = rejection(http1_parts(|p| {
+            p.headers.remove(header::SEC_WEBSOCKET_KEY);
+        }))
+        .await;
+        assert_eq!(r, WebSocketUpgradeRejection::WebSocketKeyHeaderMissing);
+        assert_eq!(status(r), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn malformed_keys_are_400() {
+        for bad in [
+            "not base64!",
+            "AAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "dGhlIHNhbXBsZSBub25jZQ",
+        ] {
+            let r = rejection(http1_parts(|p| {
+                p.headers
+                    .insert(header::SEC_WEBSOCKET_KEY, HeaderValue::from_static(bad));
+            }))
+            .await;
+            assert_eq!(
+                r,
+                WebSocketUpgradeRejection::InvalidWebSocketKeyHeader,
+                "{bad}"
+            );
+            assert_eq!(status(r), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn request_without_upgrade_state_is_426() {
+        let r = rejection(http1_parts(|p| {
+            p.extensions.remove::<OnUpgrade>();
+        }))
+        .await;
+        assert_eq!(r, WebSocketUpgradeRejection::ConnectionNotUpgradable);
+        assert_eq!(status(r), StatusCode::UPGRADE_REQUIRED);
+    }
+
+    #[tokio::test]
+    async fn http2_requires_connect_with_websocket_protocol() {
+        let r = rejection(http1_parts(|p| p.version = Version::HTTP_2)).await;
+        assert_eq!(r, WebSocketUpgradeRejection::MethodNotConnect);
+        assert_eq!(status(r), StatusCode::METHOD_NOT_ALLOWED);
+
+        let r = rejection(http1_parts(|p| {
+            p.version = Version::HTTP_2;
+            p.method = Method::CONNECT;
+        }))
+        .await;
+        assert_eq!(r, WebSocketUpgradeRejection::InvalidProtocolPseudoheader);
+        assert_eq!(status(r), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn key_must_decode_to_exactly_sixteen_bytes() {
+        assert!(is_valid_websocket_key(RFC_6455_KEY.as_bytes()));
+        assert!(!is_valid_websocket_key(b"AAAAAAAAAAAAAAAAAAAA"));
+        assert!(!is_valid_websocket_key(b""));
+    }
 }

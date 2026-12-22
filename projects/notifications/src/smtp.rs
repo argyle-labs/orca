@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use db::pool::Db;
 use derive::orca_async;
-use mail_send::SmtpClientBuilder;
 use mail_send::mail_builder::MessageBuilder;
 use mail_send::mail_builder::headers::address::Address;
+use mail_send::{Credentials, SmtpClientBuilder};
 use rustls_platform_verifier::BuilderVerifierExt;
+use smtp_proto::{AUTH_LOGIN, AUTH_PLAIN, AUTH_XOAUTH2};
 
 use crate::{Backend, BackendError, Event, MessageRef, Severity};
 
@@ -75,6 +76,17 @@ impl Backend for SmtpBackend {
             .connect()
             .await
             .map_err(|e| BackendError::Transport(format!("smtp connect: {e}")))?;
+        let mut capabilities = client
+            .capabilities(&local_host(), false)
+            .await
+            .map_err(|e| BackendError::Transport(format!("smtp ehlo: {e}")))?;
+        if let (Some(user), Some(pass)) = (&self.username, &self.password) {
+            capabilities.auth_mechanisms &= ALLOWED_AUTH_MECHANISMS;
+            client
+                .authenticate(Credentials::new(user.clone(), pass.clone()), &capabilities)
+                .await
+                .map_err(|e| BackendError::Transport(format!("smtp auth: {e}")))?;
+        }
         let response = client
             .send(message)
             .await
@@ -105,36 +117,92 @@ fn smtp_client(backend: &SmtpBackend) -> Result<SmtpClientBuilder<String>, Backe
     .with_platform_verifier()
     .map_err(|e| BackendError::Transport(format!("smtp tls roots: {e}")))?
     .with_no_client_auth();
-    let mut builder = SmtpClientBuilder::new_with_tls_connector(
+    Ok(SmtpClientBuilder::new_with_tls_connector(
         backend.host.clone(),
         backend.port,
         tokio_rustls::TlsConnector::from(Arc::new(tls)),
     )
     .implicit_tls(!backend.starttls)
-    .timeout(SMTP_TIMEOUT);
-    if let (Some(user), Some(pass)) = (&backend.username, &backend.password) {
-        builder = builder.credentials((user.clone(), pass.clone()));
-    }
-    Ok(builder)
+    .say_ehlo(false)
+    .timeout(SMTP_TIMEOUT))
 }
+
+fn local_host() -> String {
+    gethostname::gethostname()
+        .into_string()
+        .unwrap_or_else(|_| "[127.0.0.1]".to_owned())
+}
+
+const ALLOWED_AUTH_MECHANISMS: u64 = AUTH_PLAIN | AUTH_LOGIN | AUTH_XOAUTH2;
+
+const LOCAL_PART_SPECIALS: &str = "!#$%&'*+-/=?^_`{|}~";
 
 fn parse_mailbox(raw: &str) -> Result<Address<'static>, String> {
     let raw = raw.trim();
-    let (name, email) = match raw.strip_suffix('>').and_then(|r| r.rsplit_once('<')) {
-        Some((name, email)) => (Some(name.trim().trim_matches('"').trim()), email.trim()),
+    let invalid = || format!("`{}` is not a mailbox", raw.escape_debug());
+    if raw.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let (name, addr) = match raw.strip_suffix('>').and_then(|r| r.rsplit_once('<')) {
+        Some((name, addr)) => {
+            let name = display_name(name.trim()).ok_or_else(invalid)?;
+            (Some(name).filter(|n| !n.is_empty()), addr)
+        }
         None => (None, raw),
     };
-    let valid = email.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-    }) && !email
-        .contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | ',' | '"'));
-    if !valid {
-        return Err(format!("`{raw}` is not a mailbox"));
+    if !is_addr_spec(addr) {
+        return Err(invalid());
     }
-    Ok(name.filter(|n| !n.is_empty()).map_or_else(
-        || Address::from(email.to_owned()),
-        |name| Address::from((name.to_owned(), email.to_owned())),
+    Ok(name.map_or_else(
+        || Address::from(addr.to_owned()),
+        |name| Address::from((name, addr.to_owned())),
     ))
+}
+
+fn display_name(raw: &str) -> Option<String> {
+    match raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+        Some(quoted) => unescape_quoted(quoted),
+        None if raw.contains(['"', '<', '>', '\\']) => None,
+        None => Some(raw.to_owned()),
+    }
+}
+
+fn unescape_quoted(quoted: &str) -> Option<String> {
+    let mut out = String::with_capacity(quoted.len());
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.push(chars.next()?),
+            '"' => return None,
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+fn is_addr_spec(addr: &str) -> bool {
+    addr.rsplit_once('@').is_some_and(|(local, domain)| {
+        local.len() <= 64 && domain.len() <= 255 && is_dot_atom(local) && is_domain(domain)
+    })
+}
+
+fn is_dot_atom(local: &str) -> bool {
+    local.split('.').all(|atom| {
+        !atom.is_empty()
+            && atom
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || LOCAL_PART_SPECIALS.contains(c))
+    })
+}
+
+fn is_domain(domain: &str) -> bool {
+    domain.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
 }
 
 /// True when `sev` clears the `floor` (the min-severity gate).
@@ -350,12 +418,53 @@ mod tests {
     #[test]
     fn parse_mailbox_accepts_bare_and_named_forms() {
         assert!(parse_mailbox("ops@example.test").is_ok());
+        assert!(parse_mailbox("first.last+tag@mail.example.test").is_ok());
         assert!(parse_mailbox("Orca Alerts <ops@example.test>").is_ok());
         assert!(parse_mailbox("\"Orca, Alerts\" <ops@example.test>").is_ok());
-        assert!(parse_mailbox("not-an-address").is_err());
-        assert!(parse_mailbox("a@b@c").is_err());
-        assert!(parse_mailbox("two words@example.test").is_err());
-        assert!(parse_mailbox("<@example.test>").is_err());
+        assert!(parse_mailbox(r#""Orca \"Prod\" Alerts" <ops@example.test>"#).is_ok());
+        assert!(parse_mailbox("<ops@example.test>").is_ok());
+    }
+
+    #[test]
+    fn parse_mailbox_rejects_header_and_command_injection() {
+        assert!(parse_mailbox("a@b\r\nRCPT TO:<x@y>").is_err());
+        assert!(parse_mailbox("Evil\r\nBcc: x@y <a@b>").is_err());
+        assert!(parse_mailbox("a@b\0").is_err());
+        assert!(parse_mailbox("a\t@b").is_err());
+    }
+
+    #[test]
+    fn parse_mailbox_rejects_malformed_addresses() {
+        for bad in [
+            "",
+            "not-an-address",
+            "@example.test",
+            "ops@",
+            "a@b@c",
+            "two words@example.test",
+            ".ops@example.test",
+            "ops.@example.test",
+            "o..ps@example.test",
+            "ops@.example.test",
+            "ops@example.test.",
+            "ops@example..test",
+            "ops@-example.test",
+            "\"ops\"@example.test",
+            "Orca \"Alerts <ops@example.test>",
+            r#""Orca "Alerts" <ops@example.test>"#,
+            "<@example.test>",
+            "opé@example.test",
+            "ops@exämple.test",
+        ] {
+            assert!(parse_mailbox(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn auth_allows_only_plain_login_and_xoauth2() {
+        use smtp_proto::{AUTH_CRAM_MD5, AUTH_DIGEST_MD5};
+        let offered = AUTH_PLAIN | AUTH_LOGIN | AUTH_CRAM_MD5 | AUTH_DIGEST_MD5;
+        assert_eq!(offered & ALLOWED_AUTH_MECHANISMS, AUTH_PLAIN | AUTH_LOGIN);
     }
 
     #[test]
