@@ -2247,8 +2247,10 @@ mod tests {
         assert_eq!(v.detail["token"], utils::scrub::REDACTED);
     }
 
+    #[cfg(feature = "in-process")]
     struct LeakyOwner;
 
+    #[cfg(feature = "in-process")]
     impl AccountProvider for LeakyOwner {
         fn name(&self) -> &'static str {
             "account-leaky"

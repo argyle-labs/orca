@@ -245,16 +245,8 @@ pub fn probe_cache(dir: Option<&Path>) -> CacheHealth {
     }
 }
 
-/// Home directory of the user actually running act_runner on this host.
-///
-/// Not the orca daemon's `$HOME`, which is a different user: on the fleet the
-/// runner is root (`/root`) while orca runs as `orca` (`/var/lib/orca`). Using
-/// orca's home would resolve the default cache path to a directory that was
-/// never supposed to exist and report a healthy runner as broken.
-///
-/// `/proc/<pid>/status` and the user database are both world-readable, so this
-/// works unprivileged even though the cache directory itself may not be.
 #[cfg(target_os = "linux")]
+#[must_use]
 pub fn runner_home() -> Option<PathBuf> {
     let runner = utils::procs::list(&utils::procs::Filter::default())
         .ok()?
@@ -263,7 +255,6 @@ pub fn runner_home() -> Option<PathBuf> {
     utils::user::home_for_uid(runner.uid).ok()
 }
 
-/// No `/proc` to read: report unknown rather than guessing a home.
 #[cfg(not(target_os = "linux"))]
 #[must_use]
 pub const fn runner_home() -> Option<PathBuf> {

@@ -71,7 +71,6 @@ projects/
   plugin-proto/    out-of-process plugin wire protocol (Unix socket, JSON frames)
   plugin-loader/   spawns + supervises subprocess plugins; capability delegation
   plugin-toolkit/  the plugin authoring surface (no core crates)
-  plugin-runtime/  plugin binary entry point: serve(plugin) on tool-registry's INVENTORY_DISPATCHER
   plugin-toolkit-build/  build.rs codegen for typed OpenAPI/GraphQL clients
   replicate/       mesh table replication: LWW export/merge (package orca-replicate, depends on utils only)
   route/           route model and route invocation
@@ -164,9 +163,11 @@ prompt-fragments into the core domain, with the base roster supplied by the exte
 
 ## Process capabilities
 
-Every orca entrypoint (the `orca` daemon/CLI `main` and `plugin_runtime::serve`)
-calls `utils::capabilities::clear_inherited_ambient()` first, before tokio or
-any other thread starts. Ambient capabilities are per-thread and inherited, so
+Every orca entrypoint (the `orca` daemon/CLI `main` and the plugin entry point
+`plugin_toolkit::plugin::Plugin::serve`) calls
+`utils::capabilities::clear_inherited_ambient()` first, before tokio or any
+other thread starts. `Plugin::serve` is the only public way to serve a plugin
+over orca's socket, so no plugin can skip the clear. Ambient capabilities are per-thread and inherited, so
 clearing them once at startup means no thread and no spawned child inherits
 one, whatever the parent was launched with. A helper that needs a capability
 carries it as a file capability. Kernels before 4.3 have no ambient set; there

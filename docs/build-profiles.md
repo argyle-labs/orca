@@ -72,6 +72,58 @@ gate: it compares the exact list of duplicated `crate vX.Y.Z` entries from
 fails; a resolved one fails until `scripts/check-dup-crates.sh update` shrinks
 the list. `update` refuses to add entries.
 
+### Versions held back to keep one `syn`
+
+Every proc-macro in the graph builds on `syn` 2: `windows-implement`,
+`windows-interface`, `zerocopy-derive`, `strum_macros`, `phf_macros`,
+`rust-embed-impl`, `axum-macros` and others have no `syn` 3 release. The
+workspace's own derive crates and `plugin-toolkit-build` use `syn` 2, and
+`Cargo.lock` holds the newest `syn` 2 release of each dependency whose later
+releases moved to `syn` 3: `serde` 1.0.228, `clap` 4.6.3, `futures` 0.3.33,
+`async-trait` 0.1.89, `tokio-macros` 2.7.1, `tracing-attributes` 0.1.31,
+`schemars` 1.2.1, `instability` 0.3.12, `zbus` 5.18 / `zvariant` 5.13, ICU 2.2,
+and `wasm-bindgen` 0.2.127.
+
+Two codegen constraints follow:
+
+- `graphql_client_codegen` stays at 0.16.0. 0.16.1 accepts `syn` 2 or 3 and
+  resolves to 3 whenever `syn` 3 is anywhere in the graph, so the `syn::Visibility`
+  that `plugin-toolkit-build` hands to `set_module_visibility` no longer matches.
+- `progenitor` stays at 0.14 and `typify-impl` at 0.6, their last `syn` 2
+  releases. Both still build on `schemars` 0.8.
+
+A blanket `cargo update` moves these forward again, and
+`scripts/check-dup-crates.sh` then fails.
+
+## Linux clippy from macOS
+
+Code under `#[cfg(target_os = "linux")]` is not compiled by a macOS clippy run,
+so its lints otherwise surface only in CI's build job.
+[`scripts/clippy-linux.sh`](../scripts/clippy-linux.sh) runs
+`cargo-zigbuild clippy --all-features --all-targets` for
+`x86_64-unknown-linux-gnu` (override with `CLIPPY_LINUX_TARGET`) and then the
+lint ratchet with `--os linux`, so it reports exactly what CI's ratchet would:
+new Linux violations, and Linux baseline entries that can come down. It then
+lists every baselined Linux-only warning (Linux baseline entries with no macOS
+counterpart) by file and line.
+
+Both steps run under `rustup run` with the channel from `rust-toolchain.toml`.
+A `RUSTUP_TOOLCHAIN` in the environment (mise exports `stable` when it manages
+Rust) would otherwise replace the pinned clippy with a newer one that reports
+lints CI's toolchain doesn't have.
+
+```
+scripts/clippy-linux.sh                 # whole workspace
+scripts/clippy-linux.sh orca-utils      # named crates only
+```
+
+It needs `cargo-zigbuild`, `zig`, and OpenSSL headers (`brew install openssl`,
+or set `OPENSSL_INCLUDE_DIR`): the bundled SQLCipher compiles against
+`openssl/crypto.h`. Nothing links, so no Linux `libcrypto` is needed. The
+cargo JSON goes to `$TMPDIR/orca-clippy-linux.json` (override with
+`CLIPPY_LINUX_JSON`). Run it before pushing a change that touches Linux-only
+code.
+
 ## The pre-push gate is hermetic
 
 [`.githooks/pre-push`](../.githooks/pre-push) exports

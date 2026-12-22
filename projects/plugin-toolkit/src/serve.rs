@@ -241,17 +241,10 @@ fn surface_reply(surfaces: &[(String, &'static [u8])], id: u64, name: &str) -> F
     }
 }
 
-/// Connect the orca-provided socket and serve until shutdown. A plugin's
-/// `main()` calls this and returns its result.
-pub fn serve(spec: PluginSpec) -> Result<()> {
+pub(crate) fn serve(spec: PluginSpec) -> Result<()> {
+    utils::capabilities::clear_inherited_ambient();
     utils::privileged::ensure_shippable()?;
-    check_shared_endpoint_providers(&spec.name)?;
-    check_tool_coverage(
-        &spec.name,
-        &spec.prefixes,
-        &linked_tool_names(spec.dispatcher)?,
-    )?;
-    (spec.dispatcher.init)()?;
+    prepare(&spec)?;
     // Off-orca introspection: dump the manifest and exit before touching a
     // socket. The CI gate (and local validation) drives this path.
     if utils::env::var_os(DUMP_MANIFEST_ENV).is_some() {
@@ -274,17 +267,20 @@ fn print_line(line: &str) -> Result<()> {
     Ok(())
 }
 
-/// Serve over an already-connected stream. Split from [`serve`] so the loop is
-/// testable over an in-memory `UnixStream` pair.
 pub fn serve_on<S: Read + Write + 'static>(stream: S, spec: PluginSpec) -> Result<()> {
+    utils::capabilities::clear_inherited_ambient();
+    prepare(&spec)?;
+    serve_session(stream, spec, None)
+}
+
+fn prepare(spec: &PluginSpec) -> Result<()> {
     check_shared_endpoint_providers(&spec.name)?;
     check_tool_coverage(
         &spec.name,
         &spec.prefixes,
         &linked_tool_names(spec.dispatcher)?,
     )?;
-    (spec.dispatcher.init)()?;
-    serve_session(stream, spec, None)
+    (spec.dispatcher.init)()
 }
 
 fn check_shared_endpoint_providers(name: &str) -> Result<()> {
@@ -807,6 +803,61 @@ mod tests {
         let err = check_tool_coverage("navidrome", &["navidrome.".into()], &linked).unwrap_err();
         assert_eq!(err.tools, linked);
         check_tool_coverage("navidrome", &["navi.".into()], &linked)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ambient_set_is_empty() -> bool {
+        !rustix::thread::CapabilitySet::all()
+            .iter()
+            .any(|capability| {
+                rustix::thread::capability_is_in_ambient_set(capability).unwrap_or(false)
+            })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn raise_every_permitted_capability_into_ambient() -> Result<()> {
+        use rustix::thread::{
+            CapabilitySets, capabilities, configure_capability_in_ambient_set, set_capabilities,
+        };
+        let sets = capabilities(None)?;
+        set_capabilities(
+            None,
+            CapabilitySets {
+                inheritable: sets.permitted,
+                ..sets
+            },
+        )?;
+        for capability in sets.permitted.iter() {
+            configure_capability_in_ambient_set(capability, true)?;
+        }
+        assert_eq!(ambient_set_is_empty(), sets.permitted.is_empty());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serving_clears_the_inherited_ambient_capability_set() -> Result<()> {
+        let (plugin_end, orca_end) = UnixStream::pair()?;
+        let plugin = thread::spawn(move || -> Result<bool> {
+            raise_every_permitted_capability_into_ambient()?;
+            serve_on(plugin_end, spec())?;
+            Ok(ambient_set_is_empty())
+        });
+        let mut orca = orca_end;
+        drop(read_frame(&mut orca)?.context("peer closed")?);
+        write_frame(
+            &mut orca,
+            &Frame::Welcome {
+                protocol: PROTOCOL_VERSION.into(),
+                capabilities: required_caps(),
+            },
+        )?;
+        write_frame(&mut orca, &Frame::Shutdown)?;
+        let cleared = plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
+        assert!(cleared);
         Ok(())
     }
 

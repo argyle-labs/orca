@@ -27,6 +27,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`architecture.md`](architecture.md) — the three-role binary, three-surface tool model, ports, identity, state ownership.
 - [`single-binary.md`](single-binary.md) — why one binary per host, and the build sequence.
 - [`build-profiles.md`](build-profiles.md) — Cargo profiles (release, rc, dev), which build uses each, and the build-speed gates.
+- [`environment.md`](environment.md) — every environment variable orca reads, how each entry point validates them at startup, and what each child process receives.
 - [`CAPABILITY-REGISTRIES.md`](CAPABILITY-REGISTRIES.md) — canonical repo-wide capability-registry architecture.
 - [`MANAGED-UNIT.md`](MANAGED-UNIT.md) — the universal `contract::unit` capability surface.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.
@@ -51,6 +52,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`install-runbook.md`](install-runbook.md) — operator-facing fresh-host install.
 - [`force-update-runbook.md`](force-update-runbook.md) — recover a host stuck on the wrong version.
 - [`self-update.md`](self-update.md) — how the daemon restarts itself after an in-place update.
+- [`ci-runner-health.md`](ci-runner-health.md) — how the CI-runner check finds the `act_runner` owner's home.
 - [`fleet-wipe-rejoin-runbook.md`](fleet-wipe-rejoin-runbook.md) — one-time re-key onto clean UUIDv7 identities.
 
 ## Design records

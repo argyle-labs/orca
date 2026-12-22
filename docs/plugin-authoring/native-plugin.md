@@ -25,23 +25,22 @@ directly.
 ```toml
 [dependencies]
 plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "main" }
-plugin-runtime = { git = "https://github.com/argyle-labs/orca", branch = "main", package = "orca-plugin-runtime" }
 
 [build-dependencies] # only if you codegen typed clients in build.rs
 plugin-toolkit-build = { git = "https://github.com/argyle-labs/orca", branch = "main" }
 ```
 
 **Sole-consumer rule:** a plugin depends on its own domain/generated client +
-`plugin-toolkit` + `orca-plugin-runtime` (whose `serve` runs the plugin on its registered
+`plugin-toolkit` (whose `Plugin::serve` runs the plugin on its registered
 tools), and nothing else. Anything a *second* plugin would also want
 belongs in core, reached over a capability seam. A plugin never names `tokio`,
 `reqwest`, `futures`, or `chrono` — see [Toolkit capabilities](toolkit-capabilities.md).
 
 ## The serve loop (`main.rs`)
 
-`fn main()` hands a short chain on the typed `Plugin` builder to
-`plugin_runtime::serve` — which connects `$ORCA_PLUGIN_SOCKET`, does the `Hello`/`Welcome`
-check, and serves `Invoke → dispatch → Result` until `Shutdown`. Don't
+`fn main()` is a short chain on the typed `Plugin` builder ending in
+`.serve()` — which clears inherited ambient capabilities, connects
+`$ORCA_PLUGIN_SOCKET`, does the `Hello`/`Welcome` check, and serves `Invoke → dispatch → Result` until `Shutdown`. Don't
 hand-write the loop. Builder:
 [`../../projects/plugin-toolkit/src/plugin.rs`](../../projects/plugin-toolkit/src/plugin.rs).
 
@@ -55,11 +54,10 @@ use plugin_toolkit::plugin::Plugin;
 use docker as _;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
-    plugin_runtime::serve(
-        Plugin::named("docker")
-            .version(env!("CARGO_PKG_VERSION"))
-            .tools(["docker."])
-    )
+    Plugin::named("docker")
+        .version(env!("CARGO_PKG_VERSION"))
+        .tools(["docker."])
+        .serve()
 }
 ```
 
@@ -67,22 +65,19 @@ A plugin that also registers a backend adds the typed facet alongside its tools 
 e.g. `.service(..)`, `.secrets(..)`, `.unit(..)`, `.container_runtime(..)`:
 
 ```rust
-plugin_runtime::serve(
-    Plugin::named("docker")
-        .version(env!("CARGO_PKG_VERSION"))
-        .tools(["docker."])
-        .schema_json(docker::registration::schema_json())
-        .container_runtime(docker::runtime_adapter::DockerAdapter::new())
-        .unit(docker::registration::unit_provider())
-)
+Plugin::named("docker")
+    .version(env!("CARGO_PKG_VERSION"))
+    .tools(["docker."])
+    .schema_json(docker::registration::schema_json())
+    .container_runtime(docker::runtime_adapter::DockerAdapter::new())
+    .unit(docker::registration::unit_provider())
+    .serve()
 ```
 
 Typed backends each have a facet method — `.service(..)`, `.storage(..)`,
 `.replication(..)`, etc. (see [Backend plugins](backends.md)). Backup-kind /
 backup-target backends have no facet yet and use the generic
-`.backend(def, dispatcher)` escape hatch. `plugin_runtime::serve` calls
-`plugin_toolkit::serve::serve(PluginSpec { .. })` with `version` from
-`CARGO_PKG_VERSION`.
+`.backend(def, dispatcher)` escape hatch.
 
 Worked examples: `argyle-labs/jellyfin` (pure tool, force-link),
 `argyle-labs/nut` (backend facets), `argyle-labs/docker` (tools + unit provider).

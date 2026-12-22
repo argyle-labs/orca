@@ -230,7 +230,7 @@ pub(crate) fn codegen_one(
     let tokens = progenitor::Generator::default()
         .generate_tokens(&spec)
         .with_context(|| format!("progenitor codegen for {flavor}"))?;
-    let mut ast = syn2::parse2(tokens).context("parse generated tokens")?;
+    let mut ast = syn::parse2(tokens).context("parse generated tokens")?;
     for (st, old, new) in dedupe_struct_fields(&mut ast) {
         crate::cargo_out::warning(format_args!(
             "{plugin_tag}::{flavor}: renamed duplicate field {st}.{old} -> {new} (wire key preserved)"
@@ -286,14 +286,14 @@ pub(crate) fn codegen_one(
 /// thin (proxmox carries neither, having no such formats). Returns the count of
 /// types rewritten. Recurse-first so nested generics are resolved before an
 /// outer type is replaced wholesale.
-fn rewrite_time_types(file: &mut syn2::File) -> usize {
+fn rewrite_time_types(file: &mut syn::File) -> usize {
     struct Rewriter {
         count: usize,
     }
-    impl syn2::visit_mut::VisitMut for Rewriter {
-        fn visit_type_mut(&mut self, ty: &mut syn2::Type) {
-            syn2::visit_mut::visit_type_mut(self, ty);
-            if let syn2::Type::Path(p) = ty
+    impl syn::visit_mut::VisitMut for Rewriter {
+        fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+            syn::visit_mut::visit_type_mut(self, ty);
+            if let syn::Type::Path(p) = ty
                 && p.qself.is_none()
             {
                 let head = p.path.segments.first().map(|s| s.ident.to_string());
@@ -303,19 +303,19 @@ fn rewrite_time_types(file: &mut syn2::File) -> usize {
                         && last.as_deref().is_some_and(|l| leaves.contains(&l))
                 };
                 if is("chrono", &["DateTime"]) {
-                    *ty = syn2::parse_quote!(::plugin_toolkit::time::Timestamp);
+                    *ty = syn::parse_quote!(::plugin_toolkit::time::Timestamp);
                     self.count += 1;
                 } else if is("chrono", &["NaiveDate", "NaiveDateTime", "NaiveTime"])
                     || is("uuid", &["Uuid"])
                 {
-                    *ty = syn2::parse_quote!(String);
+                    *ty = syn::parse_quote!(String);
                     self.count += 1;
                 }
             }
         }
     }
     let mut r = Rewriter { count: 0 };
-    syn2::visit_mut::VisitMut::visit_file_mut(&mut r, file);
+    syn::visit_mut::VisitMut::visit_file_mut(&mut r, file);
     r.count
 }
 
@@ -324,22 +324,19 @@ fn rewrite_time_types(file: &mut syn2::File) -> usize {
 /// module tree. Returns the number of fields touched. Mirrors
 /// [`anchor_serde_derives`]. A field that already carries `deserialize_with` is
 /// left alone, so this is idempotent and never fights a hand-authored override.
-fn anchor_lenient_bools(items: &mut [syn2::Item]) -> usize {
+fn anchor_lenient_bools(items: &mut [syn::Item]) -> usize {
     anchor_lenient(items, lenient_bool_fn)
 }
 
-fn anchor_lenient(
-    items: &mut [syn2::Item],
-    pick: fn(&syn2::Type) -> Option<&'static str>,
-) -> usize {
+fn anchor_lenient(items: &mut [syn::Item], pick: fn(&syn::Type) -> Option<&'static str>) -> usize {
     let mut count = 0;
     visit_items(items, &mut |item| {
-        let syn2::Item::Struct(s) = item else { return };
+        let syn::Item::Struct(s) = item else { return };
         for field in &mut s.fields {
             if let Some(with) = pick(&field.ty)
                 && !has_deserialize_with(&field.attrs)
             {
-                let attr: syn2::Attribute = syn2::parse_quote!(
+                let attr: syn::Attribute = syn::parse_quote!(
                     #[serde(deserialize_with = #with)]
                 );
                 field.attrs.push(attr);
@@ -350,9 +347,9 @@ fn anchor_lenient(
     count
 }
 
-fn visit_items(items: &mut [syn2::Item], visit: &mut impl FnMut(&mut syn2::Item)) {
+fn visit_items(items: &mut [syn::Item], visit: &mut impl FnMut(&mut syn::Item)) {
     for item in items.iter_mut() {
-        if let syn2::Item::Mod(m) = item {
+        if let syn::Item::Mod(m) = item {
             if let Some((_, inner)) = m.content.as_mut() {
                 visit_items(inner, visit);
             }
@@ -364,7 +361,7 @@ fn visit_items(items: &mut [syn2::Item], visit: &mut impl FnMut(&mut syn2::Item)
 
 /// The lenient-deserializer path for a field type, or `None` if it isn't a
 /// bare `bool` or `Option<bool>`.
-fn lenient_bool_fn(ty: &syn2::Type) -> Option<&'static str> {
+fn lenient_bool_fn(ty: &syn::Type) -> Option<&'static str> {
     if is_ident(ty, "bool") {
         return Some("::plugin_toolkit::serde_ext::bool_lenient");
     }
@@ -380,13 +377,13 @@ fn lenient_bool_fn(ty: &syn2::Type) -> Option<&'static str> {
 /// `f64` / `Option<f64>` struct field, recursing into the generated module tree.
 /// Returns the number of fields touched. Mirrors [`anchor_lenient_bools`]; a
 /// field that already carries `deserialize_with` is left alone (idempotent).
-fn anchor_lenient_numbers(items: &mut [syn2::Item]) -> usize {
+fn anchor_lenient_numbers(items: &mut [syn::Item]) -> usize {
     anchor_lenient(items, lenient_number_fn)
 }
 
 /// The lenient-deserializer path for a field type, or `None` if it isn't a
 /// bare `f64` or `Option<f64>`.
-fn lenient_number_fn(ty: &syn2::Type) -> Option<&'static str> {
+fn lenient_number_fn(ty: &syn::Type) -> Option<&'static str> {
     if is_ident(ty, "f64") {
         return Some("::plugin_toolkit::serde_ext::f64_lenient");
     }
@@ -399,25 +396,25 @@ fn lenient_number_fn(ty: &syn2::Type) -> Option<&'static str> {
 }
 
 /// True if `ty` is a path ending in the single segment `ident` (e.g. `bool`).
-fn is_ident(ty: &syn2::Type, ident: &str) -> bool {
-    matches!(ty, syn2::Type::Path(p)
+fn is_ident(ty: &syn::Type, ident: &str) -> bool {
+    matches!(ty, syn::Type::Path(p)
         if p.qself.is_none()
             && p.path.segments.last().is_some_and(|s| s.ident == ident
-                && matches!(s.arguments, syn2::PathArguments::None)))
+                && matches!(s.arguments, syn::PathArguments::None)))
 }
 
 /// If `ty` is `Option<T>` (however the path is spelled), return `T`.
-fn option_inner(ty: &syn2::Type) -> Option<&syn2::Type> {
-    let syn2::Type::Path(p) = ty else { return None };
+fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Path(p) = ty else { return None };
     let seg = p.path.segments.last()?;
     if seg.ident != "Option" {
         return None;
     }
-    let syn2::PathArguments::AngleBracketed(args) = &seg.arguments else {
+    let syn::PathArguments::AngleBracketed(args) = &seg.arguments else {
         return None;
     };
     args.args.iter().find_map(|a| {
-        if let syn2::GenericArgument::Type(t) = a {
+        if let syn::GenericArgument::Type(t) = a {
             Some(t)
         } else {
             None
@@ -426,7 +423,7 @@ fn option_inner(ty: &syn2::Type) -> Option<&syn2::Type> {
 }
 
 /// True if the field already sets a serde `deserialize_with`.
-fn has_deserialize_with(attrs: &[syn2::Attribute]) -> bool {
+fn has_deserialize_with(attrs: &[syn::Attribute]) -> bool {
     use quote::ToTokens;
     attrs.iter().any(|a| {
         a.path().is_ident("serde") && a.to_token_stream().to_string().contains("deserialize_with")
@@ -478,17 +475,17 @@ fn inject_exec_unwrapper(
 /// Add `#[serde(crate = "::plugin_toolkit::serde")]` to every struct/enum that
 /// derives a serde trait and doesn't already set the crate, recursing into the
 /// generated module tree.
-fn anchor_serde_derives(items: &mut [syn2::Item]) {
+fn anchor_serde_derives(items: &mut [syn::Item]) {
     visit_items(items, &mut |item| {
-        if let syn2::Item::Struct(s) = item {
+        if let syn::Item::Struct(s) = item {
             anchor_attrs(&mut s.attrs);
-        } else if let syn2::Item::Enum(e) = item {
+        } else if let syn::Item::Enum(e) = item {
             anchor_attrs(&mut e.attrs);
         }
     });
 }
 
-fn anchor_attrs(attrs: &mut Vec<syn2::Attribute>) {
+fn anchor_attrs(attrs: &mut Vec<syn::Attribute>) {
     use quote::ToTokens;
     let derives_serde = attrs
         .iter()
@@ -497,7 +494,7 @@ fn anchor_attrs(attrs: &mut Vec<syn2::Attribute>) {
         .iter()
         .any(|a| a.path().is_ident("serde") && a.to_token_stream().to_string().contains("crate"));
     if derives_serde && !already_anchored {
-        attrs.push(syn2::parse_quote!(#[serde(crate = "::plugin_toolkit::serde")]));
+        attrs.push(syn::parse_quote!(#[serde(crate = "::plugin_toolkit::serde")]));
     }
 }
 
@@ -536,22 +533,22 @@ fn redirect_crate(s: &str, krate: &str) -> String {
     s.replace(&sentinel, &target)
 }
 
-fn dedupe_struct_fields(file: &mut syn2::File) -> Vec<(String, String, String)> {
+fn dedupe_struct_fields(file: &mut syn::File) -> Vec<(String, String, String)> {
     let mut renames = Vec::new();
     dedupe_items(&mut file.items, &mut renames);
     renames
 }
 
-fn dedupe_items(items: &mut [syn2::Item], renames: &mut Vec<(String, String, String)>) {
+fn dedupe_items(items: &mut [syn::Item], renames: &mut Vec<(String, String, String)>) {
     visit_items(items, &mut |item| {
-        if let syn2::Item::Struct(s) = item {
+        if let syn::Item::Struct(s) = item {
             dedupe_struct(s, renames);
         }
     });
 }
 
-fn dedupe_struct(s: &mut syn2::ItemStruct, renames: &mut Vec<(String, String, String)>) {
-    let syn2::Fields::Named(named) = &mut s.fields else {
+fn dedupe_struct(s: &mut syn::ItemStruct, renames: &mut Vec<(String, String, String)>) {
+    let syn::Fields::Named(named) = &mut s.fields else {
         return;
     };
     let struct_name = s.ident.to_string();
@@ -571,21 +568,21 @@ fn dedupe_struct(s: &mut syn2::ItemStruct, renames: &mut Vec<(String, String, St
             field.attrs.push(make_serde_rename(&base));
         }
         let new_name = format!("{base}_{count}");
-        field.ident = Some(syn2::Ident::new(&new_name, ident.span()));
+        field.ident = Some(syn::Ident::new(&new_name, ident.span()));
         renames.push((struct_name.clone(), base, new_name));
     }
 }
 
-fn field_has_serde_rename(attrs: &[syn2::Attribute]) -> bool {
+fn field_has_serde_rename(attrs: &[syn::Attribute]) -> bool {
     use quote::ToTokens;
     attrs
         .iter()
         .any(|a| a.path().is_ident("serde") && a.to_token_stream().to_string().contains("rename"))
 }
 
-fn make_serde_rename(wire: &str) -> syn2::Attribute {
-    let lit = syn2::LitStr::new(wire, proc_macro2::Span::call_site());
-    syn2::parse_quote!(#[serde(rename = #lit)])
+fn make_serde_rename(wire: &str) -> syn::Attribute {
+    let lit = syn::LitStr::new(wire, proc_macro2::Span::call_site());
+    syn::parse_quote!(#[serde(rename = #lit)])
 }
 
 #[cfg(test)]
@@ -596,7 +593,7 @@ mod tests {
     fn rewrite_time_types_maps_chrono_and_uuid() {
         // Covers bare, `Option<…>`, `Vec<…>`, and naive-date positions so the
         // recurse-first walk is exercised on nested generics.
-        let mut file: syn2::File = syn2::parse_quote! {
+        let mut file: syn::File = syn::parse_quote! {
             struct S {
                 a: chrono::DateTime<chrono::Utc>,
                 b: Option<chrono::DateTime<chrono::Utc>>,
@@ -692,24 +689,24 @@ mod tests {
 
     #[test]
     fn is_ident_matches_only_bare_last_segment() {
-        assert!(is_ident(&syn2::parse_quote!(bool), "bool"));
-        assert!(is_ident(&syn2::parse_quote!(std::primitive::bool), "bool"));
-        assert!(!is_ident(&syn2::parse_quote!(bool), "f64"));
+        assert!(is_ident(&syn::parse_quote!(bool), "bool"));
+        assert!(is_ident(&syn::parse_quote!(std::primitive::bool), "bool"));
+        assert!(!is_ident(&syn::parse_quote!(bool), "f64"));
         // Type arguments disqualify it (must be `PathArguments::None`).
-        assert!(!is_ident(&syn2::parse_quote!(Option<bool>), "Option"));
+        assert!(!is_ident(&syn::parse_quote!(Option<bool>), "Option"));
         // A qself path is not a bare ident.
-        assert!(!is_ident(&syn2::parse_quote!(<T as Trait>::bool), "bool"));
+        assert!(!is_ident(&syn::parse_quote!(<T as Trait>::bool), "bool"));
     }
 
     #[test]
     fn option_inner_extracts_generic_and_rejects_non_option() {
-        let ty: syn2::Type = syn2::parse_quote!(Option<bool>);
+        let ty: syn::Type = syn::parse_quote!(Option<bool>);
         assert!(is_ident(option_inner(&ty).expect("has inner"), "bool"));
-        let ty: syn2::Type = syn2::parse_quote!(std::option::Option<f64>);
+        let ty: syn::Type = syn::parse_quote!(std::option::Option<f64>);
         assert!(is_ident(option_inner(&ty).expect("inner"), "f64"));
-        assert!(option_inner(&syn2::parse_quote!(bool)).is_none());
+        assert!(option_inner(&syn::parse_quote!(bool)).is_none());
         // `Option` without angle-bracketed args yields nothing.
-        assert!(option_inner(&syn2::parse_quote!(Option)).is_none());
+        assert!(option_inner(&syn::parse_quote!(Option)).is_none());
     }
 
     // --- lenient_bool_fn / lenient_number_fn ------------------------------
@@ -717,45 +714,45 @@ mod tests {
     #[test]
     fn lenient_bool_fn_maps_bool_shapes() {
         assert_eq!(
-            lenient_bool_fn(&syn2::parse_quote!(bool)),
+            lenient_bool_fn(&syn::parse_quote!(bool)),
             Some("::plugin_toolkit::serde_ext::bool_lenient")
         );
         assert_eq!(
-            lenient_bool_fn(&syn2::parse_quote!(Option<bool>)),
+            lenient_bool_fn(&syn::parse_quote!(Option<bool>)),
             Some("::plugin_toolkit::serde_ext::opt_bool_lenient")
         );
-        assert_eq!(lenient_bool_fn(&syn2::parse_quote!(String)), None);
-        assert_eq!(lenient_bool_fn(&syn2::parse_quote!(Option<String>)), None);
+        assert_eq!(lenient_bool_fn(&syn::parse_quote!(String)), None);
+        assert_eq!(lenient_bool_fn(&syn::parse_quote!(Option<String>)), None);
     }
 
     #[test]
     fn lenient_number_fn_maps_f64_shapes() {
         assert_eq!(
-            lenient_number_fn(&syn2::parse_quote!(f64)),
+            lenient_number_fn(&syn::parse_quote!(f64)),
             Some("::plugin_toolkit::serde_ext::f64_lenient")
         );
         assert_eq!(
-            lenient_number_fn(&syn2::parse_quote!(Option<f64>)),
+            lenient_number_fn(&syn::parse_quote!(Option<f64>)),
             Some("::plugin_toolkit::serde_ext::opt_f64_lenient")
         );
-        assert_eq!(lenient_number_fn(&syn2::parse_quote!(f32)), None);
-        assert_eq!(lenient_number_fn(&syn2::parse_quote!(i64)), None);
+        assert_eq!(lenient_number_fn(&syn::parse_quote!(f32)), None);
+        assert_eq!(lenient_number_fn(&syn::parse_quote!(i64)), None);
     }
 
     // --- has_deserialize_with / field_has_serde_rename --------------------
 
     #[test]
     fn has_deserialize_with_detects_only_serde_attr() {
-        let field: syn2::Field = syn2::parse_quote! {
+        let field: syn::Field = syn::parse_quote! {
             #[serde(deserialize_with = "x")] a: bool
         };
         assert!(has_deserialize_with(&field.attrs));
-        let field: syn2::Field = syn2::parse_quote! {
+        let field: syn::Field = syn::parse_quote! {
             #[serde(default)] a: bool
         };
         assert!(!has_deserialize_with(&field.attrs));
         // A non-serde attr that mentions the word is not counted.
-        let field: syn2::Field = syn2::parse_quote! {
+        let field: syn::Field = syn::parse_quote! {
             #[doc = "deserialize_with"] a: bool
         };
         assert!(!has_deserialize_with(&field.attrs));
@@ -763,11 +760,11 @@ mod tests {
 
     #[test]
     fn field_has_serde_rename_detects_rename() {
-        let field: syn2::Field = syn2::parse_quote! {
+        let field: syn::Field = syn::parse_quote! {
             #[serde(rename = "Guid")] a: String
         };
         assert!(field_has_serde_rename(&field.attrs));
-        let field: syn2::Field = syn2::parse_quote! {
+        let field: syn::Field = syn::parse_quote! {
             #[serde(default)] a: String
         };
         assert!(!field_has_serde_rename(&field.attrs));
@@ -787,7 +784,7 @@ mod tests {
 
     #[test]
     fn anchor_lenient_bools_touches_bool_fields_and_recurses() {
-        let mut file: syn2::File = syn2::parse_quote! {
+        let mut file: syn::File = syn::parse_quote! {
             struct Top {
                 a: bool,
                 b: Option<bool>,
@@ -810,7 +807,7 @@ mod tests {
 
     #[test]
     fn anchor_lenient_bools_is_idempotent() {
-        let mut file: syn2::File = syn2::parse_quote! {
+        let mut file: syn::File = syn::parse_quote! {
             struct S { a: bool }
         };
         assert_eq!(anchor_lenient_bools(&mut file.items), 1);
@@ -820,7 +817,7 @@ mod tests {
 
     #[test]
     fn anchor_lenient_numbers_touches_f64_fields_and_recurses() {
-        let mut file: syn2::File = syn2::parse_quote! {
+        let mut file: syn::File = syn::parse_quote! {
             struct Top {
                 a: f64,
                 b: Option<f64>,
@@ -841,7 +838,7 @@ mod tests {
 
     #[test]
     fn anchor_serde_derives_adds_crate_only_when_missing() {
-        let mut file: syn2::File = syn2::parse_quote! {
+        let mut file: syn::File = syn::parse_quote! {
             #[derive(serde::Serialize)]
             struct A { x: i32 }
 
@@ -879,7 +876,7 @@ mod tests {
 
     #[test]
     fn dedupe_struct_fields_renames_collisions_and_pins_wire_key() {
-        let mut file: syn2::File = syn2::parse_quote! {
+        let mut file: syn::File = syn::parse_quote! {
             struct S {
                 guid: String,
                 guid: String,
@@ -903,7 +900,7 @@ mod tests {
 
     #[test]
     fn dedupe_struct_fields_preserves_existing_rename() {
-        let mut file: syn2::File = syn2::parse_quote! {
+        let mut file: syn::File = syn::parse_quote! {
             struct S {
                 guid: String,
                 #[serde(rename = "Guid")] guid: String,
@@ -920,7 +917,7 @@ mod tests {
 
     #[test]
     fn dedupe_struct_fields_ignores_unit_and_tuple_structs() {
-        let mut file: syn2::File = syn2::parse_quote! {
+        let mut file: syn::File = syn::parse_quote! {
             struct Unit;
             struct Tuple(String, String);
         };
@@ -929,7 +926,7 @@ mod tests {
 
     #[test]
     fn dedupe_struct_fields_leaves_unique_fields_alone() {
-        let mut file: syn2::File = syn2::parse_quote! {
+        let mut file: syn::File = syn::parse_quote! {
             struct S { a: String, b: String }
         };
         assert!(dedupe_struct_fields(&mut file).is_empty());

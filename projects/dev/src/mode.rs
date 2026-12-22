@@ -287,21 +287,44 @@ fn path_with_cargo(env: &DevEnv, cargo_bin: &Path) -> Result<OsString> {
 }
 
 fn wait_for_park(env: &DevEnv, daemon_pid: u32) -> Result<()> {
-    for _ in 0..50 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if let Ok(Some(s)) = env.read_state() {
-            if s.daemon_pid == daemon_pid && s.mode == utils::state::DaemonMode::Parked {
-                return Ok(());
-            }
-            if s.daemon_pid != daemon_pid {
-                return Ok(());
-            }
+    let deadline = std::time::Instant::now() + PARK_WAIT;
+    let (wake, wakeups) = std::sync::mpsc::channel::<()>();
+    let state_dir = env
+        .state_file
+        .parent()
+        .context("state file has no parent dir")?;
+    let on_change = wake.clone();
+    let mut watcher = notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
+        on_change.send(()).ok();
+    })?;
+    notify::Watcher::watch(&mut watcher, state_dir, notify::RecursiveMode::NonRecursive)?;
+    std::thread::spawn(move || {
+        if utils::procs::wait_exit(daemon_pid, PARK_WAIT).unwrap_or(false) {
+            wake.send(()).ok();
         }
-        if !pid_alive(daemon_pid) {
+    });
+    loop {
+        if parked_or_gone(env, daemon_pid) {
             return Ok(());
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if wakeups.recv_timeout(left).is_err() {
+            break;
         }
     }
     anyhow::bail!("daemon did not park within 5 s")
+}
+
+const PARK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_millis(2500);
+
+fn parked_or_gone(env: &DevEnv, daemon_pid: u32) -> bool {
+    if let Ok(Some(s)) = env.read_state()
+        && (s.daemon_pid != daemon_pid || s.mode == utils::state::DaemonMode::Parked)
+    {
+        return true;
+    }
+    !pid_alive(daemon_pid)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -688,55 +711,43 @@ fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayRes
     })
 }
 
-/// SIGTERM then (after a ~2.5s grace) SIGKILL a whole process group by pgid.
-/// `kill -<sig> -<pgid>` targets every process in the group, so this reaps the
-/// supervisor and every descendant it spawned — including a dev daemon still in
-/// its initial build/boot window. Best-effort: a dead/empty group just no-ops.
 fn terminate_group(pgid: u32) {
     if pgid == 0 {
         return;
     }
-    drop(
-        utils::command::new("kill")
-            .args(["-TERM", &format!("-{pgid}")])
-            .status(),
-    );
-    for _ in 0..25 {
-        // ESRCH once the group is empty → nothing left to signal.
-        let alive = utils::command::new("kill")
-            .args(["-0", &format!("-{pgid}")])
-            .status()
-            .is_ok_and(|s| s.success());
-        if !alive {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    let members = utils::procs::group_members(pgid).unwrap_or_default();
+    signal_group(pgid, "-TERM");
+    let deadline = std::time::Instant::now() + TERMINATE_GRACE;
+    let all_exited = members.iter().all(|&pid| {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        utils::procs::wait_exit(pid, left).unwrap_or(false)
+    });
+    if !all_exited {
+        signal_group(pgid, "-KILL");
     }
+}
+
+fn signal_group(pgid: u32, signal: &str) {
     drop(
         utils::command::new("kill")
-            .args(["-KILL", &format!("-{pgid}")])
+            .args([signal, &format!("-{pgid}")])
             .status(),
     );
 }
 
-/// SIGTERM a pid, then SIGKILL after a ~2.5s grace if it's still alive.
 fn terminate(pid: u32) {
     drop(
         utils::command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .status(),
     );
-    for _ in 0..25 {
-        if !pid_alive(pid) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    if !utils::procs::wait_exit(pid, TERMINATE_GRACE).unwrap_or(false) {
+        drop(
+            utils::command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status(),
+        );
     }
-    drop(
-        utils::command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status(),
-    );
 }
 
 #[derive(Debug)]

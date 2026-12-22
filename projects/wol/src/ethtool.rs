@@ -241,7 +241,12 @@ mod linux {
         socket_with, sockopt,
     };
 
-    use super::*;
+    use anyhow::{Context, Result};
+
+    use super::{
+        WolModes, family_id, family_request, split_reply, wol_get_request, wol_modes,
+        wol_set_magic_only_request,
+    };
 
     struct Socket {
         fd: OwnedFd,

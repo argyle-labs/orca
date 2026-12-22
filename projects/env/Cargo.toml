@@ -1,17 +1,15 @@
 [package]
-name = "orca-plugin-runtime"
+name = "orca-env"
 version.workspace = true
 publish = ["gitea"]
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "plugin_runtime"
+name = "environment"
 path = "src/lib.rs"
 
 [dependencies]
-plugin-toolkit = { workspace = true, features = ["tools", "endpoints"] }
-tool-registry = { workspace = true }
 utils = { workspace = true }
 
 [lints]

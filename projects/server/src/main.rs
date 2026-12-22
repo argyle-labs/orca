@@ -5,13 +5,14 @@ use std::io::Write as _;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-use contract::config::Config;
+use contract::config::{Config, DevMode};
 use dev::dev_serve as dev_serve_cmd;
 use dev::mode as dev_mode;
 use orca::mcp;
 use orca::serve;
 use orca::serve::openapi::orca_spec_json;
 use system_lifecycle::hook::{self as hook_cmd, HookAction};
+use utils::dev_mode::DevSignals;
 
 #[derive(Parser)]
 #[command(
@@ -493,7 +494,11 @@ async fn run_registered_op(rest: Vec<String>) -> Result<()> {
 async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
-    dispatch::install_dev_mode(db::startup::dev_mode());
+    let env = environment::OrcaEnv::load(environment::EntryPoint::Cli)
+        .map_err(|report| anyhow::anyhow!("{report}"))?;
+    let dev_mode = DevMode::resolve(&DevSignals::observe(env.dev));
+    db::startup::install_dev_mode(dev_mode);
+    dispatch::install_dev_mode(dev_mode);
     utils::privileged::ensure_shippable()?;
     let tee = log_tee_path();
     plugin_toolkit::logging::init(&plugin_toolkit::logging::LogInit {

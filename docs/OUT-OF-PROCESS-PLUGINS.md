@@ -173,11 +173,10 @@ use plugin_toolkit::plugin::Plugin;
 use jellyfin as _; // force-link so #[orca_tool] registrations aren't dead-stripped
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
-    plugin_runtime::serve(
-        Plugin::named("jellyfin")
-            .version(env!("CARGO_PKG_VERSION"))
-            .tools(["jellyfin."])
-    )
+    Plugin::named("jellyfin")
+        .version(env!("CARGO_PKG_VERSION"))
+        .tools(["jellyfin."])
+        .serve()
     // service/storage/replication backends add .service(..)/.storage(..)/.replication(..) facets.
 }
 ```
@@ -185,8 +184,8 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
 The builder facets and the required force-link `use <crate> as _;` are documented
 in [`plugin-authoring/native-plugin.md`](plugin-authoring/native-plugin.md).
 
-Under the hood `plugin_runtime::serve` calls `plugin_toolkit::serve::serve(PluginSpec { .. })`,
-which owns: socket connect, handshake, decode `Invoke` frames, call the generated
+`Plugin::serve` first clears inherited ambient capabilities, then runs the
+toolkit's serve loop over the linked `#[orca_tool]` inventory. The loop owns: socket connect, handshake, decode `Invoke` frames, call the generated
 dispatch fn, encode `Result`. The HTTP client seam (`plugin_toolkit::client`) and
 the DB/secret accessors emit `cap` frames and await the reply, so the plugin
 links **none** of reqwest/rustls/hyper. The plugin drives its tool futures on the

@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DevMode {
     On,
@@ -15,16 +13,14 @@ impl DevMode {
 
     #[must_use]
     pub fn resolve(signals: &DevSignals) -> Self {
-        let on = crate::env_flag::is_truthy(signals.orca_dev.as_deref())
-            || signals.version.contains("-dev")
-            || signals.dev_session_active;
+        let on = signals.orca_dev || signals.version.contains("-dev") || signals.dev_session_active;
         if on { Self::On } else { Self::Off }
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct DevSignals {
-    pub orca_dev: Option<OsString>,
+    pub orca_dev: bool,
     pub version: String,
     pub dev_session_active: bool,
 }
@@ -32,9 +28,9 @@ pub struct DevSignals {
 #[cfg(feature = "state")]
 impl DevSignals {
     #[must_use]
-    pub fn from_process() -> Self {
+    pub fn observe(orca_dev: bool) -> Self {
         Self {
-            orca_dev: crate::env::var_os("ORCA_DEV"),
+            orca_dev,
             version: crate::build_info::version().to_owned(),
             dev_session_active: crate::state::read()
                 .ok()
@@ -48,45 +44,38 @@ impl DevSignals {
 mod tests {
     use super::*;
 
-    fn signals(orca_dev: Option<&str>, version: &str, dev_session_active: bool) -> DevSignals {
+    fn signals(orca_dev: bool, version: &str, dev_session_active: bool) -> DevSignals {
         DevSignals {
-            orca_dev: orca_dev.map(OsString::from),
+            orca_dev,
             version: version.to_owned(),
             dev_session_active,
         }
     }
 
     #[test]
-    fn the_orca_dev_flag_turns_dev_mode_on() {
-        let release = "1.2.3";
-        for on in ["1", "true"] {
-            assert_eq!(
-                DevMode::resolve(&signals(Some(on), release, false)),
-                DevMode::On
-            );
-        }
-        for off in ["0", "false", "FALSE", ""] {
-            assert_eq!(
-                DevMode::resolve(&signals(Some(off), release, false)),
-                DevMode::Off,
-                "ORCA_DEV={off:?} must not force dev"
-            );
-        }
+    fn any_signal_turns_dev_mode_on() {
+        assert_eq!(
+            DevMode::resolve(&signals(true, "1.2.3", false)),
+            DevMode::On
+        );
+        assert_eq!(
+            DevMode::resolve(&signals(false, "1.2.3-dev+local", false)),
+            DevMode::On
+        );
+        assert_eq!(
+            DevMode::resolve(&signals(false, "1.2.3", true)),
+            DevMode::On
+        );
     }
 
     #[test]
-    fn a_dev_build_or_an_active_dev_session_turns_dev_mode_on() {
+    fn a_release_build_without_signals_is_off() {
         assert_eq!(
-            DevMode::resolve(&signals(None, "1.2.3-dev+local", false)),
-            DevMode::On
-        );
-        assert_eq!(DevMode::resolve(&signals(None, "1.2.3", true)), DevMode::On);
-        assert_eq!(
-            DevMode::resolve(&signals(None, "1.2.3", false)),
+            DevMode::resolve(&signals(false, "1.2.3", false)),
             DevMode::Off
         );
         assert_eq!(
-            DevMode::resolve(&signals(None, "1.2.3-rc.4", false)),
+            DevMode::resolve(&signals(false, "1.2.3-rc.4", false)),
             DevMode::Off
         );
     }

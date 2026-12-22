@@ -1,13 +1,14 @@
 {
   "plugins": ["orca-thin-plugin-fixture"],
   "restrictedFeatures": [{ "crate": "orca-dispatch", "feature": "core", "allowed": ["orca-system", "orca-mesh", "orca-system-plugins", "orca-system-storage", "orca-system-ops", "orca-system-services", "orca-backup", "orca-system-lifecycle", "orca-dispatch"] }],
-  "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build", "orca-plugin-runtime"],
+  "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
   "layers": [
     ["orca-workspace-hack"],
     ["orca-plugin-abi", "orca-lint-ratchet"],
     ["orca-verb-shape", "orca-plugin-proto", "orca-wol", "orca-derive-support"],
     ["orca-derive", "orca-derive-tool", "orca-derive-resource"],
     ["orca-utils"],
+    ["orca-env"],
     ["orca-contract", "orca-graphql", "orca-openapi", "orca-media", "orca-storage", "orca-deploy-target", "orca-replicate"],
     ["orca-tool-registry"],
     ["orca-dispatch", "orca-container-runtime", "orca-acquisition", "orca-service"],
@@ -15,7 +16,6 @@
     ["orca-db"],
     ["orca-db-remote", "orca-secrets", "orca-notifications", "orca-hosts", "orca-mcp", "orca-identities", "orca-route"],
     ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
-    ["orca-plugin-runtime"],
     ["orca-agents", "orca-namespace", "orca-files", "orca-config-source", "orca-model", "orca-spec", "orca-containers", "orca-auth", "orca-plugins", "orca-dev"],
     ["orca-conversation", "orca-plugin-loader"],
     ["orca-system"],

@@ -25,6 +25,7 @@ url = { workspace = true }
 clap = { workspace = true }
 
 anyhow = { workspace = true }
+notify = { workspace = true }
 axum = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }

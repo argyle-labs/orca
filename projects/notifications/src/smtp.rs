@@ -1,18 +1,17 @@
-//! In-tree SMTP/email [`Backend`]. Renders an [`Event`] to a plain-text email
-//! and relays it via async lettre over rustls (no openssl — musl-safe).
-//!
 //! Email can't render interactive [`Action`](crate::Action) buttons, so actions
 //! degrade to `- {label}` lines and `click` becomes a trailing `Open: {url}`
 //! line, per the crate's rendering guidance.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use db::pool::Db;
 use derive::orca_async;
-use lettre::message::Mailbox;
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use mail_send::SmtpClientBuilder;
+use mail_send::mail_builder::MessageBuilder;
+use mail_send::mail_builder::headers::address::Address;
+use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::{Backend, BackendError, Event, MessageRef, Severity};
 
@@ -57,53 +56,85 @@ impl Backend for SmtpBackend {
             return Ok(MessageRef::new("smtp", "skipped"));
         }
 
-        let from: Mailbox = self
-            .from
-            .parse()
+        let from = parse_mailbox(&self.from)
             .map_err(|e| BackendError::Transport(format!("invalid from address: {e}")))?;
-        let subject = render_subject(event);
-        let body = render_body(event);
+        let to = self
+            .recipients
+            .iter()
+            .map(|rcpt| parse_mailbox(rcpt))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| BackendError::Transport(format!("invalid recipient address: {e}")))?;
 
-        let mut builder = Message::builder().from(from).subject(subject);
-        for rcpt in &self.recipients {
-            let to: Mailbox = rcpt
-                .parse()
-                .map_err(|e| BackendError::Transport(format!("invalid recipient address: {e}")))?;
-            builder = builder.to(to);
-        }
-        let message = builder
-            .body(body)
-            .map_err(|e| BackendError::Transport(format!("build message: {e}")))?;
+        let message = MessageBuilder::new()
+            .from(from)
+            .to(to)
+            .subject(render_subject(event))
+            .text_body(render_body(event));
 
-        // Build the transport per-send: correctness over connection reuse.
-        let mut transport = if self.starttls {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.host)
-        } else {
-            AsyncSmtpTransport::<Tokio1Executor>::relay(&self.host)
-        }
-        .map_err(|e| BackendError::Transport(format!("smtp relay setup: {e}")))?
-        .port(self.port);
-
-        if let (Some(user), Some(pass)) = (&self.username, &self.password) {
-            transport = transport.credentials(Credentials::new(user.clone(), pass.clone()));
-        }
-
-        let response = transport
-            .build()
+        let mut client = smtp_client(self)?
+            .connect()
+            .await
+            .map_err(|e| BackendError::Transport(format!("smtp connect: {e}")))?;
+        let response = client
             .send(message)
             .await
             .map_err(|e| BackendError::Transport(format!("smtp send: {e}")))?;
+        drop(client.quit().await);
 
         // The final line of the SMTP response often carries the queued id; fall
         // back to a fixed marker so the MessageRef is always populated.
         let id = response
-            .message()
+            .message
+            .lines()
             .last()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "sent".to_owned());
         Ok(MessageRef::new("smtp", id))
     }
+}
+
+const SMTP_TIMEOUT: Duration = Duration::from_mins(1);
+
+fn smtp_client(backend: &SmtpBackend) -> Result<SmtpClientBuilder<String>, BackendError> {
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| BackendError::Transport(format!("smtp tls setup: {e}")))?
+    .with_platform_verifier()
+    .map_err(|e| BackendError::Transport(format!("smtp tls roots: {e}")))?
+    .with_no_client_auth();
+    let mut builder = SmtpClientBuilder::new_with_tls_connector(
+        backend.host.clone(),
+        backend.port,
+        tokio_rustls::TlsConnector::from(Arc::new(tls)),
+    )
+    .implicit_tls(!backend.starttls)
+    .timeout(SMTP_TIMEOUT);
+    if let (Some(user), Some(pass)) = (&backend.username, &backend.password) {
+        builder = builder.credentials((user.clone(), pass.clone()));
+    }
+    Ok(builder)
+}
+
+fn parse_mailbox(raw: &str) -> Result<Address<'static>, String> {
+    let raw = raw.trim();
+    let (name, email) = match raw.strip_suffix('>').and_then(|r| r.rsplit_once('<')) {
+        Some((name, email)) => (Some(name.trim().trim_matches('"').trim()), email.trim()),
+        None => (None, raw),
+    };
+    let valid = email.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+    }) && !email
+        .contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | ',' | '"'));
+    if !valid {
+        return Err(format!("`{raw}` is not a mailbox"));
+    }
+    Ok(name.filter(|n| !n.is_empty()).map_or_else(
+        || Address::from(email.to_owned()),
+        |name| Address::from((name.to_owned(), email.to_owned())),
+    ))
 }
 
 /// True when `sev` clears the `floor` (the min-severity gate).
@@ -314,6 +345,17 @@ mod tests {
         assert_eq!(parse_severity("warn"), Severity::Warn);
         assert_eq!(parse_severity("INFO"), Severity::Info);
         assert_eq!(parse_severity("nonsense"), Severity::Warn);
+    }
+
+    #[test]
+    fn parse_mailbox_accepts_bare_and_named_forms() {
+        assert!(parse_mailbox("ops@example.test").is_ok());
+        assert!(parse_mailbox("Orca Alerts <ops@example.test>").is_ok());
+        assert!(parse_mailbox("\"Orca, Alerts\" <ops@example.test>").is_ok());
+        assert!(parse_mailbox("not-an-address").is_err());
+        assert!(parse_mailbox("a@b@c").is_err());
+        assert!(parse_mailbox("two words@example.test").is_err());
+        assert!(parse_mailbox("<@example.test>").is_err());
     }
 
     #[test]

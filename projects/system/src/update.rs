@@ -606,11 +606,6 @@ fn sign_staged(path: &std::path::Path, attempts: &[Vec<String>]) -> Result<()> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn sign_staged(_path: &std::path::Path, _attempts: &[Vec<String>]) -> Result<()> {
-    Ok(())
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct PostApplyHook(pub fn(&[u8]));
 
@@ -620,6 +615,10 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
     let current = current_binary_path()?;
     let identity = utils::env::var("ORCA_CODESIGN_IDENTITY");
     let require_identity = utils::env::var("ORCA_CODESIGN_REQUIRE_IDENTITY");
+    #[cfg(target_os = "macos")]
+    let sign = sign_staged;
+    #[cfg(not(target_os = "macos"))]
+    let sign = |_: &std::path::Path, _: &[Vec<String>]| Ok(());
     install_binary(
         &current,
         bytes,
@@ -628,7 +627,7 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
             identity: identity.as_deref(),
             require_identity: require_identity.as_deref(),
         },
-        sign_staged,
+        sign,
     )?;
 
     // Unraid: mirror the new binary to appdata so it survives the RAM-rootfs
@@ -722,10 +721,10 @@ fn write_pending_restart_marker_in(home: &std::path::Path, target: &str) {
 }
 
 #[cfg(target_os = "linux")]
+#[must_use]
 pub fn is_unraid() -> bool {
     std::fs::read_to_string("/etc/os-release")
-        .map(|s| s.contains("ID=unraid-os") || s.contains("ID=\"unraid-os\""))
-        .unwrap_or(false)
+        .is_ok_and(|s| s.contains("ID=unraid-os") || s.contains("ID=\"unraid-os\""))
 }
 
 /// True when both paths resolve to the same underlying file, compared by
@@ -841,15 +840,12 @@ fn restart_command(my_pid: u32) -> (&'static str, String) {
             // with the rc.orca script itself — see
             // [[project-unraid-rc-orca-stale-pid-race]].
             method = "unraid-plg-respawn";
-            cmd = format!("sleep 2; kill -TERM {my_pid}");
+        } else if supervised {
+            method = "systemd-self-sigterm";
         } else {
-            method = if supervised {
-                "systemd-self-sigterm"
-            } else {
-                "unsupervised-self-sigterm"
-            };
-            cmd = format!("sleep 2; kill -TERM {my_pid}");
+            method = "unsupervised-self-sigterm";
         }
+        cmd = format!("sleep 2; kill -TERM {my_pid}");
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
