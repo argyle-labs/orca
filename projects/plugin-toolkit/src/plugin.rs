@@ -724,12 +724,8 @@ impl Plugin {
         self
     }
 
-    /// Serve until orca shuts the plugin down. Composes every facet's dispatcher
-    /// into the single [`PluginSpec::backend_dispatch`] (first match wins; a miss
-    /// falls through to `#[orca_tool]` dispatch) and serializes all facet defs
-    /// into one `backends_json`.
-    pub fn serve(self, dispatcher: &'static tool_registry::ToolDispatcher) -> anyhow::Result<()> {
-        serve(self.into_spec(dispatcher)?)
+    pub fn serve(self) -> anyhow::Result<()> {
+        serve(self.into_spec(&tool_registry::INVENTORY_DISPATCHER)?)
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
