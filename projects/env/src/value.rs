@@ -1,11 +1,10 @@
 use std::ffi::{OsStr, OsString};
-use std::fmt;
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use zeroize::Zeroize;
+use utils::secret::Secret;
 
 pub trait Kind {
     type Out;
@@ -55,11 +54,11 @@ impl Kind for Text {
 pub struct Token;
 
 impl Kind for Token {
-    type Out = Secret;
+    type Out = Secret<String>;
     const EXPECTED: &'static str = "a UTF-8 secret";
     const SECRET: bool = true;
-    fn parse(raw: &OsStr) -> Option<Secret> {
-        text(raw).map(|t| Secret(t.to_owned()))
+    fn parse(raw: &OsStr) -> Option<Secret<String>> {
+        text(raw).map(|t| Secret::new(t.to_owned()))
     }
 }
 
@@ -92,11 +91,11 @@ impl Kind for Port {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Id;
+pub struct Integer;
 
-impl Kind for Id {
+impl Kind for Integer {
     type Out = u32;
-    const EXPECTED: &'static str = "a non-negative integer id";
+    const EXPECTED: &'static str = "a non-negative integer";
     fn parse(raw: &OsStr) -> Option<u32> {
         text(raw)?.trim().parse().ok()
     }
@@ -183,32 +182,5 @@ impl Kind for Present {
     const EXPECTED: &'static str = "any value (presence is the signal)";
     fn parse(_raw: &OsStr) -> Option<bool> {
         Some(true)
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
-
-impl Secret {
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(<redacted>)")
-    }
-}
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        self.0.zeroize();
     }
 }

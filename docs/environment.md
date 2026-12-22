@@ -32,7 +32,7 @@ prints the whole report and exits:
 - **Empty values** count as unset (`FOO= orca …` clears `FOO`).
 - **Secrets** are never echoed. A report names the variable and the expected
   format; no value appears in any error, and secret fields print as
-  `Secret(<redacted>)`.
+  `<redacted>`.
 
 A plugin process loads with `EntryPoint::Tool` and then calls
 `require(EntryPoint::Plugin)` unless it was started only to dump its manifest

@@ -181,7 +181,10 @@ fn secret_values_never_appear_in_errors_or_debug() {
     assert!(!report.to_string().contains(secret));
     assert!(!format!("{report:?}").contains(secret));
     let env = load(EntryPoint::Tool, &[("ORCA_TOKEN", secret)]).unwrap();
-    assert_eq!(env.token.as_ref().map(Secret::expose), Some(secret));
+    assert_eq!(
+        env.token.as_ref().map(|t| t.expose_secret().as_str()),
+        Some(secret)
+    );
     assert!(!format!("{env:?}").contains(secret));
 }
 

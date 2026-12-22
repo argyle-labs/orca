@@ -4,11 +4,11 @@
   "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build", "orca-plugin-runtime"],
   "layers": [
     ["orca-workspace-hack"],
-    ["orca-env"],
     ["orca-plugin-abi", "orca-lint-ratchet"],
     ["orca-verb-shape", "orca-plugin-proto", "orca-wol", "orca-derive-support"],
     ["orca-derive", "orca-derive-tool", "orca-derive-resource"],
     ["orca-utils"],
+    ["orca-env"],
     ["orca-contract", "orca-graphql", "orca-openapi", "orca-media", "orca-storage", "orca-deploy-target", "orca-replicate"],
     ["orca-tool-registry"],
     ["orca-dispatch", "orca-container-runtime", "orca-acquisition", "orca-service"],

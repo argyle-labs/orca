@@ -10,7 +10,7 @@ name = "orca_env"
 path = "src/lib.rs"
 
 [dependencies]
-zeroize = { workspace = true }
+utils = { workspace = true }
 
 [lints]
 workspace = true

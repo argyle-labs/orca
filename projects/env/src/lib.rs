@@ -8,7 +8,6 @@ use std::time::Duration;
 
 pub use report::{EnvReport, Problem};
 use value::Kind;
-pub use value::Secret;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryPoint {
@@ -144,7 +143,7 @@ declare! {
     tz: Text = "TZ";
     term: Text = "TERM";
     shell: Path = "SHELL";
-    sudo_uid: Id = "SUDO_UID";
+    sudo_uid: Integer = "SUDO_UID";
     https_proxy: Text = "HTTPS_PROXY";
     http_proxy: Text = "HTTP_PROXY";
     no_proxy: Text = "NO_PROXY";
@@ -201,7 +200,7 @@ declare! {
     log: Text = "ORCA_LOG";
     profile: Text = "ORCA_PROFILE";
     dev: Flag = "ORCA_DEV" => false;
-    dev_parent_pid: Id = "ORCA_DEV_PARENT_PID";
+    dev_parent_pid: Integer = "ORCA_DEV_PARENT_PID";
     dev_overlay: Present = "ORCA_DEV_OVERLAY" => false;
     test_fast_kdf: Present = "ORCA_TEST_FAST_KDF" => false;
     privileged_refuse: Present = "ORCA_PRIVILEGED_REFUSE" => false;
@@ -222,7 +221,7 @@ declare! {
     unit_resolve_timeout: Seconds = "ORCA_UNIT_RESOLVE_TIMEOUT_SECS" => Duration::from_secs(15);
     plugin_invoke_threads: Count = "ORCA_PLUGIN_INVOKE_THREADS" => std::num::NonZeroUsize::MIN.saturating_add(31);
     bin: Path = "ORCA_BIN";
-    caller_uid: Id = "ORCA_CALLER_UID";
+    caller_uid: Integer = "ORCA_CALLER_UID";
     op_bin: Path = "ORCA_OP_BIN";
     rclone_bin: Path = "ORCA_RCLONE_BIN";
     pbs_storage: Text = "ORCA_PBS_STORAGE";
