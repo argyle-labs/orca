@@ -574,10 +574,11 @@ fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
         ""
     };
     let description = format!("Auto-generated from `{} {}`.", m.http, m.path);
+    let id = derive_support::derived_tool_id(&format!("{flavor}.{verb}"));
     format!(
         "#[derive(Serialize, Deserialize, JsonSchema)]\n\
          pub struct {struct_ident} {{\n{fields}}}\n\n\
-         #[orca_tool(domain = \"{flavor}\", verb = \"{verb}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
+         #[orca_tool(id = \"{id}\", domain = \"{flavor}\", verb = \"{verb}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{verb}(args: {struct_ident}, _ctx: &ToolCtx) -> anyhow::Result<{ret}> {{\n    \
          let client = crate::tools::make_client(&args.endpoint).await?;\n    \
          let out = client.{ident}({call_args}).await.map_err(|e| anyhow::anyhow!(\"{flavor}.{verb}: {{e}}\"))?.into_inner();\n    \
@@ -1505,6 +1506,25 @@ mod tests {
         let out = emit_surface(&matched, "prox");
         assert!(out.starts_with("// @generated"));
         assert_eq!(out.matches("#[orca_tool").count(), 2);
+    }
+
+    #[test]
+    fn every_generated_tool_carries_its_derived_id() {
+        let m1 = method("GET", "/vms");
+        let mut m2 = method("POST", "/vms");
+        m2.ident = "create_thing".into();
+        let matched = vec![(&m1, Markers::default()), (&m2, Markers::default())];
+        let out = emit_surface(&matched, "prox");
+        assert_eq!(out.matches("#[orca_tool(id = \"").count(), matched.len());
+        for m in [&m1, &m2] {
+            let id = derive_support::derived_tool_id(&format!("prox.{}", m.ident));
+            assert_eq!(
+                out.matches(&format!("id = \"{id}\"")).count(),
+                1,
+                "{}",
+                m.ident
+            );
+        }
     }
 
     #[test]

@@ -18,6 +18,7 @@
 //! registries the plugin-loader already drives.
 
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+#[cfg(feature = "in-process")]
 use utils::json::JsonRpcValue;
 
 use anyhow::Result;

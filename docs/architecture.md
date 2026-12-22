@@ -71,7 +71,6 @@ projects/
   plugin-proto/    out-of-process plugin wire protocol (Unix socket, JSON frames)
   plugin-loader/   spawns + supervises subprocess plugins; capability delegation
   plugin-toolkit/  the plugin authoring surface (no core crates)
-  plugin-runtime/  thin wrapper: Plugin::serve, into_spec and manifest_for over tool-registry's INVENTORY_DISPATCHER
   plugin-toolkit-build/  build.rs codegen for typed OpenAPI/GraphQL clients
   replicate/       mesh table replication: LWW export/merge (package orca-replicate, depends on utils only)
   route/           route model and route invocation

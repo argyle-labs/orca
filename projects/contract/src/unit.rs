@@ -1425,6 +1425,7 @@ mod tests {
         assert!(deregister_provider("prov-unit-test-v2"));
     }
 
+    #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn routed_verbs_target_only_their_provider() {
         use crate::invocation_scope::VerbCaller;
