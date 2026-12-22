@@ -14,10 +14,6 @@
 //! (one `Invoke` in flight per plugin), the socket needs no locking beyond the
 //! `RefCell` that lets the loop and the cap round-trip share it.
 #![cfg(all(feature = "tools", feature = "endpoints"))]
-// serve() carries tool args/results as JSON `Value` across the socket — the same
-// transport-dynamic boundary as the FFI's `args_json`; typing happens in the
-// tools against their schemas. Sanctioned escape hatch, scoped to this seam.
-#![allow(clippy::disallowed_types)]
 
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
@@ -25,13 +21,13 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use utils::json::JsonRpcValue;
 
 use anyhow::{Context, Result, bail};
 use plugin_proto::{
     API_SURFACE_FORMAT, ApiSurfaceRef, Frame, MAX_API_SURFACE_BYTES, MAX_API_SURFACES,
     PROTOCOL_VERSION, ToolDef, VerifiedCaller, check_protocol, read_frame, write_frame,
 };
-use serde_json::Value;
 
 use crate::capsink::{CapSink, CapStreamSink, with_cap_sink, with_cap_stream_sink};
 use crate::contract::{CallerIdentity, ToolCtx};
@@ -86,7 +82,7 @@ impl std::fmt::Debug for PluginSpec {
 /// one. A capture-free `fn` still coerces via `Box::new`, so the single-facet
 /// `serve_*_plugin!` macros pass their nested `fn __dispatch` unchanged.
 pub(crate) type BackendDispatch =
-    Box<dyn Fn(&str, Value) -> Option<std::result::Result<Value, Value>>>;
+    Box<dyn Fn(&str, JsonRpcValue) -> Option<std::result::Result<JsonRpcValue, JsonRpcValue>>>;
 
 /// Environment variable orca's supervisor sets to the per-plugin socket path.
 pub const SOCKET_ENV: &str = "ORCA_PLUGIN_SOCKET";
@@ -189,8 +185,8 @@ fn check_tool_coverage(
 ///
 /// Built from exactly the same `spec` the handshake sends, so what CI inspects
 /// is what a host will be asked to accept — the check is worthless otherwise.
-fn declared_surface(spec: &PluginSpec) -> Result<Value> {
-    let backends: Vec<Value> =
+fn declared_surface(spec: &PluginSpec) -> Result<JsonRpcValue> {
+    let backends: Vec<JsonRpcValue> =
         serde_json::from_str(&spec.backends_json).context("parse backends json")?;
     Ok(serde_json::json!({
         "name": spec.name,
@@ -341,12 +337,13 @@ fn serve_session<S: Read + Write + 'static>(
 
 fn handshake(stream: &mut (impl Read + Write), spec: &PluginSpec) -> Result<()> {
     let manifest: Vec<ToolDef> = derive_manifest(spec)?;
-    let mut backends: Vec<Value> =
+    let mut backends: Vec<JsonRpcValue> =
         serde_json::from_str(&spec.backends_json).context("parse backends json")?;
     if crate::instrument::enabled() {
         backends.push(crate::instrument::diag::backend_def(&spec.name));
     }
-    let schema: Value = serde_json::from_str(&spec.schema_json).context("parse schema json")?;
+    let schema: JsonRpcValue =
+        serde_json::from_str(&spec.schema_json).context("parse schema json")?;
     let hello = Frame::Hello {
         protocol: PROTOCOL_VERSION.to_owned(),
         plugin: spec.name.clone(),
@@ -422,7 +419,7 @@ impl<S: Read + Write + 'static> DaemonLink<S> {
         }
     }
 
-    fn invoke(&self, id: u64, tool: &str, args: Value, ctx: &ToolCtx) -> Result<()> {
+    fn invoke(&self, id: u64, tool: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
         let beating = self.heartbeat.as_ref().map(Heartbeat::busy);
         let cap = CapScope {
             invoke: id,
@@ -459,7 +456,7 @@ impl<S: Read + Write + 'static> DaemonLink<S> {
         Ok(())
     }
 
-    fn dispatch(&self, tool: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
+    fn dispatch(&self, tool: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<JsonRpcValue> {
         if crate::instrument::enabled()
             && let Some(res) =
                 crate::instrument::diag::dispatch(&self.spec.name, tool, args.clone())
@@ -478,13 +475,13 @@ impl<S: Read + Write + 'static> DaemonLink<S> {
     }
 }
 
-fn value_text(v: &Value) -> String {
+fn value_text(v: &JsonRpcValue) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
 
 /// A failed backend op as the error the reply frame carries: a classified
 /// [`contract::OrcaError`] keeps its kind, anything else becomes text.
-fn backend_error(tool: &str, e: &Value) -> anyhow::Error {
+fn backend_error(tool: &str, e: &JsonRpcValue) -> anyhow::Error {
     if let Some(oe) = contract::invoke_error_kind(e) {
         return oe.into();
     }
@@ -500,11 +497,11 @@ fn error_kind(e: &anyhow::Error) -> Option<String> {
 
 /// The `OrcaError` behind `e`, serialized so the host can rebuild it with its
 /// kind, code, and remediation; `Null` for an unclassified error.
-fn structured_error(e: &anyhow::Error) -> Value {
+fn structured_error(e: &anyhow::Error) -> JsonRpcValue {
     e.chain()
         .find_map(|c| c.downcast_ref::<contract::OrcaError>())
         .and_then(|oe| serde_json::to_value(oe).ok())
-        .unwrap_or(Value::Null)
+        .unwrap_or(JsonRpcValue::Null)
 }
 
 /// Buffers each frame and writes it whole under `lock`, so heartbeat frames
@@ -644,6 +641,31 @@ impl CapScope {
     }
 }
 
+fn send_cap<S: Write>(
+    s: &mut S,
+    cap_id: &Cell<u64>,
+    scope: &CapScope,
+    cap: &str,
+    op_json: &str,
+) -> std::result::Result<u64, String> {
+    let args: JsonRpcValue =
+        serde_json::from_str(op_json).map_err(|e| format!("capability {cap}: bad op json: {e}"))?;
+    scope.check(cap)?;
+    let id = cap_id.get();
+    cap_id.set(id.wrapping_add(1));
+    write_frame(
+        s,
+        &Frame::Cap {
+            id,
+            cap: cap.to_owned(),
+            args,
+            invoke: Some(scope.invoke),
+        },
+    )
+    .map_err(|e| format!("capability {cap}: send: {e}"))?;
+    Ok(id)
+}
+
 /// Build the capability sink for one `Invoke`: a closure that performs a
 /// `Cap → CapResult` round-trip on the shared socket. `db_op`/`secret_op` reach
 /// it through the thread-local installed by [`with_cap_sink`].
@@ -656,22 +678,8 @@ fn cap_sink<S: Read + Write + 'static>(
     let cap_id = Rc::clone(cap_id);
     let scope = scope.clone();
     Box::new(move |cap: &str, op_json: &str| {
-        let args: Value = serde_json::from_str(op_json)
-            .map_err(|e| format!("capability {cap}: bad op json: {e}"))?;
         let mut s = stream.borrow_mut();
-        scope.check(cap)?;
-        let id = cap_id.get();
-        cap_id.set(id.wrapping_add(1));
-        write_frame(
-            &mut *s,
-            &Frame::Cap {
-                id,
-                cap: cap.to_owned(),
-                args,
-                invoke: Some(scope.invoke),
-            },
-        )
-        .map_err(|e| format!("capability {cap}: send: {e}"))?;
+        let id = send_cap(&mut *s, &cap_id, &scope, cap, op_json)?;
         loop {
             match read_frame(&mut *s).map_err(|e| format!("capability {cap}: {e}"))? {
                 Some(Frame::CapResult {
@@ -730,22 +738,8 @@ fn cap_stream_sink<S: Read + Write + 'static>(
         move |cap: &str,
               op_json: &str,
               on_chunk: &mut dyn FnMut(u64, String) -> std::result::Result<(), String>| {
-            let args: Value = serde_json::from_str(op_json)
-                .map_err(|e| format!("capability {cap}: bad op json: {e}"))?;
             let mut s = stream.borrow_mut();
-            scope.check(cap)?;
-            let id = cap_id.get();
-            cap_id.set(id.wrapping_add(1));
-            write_frame(
-                &mut *s,
-                &Frame::Cap {
-                    id,
-                    cap: cap.to_owned(),
-                    args,
-                    invoke: Some(scope.invoke),
-                },
-            )
-            .map_err(|e| format!("capability {cap}: send: {e}"))?;
+            let id = send_cap(&mut *s, &cap_id, &scope, cap, op_json)?;
             loop {
                 match read_frame(&mut *s).map_err(|e| format!("capability {cap}: {e}"))? {
                     Some(Frame::CapStreamChunk { id: rid, seq, data }) if rid == id => {
@@ -838,12 +832,15 @@ mod tests {
 
     /// A hybrid backend dispatch that owns `test.__be.*` and declines the rest,
     /// mirroring how a real plugin routes its `__unit.*` backend ops.
-    fn be_dispatch(tool: &str, args: Value) -> Option<std::result::Result<Value, Value>> {
+    fn be_dispatch(
+        tool: &str,
+        args: JsonRpcValue,
+    ) -> Option<std::result::Result<JsonRpcValue, JsonRpcValue>> {
         let op = tool.strip_prefix("test.__be.")?;
         let mut reply = serde_json::Map::new();
-        reply.insert("op".into(), Value::String(op.to_owned()));
+        reply.insert("op".into(), JsonRpcValue::String(op.to_owned()));
         reply.insert("echo".into(), args);
-        Some(Ok(Value::Object(reply)))
+        Some(Ok(JsonRpcValue::Object(reply)))
     }
 
     #[test]
@@ -954,7 +951,10 @@ mod tests {
 
     /// A backend dispatch that always fails, to exercise the error-mapping arm
     /// in the serve loop (`backend '{tool}' failed: {msg}`).
-    fn be_dispatch_fails(tool: &str, _args: Value) -> Option<std::result::Result<Value, Value>> {
+    fn be_dispatch_fails(
+        tool: &str,
+        _args: JsonRpcValue,
+    ) -> Option<std::result::Result<JsonRpcValue, JsonRpcValue>> {
         tool.strip_prefix("test.__be.")?;
         Some(Err(json!("boom")))
     }
@@ -1111,7 +1111,7 @@ mod tests {
         // them without running a daemon.
         let caps = surface
             .pointer("/backends/0/capabilities")
-            .and_then(Value::as_array)
+            .and_then(JsonRpcValue::as_array)
             .expect("capabilities are readable")
             .iter()
             .filter_map(|c| c.as_str())
@@ -1256,12 +1256,15 @@ mod tests {
         assert!(surface_refs(&[("big".into(), big)]).is_err());
     }
 
-    fn cap_calling(tool: &str, _args: Value) -> Option<std::result::Result<Value, Value>> {
+    fn cap_calling(
+        tool: &str,
+        _args: JsonRpcValue,
+    ) -> Option<std::result::Result<JsonRpcValue, JsonRpcValue>> {
         tool.strip_prefix("test.__be.")?;
         Some(
             match crate::capsink::cap_route("db.op", "{}").expect("sink installed") {
-                Ok(v) => Ok(Value::String(v)),
-                Err(e) => Err(Value::String(format!("{e:#}"))),
+                Ok(v) => Ok(JsonRpcValue::String(v)),
+                Err(e) => Err(JsonRpcValue::String(format!("{e:#}"))),
             },
         )
     }
@@ -1287,7 +1290,7 @@ mod tests {
             &Frame::Invoke {
                 id: 7,
                 tool: "test.__be.go".into(),
-                args: Value::Null,
+                args: JsonRpcValue::Null,
                 caller: None,
                 call_chain: Vec::new(),
             },
@@ -1371,7 +1374,7 @@ mod tests {
         assert_eq!(error_kind(&e).as_deref(), Some("forbidden"));
         let message = structured_error(&e)
             .get("message")
-            .and_then(Value::as_str)
+            .and_then(JsonRpcValue::as_str)
             .context("structured error has a message")?
             .to_owned();
         assert!(message.starts_with("permission denied"), "{message}");
@@ -1382,7 +1385,7 @@ mod tests {
     fn an_untyped_backend_error_names_the_backend() {
         let e = backend_error(
             "unit.__backend.docker.invoke",
-            &Value::String("boom".into()),
+            &JsonRpcValue::String("boom".into()),
         );
         assert_eq!(error_kind(&e), None);
         assert_eq!(

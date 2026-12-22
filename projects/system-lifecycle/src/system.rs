@@ -770,25 +770,13 @@ pub struct WebRouteArgs {
     refresh_runtime = true,
     description = "[MUTATES STATE] The single web-route ownership tool. Mutates only when `--path` and `--owner` are both given: it makes that provider the active owner of that exact path and persists the choice; a bad selection is refused non-fatally (the incumbent keeps serving). Omit both args and it is a pure read, reporting every registered path, its active owner, and any contenders. Mirrors how a contested `/` is resolved: the user picks a different UI plugin here."
 )]
-async fn web_update(
-    args: WebRouteArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<WebRouteReport> {
+fn web_update(args: WebRouteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<WebRouteReport> {
     let mut notes: Vec<String> = Vec::new();
     let mut selected: Option<WebRouteStatus> = None;
 
-    if let Some(path) = args
-        .path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let Some(owner) = args
-            .owner
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+    let WebRouteArgs { path, owner } = args;
+    if let Some(path) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(owner) = owner.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
             notes.push("--owner is required alongside --path".into());
             return Ok(WebRouteReport {
                 routes: web_route_table(),

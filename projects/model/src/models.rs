@@ -14,11 +14,10 @@ pub struct ModelRow {
     pub is_default: bool,
     pub enabled: bool,
     pub created_at: String,
-    #[schemars(
-        description = "True when an API key is stored for this model. The key value is never returned; callers see only presence."
-    )]
-    pub api_key_in_db: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Masked form of the stored API key; absent when no key is stored. The key value itself is never returned."
+    )]
     pub api_key_masked: Option<String>,
 }
 
@@ -37,7 +36,6 @@ fn enrich(conn: &db::Conn, m: db::models::Model) -> anyhow::Result<ModelRow> {
         is_default: m.is_default,
         enabled: m.enabled,
         created_at: m.created_at,
-        api_key_in_db: stored.is_some(),
         api_key_masked,
     })
 }
@@ -108,10 +106,7 @@ pub struct ModelListOutput {
     verb = "list",
     description = "List installed models (filter by provider / enabled) — THIN + paginated."
 )]
-async fn model_list(
-    args: ModelListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ModelListOutput> {
+fn model_list(args: ModelListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelListOutput> {
     let conn = db::open_default()?;
     let rows = db::models::list(&conn)?;
     let mut out = Vec::with_capacity(rows.len());
@@ -153,10 +148,11 @@ pub struct ModelDetailArgs {
     verb = "detail",
     description = "Show one installed model."
 )]
-async fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
+fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
+    let ModelDetailArgs { id } = args;
     let conn = db::open_default()?;
-    let row = db::models::get(&conn, &args.id)?
-        .ok_or_else(|| anyhow::anyhow!("model '{}' not found", args.id))?;
+    let row =
+        db::models::get(&conn, &id)?.ok_or_else(|| anyhow::anyhow!("model '{id}' not found"))?;
     enrich(&conn, row)
 }
 
@@ -229,7 +225,7 @@ pub struct ModelCreateOutput {
     verb = "create",
     description = "[MUTATES STATE] Install a new model. Errors if `id` already exists."
 )]
-async fn model_create(
+fn model_create(
     args: ModelCreateArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ModelCreateOutput> {
@@ -308,7 +304,7 @@ impl std::fmt::Debug for ModelUpdateArgs {
     verb = "update",
     description = "[MUTATES STATE] Modify an existing model. Errors if `id` is unknown; use `model.create` to install one."
 )]
-async fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
+fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
     let mut conn = db::open_default()?;
     let mut row = db::models::get(&conn, &args.id)?.ok_or_else(|| {
         anyhow::anyhow!("model '{}' not found; use model.create to install", args.id)
@@ -364,7 +360,7 @@ pub struct ModelDeleteOutput {
     verb = "delete",
     description = "[MUTATES STATE] Remove a model row and its stored API key."
 )]
-async fn model_delete(
+fn model_delete(
     args: ModelDeleteArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ModelDeleteOutput> {
@@ -466,7 +462,8 @@ fn backends_report(
             error: None,
         });
     }
-    let total_models = backends.iter().map(|b| b.models.len() as u32).sum();
+    let total_models =
+        u32::try_from(backends.iter().map(|b| b.models.len()).sum::<usize>()).unwrap_or(u32::MAX);
     BackendsCheckOutput {
         backends,
         total_models,
@@ -594,7 +591,6 @@ mod tests {
             is_default: true,
             enabled: true,
             created_at: "2021-01-01T00:00:00Z".into(),
-            api_key_in_db: true,
             api_key_masked: Some("sk-…abcd".into()),
         }
     }
@@ -605,7 +601,6 @@ mod tests {
         assert!(s.contains("\"modelName\":\"claude\""), "{s}");
         assert!(s.contains("\"isDefault\":true"), "{s}");
         assert!(s.contains("\"createdAt\":\"2021-01-01T00:00:00Z\""), "{s}");
-        assert!(s.contains("\"apiKeyInDb\":true"), "{s}");
         assert!(s.contains("\"apiKeyMasked\":\"sk-…abcd\""), "{s}");
         assert!(s.contains("\"endpoint\":\"http://x\""), "{s}");
     }
@@ -615,7 +610,6 @@ mod tests {
         let row = ModelRow {
             endpoint: None,
             api_key_masked: None,
-            api_key_in_db: false,
             ..full_row()
         };
         let s = serde_json::to_string(&row).unwrap();
@@ -627,7 +621,6 @@ mod tests {
             !s.contains("apiKeyMasked"),
             "None masked key must be omitted: {s}"
         );
-        assert!(s.contains("\"apiKeyInDb\":false"), "{s}");
     }
 
     // ── ModelListArgs serde (default container) ───────────────────────────────
@@ -870,20 +863,16 @@ mod tests {
     async fn create_then_detail_and_list_roundtrip() {
         with_db(|| async {
             let ctx = test_ctx();
-            let out = model_create(create_args("m1", "ollama", Some("http://h")), &ctx)
-                .await
-                .unwrap();
+            let out = model_create(create_args("m1", "ollama", Some("http://h")), &ctx).unwrap();
             assert_eq!(out.id, "m1");
 
-            let row = model_detail(ModelDetailArgs { id: "m1".into() }, &ctx)
-                .await
-                .unwrap();
+            let row = model_detail(ModelDetailArgs { id: "m1".into() }, &ctx).unwrap();
             assert_eq!(row.provider, "ollama");
             assert_eq!(row.endpoint.as_deref(), Some("http://h"));
             assert!(row.enabled);
-            assert!(!row.api_key_in_db);
+            assert!(row.api_key_masked.is_none());
 
-            let listed = model_list(ModelListArgs::default(), &ctx).await.unwrap();
+            let listed = model_list(ModelListArgs::default(), &ctx).unwrap();
             assert_eq!(listed.models.len(), 1);
             assert_eq!(listed.models[0].id, "m1");
             assert_eq!(listed.total, Some(1));
@@ -895,11 +884,11 @@ mod tests {
     async fn create_rejects_duplicate_id() {
         with_db(|| async {
             let ctx = test_ctx();
-            model_create(create_args("dup", "ollama", Some("http://h")), &ctx)
-                .await
-                .unwrap();
-            let err =
-                err_str(model_create(create_args("dup", "ollama", Some("http://h")), &ctx).await);
+            model_create(create_args("dup", "ollama", Some("http://h")), &ctx).unwrap();
+            let err = err_str(model_create(
+                create_args("dup", "ollama", Some("http://h")),
+                &ctx,
+            ));
             assert!(err.contains("already exists"), "{err}");
         })
         .await;
@@ -909,7 +898,7 @@ mod tests {
     async fn create_rejects_invalid_provider_before_db_write() {
         with_db(|| async {
             let ctx = test_ctx();
-            let err = err_str(model_create(create_args("bad", "gemini", None), &ctx).await);
+            let err = err_str(model_create(create_args("bad", "gemini", None), &ctx));
             assert!(err.contains("unknown provider"), "{err}");
         })
         .await;
@@ -921,7 +910,7 @@ mod tests {
             let ctx = test_ctx();
             let mut args = create_args("k", "anthropic", None);
             args.api_key = Some("   ".into());
-            let err = err_str(model_create(args, &ctx).await);
+            let err = err_str(model_create(args, &ctx));
             assert!(err.contains("api_key must not be empty"), "{err}");
         })
         .await;
@@ -933,12 +922,9 @@ mod tests {
             let ctx = test_ctx();
             let mut args = create_args("ak", "anthropic", None);
             args.api_key = Some("sk-supersecretvalue".into());
-            model_create(args, &ctx).await.unwrap();
+            model_create(args, &ctx).unwrap();
 
-            let row = model_detail(ModelDetailArgs { id: "ak".into() }, &ctx)
-                .await
-                .unwrap();
-            assert!(row.api_key_in_db);
+            let row = model_detail(ModelDetailArgs { id: "ak".into() }, &ctx).unwrap();
             let masked = row.api_key_masked.unwrap();
             assert!(!masked.contains("supersecret"), "key must be masked");
         })
@@ -949,7 +935,7 @@ mod tests {
     async fn detail_unknown_id_errors() {
         with_db(|| async {
             let ctx = test_ctx();
-            let err = err_str(model_detail(ModelDetailArgs { id: "nope".into() }, &ctx).await);
+            let err = err_str(model_detail(ModelDetailArgs { id: "nope".into() }, &ctx));
             assert!(err.contains("not found"), "{err}");
         })
         .await;
@@ -959,12 +945,8 @@ mod tests {
     async fn list_filters_by_provider_and_enabled() {
         with_db(|| async {
             let ctx = test_ctx();
-            model_create(create_args("a", "ollama", Some("http://h")), &ctx)
-                .await
-                .unwrap();
-            model_create(create_args("b", "anthropic", None), &ctx)
-                .await
-                .unwrap();
+            model_create(create_args("a", "ollama", Some("http://h")), &ctx).unwrap();
+            model_create(create_args("b", "anthropic", None), &ctx).unwrap();
             // disable b
             model_update(
                 ModelUpdateArgs {
@@ -979,7 +961,6 @@ mod tests {
                 },
                 &ctx,
             )
-            .await
             .unwrap();
 
             let only_ollama = model_list(
@@ -989,7 +970,6 @@ mod tests {
                 },
                 &ctx,
             )
-            .await
             .unwrap();
             assert_eq!(only_ollama.models.len(), 1);
             assert_eq!(only_ollama.models[0].id, "a");
@@ -1001,7 +981,6 @@ mod tests {
                 },
                 &ctx,
             )
-            .await
             .unwrap();
             assert_eq!(enabled.models.len(), 1);
             assert_eq!(enabled.models[0].id, "a");
@@ -1013,22 +992,19 @@ mod tests {
     async fn update_unknown_id_errors() {
         with_db(|| async {
             let ctx = test_ctx();
-            let err = err_str(
-                model_update(
-                    ModelUpdateArgs {
-                        id: "ghost".into(),
-                        provider: None,
-                        endpoint: None,
-                        model_name: None,
-                        is_default: None,
-                        enabled: None,
-                        api_key: None,
-                        clear_api_key: false,
-                    },
-                    &ctx,
-                )
-                .await,
-            );
+            let err = err_str(model_update(
+                ModelUpdateArgs {
+                    id: "ghost".into(),
+                    provider: None,
+                    endpoint: None,
+                    model_name: None,
+                    is_default: None,
+                    enabled: None,
+                    api_key: None,
+                    clear_api_key: false,
+                },
+                &ctx,
+            ));
             assert!(err.contains("not found"), "{err}");
         })
         .await;
@@ -1038,9 +1014,7 @@ mod tests {
     async fn update_changes_fields_and_clears_endpoint() {
         with_db(|| async {
             let ctx = test_ctx();
-            model_create(create_args("u", "ollama", Some("http://old")), &ctx)
-                .await
-                .unwrap();
+            model_create(create_args("u", "ollama", Some("http://old")), &ctx).unwrap();
             let row = model_update(
                 ModelUpdateArgs {
                     id: "u".into(),
@@ -1054,7 +1028,6 @@ mod tests {
                 },
                 &ctx,
             )
-            .await
             .unwrap();
             assert_eq!(row.provider, "anthropic");
             assert!(row.endpoint.is_none());
@@ -1068,25 +1041,20 @@ mod tests {
     async fn update_empty_api_key_errors() {
         with_db(|| async {
             let ctx = test_ctx();
-            model_create(create_args("uk", "anthropic", None), &ctx)
-                .await
-                .unwrap();
-            let err = err_str(
-                model_update(
-                    ModelUpdateArgs {
-                        id: "uk".into(),
-                        provider: None,
-                        endpoint: None,
-                        model_name: None,
-                        is_default: None,
-                        enabled: None,
-                        api_key: Some("  ".into()),
-                        clear_api_key: false,
-                    },
-                    &ctx,
-                )
-                .await,
-            );
+            model_create(create_args("uk", "anthropic", None), &ctx).unwrap();
+            let err = err_str(model_update(
+                ModelUpdateArgs {
+                    id: "uk".into(),
+                    provider: None,
+                    endpoint: None,
+                    model_name: None,
+                    is_default: None,
+                    enabled: None,
+                    api_key: Some("  ".into()),
+                    clear_api_key: false,
+                },
+                &ctx,
+            ));
             assert!(err.contains("api_key must not be empty"), "{err}");
         })
         .await;
@@ -1098,7 +1066,7 @@ mod tests {
             let ctx = test_ctx();
             let mut args = create_args("ck", "anthropic", None);
             args.api_key = Some("sk-value".into());
-            model_create(args, &ctx).await.unwrap();
+            model_create(args, &ctx).unwrap();
 
             let row = model_update(
                 ModelUpdateArgs {
@@ -1113,9 +1081,7 @@ mod tests {
                 },
                 &ctx,
             )
-            .await
             .unwrap();
-            assert!(!row.api_key_in_db);
             assert!(row.api_key_masked.is_none());
         })
         .await;
@@ -1125,16 +1091,12 @@ mod tests {
     async fn delete_removes_row_then_errors_on_missing() {
         with_db(|| async {
             let ctx = test_ctx();
-            model_create(create_args("d", "ollama", Some("http://h")), &ctx)
-                .await
-                .unwrap();
-            let out = model_delete(ModelDeleteArgs { id: "d".into() }, &ctx)
-                .await
-                .unwrap();
+            model_create(create_args("d", "ollama", Some("http://h")), &ctx).unwrap();
+            let out = model_delete(ModelDeleteArgs { id: "d".into() }, &ctx).unwrap();
             assert!(out.deleted);
             assert_eq!(out.id, "d");
 
-            let err = err_str(model_delete(ModelDeleteArgs { id: "d".into() }, &ctx).await);
+            let err = err_str(model_delete(ModelDeleteArgs { id: "d".into() }, &ctx));
             assert!(err.contains("not found"), "{err}");
         })
         .await;

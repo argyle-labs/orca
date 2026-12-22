@@ -1,9 +1,5 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -443,7 +439,7 @@ impl std::error::Error for RotatedButRejected {}
 pub struct AccountOutcome {
     pub executed: bool,
     #[serde(default)]
-    pub detail: serde_json::Value,
+    pub detail: JsonRpcValue,
     #[serde(
         default,
         serialize_with = "utils::secret::serialize_exposed",
@@ -459,7 +455,7 @@ pub struct AccountOutcome {
 pub struct VerifyOutcome {
     pub matches: bool,
     #[serde(default)]
-    pub detail: serde_json::Value,
+    pub detail: JsonRpcValue,
 }
 
 pub trait AccountProvider: Send + Sync {
@@ -608,9 +604,9 @@ pub async fn consumers_in(
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -629,14 +625,14 @@ pub const CONSUMERS_OP: &str = "consumers";
 pub const APPLY_CONSUMER_OP: &str = "apply_consumer";
 pub const VERIFY_CONSUMER_OP: &str = "verify_consumer";
 
-fn gate_dry_run_secret(op: &str, args: &mut serde_json::Value) -> std::result::Result<(), String> {
+fn gate_dry_run_secret(op: &str, args: &mut JsonRpcValue) -> std::result::Result<(), String> {
     let dry_run = args
         .get("dry_run")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(JsonRpcValue::as_bool)
         .unwrap_or(false);
     let rollback = args
         .get("rollback")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(JsonRpcValue::as_bool)
         .unwrap_or(false);
     if dry_run && rollback {
         return Err(format!("a rollback cannot be a dry run ({op})"));
@@ -646,7 +642,7 @@ fn gate_dry_run_secret(op: &str, args: &mut serde_json::Value) -> std::result::R
             obj.remove("secret");
         }
     } else if matches!(op, SET_SECRET_OP | APPLY_CONSUMER_OP)
-        && args.get("secret").is_none_or(serde_json::Value::is_null)
+        && args.get("secret").is_none_or(JsonRpcValue::is_null)
     {
         return Err(format!("{op} requires a secret unless dry_run is set"));
     }
@@ -659,7 +655,7 @@ fn gate_dry_run_secret(op: &str, args: &mut serde_json::Value) -> std::result::R
     if matches!(op, SET_SECRET_OP | APPLY_CONSUMER_OP | CREATE_OP)
         && args
             .get("secret")
-            .and_then(serde_json::Value::as_str)
+            .and_then(JsonRpcValue::as_str)
             .is_some_and(|v| !scrubbable(v))
     {
         return Err(short_secret(op));
@@ -678,30 +674,30 @@ fn short_secret(op: &str) -> String {
 }
 const ROTATED_KEY: &str = "rotated_but_rejected";
 
-fn requested_min_len(args: &serde_json::Value) -> usize {
+fn requested_min_len(args: &JsonRpcValue) -> usize {
     args.get("min_len")
-        .and_then(serde_json::Value::as_u64)
+        .and_then(JsonRpcValue::as_u64)
         .map_or(MIN_SECRET_LEN, |n| {
             usize::try_from(n).unwrap_or(usize::MAX).max(MIN_SECRET_LEN)
         })
 }
 
-fn generated_too_short(out: &serde_json::Value, min_len: usize) -> bool {
+fn generated_too_short(out: &JsonRpcValue, min_len: usize) -> bool {
     match out.get("generated") {
-        None | Some(serde_json::Value::Null) => false,
-        Some(serde_json::Value::String(v)) => v.chars().count() < min_len,
+        None | Some(JsonRpcValue::Null) => false,
+        Some(JsonRpcValue::String(v)) => v.chars().count() < min_len,
         Some(_) => true,
     }
 }
 
-fn secret_values(v: &serde_json::Value, key: &str) -> Vec<String> {
-    fn leaves(v: &serde_json::Value, out: &mut Vec<String>) {
+fn secret_values(v: &JsonRpcValue, key: &str) -> Vec<String> {
+    fn leaves(v: &JsonRpcValue, out: &mut Vec<String>) {
         match v {
-            serde_json::Value::Null => {}
-            serde_json::Value::String(s) => out.push(s.clone()),
-            serde_json::Value::Array(a) => a.iter().for_each(|x| leaves(x, out)),
-            serde_json::Value::Object(o) => o.values().for_each(|x| leaves(x, out)),
-            other @ (serde_json::Value::Bool(_) | serde_json::Value::Number(_)) => {
+            JsonRpcValue::Null => {}
+            JsonRpcValue::String(s) => out.push(s.clone()),
+            JsonRpcValue::Array(a) => a.iter().for_each(|x| leaves(x, out)),
+            JsonRpcValue::Object(o) => o.values().for_each(|x| leaves(x, out)),
+            other @ (JsonRpcValue::Bool(_) | JsonRpcValue::Number(_)) => {
                 out.push(other.to_string());
             }
         }
@@ -716,30 +712,30 @@ fn secret_values(v: &serde_json::Value, key: &str) -> Vec<String> {
     out
 }
 
-fn scrub_known_values(out: &mut serde_json::Value, values: &[String]) {
-    fn walk(v: &mut serde_json::Value, values: &[String]) {
+fn scrub_known_values(out: &mut JsonRpcValue, values: &[String]) {
+    fn walk(v: &mut JsonRpcValue, values: &[String]) {
         match v {
-            serde_json::Value::String(s) if mentions(s, values) => {
+            JsonRpcValue::String(s) if mentions(s, values) => {
                 *s = scrubbed(s, values);
             }
-            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, values)),
-            serde_json::Value::Object(o) => o.values_mut().for_each(|x| walk(x, values)),
-            serde_json::Value::Null
-            | serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::String(_) => {}
+            JsonRpcValue::Array(a) => a.iter_mut().for_each(|x| walk(x, values)),
+            JsonRpcValue::Object(o) => o.values_mut().for_each(|x| walk(x, values)),
+            JsonRpcValue::Null
+            | JsonRpcValue::Bool(_)
+            | JsonRpcValue::Number(_)
+            | JsonRpcValue::String(_) => {}
         }
     }
     match out {
-        serde_json::Value::Object(o) => o
+        JsonRpcValue::Object(o) => o
             .iter_mut()
             .filter(|(k, _)| k.as_str() != "generated")
             .for_each(|(_, v)| walk(v, values)),
-        other @ (serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_)
-        | serde_json::Value::Array(_)) => walk(other, values),
+        other @ (JsonRpcValue::Null
+        | JsonRpcValue::Bool(_)
+        | JsonRpcValue::Number(_)
+        | JsonRpcValue::String(_)
+        | JsonRpcValue::Array(_)) => walk(other, values),
     }
 }
 
@@ -794,9 +790,9 @@ fn mentions(s: &str, values: &[String]) -> bool {
 const UNSUPPORTED_KEY: &str = "unsupported";
 const ROLLBACK_UNREPORTED: &str = "rollback outcome must report `restored`";
 
-fn is_rollback(op: &str, flag: Option<&serde_json::Value>) -> bool {
+fn is_rollback(op: &str, flag: Option<&JsonRpcValue>) -> bool {
     matches!(op, SET_SECRET_OP | APPLY_CONSUMER_OP)
-        && flag.and_then(serde_json::Value::as_bool) == Some(true)
+        && flag.and_then(JsonRpcValue::as_bool) == Some(true)
 }
 
 #[cfg(feature = "in-process")]
@@ -827,19 +823,19 @@ fn fail(e: &anyhow::Error) -> Fail {
 
 fn dec<T: serde::de::DeserializeOwned>(
     op: &str,
-    args: serde_json::Value,
+    args: JsonRpcValue,
 ) -> std::result::Result<T, String> {
     serde_json::from_value(args).map_err(|e| format!("decode {op} args: {e}"))
 }
-fn enc<T: Serialize>(out: &T) -> std::result::Result<serde_json::Value, Fail> {
+fn enc<T: Serialize>(out: &T) -> std::result::Result<JsonRpcValue, Fail> {
     serde_json::to_value(out).map_err(|e| Fail::Msg(e.to_string()))
 }
 
 async fn route_op(
     provider: &dyn AccountProvider,
     op: &str,
-    args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, Fail> {
+    args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, Fail> {
     match op {
         DECL_OP => {
             let decl = provider.decl().await.map_err(|e| fail(&e))?;
@@ -894,14 +890,14 @@ async fn route_op(
 pub async fn dispatch_op(
     provider: &dyn AccountProvider,
     op: &str,
-    mut args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
+    mut args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     let secret = secret_values(&args, "secret");
     let err = |f: Fail| match f {
-        Fail::Msg(msg) => serde_json::Value::String(scrubbed(&msg, &secret)),
+        Fail::Msg(msg) => JsonRpcValue::String(scrubbed(&msg, &secret)),
         Fail::Unsupported(other) if other == op => serde_json::json!({ UNSUPPORTED_KEY: other }),
         Fail::Unsupported(other) => {
-            serde_json::Value::String(scrubbed(&Unsupported { op: other }.to_string(), &secret))
+            JsonRpcValue::String(scrubbed(&Unsupported { op: other }.to_string(), &secret))
         }
     };
     gate_dry_run_secret(op, &mut args).map_err(|m| err(Fail::Msg(m)))?;
@@ -916,9 +912,7 @@ pub async fn dispatch_op(
             "generated": out.get("generated"),
         }}));
     }
-    if is_rollback(op, rollback.as_ref())
-        && out.get("restored").is_none_or(serde_json::Value::is_null)
-    {
+    if is_rollback(op, rollback.as_ref()) && out.get("restored").is_none_or(JsonRpcValue::is_null) {
         return Err(err(Fail::Msg(ROLLBACK_UNREPORTED.to_owned())));
     }
     let mut known = secret.clone();
@@ -952,7 +946,7 @@ fn redact_verify(mut out: VerifyOutcome) -> VerifyOutcome {
 }
 
 #[cfg(feature = "in-process")]
-fn rotated_but_rejected(v: &serde_json::Value) -> Option<anyhow::Error> {
+fn rotated_but_rejected(v: &JsonRpcValue) -> Option<anyhow::Error> {
     let account: AccountRef = serde_json::from_value(v.get("account")?.clone()).ok()?;
     let generated = v.get("generated")?.as_str()?.to_owned();
     Some(anyhow::Error::new(RotatedButRejected {
@@ -966,7 +960,7 @@ impl AccountProxy {
     fn call<T: for<'de> Deserialize<'de>>(
         &self,
         op: &'static str,
-        args: serde_json::Result<serde_json::Value>,
+        args: serde_json::Result<JsonRpcValue>,
     ) -> BoxFuture<'_, Result<T>> {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
@@ -1208,7 +1202,7 @@ mod tests {
             Box::pin(async move {
                 Ok(AccountOutcome {
                     executed: !req.dry_run,
-                    detail: serde_json::Value::Null,
+                    detail: JsonRpcValue::Null,
                     generated: None,
                     restored: None,
                 })
@@ -1218,7 +1212,7 @@ mod tests {
             Box::pin(async move {
                 Ok(AccountOutcome {
                     executed: !req.dry_run,
-                    detail: serde_json::Value::Null,
+                    detail: JsonRpcValue::Null,
                     generated: None,
                     restored: None,
                 })
@@ -1234,7 +1228,7 @@ mod tests {
                 }
                 Ok(AccountOutcome {
                     executed: !req.dry_run,
-                    detail: serde_json::Value::Null,
+                    detail: JsonRpcValue::Null,
                     generated: None,
                     restored: None,
                 })
@@ -1244,7 +1238,7 @@ mod tests {
             Box::pin(async move {
                 Ok(VerifyOutcome {
                     matches: req.secret.expose_secret() == VALUE,
-                    detail: serde_json::Value::Null,
+                    detail: JsonRpcValue::Null,
                 })
             })
         }
@@ -1303,7 +1297,7 @@ mod tests {
             Box::pin(async move {
                 Ok(VerifyOutcome {
                     matches: req.secret.expose_secret() == VALUE,
-                    detail: serde_json::Value::Null,
+                    detail: JsonRpcValue::Null,
                 })
             })
         }
@@ -1570,7 +1564,7 @@ mod tests {
     }
 
     #[cfg(feature = "in-process")]
-    type CallLog = Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>;
+    type CallLog = Arc<std::sync::Mutex<Vec<(String, JsonRpcValue)>>>;
 
     #[cfg(feature = "in-process")]
     fn recording_proxy() -> (AccountProxy, CallLog) {
@@ -1581,7 +1575,7 @@ mod tests {
             match op {
                 DECL_OP => Ok(serde_json::json!({})),
                 LIST_OP | CONSUMERS_OP => Ok(serde_json::json!([])),
-                DETAIL_OP => Ok(serde_json::Value::Null),
+                DETAIL_OP => Ok(JsonRpcValue::Null),
                 REGENERATE_OP => Ok(serde_json::json!({"executed": true, "generated": VALUE})),
                 VERIFY_OP | VERIFY_CONSUMER_OP => Ok(serde_json::json!({"matches": true})),
                 SET_SECRET_OP => Err(serde_json::json!(format!(
@@ -2073,7 +2067,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn account_proxy_strips_secret_on_dry_run() {
-        let sent: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+        let sent: Arc<std::sync::Mutex<Vec<JsonRpcValue>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let rec = Arc::clone(&sent);
         let invoke: InvokeThunk = Arc::new(move |_op, args, _call| {
@@ -3155,7 +3149,7 @@ mod tests {
             (serde_json::json!(918_273_645), true),
             (serde_json::json!({"k": "longvalue"}), true),
             (serde_json::json!("longvalue"), false),
-            (serde_json::Value::Null, false),
+            (JsonRpcValue::Null, false),
         ] {
             let out = serde_json::json!({"executed": true, "generated": generated});
             assert_eq!(generated_too_short(&out, MIN_SECRET_LEN), short, "{out}");

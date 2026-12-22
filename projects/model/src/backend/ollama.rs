@@ -1,11 +1,11 @@
 use super::openai_compat::{
-    ChatChunk, ChatRequest, ModelList, ToolAccumulator, apply_finish_reason, apply_usage, drain_sse,
+    ChatChunk, ModelList, OpenAiEndpoint, ToolAccumulator, apply_finish_reason, apply_usage,
+    drain_sse, open_chat_stream,
 };
-use super::{BoxFuture, ModelBackend, OutputSink, serialize, sink_write, sink_writeln};
-use crate::types::{BackendResponse, Message};
+use super::{BoxFuture, ModelBackend, OutputSink, sink_write, sink_writeln};
+use crate::types::BackendResponse;
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
-use contract::ToolDef;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use utils::http::{Client, StreamResponse};
@@ -77,33 +77,22 @@ impl ModelBackend for OllamaBackend {
 
     fn chat<'a>(
         &'a self,
-        messages: &'a [Message],
-        tools: &'a [ToolDef],
-        system: &'a str,
+        prompt: crate::backend::Prompt<'a>,
         cancel: CancellationToken,
         output: &'a OutputSink,
     ) -> BoxFuture<'a, Result<BackendResponse>> {
         Box::pin(async move {
-            let has_tools = !tools.is_empty();
-            let body = ChatRequest {
-                model: &self.model,
-                messages: serialize::openai_messages(messages, system),
-                stream: true,
-                temperature: None,
-                max_tokens: 8192,
-                tools: has_tools.then(|| serialize::openai_tools(tools)),
-                tool_choice: has_tools.then_some("auto"),
-            };
-
-            let url = utils::url::join(&self.base_url, "v1/chat/completions");
-            let response = self
-                .client
-                .post(&url)
-                .header("content-type", "application/json")
-                .json(&body)
-                .send_stream()
-                .await
-                .context("failed to connect to Ollama")?;
+            let response = open_chat_stream(
+                OpenAiEndpoint {
+                    client: &self.client,
+                    base_url: &self.base_url,
+                    model: &self.model,
+                    label: "Ollama",
+                },
+                prompt,
+                None,
+            )
+            .await?;
 
             if !response.is_success() {
                 let status = response.status();
@@ -261,8 +250,11 @@ fn dedupe_paragraphs(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::backend::openai_compat::fixtures;
+    use crate::backend::serialize;
     use crate::backend::{ModelBackend, buffer_sink};
+    use crate::types::Message;
     use crate::types::StopReason;
+    use contract::ToolDef;
     use serde_json::json;
 
     // ── OllamaBackend construction / accessors ────────────────────────────────

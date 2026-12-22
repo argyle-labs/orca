@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_types)]
 //! Core plugin-management tool surface (`plugin.*`).
 //!
 //! The plugin *install surface* on top of the out-of-process (subprocess)
@@ -33,6 +32,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use utils::json::JsonRpcValue;
 
 use contract::RemoteExec;
 use plugin_toolkit::prelude::{Context, JsonSchema, Result, ToolCtx, bail, orca_tool};
@@ -830,13 +830,13 @@ pub struct PluginCreateArgs {
     )]
     #[arg(help = "`install` with `--name`: explicit plugin version/tag. Omit for newest.")]
     pub version: Option<String>,
-    #[arg(long, default_value_t = false)]
+    #[arg(long, value_enum, default_value_t)]
     #[serde(default)]
     #[schemars(
         description = "`install` with `--name` and no `--version`: include pre-release tags."
     )]
     #[arg(help = "`install` with `--name` and no `--version`: include pre-release tags")]
-    pub prerelease: bool,
+    pub prereleases: crate::plugin_fetch::Prereleases,
     #[arg(long, default_value_t = false)]
     #[serde(default)]
     #[schemars(
@@ -846,7 +846,7 @@ pub struct PluginCreateArgs {
         help = "`install` with `--file`: allow overwriting an already-installed plugin with the same name"
     )]
     pub replace: bool,
-    #[arg(long, default_value_t = false)]
+    #[arg(long, value_enum, default_value_t)]
     #[serde(default)]
     #[schemars(
         description = "`install` with `--name`: accept a release published without a `.minisig` signature. Development builds only."
@@ -854,7 +854,7 @@ pub struct PluginCreateArgs {
     #[arg(
         help = "`install` with `--name`: accept a release published without a `.minisig` signature. Development builds only."
     )]
-    pub allow_unsigned: bool,
+    pub unsigned: crate::plugin_fetch::Unsigned,
     #[arg(long)]
     #[serde(default)]
     #[schemars(
@@ -872,7 +872,7 @@ pub struct PluginCreateArgs {
     #[arg(
         help = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`)."
     )]
-    pub args: serde_json::Value,
+    pub args: JsonRpcValue,
     #[arg(long, default_value_t = false)]
     #[serde(default)]
     #[schemars(
@@ -915,9 +915,9 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
                 file: args.file,
                 name: args.name,
                 version: args.version,
-                prerelease: args.prerelease,
+                prereleases: args.prereleases,
                 replace: args.replace,
-                allow_unsigned: args.allow_unsigned,
+                unsigned: args.unsigned,
             };
             Ok(PluginCreateOutput::Install(
                 plugin_install(install, ctx).await?,
@@ -956,13 +956,13 @@ pub struct PluginInvokeArgs {
     #[arg(
         help = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`); defaults to `{}`."
     )]
-    pub args: serde_json::Value,
+    pub args: JsonRpcValue,
 }
 
 /// Parse a CLI `--args` string as a JSON object. Rejects non-object JSON so a
 /// plugin verb always receives a well-formed argument map.
-fn parse_json_object(s: &str) -> std::result::Result<serde_json::Value, String> {
-    let v: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("invalid JSON: {e}"))?;
+fn parse_json_object(s: &str) -> std::result::Result<JsonRpcValue, String> {
+    let v: JsonRpcValue = serde_json::from_str(s).map_err(|e| format!("invalid JSON: {e}"))?;
     if !v.is_object() {
         return Err("expected a JSON object".to_owned());
     }
@@ -975,7 +975,7 @@ pub struct PluginInvokeOutput {
     #[schemars(description = "The verb that was invoked.")]
     pub tool: String,
     #[schemars(description = "The plugin verb's return value, verbatim.")]
-    pub result: serde_json::Value,
+    pub result: JsonRpcValue,
 }
 
 /// Invoke a loaded plugin verb by name — the generic seam that makes plugin
@@ -1028,21 +1028,21 @@ pub struct PluginInstallArgs {
         description = "With `--name`: explicit plugin version/tag to install (e.g. `0.1.1-rc.2`). Omit for the newest release."
     )]
     pub version: Option<String>,
-    #[arg(long, default_value_t = false)]
+    #[arg(long, value_enum, default_value_t)]
     #[orca(
         description = "With `--name` and no `--version`: include pre-release (`-rc`) tags when picking the newest release. Off by default (stable only)."
     )]
-    pub prerelease: bool,
+    pub prereleases: crate::plugin_fetch::Prereleases,
     #[arg(long, default_value_t = false)]
     #[orca(
         description = "With `--file`: allow overwriting an already-installed plugin with the same name."
     )]
     pub replace: bool,
-    #[arg(long, default_value_t = false)]
+    #[arg(long, value_enum, default_value_t)]
     #[orca(
         description = "With `--name`: accept a release published without a `.minisig` signature. Development builds only."
     )]
-    pub allow_unsigned: bool,
+    pub unsigned: crate::plugin_fetch::Unsigned,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -1083,8 +1083,8 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
             CatalogInstall {
                 name,
                 version: args.version.as_deref(),
-                prereleases: crate::plugin_fetch::Prereleases::included(args.prerelease),
-                unsigned: crate::plugin_fetch::Unsigned::allowed(args.allow_unsigned),
+                prereleases: args.prereleases,
+                unsigned: args.unsigned,
             },
             ctx,
         )
@@ -1398,16 +1398,16 @@ pub struct PluginUpdateArgs {
         description = "Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest release on the resolved channel (same semantics as `plugin.install`)."
     )]
     pub version: Option<String>,
-    #[arg(long, default_value_t = false)]
+    #[arg(long, value_enum, default_value_t)]
     #[orca(
         description = "Include pre-release (`-rc`) tags when resolving the newest version. Off by default (stable only), mirroring `plugin.install`."
     )]
-    pub prerelease: bool,
-    #[arg(long, default_value_t = false)]
+    pub prereleases: crate::plugin_fetch::Prereleases,
+    #[arg(long, value_enum, default_value_t)]
     #[orca(
         description = "Accept a release published without a `.minisig` signature. Development builds only."
     )]
-    pub allow_unsigned: bool,
+    pub unsigned: crate::plugin_fetch::Unsigned,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -1544,7 +1544,9 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         repo_url: &entry.repo_url,
         version: args.version.as_deref(),
         prereleases: crate::plugin_fetch::Prereleases::included(
-            system::update_state::prerelease_for_this_host(args.prerelease),
+            system::update_state::prerelease_for_this_host(
+                args.prereleases == crate::plugin_fetch::Prereleases::Include,
+            ),
         ),
     })
     .await?;
@@ -1588,8 +1590,8 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         CatalogInstall {
             name: &entry.name,
             version: args.version.as_deref(),
-            prereleases: crate::plugin_fetch::Prereleases::included(args.prerelease),
-            unsigned: crate::plugin_fetch::Unsigned::allowed(args.allow_unsigned),
+            prereleases: args.prereleases,
+            unsigned: args.unsigned,
         },
         ctx,
     )
@@ -2653,11 +2655,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginInstallArgs {
-            allow_unsigned: false,
+            unsigned: crate::plugin_fetch::Unsigned::Refuse,
             file: Some(tmp.path().join("missing").display().to_string()),
             name: Some("jellyfin".to_owned()),
             version: None,
-            prerelease: false,
+            prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
         };
         let err = plugin_install(args, &ctx).await.unwrap_err();
@@ -2685,11 +2687,11 @@ mod tests {
         let ctx = guard_ctx(&tmp);
         let missing = tmp.path().join("does-not-exist");
         let args = PluginInstallArgs {
-            allow_unsigned: false,
+            unsigned: crate::plugin_fetch::Unsigned::Refuse,
             file: Some(missing.display().to_string()),
             name: None,
             version: None,
-            prerelease: false,
+            prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
         };
         let err = plugin_install(args, &ctx).await.unwrap_err();
@@ -2704,12 +2706,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginCreateArgs {
-            allow_unsigned: false,
+            unsigned: crate::plugin_fetch::Unsigned::Refuse,
             action: PluginCreateAction::Invoke,
             file: None,
             name: None,
             version: None,
-            prerelease: false,
+            prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: None,
             args: serde_json::json!({}),
@@ -2840,12 +2842,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginCreateArgs {
-            allow_unsigned: false,
+            unsigned: crate::plugin_fetch::Unsigned::Refuse,
             action: PluginCreateAction::Install,
             file: Some(tmp.path().join("missing").display().to_string()),
             name: Some("jellyfin".to_owned()),
             version: None,
-            prerelease: false,
+            prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: None,
             args: serde_json::json!({}),
@@ -2865,12 +2867,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginCreateArgs {
-            allow_unsigned: false,
+            unsigned: crate::plugin_fetch::Unsigned::Refuse,
             action: PluginCreateAction::Install,
             file: None,
             name: None,
             version: None,
-            prerelease: false,
+            prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: None,
             args: serde_json::json!({}),
@@ -2891,12 +2893,12 @@ mod tests {
         let ctx = guard_ctx(&tmp);
         let missing = tmp.path().join("nope-binary");
         let args = PluginCreateArgs {
-            allow_unsigned: false,
+            unsigned: crate::plugin_fetch::Unsigned::Refuse,
             action: PluginCreateAction::Install,
             file: Some(missing.display().to_string()),
             name: None,
             version: None,
-            prerelease: false,
+            prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: None,
             args: serde_json::json!({}),
@@ -2916,12 +2918,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginCreateArgs {
-            allow_unsigned: false,
+            unsigned: crate::plugin_fetch::Unsigned::Refuse,
             action: PluginCreateAction::Invoke,
             file: None,
             name: None,
             version: None,
-            prerelease: false,
+            prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: Some("nope-plugin.nope".to_owned()),
             args: serde_json::json!({}),
@@ -2972,7 +2974,7 @@ mod tests {
         assert!(a.file.is_none());
         assert!(a.name.is_none());
         assert!(a.version.is_none());
-        assert!(!a.prerelease);
+        assert_eq!(a.prereleases, crate::plugin_fetch::Prereleases::Exclude);
     }
 
     // ── output-struct serde (camelCase wire shapes) ───────────────────────────
@@ -3514,11 +3516,11 @@ mod tests {
 
         let err = plugin_install(
             PluginInstallArgs {
-                allow_unsigned: false,
+                unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 file: None,
                 name: Some("Totally/Unknown".to_owned()),
                 version: None,
-                prerelease: false,
+                prereleases: crate::plugin_fetch::Prereleases::Exclude,
                 replace: false,
             },
             &ctx,
@@ -3543,11 +3545,11 @@ mod tests {
 
         let err = plugin_install(
             PluginInstallArgs {
-                allow_unsigned: false,
+                unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 file: None,
                 name: Some("wip".to_owned()),
                 version: None,
-                prerelease: false,
+                prereleases: crate::plugin_fetch::Prereleases::Exclude,
                 replace: false,
             },
             &ctx,
@@ -3581,11 +3583,11 @@ mod tests {
 
         let err = plugin_update(
             PluginUpdateArgs {
-                allow_unsigned: false,
+                unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 name: "wip".to_owned(),
                 execute: false,
                 version: None,
-                prerelease: false,
+                prereleases: crate::plugin_fetch::Prereleases::Exclude,
             },
             &ctx,
         )
@@ -3612,11 +3614,11 @@ mod tests {
 
         let out = plugin_update(
             PluginUpdateArgs {
-                allow_unsigned: false,
+                unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 name: "sideloaded-xyz".to_owned(),
                 execute: false,
                 version: None,
-                prerelease: false,
+                prereleases: crate::plugin_fetch::Prereleases::Exclude,
             },
             &ctx,
         )
@@ -3643,11 +3645,11 @@ mod tests {
 
         let err = plugin_update(
             PluginUpdateArgs {
-                allow_unsigned: false,
+                unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 name: "released-xyz".to_owned(),
                 execute: false,
                 version: None,
-                prerelease: false,
+                prereleases: crate::plugin_fetch::Prereleases::Exclude,
             },
             &ctx,
         )
@@ -3881,11 +3883,11 @@ mod tests {
 
         let err = plugin_install(
             PluginInstallArgs {
-                allow_unsigned: false,
+                unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 file: None,
                 name: Some("svc-daemon".to_owned()),
                 version: None,
-                prerelease: false,
+                prereleases: crate::plugin_fetch::Prereleases::Exclude,
                 replace: false,
             },
             &ctx,

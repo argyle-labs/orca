@@ -48,6 +48,7 @@ pub struct Budget {
     pace: std::time::Duration,
     deadline: Option<Deadline>,
     used: usize,
+    _not_copy: utils::marker::NotCopy,
 }
 
 impl Budget {
@@ -60,6 +61,7 @@ impl Budget {
             pace: request_pace(policy),
             deadline: None,
             used: 0,
+            _not_copy: utils::marker::NotCopy::default(),
         })
     }
 
@@ -70,6 +72,7 @@ impl Budget {
             pace: request_pace(policy),
             deadline: None,
             used: 0,
+            _not_copy: utils::marker::NotCopy::default(),
         }
     }
 

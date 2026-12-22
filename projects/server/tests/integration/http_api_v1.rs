@@ -1,7 +1,3 @@
-// Free-form JSON assertions against real HTTP responses — `serde_json::Value`
-// is intentional here (see common/mod.rs).
-#![allow(clippy::disallowed_types)]
-
 //! Integration tier: authenticated `/api/v1/*` tool surface.
 //!
 //! Drives the real axum router in-process with a minted bearer token, hitting
@@ -17,6 +13,7 @@ use common::{
     mint_admin_token, mint_token, mint_token_with, oneshot_with_headers, with_isolated_env,
 };
 use http::{oneshot_json, oneshot_raw};
+use utils::json::JsonRpcValue;
 
 // ── successful authenticated dispatch ───────────────────────────────────────
 
@@ -426,7 +423,7 @@ async fn oneshot_with_peer_header(
     router: axum::Router,
     token: &str,
     peer: HeaderValue,
-    body: serde_json::Value,
+    body: JsonRpcValue,
 ) -> anyhow::Result<(StatusCode, String)> {
     let (status, bytes) = oneshot_with_headers(
         router,

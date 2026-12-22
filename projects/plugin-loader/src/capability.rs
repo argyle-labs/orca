@@ -15,13 +15,14 @@
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use utils::json::JsonRpcValue;
 
 use anyhow::{Result, anyhow};
 use plugin_toolkit::abi::{
     AgentRegistration, DbOp, HttpRequest, HttpResponse, HttpStreamChunk, HttpStreamRequest,
     SecretOp, WsClose, WsOpen, WsRecv, WsSend,
 };
-use plugin_toolkit::serde_json::{self, Value};
+use plugin_toolkit::serde_json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::Instrument;
 
@@ -99,10 +100,10 @@ pub(crate) fn agent_provider_owned(name: &str, principal: &str) -> bool {
 }
 
 pub fn handle_api_call(
-    args: Value,
+    args: JsonRpcValue,
     principal: &str,
     inv: Option<&spec::surfaces::Invocation>,
-) -> Result<Value> {
+) -> Result<JsonRpcValue> {
     let inv = inv
         .cloned()
         .ok_or_else(|| anyhow!("api.call requires an authenticated caller"))?;
@@ -174,7 +175,7 @@ impl std::fmt::Display for HttpCapError {
 
 impl std::error::Error for HttpCapError {}
 
-fn api_call_reply(outcome: spec::surfaces::Outcome) -> Result<Value> {
+fn api_call_reply(outcome: spec::surfaces::Outcome) -> Result<JsonRpcValue> {
     match outcome {
         spec::surfaces::Outcome::Response(value) => Ok(value),
         spec::surfaces::Outcome::Plan(plan) => {
@@ -242,7 +243,7 @@ async fn reserve_plugin_body_budget(
     Ok((own, all))
 }
 
-pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
+pub fn handle_cap(cap: &str, args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
     match cap {
         "db.op" => cap_db_op(args, principal),
         "secret.op" => cap_secret_op(args, principal),
@@ -261,20 +262,20 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
             let req: WsSend = serde_json::from_value(args)
                 .map_err(|e| anyhow!("ws.send: bad request payload: {e}"))?;
             crate::ws::send(req, principal)?;
-            Ok(Value::Null)
+            Ok(JsonRpcValue::Null)
         }
         "ws.close" => {
             let req: WsClose = serde_json::from_value(args)
                 .map_err(|e| anyhow!("ws.close: bad request payload: {e}"))?;
             crate::ws::close(req, principal)?;
-            Ok(Value::Null)
+            Ok(JsonRpcValue::Null)
         }
         "agents.register" => cap_agents_register(args, principal),
         other => Err(anyhow!("unknown capability '{other}'")),
     }
 }
 
-fn cap_db_op(args: Value, principal: &str) -> Result<Value> {
+fn cap_db_op(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
     let op: DbOp =
         serde_json::from_value(args).map_err(|e| anyhow!("db.op: bad op payload: {e}"))?;
     let reply = db::pool::with_pooled_or_open(|conn| {
@@ -283,7 +284,7 @@ fn cap_db_op(args: Value, principal: &str) -> Result<Value> {
     Ok(serde_json::to_value(reply)?)
 }
 
-fn cap_secret_op(args: Value, principal: &str) -> Result<Value> {
+fn cap_secret_op(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
     let op: SecretOp =
         serde_json::from_value(args).map_err(|e| anyhow!("secret.op: bad op payload: {e}"))?;
     let reply =
@@ -315,7 +316,7 @@ fn request_pin(req: &HttpRequest) -> Result<Option<utils::tls_pin::Fingerprint>>
     Ok(pin)
 }
 
-fn cap_http_request(args: Value, principal: &str) -> Result<Value> {
+fn cap_http_request(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
     let req: HttpRequest = serde_json::from_value(args)
         .map_err(|e| anyhow!("http.request: bad request payload: {e}"))?;
     let max_body = req.max_body_bytes.map(clamp_max_body);
@@ -357,7 +358,7 @@ fn cap_http_request(args: Value, principal: &str) -> Result<Value> {
     Ok(serde_json::to_value(reply)?)
 }
 
-fn cap_agents_register(args: Value, principal: &str) -> Result<Value> {
+fn cap_agents_register(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
     let reg: AgentRegistration =
         serde_json::from_value(args).map_err(|e| anyhow!("agents.register: bad payload: {e}"))?;
     if !agent_provider_owned(&reg.name, principal) {
@@ -374,14 +375,14 @@ fn cap_agents_register(args: Value, principal: &str) -> Result<Value> {
         prompt_fragments: &reg.prompt_fragments_json,
     };
     agents::register_from_json(reg.name, &payloads);
-    Ok(Value::Null)
+    Ok(JsonRpcValue::Null)
 }
 
 pub fn handle_cap_stream(
     cap: &str,
-    args: Value,
+    args: JsonRpcValue,
     principal: &str,
-    on_chunk: &mut dyn FnMut(u64, Value) -> Result<()>,
+    on_chunk: &mut dyn FnMut(u64, JsonRpcValue) -> Result<()>,
 ) -> Result<()> {
     match cap {
         "http.stream" => {
@@ -400,7 +401,7 @@ pub fn handle_cap_stream(
 fn exec_http_stream(
     req: HttpStreamRequest,
     principal: &str,
-    on_chunk: &mut dyn FnMut(u64, Value) -> Result<()>,
+    on_chunk: &mut dyn FnMut(u64, JsonRpcValue) -> Result<()>,
 ) -> Result<()> {
     let insecure = crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
     let builder = utils::http::shared()
@@ -422,7 +423,7 @@ fn exec_http_stream(
     // plugin idle timeout, or drops the receiver, ends the task. The invoke
     // ceiling bounds the task too, since no socket op runs while waiting on `rx`.
     let send_timeout = dispatch::plugin_idle_timeout();
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Value>>(16);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<JsonRpcValue>>(16);
     let deadline = crate::ws::invoke_deadline();
     cap_runtime()?.spawn(
         async move {
@@ -485,8 +486,8 @@ fn exec_http_stream(
 /// Send `item`, giving up after `timeout`. `false` means the consumer is gone
 /// or stalled and the producer should stop.
 async fn send_within(
-    tx: &tokio::sync::mpsc::Sender<Result<Value>>,
-    item: Result<Value>,
+    tx: &tokio::sync::mpsc::Sender<Result<JsonRpcValue>>,
+    item: Result<JsonRpcValue>,
     timeout: Duration,
 ) -> bool {
     tokio::time::timeout(timeout, tx.send(item))
@@ -501,7 +502,7 @@ async fn send_within(
 }
 
 #[cfg(test)]
-pub(crate) fn complete_args(cap: &str, mut args: Value) -> Value {
+pub(crate) fn complete_args(cap: &str, mut args: JsonRpcValue) -> JsonRpcValue {
     use plugin_toolkit::serde_json::json;
     let required = match cap {
         "http.request" => json!({
@@ -533,16 +534,20 @@ pub(crate) fn complete_args(cap: &str, mut args: Value) -> Value {
 }
 
 #[cfg(test)]
-pub(crate) fn handle_cap_full(cap: &str, args: Value, principal: &str) -> Result<Value> {
+pub(crate) fn handle_cap_full(
+    cap: &str,
+    args: JsonRpcValue,
+    principal: &str,
+) -> Result<JsonRpcValue> {
     handle_cap(cap, complete_args(cap, args), principal)
 }
 
 #[cfg(test)]
 pub(crate) fn handle_cap_stream_full(
     cap: &str,
-    args: Value,
+    args: JsonRpcValue,
     principal: &str,
-    on_chunk: &mut dyn FnMut(u64, Value) -> Result<()>,
+    on_chunk: &mut dyn FnMut(u64, JsonRpcValue) -> Result<()>,
 ) -> Result<()> {
     handle_cap_stream(cap, complete_args(cap, args), principal, on_chunk)
 }
@@ -558,7 +563,7 @@ mod tests {
             method: "POST".into(),
             url: "https://h/x".into(),
             query: vec![],
-            body: Value::Null,
+            body: JsonRpcValue::Null,
             endpoint: "main".into(),
             route: "https://h".into(),
         };
@@ -632,7 +637,7 @@ mod tests {
         let url = oneshot_http(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
         let mut body = Vec::new();
         let mut seqs = Vec::new();
-        let mut sink = |seq: u64, v: Value| -> Result<()> {
+        let mut sink = |seq: u64, v: JsonRpcValue| -> Result<()> {
             seqs.push(seq);
             if let HttpStreamChunk::Body { bytes } = serde_json::from_value(v)? {
                 body.extend_from_slice(&bytes);
@@ -799,7 +804,7 @@ mod tests {
 
     #[test]
     fn stream_unknown_capability_errors() {
-        let mut sink = |_seq: u64, _v: Value| Ok(());
+        let mut sink = |_seq: u64, _v: JsonRpcValue| Ok(());
         let err = handle_cap_stream_full("bogus.cap", json!({}), "p", &mut sink)
             .unwrap_err()
             .to_string();
@@ -857,7 +862,7 @@ mod tests {
     #[test]
     fn http_stream_insecure_refused_without_a_marked_endpoint() {
         let db = tempfile::NamedTempFile::new().unwrap();
-        let mut sink = |_: u64, _: Value| -> Result<()> { Ok(()) };
+        let mut sink = |_: u64, _: JsonRpcValue| -> Result<()> { Ok(()) };
         let err = db::with_thread_db_path(db.path(), || {
             handle_cap_stream_full(
                 "http.stream",
@@ -890,7 +895,7 @@ mod tests {
     fn http_stream_insecure_does_not_follow_a_redirect() {
         let url = oneshot_http(REDIRECT_TO_UNMARKED);
         let mut status = None;
-        let mut sink = |_: u64, v: Value| -> Result<()> {
+        let mut sink = |_: u64, v: JsonRpcValue| -> Result<()> {
             if let HttpStreamChunk::Head { status: s, .. } = serde_json::from_value(v)? {
                 status = Some(s);
             }
@@ -1259,7 +1264,7 @@ mod tests {
         let mut status: Option<u16> = None;
         let mut body: Vec<u8> = Vec::new();
         {
-            let mut sink = |seq: u64, v: Value| -> Result<()> {
+            let mut sink = |seq: u64, v: JsonRpcValue| -> Result<()> {
                 seqs.push(seq);
                 let chunk: HttpStreamChunk = serde_json::from_value(v)?;
                 match chunk {
@@ -1288,7 +1293,7 @@ mod tests {
         // If the on_chunk sink returns Err (e.g. the plugin aborted), consumption
         // stops and that error propagates out of handle_cap_stream.
         let url = oneshot_http(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc");
-        let mut sink = |_seq: u64, _v: Value| -> Result<()> { Err(anyhow!("sink boom")) };
+        let mut sink = |_seq: u64, _v: JsonRpcValue| -> Result<()> { Err(anyhow!("sink boom")) };
         let err = handle_cap_stream_full(
             "http.stream",
             json!({"method": "GET", "url": url}),
@@ -1302,7 +1307,7 @@ mod tests {
 
     #[test]
     fn http_stream_bad_url_errors() {
-        let mut sink = |_seq: u64, _v: Value| -> Result<()> { Ok(()) };
+        let mut sink = |_seq: u64, _v: JsonRpcValue| -> Result<()> { Ok(()) };
         let err = handle_cap_stream_full(
             "http.stream",
             json!({"method": "GET", "url": "not a valid url"}),
@@ -1319,7 +1324,7 @@ mod tests {
         // http.stream with a payload missing method/url fails at deserialization
         // before any network I/O — the on_chunk sink is never invoked.
         let mut called = false;
-        let mut sink = |_seq: u64, _v: Value| {
+        let mut sink = |_seq: u64, _v: JsonRpcValue| {
             called = true;
             Ok(())
         };

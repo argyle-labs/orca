@@ -89,6 +89,25 @@ plugin_toolkit::inventory::submit! {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OptionsDrift {
+    #[default]
+    InSync,
+    Drifted,
+}
+
+impl OptionsDrift {
+    #[must_use]
+    pub const fn of(drifted: bool) -> Self {
+        if drifted { Self::Drifted } else { Self::InSync }
+    }
+
+    #[must_use]
+    pub const fn is_drifted(self) -> bool {
+        matches!(self, Self::Drifted)
+    }
+}
+
 /// A desired mount placement row.
 #[derive(Debug, Clone)]
 pub struct EndpointRow {
@@ -123,7 +142,7 @@ pub struct EndpointRow {
     /// Whether the live mount options diverge from the share's rendered options
     /// (an operator changed e.g. `hard`→`soft` and this host has not yet
     /// remounted). Host-LOCAL runtime state — never replicated.
-    pub drift: bool,
+    pub drift: OptionsDrift,
     /// Whether the convergence tick observed more than one mount stacked at this
     /// placement's target (an anomaly the write path blocks but a reconcile must
     /// still tolerate + surface). Host-LOCAL runtime state — never replicated.
@@ -182,7 +201,7 @@ pub mod endpoint_db {
             "active_options".to_owned(),
             ToDbValue::to_dbvalue(&ep.active_options),
         );
-        m.insert("drift".to_owned(), DbValue::Bool(ep.drift));
+        m.insert("drift".to_owned(), DbValue::Bool(ep.drift.is_drifted()));
         m.insert("multi_mounted".to_owned(), DbValue::Bool(ep.multi_mounted));
         m.insert("enabled".to_owned(), DbValue::Bool(ep.enabled));
         m.insert(
@@ -215,7 +234,7 @@ pub mod endpoint_db {
             },
             active_route: field_from_row(m, "active_route")?,
             active_options: field_from_row(m, "active_options")?,
-            drift: field_from_row::<bool>(m, "drift")?,
+            drift: crate::mounts::OptionsDrift::of(field_from_row::<bool>(m, "drift")?),
             multi_mounted: field_from_row::<bool>(m, "multi_mounted")?,
             enabled: field_from_row::<bool>(m, "enabled")?,
         })

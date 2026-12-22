@@ -53,20 +53,17 @@ pub struct ToolDef {
     /// JSON Schema for the tool's output.
     pub output_schema: Value,
     pub role: plugin_abi::ToolRole,
-    /// Whether the tool executes by default and plans under `dryRun: true`.
-    pub execute_gated: bool,
     pub risk: String,
-    pub dry_run_aware: bool,
-    /// Whether the tool writes to an external managed system, which a
-    /// `can_mutate` identity may invoke despite an `admin` role.
-    pub data_mutation: bool,
-    /// Whether the tool is refused over `mesh/exec`, so a paired peer cannot
-    /// run it on this host.
-    pub local_only: bool,
+    pub flags: Vec<plugin_abi::ToolFlag>,
     pub reaches: Vec<String>,
     pub tool_calls: Vec<String>,
-    pub tool_callable: bool,
-    pub remote_admin: bool,
+}
+
+impl ToolDef {
+    #[must_use]
+    pub fn has(&self, flag: plugin_abi::ToolFlag) -> bool {
+        self.flags.contains(&flag)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -350,15 +347,10 @@ mod tests {
             input_schema: json!({"type": "object"}),
             output_schema: json!({"type": "object"}),
             role: plugin_abi::ToolRole::Admin,
-            execute_gated: true,
             risk: "medium".into(),
-            dry_run_aware: false,
-            data_mutation: true,
-            local_only: true,
+            flags: vec![plugin_abi::ToolFlag::DataMutation],
             reaches: vec!["proxmox.vm_stop".into()],
             tool_calls: Vec::new(),
-            tool_callable: false,
-            remote_admin: false,
         }
     }
 
@@ -543,7 +535,7 @@ mod tests {
 
     #[test]
     fn hello_with_a_tool_missing_a_policy_field_is_refused() {
-        for field in ["execute_gated", "data_mutation"] {
+        for field in ["flags", "risk"] {
             let mut tool = serde_json::to_value(tool_def()).unwrap();
             tool.as_object_mut().unwrap().remove(field);
             let mut hello = serde_json::to_value(Frame::Hello {

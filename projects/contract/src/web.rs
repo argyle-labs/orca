@@ -1,10 +1,6 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
 use std::fmt;
 use std::sync::{Arc, LazyLock, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -378,9 +374,9 @@ pub fn resolve(path: &str) -> Option<Arc<dyn WebProvider>> {
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -829,7 +825,7 @@ mod tests {
     #[tokio::test]
     async fn web_proxy_render_success_deserializes_response() {
         let serialized = guard();
-        let invoke: InvokeThunk = Arc::new(|op: &str, args: serde_json::Value, _call| {
+        let invoke: InvokeThunk = Arc::new(|op: &str, args: JsonRpcValue, _call| {
             assert_eq!(op, RENDER_OP);
             // The request path threads through as JSON.
             assert_eq!(args["path"], "/hello");

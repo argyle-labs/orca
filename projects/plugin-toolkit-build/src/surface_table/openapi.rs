@@ -1,7 +1,6 @@
-#![allow(clippy::disallowed_types)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use utils::json::OpenApiDoc;
 
 use ::openapi::surface::{
     ApiOp, ApiSurface, Base, FORMAT, OpBody, OpOutput, Param, ParamIn, Policy, ResponseKind,
@@ -11,7 +10,7 @@ pub use ::openapi::surface::{
     Auth as SurfaceAuth, AuthScheme, EndpointBinding, EndpointFields, ResponseRules,
 };
 use anyhow::{Context, Result, bail};
-use serde_json::{Map, Value};
+use serde_json::Map;
 
 use crate::surface::common::{Markers, tool_policy};
 use crate::surface::openapi::{MarkerMap, check_marker_usage, is_write, markers_from_spec_value};
@@ -159,9 +158,9 @@ pub(crate) fn build(
 struct PreparedSpec {
     markers: MarkerMap,
     kinds: BTreeMap<(String, String), ResponseKind>,
-    lowered: Value,
-    spec: Value,
-    components: Value,
+    lowered: OpenApiDoc,
+    spec: OpenApiDoc,
+    components: OpenApiDoc,
 }
 
 struct CollectedOps {
@@ -187,7 +186,7 @@ impl PreparedSpec {
         ::openapi::normalize::for_progenitor(&mut typed)
             .emit_cargo_warnings(surface, &mut std::io::stdout().lock())?;
         let spec = serde_json::to_value(&typed).context("re-serialize normalized spec")?;
-        let components = spec.get("components").cloned().unwrap_or(Value::Null);
+        let components = spec.get("components").cloned().unwrap_or(OpenApiDoc::Null);
         Ok(Self {
             markers,
             kinds,
@@ -203,7 +202,7 @@ impl PreparedSpec {
             seen: BTreeSet::new(),
             unsupported_bodies: 0,
         };
-        let Some(paths) = self.spec.get("paths").and_then(Value::as_object) else {
+        let Some(paths) = self.spec.get("paths").and_then(OpenApiDoc::as_object) else {
             return Ok(collected);
         };
         for (path, item) in paths {
@@ -226,14 +225,14 @@ impl PreparedSpec {
         &self,
         path: &str,
         method: &str,
-        item: &Value,
-        op: &Value,
+        item: &OpenApiDoc,
+        op: &OpenApiDoc,
     ) -> Result<Option<(ApiOp, Markers)>> {
         let http = method.to_ascii_uppercase();
         let output = output_schema(op, &self.components)?;
         let op_id = op
             .get("operationId")
-            .and_then(Value::as_str)
+            .and_then(OpenApiDoc::as_str)
             .with_context(|| format!("{http} {path}: no operationId"))?;
         let key = (http.clone(), path.to_owned());
         let mk = self.markers.get(&key).copied().unwrap_or_default();
@@ -246,7 +245,7 @@ impl PreparedSpec {
             .and_then(|p| p.get(path))
             .and_then(|i| i.get(method))
             .unwrap_or(op);
-        let lowered_components = self.lowered.get("components").unwrap_or(&Value::Null);
+        let lowered_components = self.lowered.get("components").unwrap_or(&OpenApiDoc::Null);
         let Some((params, body)) = with_body(params, raw_op, lowered_components)
             .with_context(|| format!("{http} {path}"))?
         else {
@@ -355,8 +354,8 @@ fn apply_renames(ops: &mut [(ApiOp, Markers)], renames: &BTreeMap<String, String
     Ok(())
 }
 
-fn resolve<'a>(components: &'a Value, v: &'a Value) -> Result<&'a Value> {
-    let Some(r) = v.get("$ref").and_then(Value::as_str) else {
+fn resolve<'a>(components: &'a OpenApiDoc, v: &'a OpenApiDoc) -> Result<&'a OpenApiDoc> {
+    let Some(r) = v.get("$ref").and_then(OpenApiDoc::as_str) else {
         return Ok(v);
     };
     r.strip_prefix("#/components/")
@@ -365,16 +364,16 @@ fn resolve<'a>(components: &'a Value, v: &'a Value) -> Result<&'a Value> {
         .with_context(|| format!("unresolved $ref {r}"))
 }
 
-fn op_params(item: &Value, op: &Value, components: &Value) -> Result<Vec<Param>> {
-    let mut by_key: BTreeMap<(String, String), &Value> = BTreeMap::new();
+fn op_params(item: &OpenApiDoc, op: &OpenApiDoc, components: &OpenApiDoc) -> Result<Vec<Param>> {
+    let mut by_key: BTreeMap<(String, String), &OpenApiDoc> = BTreeMap::new();
     for list in [item.get("parameters"), op.get("parameters")] {
-        for p in list.and_then(Value::as_array).into_iter().flatten() {
+        for p in list.and_then(OpenApiDoc::as_array).into_iter().flatten() {
             let p = resolve(components, p)?;
             let name = p
                 .get("name")
-                .and_then(Value::as_str)
+                .and_then(OpenApiDoc::as_str)
                 .context("parameter without a name")?;
-            let location = p.get("in").and_then(Value::as_str).unwrap_or_default();
+            let location = p.get("in").and_then(OpenApiDoc::as_str).unwrap_or_default();
             by_key.insert((name.to_owned(), location.to_owned()), p);
         }
     }
@@ -395,18 +394,20 @@ fn op_params(item: &Value, op: &Value, components: &Value) -> Result<Vec<Param>>
             wire: (name != wire).then_some(wire),
             name,
             required: location == ParamIn::Path
-                || p.get("required").and_then(Value::as_bool).unwrap_or(false),
+                || p.get("required")
+                    .and_then(OpenApiDoc::as_bool)
+                    .unwrap_or(false),
             location,
             schema: p
                 .get("schema")
                 .cloned()
-                .unwrap_or_else(|| Value::Object(Map::new())),
+                .unwrap_or_else(|| OpenApiDoc::Object(Map::new())),
         });
     }
     Ok(out)
 }
 
-fn body_media(content: &Map<String, Value>) -> Option<(&String, &Value)> {
+fn body_media(content: &Map<String, OpenApiDoc>) -> Option<(&String, &OpenApiDoc)> {
     let pick = |want: &dyn Fn(&str) -> bool| content.iter().find(|(ct, _)| want(ct));
     pick(&|ct| {
         ct == "application/json" || ct.starts_with("application/json;") || ct.ends_with("+json")
@@ -419,8 +420,8 @@ type ParamsWithBody = (Vec<Param>, Option<OpBody>);
 
 fn with_body(
     mut params: Vec<Param>,
-    op: &Value,
-    components: &Value,
+    op: &OpenApiDoc,
+    components: &OpenApiDoc,
 ) -> Result<Option<ParamsWithBody>> {
     let Some(body) = op.get("requestBody") else {
         return Ok(Some((params, None)));
@@ -428,7 +429,7 @@ fn with_body(
     let body = resolve(components, body)?;
     let Some(content) = body
         .get("content")
-        .and_then(Value::as_object)
+        .and_then(OpenApiDoc::as_object)
         .filter(|c| !c.is_empty())
     else {
         return Ok(Some((params, None)));
@@ -445,17 +446,17 @@ fn with_body(
         wire: None,
         required: body
             .get("required")
-            .and_then(Value::as_bool)
+            .and_then(OpenApiDoc::as_bool)
             .unwrap_or(false),
         schema: media
             .get("schema")
             .cloned()
-            .unwrap_or_else(|| Value::Object(Map::new())),
+            .unwrap_or_else(|| OpenApiDoc::Object(Map::new())),
     });
     Ok(Some((
         params,
         Some(OpBody {
-            schema: Value::Object(Map::new()),
+            schema: OpenApiDoc::Object(Map::new()),
             content_type: content_type.clone(),
             param: Some(BODY_PARAM.to_owned()),
         }),
@@ -463,35 +464,35 @@ fn with_body(
 }
 
 fn success_content<'a>(
-    op: &'a Value,
-    components: &'a Value,
-) -> Result<Option<&'a Map<String, Value>>> {
+    op: &'a OpenApiDoc,
+    components: &'a OpenApiDoc,
+) -> Result<Option<&'a Map<String, OpenApiDoc>>> {
     let Some((_, response)) = op
         .get("responses")
-        .and_then(Value::as_object)
+        .and_then(OpenApiDoc::as_object)
         .and_then(|r| r.iter().find(|(code, _)| code.starts_with('2')))
     else {
         return Ok(None);
     };
     Ok(resolve(components, response)?
         .get("content")
-        .and_then(Value::as_object)
+        .and_then(OpenApiDoc::as_object)
         .filter(|c| !c.is_empty()))
 }
 
-fn json_media(content: &Map<String, Value>) -> Option<&Value> {
+fn json_media(content: &Map<String, OpenApiDoc>) -> Option<&OpenApiDoc> {
     content
         .iter()
         .find(|(ct, _)| *ct == "application/json" || ct.starts_with("application/json;"))
         .map(|(_, media)| media)
 }
 
-fn response_kinds(spec: &Value) -> Result<BTreeMap<(String, String), ResponseKind>> {
-    let components = spec.get("components").unwrap_or(&Value::Null);
+fn response_kinds(spec: &OpenApiDoc) -> Result<BTreeMap<(String, String), ResponseKind>> {
+    let components = spec.get("components").unwrap_or(&OpenApiDoc::Null);
     let mut out = BTreeMap::new();
     for (path, item) in spec
         .get("paths")
-        .and_then(Value::as_object)
+        .and_then(OpenApiDoc::as_object)
         .into_iter()
         .flatten()
     {
@@ -531,14 +532,14 @@ fn is_text(content_type: &str) -> bool {
         )
 }
 
-fn output_schema(op: &Value, components: &Value) -> Result<Option<Value>> {
+fn output_schema(op: &OpenApiDoc, components: &OpenApiDoc) -> Result<Option<OpenApiDoc>> {
     Ok(success_content(op, components)?
         .and_then(json_media)
         .and_then(|media| media.get("schema").cloned()))
 }
 
-fn schema_defs(ops: &[ApiOp], components: &Value) -> Result<Map<String, Value>> {
-    let roots: Vec<&Value> = ops
+fn schema_defs(ops: &[ApiOp], components: &OpenApiDoc) -> Result<Map<String, OpenApiDoc>> {
+    let roots: Vec<&OpenApiDoc> = ops
         .iter()
         .flat_map(|op| {
             op.params
@@ -736,7 +737,7 @@ mod tests {
         assert!(build(&spec(), "pve", &opts, None).is_err());
     }
 
-    fn one_path(item: &Value) -> Result<ApiSurface> {
+    fn one_path(item: &OpenApiDoc) -> Result<ApiSurface> {
         let spec = json!({
             "openapi": "3.0.3",
             "info": {"title": "t", "version": "1"},
@@ -760,7 +761,7 @@ mod tests {
 
     #[test]
     fn body_prefers_json_skips_multipart_and_keeps_optional() {
-        let op = |content: Value, required: bool| {
+        let op = |content: OpenApiDoc, required: bool| {
             json!({"post": {
                 "operationId": "x",
                 "requestBody": {"required": required, "content": content},

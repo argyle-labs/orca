@@ -14,12 +14,9 @@
 //! snapshot refresher walks [`providers`] and folds the results into the
 //! snapshot, the same way the `topology` domain already works.
 
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
+use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -111,9 +108,9 @@ pub async fn collect() -> HostFacts {
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -129,20 +126,14 @@ pub const FACTS_OP: &str = "get_facts";
 pub async fn dispatch_op(
     provider: &dyn HostFactsProvider,
     op: &str,
-    _args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
+    _args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
         FACTS_OP => {
-            let facts = provider
-                .get_facts()
-                .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&facts).map_err(|e| err(e.to_string()))
+            let facts = provider.get_facts().await.map_err(op_failed)?;
+            encode_reply(&facts)
         }
-        other => Err(err(format!("unknown host_facts op: {other}"))),
+        other => Err(op_error(format!("unknown host_facts op: {other}"))),
     }
 }
 

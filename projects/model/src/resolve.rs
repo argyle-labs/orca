@@ -129,7 +129,7 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
                 url: url.clone(),
             });
         }
-        _ => {}
+        Model::Claude(_) | Model::LMStudio { .. } | Model::Ollama { .. } => {}
     }
 
     if let Ok(conn) = db::open_default()

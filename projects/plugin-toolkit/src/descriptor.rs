@@ -1,25 +1,7 @@
-//! Data-driven endpoint executor — the runtime half of the "generate the whole
-//! spec as DATA, share one executor" model.
-//!
-//! This module replaces all of that with **data**: the plugin's `build.rs`
-//! emits a table of [`EndpointDescriptor`] (method + path template + params +
-//! embedded JSON-Schema *text*), and this one generic executor performs any of
-//! them. The same information as data is ~26× smaller embedded (~245× gzipped)
-//! than compiled, and a single `serde_json::Value` codec replaces the ~1350
-//! monomorphized ser/de pairs. The trade-off is runtime typing: correctness is
-//! enforced by validating **every request and every response** against the
-//! embedded schema ([`utils::json_validate::validate`]) rather than by the Rust type system.
-//!
-//! Dependency-light on purpose: the validator is hand-rolled (no `jsonschema`
-//! crate), transport is [`crate::capsink::http_request`] (no reqwest/rustls).
-//! A descriptor-driven plugin links neither progenitor nor a compiled type per
-//! operation — it is the thinnest an API-client plugin can be.
-#![allow(clippy::disallowed_types)] // Value is the runtime-typed protocol here.
-
 use std::sync::OnceLock;
+use utils::json::JsonRpcValue;
 
 use anyhow::{Result, anyhow, bail};
-use serde_json::Value;
 
 use crate::abi::HttpRequest;
 
@@ -72,7 +54,7 @@ pub struct DescriptorTable {
     /// or `"{}"` when the surface inlines all schemas.
     pub defs: &'static str,
     #[doc(hidden)]
-    pub defs_cache: OnceLock<Value>,
+    pub defs_cache: OnceLock<JsonRpcValue>,
 }
 
 impl DescriptorTable {
@@ -90,13 +72,13 @@ impl DescriptorTable {
     /// The parsed shared definitions object, cached after first parse. A blank
     /// or malformed `defs` yields an empty object (schemas with no `$ref` then
     /// still validate; a `$ref` into a missing pool surfaces as a ref error).
-    pub fn defs_value(&self) -> &Value {
+    pub fn defs_value(&self) -> &JsonRpcValue {
         self.defs_cache.get_or_init(|| {
             if self.defs.trim().is_empty() {
-                Value::Object(serde_json::Map::new())
+                JsonRpcValue::Object(serde_json::Map::new())
             } else {
                 serde_json::from_str(self.defs)
-                    .unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
+                    .unwrap_or_else(|_| JsonRpcValue::Object(serde_json::Map::new()))
             }
         })
     }
@@ -112,7 +94,7 @@ impl DescriptorTable {
     /// object so one bad operation never fails the whole `tools/list`.
     pub fn manifest_json(&self) -> String {
         let defs = self.parsed_defs_for_manifest();
-        let tools: Vec<Value> = self
+        let tools: Vec<JsonRpcValue> = self
             .descriptors
             .iter()
             .map(|d| {
@@ -132,23 +114,23 @@ impl DescriptorTable {
     /// Inline `#/$defs` so MCP clients that don't resolve external `$ref` still
     /// get a self-contained input schema. Only attached when the schema uses
     /// `$ref`, to keep the common (ref-free) manifest compact.
-    fn parsed_defs_for_manifest(&self) -> Value {
+    fn parsed_defs_for_manifest(&self) -> JsonRpcValue {
         self.defs_value().clone()
     }
 }
 
-fn parse_schema_or_open(text: &str, defs: &Value) -> Value {
-    let mut schema: Value = serde_json::from_str(text)
+fn parse_schema_or_open(text: &str, defs: &JsonRpcValue) -> JsonRpcValue {
+    let mut schema: JsonRpcValue = serde_json::from_str(text)
         .unwrap_or_else(|_| serde_json::json!({ "type": "object", "additionalProperties": true }));
     // If the schema references shared defs, embed them as `$defs` so the manifest
     // consumer can resolve them without the pool.
     if schema.to_string().contains("$ref")
-        && let Value::Object(map) = &mut schema
-        && let Value::Object(defs_map) = defs
+        && let JsonRpcValue::Object(map) = &mut schema
+        && let JsonRpcValue::Object(defs_map) = defs
         && !defs_map.is_empty()
     {
         map.entry("$defs")
-            .or_insert_with(|| Value::Object(defs_map.clone()));
+            .or_insert_with(|| JsonRpcValue::Object(defs_map.clone()));
     }
     schema
 }
@@ -173,7 +155,7 @@ pub trait EndpointResolver {
 
 /// Optional response-envelope peeler (Proxmox's `{"data": …}`). Returns the
 /// inner value, or `None` to pass the body through unchanged.
-pub type Unwrapper = fn(Value) -> Option<Value>;
+pub type Unwrapper = fn(JsonRpcValue) -> Option<JsonRpcValue>;
 
 // ── Executor ─────────────────────────────────────────────────────────────────
 
@@ -182,10 +164,10 @@ pub type Unwrapper = fn(Value) -> Option<Value>;
 pub fn execute(
     desc: &EndpointDescriptor,
     table: &DescriptorTable,
-    args: &Value,
+    args: &JsonRpcValue,
     resolver: &dyn EndpointResolver,
     unwrap: Option<Unwrapper>,
-) -> Result<Value> {
+) -> Result<JsonRpcValue> {
     let defs = table.defs_value();
     validate_against(desc, SchemaSide::Request, args, defs)?;
     let obj = args
@@ -193,7 +175,7 @@ pub fn execute(
         .ok_or_else(|| anyhow!("{}: args must be a JSON object", desc.name))?;
     let endpoint = obj
         .get("endpoint")
-        .and_then(Value::as_str)
+        .and_then(JsonRpcValue::as_str)
         .ok_or_else(|| anyhow!("{}: missing `endpoint`", desc.name))?;
     let target = resolver.resolve(endpoint)?;
     let resp = crate::capsink::http_request(&build_request(desc, obj, target)?)?;
@@ -202,8 +184,8 @@ pub fn execute(
         let snippet = snippet.chars().take(512).collect::<String>();
         bail!("{}: HTTP {} — {}", desc.name, resp.status, snippet);
     }
-    let parsed: Value = if resp.body.is_empty() {
-        Value::Null
+    let parsed: JsonRpcValue = if resp.body.is_empty() {
+        JsonRpcValue::Null
     } else {
         serde_json::from_slice(&resp.body)
             .map_err(|e| anyhow!("{}: response is not JSON: {e}", desc.name))?
@@ -248,10 +230,10 @@ impl SchemaSide {
 fn validate_against(
     desc: &EndpointDescriptor,
     direction: SchemaSide,
-    value: &Value,
-    defs: &Value,
+    value: &JsonRpcValue,
+    defs: &JsonRpcValue,
 ) -> Result<()> {
-    let schema: Value = serde_json::from_str(direction.schema(desc))
+    let schema: JsonRpcValue = serde_json::from_str(direction.schema(desc))
         .map_err(|e| anyhow!("{}: malformed {} schema: {e}", desc.name, direction.label()))?;
     if let Err(errs) = ::utils::json_validate::validate(value, &schema, defs) {
         bail!(
@@ -266,7 +248,7 @@ fn validate_against(
 
 fn build_request(
     desc: &EndpointDescriptor,
-    obj: &serde_json::Map<String, Value>,
+    obj: &serde_json::Map<String, JsonRpcValue>,
     target: ResolvedEndpoint,
 ) -> Result<HttpRequest> {
     let mut path = desc.path_template.to_owned();
@@ -301,7 +283,7 @@ fn build_request(
         Vec::new()
     } else {
         headers.push(("content-type".into(), "application/json".into()));
-        serde_json::to_vec(&Value::Object(body))?
+        serde_json::to_vec(&JsonRpcValue::Object(body))?
     };
     Ok(HttpRequest {
         method: desc.method.to_ascii_uppercase(),
@@ -352,7 +334,7 @@ mod tests {
             },
         ];
         let table = DescriptorTable::new(&DESCRIPTORS, "");
-        let tools: Value = serde_json::from_str(&table.manifest_json()).unwrap();
+        let tools: JsonRpcValue = serde_json::from_str(&table.manifest_json()).unwrap();
         assert_eq!(tools.pointer("/0/role"), Some(&serde_json::json!("admin")));
         assert_eq!(
             tools.pointer("/0/data_mutation"),
@@ -392,7 +374,7 @@ mod tests {
             data_mutation: false,
         }];
         static TABLE: DescriptorTable = DescriptorTable::new(DS, "{}");
-        let manifest: Vec<Value> = serde_json::from_str(&TABLE.manifest_json()).unwrap();
+        let manifest: Vec<JsonRpcValue> = serde_json::from_str(&TABLE.manifest_json()).unwrap();
         assert_eq!(manifest.len(), 1);
         assert_eq!(
             manifest.first().and_then(|v| v.pointer("/name")),
@@ -474,7 +456,7 @@ mod tests {
             DS,
             r#"{"Node":{"type":"object","properties":{"id":{"type":"string"}}}}"#,
         );
-        let m: Vec<Value> = serde_json::from_str(&T.manifest_json()).unwrap();
+        let m: Vec<JsonRpcValue> = serde_json::from_str(&T.manifest_json()).unwrap();
         assert_eq!(
             m.first()
                 .and_then(|v| v.pointer("/input_schema/$defs/Node/type")),

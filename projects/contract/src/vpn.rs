@@ -9,12 +9,9 @@
 //! named provider. A subprocess plugin registers through [`register_from_def`]
 //! for `domain = "vpn"`.
 
-#![allow(
-    clippy::disallowed_types,
-    reason = "untyped JSON at the plugin invoke boundary"
-)]
-
+use crate::op_wire::{decode_args, encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -152,9 +149,9 @@ pub async fn port_forward(args: PortForwardArgs) -> Result<PortForward> {
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
-            serde_json::Value,
+            JsonRpcValue,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
         + Send
         + Sync
         + 'static,
@@ -169,33 +166,24 @@ pub const PORT_FORWARD_OP: &str = "port_forward";
 pub async fn dispatch_op(
     provider: &dyn VpnProvider,
     op: &str,
-    args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
-    fn err(msg: impl Into<String>) -> serde_json::Value {
-        serde_json::Value::String(msg.into())
-    }
-    fn dec<T: serde::de::DeserializeOwned>(
-        op: &str,
-        args: serde_json::Value,
-    ) -> std::result::Result<T, serde_json::Value> {
-        serde_json::from_value(args).map_err(|e| err(format!("decode {op} args: {e}")))
-    }
+    args: JsonRpcValue,
+) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
         SESSION_OP => {
             let out = provider
-                .session(dec(op, args)?)
+                .session(decode_args(op, args)?)
                 .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(out).map_err(|e| err(e.to_string()))
+                .map_err(op_failed)?;
+            encode_reply(&out)
         }
         PORT_FORWARD_OP => {
             let out = provider
-                .port_forward(dec(op, args)?)
+                .port_forward(decode_args(op, args)?)
                 .await
-                .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(out).map_err(|e| err(e.to_string()))
+                .map_err(op_failed)?;
+            encode_reply(&out)
         }
-        other => Err(err(format!("unknown vpn op: {other}"))),
+        other => Err(op_error(format!("unknown vpn op: {other}"))),
     }
 }
 
@@ -218,7 +206,7 @@ impl VpnProxy {
     fn call<T: for<'de> Deserialize<'de>>(
         &self,
         op: &'static str,
-        args: serde_json::Value,
+        args: JsonRpcValue,
     ) -> BoxFuture<'_, Result<T>> {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();

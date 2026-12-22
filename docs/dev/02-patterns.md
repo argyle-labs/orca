@@ -61,7 +61,7 @@ A tool is a single annotated function. You write `#[orca_tool(domain = "…", ve
 
 All of these live in [`projects/dispatch/src/registry.rs`](../../projects/dispatch/src/registry.rs), backed by the `ToolRegistration` inventory slice in [`projects/tool-registry/src/lib.rs`](../../projects/tool-registry/src/lib.rs) and the type-erased `ErasedTool` wrapper in [`projects/tool-registry/src/erased.rs`](../../projects/tool-registry/src/erased.rs). The tool name (`<domain>.<verb>`), its JSON schema, and its handler all come from the one annotated function, so the inventory is the single source of truth for every surface.
 
-The macro pair is split into `derive` (proc-macro) + `dispatch` (runtime) for the same reason `serde-derive` and `serde` are separate: a proc-macro crate exports only macros, so the runtime code lives in its own crate. Args and outputs cross the erased boundary as `serde_json::Value` (see the module docs in `registry.rs`), and callers downcast via serde immediately after dispatch.
+The macro pair is split into `derive` (proc-macro) + `dispatch` (runtime) for the same reason `serde-derive` and `serde` are separate: a proc-macro crate exports only macros, so the runtime code lives in its own crate. Args and outputs cross the erased boundary as `utils::json::JsonRpcValue` (see section 7), and callers downcast via serde immediately after dispatch.
 
 **The shape:** annotate one function → one inventory walk projects MCP, HTTP, and CLI surfaces automatically. Adding a tool means adding a function; the inventory wires up every surface.
 
@@ -88,6 +88,26 @@ A domain typically exposes its operations as `#[orca_tool]` functions, which —
 **The shape:** SQLite table owned by a domain crate → `#[orca_tool]` functions over it → CLI, HTTP, and MCP surfaces projected by the dispatch runtime.
 
 ---
+
+## 7. Dynamic JSON Boundaries (`utils::json`)
+
+**Where:** [`projects/utils/src/json.rs`](../../projects/utils/src/json.rs)
+
+`clippy.toml` disallows `serde_json::Value`: a payload with a fixed shape is a typed struct deriving serde + schemars. Some data is genuinely dynamic, and for those seams `utils::json` names one boundary type per domain:
+
+| Type | Domain |
+|------|--------|
+| `JsonRpcValue` / `JsonRpcObject` | JSON-RPC, MCP, and plugin-invoke wire payloads: tool args/results, `RemoteExec`, capability calls |
+| `OpenApiDoc` / `OpenApiObject` | Raw OpenAPI documents and the nodes walked while building or pruning them |
+| `JsonSchemaDoc` | JSON Schema documents and the instances validated against them |
+| `GraphqlValue` | GraphQL variables, responses, and introspection results |
+| `UpstreamJson` / `UpstreamObject` | Third-party HTTP bodies whose schema orca does not own |
+| `ReplicaJson` / `ReplicaObject` | Heterogeneous SQL rows carried in mesh replication bundles |
+| `ConfigJson` | Config-store documents validated against per-noun schemas |
+
+`serde_json::Value` is named in exactly one place, the private alias these all resolve to. Everywhere else names the domain type, so `grep` for a boundary type finds every dynamic seam in that domain. Generated code reaches them as `::plugin_toolkit::json::*` or `::macro_runtime::json::*`.
+
+**The shape:** if you can write the struct, write the struct. Reach for a `utils::json` type only when the upstream shape is genuinely open, and pick the domain it belongs to.
 
 ## How the Patterns Compose
 

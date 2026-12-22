@@ -4,23 +4,6 @@
 //! and emits one Rust module per version into `<OUT_DIR>/modules.rs`. The
 //! plugin includes `modules.rs` from `src/lib.rs`.
 //!
-//! Emitted module layout (per schema version `v_1`):
-//!
-//! ```text
-//! pub mod v_1 {
-//!     pub type BigInt = String;
-//!     pub type PrefixedID = String;
-//!     pub type DateTime = String;
-//!     pub type JSON = ::plugin_toolkit::serde_json::Value;
-//!     pub type Port = u16;
-//!     pub type URL = String;
-//!     mod generated { use super::{BigInt, DateTime, JSON, Port, PrefixedID, URL};
-//!         // graphql_client_codegen output for each .graphql file
-//!     }
-//!     pub use generated::*;
-//! }
-//! ```
-//!
 //! Plus top-level constants:
 //! - `SUPPORTED_VERSIONS: &[(&str, &str)]` — `(version, module_ident)` pairs
 //! - `SCHEMAS: &[(&str, &str)]` — `(version, schema_json_bytes)` pairs via
@@ -76,7 +59,7 @@ pub(crate) fn render_modules(schemas_dir: &Path, queries_dir: &Path) -> Result<S
         combined.push_str("pub type BigInt = String;\n");
         combined.push_str("pub type PrefixedID = String;\n");
         combined.push_str("pub type DateTime = String;\n");
-        combined.push_str("pub type JSON = ::plugin_toolkit::serde_json::Value;\n");
+        combined.push_str("pub type JSON = ::plugin_toolkit::json::GraphqlValue;\n");
         combined.push_str("pub type Port = u16;\n");
         combined.push_str("pub type URL = String;\n");
         combined

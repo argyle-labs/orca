@@ -25,6 +25,7 @@
 //! crosses the seam. No backup bytes are serialized over the wire.
 
 use std::path::Path;
+use utils::json::JsonRpcValue;
 
 use crate::contract::backup::wire::{
     FitsArgs, InstanceArgs, NameArgs, OP_AVAILABLE, OP_BACKING_KEY, OP_BACKUP,
@@ -132,32 +133,24 @@ pub trait BackupTargetPlugin: Send + Sync {
     }
 }
 
-// The KIND/TARGET dispatch is the erased-invoke seam — args/results/errors are
-// `serde_json::Value` (the wire's own type; no String hop). Scoped here.
-#[allow(clippy::disallowed_types)]
-fn enc<T: serde::Serialize>(value: &T) -> Result<serde_json::Value, serde_json::Value> {
+fn enc<T: serde::Serialize>(value: &T) -> Result<JsonRpcValue, JsonRpcValue> {
     serde_json::to_value(value)
-        .map_err(|e| serde_json::Value::String(format!("failed to encode result: {e}")))
+        .map_err(|e| JsonRpcValue::String(format!("failed to encode result: {e}")))
 }
 
-#[allow(clippy::disallowed_types)]
-fn dec<T: serde::de::DeserializeOwned>(
-    op: &str,
-    args: serde_json::Value,
-) -> Result<T, serde_json::Value> {
+fn dec<T: serde::de::DeserializeOwned>(op: &str, args: JsonRpcValue) -> Result<T, JsonRpcValue> {
     serde_json::from_value(args)
-        .map_err(|e| serde_json::Value::String(format!("invalid `{op}` args: {e}")))
+        .map_err(|e| JsonRpcValue::String(format!("invalid `{op}` args: {e}")))
 }
 
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
 pub fn dispatch_kind_op(
     plugin: &dyn BackupKindPlugin,
     op: &str,
-    args: serde_json::Value,
-) -> Result<serde_json::Value, serde_json::Value> {
+    args: JsonRpcValue,
+) -> Result<JsonRpcValue, JsonRpcValue> {
     match op {
         OP_TITLE => enc(&plugin.title()),
-        OP_INSTANCES => enc(&plugin.instances().map_err(serde_json::Value::String)?),
+        OP_INSTANCES => enc(&plugin.instances().map_err(JsonRpcValue::String)?),
         OP_LAYOUT => {
             let a: InstanceArgs = dec(op, args)?;
             enc(&plugin.layout(&a.instance))
@@ -166,46 +159,43 @@ pub fn dispatch_kind_op(
             let a: PayloadArgs = dec(op, args)?;
             enc(&plugin
                 .backup(Path::new(&a.payload_dir), &a.instance)
-                .map_err(serde_json::Value::String)?)
+                .map_err(JsonRpcValue::String)?)
         }
         OP_RESTORE => {
             let a: PayloadArgs = dec(op, args)?;
             plugin
                 .restore(Path::new(&a.payload_dir), &a.instance)
-                .map_err(serde_json::Value::String)?;
-            Ok(serde_json::Value::Null)
+                .map_err(JsonRpcValue::String)?;
+            Ok(JsonRpcValue::Null)
         }
-        other => Err(serde_json::Value::String(format!(
+        other => Err(JsonRpcValue::String(format!(
             "backup kind has no operation '{other}'"
         ))),
     }
 }
 
-/// Plugin-side inverse of the host `BackupTargetProxy`: decode a proxied TARGET
-/// op's JSON args and route it to an in-process [`BackupTargetPlugin`].
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
 pub fn dispatch_target_op(
     plugin: &dyn BackupTargetPlugin,
     op: &str,
-    args: serde_json::Value,
-) -> Result<serde_json::Value, serde_json::Value> {
+    args: JsonRpcValue,
+) -> Result<JsonRpcValue, JsonRpcValue> {
     match op {
         OP_TITLE => enc(&plugin.title()),
         OP_OPEN => {
             let a: NameArgs = dec(op, args)?;
             enc(&OpenReply {
-                root: plugin.open(&a.name).map_err(serde_json::Value::String)?,
+                root: plugin.open(&a.name).map_err(JsonRpcValue::String)?,
             })
         }
         OP_SYNC => {
             let a: NameArgs = dec(op, args)?;
-            plugin.sync(&a.name).map_err(serde_json::Value::String)?;
-            Ok(serde_json::Value::Null)
+            plugin.sync(&a.name).map_err(JsonRpcValue::String)?;
+            Ok(JsonRpcValue::Null)
         }
         OP_REFRESH => {
             let a: NameArgs = dec(op, args)?;
-            plugin.refresh(&a.name).map_err(serde_json::Value::String)?;
-            Ok(serde_json::Value::Null)
+            plugin.refresh(&a.name).map_err(JsonRpcValue::String)?;
+            Ok(JsonRpcValue::Null)
         }
         OP_FITS => {
             let a: FitsArgs = dec(op, args)?;
@@ -219,14 +209,12 @@ pub fn dispatch_target_op(
             let a: NameArgs = dec(op, args)?;
             enc(&plugin.default_schedule(&a.name))
         }
-        OP_AVAILABLE => enc(&plugin.available().map_err(serde_json::Value::String)?),
+        OP_AVAILABLE => enc(&plugin.available().map_err(JsonRpcValue::String)?),
         OP_BACKING_KEY => {
             let a: NameArgs = dec(op, args)?;
-            enc(&plugin
-                .backing_key(&a.name)
-                .map_err(serde_json::Value::String)?)
+            enc(&plugin.backing_key(&a.name).map_err(JsonRpcValue::String)?)
         }
-        other => Err(serde_json::Value::String(format!(
+        other => Err(JsonRpcValue::String(format!(
             "backup target has no operation '{other}'"
         ))),
     }
@@ -317,7 +305,7 @@ mod tests {
                 serde_json::json!({"payload_dir":"/t","instance":"100"})
             )
             .unwrap(),
-            serde_json::Value::Null
+            JsonRpcValue::Null
         );
         assert!(dispatch_kind_op(&p, "bogus", serde_json::json!({})).is_err());
     }
@@ -356,7 +344,7 @@ mod tests {
         );
         assert_eq!(
             dispatch_target_op(&p, OP_SYNC, serde_json::json!({"name":"default"})).unwrap(),
-            serde_json::Value::Null
+            JsonRpcValue::Null
         );
     }
 }

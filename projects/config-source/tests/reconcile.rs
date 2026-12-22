@@ -1,16 +1,13 @@
 //! Pure reconcile-logic tests — no daemon, no db, no filesystem. Schemas and
 //! live rows are injected directly.
 
-// Free-form config-row JSON is modelled as `serde_json::Value` on purpose (see
-// the crate's reconcile.rs rationale); the test fixtures build it with `json!`.
-#![allow(clippy::disallowed_types)]
-
 use config_source::reconcile::{
     LiveRow, RepoRow, SchemaIndex, compute_diff, parse_host_config, validate_row,
 };
 use serde_json::json;
+use utils::json::ConfigJson;
 
-fn schema_service() -> serde_json::Value {
+fn schema_service() -> ConfigJson {
     json!({
         "type": "object",
         "properties": {
@@ -127,7 +124,7 @@ fn validate_skips_unschematized_noun() {
 
 // ── Diff ─────────────────────────────────────────────────────────────────────
 
-fn repo(host: &str, noun: &str, name: &str, json: serde_json::Value) -> RepoRow {
+fn repo(host: &str, noun: &str, name: &str, json: ConfigJson) -> RepoRow {
     RepoRow {
         host_owner: host.into(),
         noun: noun.into(),
@@ -136,7 +133,7 @@ fn repo(host: &str, noun: &str, name: &str, json: serde_json::Value) -> RepoRow 
     }
 }
 
-fn live(host: &str, noun: &str, name: &str, json: serde_json::Value, is_replica: bool) -> LiveRow {
+fn live(host: &str, noun: &str, name: &str, json: ConfigJson, is_replica: bool) -> LiveRow {
     LiveRow {
         host_owner: host.into(),
         noun: noun.into(),

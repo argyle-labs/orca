@@ -7,6 +7,7 @@ pub mod pdf_gen;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use utils::json::JsonRpcValue;
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -631,21 +632,7 @@ async fn mcp_catalog_handler(
     }))
 }
 
-/// What a `tools/call` frame says about client-side progress support.
-///
-/// #626: a fleet `system.update` buffers until the whole fan-out finishes and
-/// MCP clients abort it at 300s. The fix shape depends on a fact we cannot read
-/// from the code — whether the CLIENT asks for progress. Per the MCP spec a
-/// caller opts in with `params._meta.progressToken`; without one, a server has
-/// nowhere to send interim frames and streaming the response would buy nothing.
-/// The daemon logs no request bodies, so this is the only way to measure it.
-///
-/// Returns the token's JSON type, never its value — the probe answers "did they
-/// ask?", and a request body is not a thing to copy into a log wholesale.
-// A JSON-RPC frame is free-form by spec (arbitrary method + tool args); the
-// handler it serves already takes it untyped for the same reason.
-#[allow(clippy::disallowed_types)]
-fn progress_token_probe(req: &serde_json::Value) -> Option<&'static str> {
+fn progress_token_probe(req: &JsonRpcValue) -> Option<&'static str> {
     if req.get("method")?.as_str()? != "tools/call" {
         return None;
     }
@@ -655,30 +642,20 @@ fn progress_token_probe(req: &serde_json::Value) -> Option<&'static str> {
         .and_then(|m| m.get("progressToken"))
     {
         None => "absent",
-        Some(serde_json::Value::String(_)) => "string",
-        Some(serde_json::Value::Number(_)) => "number",
-        Some(serde_json::Value::Null) => "null",
+        Some(JsonRpcValue::String(_)) => "string",
+        Some(JsonRpcValue::Number(_)) => "number",
+        Some(JsonRpcValue::Null) => "null",
         Some(_) => "other",
     };
     Some(kind)
 }
 
-/// HTTP JSON-RPC MCP endpoint (#538 P2 Phase 1): lets Claude Code connect over
-/// HTTP instead of the fragile stdio `orca mcp-serve` child. Plain
-/// application/json request/response (no SSE — that's Phase 2). Runs behind
-/// `require_auth`, so an `AuthIdentity` is always present; the resolved role +
-/// `can_mutate` are threaded into `handle_jsonrpc` so the in-daemon
-/// `tools/call` path re-applies per-tool RBAC (the single route can't be
-/// path-gated by `require_tool_role`).
-// JSON-RPC is an opaque envelope by spec — the request body is genuinely
-// free-form (method + arbitrary tool args), so a typed struct can't model it.
-#[allow(clippy::disallowed_types)]
 async fn mcp_jsonrpc_handler(
     axum::extract::State(pool): axum::extract::State<Arc<::mcp::client::McpPool>>,
     caller: Option<axum::Extension<contract::CallerIdentity>>,
     unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
     auth: Option<axum::Extension<middleware::AuthIdentity>>,
-    axum::Json(req): axum::Json<serde_json::Value>,
+    axum::Json(req): axum::Json<JsonRpcValue>,
 ) -> axum::response::Response {
     // #626 instrumentation: one line per tools/call saying whether the client
     // opted into progress. Temporary — it exists to size the fix, not to ship
@@ -1278,11 +1255,11 @@ fn spawned_by_cargo_watch() -> bool {
             .ok()?
             .trim()
             .to_owned();
-        let ppid = status
+        let parent = status
             .lines()
             .find_map(|l| l.strip_prefix("PPid:"))
             .and_then(|v| v.trim().parse().ok())?;
-        Some((ppid, comm))
+        Some((parent, comm))
     }
     let mut pid = std::process::id();
     for _ in 0..8 {
@@ -2428,6 +2405,14 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_catalog_handler_hides_tools_above_the_callers_role() {
+        #[derive(serde::Deserialize)]
+        struct Tool {
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Catalog {
+            tools: Vec<Tool>,
+        }
         let admin_tool = dispatch::names()
             .into_iter()
             .find(|n| dispatch::tool_roles::required_role(n) == "admin")
@@ -2447,14 +2432,6 @@ mod tests {
             let bytes = axum::body::to_bytes(resp.into_response().into_body(), 16 * 1024 * 1024)
                 .await
                 .unwrap();
-            #[derive(serde::Deserialize)]
-            struct Tool {
-                name: String,
-            }
-            #[derive(serde::Deserialize)]
-            struct Catalog {
-                tools: Vec<Tool>,
-            }
             let body: Catalog = serde_json::from_slice(&bytes).unwrap();
             listed.push(body.tools.iter().any(|t| t.name == admin_tool));
         }

@@ -9,13 +9,10 @@
 //! `commands/<domain>_cmd.rs` shim duplicating arg parsing + dispatch that
 //! already lives on the tool. With `register_op!`, that file goes away —
 //! Args/Output flow end-to-end across MCP/REST/WASM/CLI from one source.
-#![expect(
-    clippy::disallowed_types,
-    reason = "the CLI forwards raw MCP/JSON-RPC args and results for dynamically registered tools"
-)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use clap::{ArgMatches, Command};
@@ -143,7 +140,7 @@ fn extract_peer_flag(matches: &ArgMatches) -> Result<Option<String>> {
     let mut cur = matches;
     loop {
         if let Some(v) = cur.try_get_one::<String>(PEER_FLAG).ok().flatten() {
-            let v = serde_json::Value::String(v.clone());
+            let v = JsonRpcValue::String(v.clone());
             return Ok(crate::registry::peer_selector(Some(&v))?);
         }
         match cur.subcommand() {
@@ -208,13 +205,13 @@ fn recover_severed_output(
     name: &str,
     err: &anyhow::Error,
     started: std::time::SystemTime,
-) -> Option<serde_json::Value> {
+) -> Option<JsonRpcValue> {
     let (_, prefix) = SEVERING_RUN_RECORDS.iter().find(|(n, _)| *n == name)?;
     if !is_transport_error(&err.to_string()) {
         return None;
     }
     let path = newest_run_record(prefix, started)?;
-    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let value: JsonRpcValue = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
     say_err(&format!(
         "[orca] the local daemon restarted as the last step of this operation, as designed — \
          recovered the result from {}",
@@ -293,7 +290,7 @@ struct ProgressSeen {
 
 /// Print whatever is new in `value` since the last call. Pure w.r.t. the
 /// filesystem so the incremental logic is testable without a running roll.
-fn emit_new_progress(value: &serde_json::Value, seen: &mut ProgressSeen) {
+fn emit_new_progress(value: &JsonRpcValue, seen: &mut ProgressSeen) {
     // Notes carry the narration the fan-out already writes ("applied X,
     // health-gating…", "healthy on X"); systems carry the per-host outcome.
     if let Some(notes) = value.get("notes").and_then(|n| n.as_array()) {
@@ -312,7 +309,7 @@ fn emit_new_progress(value: &serde_json::Value, seen: &mut ProgressSeen) {
 
 /// One narration line for a fleet-update system row, from its `status` and
 /// `reason`. A row with no `status` reads as `unknown`.
-fn system_progress_line(row: &serde_json::Value) -> String {
+fn system_progress_line(row: &JsonRpcValue) -> String {
     let field = |k: &str| row.get(k).and_then(|v| v.as_str());
     let host = field("host").unwrap_or("?");
     let reason = field("reason");
@@ -367,7 +364,7 @@ fn spawn_progress_tail(name: &str, started: std::time::SystemTime) -> Option<Sto
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            let Ok(value) = serde_json::from_slice::<JsonRpcValue>(&bytes) else {
                 continue;
             };
             emit_new_progress(&value, &mut seen);
@@ -474,7 +471,7 @@ pub async fn dispatch_unit<S: std::hash::BuildHasher + Sync>(
     matches: &ArgMatches,
     ctx: Arc<ToolCtx>,
     routes: &[String],
-    input_schemas: &HashMap<String, serde_json::Value, S>,
+    input_schemas: &HashMap<String, JsonRpcValue, S>,
 ) -> Option<Result<()>> {
     let (kind, kind_sub) = matches.subcommand()?;
     let (op, op_sub) = kind_sub.subcommand()?;
@@ -490,7 +487,7 @@ pub async fn dispatch_unit<S: std::hash::BuildHasher + Sync>(
 }
 
 pub async fn dispatch_diagnostics(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
-    use serde_json::{Map, Value};
+    use serde_json::Map;
     let (top, sub) = matches.subcommand()?;
     if top != "diagnostics" {
         return None;
@@ -508,7 +505,7 @@ pub async fn dispatch_diagnostics(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Op
     let (name, ok) = match op {
         "diagnose" => {
             if let Some(p) = op_sub.get_one::<String>("provider") {
-                map.insert("provider".into(), Value::String(p.clone()));
+                map.insert("provider".into(), JsonRpcValue::String(p.clone()));
             }
             ("diagnostics.diagnose", true)
         }
@@ -516,7 +513,7 @@ pub async fn dispatch_diagnostics(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Op
             for k in ["provider", "repair_id"] {
                 // clap arg id is repair_id; flag is --repair-id
                 if let Some(v) = op_sub.get_one::<String>(k) {
-                    map.insert(k.into(), Value::String(v.clone()));
+                    map.insert(k.into(), JsonRpcValue::String(v.clone()));
                 }
             }
             ("diagnostics.repair", true)
@@ -529,14 +526,14 @@ pub async fn dispatch_diagnostics(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Op
     if !ok {
         return Some(Err(anyhow::anyhow!("unknown diagnostics op: {op}")));
     }
-    Some(run_diag(name, Value::Object(map), &ctx).await)
+    Some(run_diag(name, JsonRpcValue::Object(map), &ctx).await)
 }
 
 /// Dispatch an `orca ups <state|config|configure> [flags]` invocation. Static
 /// top-level command mirroring [`dispatch_diagnostics`]. Returns `None` if the
 /// top subcommand isn't `ups`.
 pub async fn dispatch_ups(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
-    use serde_json::{Map, Value};
+    use serde_json::Map;
     let (top, sub) = matches.subcommand()?;
     if top != "ups" {
         return None;
@@ -555,7 +552,7 @@ pub async fn dispatch_ups(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Res
         "state" | "config" => {
             for k in ["provider", "id"] {
                 if let Some(v) = op_sub.get_one::<String>(k) {
-                    map.insert(k.into(), Value::String(v.clone()));
+                    map.insert(k.into(), JsonRpcValue::String(v.clone()));
                 }
             }
             if op == "state" {
@@ -566,25 +563,25 @@ pub async fn dispatch_ups(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Res
         }
         "configure" => {
             if let Some(p) = op_sub.get_one::<String>("provider") {
-                map.insert("provider".into(), Value::String(p.clone()));
+                map.insert("provider".into(), JsonRpcValue::String(p.clone()));
             }
             if let Some(c) = op_sub.get_one::<String>("config") {
-                let cfg: Value =
-                    serde_json::from_str(c).unwrap_or_else(|_| Value::String(c.clone()));
+                let cfg: JsonRpcValue =
+                    serde_json::from_str(c).unwrap_or_else(|_| JsonRpcValue::String(c.clone()));
                 map.insert("config".into(), cfg);
             }
             "ups.configure"
         }
         other => return Some(Err(anyhow::anyhow!("unknown ups op: {other}"))),
     };
-    Some(run_diag(name, Value::Object(map), &ctx).await)
+    Some(run_diag(name, JsonRpcValue::Object(map), &ctx).await)
 }
 
 /// Dispatch `orca tunnel <list|apply|port-alias-set>` and
 /// `orca vpn <session|port-forward>`. Mutating ops take their typed
 /// body as `--args JSON`. Returns `None` for any other top subcommand.
 pub async fn dispatch_tunnel(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
-    use serde_json::{Map, Value};
+    use serde_json::Map;
     let (top, sub) = matches.subcommand()?;
     if top != "tunnel" && top != "vpn" {
         return None;
@@ -606,18 +603,21 @@ pub async fn dispatch_tunnel(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<
     };
     let mut map = Map::new();
     if let Ok(Some(body)) = op_sub.try_get_one::<String>("args") {
-        match serde_json::from_str::<Value>(body) {
-            Ok(Value::Object(m)) => map = m,
+        match serde_json::from_str::<JsonRpcValue>(body) {
+            Ok(JsonRpcValue::Object(m)) => map = m,
             _ => return Some(Err(anyhow::anyhow!("--args must be a JSON object"))),
         }
     }
     if let Ok(Some(id)) = op_sub.try_get_one::<String>("id") {
-        map.insert("id".into(), Value::String(id.clone()));
+        map.insert("id".into(), JsonRpcValue::String(id.clone()));
     }
     if matches!(op_sub.try_get_one::<bool>("dry-run"), Ok(Some(true))) {
-        map.insert(contract::plan::DRY_RUN_FIELD.into(), Value::Bool(true));
+        map.insert(
+            contract::plan::DRY_RUN_FIELD.into(),
+            JsonRpcValue::Bool(true),
+        );
     }
-    Some(run_diag(name, Value::Object(map), &ctx).await)
+    Some(run_diag(name, JsonRpcValue::Object(map), &ctx).await)
 }
 
 // ── Live plugin-verb surface (runtime registry projection) ──────────────────────
@@ -639,7 +639,7 @@ pub struct PluginVerbOp {
     /// One-line help sourced from the tool's description.
     pub description: String,
     /// The tool's declared input schema (shown in `--help`).
-    pub input_schema: serde_json::Value,
+    pub input_schema: JsonRpcValue,
     /// Mutating verb: the CLI offers `--dry-run` to preview it.
     pub execute_gated: bool,
 }
@@ -680,7 +680,7 @@ pub async fn fetch_plugin_verb_ops(daemon: &DaemonEndpoint) -> Vec<PluginVerbOp>
             .unwrap_or_else(|| serde_json::json!({}));
         let execute_gated = t
             .get("execute_gated")
-            .and_then(serde_json::Value::as_bool)
+            .and_then(JsonRpcValue::as_bool)
             .unwrap_or(false);
         ops.push(PluginVerbOp {
             domain: domain.to_owned(),
@@ -807,10 +807,7 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<Command> {
         .collect()
 }
 
-fn plugin_verb_args(
-    verb_sub: &ArgMatches,
-    schema: Option<&serde_json::Value>,
-) -> Result<serde_json::Value> {
+fn plugin_verb_args(verb_sub: &ArgMatches, schema: Option<&JsonRpcValue>) -> Result<JsonRpcValue> {
     let mut args = build_unit_args(verb_sub, schema)?;
     let dry_run = verb_sub
         .try_get_one::<bool>(contract::plan::DRY_RUN_FIELD)
@@ -831,7 +828,7 @@ pub async fn dispatch_plugin_verb<S: std::hash::BuildHasher + Sync>(
     matches: &ArgMatches,
     ctx: Arc<ToolCtx>,
     domains: &[String],
-    input_schemas: &HashMap<String, serde_json::Value, S>,
+    input_schemas: &HashMap<String, JsonRpcValue, S>,
 ) -> Option<Result<()>> {
     // Gate on the top-level segment: a dotted domain nests beneath its first
     // segment (`orca systems …`), so that is the token `domains` carries.
@@ -856,7 +853,7 @@ pub async fn dispatch_plugin_verb<S: std::hash::BuildHasher + Sync>(
 
 // Diagnostics op payload/response across the daemon boundary — same opaque seam
 // as unit ops (typed at the contract layer; forwarded as JSON here).
-async fn run_diag(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<()> {
+async fn run_diag(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
     let out = if let Some(peer) = ctx.peer() {
         ctx.service::<Arc<dyn RemoteExec>>()?
             .exec(
@@ -894,11 +891,7 @@ pub(crate) fn system_id_flag() -> clap::Arg {
 /// is typed per-plugin (declared in its schema), but at this generic dispatch
 /// layer the CLI only forwards the free-form object to the daemon's REST
 /// surface — the designated opaque seam, like plugin-loader's file-level allow.
-fn build_unit_args(
-    m: &ArgMatches,
-    schema: Option<&serde_json::Value>,
-) -> Result<serde_json::Value> {
-    use serde_json::Value;
+fn build_unit_args(m: &ArgMatches, schema: Option<&JsonRpcValue>) -> Result<JsonRpcValue> {
     let mut args = build_unit_payload(m, schema)?;
     let system_id = m
         .try_get_one::<String>(crate::registry::SYSTEM_ID_KEY)
@@ -910,17 +903,14 @@ fn build_unit_args(
             .ok_or_else(|| anyhow::anyhow!("--system-id needs a JSON object payload"))?;
         obj.insert(
             crate::registry::SYSTEM_ID_KEY.to_owned(),
-            Value::String(id.clone()),
+            JsonRpcValue::String(id.clone()),
         );
     }
     Ok(args)
 }
 
-fn build_unit_payload(
-    m: &ArgMatches,
-    schema: Option<&serde_json::Value>,
-) -> Result<serde_json::Value> {
-    use serde_json::{Map, Value};
+fn build_unit_payload(m: &ArgMatches, schema: Option<&JsonRpcValue>) -> Result<JsonRpcValue> {
+    use serde_json::Map;
     if let Some(js) = m.get_one::<String>("json") {
         return serde_json::from_str(js).map_err(|e| anyhow::anyhow!("invalid --json: {e}"));
     }
@@ -933,11 +923,11 @@ fn build_unit_payload(
             map.insert(k.to_owned(), crate::registry::pair_value(schema, k, v));
         }
     }
-    Ok(Value::Object(map))
+    Ok(JsonRpcValue::Object(map))
 }
 
 // Opaque unit-op payload forwarded to the daemon — see [`build_unit_args`].
-async fn run_unit(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<()> {
+async fn run_unit(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
     let routed = args.get(crate::registry::SYSTEM_ID_KEY).is_some()
         && !crate::registry::declares_system(name);
     if routed && ctx.peer().is_some() {
@@ -963,11 +953,7 @@ async fn run_unit(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
 ///
 /// Opaque unit-op payload/response across the daemon boundary — see
 /// [`build_unit_args`].
-async fn post_daemon_raw(
-    name: &str,
-    body: &serde_json::Value,
-    ctx: &ToolCtx,
-) -> Result<serde_json::Value> {
+async fn post_daemon_raw(name: &str, body: &JsonRpcValue, ctx: &ToolCtx) -> Result<JsonRpcValue> {
     let client =
         daemon_client().ok_or_else(|| anyhow::anyhow!("no daemon client installed for {name}"))?;
     let cid = ctx.correlation_id().map(str::to_owned);
@@ -1208,9 +1194,9 @@ mod tests {
                 &self,
                 peer: &str,
                 tool: &str,
-                args: serde_json::Value,
+                args: JsonRpcValue,
                 _origin: contract::RemoteCallOrigin,
-            ) -> Result<serde_json::Value> {
+            ) -> Result<JsonRpcValue> {
                 assert_eq!(peer, "host-x");
                 assert_eq!(tool, "example.echo");
                 let x = u32::try_from(args["x"].as_u64().unwrap()).unwrap();
@@ -1251,18 +1237,18 @@ mod tests {
             }
         }
 
-        struct Spy(Mutex<Vec<serde_json::Value>>);
+        struct Spy(Mutex<Vec<JsonRpcValue>>);
         #[async_trait::async_trait]
         impl RemoteExec for Spy {
             async fn exec(
                 &self,
                 _peer: &str,
                 _tool: &str,
-                args: serde_json::Value,
+                args: JsonRpcValue,
                 _origin: contract::RemoteCallOrigin,
-            ) -> Result<serde_json::Value> {
+            ) -> Result<JsonRpcValue> {
                 self.0.lock().unwrap().push(args);
-                Ok(serde_json::Value::Null)
+                Ok(JsonRpcValue::Null)
             }
         }
 
@@ -1739,9 +1725,9 @@ mod tests {
             &'a self,
             _daemon: &'a DaemonEndpoint,
             name: &'a str,
-            args: serde_json::Value,
+            args: JsonRpcValue,
             _correlation_id: Option<String>,
-        ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>> {
+        ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
             Box::pin(async move {
                 if name == "example.echo" {
                     // Echo-double so the caller can assert the payload flowed both
@@ -1760,7 +1746,7 @@ mod tests {
             &'a self,
             _daemon: &'a DaemonEndpoint,
             _path: &'a str,
-        ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>> {
+        ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
             Box::pin(async move { anyhow::bail!("mock get_json is unused") })
         }
     }
@@ -1988,9 +1974,9 @@ mod tests {
             &self,
             peer: &str,
             tool: &str,
-            _args: serde_json::Value,
+            _args: JsonRpcValue,
             _origin: contract::RemoteCallOrigin,
-        ) -> Result<serde_json::Value> {
+        ) -> Result<JsonRpcValue> {
             self.0
                 .lock()
                 .unwrap()
@@ -2003,14 +1989,13 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RemoteExec for WireRecorder {
-        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
         async fn exec(
             &self,
             peer: &str,
             tool: &str,
-            args: serde_json::Value,
+            args: JsonRpcValue,
             origin: contract::RemoteCallOrigin,
-        ) -> Result<serde_json::Value> {
+        ) -> Result<JsonRpcValue> {
             let contract::RemoteCallOrigin {
                 caller,
                 correlation_id,
@@ -2019,7 +2004,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((format!("{peer}|{tool}|{args}|{caller:?}"), correlation_id));
-            Ok(serde_json::Value::Null)
+            Ok(JsonRpcValue::Null)
         }
     }
 

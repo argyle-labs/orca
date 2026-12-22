@@ -17,21 +17,16 @@
 //! surface.
 //!
 #![cfg(all(feature = "tools", feature = "endpoints"))]
-// The builder composes per-facet dispatchers that carry tool args/results as JSON
-// `Value` across the socket — the same transport-dynamic boundary serve() lives
-// on. Sanctioned escape hatch, scoped to this seam.
-#![allow(clippy::disallowed_types)]
-
-use serde_json::Value;
 
 use crate::abi::{BackendDef, TableDef};
 use crate::serve::{BackendDispatch, PluginSpec, serve};
+use utils::json::JsonRpcValue;
 
 /// One facet's proxied-op router: strips its own `{invoke_prefix}` and answers
 /// the bare op, or returns `None` so the next facet — or the `#[orca_tool]`
 /// surface — gets a shot. Boxed so facets capturing different backend types
 /// compose into one homogeneous list.
-type Dispatcher = Box<dyn Fn(&str, Value) -> Option<Result<Value, Value>>>;
+type Dispatcher = Box<dyn Fn(&str, JsonRpcValue) -> Option<Result<JsonRpcValue, JsonRpcValue>>>;
 
 pub struct Plugin {
     name: String,
@@ -157,7 +152,7 @@ impl Plugin {
         self.defs
             .push(crate::backend_def::service_backend_def(&backend, &prefix));
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -175,7 +170,7 @@ impl Plugin {
         self.defs
             .push(crate::backend_def::storage_backend_def(&backend, &prefix));
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -200,7 +195,7 @@ impl Plugin {
         self.defs
             .push(crate::backend_def::media_backend_def(&backend, &prefix));
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -221,7 +216,7 @@ impl Plugin {
         self.defs
             .push(crate::backend_def::unit_backend_def(&provider, &prefix));
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -248,7 +243,7 @@ impl Plugin {
             &prefix,
         ));
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -275,7 +270,7 @@ impl Plugin {
             &prefix,
         ));
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -321,7 +316,7 @@ impl Plugin {
             ..Default::default()
         });
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -341,7 +336,7 @@ impl Plugin {
         self.defs
             .push(crate::backend_def::deploy_backend_def(&target, &prefix));
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -365,7 +360,7 @@ impl Plugin {
             ..Default::default()
         });
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -388,7 +383,7 @@ impl Plugin {
             &prefix,
         ));
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -411,7 +406,7 @@ impl Plugin {
             ..Default::default()
         });
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -435,7 +430,7 @@ impl Plugin {
             ..Default::default()
         });
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -456,7 +451,7 @@ impl Plugin {
             ..Default::default()
         });
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -475,7 +470,7 @@ impl Plugin {
         let prefix = def.invoke_prefix.clone();
         self.defs.push(def);
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -495,7 +490,7 @@ impl Plugin {
         let prefix = def.invoke_prefix.clone();
         self.defs.push(def);
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -529,7 +524,7 @@ impl Plugin {
             ..Default::default()
         });
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))
@@ -557,7 +552,7 @@ impl Plugin {
             ..Default::default()
         });
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -578,7 +573,7 @@ impl Plugin {
             ..Default::default()
         });
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -606,7 +601,7 @@ impl Plugin {
             ..Default::default()
         });
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -628,7 +623,7 @@ impl Plugin {
             &prefix,
         ));
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
@@ -658,7 +653,7 @@ impl Plugin {
             });
         }
         self.dispatchers
-            .push(Box::new(move |tool: &str, args: Value| {
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
                 let rest = tool.strip_prefix("notify.__backend.")?;
                 let (endpoint, op) = rest.rsplit_once('.')?;
                 Some(crate::reactor::block_on(crate::notify::dispatch_op(
@@ -688,14 +683,14 @@ impl Plugin {
         });
         let registered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.dispatchers
-            .push(Box::new(move |tool: &str, _args: Value| {
+            .push(Box::new(move |tool: &str, _args: JsonRpcValue| {
                 tool.strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
                 if !registered.load(std::sync::atomic::Ordering::Acquire) {
                     match crate::agents::register(&registration) {
                         Ok(()) => registered.store(true, std::sync::atomic::Ordering::Release),
                         Err(e) => {
-                            return Some(Err(Value::String(format!(
+                            return Some(Err(JsonRpcValue::String(format!(
                                 "agents.register failed: {e}"
                             ))));
                         }
@@ -762,7 +757,7 @@ impl Plugin {
         let backend_dispatch: Option<BackendDispatch> = if dispatchers.is_empty() {
             None
         } else {
-            Some(Box::new(move |tool: &str, args: Value| {
+            Some(Box::new(move |tool: &str, args: JsonRpcValue| {
                 dispatchers.iter().find_map(|d| d(tool, args.clone()))
             }))
         };

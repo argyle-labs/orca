@@ -4,6 +4,7 @@ pub struct TokenLedger {
     pub session_input: u32,
     pub session_output: u32,
     pub total_calls: u32,
+    _not_copy: utils::marker::NotCopy,
 }
 
 impl TokenLedger {

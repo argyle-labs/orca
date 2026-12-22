@@ -488,16 +488,14 @@ impl<'a> Generator<'a> {
         let export_fn = format_ident!("__replicate_export_{}", table_slug);
         let merge_fn = format_ident!("__replicate_merge_{}", table_slug);
         quote! {
-            #[allow(clippy::disallowed_types)]
             fn #export_fn(
                 conn: &#crate_path::rusqlite::Connection,
-            ) -> #crate_path::anyhow::Result<#crate_path::serde_json::Value> {
+            ) -> #crate_path::anyhow::Result<#crate_path::json::ReplicaJson> {
                 #crate_path::replicate_table::export_table(conn, #table, &[#(#col_literals),*], "name")
             }
-            #[allow(clippy::disallowed_types)]
             fn #merge_fn(
                 conn: &#crate_path::rusqlite::Connection,
-                rows: #crate_path::serde_json::Value,
+                rows: #crate_path::json::ReplicaJson,
             ) -> #crate_path::anyhow::Result<usize> {
                 #crate_path::replicate_table::merge_table(
                     conn,
@@ -618,7 +616,6 @@ impl<'a> Generator<'a> {
         let config_idents: Vec<&Ident> = config_fields.iter().map(|f| &f.name).collect();
         let config_names: Vec<String> = config_fields.iter().map(|f| f.name.to_string()).collect();
         quote! {
-            #[allow(clippy::disallowed_types)]
             fn to_dbrow(ep: &#row_ident, id: &str) -> DbRow {
                 let mut m = DbRow::new();
                 m.insert(::std::string::String::from("id"), DbValue::Text(::std::string::String::from(id)));
@@ -641,7 +638,7 @@ impl<'a> Generator<'a> {
                 ); )*
                 m.insert(
                     ::std::string::String::from("config"),
-                    DbValue::Text(#crate_path::serde_json::Value::Object(__cfg).to_string()),
+                    DbValue::Text(#crate_path::json::ConfigJson::Object(__cfg).to_string()),
                 );
                 m.insert(
                     ::std::string::String::from("updated_at"),
@@ -650,12 +647,11 @@ impl<'a> Generator<'a> {
                 m
             }
 
-            #[allow(clippy::disallowed_types)]
             fn from_dbrow(m: &DbRow) -> Result<#row_ident> {
-                let __cfg: #crate_path::serde_json::Value = match field_from_row::<::std::option::Option<::std::string::String>>(m, "config")? {
+                let __cfg: #crate_path::json::ConfigJson = match field_from_row::<::std::option::Option<::std::string::String>>(m, "config")? {
                     ::std::option::Option::Some(raw) => #crate_path::serde_json::from_str(&raw)
                         .map_err(|e| #crate_path::anyhow::anyhow!("{PROVIDER} row has malformed config: {e}"))?,
-                    ::std::option::Option::None => #crate_path::serde_json::Value::Null,
+                    ::std::option::Option::None => #crate_path::json::ConfigJson::Null,
                 };
                 Ok(#row_ident {
                     name: field_from_row(m, "name")?,

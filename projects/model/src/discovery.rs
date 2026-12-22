@@ -80,46 +80,74 @@ pub struct ModelCapabilities {
     pub rank: u8,
 }
 
-/// Infer a model's capabilities from its ID string and backend name.
-///
-/// The heuristics here should be updated as new model families become
-/// common. The goal is to avoid selecting a reasoning-only model for
-/// tool-calling tasks, and to prefer code-specialized models for coding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trait {
+    Claude,
+    Reasoning,
+    Qwen,
+    Code,
+    Small,
+    Embed,
+}
+
+fn traits_of(id_lower: &str, backend: &str) -> Vec<Trait> {
+    let any = |needles: &[&str]| needles.iter().any(|n| id_lower.contains(n));
+    [
+        (
+            backend == "claude" || id_lower.starts_with("claude"),
+            Trait::Claude,
+        ),
+        (
+            any(&[
+                "deepseek-r1",
+                "/r1-",
+                "-r1-",
+                "o1-",
+                "o3-",
+                "-thinking",
+                "reasoning",
+            ]),
+            Trait::Reasoning,
+        ),
+        (
+            id_lower.starts_with("qwen") || id_lower.contains("/qwen"),
+            Trait::Qwen,
+        ),
+        (
+            any(&["code", "coder", "codestral", "deepseek-coder", "starcoder"]),
+            Trait::Code,
+        ),
+        (any(&["0.5b", "1b-", "1.5b", "3b-"]), Trait::Small),
+        (any(&["embed", "embedding"]), Trait::Embed),
+    ]
+    .into_iter()
+    .filter_map(|(present, t)| present.then_some(t))
+    .collect()
+}
+
 #[must_use]
 pub fn classify_model(id: &str, backend: &str) -> ModelCapabilities {
     let id_lower = id.to_ascii_lowercase();
-
-    let is_claude = backend == "claude" || id_lower.starts_with("claude");
-    let is_reasoning = id_lower.contains("deepseek-r1")
-        || id_lower.contains("/r1-")
-        || id_lower.contains("-r1-")
-        || id_lower.contains("o1-")
-        || id_lower.contains("o3-")
-        || id_lower.contains("-thinking")
-        || id_lower.contains("reasoning");
-    let is_qwen = id_lower.starts_with("qwen") || id_lower.contains("/qwen");
-    let is_code = id_lower.contains("code")
-        || id_lower.contains("coder")
-        || id_lower.contains("codestral")
-        || id_lower.contains("deepseek-coder")
-        || id_lower.contains("starcoder");
-    let is_small = id_lower.contains("0.5b")
-        || id_lower.contains("1b-")
-        || id_lower.contains("1.5b")
-        || id_lower.contains("3b-");
-    let is_embed = id_lower.contains("embed") || id_lower.contains("embedding");
-
-    // Reasoning models generally can't produce structured tool JSON reliably.
-    // Claude is the exception — it's a reasoning model that also does tools.
-    let supports_tools = if is_embed {
+    let traits = traits_of(&id_lower, backend);
+    let has = |t: Trait| traits.contains(&t);
+    let supports_tools = if has(Trait::Embed) {
         false
-    } else if is_reasoning {
-        is_claude
+    } else if has(Trait::Reasoning) {
+        has(Trait::Claude)
     } else {
         true
     };
+    ModelCapabilities {
+        supports_tools,
+        is_reasoning: has(Trait::Reasoning),
+        context_window: context_window_for(&id_lower, has(Trait::Claude)),
+        preferred_tasks: preferred_tasks_for(&traits),
+        rank: rank_for(&traits),
+    }
+}
 
-    let context_window = if is_claude {
+fn context_window_for(id_lower: &str, is_claude: bool) -> usize {
+    if is_claude {
         200_000
     } else if id_lower.contains("128k") {
         131_072
@@ -129,11 +157,14 @@ pub fn classify_model(id: &str, backend: &str) -> ModelCapabilities {
         16_384
     } else {
         32_768
-    };
+    }
+}
 
-    let preferred_tasks = if is_embed {
+fn preferred_tasks_for(traits: &[Trait]) -> Vec<TaskKind> {
+    let has = |t: Trait| traits.contains(&t);
+    if has(Trait::Embed) {
         vec![]
-    } else if is_claude {
+    } else if has(Trait::Claude) {
         vec![
             TaskKind::Coding,
             TaskKind::ToolUse,
@@ -141,11 +172,11 @@ pub fn classify_model(id: &str, backend: &str) -> ModelCapabilities {
             TaskKind::Reasoning,
             TaskKind::Chat,
         ]
-    } else if is_reasoning {
+    } else if has(Trait::Reasoning) {
         vec![TaskKind::Reasoning, TaskKind::Analysis]
-    } else if is_code {
+    } else if has(Trait::Code) {
         vec![TaskKind::Coding, TaskKind::ToolUse]
-    } else if is_qwen {
+    } else if has(Trait::Qwen) {
         vec![
             TaskKind::ToolUse,
             TaskKind::Coding,
@@ -154,42 +185,25 @@ pub fn classify_model(id: &str, backend: &str) -> ModelCapabilities {
         ]
     } else {
         vec![TaskKind::Chat, TaskKind::Analysis]
-    };
+    }
+}
 
-    // Rank: lower = preferred when capabilities are otherwise equal.
-    // Check small first — a small qwen is still a small model.
-    let rank: u8 = if is_embed {
+fn rank_for(traits: &[Trait]) -> u8 {
+    let has = |t: Trait| traits.contains(&t);
+    if has(Trait::Embed) {
         255
-    } else if is_small {
+    } else if has(Trait::Small) {
         50
-    }
-    // small models — deprioritize regardless of family
-    else if is_claude {
+    } else if has(Trait::Claude) {
         5
-    }
-    // cloud API — great but costs money
-    else if is_qwen && !is_reasoning {
+    } else if has(Trait::Qwen) && !has(Trait::Reasoning) {
         10
-    }
-    // best local all-rounder
-    else if is_code {
+    } else if has(Trait::Code) {
         15
-    }
-    // specialized code models
-    else if is_reasoning {
+    } else if has(Trait::Reasoning) {
         60
-    }
-    // reasoning-only: slow, narrow
-    else {
+    } else {
         30
-    }; // other chat models
-
-    ModelCapabilities {
-        supports_tools,
-        is_reasoning,
-        context_window,
-        preferred_tasks,
-        rank,
     }
 }
 

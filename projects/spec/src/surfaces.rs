@@ -1,10 +1,6 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "api-surface args and upstream responses are free-form JSON"
-)]
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
+use utils::json::UpstreamJson;
 
 use anyhow::{Context, Result, anyhow, bail};
 use contract::invocation_scope::{VerbGate, VerbGates};
@@ -12,7 +8,6 @@ use contract::{CallerIdentity, ToolCtx};
 use openapi::surface::{ApiOp, ApiSurface, EndpointBinding, SurfaceKind};
 use plugin_abi::{DbOp, DbRow, DbValue, SecretOp, ToolRole};
 use serde::Serialize;
-use serde_json::Value;
 use utils::route::Route;
 
 pub const ENDPOINT_ARG: &str = "endpoint";
@@ -30,7 +25,7 @@ pub struct Plan {
     pub method: String,
     pub url: String,
     pub query: Vec<(String, String)>,
-    pub body: Value,
+    pub body: UpstreamJson,
     pub endpoint: String,
     pub route: String,
 }
@@ -39,7 +34,7 @@ pub struct Plan {
 #[serde(tag = "mode", content = "result", rename_all = "camelCase")]
 pub enum Outcome {
     Plan(Plan),
-    Response(Value),
+    Response(UpstreamJson),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,10 +196,10 @@ impl Invocation {
         outer_execute_gated: bool,
         outer_role: &str,
         outer_reaches: &[String],
-        args: &Value,
+        args: &UpstreamJson,
     ) -> Self {
         self.reaches = outer_reaches.to_vec();
-        let flag = |k: &str| args.get(k) == Some(&Value::Bool(true));
+        let flag = |k: &str| args.get(k) == Some(&UpstreamJson::Bool(true));
         let dry_run = self.dry_run() || flag(contract::plan::DRY_RUN_FIELD);
         let second_factor = self.second_factor() && outer_role == "super-admin";
         self.gates = self
@@ -429,12 +424,17 @@ pub fn authorize_capability(cap: &str, inv: &Invocation) -> Result<()> {
     Ok(())
 }
 
-pub async fn execute(plugin: &str, tool: &str, args: Value, inv: &Invocation) -> Result<Outcome> {
+pub async fn execute(
+    plugin: &str,
+    tool: &str,
+    args: UpstreamJson,
+    inv: &Invocation,
+) -> Result<Outcome> {
     let (surface, index) = lookup(plugin, tool)?;
     if surface.ops.get(index).is_none_or(|op| op.internal) {
         bail!("plugin `{plugin}` has no api-surface tool `{tool}`");
     }
-    let Value::Object(args) = args else {
+    let UpstreamJson::Object(args) = args else {
         bail!("{tool}: arguments must be an object");
     };
     run(plugin, &surface, index, args, inv).await
@@ -448,7 +448,7 @@ pub struct OpTarget<'a> {
     pub endpoint: &'a str,
 }
 
-pub async fn call(target: OpTarget<'_>, args: Value, inv: &Invocation) -> Result<Outcome> {
+pub async fn call(target: OpTarget<'_>, args: UpstreamJson, inv: &Invocation) -> Result<Outcome> {
     let OpTarget {
         plugin,
         surface,
@@ -468,7 +468,7 @@ pub async fn call(target: OpTarget<'_>, args: Value, inv: &Invocation) -> Result
         }
         .into());
     }
-    let Value::Object(mut args) = args else {
+    let UpstreamJson::Object(mut args) = args else {
         bail!("{op}: arguments must be an object");
     };
     for reserved in [
@@ -480,9 +480,15 @@ pub async fn call(target: OpTarget<'_>, args: Value, inv: &Invocation) -> Result
             bail!("{op}: `{reserved}` is set by core, not the caller");
         }
     }
-    args.insert(ENDPOINT_ARG.into(), Value::String(endpoint.to_owned()));
+    args.insert(
+        ENDPOINT_ARG.into(),
+        UpstreamJson::String(endpoint.to_owned()),
+    );
     if inv.execute_confirmed {
-        args.insert(contract::plan::EXECUTE_FIELD.into(), Value::Bool(true));
+        args.insert(
+            contract::plan::EXECUTE_FIELD.into(),
+            UpstreamJson::Bool(true),
+        );
     }
     run(plugin, &found, index, args, inv).await
 }
@@ -491,7 +497,7 @@ async fn run(
     plugin: &str,
     surface: &ApiSurface,
     index: usize,
-    mut args: serde_json::Map<String, Value>,
+    mut args: serde_json::Map<String, UpstreamJson>,
     inv: &Invocation,
 ) -> Result<Outcome> {
     let Some(op) = surface.ops.get(index) else {
@@ -501,11 +507,11 @@ async fn run(
     let mode = run_mode(&mut args, inv);
     gate(surface, op, inv, mode)?;
 
-    let Some(Value::String(endpoint)) = args.remove(ENDPOINT_ARG) else {
+    let Some(UpstreamJson::String(endpoint)) = args.remove(ENDPOINT_ARG) else {
         bail!("{tool}: missing `{ENDPOINT_ARG}`")
     };
     db::plugin_tables::validate_segment(ENDPOINT_ARG, &endpoint)?;
-    surface.validate_args(op, &Value::Object(args.clone()))?;
+    surface.validate_args(op, &UpstreamJson::Object(args.clone()))?;
 
     let call = ResolvedCall {
         plugin,
@@ -521,10 +527,11 @@ async fn run(
     call.send().await
 }
 
-fn run_mode(args: &mut serde_json::Map<String, Value>, inv: &Invocation) -> RunMode {
-    let execute_confirmed = args.remove(contract::plan::EXECUTE_FIELD) == Some(Value::Bool(true));
-    let dry_run =
-        inv.dry_run() || args.remove(contract::plan::DRY_RUN_FIELD) == Some(Value::Bool(true));
+fn run_mode(args: &mut serde_json::Map<String, UpstreamJson>, inv: &Invocation) -> RunMode {
+    let execute_confirmed =
+        args.remove(contract::plan::EXECUTE_FIELD) == Some(UpstreamJson::Bool(true));
+    let dry_run = inv.dry_run()
+        || args.remove(contract::plan::DRY_RUN_FIELD) == Some(UpstreamJson::Bool(true));
     if dry_run {
         RunMode::DryRun
     } else if execute_confirmed {
@@ -578,7 +585,7 @@ struct ResolvedCall<'a> {
     op: &'a ApiOp,
     target: EndpointTarget,
     endpoint: String,
-    args: serde_json::Map<String, Value>,
+    args: serde_json::Map<String, UpstreamJson>,
 }
 
 impl ResolvedCall<'_> {
@@ -724,10 +731,13 @@ fn shared_config_field(row: &DbRow, field: &str) -> Option<String> {
     let Some(DbValue::Text(cfg)) = row.get("config") else {
         return None;
     };
-    match serde_json::from_str::<Value>(cfg).ok()?.get(field)? {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
+    match serde_json::from_str::<UpstreamJson>(cfg).ok()?.get(field)? {
+        UpstreamJson::String(s) => Some(s.clone()),
+        UpstreamJson::Number(n) => Some(n.to_string()),
+        UpstreamJson::Null
+        | UpstreamJson::Bool(_)
+        | UpstreamJson::Array(_)
+        | UpstreamJson::Object(_) => None,
     }
 }
 
@@ -759,10 +769,11 @@ fn plan(req: openapi::surface::BuiltRequest, endpoint: String, base: &str) -> Pl
         None => (req.url.clone(), Vec::new()),
     };
     let body = if req.body.is_empty() {
-        Value::Null
+        UpstreamJson::Null
     } else {
-        serde_json::from_slice(&req.body)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&req.body).into_owned()))
+        serde_json::from_slice(&req.body).unwrap_or_else(|_| {
+            UpstreamJson::String(String::from_utf8_lossy(&req.body).into_owned())
+        })
     };
     Plan {
         method: req.method,
@@ -816,7 +827,7 @@ fn scrub_body(body: &[u8], secret: Option<&str>) -> String {
             text = text.replace(&form, REDACTED);
         }
     }
-    let text = serde_json::from_str::<Value>(&text).map_or_else(
+    let text = serde_json::from_str::<UpstreamJson>(&text).map_or_else(
         |_| utils::scrub::scrub_line(&text).into_owned(),
         |v| utils::scrub::redact_json(v).to_string(),
     );
@@ -1193,7 +1204,7 @@ mod tests {
         column_auth_with(plugin, scheme, json!([]))
     }
 
-    fn column_auth_with(plugin: &str, scheme: &str, public: Value) -> ApiSurface {
+    fn column_auth_with(plugin: &str, scheme: &str, public: UpstreamJson) -> ApiSurface {
         let mut s = surface(plugin, &format!("{plugin}.{{endpoint}}.token"));
         let mut value = serde_json::to_value(&s).unwrap();
         value["auth"]["scheme"] = json!(scheme);

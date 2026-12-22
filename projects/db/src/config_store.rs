@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use utils::json::ReplicaJson;
 
 pub const PEER_WRITABLE_NOUNS: &[&str] = &["display", "graphics", "host_status"];
 
@@ -410,19 +411,12 @@ pub fn upsert_mesh_row(
     Ok(n > 0 || converged > 0)
 }
 
-/// Export ALL rows — owned AND replicas — so the fleet gossips every node's
-/// config to every node (transitive propagation), and a reinstalled host can
-/// pull its OWN rows back from any peer to restore itself. `is_replica` is not
-/// exported: the receiver recomputes it from ownership in `replicate_merge`.
-// The replication bundle boundary is genuinely free-form JSON (the registry is
-// heterogeneous), same as sibling `replicate.rs` — Value is the right tool.
-#[allow(clippy::disallowed_types)]
-fn replicate_export(conn: &Connection) -> Result<serde_json::Value> {
+fn replicate_export(conn: &Connection) -> Result<ReplicaJson> {
     let mut stmt = conn.prepare(
         "SELECT host_owner, noun, name, json, updated_at, updated_by, uuidv7
            FROM config_rows ORDER BY id",
     )?;
-    let rows: Vec<serde_json::Value> = stmt
+    let rows: Vec<ReplicaJson> = stmt
         .query_map([], |r| {
             Ok(serde_json::json!({
                 "host_owner": r.get::<_, String>(0)?,
@@ -437,18 +431,17 @@ fn replicate_export(conn: &Connection) -> Result<serde_json::Value> {
             }))
         })?
         .collect::<std::result::Result<_, _>>()?;
-    Ok(serde_json::Value::Array(rows))
+    Ok(ReplicaJson::Array(rows))
 }
 
-#[allow(clippy::disallowed_types)]
-fn replicate_merge(conn: &Connection, rows: serde_json::Value) -> Result<usize> {
+fn replicate_merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
     // Ownership decides is_replica on the RECEIVER: a row whose host_owner is
     // THIS system is applied as OWNED (is_replica=0) — that's the restore path,
     // where a reinstalled node re-owns its config pulled from a peer. Everything
     // else lands as a replica. An unresolvable local id treats all as replicas
     // (safe; restore needs the id stamped).
     let local = local_system_id(conn);
-    let arr: Vec<serde_json::Value> = serde_json::from_value(rows).unwrap_or_default();
+    let arr: Vec<ReplicaJson> = serde_json::from_value(rows).unwrap_or_default();
     let mut merged = 0usize;
     for row in arr {
         let field = |k: &str| {

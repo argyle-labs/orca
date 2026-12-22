@@ -558,10 +558,9 @@ pub use ops::{
 };
 
 #[cfg(test)]
-#[allow(clippy::disallowed_types)] // tests construct opaque OpenAPI Value docs
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use utils::json::OpenApiDoc;
 
     thread_local! {
         pub(super) static SPECS_DIR_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
@@ -637,7 +636,7 @@ mod tests {
                 public: false,
             },
         };
-        let v: Value = serde_json::to_value(&row).unwrap();
+        let v: OpenApiDoc = serde_json::to_value(&row).unwrap();
         assert_eq!(v["baseUrl"], "https://x");
         assert_eq!(v["pathCount"], 7);
         assert_eq!(v["hasGraphql"], true);
@@ -750,7 +749,7 @@ mod tests {
         assert!(spec["servers"].as_array().unwrap().is_empty());
         // captured_at defaults to a generated timestamp (non-empty)
         assert!(!spec["x-orca"]["capturedAt"].as_str().unwrap().is_empty());
-        assert_eq!(spec["x-orca"]["baseUrl"], Value::Null);
+        assert_eq!(spec["x-orca"]["baseUrl"], OpenApiDoc::Null);
     }
 
     #[test]

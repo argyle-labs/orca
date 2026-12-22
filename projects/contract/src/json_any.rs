@@ -1,36 +1,23 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "JsonAny is the declared opaque passthrough for free-form upstream payloads"
-)]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use utils::json::UpstreamJson;
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "JsonAny is the declared opaque passthrough for free-form upstream payloads"
-)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 #[schemars(
     description = "Opaque JSON passthrough wrapper for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent). Using `Value` here is intentional — the upstream schema is not owned by orca."
 )]
-pub struct JsonAny(pub Value);
+pub struct JsonAny(pub UpstreamJson);
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "JsonAny is the declared opaque passthrough for free-form upstream payloads"
-)]
-impl From<Value> for JsonAny {
-    fn from(v: Value) -> Self {
+impl From<UpstreamJson> for JsonAny {
+    fn from(v: UpstreamJson) -> Self {
         Self(v)
     }
 }
 
 impl Default for JsonAny {
     fn default() -> Self {
-        Self(Value::Null)
+        Self(UpstreamJson::Null)
     }
 }
 
@@ -52,7 +39,7 @@ mod tests {
     #[test]
     fn default_is_null() {
         let v: JsonAny = JsonAny::default();
-        assert_eq!(v.0, Value::Null);
+        assert_eq!(v.0, UpstreamJson::Null);
     }
 
     #[test]

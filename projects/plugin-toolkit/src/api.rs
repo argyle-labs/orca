@@ -1,9 +1,7 @@
-#![allow(clippy::disallowed_types)]
-
 use anyhow::{Result, anyhow};
 use plugin_proto::{ApiCall, ApiCallPlan};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use utils::json::JsonRpcValue;
 
 use crate::capsink::cap_route;
 
@@ -27,7 +25,7 @@ impl std::fmt::Display for Planned {
 
 impl std::error::Error for Planned {}
 
-pub fn call<T: DeserializeOwned>(op: &str, endpoint: &str, args: Value) -> Result<T> {
+pub fn call<T: DeserializeOwned>(op: &str, endpoint: &str, args: JsonRpcValue) -> Result<T> {
     let req = ApiCall {
         surface: None,
         op: op.to_owned(),
@@ -65,7 +63,7 @@ mod tests {
     use crate::capsink::with_cap_sink;
     use serde_json::json;
 
-    fn plan_json() -> Value {
+    fn plan_json() -> JsonRpcValue {
         json!({
             "method": "POST",
             "url": "https://h/x",
@@ -78,7 +76,7 @@ mod tests {
 
     #[test]
     fn call_routes_through_the_sink_and_decodes_the_response() {
-        let out: Value = with_cap_sink(
+        let out: JsonRpcValue = with_cap_sink(
             Box::new(|cap, op| {
                 assert_eq!(cap, "api.call");
                 let req: ApiCall = serde_json::from_str(op).unwrap();
@@ -103,7 +101,7 @@ mod tests {
     fn a_planned_call_is_a_typed_error_never_a_value() {
         let err = with_cap_sink(
             Box::new(|_, _| Err(format!("{PLANNED_MARKER}{}", plan_json()))),
-            || call::<Value>("p.make", "main", json!({})),
+            || call::<JsonRpcValue>("p.make", "main", json!({})),
         )
         .unwrap_err();
         let planned = err.downcast_ref::<Planned>();
@@ -119,11 +117,11 @@ mod tests {
             "forbidden".to_owned(),
         ] {
             let err = with_cap_sink(Box::new(move |_, _| Err(msg.clone())), || {
-                call::<Value>("p.make", "main", json!({}))
+                call::<JsonRpcValue>("p.make", "main", json!({}))
             })
             .unwrap_err();
             assert!(err.downcast_ref::<Planned>().is_none(), "{err}");
         }
-        assert!(call::<Value>("p.get", "main", json!({})).is_err());
+        assert!(call::<JsonRpcValue>("p.get", "main", json!({})).is_err());
     }
 }
