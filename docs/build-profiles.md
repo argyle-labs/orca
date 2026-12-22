@@ -74,23 +74,53 @@ the list. `update` refuses to add entries.
 
 ### Versions held back to keep one `syn`
 
-Every proc-macro in the graph builds on `syn` 2: `windows-implement`,
-`windows-interface`, `zerocopy-derive`, `strum_macros`, `phf_macros`,
-`rust-embed-impl`, `axum-macros` and others have no `syn` 3 release. The
-workspace's own derive crates and `plugin-toolkit-build` use `syn` 2, and
-`Cargo.lock` holds the newest `syn` 2 release of each dependency whose later
-releases moved to `syn` 3: `serde` 1.0.228, `clap` 4.6.3, `futures` 0.3.33,
-`async-trait` 0.1.89, `tokio-macros` 2.7.1, `tracing-attributes` 0.1.31,
-`schemars` 1.2.1, `instability` 0.3.12, `zbus` 5.18 / `zvariant` 5.13, ICU 2.2,
-and `wasm-bindgen` 0.2.127.
+`windows-implement`, `windows-interface`, `zerocopy-derive`, `strum_macros`,
+`phf_macros`, `rust-embed-impl`, `axum-macros`, `curve25519-dalek-derive`,
+`derive_more-impl` and `enumflags2_derive` have no `syn` 3 release, so the graph
+standardizes on `syn` 2. The workspace's derive crates and `plugin-toolkit-build`
+use `syn` 2. One `syn` 3 copy remains: `thiserror` 2.0.21 needs `thiserror-impl`
+2.0.21, which is on `syn` 3, and `rsqlite-vfs` 0.2.0 (the wasm VFS under
+`rusqlite`) requires `thiserror` 2.0.20 or newer, which rules out 2.0.18, the
+last `syn` 2 release.
 
-Two codegen constraints follow:
+`Cargo.lock` holds these crates below their newest release:
 
-- `graphql_client_codegen` stays at 0.16.0. 0.16.1 accepts `syn` 2 or 3 and
-  resolves to 3 whenever `syn` 3 is anywhere in the graph, so the `syn::Visibility`
-  that `plugin-toolkit-build` hands to `set_module_visibility` no longer matches.
-- `progenitor` stays at 0.14 and `typify-impl` at 0.6, their last `syn` 2
-  releases. Both still build on `schemars` 0.8.
+| Crate | Held at | Newest | Why |
+| --- | --- | --- | --- |
+| `serde`, `serde_core`, `serde_derive` | 1.0.228 | 1.0.230 | `serde_derive` 1.0.230 is on `syn` 3, and `serde_core` pins `serde_derive` exactly |
+| `clap`, `clap_derive` (`clap_builder` 4.6.2) | 4.6.3 | 4.6.10 | `clap_derive` 4.6.4+ is on `syn` 3, and `clap` pins it exactly |
+| `futures-*` | 0.3.33 | 0.3.34 | `futures-macro` 0.3.34 is on `syn` 3, and `futures-util` pins it exactly |
+| `async-trait` | 0.1.89 | 0.1.92 | 0.1.90+ is on `syn` 3 |
+| `async-recursion` | 1.1.1 | 1.2.0 | 1.2.0 is on `syn` 3 |
+| `displaydoc` | 0.2.6 | 0.2.7 | 0.2.7 is on `syn` 3 |
+| `ref-cast`, `ref-cast-impl` | 1.0.25 | 1.0.27 | `ref-cast-impl` 1.0.26+ is on `syn` 3, and `ref-cast` pins it exactly |
+| `serde_repr` | 0.1.20 | 0.1.21 | 0.1.21 is on `syn` 3 |
+| `tokio-macros` | 2.7.1 | 2.7.2 | 2.7.2 is on `syn` 3 |
+| `tracing-attributes` | 0.1.31 | 0.1.32 | 0.1.32 is on `syn` 3 |
+| `schemars`, `schemars_derive` | 1.2.1 | 1.2.3 | `schemars_derive` 1.2.2+ is on `syn` 3 and `serde_derive_internals` 0.30 |
+| `instability` | 0.3.12 | 0.3.14 | 0.3.13+ is on `syn` 3 and `darling` 0.24 |
+| `graphql_client_codegen` | 0.16.0 | 0.16.1 | 0.16.1 accepts `syn` 2 or 3 and resolves to 3 while `syn` 3 is in the graph, so the `syn::Visibility` that `plugin-toolkit-build` passes to `set_module_visibility` no longer matches |
+| `progenitor` / `typify-impl` | 0.14 / 0.6 | 0.17 / 0.11 | newer releases are on `syn` 3; both build on `schemars` 0.8 |
+| `zbus`, `zbus_macros` | 5.18.0 | 5.19.0 | `zbus_macros` 5.19 is on `syn` 3 |
+| `zbus_names` | 4.3.4 | 4.3.5 | 4.3.5 requires `zvariant` 5.15 |
+| `zvariant`, `zvariant_derive` | 5.13.1 | 5.15.1 | 5.14+ requires `zvariant_utils` 4, which is on `syn` 3 |
+| `zvariant_utils` | 3.5.0 | 4.2.0 | 4.x is on `syn` 3 |
+| `yoke` / `yoke-derive` | 0.8.3 / 0.8.2 | 0.8.4 | `yoke-derive` 0.8.3+ is on `syn` 3 |
+| `zerofrom-derive` | 0.1.7 | 0.1.8 | 0.1.8 is on `syn` 3 |
+| `zerovec` / `zerovec-derive` | 0.11.6 / 0.11.3 | 0.11.9 / 0.11.7 | `zerovec-derive` 0.11.4+ is on `syn` 3 |
+| `tinystr`, `potential_utf`, `zerotrie` | 0.8.3, 0.1.5, 0.2.4 | 0.8.5, 0.1.6, 0.2.5 | newer releases require `zerovec` 0.11.7+ or `yoke` 0.8.4 |
+| ICU (`icu_collections`, `icu_locale_core`, `icu_normalizer`, `icu_properties`, `icu_provider` and their data crates) | 2.2.0 | 2.4.0 | 2.4 requires `zerovec` 0.11.9 and `yoke` 0.8.4 |
+| `wasm-bindgen` family | 0.2.127 | 0.2.130 | `wasm-bindgen-macro-support` 0.2.128+ is on `syn` 3; the family pins itself exactly |
+| `js-sys`, `web-sys` / `wasm-bindgen-futures` | 0.3.104 / 0.4.77 | 0.3.107 / 0.4.80 | each pins one `wasm-bindgen` release exactly |
+| `windows-registry` | 0.6.1 | 0.101.0 | 0.101 brings the `windows-link`/`-result`/`-strings`/`-sys` 0.101 generation alongside 0.2/0.4/0.5/0.61 |
+
+`zvariant` 5.14 fixed missing tail padding when encoding fixed-size structs and
+dictionary entries (for example `(uy)` and `a{uy}`). 5.13 lacks that fix. orca's
+only D-Bus use is the logind proxy in
+[`projects/mesh/src/power/linux.rs`](../projects/mesh/src/power/linux.rs), whose
+one struct, `(ssssuu)` from `ListInhibitors`, contains strings and so is not
+fixed-size. Holding 5.13 is safe only while no proxy sends or receives a
+fixed-size struct or dictionary entry.
 
 A blanket `cargo update` moves these forward again, and
 `scripts/check-dup-crates.sh` then fails.
