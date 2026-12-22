@@ -13,7 +13,9 @@ mod openapi_emit_tests {
 
     fn emit(home: &Path, manifests: &[&Path]) -> Output {
         let mut cmd = utils::command::new(orca_bin());
-        cmd.env("HOME", home).args(["openapi", "emit"]);
+        cmd.env("HOME", home)
+            .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
+            .args(["openapi", "emit"]);
         for m in manifests {
             cmd.arg("--plugin-manifest").arg(m);
         }

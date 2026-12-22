@@ -39,33 +39,45 @@ pub use utils::home::ENV_ORCA_HOME;
 /// `<state_dir>/orca.db` default. Used for test isolation and unusual layouts.
 pub const ENV_ORCA_DB_PATH: &str = "ORCA_DB_PATH";
 
-use utils::home::diverts_to_sandbox;
-pub use utils::home::{home_state_dir, orca_home};
+pub use utils::home::{HomeEnv, home_state_dir, orca_home};
 #[cfg(test)]
 use utils::home::{is_cargo_test_binary, test_sandbox_home};
 
 /// Like [`orca_home`] but errors (with context) when no home can be resolved.
 pub fn state_dir() -> Result<PathBuf> {
-    orca_home().context("no $ORCA_HOME and no $HOME to resolve orca state dir")
+    state_dir_for(&HomeEnv::from_process())
+}
+
+pub fn state_dir_for(home: &HomeEnv) -> Result<PathBuf> {
+    home.orca_home()
+        .context("no $ORCA_HOME and no $HOME to resolve orca state dir")
 }
 
 /// The orca DB file path: `$ORCA_DB_PATH` if set, else `<state_dir>/orca.db`.
 pub fn db_path() -> Result<PathBuf> {
-    if let Some(explicit) = utils::env::var_os(ENV_ORCA_DB_PATH) {
-        let p = PathBuf::from(explicit);
-        // Same guard as `$ORCA_HOME`: this variable names the DB file directly,
-        // so an ambient one aims a test run straight at the live database and
-        // skips the state dir entirely.
-        if !p.as_os_str().is_empty() && !diverts_to_sandbox(&p) {
-            return Ok(p);
-        }
+    db_path_from(
+        utils::env::var_os(ENV_ORCA_DB_PATH).map(PathBuf::from),
+        &HomeEnv::from_process(),
+    )
+}
+
+pub fn db_path_from(explicit: Option<PathBuf>, home: &HomeEnv) -> Result<PathBuf> {
+    if let Some(p) = explicit
+        && !p.as_os_str().is_empty()
+        && !home.diverts_to_sandbox(&p)
+    {
+        return Ok(p);
     }
-    Ok(state_dir()?.join(consts::APP_DB_FILE))
+    Ok(state_dir_for(home)?.join(consts::APP_DB_FILE))
 }
 
 /// PKI material dir: `<state_dir>/pki`.
 pub fn pki_dir() -> Result<PathBuf> {
-    Ok(state_dir()?.join(consts::APP_PKI_DIR))
+    pki_dir_for(&HomeEnv::from_process())
+}
+
+pub fn pki_dir_for(home: &HomeEnv) -> Result<PathBuf> {
+    Ok(state_dir_for(home)?.join(consts::APP_PKI_DIR))
 }
 
 /// Memory root: `<state_dir>/memory`.
@@ -82,45 +94,37 @@ pub fn profiles_dir() -> Result<PathBuf> {
 mod tests {
     use super::*;
 
-    /// Serializes every test below that mutates `$HOME` / `$ORCA_*`. Grouping
-    /// assertions into one fn is not enough once more than one fn does it — the
-    /// runner still runs those fns in parallel against one process env.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn env_guard() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn env_of(orca_home: Option<&std::path::Path>, home: &std::path::Path) -> HomeEnv {
+        HomeEnv {
+            orca_home: orca_home.map(std::path::Path::to_path_buf),
+            home: Some(home.to_path_buf()),
+        }
     }
 
     #[test]
     fn resolution_precedence() {
-        let _guard = env_guard();
         let base = std::env::temp_dir().join(format!("orca-paths-{}", std::process::id()));
         let orca = base.join("state");
         let home = base.join("home");
 
-        // $ORCA_HOME wins over $HOME/.orca.
-        utils::env::testing::set("HOME", &home);
-        utils::env::testing::set(ENV_ORCA_HOME, &orca);
-        utils::env::testing::unset(ENV_ORCA_DB_PATH);
-        assert_eq!(orca_home().unwrap(), orca);
-        assert_eq!(db_path().unwrap(), orca.join(consts::APP_DB_FILE));
-        assert_eq!(pki_dir().unwrap(), orca.join(consts::APP_PKI_DIR));
+        let env = env_of(Some(&orca), &home);
+        assert_eq!(env.orca_home().unwrap(), orca);
+        assert_eq!(
+            db_path_from(None, &env).unwrap(),
+            orca.join(consts::APP_DB_FILE)
+        );
+        assert_eq!(pki_dir_for(&env).unwrap(), orca.join(consts::APP_PKI_DIR));
 
-        // $ORCA_DB_PATH overrides just the DB file.
         let dbp = orca.join("custom").join("x.db");
-        utils::env::testing::set(ENV_ORCA_DB_PATH, &dbp);
-        assert_eq!(db_path().unwrap(), dbp);
+        assert_eq!(db_path_from(Some(dbp.clone()), &env).unwrap(), dbp);
 
-        // A real process with no $ORCA_HOME resolves $HOME/.orca.
-        utils::env::testing::unset(ENV_ORCA_HOME);
-        utils::env::testing::unset(ENV_ORCA_DB_PATH);
-        assert_eq!(home_state_dir().unwrap(), home.join(consts::APP_STATE_DIR));
+        let env = env_of(None, &home);
+        assert_eq!(
+            env.home_state_dir().unwrap(),
+            home.join(consts::APP_STATE_DIR)
+        );
 
-        // This test binary, with no $ORCA_HOME, gets a sandbox instead — a suite
-        // must never open the developer's live state dir, let alone migrate it.
-        let resolved = orca_home().unwrap();
+        let resolved = env.orca_home().unwrap();
         assert!(is_cargo_test_binary(), "this is a cargo test binary");
         assert_ne!(resolved, home.join(consts::APP_STATE_DIR));
         assert!(
@@ -132,50 +136,39 @@ mod tests {
 
     #[test]
     fn the_sandbox_is_stable_within_a_process() {
-        // Every path resolves against one directory, so a test that writes the DB
-        // and one that reads it agree.
         assert_eq!(test_sandbox_home(), test_sandbox_home());
     }
 
     #[test]
     fn a_test_binary_never_resolves_the_real_home() {
-        let _guard = env_guard();
-        // The guard that failed on 2026-09-26: with $ORCA_HOME unset the suite
-        // opened ~/.orca/orca.db and applied a pending migration to it.
-        utils::env::testing::unset(ENV_ORCA_HOME);
-        let real = utils::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(consts::APP_STATE_DIR))
-            .expect("HOME set");
-        assert_ne!(orca_home().unwrap(), real);
+        let process = HomeEnv::from_process();
+        let env = HomeEnv {
+            orca_home: None,
+            ..process.clone()
+        };
+        let real = process.home_state_dir().expect("HOME set");
+        assert_ne!(env.orca_home().unwrap(), real);
+        assert!(
+            process.orca_home.is_none(),
+            "an ambient $ORCA_HOME is ignored"
+        );
     }
 
     #[test]
     fn an_ambient_orca_home_cannot_aim_a_test_run_at_live_state() {
-        let _guard = env_guard();
         let live = PathBuf::from("/Users/someone").join(consts::APP_STATE_DIR);
         let live_db = live.join(consts::APP_DB_FILE);
+        let home = PathBuf::from("/Users/someone");
 
-        // The #583 shape: a developer's shell exports $ORCA_HOME, which is
-        // checked before $HOME and so defeats every $HOME-based harness.
-        utils::env::testing::set(ENV_ORCA_HOME, &live);
-        utils::env::testing::unset(ENV_ORCA_DB_PATH);
-        let resolved = orca_home().unwrap();
+        let env = env_of(Some(&live), &home);
+        let resolved = env.orca_home().unwrap();
         assert_ne!(resolved, live, "a test run must not resolve live state");
         assert!(resolved.starts_with(std::env::temp_dir()));
 
-        // $ORCA_DB_PATH names the file directly, skipping the state dir, so it
-        // needs the same guard and not a state-dir-shaped one.
-        utils::env::testing::set(ENV_ORCA_DB_PATH, &live_db);
-        assert_ne!(db_path().unwrap(), live_db);
+        assert_ne!(db_path_from(Some(live_db.clone()), &env).unwrap(), live_db);
 
-        // A tempdir is test-owned: isolation that already works keeps working,
-        // or every harness in the suite would be diverted into one shared dir.
         let owned = std::env::temp_dir().join(format!("orca-owned-{}", std::process::id()));
-        utils::env::testing::set(ENV_ORCA_HOME, &owned);
-        utils::env::testing::unset(ENV_ORCA_DB_PATH);
-        assert_eq!(orca_home().unwrap(), owned);
-
-        utils::env::testing::unset(ENV_ORCA_HOME);
-        utils::env::testing::unset(ENV_ORCA_DB_PATH);
+        let env = env_of(Some(&owned), &home);
+        assert_eq!(env.orca_home().unwrap(), owned);
     }
 }

@@ -385,7 +385,18 @@ static RECENTLY_TOUCHED: std::sync::LazyLock<moka::sync::Cache<String, ()>> =
     });
 
 #[cfg(test)]
-static CREDENTIAL_LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CREDENTIAL_LOOKUPS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, usize>>,
+> = std::sync::LazyLock::new(std::sync::Mutex::default);
+
+#[cfg(test)]
+fn record_lookup(key: String) {
+    *CREDENTIAL_LOOKUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(key)
+        .or_default() += 1;
+}
 
 async fn resolve_credential<F>(
     key: String,
@@ -398,6 +409,8 @@ where
     let cached = CREDENTIALS
         .get(&key)
         .filter(|hit| !hit.resolved.expired(now));
+    #[cfg(test)]
+    let counted_key = key.clone();
     let (generation, resolved, fresh) = db::pool::Db::process()
         .read_async(move |conn| {
             let generation = auth::credential_generation::current(conn)?;
@@ -407,7 +420,7 @@ where
                 return Ok((generation, Some(hit.resolved), false));
             }
             #[cfg(test)]
-            CREDENTIAL_LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            record_lookup(counted_key);
             Ok((generation, lookup(conn, now), true))
         })
         .await
@@ -2634,7 +2647,15 @@ mod tests {
         let uid = insert_user(&conn, "admin");
         let token = "bound_token_single_lookup";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
-        let lookups = || CREDENTIAL_LOOKUPS.load(std::sync::atomic::Ordering::Relaxed);
+        let key = format!("token:{}", sha256_hex(token.as_bytes()));
+        let lookups = || {
+            CREDENTIAL_LOOKUPS
+                .lock()
+                .unwrap()
+                .get(&key)
+                .copied()
+                .unwrap_or_default()
+        };
         let before = lookups();
 
         let resolved = try_token_auth(token).await.unwrap();

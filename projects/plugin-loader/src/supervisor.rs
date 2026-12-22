@@ -917,11 +917,6 @@ fn start(
         if let Ok(orca_bin) = utils::path::privileged_exe() {
             cmd.env(ORCA_BIN_ENV, orca_bin);
         }
-        // Opt-in instrumentation: when the daemon has enabled profiling for
-        // this plugin, inject MALLOC_CONF + ORCA_PLUGIN_INSTRUMENT so the
-        // respawned process activates jemalloc heap profiling and its
-        // auto-diagnostics provider. Empty (no-op) for every plugin that is
-        // not enabled.
         for (k, v) in contract::plugin_instrument::env_for(expected_id) {
             cmd.env(k, v);
         }

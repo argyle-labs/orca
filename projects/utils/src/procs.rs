@@ -1,5 +1,3 @@
-//! Process table inspection via libproc on macOS and `/proc` on Linux.
-
 use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
@@ -29,10 +27,7 @@ pub struct Filter {
 
 /// Every visible process matching `filter`; any pid whose read fails (exited, hidden, or malformed) is skipped.
 pub fn list(filter: &Filter) -> io::Result<Vec<Process>> {
-    let heads: Vec<Process> = platform::pids()?
-        .into_iter()
-        .filter_map(|pid| platform::head(pid).ok().flatten())
-        .collect();
+    let heads = platform::heads()?;
     let parents: HashMap<u32, u32> = heads.iter().map(|p| (p.pid, p.ppid)).collect();
     let mut scratch = platform::Scratch::new();
     Ok(heads
@@ -50,7 +45,12 @@ pub fn list(filter: &Filter) -> io::Result<Vec<Process>> {
         .collect())
 }
 
-/// One process by pid, or `None` if it is gone, cannot exist on this OS, or (Linux) is a non-leader thread id.
+#[cfg(target_os = "macos")]
+pub fn get(pid: u32) -> io::Result<Option<Process>> {
+    Ok(platform::get(pid))
+}
+
+#[cfg(target_os = "linux")]
 pub fn get(pid: u32) -> io::Result<Option<Process>> {
     let Some(mut p) = platform::head(pid)? else {
         return Ok(None);
@@ -72,201 +72,84 @@ fn descends_from(parents: &HashMap<u32, u32>, mut ppid: u32, ancestor: u32) -> b
     false
 }
 
-fn vanished(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH)
-}
-
 #[cfg(target_os = "macos")]
 mod platform {
     use super::Process;
-    use std::ffi::{CStr, c_int, c_void};
     use std::io;
-    use std::mem::{size_of, zeroed};
-    use std::sync::OnceLock;
     use std::time::Duration;
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-    #[repr(C)]
-    struct Timebase {
-        numerator: u32,
-        denominator: u32,
-    }
-
-    unsafe extern "C" {
-        fn mach_timebase_info(info: *mut Timebase) -> c_int;
-    }
-
-    pub(super) struct Scratch(Vec<u8>);
+    pub(super) struct Scratch(System);
 
     impl Scratch {
-        pub(super) const fn new() -> Self {
-            Self(Vec::new())
+        pub(super) fn new() -> Self {
+            Self(System::new())
         }
     }
 
-    pub(super) fn pids() -> io::Result<Vec<u32>> {
-        let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-        if n < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut pids: Vec<libc::pid_t> = vec![0; usize::try_from(n).unwrap_or(0) + 64];
-        let bytes = c_int::try_from(pids.len() * size_of::<libc::pid_t>())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "pid table too large"))?;
-        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-        let Ok(n) = usize::try_from(n) else {
-            return Err(io::Error::last_os_error());
-        };
-        pids.truncate(n);
-        Ok(pids
-            .into_iter()
-            .filter_map(|p| u32::try_from(p).ok())
-            .collect())
+    fn identity() -> ProcessRefreshKind {
+        ProcessRefreshKind::nothing().with_user(UpdateKind::Always)
     }
 
-    /// Everything but `args` and `cpu_time`.
-    pub(super) fn head(pid: u32) -> io::Result<Option<Process>> {
-        let Ok(pid) = c_int::try_from(pid) else {
-            return Ok(None);
-        };
-        let mut bsd: libc::proc_bsdinfo = unsafe { zeroed() };
-        if let Err(e) = pidinfo(pid, libc::PROC_PIDTBSDINFO, &mut bsd) {
-            return if super::vanished(&e) {
-                Ok(None)
-            } else {
-                Err(e)
-            };
+    fn detail() -> ProcessRefreshKind {
+        identity().with_cpu().with_cmd(UpdateKind::Always)
+    }
+
+    pub(super) fn heads() -> io::Result<Vec<Process>> {
+        let mut sys = System::new();
+        if sys.refresh_processes_specifics(ProcessesToUpdate::All, true, identity()) == 0 {
+            return Err(io::Error::other("the process table is unreadable"));
         }
-        let name = c_chars(&bsd.pbi_name);
-        Ok(Some(Process {
-            pid: bsd.pbi_pid,
-            ppid: bsd.pbi_ppid,
-            uid: bsd.pbi_ruid,
-            name: if name.is_empty() {
-                c_chars(&bsd.pbi_comm)
-            } else {
-                name
-            },
+        Ok(sys.processes().values().filter_map(head_of).collect())
+    }
+
+    pub(super) fn get(pid: u32) -> Option<Process> {
+        let mut sys = System::new();
+        let target = Pid::from_u32(pid);
+        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, detail());
+        let found = sys.process(target)?;
+        let mut p = head_of(found)?;
+        describe(&mut p, found);
+        Some(p)
+    }
+
+    fn head_of(p: &sysinfo::Process) -> Option<Process> {
+        Some(Process {
+            pid: p.pid().as_u32(),
+            ppid: p.parent().map_or(0, Pid::as_u32),
+            uid: **p.user_id()?,
+            name: p.name().to_string_lossy().into_owned(),
             args: Vec::new(),
             cpu_time: None,
-        }))
-    }
-
-    pub(super) fn fill(p: &mut Process, scratch: &mut Scratch) {
-        let Ok(pid) = c_int::try_from(p.pid) else {
-            return;
-        };
-        let mut task: libc::proc_taskinfo = unsafe { zeroed() };
-        p.cpu_time = pidinfo(pid, libc::PROC_PIDTASKINFO, &mut task)
-            .ok()
-            .map(|()| ticks_to_duration(task.pti_total_user + task.pti_total_system));
-        p.args = args(pid, &mut scratch.0).unwrap_or_default();
-    }
-
-    fn pidinfo<T>(pid: c_int, flavor: c_int, out: &mut T) -> io::Result<()> {
-        let size = c_int::try_from(size_of::<T>()).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "proc_pidinfo buffer too large")
-        })?;
-        let got = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                flavor,
-                0,
-                std::ptr::from_mut(out).cast::<c_void>(),
-                size,
-            )
-        };
-        match got {
-            n if n == size => Ok(()),
-            0 => Err(io::Error::last_os_error()),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "short proc_pidinfo read",
-            )),
-        }
-    }
-
-    fn ticks_to_duration(ticks: u64) -> Duration {
-        static TIMEBASE: OnceLock<(u64, u64)> = OnceLock::new();
-        let (numerator, denominator) = *TIMEBASE.get_or_init(|| {
-            let mut tb = Timebase {
-                numerator: 0,
-                denominator: 0,
-            };
-            match unsafe { mach_timebase_info(&mut tb) } {
-                0 if tb.denominator != 0 => (u64::from(tb.numerator), u64::from(tb.denominator)),
-                _ => (1, 1),
-            }
-        });
-        Duration::from_nanos(
-            u64::try_from(u128::from(ticks) * u128::from(numerator) / u128::from(denominator))
-                .unwrap_or(u64::MAX),
-        )
-    }
-
-    fn c_chars(raw: &[libc::c_char]) -> String {
-        let bytes: Vec<u8> = raw
-            .iter()
-            .take_while(|&&c| c != 0)
-            .map(|&c| u8::from_ne_bytes(c.to_ne_bytes()))
-            .collect();
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-
-    fn argmax() -> Option<usize> {
-        static ARGMAX: OnceLock<Option<usize>> = OnceLock::new();
-        *ARGMAX.get_or_init(|| {
-            let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
-            let mut argmax: c_int = 0;
-            let mut len = size_of::<c_int>();
-            let rc = unsafe {
-                libc::sysctl(
-                    mib.as_mut_ptr(),
-                    2,
-                    std::ptr::from_mut(&mut argmax).cast(),
-                    &mut len,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            };
-            usize::try_from(argmax).ok().filter(|&n| rc == 0 && n > 0)
         })
     }
 
-    fn args(pid: c_int, buf: &mut Vec<u8>) -> Option<Vec<String>> {
-        buf.resize(argmax()?, 0);
-        let mut len = buf.len();
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-        let rc = unsafe {
-            libc::sysctl(
-                mib.as_mut_ptr(),
-                3,
-                buf.as_mut_ptr().cast(),
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc != 0 || len < size_of::<c_int>() {
-            return None;
+    pub(super) fn fill(p: &mut Process, scratch: &mut Scratch) {
+        let target = Pid::from_u32(p.pid);
+        scratch
+            .0
+            .refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, detail());
+        if let Some(found) = scratch.0.process(target) {
+            describe(p, found);
         }
-        parse_procargs2(buf.get(..len)?)
     }
 
-    pub(super) fn parse_procargs2(buf: &[u8]) -> Option<Vec<String>> {
-        let (argc, rest) = buf.split_at_checked(size_of::<c_int>())?;
-        let argc = c_int::from_ne_bytes(argc.try_into().ok()?);
-        let exec_end = rest.iter().position(|&b| b == 0)?;
-        let mut rest = rest.get(exec_end..)?;
-        let start = rest.iter().position(|&b| b != 0).unwrap_or(rest.len());
-        rest = rest.get(start..)?;
-        let mut out = Vec::new();
-        for _ in 0..argc.max(0) {
-            let Ok(arg) = CStr::from_bytes_until_nul(rest) else {
-                break;
-            };
-            out.push(arg.to_string_lossy().into_owned());
-            rest = rest.get(arg.to_bytes().len() + 1..).unwrap_or_default();
-        }
-        Some(out)
+    fn describe(p: &mut Process, found: &sysinfo::Process) {
+        p.args = found
+            .cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        p.cpu_time =
+            accounting_visible(found).then(|| Duration::from_millis(found.accumulated_cpu_time()));
+    }
+
+    fn accounting_visible(found: &sysinfo::Process) -> bool {
+        let me = rustix::process::geteuid();
+        me.is_root()
+            || found
+                .effective_user_id()
+                .is_some_and(|uid| **uid == me.as_raw())
     }
 }
 
@@ -280,14 +163,15 @@ mod platform {
     pub(super) struct Scratch;
 
     impl Scratch {
-        pub(super) fn new() -> Self {
+        pub(super) const fn new() -> Self {
             Self
         }
     }
 
-    pub(super) fn pids() -> io::Result<Vec<u32>> {
+    pub(super) fn heads() -> io::Result<Vec<Process>> {
         Ok(std::fs::read_dir("/proc")?
             .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+            .filter_map(|pid| head(pid).ok().flatten())
             .collect())
     }
 
@@ -295,9 +179,13 @@ mod platform {
     pub(super) fn head(pid: u32) -> io::Result<Option<Process>> {
         match read_head(pid) {
             Ok(p) => Ok(p),
-            Err(e) if super::vanished(&e) => Ok(None),
+            Err(e) if vanished(&e) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    fn vanished(e: &io::Error) -> bool {
+        e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH)
     }
 
     fn read_head(pid: u32) -> io::Result<Option<Process>> {
@@ -307,11 +195,11 @@ mod platform {
             return Ok(None);
         }
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-        let (name, ppid, ticks) = parse_stat(&stat).ok_or_else(|| bad("stat"))?;
+        let (name, parent_pid, ticks) = parse_stat(&stat).ok_or_else(|| bad("stat"))?;
         let uid = status_field(&status, "Uid:").ok_or_else(|| bad("status"))?;
         Ok(Some(Process {
             pid,
-            ppid,
+            ppid: parent_pid,
             uid,
             name,
             args: Vec::new(),
@@ -326,7 +214,10 @@ mod platform {
     }
 
     pub(super) fn parse_cmdline(raw: &[u8]) -> Vec<String> {
-        let Some(body) = raw.strip_suffix(&[0]).or((!raw.is_empty()).then_some(raw)) else {
+        let Some(body) = raw
+            .strip_suffix(&[0])
+            .or_else(|| (!raw.is_empty()).then_some(raw))
+        else {
             return Vec::new();
         };
         body.split(|&b| b == 0)
@@ -349,7 +240,7 @@ mod platform {
     pub(super) fn parse_stat(stat: &str) -> Option<(String, u32, u64)> {
         let open = stat.find('(')?;
         let close = stat.rfind(')')?;
-        let name = stat.get(open + 1..close)?.to_string();
+        let name = stat.get(open + 1..close)?.to_owned();
         let fields: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
         let ppid = fields.get(1)?.parse().ok()?;
         let utime: u64 = fields.get(11)?.parse().ok()?;
@@ -387,8 +278,14 @@ mod tests {
         let uid = rustix::process::getuid().as_raw();
         assert_eq!(p.ppid, ppid);
         assert_eq!(p.uid, uid);
-        assert!(!p.name.is_empty());
-        assert!(!p.args.is_empty());
+        let exe = std::env::current_exe().unwrap();
+        let exe_name = exe.file_name().unwrap().to_string_lossy();
+        assert!(
+            !p.name.is_empty() && exe_name.starts_with(&p.name),
+            "{} is not a prefix of {exe_name}",
+            p.name
+        );
+        assert_eq!(p.args, std::env::args().collect::<Vec<_>>());
         assert!(p.cpu_time.is_some());
     }
 
@@ -448,14 +345,6 @@ mod tests {
 
     fn me_uid() -> u32 {
         rustix::process::getuid().as_raw()
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn procargs2_parses_padding_and_args() {
-        let mut buf = 2i32.to_ne_bytes().to_vec();
-        buf.extend_from_slice(b"/bin/x\0\0\0x\0-v\0ENV=1\0");
-        assert_eq!(platform::parse_procargs2(&buf).unwrap(), ["x", "-v"]);
     }
 
     #[cfg(target_os = "linux")]

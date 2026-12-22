@@ -26,8 +26,8 @@ pub struct DaemonRuntimeStatus {
 /// Read daemon state and return the runtime snapshot. Returns the
 /// `running: false` default when no state file is present (daemon not
 /// installed or never started).
-pub(crate) fn collect_runtime_status() -> Result<DaemonRuntimeStatus> {
-    let Some(s) = utils::state::read()? else {
+pub(crate) fn collect_runtime_status(state_file: &std::path::Path) -> Result<DaemonRuntimeStatus> {
+    let Some(s) = utils::state::read_from(state_file)? else {
         return Ok(DaemonRuntimeStatus::default());
     };
     let secs = s.started_at.elapsed_seconds();
@@ -44,15 +44,15 @@ pub(crate) const DEFAULT_HTTP_PORT: u16 = contract::config::APP_REST_HTTP_PORT;
 
 // ── internal helpers (signals + supervisor install/uninstall) ──────────────
 
-pub(crate) fn stop() -> Result<u32> {
-    let s = utils::state::read()?
+pub(crate) fn stop(state_file: &std::path::Path) -> Result<u32> {
+    let s = utils::state::read_from(state_file)?
         .ok_or_else(|| anyhow::anyhow!("daemon not running (no state file)"))?;
     send_signal(s.daemon_pid, "TERM")?;
     Ok(s.daemon_pid)
 }
 
-pub(crate) fn park() -> Result<u32> {
-    let s = utils::state::read()?
+pub(crate) fn park(state_file: &std::path::Path) -> Result<u32> {
+    let s = utils::state::read_from(state_file)?
         .ok_or_else(|| anyhow::anyhow!("daemon not running (no state file)"))?;
     if s.mode != DaemonMode::Daemon {
         anyhow::bail!("daemon is not in running mode (current: {:?})", s.mode);
@@ -61,8 +61,8 @@ pub(crate) fn park() -> Result<u32> {
     Ok(s.daemon_pid)
 }
 
-pub(crate) fn reclaim() -> Result<u32> {
-    let s = utils::state::read()?
+pub(crate) fn reclaim(state_file: &std::path::Path) -> Result<u32> {
+    let s = utils::state::read_from(state_file)?
         .ok_or_else(|| anyhow::anyhow!("daemon not running (no state file)"))?;
     if s.mode == DaemonMode::Daemon {
         return Ok(s.daemon_pid);
@@ -1455,27 +1455,28 @@ mod tests {
 
     // ── state-file-driven reads (isolated via ORCA_HOME) ───────────────────────
 
-    fn write_state(pid: u32, mode: DaemonMode) {
-        utils::state::write(&utils::state::DaemonState {
-            daemon_pid: pid,
-            active_pid: pid,
-            port: 12002,
-            mode,
-            binary: "/usr/local/bin/orca".to_owned(),
-            version: "0.0.0-test".to_owned(),
-            started_at: utils::time::Timestamp::now(),
-        })
+    fn write_state(state: &std::path::Path, pid: u32, mode: DaemonMode) {
+        utils::state::write_to(
+            state,
+            &utils::state::DaemonState {
+                daemon_pid: pid,
+                active_pid: pid,
+                port: 12002,
+                mode,
+                binary: "/usr/local/bin/orca".to_owned(),
+                version: "0.0.0-test".to_owned(),
+                started_at: utils::time::Timestamp::now(),
+            },
+        )
         .expect("write daemon state");
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn collect_runtime_status_defaults_when_no_state_file() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let state = utils::state::state_path_in(tmp.path());
         // No state.json under ORCA_HOME → the not-installed default.
-        let status = collect_runtime_status().expect("collect never errors on missing state");
+        let status = collect_runtime_status(&state).expect("collect never errors on missing state");
         assert!(!status.running);
         assert!(status.pid.is_none());
         assert!(status.port.is_none());
@@ -1483,15 +1484,13 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn collect_runtime_status_reports_running_for_live_pid() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let state = utils::state::state_path_in(tmp.path());
         // Our own pid is alive, so a state file naming it reads as running with
         // the recorded port and a non-negative uptime.
-        write_state(std::process::id(), DaemonMode::Daemon);
-        let status = collect_runtime_status().unwrap();
+        write_state(&state, std::process::id(), DaemonMode::Daemon);
+        let status = collect_runtime_status(&state).unwrap();
         assert!(status.running, "current pid must read as alive");
         assert_eq!(status.pid, Some(std::process::id()));
         assert_eq!(status.port, Some(12002));
@@ -1499,14 +1498,12 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn stop_park_reclaim_error_without_state_file() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let state = utils::state::state_path_in(tmp.path());
         // With no state file, every signal helper bails with the "not running"
         // message before attempting any kill.
-        for res in [stop(), park(), reclaim()] {
+        for res in [stop(&state), park(&state), reclaim(&state)] {
             let err = res.expect_err("no state file must be an error");
             assert!(
                 err.to_string().contains("daemon not running"),
@@ -1516,15 +1513,13 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn park_rejects_non_daemon_mode() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let state = utils::state::state_path_in(tmp.path());
         // park requires Daemon mode; a Dev-mode state file is refused before any
         // signal is sent.
-        write_state(std::process::id(), DaemonMode::Dev);
-        let err = park().expect_err("park must reject non-daemon mode");
+        write_state(&state, std::process::id(), DaemonMode::Dev);
+        let err = park(&state).expect_err("park must reject non-daemon mode");
         assert!(
             err.to_string().contains("not in running mode"),
             "unexpected: {err}"
@@ -1532,29 +1527,25 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn reclaim_is_noop_when_already_daemon_mode() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let state = utils::state::state_path_in(tmp.path());
         // reclaim on an already-Daemon-mode process short-circuits: it returns the
         // pid without sending USR2 (no signal to a possibly-foreign pid).
         let pid = std::process::id();
-        write_state(pid, DaemonMode::Daemon);
-        assert_eq!(reclaim().unwrap(), pid);
+        write_state(&state, pid, DaemonMode::Daemon);
+        assert_eq!(reclaim(&state).unwrap(), pid);
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn collect_runtime_status_reports_not_running_for_dead_pid() {
-        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let state = utils::state::state_path_in(tmp.path());
         // A state file naming an impossible pid still parses, but the liveness
         // probe (`kill -0`) fails, so running=false while pid/port are still
         // surfaced from the recorded state.
-        write_state(99_999_999, DaemonMode::Daemon);
-        let status = collect_runtime_status().unwrap();
+        write_state(&state, 99_999_999, DaemonMode::Daemon);
+        let status = collect_runtime_status(&state).unwrap();
         assert!(!status.running, "impossible pid must read as not running");
         assert_eq!(status.pid, Some(99_999_999));
         assert_eq!(status.port, Some(12002));

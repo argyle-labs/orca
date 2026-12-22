@@ -829,6 +829,78 @@ pub struct BackupContext<'a> {
     /// layer above every method that could have honored them. That omission is
     /// most of the size problem in #613: radarr 1.9G→145M, calibre-web
     pub exclude: &'a [String],
+    pub env: &'a BackupEnv,
+}
+
+#[cfg(feature = "in-process")]
+const PBS_INHERITED: [&str; 3] = ["PBS_REPOSITORY", "PBS_PASSWORD", "PBS_FINGERPRINT"];
+
+#[cfg(feature = "in-process")]
+#[derive(Debug, Clone, Default)]
+pub struct BackupEnv {
+    pub path: Option<std::ffi::OsString>,
+    pub pbs_repository: Option<String>,
+    pub pbs_storage: Option<String>,
+    pub pbs_client_image: Option<String>,
+    pub pbs_inherited: Vec<&'static str>,
+}
+
+#[cfg(feature = "in-process")]
+impl BackupEnv {
+    #[must_use]
+    pub fn from_process() -> Self {
+        Self::from_lookup(utils::env::var_os)
+    }
+
+    #[must_use]
+    pub fn from_lookup(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let text = |key: &str| var(key).and_then(|v| v.into_string().ok());
+        Self {
+            path: var("PATH"),
+            pbs_repository: text("PBS_REPOSITORY"),
+            pbs_storage: text("ORCA_PBS_STORAGE"),
+            pbs_client_image: text("ORCA_PBS_CLIENT_IMAGE"),
+            pbs_inherited: PBS_INHERITED
+                .into_iter()
+                .filter(|key| var(key).is_some())
+                .collect(),
+        }
+    }
+
+    #[must_use]
+    pub const fn pbs_available(&self) -> bool {
+        self.pbs_repository.is_some() || self.pbs_storage.is_some()
+    }
+
+    fn has(&self, bin: &str) -> bool {
+        utils::path::resolve_bin(bin, None, self.path.as_deref(), &[]).is_ok()
+    }
+
+    fn command(&self, program: &str, args: &[String]) -> Command {
+        let mut c = Command::from(utils::command::new(program));
+        if let Some(path) = &self.path {
+            c.env("PATH", path);
+        }
+        c.args(args);
+        c
+    }
+
+    async fn run(&self, program: &str, args: &[String]) -> Result<(), ServiceError> {
+        let out = self
+            .command(program, args)
+            .output()
+            .await
+            .map_err(|e| ServiceError::Transport(format!("spawn `{program}`: {e}")))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(ServiceError::Transport(format!(
+                "`{program}` failed ({}): {}",
+                out.status,
+                stderr.trim()
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// A pluggable backup implementation. `tar` and `pbs` ship built-in; a plugin
@@ -895,7 +967,7 @@ pub fn methods() -> Vec<String> {
 #[cfg(feature = "in-process")]
 #[must_use]
 pub fn pbs_available() -> bool {
-    utils::env::var("PBS_REPOSITORY").is_some() || utils::env::var("ORCA_PBS_STORAGE").is_some()
+    BackupEnv::from_process().pbs_available()
 }
 
 #[cfg(feature = "in-process")]
@@ -945,6 +1017,7 @@ async fn generic_backup(
         .or_else(|| ctx.runtimes.first().copied())
         .ok_or_else(|| ServiceError::Other(format!("{provider}: no runtime to back up against")))?;
     let method = select_method(method_name, rt)?;
+    let env = BackupEnv::from_process();
     method
         .backup(BackupContext {
             runtime: rt,
@@ -952,6 +1025,7 @@ async fn generic_backup(
             provider,
             data_paths: paths,
             exclude: &ctx.spec.exclude,
+            env: &env,
         })
         .await
 }
@@ -974,6 +1048,7 @@ async fn generic_restore(
         .or_else(|| ctx.runtimes.first().copied())
         .ok_or_else(|| ServiceError::Other(format!("{provider}: no runtime to restore against")))?;
     let method = select_method(method_name, rt)?;
+    let env = BackupEnv::from_process();
     method
         .restore(
             BackupContext {
@@ -982,36 +1057,11 @@ async fn generic_restore(
                 provider,
                 data_paths: paths,
                 exclude: &ctx.spec.exclude,
+                env: &env,
             },
             from,
         )
         .await
-}
-
-#[cfg(feature = "in-process")]
-fn run_program(program: &str, args: &[String]) -> Command {
-    let mut c = Command::from(utils::command::new(program));
-    c.args(args);
-    c
-}
-
-/// Run a command to completion, mapping a non-zero exit to a `Transport` error
-/// carrying stderr.
-#[cfg(feature = "in-process")]
-async fn run(program: &str, args: &[String]) -> Result<(), ServiceError> {
-    let out = run_program(program, args)
-        .output()
-        .await
-        .map_err(|e| ServiceError::Transport(format!("spawn `{program}`: {e}")))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(ServiceError::Transport(format!(
-            "`{program}` failed ({}): {}",
-            out.status,
-            stderr.trim()
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(feature = "in-process")]
@@ -1049,8 +1099,8 @@ impl TarMethod {
     /// Requires `tar` on the HOST. The backup side only ever needed tar inside
     /// the guest, so this is a new requirement and is reported as a clear
     /// refusal rather than a confusing spawn failure.
-    async fn stage(tarball: &str) -> Result<tempfile::TempDir, ServiceError> {
-        if utils::path::which("tar").is_none() {
+    async fn stage(env: &BackupEnv, tarball: &str) -> Result<tempfile::TempDir, ServiceError> {
+        if !env.has("tar") {
             return Err(ServiceError::Unsupported(
                 "restore".to_owned(),
                 "`tar` is not installed on this host. A quiesced container restore \
@@ -1061,7 +1111,7 @@ impl TarMethod {
         }
         let dir = tempfile::tempdir()
             .map_err(|e| ServiceError::Other(format!("staging dir for restore: {e}")))?;
-        run(
+        env.run(
             "tar",
             &[
                 "xzf".to_owned(),
@@ -1136,49 +1186,53 @@ impl BackupMethod for TarMethod {
             let tar_cmd = Self::tar_cmd(ctx.data_paths, ctx.exclude);
 
             if ctx.runtime == Runtime::Lxc {
-                run(
-                    bin,
-                    &[
-                        "exec".into(),
-                        handle.to_string(),
-                        "--".into(),
-                        "sh".into(),
-                        "-c".into(),
-                        tar_cmd,
-                    ],
-                )
-                .await?;
-                run(
-                    bin,
-                    &[
-                        "pull".into(),
-                        handle.to_string(),
-                        IN_GUEST_TARBALL.into(),
-                        out_path.clone(),
-                    ],
-                )
-                .await?;
+                ctx.env
+                    .run(
+                        bin,
+                        &[
+                            "exec".into(),
+                            handle.to_string(),
+                            "--".into(),
+                            "sh".into(),
+                            "-c".into(),
+                            tar_cmd,
+                        ],
+                    )
+                    .await?;
+                ctx.env
+                    .run(
+                        bin,
+                        &[
+                            "pull".into(),
+                            handle.to_string(),
+                            IN_GUEST_TARBALL.into(),
+                            out_path.clone(),
+                        ],
+                    )
+                    .await?;
             } else {
-                run(
-                    bin,
-                    &[
-                        "exec".into(),
-                        handle.to_string(),
-                        "sh".into(),
-                        "-c".into(),
-                        tar_cmd,
-                    ],
-                )
-                .await?;
-                run(
-                    bin,
-                    &[
-                        "cp".into(),
-                        format!("{handle}:{IN_GUEST_TARBALL}"),
-                        out_path.clone(),
-                    ],
-                )
-                .await?;
+                ctx.env
+                    .run(
+                        bin,
+                        &[
+                            "exec".into(),
+                            handle.to_string(),
+                            "sh".into(),
+                            "-c".into(),
+                            tar_cmd,
+                        ],
+                    )
+                    .await?;
+                ctx.env
+                    .run(
+                        bin,
+                        &[
+                            "cp".into(),
+                            format!("{handle}:{IN_GUEST_TARBALL}"),
+                            out_path.clone(),
+                        ],
+                    )
+                    .await?;
             }
 
             Ok(BackupArtifact {
@@ -1208,28 +1262,30 @@ impl BackupMethod for TarMethod {
                 // write-back corruption as everywhere else — the honest thing
                 // is that this path cannot avoid it, not that it is safe.
                 let extract = format!("tar xzf {IN_GUEST_TARBALL} -C /");
-                run(
-                    bin,
-                    &[
-                        "push".into(),
-                        handle.to_string(),
-                        from.path.clone(),
-                        IN_GUEST_TARBALL.into(),
-                    ],
-                )
-                .await?;
-                run(
-                    bin,
-                    &[
-                        "exec".into(),
-                        handle.to_string(),
-                        "--".into(),
-                        "sh".into(),
-                        "-c".into(),
-                        extract,
-                    ],
-                )
-                .await?;
+                ctx.env
+                    .run(
+                        bin,
+                        &[
+                            "push".into(),
+                            handle.to_string(),
+                            from.path.clone(),
+                            IN_GUEST_TARBALL.into(),
+                        ],
+                    )
+                    .await?;
+                ctx.env
+                    .run(
+                        bin,
+                        &[
+                            "exec".into(),
+                            handle.to_string(),
+                            "--".into(),
+                            "sh".into(),
+                            "-c".into(),
+                            extract,
+                        ],
+                    )
+                    .await?;
                 return Ok(());
             }
 
@@ -1242,36 +1298,36 @@ impl BackupMethod for TarMethod {
             // `exec` cannot run in a stopped container, so the extract moves
             // HOST-side and the contents are copied in — both of which work on
             // a stopped container.
-            let staging = Self::stage(&from.path).await?;
-            quiesce(bin, handle).await?;
-            let restored = run(
-                bin,
-                &[
-                    "cp".into(),
-                    // The trailing `/.` copies the CONTENTS of the directory,
-                    // not the directory itself. Without it the whole staging
-                    // dir lands at `/` under its own temp name and nothing is
-                    // actually restored — while the command still succeeds.
-                    format!("{}/.", staging.path().display()),
-                    format!("{handle}:/"),
-                ],
-            )
-            .await;
-            let restarted = unquiesce(bin, handle).await;
+            let staging = Self::stage(ctx.env, &from.path).await?;
+            quiesce(ctx.env, bin, handle).await?;
+            let restored = ctx
+                .env
+                .run(
+                    bin,
+                    &[
+                        "cp".into(),
+                        format!("{}/.", staging.path().display()),
+                        format!("{handle}:/"),
+                    ],
+                )
+                .await;
+            let restarted = unquiesce(ctx.env, bin, handle).await;
             settle(ctx.provider, handle, restored, restarted)
         })
     }
 }
 
 #[cfg(feature = "in-process")]
-async fn quiesce(bin: &str, instance: &str) -> Result<(), ServiceError> {
-    run(bin, &["stop".to_owned(), instance.to_owned()]).await
+async fn quiesce(env: &BackupEnv, bin: &str, instance: &str) -> Result<(), ServiceError> {
+    env.run(bin, &["stop".to_owned(), instance.to_owned()])
+        .await
 }
 
 /// Start it again.
 #[cfg(feature = "in-process")]
-async fn unquiesce(bin: &str, instance: &str) -> Result<(), ServiceError> {
-    run(bin, &["start".to_owned(), instance.to_owned()]).await
+async fn unquiesce(env: &BackupEnv, bin: &str, instance: &str) -> Result<(), ServiceError> {
+    env.run(bin, &["start".to_owned(), instance.to_owned()])
+        .await
 }
 
 /// Combine a restore outcome with the restart that followed it.
@@ -1317,8 +1373,8 @@ struct PbsMethod;
 
 #[cfg(feature = "in-process")]
 impl PbsMethod {
-    fn pbs_storage() -> String {
-        utils::env::var("ORCA_PBS_STORAGE").unwrap_or_else(|| "pbs".to_owned())
+    fn pbs_storage(env: &BackupEnv) -> String {
+        env.pbs_storage.clone().unwrap_or_else(|| "pbs".to_owned())
     }
 
     /// The PBS backup group this unit's snapshots belong in.
@@ -1369,17 +1425,16 @@ impl PbsMethod {
     /// install it. Debian-based per the fleet image policy — the client is a
     /// glibc Debian package and that is precisely the constraint being worked
     /// around.
-    fn client_image() -> String {
-        utils::env::var("ORCA_PBS_CLIENT_IMAGE")
+    fn client_image(env: &BackupEnv) -> String {
+        env.pbs_client_image
+            .clone()
             .unwrap_or_else(|| "debian:bookworm-slim".to_owned())
     }
 
     /// Container runtime to borrow when the client is not installed, or `None`
     /// when there is none to borrow.
-    fn container_runtime() -> Option<&'static str> {
-        ["docker", "podman"]
-            .into_iter()
-            .find(|bin| utils::path::which(bin).is_some())
+    fn container_runtime(env: &BackupEnv) -> Option<&'static str> {
+        ["docker", "podman"].into_iter().find(|bin| env.has(bin))
     }
 
     /// Wrap a `proxmox-backup-client` invocation in a throwaway container.
@@ -1406,8 +1461,13 @@ impl PbsMethod {
     ///
     /// The runtime binary is NOT a parameter: docker and podman take the same
     /// `run` arguments, so the vector depends only on what is being run.
-    fn containerize(image: &str, paths: &[String], client_args: &[String]) -> Vec<String> {
-        Self::containerize_with(image, paths, client_args, true)
+    fn containerize(
+        env: &BackupEnv,
+        image: &str,
+        paths: &[String],
+        client_args: &[String],
+    ) -> Vec<String> {
+        Self::containerize_with(env, image, paths, client_args, true)
     }
 
     /// As [`Self::containerize`], but the mounts are WRITABLE.
@@ -1415,11 +1475,17 @@ impl PbsMethod {
     /// For restore, where the target is the thing being written. Backup mounts
     /// read-only on purpose; reusing that here would fail every write with a
     /// permission error that reads like a PBS fault.
-    fn containerize_writable(image: &str, paths: &[String], client_args: &[String]) -> Vec<String> {
-        Self::containerize_with(image, paths, client_args, false)
+    fn containerize_writable(
+        env: &BackupEnv,
+        image: &str,
+        paths: &[String],
+        client_args: &[String],
+    ) -> Vec<String> {
+        Self::containerize_with(env, image, paths, client_args, false)
     }
 
     fn containerize_with(
+        env: &BackupEnv,
         image: &str,
         paths: &[String],
         client_args: &[String],
@@ -1440,12 +1506,9 @@ impl PbsMethod {
                 format!("{p}:{p}")
             });
         }
-        for key in ["PBS_REPOSITORY", "PBS_PASSWORD", "PBS_FINGERPRINT"] {
-            if utils::env::var_os(key).is_some() {
-                // Name only — the VALUE is inherited, never written to argv.
-                args.push("-e".to_owned());
-                args.push(key.to_owned());
-            }
+        for key in &env.pbs_inherited {
+            args.push("-e".to_owned());
+            args.push((*key).to_owned());
         }
         args.push(image.to_owned());
         args.push("proxmox-backup-client".to_owned());
@@ -1492,10 +1555,10 @@ impl PbsMethod {
     async fn restore_paths(snapshot: &str, ctx: &BackupContext<'_>) -> Result<(), ServiceError> {
         for path in ctx.data_paths {
             let args = Self::restore_args(snapshot, path);
-            if utils::path::which("proxmox-backup-client").is_some() {
-                run("proxmox-backup-client", &args).await?;
+            if ctx.env.has("proxmox-backup-client") {
+                ctx.env.run("proxmox-backup-client", &args).await?;
             } else {
-                let bin = Self::container_runtime().ok_or_else(|| {
+                let bin = Self::container_runtime(ctx.env).ok_or_else(|| {
                     ServiceError::Unsupported(
                         "restore".to_owned(),
                         format!(
@@ -1505,10 +1568,10 @@ impl PbsMethod {
                         ),
                     )
                 })?;
-                let image = Self::client_image();
+                let image = Self::client_image(ctx.env);
                 let wrapped =
-                    Self::containerize_writable(&image, std::slice::from_ref(path), &args);
-                run(bin, &wrapped).await?;
+                    Self::containerize_writable(ctx.env, &image, std::slice::from_ref(path), &args);
+                ctx.env.run(bin, &wrapped).await?;
             }
         }
         Ok(())
@@ -1597,10 +1660,10 @@ impl PbsMethod {
             )));
         }
         let args = Self::backup_args(ctx.provider, ctx.instance, ctx.data_paths, ctx.exclude);
-        if utils::path::which("proxmox-backup-client").is_some() {
-            run("proxmox-backup-client", &args).await?;
+        if ctx.env.has("proxmox-backup-client") {
+            ctx.env.run("proxmox-backup-client", &args).await?;
         } else {
-            let bin = Self::container_runtime().ok_or_else(|| {
+            let bin = Self::container_runtime(ctx.env).ok_or_else(|| {
                 ServiceError::Unsupported(
                     "backup".to_owned(),
                     format!(
@@ -1613,9 +1676,9 @@ impl PbsMethod {
                     ),
                 )
             })?;
-            let image = Self::client_image();
-            let wrapped = Self::containerize(&image, ctx.data_paths, &args);
-            run(bin, &wrapped).await?;
+            let image = Self::client_image(ctx.env);
+            let wrapped = Self::containerize(ctx.env, &image, ctx.data_paths, &args);
+            ctx.env.run(bin, &wrapped).await?;
         }
         Ok(BackupArtifact {
             service: ctx.provider.to_owned(),
@@ -1645,12 +1708,13 @@ impl BackupMethod for PbsMethod {
             match ctx.runtime {
                 // Whole-guest backup to a PBS-backed storage on the Proxmox node.
                 Runtime::Lxc | Runtime::Vm => {
-                    let storage = Self::pbs_storage();
-                    run(
-                        "vzdump",
-                        &Self::vzdump_args(ctx.instance, &storage, ctx.exclude),
-                    )
-                    .await?;
+                    let storage = Self::pbs_storage(ctx.env);
+                    ctx.env
+                        .run(
+                            "vzdump",
+                            &Self::vzdump_args(ctx.instance, &storage, ctx.exclude),
+                        )
+                        .await?;
                     Ok(BackupArtifact {
                         service: ctx.provider.to_owned(),
                         instance: ctx.instance.to_owned(),
@@ -1715,12 +1779,12 @@ impl BackupMethod for PbsMethod {
                     // in-memory state: the restore reports success and the data
                     // is a mix of both. A SQLite database is the usual
                     // casualty (#613 gap 5).
-                    quiesce(bin, ctx.instance).await?;
+                    quiesce(ctx.env, bin, ctx.instance).await?;
                     let restored = Self::restore_paths(&snapshot, &ctx).await;
                     // Attempted whether or not the restore worked: a failed
                     // restore is exactly when the old version needs to be back
                     // up, and leaving it stopped is its own outage.
-                    let restarted = unquiesce(bin, ctx.instance).await;
+                    let restarted = unquiesce(ctx.env, bin, ctx.instance).await;
                     settle(ctx.provider, ctx.instance, restored, restarted)
                 }
             }
@@ -2281,14 +2345,13 @@ mod tests {
         // supports() mirrors pbs_available(); both read the same env, so they agree.
         assert_eq!(pbs.supports(Runtime::Lxc), pbs_available());
         // pbs_storage falls back to "pbs" unless ORCA_PBS_STORAGE is set.
-        if utils::env::var("ORCA_PBS_STORAGE").is_none() {
-            assert_eq!(PbsMethod::pbs_storage(), "pbs");
-        }
+        assert_eq!(PbsMethod::pbs_storage(&BackupEnv::default()), "pbs");
     }
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn tar_backup_rejects_empty_data_paths_and_bare_vm() {
+        let env = BackupEnv::default();
         let tar = TarMethod;
         let instance = "inst";
         // Empty data_paths → clear guidance error, before any subprocess.
@@ -2299,6 +2362,7 @@ mod tests {
                 provider: "abs",
                 data_paths: &[],
                 exclude: &[],
+                env: &env,
             })
             .await
             .expect_err("no data_paths");
@@ -2313,6 +2377,7 @@ mod tests {
                 provider: "abs",
                 data_paths: &paths,
                 exclude: &[],
+                env: &env,
             })
             .await
             .expect_err("no tar path on bare vm");
@@ -2322,6 +2387,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn tar_restore_on_bare_vm_is_unsupported() {
+        let env = BackupEnv::default();
         let tar = TarMethod;
         let instance = "inst";
         let art = BackupArtifact::default();
@@ -2333,6 +2399,7 @@ mod tests {
                     provider: "abs",
                     data_paths: &[],
                     exclude: &[],
+                    env: &env,
                 },
                 &art,
             )
@@ -2720,8 +2787,8 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn pbs_file_backup_rejects_empty_data_paths() {
+        let env = BackupEnv::default();
         let pbs = PbsMethod;
         let instance = "cont";
         for rt in [Runtime::Docker, Runtime::Podman] {
@@ -2732,6 +2799,7 @@ mod tests {
                     provider: "abs",
                     data_paths: &[],
                     exclude: &[],
+                    env: &env,
                 })
                 .await
                 .expect_err("no data_paths for pbs file backup");
@@ -2792,18 +2860,18 @@ mod tests {
     // ── run() / run_program(): the subprocess primitive ──────────────────
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn run_succeeds_on_zero_exit() {
-        run("sh", &["-c".into(), "exit 0".into()])
+        BackupEnv::default()
+            .run("sh", &["-c".into(), "exit 0".into()])
             .await
             .expect("zero exit is Ok");
     }
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn run_maps_nonzero_exit_to_transport_error() {
-        let e = run("sh", &["-c".into(), "exit 3".into()])
+        let e = BackupEnv::default()
+            .run("sh", &["-c".into(), "exit 3".into()])
             .await
             .expect_err("non-zero exit errors");
         assert!(matches!(e, ServiceError::Transport(_)), "{e}");
@@ -2812,9 +2880,9 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn run_maps_spawn_failure_to_transport_error() {
-        let e = run("orca-nonexistent-binary-xyz123", &[])
+        let e = BackupEnv::default()
+            .run("orca-nonexistent-binary-xyz123", &[])
             .await
             .expect_err("missing binary cannot spawn");
         assert!(matches!(e, ServiceError::Transport(_)), "{e}");
@@ -2824,8 +2892,8 @@ mod tests {
     // ── TarMethod: command-construction branches (both runtimes) ──────────
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn tar_backup_builds_and_runs_both_runtime_branches() {
+        let env = BackupEnv::default();
         let tar = TarMethod;
         let instance = "orca-cov-absent-instance";
         let paths = ["/config".to_owned()];
@@ -2837,6 +2905,7 @@ mod tests {
                     provider: "abs",
                     data_paths: &paths,
                     exclude: &[],
+                    env: &env,
                 })
                 .await
                 .expect_err("no such instance / no runtime binary");
@@ -2882,7 +2951,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_container_tar_restore_stops_the_unit_before_writing_to_it() {
         // #676: the old path `cp`-ed the tarball in and `exec`-ed tar INSIDE a
         // running unit, so the service wrote back over what had just been
@@ -2890,7 +2958,10 @@ mod tests {
         //
         // The ORDER is the correctness, so the order is what is asserted.
         let (dir, log) = fake_cli(true);
-        let _g = EnvGuard::set(&[("PATH", dir.path().to_str())]);
+        let env = BackupEnv {
+            path: Some(dir.path().into()),
+            ..BackupEnv::default()
+        };
 
         TarMethod
             .restore(
@@ -2900,6 +2971,7 @@ mod tests {
                     provider: "abs",
                     data_paths: &[],
                     exclude: &[],
+                    env: &env,
                 },
                 &BackupArtifact {
                     path: "/var/tmp/orca-backups/abs-sonarr-1.tar.gz".into(),
@@ -2931,13 +3003,15 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn the_copy_takes_the_staging_directory_contents_not_the_directory() {
         // `docker cp <dir> c:/` puts the staging dir itself at `/` under its
         // temp name and SUCCEEDS, restoring nothing. The trailing `/.` is what
         // copies the contents, and nothing else would catch its loss.
         let (dir, log) = fake_cli(true);
-        let _g = EnvGuard::set(&[("PATH", dir.path().to_str())]);
+        let env = BackupEnv {
+            path: Some(dir.path().into()),
+            ..BackupEnv::default()
+        };
         TarMethod
             .restore(
                 BackupContext {
@@ -2946,6 +3020,7 @@ mod tests {
                     provider: "abs",
                     data_paths: &[],
                     exclude: &[],
+                    env: &env,
                 },
                 &BackupArtifact {
                     path: "/var/tmp/x.tar.gz".into(),
@@ -2966,10 +3041,12 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_failed_container_restore_still_restarts_the_unit() {
         let (dir, log) = fake_cli(false);
-        let _g = EnvGuard::set(&[("PATH", dir.path().to_str())]);
+        let env = BackupEnv {
+            path: Some(dir.path().into()),
+            ..BackupEnv::default()
+        };
         let e = TarMethod
             .restore(
                 BackupContext {
@@ -2978,6 +3055,7 @@ mod tests {
                     provider: "abs",
                     data_paths: &[],
                     exclude: &[],
+                    env: &env,
                 },
                 &BackupArtifact {
                     path: "/var/tmp/x.tar.gz".into(),
@@ -2999,7 +3077,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn an_lxc_restore_stays_on_its_live_transport() {
         // `pct push`/`pct exec` both require the container UP, so there is no
         // quiesced form of this transport. It must NOT be stopped — doing so
@@ -3017,7 +3094,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&pct, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        let _g = EnvGuard::set(&[("PATH", dir.path().to_str())]);
+        let env = BackupEnv {
+            path: Some(dir.path().into()),
+            ..BackupEnv::default()
+        };
 
         TarMethod
             .restore(
@@ -3027,6 +3107,7 @@ mod tests {
                     provider: "abs",
                     data_paths: &[],
                     exclude: &[],
+                    env: &env,
                 },
                 &BackupArtifact {
                     path: "/var/tmp/x.tar.gz".into(),
@@ -3142,6 +3223,7 @@ mod tests {
         // Backup mounts read-only on purpose. Reusing that for restore fails
         // every write with a permission error that reads like a PBS fault.
         let w = PbsMethod::containerize_writable(
+            &BackupEnv::default(),
             "img",
             &["/config".to_owned()],
             &["restore".to_owned()],
@@ -3153,7 +3235,12 @@ mod tests {
         );
         assert!(!w.iter().any(|a| a.ends_with(":ro")), "{w:?}");
         // And the backup path is unchanged — still read-only.
-        let r = PbsMethod::containerize("img", &["/config".to_owned()], &["backup".to_owned()]);
+        let r = PbsMethod::containerize(
+            &BackupEnv::default(),
+            "img",
+            &["/config".to_owned()],
+            &["backup".to_owned()],
+        );
         assert!(
             r.windows(2)
                 .any(|p| p[0] == "-v" && p[1] == "/config:/config:ro"),
@@ -3193,8 +3280,8 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_whole_guest_restore_is_refused_with_the_command_to_run() {
+        let env = BackupEnv::default();
         // `pct restore`/`qmrestore` destroy and recreate the guest, and the
         // target vmid is not implied by anything here. Guessing it is the one
         // unrecoverable mistake this verb could make.
@@ -3207,6 +3294,7 @@ mod tests {
                         provider: "abs",
                         data_paths: &[],
                         exclude: &[],
+                        env: &env,
                     },
                     &BackupArtifact::default(),
                 )
@@ -3221,7 +3309,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_restore_stops_the_unit_before_touching_its_files() {
         // The ordering IS the correctness here: restoring into a running
         // service lets it write back over what was just restored from its own
@@ -3246,7 +3333,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        let _g = EnvGuard::set(&[("PATH", dir.path().to_str())]);
+        let env = BackupEnv {
+            path: Some(dir.path().into()),
+            ..BackupEnv::default()
+        };
 
         let paths = ["/config".to_owned()];
         let e = PbsMethod
@@ -3257,6 +3347,7 @@ mod tests {
                     provider: "abs",
                     data_paths: &paths,
                     exclude: &[],
+                    env: &env,
                 },
                 &BackupArtifact {
                     path: "pbs:host/abs-sonarr".into(),
@@ -3285,53 +3376,6 @@ mod tests {
 
     // ── #613 gap 2: the client cannot exist on the hosts that need it ────
 
-    /// Set env vars for the duration of a test and restore them after, even on
-    /// panic. The PBS variables are read from the process environment by
-    /// design (that is how the secret stays out of argv), so testing that
-    /// behaviour means touching the real environment.
-    #[cfg(feature = "in-process")]
-    struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-    #[cfg(feature = "in-process")]
-    impl EnvGuard {
-        fn set(vars: &[(&'static str, Option<&str>)]) -> Self {
-            let prior = vars
-                .iter()
-                .map(|(k, _)| (*k, utils::env::var_os(k)))
-                .collect();
-            for (k, v) in vars {
-                // SAFETY: every test that mutates the environment OR spawns a
-                // subprocess is in the `serial(env)` group, so no other test
-                // thread is reading or writing the environment concurrently.
-                // Both halves matter: `std::env` is process-global, so a test
-                // left out of the group sees a PATH holding only `fake_cli`'s
-                // stubs and fails on spawn (or silently runs the wrong binary).
-                unsafe {
-                    match v {
-                        Some(v) => std::env::set_var(k, v),
-                        None => std::env::remove_var(k),
-                    }
-                }
-            }
-            Self(prior)
-        }
-    }
-
-    #[cfg(feature = "in-process")]
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in &self.0 {
-                // SAFETY: as above.
-                unsafe {
-                    match v {
-                        Some(v) => std::env::set_var(k, v),
-                        None => std::env::remove_var(k),
-                    }
-                }
-            }
-        }
-    }
-
     #[cfg(feature = "in-process")]
     #[test]
     fn the_containerized_client_runs_the_identical_client_argv() {
@@ -3345,7 +3389,12 @@ mod tests {
             &["/config".to_owned()],
             &["/config/MediaCover".to_owned()],
         );
-        let wrapped = PbsMethod::containerize("img", &["/config".to_owned()], &client);
+        let wrapped = PbsMethod::containerize(
+            &BackupEnv::default(),
+            "img",
+            &["/config".to_owned()],
+            &client,
+        );
         let at = wrapped
             .iter()
             .position(|a| a == "proxmox-backup-client")
@@ -3357,6 +3406,7 @@ mod tests {
     #[test]
     fn sources_mount_at_the_same_path_read_only() {
         let wrapped = PbsMethod::containerize(
+            &BackupEnv::default(),
             "img",
             &["/config".to_owned(), "/opt/halvor".to_owned()],
             &["backup".to_owned()],
@@ -3379,46 +3429,42 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[test]
-    #[serial_test::serial(env)]
     fn the_pbs_password_never_appears_in_argv() {
-        // argv is world-readable through `ps`. The secret must be INHERITED by
-        // name, never written as `-e NAME=value`.
-        let _g = EnvGuard::set(&[
-            ("PBS_REPOSITORY", Some("pbs@host:store")),
-            ("PBS_PASSWORD", Some("hunter2-should-never-appear")),
-        ]);
-        let wrapped = PbsMethod::containerize("img", &[], &["backup".to_owned()]);
+        const SECRET: &str = "hunter2-should-never-appear";
+        let env = BackupEnv::from_lookup(|key| match key {
+            "PBS_REPOSITORY" => Some("pbs@host:store".into()),
+            "PBS_PASSWORD" => Some(SECRET.into()),
+            _ => None,
+        });
+        let wrapped = PbsMethod::containerize(&env, "img", &[], &["backup".to_owned()]);
         assert!(
-            !wrapped.iter().any(|a| a.contains("hunter2")),
+            !wrapped.iter().any(|a| a.contains(SECRET)),
             "secret leaked into argv: {wrapped:?}"
         );
-        // Passed by name so the value is inherited from this process.
+        let forwarded: Vec<&String> = wrapped
+            .windows(2)
+            .filter(|w| w[0] == "-e")
+            .map(|w| &w[1])
+            .collect();
+        assert!(forwarded.iter().all(|v| !v.contains('=')), "{wrapped:?}");
         assert!(
-            wrapped
-                .windows(2)
-                .any(|w| w[0] == "-e" && w[1] == "PBS_PASSWORD"),
+            forwarded.iter().any(|v| *v == "PBS_PASSWORD"),
             "{wrapped:?}"
         );
         assert!(
-            wrapped
-                .windows(2)
-                .any(|w| w[0] == "-e" && w[1] == "PBS_REPOSITORY"),
+            forwarded.iter().any(|v| *v == "PBS_REPOSITORY"),
             "{wrapped:?}"
         );
     }
 
     #[cfg(feature = "in-process")]
     #[test]
-    #[serial_test::serial(env)]
     fn an_absent_pbs_variable_is_not_forwarded_as_an_empty_one() {
-        // `-e PBS_FINGERPRINT` with nothing behind it hands the client an
-        // empty value, which is not the same as not setting it.
-        let _g = EnvGuard::set(&[
-            ("PBS_REPOSITORY", Some("pbs@host:store")),
-            ("PBS_PASSWORD", None),
-            ("PBS_FINGERPRINT", None),
-        ]);
-        let wrapped = PbsMethod::containerize("img", &[], &["backup".to_owned()]);
+        let env = BackupEnv::from_lookup(|key| {
+            (key == "PBS_REPOSITORY").then(|| "pbs@host:store".into())
+        });
+        assert_eq!(env.pbs_inherited, vec!["PBS_REPOSITORY"]);
+        let wrapped = PbsMethod::containerize(&env, "img", &[], &["backup".to_owned()]);
         assert!(
             !wrapped.iter().any(|a| a == "PBS_FINGERPRINT"),
             "{wrapped:?}"
@@ -3429,7 +3475,8 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn the_container_is_throwaway_and_non_interactive() {
-        let wrapped = PbsMethod::containerize("img", &[], &["backup".to_owned()]);
+        let wrapped =
+            PbsMethod::containerize(&BackupEnv::default(), "img", &[], &["backup".to_owned()]);
         assert_eq!(wrapped[0], "run");
         // Without --rm a nightly backup leaves 365 dead containers a year.
         assert!(wrapped.contains(&"--rm".to_owned()), "{wrapped:?}");
@@ -3440,16 +3487,15 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[test]
-    #[serial_test::serial(env)]
     fn the_image_is_overridable_and_defaults_to_debian() {
         // The client is a glibc Debian package — that constraint is the whole
         // reason this path exists, so the default base cannot be Alpine.
-        {
-            let _g = EnvGuard::set(&[("ORCA_PBS_CLIENT_IMAGE", None)]);
-            assert!(PbsMethod::client_image().starts_with("debian:"));
-        }
-        let _g = EnvGuard::set(&[("ORCA_PBS_CLIENT_IMAGE", Some("my/pbs:1"))]);
-        assert_eq!(PbsMethod::client_image(), "my/pbs:1");
+        assert!(PbsMethod::client_image(&BackupEnv::default()).starts_with("debian:"));
+        let env = BackupEnv {
+            pbs_client_image: Some("my/pbs:1".to_owned()),
+            ..BackupEnv::default()
+        };
+        assert_eq!(PbsMethod::client_image(&env), "my/pbs:1");
     }
 
     #[cfg(feature = "in-process")]
@@ -3550,8 +3596,39 @@ mod tests {
     }
 
     #[cfg(feature = "in-process")]
+    struct Capture(Arc<std::sync::Mutex<Vec<String>>>);
+
+    #[cfg(feature = "in-process")]
+    impl BackupMethod for Capture {
+        fn name(&self) -> &'static str {
+            "capture"
+        }
+        fn backup<'a>(
+            &'a self,
+            ctx: BackupContext<'a>,
+        ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
+            let seen = Arc::clone(&self.0);
+            Box::pin(async move {
+                *seen.lock().unwrap_or_else(PoisonError::into_inner) = ctx.exclude.to_vec();
+                Ok(BackupArtifact {
+                    service: ctx.provider.to_owned(),
+                    instance: ctx.instance.to_owned(),
+                    path: "captured".into(),
+                    ..Default::default()
+                })
+            })
+        }
+        fn restore<'a>(
+            &'a self,
+            _ctx: BackupContext<'a>,
+            _from: &'a BackupArtifact,
+        ) -> BoxFuture<'a, Result<(), ServiceError>> {
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_backends_declared_excludes_reach_the_method() {
         // The regression this closes: the generic path built its context from
         // `data_paths()`, so a backend could declare excludes in its spec and
@@ -3577,36 +3654,6 @@ mod tests {
             }
         }
 
-        /// Captures the context it is handed instead of running anything.
-        struct Capture(Arc<std::sync::Mutex<Vec<String>>>);
-        impl BackupMethod for Capture {
-            fn name(&self) -> &'static str {
-                "capture"
-            }
-            fn backup<'a>(
-                &'a self,
-                ctx: BackupContext<'a>,
-            ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
-                let seen = Arc::clone(&self.0);
-                Box::pin(async move {
-                    *seen.lock().unwrap_or_else(PoisonError::into_inner) = ctx.exclude.to_vec();
-                    Ok(BackupArtifact {
-                        service: ctx.provider.to_owned(),
-                        instance: ctx.instance.to_owned(),
-                        path: "captured".into(),
-                        ..Default::default()
-                    })
-                })
-            }
-            fn restore<'a>(
-                &'a self,
-                _ctx: BackupContext<'a>,
-                _from: &'a BackupArtifact,
-            ) -> BoxFuture<'a, Result<(), ServiceError>> {
-                Box::pin(async move { Ok(()) })
-            }
-        }
-
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         register_method(Arc::new(Capture(Arc::clone(&seen))));
         Picky
@@ -3623,8 +3670,8 @@ mod tests {
     // ── PbsMethod: whole-guest + file-backup command branches ─────────────
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn pbs_backup_guest_branch_runs_vzdump() {
+        let env = BackupEnv::default();
         let pbs = PbsMethod;
         let instance = "100";
         for rt in [Runtime::Lxc, Runtime::Vm] {
@@ -3635,6 +3682,7 @@ mod tests {
                     provider: "abs",
                     data_paths: &[],
                     exclude: &[],
+                    env: &env,
                 })
                 .await
                 .expect_err("vzdump absent in CI");
@@ -3644,7 +3692,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn pbs_file_backup_branch_runs_backup_client() {
         // PATH is emptied so the outcome does not depend on what happens to be
         // installed on the machine running the suite. Previously this asserted
@@ -3653,7 +3700,10 @@ mod tests {
         // exercised the missing-binary path. That divergence is what let a
         // behaviour change land green locally and red in CI.
         let empty = tempfile::tempdir().expect("tempdir");
-        let _g = EnvGuard::set(&[("PATH", empty.path().to_str())]);
+        let env = BackupEnv {
+            path: Some(empty.path().into()),
+            ..BackupEnv::default()
+        };
 
         let pbs = PbsMethod;
         let paths = ["/config".to_owned(), "/data".to_owned()];
@@ -3664,6 +3714,7 @@ mod tests {
                 provider: "abs",
                 data_paths: &paths,
                 exclude: &[],
+                env: &env,
             })
             .await
             .expect_err("neither client nor container runtime on PATH");
@@ -3678,7 +3729,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn the_container_runtime_is_used_when_the_client_is_absent() {
         // A PATH holding a container runtime and NO client: the exact shape of
         // surfaces as a Transport error — which is the evidence that the
@@ -3692,7 +3742,10 @@ mod tests {
             std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod fake docker");
         }
-        let _g = EnvGuard::set(&[("PATH", dir.path().to_str())]);
+        let env = BackupEnv {
+            path: Some(dir.path().into()),
+            ..BackupEnv::default()
+        };
 
         let paths = ["/config".to_owned()];
         let e = PbsMethod
@@ -3702,6 +3755,7 @@ mod tests {
                 provider: "abs",
                 data_paths: &paths,
                 exclude: &[],
+                env: &env,
             })
             .await
             .expect_err("fake docker exits 7");
@@ -3730,7 +3784,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn generic_backup_errors_without_a_runtime() {
         // No declared runtimes and no endpoint.runtime → the generic backup
         // has nothing to back up against.
@@ -3746,7 +3799,6 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn generic_restore_errors_without_a_runtime() {
         let e = Minimal
             .restore("main", None, None, &BackupArtifact::default())
@@ -3780,7 +3832,6 @@ mod tests {
     // generic backup proceeds to method selection even for a Minimal backend.
     #[cfg(feature = "in-process")]
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn generic_backup_uses_the_runtime_override_it_is_given() {
         // Minimal declares no data_paths → tar method rejects with a clear error
         // before any subprocess.

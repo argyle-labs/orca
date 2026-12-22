@@ -7,7 +7,7 @@ use tower::ServiceExt;
 use crate::common::IsolatedEnv;
 
 pub(crate) async fn mint_member_session_cookie(env: &IsolatedEnv) -> anyhow::Result<String> {
-    let conn = db::open_default()?;
+    let conn = db::with_thread_db_path(&env.db_path, db::open_default)?;
     let username = format!("member-{}", utils::id::new());
     let password = "password1234";
     let hash = auth::password::hash_password(password)?;

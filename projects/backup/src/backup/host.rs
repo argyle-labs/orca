@@ -47,9 +47,10 @@ const NAME: &str = "host";
 /// config).
 #[must_use]
 pub fn default_includes() -> Vec<PathBuf> {
-    let Ok(state) = contract::config::state_dir() else {
-        return Vec::new();
-    };
+    contract::config::state_dir().map_or_else(|_| Vec::new(), |state| default_includes_in(&state))
+}
+
+fn default_includes_in(state: &Path) -> Vec<PathBuf> {
     ["orca.toml", "pki", "profiles", "memory"]
         .iter()
         .map(|p| state.join(p))
@@ -59,9 +60,10 @@ pub fn default_includes() -> Vec<PathBuf> {
 
 #[must_use]
 pub fn default_excludes() -> Vec<PathBuf> {
-    let Ok(state) = contract::config::state_dir() else {
-        return Vec::new();
-    };
+    contract::config::state_dir().map_or_else(|_| Vec::new(), |state| default_excludes_in(&state))
+}
+
+fn default_excludes_in(state: &Path) -> Vec<PathBuf> {
     let pki = state.join("pki");
     vec![
         utils::pki::mesh_server_cert_path(&pki),
@@ -339,16 +341,14 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn default_includes_filters_to_existing() {
         let tmp = tempfile::tempdir().unwrap();
-        let _env = system::test_env::pin_home(tmp.path());
-        let state = tmp.path().join(".orca");
+        let state = tmp.path();
         fs::create_dir_all(state.join("pki")).unwrap();
         fs::write(state.join("orca.toml"), "x=1").unwrap();
         // no profiles/, no memory/, no orca.db
 
-        let inc = default_includes();
+        let inc = default_includes_in(state);
 
         let names: Vec<String> = inc
             .iter()
@@ -361,10 +361,8 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn default_excludes_skip_mesh_leaf_certs_but_keep_ca() {
         let tmp = tempfile::tempdir().unwrap();
-        let _env = system::test_env::pin_home(tmp.path());
         let state = tmp.path().join(".orca");
         let pki = state.join("pki");
         let mesh = pki.join("mesh");
@@ -376,7 +374,7 @@ mod tests {
         fs::write(mesh.join("client").join("node.cert.pem"), "cc").unwrap();
         fs::write(mesh.join("client").join("node.key.pem"), "ck").unwrap();
 
-        let excludes = default_excludes();
+        let excludes = default_excludes_in(&state);
 
         let payload = tmp.path().join("payload");
         fs::create_dir_all(&payload).unwrap();

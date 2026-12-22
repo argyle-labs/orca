@@ -1,7 +1,7 @@
 #[cfg(feature = "state")]
 #[must_use]
 pub fn detail_enabled() -> bool {
-    development_build() && persisted_detail()
+    detail_enabled_at(&detail_flag_path())
 }
 
 #[cfg(not(feature = "state"))]
@@ -18,8 +18,8 @@ pub const fn development_build() -> bool {
 }
 
 #[cfg(feature = "state")]
-fn persisted_detail() -> bool {
-    flag_cache::enabled_at(&detail_flag_path())
+fn detail_enabled_at(flag: &std::path::Path) -> bool {
+    development_build() && flag_cache::enabled_at(flag)
 }
 
 #[cfg(feature = "state")]
@@ -31,8 +31,13 @@ pub fn detail_flag_path() -> std::path::PathBuf {
 /// Persist the refusal-detail flag. Callers must gate this on admin.
 #[cfg(feature = "state")]
 pub fn set_detail(enabled: bool) -> anyhow::Result<()> {
+    set_detail_at(&detail_flag_path(), enabled)
+}
+
+#[cfg(feature = "state")]
+fn set_detail_at(flag: &std::path::Path, enabled: bool) -> anyhow::Result<()> {
     let body: &[u8] = if enabled { b"on\n" } else { b"off\n" };
-    crate::atomic::write_mkdir(&detail_flag_path(), body)?;
+    crate::atomic::write_mkdir(flag, body)?;
     flag_cache::invalidate();
     Ok(())
 }
@@ -170,20 +175,19 @@ mod tests {
     #[test]
     fn only_the_admin_flag_in_a_development_build_enables_detail() {
         let dir = tempfile::tempdir().unwrap();
-        crate::env::testing::set("ORCA_HOME", dir.path());
-        crate::env::testing::set("ORCA_DEV", "1");
+        let flag = dir.path().join("refusal_detail");
         flag_cache::invalidate();
-        assert!(!detail_enabled(), "no flag must mean no detail");
-        std::fs::create_dir_all(detail_flag_path().parent().unwrap()).unwrap();
-        std::fs::write(detail_flag_path(), "yes").unwrap();
-        assert!(!detail_enabled(), "unparseable flag must mean off");
-        set_detail(true).unwrap();
-        assert_eq!(detail_enabled(), development_build());
-        assert_eq!(reason("t", DETAIL).contains(DETAIL), development_build());
-        set_detail(false).unwrap();
-        assert!(!detail_enabled());
-        crate::env::testing::unset("ORCA_DEV");
-        crate::env::testing::unset("ORCA_HOME");
+        assert!(!detail_enabled_at(&flag), "no flag must mean no detail");
+        std::fs::write(&flag, "yes").unwrap();
+        assert!(!detail_enabled_at(&flag), "unparseable flag must mean off");
+        set_detail_at(&flag, true).unwrap();
+        assert_eq!(detail_enabled_at(&flag), development_build());
+        assert_eq!(
+            render(detail_enabled_at(&flag), "t", DETAIL).contains(DETAIL),
+            development_build()
+        );
+        set_detail_at(&flag, false).unwrap();
+        assert!(!detail_enabled_at(&flag));
     }
 
     #[test]

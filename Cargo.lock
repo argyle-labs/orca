@@ -803,6 +803,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "command-fds"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b60b5124979fccd9addd89d8b97a1d6eebb4950694520c75ddd722535ea443f"
+dependencies = [
+ "nix",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "compact_str"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3818,7 +3828,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "serial_test",
  "tempfile",
  "tokio",
  "tracing",
@@ -4502,6 +4511,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "clap",
+ "command-fds",
  "futures-core",
  "futures-util",
  "graphql_client",
@@ -4714,7 +4724,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "serial_test",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4788,7 +4797,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "serial_test",
  "sysinfo",
  "tempfile",
  "tokio",
@@ -4901,7 +4909,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "serial_test",
  "tempfile",
  "tokio",
  "tracing",
@@ -5034,6 +5041,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.3",
  "static_assertions",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "time",

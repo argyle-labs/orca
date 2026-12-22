@@ -3,7 +3,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::dev::{
-    apply_update_dev, check_for_update_dev, clear_dev_source, read_dev_source, write_dev_source,
+    apply_update_dev, check_for_update_dev, clear_dev_source_in, read_dev_source_in,
+    write_dev_source_in,
 };
 use crate::install::{InstallReport, cmd_install_report, cmd_uninstall_report};
 use crate::sysadmin::{SystemKillOutput, kill_stale};
@@ -789,9 +790,9 @@ async fn run_system_update(
     prune_check_cache();
     let mut log = UpdateLog::default();
 
-    apply_config_mutations(&args, &mut log)?;
+    apply_config_mutations(&args, &ctx.config.app_dir, &mut log)?;
     let identity = apply_host_identity(&args, &mut log).await;
-    apply_daemon_signal(&args, &mut log);
+    apply_daemon_signal(&args, &ctx.config.app_dir, &mut log);
     refresh_host_addressing(&args, ctx, &mut log);
     let os_package_result = apply_os_packages(&args, &mut log).await;
 
@@ -850,16 +851,20 @@ async fn run_system_update(
     })
 }
 
-fn apply_config_mutations(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Result<()> {
+fn apply_config_mutations(
+    args: &SystemUpdateArgs,
+    app_dir: &std::path::Path,
+    log: &mut UpdateLog,
+) -> Result<()> {
     if let Some(raw) = non_blank(args.channel.as_deref()) {
         apply_channel(raw, log)?;
     }
     if let Some(src) = non_blank(args.dev_source.as_deref()) {
-        write_dev_source(src).context("write dev source")?;
+        write_dev_source_in(app_dir, src).context("write dev source")?;
         log.notes.push(format!("dev source set to {src}"));
     }
     if args.has_host_action(HostAction::ClearDevSource) {
-        clear_dev_source().context("clear dev source")?;
+        clear_dev_source_in(app_dir).context("clear dev source")?;
         log.notes.push("dev source cleared".into());
     }
     if let Some(raw) = args.release_source.as_deref().map(str::trim) {
@@ -987,14 +992,17 @@ async fn apply_hostname(name: &str, log: &mut UpdateLog) -> Option<String> {
     Some(name.to_owned())
 }
 
-fn apply_daemon_signal(args: &SystemUpdateArgs, log: &mut UpdateLog) {
+fn apply_daemon_signal(args: &SystemUpdateArgs, app_dir: &std::path::Path, log: &mut UpdateLog) {
     let Some(action) = args.daemon.as_deref() else {
         return;
     };
+    let state = utils::state::state_path_in(app_dir);
     let result = match action {
-        "stop" => crate::daemon::stop().map(|pid| format!("daemon stop sent (pid {pid})")),
-        "park" => crate::daemon::park().map(|pid| format!("daemon parked (pid {pid})")),
-        "reclaim" => crate::daemon::reclaim().map(|pid| format!("daemon reclaim sent (pid {pid})")),
+        "stop" => crate::daemon::stop(&state).map(|pid| format!("daemon stop sent (pid {pid})")),
+        "park" => crate::daemon::park(&state).map(|pid| format!("daemon parked (pid {pid})")),
+        "reclaim" => {
+            crate::daemon::reclaim(&state).map(|pid| format!("daemon reclaim sent (pid {pid})"))
+        }
         other => Err(anyhow::anyhow!(
             "daemon action '{other}' not one of: stop|park|reclaim"
         )),
@@ -1058,7 +1066,7 @@ async fn apply_binary_update(
     log: &mut UpdateLog,
 ) -> Option<String> {
     if args.version.is_none()
-        && let Some(src) = read_dev_source()
+        && let Some(src) = read_dev_source_in(&ctx.config.app_dir)
     {
         return apply_from_dev_source(&src, log).await;
     }
@@ -2727,14 +2735,10 @@ mod tests {
         assert!(out.applied.is_none(), "dryRun applied {:?}", out.applied);
     }
 
-    /// Point the binary path at a dev source nothing listens on, so an apply
-    /// attempt surfaces as a `dev-source check failed` error with no real fetch.
-    fn unreachable_dev_source_home() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", dir.path());
-        utils::env::testing::unset("ORCA_DEV");
-        write_dev_source("http://127.0.0.1:1").expect("write dev source");
-        dir
+    fn unreachable_dev_source_ctx() -> contract::ToolCtx {
+        let ctx = serve_ctx();
+        write_dev_source_in(&ctx.config.app_dir, "http://127.0.0.1:1").expect("write dev source");
+        ctx
     }
 
     fn attempted_apply(out: &SystemUpdateOutput) -> bool {
@@ -2744,11 +2748,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_direct_update_fires_by_default() {
-        let _env = system::test_env::snapshot();
-        let _home = unreachable_dev_source_home();
-        let ctx = serve_ctx();
+        let ctx = unreachable_dev_source_ctx();
         let id = "019f0000-0000-7000-8000-0000000000aa";
         std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
         let args = SystemUpdateArgs {
@@ -2776,16 +2777,13 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_self_only_leg_without_execute_only_probes() {
-        let _env = system::test_env::snapshot();
-        let _home = unreachable_dev_source_home();
+        let ctx = unreachable_dev_source_ctx();
         let args = SystemUpdateArgs {
             self_only: true,
             view: Some(UpdateView::Channels),
             ..Default::default()
         };
-        let ctx = serve_ctx();
         let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
             panic!("a single-system update returns the update shape");
         };

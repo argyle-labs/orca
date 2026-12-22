@@ -38,20 +38,18 @@ pub struct DaemonState {
     pub started_at: Timestamp,
 }
 
-/// Canonical path for the daemon state file: `<state_dir>/state.json`.
-/// Resolves the orca state dir (honors `$ORCA_HOME`, else `$HOME/.orca`).
-///
-/// NOTE: this is inlined rather than delegating to `contract::config::orca_home()`
-/// so `utils` carries ZERO dependency on `contract` — that keeps `utils` a true
-/// dependency-free leaf, which is what lets `contract`/`db`/`mesh` and light plugins
-/// all share `utils::route::Route`. Keep this in sync with
-/// `contract::config::paths::orca_home` (`$ORCA_HOME` || `$HOME/.orca`).
+#[must_use]
+pub fn state_path_in(home: &Path) -> PathBuf {
+    home.join("state.json")
+}
+
+#[must_use]
 pub fn state_path() -> PathBuf {
-    crate::env::var_os("ORCA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| crate::env::var_os("HOME").map(|h| PathBuf::from(h).join(".orca")))
-        .unwrap_or_else(|| PathBuf::from("/tmp").join(".orca"))
-        .join("state.json")
+    state_path_in(
+        &crate::home::HomeEnv::from_process()
+            .orca_home()
+            .unwrap_or_else(|| PathBuf::from("/tmp").join(crate::home::APP_STATE_DIR)),
+    )
 }
 
 // ── path-parameterised internals (used by tests and public API alike) ─────────
@@ -65,7 +63,7 @@ pub fn read_from(path: &Path) -> Result<Option<DaemonState>> {
     Ok(Some(state))
 }
 
-pub(crate) fn write_to(path: &Path, state: &DaemonState) -> Result<()> {
+pub fn write_to(path: &Path, state: &DaemonState) -> Result<()> {
     let body = serde_json::to_string_pretty(state)?;
     crate::atomic::write_mkdir(path, body.as_bytes())?;
     Ok(())

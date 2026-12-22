@@ -1925,9 +1925,7 @@ mod tests {
         ) + Send
         + 'static,
     ) {
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         with_db(async move {
             let conn = db::open_default().unwrap();
             let signer = seed_role_peer_and_root(&conn, user_role);
@@ -2207,9 +2205,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn plugin_create_invoke_end_to_end_is_refused_without_a_ca_proof() {
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         with_db(async {
             install_fake_plugin();
             dispatch::remote_ok::install(dispatch::local_only_names());
@@ -2256,9 +2252,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn secrets_detail_is_refused_on_an_insecure_member_even_with_a_ca_proof() {
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         with_db(async {
             let conn = db::open_default().unwrap();
             pdb::set_secure(&conn, false).unwrap();
@@ -2274,9 +2268,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn a_mesh_relayed_call_never_carries_this_hosts_ca_proof() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         system::host_identity::init(home.path()).ok();
         utils::pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2309,9 +2302,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn exec_as_params_prove_ca_possession_from_the_key_not_the_secure_flag() {
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         with_db(async {
             let conn = db::open_default().unwrap();
             let pki = pki_dir();
@@ -2405,9 +2396,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn two_tier_has_ca_key_without_a_valid_proof_does_not_prove_a_holder() {
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         let pki = pki_dir();
         utils::pki::init_mesh_ca(&pki, "founder").unwrap();
         let peer = "019e7105-0000-7000-8000-0000000abc11";
@@ -2760,12 +2749,10 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn refresh_cert_cn_mismatch_rejected_with_ca_key_present() {
-        let _env = system::test_env::snapshot();
         // With the mesh CA key present but the joiner_hostname param not matching
         // the authenticated CN, the handler must refuse on the CN check rather
         // than sign anything.
-        let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         let pki = pki_dir();
         utils::pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
         let params = serde_json::json!({
@@ -2793,9 +2780,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn refresh_cert_signs_for_matching_cn_with_ca_key() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("refresh-ok.db"), || {
             utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
@@ -2820,9 +2806,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn refresh_cert_refuses_departed_or_unknown_cn() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("refresh-refused.db"), || {
             utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let departed = utils::id::new();
@@ -2859,9 +2844,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn forgotten_peer_cannot_call_anything() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2903,9 +2887,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn refresh_cert_refuses_tombstoned_cn_even_with_a_peer_row() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("refresh-tombstoned.db"), || {
             utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
@@ -3274,9 +3257,8 @@ mod tests {
     }
 
     fn in_ca_home(name: &str, body: impl FnOnce()) {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join(name), body);
     }
 
@@ -3546,7 +3528,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn a_bound_replicate_push_is_merged_once() {
         with_db(async {
             let cn = utils::id::new();
@@ -3564,7 +3545,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn a_replicate_push_for_another_receiver_expired_tampered_or_unbound_is_refused() {
         with_db(async {
             let cn = utils::id::new();
@@ -3620,7 +3600,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn an_unbound_replicate_push_is_accepted_only_from_a_pre_binding_member() {
         with_db(async {
             let cn = utils::id::new();
@@ -3640,7 +3619,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn a_replicate_push_from_a_departed_member_is_refused() {
         with_db(async {
             let cn = utils::id::new();
@@ -3662,8 +3640,8 @@ mod tests {
         });
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn a_replicate_export_is_bound_to_the_requester_and_its_nonce() {
         with_db(async {
             let requester = utils::id::new();
@@ -3959,9 +3937,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn push_ca_state_installs_a_proven_rotation_from_a_member() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("ca-state-ok.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
@@ -3982,9 +3959,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn a_foreign_ca_state_is_refused() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("ca-state-swap.db"), || {
             let ours = ca_fixture();
             let attacker = ca_fixture();
@@ -4008,9 +3984,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn push_ca_key_installs_the_pinned_ca_key_on_a_keyless_host() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("ca-key-ok.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
@@ -4032,9 +4007,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn push_ca_key_refused_when_this_host_already_holds_a_ca_key() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("ca-key-held.db"), || {
             let pki = pki_dir();
             utils::pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
@@ -4218,9 +4192,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn push_ca_state_refused_when_retired_history_is_unreadable() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("ca-state-unreadable.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
@@ -4244,9 +4217,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn push_ca_key_refuses_a_retired_ca() {
-        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::pin_home(dir.path());
+        let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("ca-key-retired.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();

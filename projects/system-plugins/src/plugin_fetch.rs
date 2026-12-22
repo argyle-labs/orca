@@ -1455,19 +1455,14 @@ mod tests {
         }
 
         #[test]
-        #[serial_test::serial(env)]
         fn fetch_file_reuses_resolve_github_token_rather_than_duplicating_it() {
             // `fetch_file_from`'s token plumbing is exercised above against an
             // explicit token argument; this confirms the value that
             // `fetch_file` actually threads through IS the one
             // `update::resolve_github_token()` resolves — not a second,
             // independently-implemented token lookup.
-            let _env = system::test_env::snapshot();
             let tmp = tempfile::TempDir::new().expect("tempdir");
             let dbp = tmp.path().join("orca.db");
-            // SAFETY: sound under nextest's process-per-test; under threaded
-            // cargo test, env readers outside serial(env) can still race.
-            utils::env::testing::unset("GITHUB_TOKEN");
             let got =
                 db::with_thread_db_path(&dbp, || {
                     let conn = db::open_default().expect("open temp canonical db");

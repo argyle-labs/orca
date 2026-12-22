@@ -152,11 +152,11 @@ const fn should_install_baseline(present: bool) -> bool {
 /// Is the baseline plugin already present — either live-loaded or on disk (so a
 /// host that has it installed-but-not-yet-loaded still counts)? Cheap: an
 /// in-memory registry scan plus a directory read, no network.
-fn baseline_plugin_present(name: &str) -> bool {
+fn baseline_plugin_present(name: &str, app_dir: &std::path::Path) -> bool {
     plugin_loader::loaded_plugins()
         .iter()
         .any(|p| p.software == name)
-        || system_plugins::plugin_manager::installed_software_on_disk()
+        || system_plugins::plugin_manager::installed_software_on_disk(app_dir)
             .iter()
             .any(|s| s == name)
 }
@@ -167,16 +167,17 @@ fn baseline_plugin_present(name: &str) -> bool {
 /// logged and swallowed so the maintenance loop never wedges; the next tick
 /// retries while the plugin is still absent.
 async fn baseline_plugin_tick() -> anyhow::Result<()> {
-    if !should_install_baseline(baseline_plugin_present(BASELINE_PLUGIN_NAME)) {
-        return Ok(());
-    }
-    let ctx = match db::startup::shared_config() {
-        Ok(cfg) => contract::ToolCtx::new(cfg),
+    let cfg = match db::startup::shared_config() {
+        Ok(cfg) => cfg,
         Err(e) => {
             tracing::warn!("[maintenance] baseline plugin: config load failed: {e:#}");
             return Ok(());
         }
     };
+    if !should_install_baseline(baseline_plugin_present(BASELINE_PLUGIN_NAME, &cfg.app_dir)) {
+        return Ok(());
+    }
+    let ctx = contract::ToolCtx::new(cfg);
     match system_plugins::plugin_manager::install_from_catalog(
         system_plugins::plugin_manager::CatalogInstall {
             name: BASELINE_PLUGIN_NAME,
@@ -1332,26 +1333,15 @@ mod tests {
 
     // ── End-to-end passes over a real (unencrypted, temp) database. ──
     //
-    // `with_pooled_or_open` finds no process pool in tests and falls through to
-    // `open_default()`, which honors `$ORCA_DB_PATH`. Pointing it at a fresh
-    // temp file gives each pass a fully-migrated database to work on. The env
-    // var is process-global, so every caller is `#[serial(env)]`.
 
     /// Point `ORCA_DB_PATH` at a fresh temp db and run `f`.
     fn with_temp_db<R>(f: impl FnOnce() -> R) -> R {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("orca.db");
-        let restore = system::test_env::snapshot();
-        utils::env::testing::set("ORCA_DB_PATH", &path);
-        let out = f();
-        drop(restore);
-        out
+        db::with_thread_db_path(&dir.path().join("orca.db"), f)
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn db_size_pass_on_fresh_db_stays_under_warn_threshold() {
-        let _env = system::test_env::snapshot();
         // A freshly-migrated database is a few pages — well under the 100 MiB
         // default warn threshold, so the pass completes with no warnings.
         let pass = with_temp_db(db_size_pass);
@@ -1363,9 +1353,7 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn db_size_pass_warns_when_over_configured_warn_bytes() {
-        let _env = system::test_env::snapshot();
         // Drop the warn threshold to 1 byte via the settings override so the
         // (small, non-empty) fresh db trips the size warning. Exercises the
         // warn-Event construction path.
@@ -1395,18 +1383,11 @@ mod tests {
         Fut: Future<Output = R>,
     {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("orca.db");
-        let restore = system::test_env::snapshot();
-        utils::env::testing::set("ORCA_DB_PATH", &path);
-        let out = f().await;
-        drop(restore);
-        out
+        db::with_db_path(dir.path().join("orca.db"), f()).await
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn sweep_tick_completes_on_migrated_db() {
-        let _env = system::test_env::snapshot();
         // Drives the full retention sweep (session events, mesh offers,
         // replication-op reap) against a real migrated db; every table exists,
         // so the pass must complete without error.
@@ -1415,9 +1396,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn db_size_tick_completes_on_migrated_db() {
-        let _env = system::test_env::snapshot();
         // Lower the warn threshold first so the tick also walks the
         // notification fan-out branch, then confirm the tick returns Ok.
         let res = with_temp_db_async(|| async {

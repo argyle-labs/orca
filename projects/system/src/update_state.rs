@@ -14,13 +14,26 @@ use std::path::PathBuf;
 /// Returns None only if both `ORCA_HOME` and `HOME` are unset (CI sandboxes).
 #[must_use]
 pub fn pin_path() -> Option<PathBuf> {
-    Some(files::ops::orca_home()?.join("version-pin"))
+    pin_path_for(&utils::home::HomeEnv::from_process())
+}
+
+#[must_use]
+pub fn pin_path_for(home: &utils::home::HomeEnv) -> Option<PathBuf> {
+    Some(pin_path_in(&home.orca_home()?))
+}
+
+#[must_use]
+pub fn pin_path_in(home: &Path) -> PathBuf {
+    home.join("version-pin")
 }
 
 pub fn clear_version_pin() -> Result<()> {
-    let path = pin_path().context("no ORCA_HOME or HOME set")?;
+    clear_version_pin_at(&pin_path().context("no ORCA_HOME or HOME set")?)
+}
+
+pub fn clear_version_pin_at(path: &Path) -> Result<()> {
     if path.exists() {
-        std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+        std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
     }
     Ok(())
 }
@@ -102,15 +115,29 @@ impl Channel {
 /// Returns None only if both `ORCA_HOME` and `HOME` are unset (CI sandboxes).
 #[must_use]
 pub fn channel_marker_path() -> Option<PathBuf> {
-    Some(files::ops::orca_home()?.join("channel"))
+    channel_marker_path_for(&utils::home::HomeEnv::from_process())
+}
+
+#[must_use]
+pub fn channel_marker_path_for(home: &utils::home::HomeEnv) -> Option<PathBuf> {
+    Some(channel_marker_path_in(&home.orca_home()?))
+}
+
+#[must_use]
+pub fn channel_marker_path_in(home: &Path) -> PathBuf {
+    home.join("channel")
 }
 
 /// Read the channel marker written by `install.sh` (or a prior `orca update`).
 /// Returns None if the file doesn't exist or can't be read; callers fall back to Stable.
 #[must_use]
 pub fn read_channel_marker() -> Option<Channel> {
-    let path = channel_marker_path()?;
-    let raw = std::fs::read_to_string(&path).ok()?;
+    read_channel_marker_at(&channel_marker_path()?)
+}
+
+#[must_use]
+pub fn read_channel_marker_at(path: &Path) -> Option<Channel> {
+    let raw = std::fs::read_to_string(path).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -121,18 +148,22 @@ pub fn read_channel_marker() -> Option<Channel> {
 /// Write the channel marker. Best-effort: errors are returned but callers
 /// typically log-and-continue (marker drift is recoverable on next install).
 pub fn write_channel_marker(ch: &Channel) -> Result<()> {
-    let path = channel_marker_path().context("no ORCA_HOME or HOME set")?;
+    write_channel_marker_at(
+        &channel_marker_path().context("no ORCA_HOME or HOME set")?,
+        ch,
+    )
+}
+
+pub fn write_channel_marker_at(path: &Path, ch: &Channel) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create_dir_all {}", parent.display()))?;
     }
     let content = format!("{}\n", ch.as_marker());
-    if Path::new(&path).exists()
-        && std::fs::read_to_string(&path).ok().as_deref() == Some(content.as_str())
-    {
+    if path.exists() && std::fs::read_to_string(path).ok().as_deref() == Some(content.as_str()) {
         return Ok(()); // already up to date — no-op
     }
-    std::fs::write(&path, content).with_context(|| format!("write {}", path.display()))?;
+    std::fs::write(path, content).with_context(|| format!("write {}", path.display()))?;
     Ok(())
 }
 
@@ -142,11 +173,18 @@ pub fn write_channel_marker(ch: &Channel) -> Result<()> {
 /// 3. No marker → Stable.
 #[must_use]
 pub fn resolve_channel(explicit: &str) -> Channel {
+    resolve_channel_at(channel_marker_path().as_deref(), explicit)
+}
+
+#[must_use]
+pub fn resolve_channel_at(marker: Option<&Path>, explicit: &str) -> Channel {
     let explicit = explicit.trim();
     if !explicit.is_empty() {
         return Channel::parse(explicit);
     }
-    read_channel_marker().unwrap_or(Channel::Stable)
+    marker
+        .and_then(read_channel_marker_at)
+        .unwrap_or(Channel::Stable)
 }
 
 #[must_use]
@@ -229,7 +267,6 @@ pub fn is_update_available(current: &str, latest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serial_test::serial;
 
     #[test]
     fn resolve_prerelease_flag_and_channel() {
@@ -239,11 +276,12 @@ mod tests {
         assert!(!resolve_prerelease(false, Channel::Stable));
     }
 
-    fn isolated_orca_home(scenario: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", dir.path());
-        utils::env::testing::set("ORCA_TEST_SCENARIO", scenario);
-        dir
+    fn isolated_orca_home() -> tempfile::TempDir {
+        tempfile::tempdir().expect("tempdir")
+    }
+
+    fn marker_in(dir: &tempfile::TempDir) -> PathBuf {
+        channel_marker_path_in(dir.path())
     }
 
     // ── Channel::parse ────────────────────────────────────────────────────────
@@ -305,58 +343,66 @@ mod tests {
     // ── channel marker readers ────────────────────────────────────────────────
 
     #[test]
-    #[serial(env)]
     fn read_channel_marker_returns_none_when_missing() {
-        let _env = crate::test_env::snapshot();
-        let _dir = isolated_orca_home("missing");
-        assert!(read_channel_marker().is_none());
+        let dir = isolated_orca_home();
+        assert!(read_channel_marker_at(&marker_in(&dir)).is_none());
     }
 
     #[test]
-    #[serial(env)]
     fn read_channel_marker_accepts_legacy_prerelease() {
-        let _env = crate::test_env::snapshot();
-        let dir = isolated_orca_home("legacy");
+        let dir = isolated_orca_home();
         std::fs::write(dir.path().join("channel"), "prerelease\n").unwrap();
-        assert_eq!(read_channel_marker(), Some(Channel::Beta));
+        assert_eq!(
+            read_channel_marker_at(&marker_in(&dir)),
+            Some(Channel::Beta)
+        );
     }
 
     #[test]
-    #[serial(env)]
     fn read_channel_marker_empty_file_returns_none() {
-        let _env = crate::test_env::snapshot();
-        let dir = isolated_orca_home("marker_empty");
+        let dir = isolated_orca_home();
         std::fs::write(dir.path().join("channel"), "\n").unwrap();
-        assert!(read_channel_marker().is_none());
+        assert!(read_channel_marker_at(&marker_in(&dir)).is_none());
     }
 
     #[test]
-    #[serial(env)]
     fn read_channel_marker_reads_written_value() {
-        let _env = crate::test_env::snapshot();
-        let dir = isolated_orca_home("marker_read");
+        let dir = isolated_orca_home();
         std::fs::write(dir.path().join("channel"), "rc\n").unwrap();
-        assert_eq!(read_channel_marker(), Some(Channel::Beta));
+        assert_eq!(
+            read_channel_marker_at(&marker_in(&dir)),
+            Some(Channel::Beta)
+        );
     }
 
     // ── path helpers ──────────────────────────────────────────────────────────
 
     #[test]
-    #[serial(env)]
     fn pin_path_uses_orca_home() {
-        let _env = crate::test_env::snapshot();
-        let dir = isolated_orca_home("pin_path");
-        let p = pin_path().expect("pin_path");
-        assert_eq!(p, dir.path().join("version-pin"));
+        let dir = isolated_orca_home();
+        let home = utils::home::HomeEnv {
+            orca_home: Some(dir.path().to_path_buf()),
+            home: None,
+        };
+        assert_eq!(pin_path_for(&home), Some(dir.path().join("version-pin")));
+        assert_eq!(pin_path_for(&utils::home::HomeEnv::default()), None);
     }
 
     #[test]
-    #[serial(env)]
     fn channel_marker_path_uses_orca_home() {
-        let _env = crate::test_env::snapshot();
-        let dir = isolated_orca_home("ch_path");
-        let p = channel_marker_path().expect("channel_marker_path");
-        assert_eq!(p, dir.path().join("channel"));
+        let dir = isolated_orca_home();
+        let home = utils::home::HomeEnv {
+            orca_home: Some(dir.path().to_path_buf()),
+            home: None,
+        };
+        assert_eq!(
+            channel_marker_path_for(&home),
+            Some(dir.path().join("channel"))
+        );
+        assert_eq!(
+            channel_marker_path_for(&utils::home::HomeEnv::default()),
+            None
+        );
     }
 
     // ── is_newer_full ─────────────────────────────────────────────────────────
@@ -428,69 +474,76 @@ mod tests {
 
     mod native_tests {
         use super::*;
-        use serial_test::serial;
 
         #[test]
-        #[serial(env)]
         fn write_then_read_channel_marker_round_trips() {
-            let _env = crate::test_env::snapshot();
-            let _dir = isolated_orca_home("write");
-            write_channel_marker(&Channel::Beta).unwrap();
-            assert_eq!(read_channel_marker(), Some(Channel::Beta));
-            write_channel_marker(&Channel::Stable).unwrap();
-            assert_eq!(read_channel_marker(), Some(Channel::Stable));
+            let dir = isolated_orca_home();
+            write_channel_marker_at(&marker_in(&dir), &Channel::Beta).unwrap();
+            assert_eq!(
+                read_channel_marker_at(&marker_in(&dir)),
+                Some(Channel::Beta)
+            );
+            write_channel_marker_at(&marker_in(&dir), &Channel::Stable).unwrap();
+            assert_eq!(
+                read_channel_marker_at(&marker_in(&dir)),
+                Some(Channel::Stable)
+            );
         }
 
         #[test]
-        #[serial(env)]
         fn resolve_channel_explicit_wins_over_marker() {
-            let _env = crate::test_env::snapshot();
-            let _dir = isolated_orca_home("explicit");
-            write_channel_marker(&Channel::Stable).unwrap();
-            assert_eq!(resolve_channel("rc"), Channel::Beta);
+            let dir = isolated_orca_home();
+            write_channel_marker_at(&marker_in(&dir), &Channel::Stable).unwrap();
+            assert_eq!(
+                resolve_channel_at(Some(&marker_in(&dir)), "rc"),
+                Channel::Beta
+            );
         }
 
         #[test]
-        #[serial(env)]
         fn resolve_channel_empty_reads_marker() {
-            let _env = crate::test_env::snapshot();
-            let _dir = isolated_orca_home("empty");
-            write_channel_marker(&Channel::Beta).unwrap();
-            assert_eq!(resolve_channel(""), Channel::Beta);
-            assert_eq!(resolve_channel("  "), Channel::Beta);
+            let dir = isolated_orca_home();
+            write_channel_marker_at(&marker_in(&dir), &Channel::Beta).unwrap();
+            assert_eq!(
+                resolve_channel_at(Some(&marker_in(&dir)), ""),
+                Channel::Beta
+            );
+            assert_eq!(
+                resolve_channel_at(Some(&marker_in(&dir)), "  "),
+                Channel::Beta
+            );
         }
 
         #[test]
-        #[serial(env)]
         fn resolve_channel_empty_falls_back_to_stable() {
-            let _env = crate::test_env::snapshot();
-            let _dir = isolated_orca_home("fallback");
-            assert_eq!(resolve_channel(""), Channel::Stable);
+            let dir = isolated_orca_home();
+            assert_eq!(
+                resolve_channel_at(Some(&marker_in(&dir)), ""),
+                Channel::Stable
+            );
         }
 
         #[test]
-        #[serial(env)]
         fn write_channel_marker_noop_when_same() {
-            let _env = crate::test_env::snapshot();
-            let _dir = isolated_orca_home("marker_noop");
-            write_channel_marker(&Channel::Beta).unwrap();
-            write_channel_marker(&Channel::Beta).unwrap();
-            assert_eq!(read_channel_marker(), Some(Channel::Beta));
+            let dir = isolated_orca_home();
+            write_channel_marker_at(&marker_in(&dir), &Channel::Beta).unwrap();
+            write_channel_marker_at(&marker_in(&dir), &Channel::Beta).unwrap();
+            assert_eq!(
+                read_channel_marker_at(&marker_in(&dir)),
+                Some(Channel::Beta)
+            );
         }
 
         #[test]
-        #[serial(env)]
         fn clear_version_pin_removes_stale_file() {
-            let _env = crate::test_env::snapshot();
             // Migration path: a leftover pin file from an older build is
             // cleared at startup so the host resumes latest-tracking.
-            let dir = isolated_orca_home("pin_clear");
+            let dir = isolated_orca_home();
             let pin = dir.path().join("version-pin");
             std::fs::write(&pin, "v0.0.4-rc.1\n").unwrap();
-            clear_version_pin().unwrap();
+            clear_version_pin_at(&pin).unwrap();
             assert!(!pin.exists());
-            // Idempotent: clearing again when absent is a no-op.
-            clear_version_pin().unwrap();
+            clear_version_pin_at(&pin).unwrap();
         }
     }
 }

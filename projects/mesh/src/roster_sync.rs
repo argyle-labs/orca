@@ -509,10 +509,10 @@ mod tests {
     /// Run `body` with HOME repointed at `home`, a mesh CA cert planted under the
     /// resulting pki dir, and a live current-thread runtime. Restores HOME after.
     fn with_prepared_home<T>(
-        home: &std::path::Path,
+        _home: &std::path::Path,
         body: impl FnOnce(&tokio::runtime::Runtime) -> T,
     ) -> T {
-        let _guard = system::test_env::pin_home(home);
+        let _guard = system::test_env::fresh_home();
         let pki = pki_dir();
         std::fs::create_dir_all(utils::pki::mesh_dir(&pki)).unwrap();
         std::fs::write(utils::pki::mesh_ca_cert_path(&pki), FAKE_CA_PEM).unwrap();
@@ -529,10 +529,9 @@ mod tests {
         e
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn ingest_learns_new_active_peers_and_persists_them() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         with_prepared_home(home.path(), |rt| {
             let db_file = tempfile::NamedTempFile::new().unwrap();
@@ -549,10 +548,9 @@ mod tests {
         });
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn ingest_is_idempotent_on_second_pass() {
-        let _env = system::test_env::snapshot();
         // Re-ingesting an already-known peer adds nothing (prior_fp is Some).
         let home = tempfile::tempdir().unwrap();
         with_prepared_home(home.path(), |rt| {
@@ -566,10 +564,9 @@ mod tests {
         });
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn ingest_drops_non_uuidv7_and_filtered_entries() {
-        let _env = system::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
         with_prepared_home(home.path(), |rt| {
             let db_file = tempfile::NamedTempFile::new().unwrap();
@@ -599,10 +596,9 @@ mod tests {
         });
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn ingest_skips_forgotten_peer_tombstone() {
-        let _env = system::test_env::snapshot();
         // A peer with an active forget-tombstone must not be resurrected even if
         // a straggler still lists it as active (issue #232).
         let home = tempfile::tempdir().unwrap();
@@ -643,10 +639,9 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn ingest_transitive_pin_skips_when_fp_absent() {
-        let _env = system::test_env::snapshot();
         // A peer we already track with a pinned fp must not be re-processed when
         // the incoming roster entry carries no fp — the local pin stays intact.
         let home = tempfile::tempdir().unwrap();
@@ -672,10 +667,9 @@ mod tests {
         });
     }
 
-    #[test]
     #[serial_test::serial(env)]
+    #[test]
     fn ingest_backfills_pubkey_fp_for_known_peer() {
-        let _env = system::test_env::snapshot();
         // A peer known without a fp gets its pin backfilled when the roster entry
         // now carries one; it is not counted as newly learned.
         let home = tempfile::tempdir().unwrap();

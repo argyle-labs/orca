@@ -2636,6 +2636,8 @@ pub mod cert_rotation;
 pub(crate) mod clock_skew;
 pub mod dialer;
 pub mod dispatcher;
+#[cfg(test)]
+mod fresh_home;
 pub(crate) mod listener;
 pub mod mdns;
 pub mod mesh_listener;
@@ -5303,10 +5305,8 @@ mod added_coverage {
     #[serial_test::serial(env)]
     #[test]
     fn pki_dir_is_the_state_dir_pki_child() {
-        let _env = system::test_env::snapshot();
-        let tmp = tempfile::tempdir().unwrap();
-        let _g = system::test_env::pin_home(tmp.path());
-        assert_eq!(pki_dir(), tmp.path().join(".orca").join(APP_PKI_DIR));
+        let home = system::test_env::fresh_home();
+        assert_eq!(pki_dir(), home.join(APP_PKI_DIR));
     }
 
     // ── build_instance: empty-hostname label fallback ────────────────────────
@@ -6005,9 +6005,7 @@ mod handler_dispatch_tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_update_settings_reads_then_writes_secure() {
-        let _env = system::test_env::snapshot();
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::pin_home(home.path());
+        let _home = system::test_env::fresh_home();
         let tmp = tmp_db();
         let ctx = empty_ctx();
         db::with_db_path(tmp.path().to_path_buf(), async move {
@@ -6407,6 +6405,7 @@ mod handler_dispatch_tests {
 
     // ── exec_peer: peer-identity resolution failure (pre-network) ──────────────
 
+    #[serial_test::serial(env)]
     #[tokio::test]
     async fn exec_peer_unknown_peer_id_errors_before_dial() {
         let tmp = tmp_db();
@@ -6420,25 +6419,12 @@ mod handler_dispatch_tests {
         .await;
     }
 
-    // ── exec / ping: mTLS dial fails fast without on-disk mesh identity ────────
-    //
-    // Repoints HOME to an empty tempdir (so `pki_dir()` has no client bundle),
-    // driving the future on a same-thread runtime while the pin is held.
-    fn with_home<T>(dir: &std::path::Path, body: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
-        let _guard = system::test_env::pin_home(dir);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        body(&rt)
-    }
+    use crate::fresh_home::with_fresh_home;
 
     #[serial_test::serial(env)]
     #[test]
     fn exec_without_mesh_client_bundle_errors_on_load() {
-        let _env = system::test_env::snapshot();
-        let dir = tempfile::tempdir().unwrap();
-        with_home(dir.path(), |rt| {
+        with_fresh_home(|rt| {
             let err =
                 expect_err(rt.block_on(exec("10.0.255.1", "system.list", serde_json::json!({}))));
             // connect_mesh_tls loads the mesh client bundle first, so an
@@ -6453,9 +6439,7 @@ mod handler_dispatch_tests {
     #[serial_test::serial(env)]
     #[test]
     fn ping_without_mesh_client_bundle_errors_on_load() {
-        let _env = system::test_env::snapshot();
-        let dir = tempfile::tempdir().unwrap();
-        with_home(dir.path(), |rt| {
+        with_fresh_home(|rt| {
             let err = expect_err(rt.block_on(ping("10.0.255.1")));
             assert!(
                 format!("{err:#}").contains("load mesh client bundle"),

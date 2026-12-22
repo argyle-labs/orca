@@ -505,7 +505,7 @@ pub struct LoginOutput {
 )]
 fn auth_login(
     LoginArgs { username, password }: LoginArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<LoginOutput> {
     let username = username.as_deref().ok_or_else(|| {
         anyhow::anyhow!(
@@ -528,9 +528,7 @@ fn auth_login(
         crate::login::VerifyOutcome::Invalid => bail!("invalid credentials"),
     };
 
-    let session_path = files::ops::orca_home()
-        .map(|d| d.join("session"))
-        .ok_or_else(|| anyhow::anyhow!("no ORCA_HOME/HOME — cannot persist session"))?;
+    let session_path = ctx.config.app_dir.join("session");
 
     // Single-session model: revoke any previous CLI session for this host.
     if let Ok(prev) = std::fs::read_to_string(&session_path) {
@@ -600,7 +598,8 @@ const _: () = {
                     args.password = Some(p);
                 } else {
                     // No TTY to prompt on — fall back to the browser signin flow.
-                    browser_login_flow().await?;
+                    browser_login_flow(&::tool_registry::cli::DaemonEndpoint::for_ctx(&ctx))
+                        .await?;
                     return Ok(());
                 }
             }
@@ -608,7 +607,7 @@ const _: () = {
             let out: LoginOutput = if let Some(peer) = peer {
                 ::tool_registry::cli::exec_remote::<AuthLogin>(&peer, args, &ctx).await?
             } else if <AuthLogin as OrcaToolDef>::LOCAL_ONLY
-                || !::tool_registry::cli::local_daemon_reachable()
+                || !::tool_registry::cli::DaemonEndpoint::for_ctx(&ctx).reachable()
             {
                 <AuthLogin as OrcaTool>::run(args, &ctx).await?
             } else {
@@ -667,24 +666,23 @@ fn prompt_login_credentials() -> anyhow::Result<(String, String)> {
     Ok((username, password))
 }
 
-async fn browser_login_flow() -> anyhow::Result<()> {
-    use tool_registry::cli::local_daemon_url;
-
-    if !tool_registry::cli::local_daemon_reachable() {
+async fn browser_login_flow(daemon: &tool_registry::cli::DaemonEndpoint) -> anyhow::Result<()> {
+    if !daemon.reachable() {
         anyhow::bail!(
             "local daemon not reachable at {} — start it with `orca daemon start`",
-            local_daemon_url()
+            daemon.url()
         );
     }
 
-    let session_path = files::ops::orca_home()
+    let session_path = daemon
+        .state_dir()
         .map(|d| d.join("session"))
         .ok_or_else(|| anyhow::anyhow!("no ORCA_HOME/HOME — cannot persist session"))?;
     let prior = std::fs::read_to_string(&session_path)
         .ok()
         .map(|s| s.trim().to_owned());
 
-    let url = format!("{}/signin", local_daemon_url());
+    let url = format!("{}/signin", daemon.url());
     say(&format!("Opening {url} in your browser …"))?;
     let opener = if cfg!(target_os = "macos") {
         "open"
@@ -738,8 +736,8 @@ pub struct LogoutOutput {
     data_mutation = false,
     description = "[MUTATES STATE] Revoke the on-disk CLI session and remove `$ORCA_HOME/session`. Idempotent — `revoked=false` means there was no active session to clear."
 )]
-fn auth_logout(_args: LogoutArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LogoutOutput> {
-    let session_path = files::ops::orca_home().map(|d| d.join("session"));
+fn auth_logout(_args: LogoutArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogoutOutput> {
+    let session_path = Some(ctx.config.app_dir.join("session"));
     let mut revoked = false;
     if let Some(ref path) = session_path
         && let Ok(sid) = std::fs::read_to_string(path)

@@ -177,6 +177,7 @@ mime_guess = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["process", "pipe"] }
 
 [target.'cfg(unix)'.dev-dependencies]
+command-fds = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]

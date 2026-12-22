@@ -1112,8 +1112,7 @@ mod tests {
         /// death watch on fd 6. The parent's write ends drop with the command,
         /// so a child that exits without writing yields EOF.
         fn command(&self, script: &str) -> Command {
-            use std::os::fd::AsRawFd;
-            use std::os::unix::process::CommandExt;
+            use command_fds::CommandFdExt;
             let writers = std::mem::take(&mut *self.writers.lock().unwrap());
             assert!(
                 (1..=3).contains(&writers.len()),
@@ -1123,24 +1122,17 @@ mod tests {
                 .arg("-c")
                 .arg(script)
                 .env("LEADER", self.path.join("leader"));
-            // Sources move above every target first so no dup2 clobbers one.
-            unsafe {
-                cmd.inner.as_std_mut().pre_exec(move || {
-                    let mut high = [0; 3];
-                    for (slot, (fd, _)) in high.iter_mut().zip(&writers) {
-                        *slot = libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10);
-                        if *slot < 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                    }
-                    for (from, (_, to)) in high.iter().zip(&writers) {
-                        if libc::dup2(*from, *to) < 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                    }
-                    Ok(())
-                });
-            }
+            let mappings = writers
+                .into_iter()
+                .map(|(parent_fd, child_fd)| command_fds::FdMapping {
+                    parent_fd,
+                    child_fd,
+                })
+                .collect();
+            cmd.inner
+                .as_std_mut()
+                .fd_mappings(mappings)
+                .expect("holder fd targets are distinct");
             cmd
         }
 

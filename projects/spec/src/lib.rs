@@ -215,8 +215,8 @@ mod mcp_sync {
     verb = "list",
     description = "List every registered OpenAPI / GraphQL spec — filesystem-resident, DB-backed, and plugin-declared — with per-source metadata."
 )]
-async fn list_specs(args: ListSpecsArgs, _ctx: &contract::ToolCtx) -> Result<ListSpecsOutput> {
-    let mut specs = registry::list_specs().await?;
+async fn list_specs(args: ListSpecsArgs, ctx: &contract::ToolCtx) -> Result<ListSpecsOutput> {
+    let mut specs = registry::list_specs_in(&SpecsDir::for_ctx(ctx).0).await?;
     specs.sort_by(|a, b| a.repo.cmp(&b.repo));
     let params = contract::paging::PageParams {
         limit: args.limit,
@@ -256,6 +256,17 @@ async fn spec_delete(
     })
 }
 
+#[derive(Debug, Clone)]
+pub struct SpecsDir(pub std::path::PathBuf);
+
+impl SpecsDir {
+    #[must_use]
+    pub fn for_ctx(ctx: &contract::ToolCtx) -> Self {
+        ctx.service::<Self>()
+            .unwrap_or_else(|_| Self(registry::specs_dir()))
+    }
+}
+
 fn validate_repo(repo: &str) -> bool {
     !repo.is_empty()
         && repo
@@ -265,11 +276,11 @@ fn validate_repo(repo: &str) -> bool {
 
 /// Parse a local `<repo>.graphql` SDL into a structured
 /// types/queries/mutations view. Backs `spec.detail{format=graphql}`.
-pub fn graphql_detail(repo: &str) -> Result<GraphQlInfoData> {
+pub fn graphql_detail(specs_dir: &SpecsDir, repo: &str) -> Result<GraphQlInfoData> {
     if !validate_repo(repo) {
         return Err(anyhow!("invalid repo name"));
     }
-    let path = db::openapi_specs_registry::specs_dir().join(format!("{repo}.graphql"));
+    let path = specs_dir.0.join(format!("{repo}.graphql"));
     let sdl = std::fs::read_to_string(&path)
         .with_context(|| format!("no GraphQL schema for '{repo}'"))?;
     let info = graphql::introspection::parse_graphql_sdl(repo, &sdl)?;
@@ -849,38 +860,55 @@ mod tests {
 
     #[test]
     fn graphql_detail_rejects_invalid_repo() {
-        let err = graphql_detail("../etc/passwd")
+        let err = graphql_detail(&SpecsDir(std::env::temp_dir()), "../etc/passwd")
             .expect_err("invalid repo must error")
             .to_string();
         assert!(err.contains("invalid repo name"), "{err}");
     }
 
-    // ── graphql_detail filesystem paths (nextest runs each test in its own
-    //    process, so mutating ORCA_SPECS_DIR here is isolated) ──────────────
-
-    static SPECS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn set_temp_specs_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "orca-spec-test-{tag}-{}-{:?}",
+    fn temp_path(kind: &str, tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "orca-spec-{kind}-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+            utils::id::new()
+        ))
+    }
+
+    fn temp_specs_dir(tag: &str) -> std::path::PathBuf {
+        let dir = temp_path("test", tag);
         std::fs::create_dir_all(&dir).expect("mkdir temp specs dir");
-        utils::env::testing::set("ORCA_SPECS_DIR", &dir);
         dir
+    }
+
+    fn temp_db(tag: &str) -> std::path::PathBuf {
+        temp_path("db", tag).with_extension("db")
+    }
+
+    struct ThreadDb;
+
+    impl ThreadDb {
+        fn at(path: &std::path::Path) -> Self {
+            db::set_thread_db_path(path.to_str());
+            Self
+        }
+    }
+
+    impl Drop for ThreadDb {
+        fn drop(&mut self) {
+            db::set_thread_db_path(None);
+        }
+    }
+
+    fn ctx_with_specs(dir: &std::path::Path) -> contract::ToolCtx {
+        let mut ctx = test_ctx();
+        ctx.register_service(SpecsDir(dir.to_path_buf()));
+        ctx
     }
 
     #[test]
     fn graphql_detail_missing_file_errors_with_repo_name() {
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_temp_specs_dir("missing");
-        let err = graphql_detail("nope")
+        let dir = temp_specs_dir("missing");
+        let err = graphql_detail(&SpecsDir(dir), "nope")
             .expect_err("missing schema must error")
             .to_string();
         assert!(err.contains("no GraphQL schema for 'nope'"), "{err}");
@@ -888,10 +916,7 @@ mod tests {
 
     #[test]
     fn graphql_detail_parses_sdl_from_disk() {
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let dir = set_temp_specs_dir("parse");
+        let dir = temp_specs_dir("parse");
         let sdl = "\
 type Query { shop(id: ID!): Shop }
 type Mutation { setName(name: String!): Shop }
@@ -901,7 +926,7 @@ enum Color { RED GREEN }
 ";
         std::fs::write(dir.join("myrepo.graphql"), sdl).expect("write sdl");
 
-        let info = graphql_detail("myrepo").expect("parse ok");
+        let info = graphql_detail(&SpecsDir(dir), "myrepo").expect("parse ok");
         assert_eq!(info.repo, "myrepo");
         assert_eq!(info.queries.len(), 1);
         assert_eq!(info.queries[0].name, "shop");
@@ -917,34 +942,13 @@ enum Color { RED GREEN }
         assert!(info.enums.iter().any(|e| e.name == "Color"));
     }
 
-    // ── Tool wrappers backed by a temp specs dir + temp DB ─────────────────
-    // Point ORCA_DB_PATH at a fresh unencrypted sqlite file (open_default runs
-    // migrations on first open) and ORCA_SPECS_DIR at an empty temp dir. Both
-    // env vars are process-global; the SPECS_ENV_LOCK serializes the threaded
-    // `cargo test` harness (nextest already isolates per-process).
-
-    fn set_temp_db(tag: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "orca-spec-db-{tag}-{}-{:?}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        utils::env::testing::set("ORCA_DB_PATH", &path);
-        path
-    }
-
     #[test]
     fn list_specs_tool_returns_empty_for_empty_dir() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_temp_specs_dir("list-empty");
-        set_temp_db("list-empty");
-        let out = block_on(ListSpecs::run(ListSpecsArgs::default(), &test_ctx()))
+        let dir = temp_specs_dir("list-empty");
+        let _db = ThreadDb::at(&temp_db("list-empty"));
+        let ctx = ctx_with_specs(&dir);
+        let out = block_on(ListSpecs::run(ListSpecsArgs::default(), &ctx))
             .expect("list should succeed on empty dir");
         assert!(out.specs.is_empty(), "{:?}", out.specs.len());
         assert!(out.next_cursor.is_none());
@@ -955,16 +959,14 @@ enum Color { RED GREEN }
     #[test]
     fn list_specs_tool_surfaces_ondisk_graphql_repo_sorted() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let dir = set_temp_specs_dir("list-graphql");
-        set_temp_db("list-graphql");
+        let dir = temp_specs_dir("list-graphql");
+        let _db = ThreadDb::at(&temp_db("list-graphql"));
+        let ctx = ctx_with_specs(&dir);
         // Two on-disk specs; list_specs sorts by repo so `alpha` precedes `zeta`.
         std::fs::write(dir.join("zeta.graphql"), "type Query { a: String }").unwrap();
         std::fs::write(dir.join("alpha.graphql"), "type Query { b: String }").unwrap();
-        let out = block_on(ListSpecs::run(ListSpecsArgs::default(), &test_ctx()))
-            .expect("list should succeed");
+        let out =
+            block_on(ListSpecs::run(ListSpecsArgs::default(), &ctx)).expect("list should succeed");
         let repos: Vec<&str> = out.specs.iter().map(|s| s.repo.as_str()).collect();
         assert_eq!(repos, vec!["alpha", "zeta"], "{repos:?}");
         assert!(out.specs.iter().all(|s| s.has_graphql));
@@ -974,11 +976,9 @@ enum Color { RED GREEN }
     #[test]
     fn list_specs_tool_paginates_with_limit_and_cursor() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let dir = set_temp_specs_dir("list-page");
-        set_temp_db("list-page");
+        let dir = temp_specs_dir("list-page");
+        let _db = ThreadDb::at(&temp_db("list-page"));
+        let ctx = ctx_with_specs(&dir);
         for repo in ["a", "b", "c"] {
             std::fs::write(dir.join(format!("{repo}.graphql")), "type Query { x: Int }").unwrap();
         }
@@ -987,7 +987,7 @@ enum Color { RED GREEN }
                 limit: Some(2),
                 cursor: None,
             },
-            &test_ctx(),
+            &ctx,
         ))
         .expect("first page");
         assert_eq!(first.specs.len(), 2);
@@ -998,7 +998,7 @@ enum Color { RED GREEN }
                 limit: Some(2),
                 cursor: Some(cursor),
             },
-            &test_ctx(),
+            &ctx,
         ))
         .expect("second page");
         assert_eq!(second.specs.len(), 1);
@@ -1008,18 +1008,16 @@ enum Color { RED GREEN }
     #[test]
     fn spec_delete_tool_reports_false_for_unknown_and_true_after_insert() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_temp_specs_dir("delete");
-        set_temp_db("delete");
+        let dir = temp_specs_dir("delete");
+        let _db = ThreadDb::at(&temp_db("delete"));
+        let ctx = ctx_with_specs(&dir);
 
         // Deleting a spec that was never registered removes nothing.
         let out = block_on(SpecDelete::run(
             UnregisterSpecArgs {
                 name: "ghost".into(),
             },
-            &test_ctx(),
+            &ctx,
         ))
         .expect("delete of unknown should succeed");
         assert!(!out.removed);
@@ -1044,7 +1042,7 @@ enum Color { RED GREEN }
             UnregisterSpecArgs {
                 name: "petstore".into(),
             },
-            &test_ctx(),
+            &ctx,
         ))
         .expect("delete of existing should succeed");
         assert!(out.removed);
@@ -1053,16 +1051,14 @@ enum Color { RED GREEN }
     #[test]
     fn spec_delete_tool_rejects_invalid_name() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_temp_specs_dir("delete-invalid");
-        set_temp_db("delete-invalid");
+        let dir = temp_specs_dir("delete-invalid");
+        let _db = ThreadDb::at(&temp_db("delete-invalid"));
+        let ctx = ctx_with_specs(&dir);
         let err = block_on(SpecDelete::run(
             UnregisterSpecArgs {
                 name: "../oops".into(),
             },
-            &test_ctx(),
+            &ctx,
         ))
         .expect_err("invalid name must error")
         .to_string();
@@ -1107,33 +1103,21 @@ enum Color { RED GREEN }
 
     #[test]
     fn spec_update_refresh_rejects_invalid_name() {
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_temp_specs_dir("refresh-invalid");
-        set_temp_db("refresh-invalid");
+        let _db = ThreadDb::at(&temp_db("refresh-invalid"));
         let err = run_update_refresh_err("../oops");
         assert!(err.contains("invalid spec name"), "{err}");
     }
 
     #[test]
     fn spec_update_refresh_unknown_name_errors() {
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_temp_specs_dir("refresh-unknown");
-        set_temp_db("refresh-unknown");
+        let _db = ThreadDb::at(&temp_db("refresh-unknown"));
         let err = run_update_refresh_err("ghost");
         assert!(err.contains("no spec named"), "{err}");
     }
 
     #[test]
     fn spec_update_refresh_spec_without_url_errors() {
-        let _guard = SPECS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_temp_specs_dir("refresh-nourl");
-        set_temp_db("refresh-nourl");
+        let _db = ThreadDb::at(&temp_db("refresh-nourl"));
         // A spec with no stored URL cannot be refreshed.
         let conn = db::open_default().expect("open temp db");
         db::openapi_specs::upsert(

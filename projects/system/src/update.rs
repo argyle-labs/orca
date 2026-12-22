@@ -21,6 +21,10 @@ use crate::update_state::{Channel, is_newer_full};
 
 #[must_use]
 pub fn resolve_github_token() -> String {
+    resolve_github_token_from(utils::env::var("GITHUB_TOKEN"))
+}
+
+fn resolve_github_token_from(env_token: Option<String>) -> String {
     let from_db = db::pool::Db::process().read(|conn| {
         if secrets::get(conn, "orca.github_token")?.is_some()
             && let Some(v) = secrets::read_inline_value(conn, "orca.github_token")?
@@ -33,7 +37,7 @@ pub fn resolve_github_token() -> String {
     if let Ok(Some(v)) = from_db {
         return v;
     }
-    utils::env::var("GITHUB_TOKEN").unwrap_or_default()
+    env_token.unwrap_or_default()
 }
 
 pub const RELEASE_SOURCE_API_KEY: &str = "release_source_api";
@@ -324,20 +328,17 @@ struct ReleaseMeta {
 /// the list) collapses to a single GitHub round-trip instead of one per call.
 const VERSIONS_CACHE_TTL_SECS: u64 = 300;
 
-fn versions_cache_path(channel: Channel) -> Option<PathBuf> {
-    Some(
-        files::ops::orca_home()?
-            .join("cache")
-            .join("versions")
-            .join(format!("{}.json", channel.as_marker())),
-    )
+fn versions_cache_path(home: &std::path::Path, channel: Channel) -> PathBuf {
+    home.join("cache")
+        .join("versions")
+        .join(format!("{}.json", channel.as_marker()))
 }
 
 /// Return the cached version list for `channel` when it exists and is within
 /// TTL. Best-effort — any read/parse/stat error yields `None` (cache miss),
 /// never an error, so a corrupt cache just triggers a fresh fetch.
-fn read_cached_versions(channel: Channel) -> Option<Vec<VersionEntry>> {
-    let path = versions_cache_path(channel)?;
+fn read_cached_versions(home: &std::path::Path, channel: Channel) -> Option<Vec<VersionEntry>> {
+    let path = versions_cache_path(home, channel);
     let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
     if !within_ttl(
         modified,
@@ -362,10 +363,8 @@ fn within_ttl(modified: std::time::SystemTime, now: std::time::SystemTime, ttl_s
 
 /// Persist the version list for `channel`. Best-effort — write failures are
 /// swallowed (the caller still returns the freshly fetched list).
-fn write_cached_versions(channel: Channel, entries: &[VersionEntry]) {
-    let Some(path) = versions_cache_path(channel) else {
-        return;
-    };
+fn write_cached_versions(home: &std::path::Path, channel: Channel, entries: &[VersionEntry]) {
+    let path = versions_cache_path(home, channel);
     if let Some(parent) = path.parent()
         && std::fs::create_dir_all(parent).is_err()
     {
@@ -379,7 +378,10 @@ fn write_cached_versions(channel: Channel, entries: &[VersionEntry]) {
 }
 
 pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionEntry>> {
-    if let Some(cached) = read_cached_versions(channel) {
+    let home = files::ops::orca_home();
+    if let Some(home) = &home
+        && let Some(cached) = read_cached_versions(home, channel)
+    {
         return Ok(cached);
     }
 
@@ -413,7 +415,9 @@ pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionE
             std::cmp::Ordering::Equal
         }
     });
-    write_cached_versions(channel, &entries);
+    if let Some(home) = &home {
+        write_cached_versions(home, channel, &entries);
+    }
     Ok(entries)
 }
 
@@ -701,9 +705,12 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
 }
 
 pub fn write_pending_restart_marker(target: &str) {
-    let Some(home) = files::ops::orca_home() else {
-        return;
-    };
+    if let Some(home) = files::ops::orca_home() {
+        write_pending_restart_marker_in(&home, target);
+    }
+}
+
+fn write_pending_restart_marker_in(home: &std::path::Path, target: &str) {
     let path = home.join("pending_restart");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -716,12 +723,19 @@ pub fn write_pending_restart_marker(target: &str) {
 
 #[must_use]
 pub fn is_dev() -> bool {
-    utils::env_flag::is_set("ORCA_DEV")
-        || utils::build_info::version().contains("-dev")
-        || utils::state::read()
-            .ok()
-            .flatten()
-            .is_some_and(|s| s.mode == utils::state::DaemonMode::Dev)
+    is_dev_from(utils::env::var_os, utils::build_info::version(), || {
+        utils::state::read().ok().flatten().map(|s| s.mode)
+    })
+}
+
+fn is_dev_from(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    version: &str,
+    daemon_mode: impl FnOnce() -> Option<utils::state::DaemonMode>,
+) -> bool {
+    utils::env_flag::is_truthy(var("ORCA_DEV").as_deref())
+        || version.contains("-dev")
+        || daemon_mode() == Some(utils::state::DaemonMode::Dev)
 }
 
 #[cfg(target_os = "linux")]
@@ -772,26 +786,10 @@ pub fn schedule_self_restart() -> &'static str {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
 
-    // macOS: detach the helper into its OWN session before it execs. The helper
-    // first sends the daemon a graceful `launchctl kill TERM`, so it must not be
-    // part of the daemon's launchd job — otherwise it would take the TERM (and
-    // exit) mid-restart, losing the race before it can `kickstart` the respawn
-    // (the failure mode that once left rc.37 on disk while the daemon kept
-    // serving rc.36). `setsid(2)` makes the helper a new session leader that
-    // launchd does not signal as part of the old job, so the relaunch completes.
-    // Linux/Unraid self-SIGTERM already works (the fleet restarts cleanly) and
-    // is left untouched to avoid regressing a just-rolled path.
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::process::CommandExt;
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        command.process_group(0);
     }
 
     let spawned = command.spawn().is_ok();
@@ -889,7 +887,10 @@ fn restart_command(my_pid: u32) -> (&'static str, String) {
 /// stale compile-time constant).
 #[must_use]
 pub fn read_pending_restart() -> Option<(String, u64)> {
-    let home = files::ops::orca_home()?;
+    read_pending_restart_in(&files::ops::orca_home()?)
+}
+
+fn read_pending_restart_in(home: &std::path::Path) -> Option<(String, u64)> {
     let raw = std::fs::read_to_string(home.join("pending_restart")).ok()?;
     let mut lines = raw.lines();
     let target = lines.next()?.trim().to_owned();
@@ -905,8 +906,12 @@ pub fn read_pending_restart() -> Option<(String, u64)> {
 /// once the running version matches the target — i.e., the restart took.
 pub fn clear_pending_restart() {
     if let Some(home) = files::ops::orca_home() {
-        remove_quietly(&home.join("pending_restart"));
+        clear_pending_restart_in(&home);
     }
+}
+
+fn clear_pending_restart_in(home: &std::path::Path) {
+    remove_quietly(&home.join("pending_restart"));
 }
 
 /// Resolve a release tag + target triple to a verified binary blob.
@@ -1176,15 +1181,20 @@ pub fn require_sha256_nonempty(sha256: &str) -> Result<()> {
 
 const CHECK_CACHE_TTL_SECS: u64 = 14 * 24 * 3600;
 
-fn check_cache_dir() -> Option<PathBuf> {
-    Some(files::ops::orca_home()?.join("cache").join("sha256"))
+fn check_cache_dir(home: &std::path::Path) -> PathBuf {
+    home.join("cache").join("sha256")
 }
 
 /// Drop any cached sha256 files older than `CHECK_CACHE_TTL_SECS`. Best-effort
 /// — read/stat failures are skipped, never propagated.
 pub fn prune_check_cache() {
-    let Some(dir) = check_cache_dir() else { return };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    if let Some(home) = files::ops::orca_home() {
+        prune_check_cache_in(&home);
+    }
+}
+
+fn prune_check_cache_in(home: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(check_cache_dir(home)) else {
         return;
     };
     let now = std::time::SystemTime::now();
@@ -1207,15 +1217,20 @@ pub fn prune_check_cache() {
 }
 
 /// Path where a given version's sha256 is cached.
-fn cached_sha256_path(version: &str) -> Option<PathBuf> {
-    Some(check_cache_dir()?.join(format!("{version}.sha256")))
+fn cached_sha256_path(home: &std::path::Path, version: &str) -> PathBuf {
+    check_cache_dir(home).join(format!("{version}.sha256"))
 }
 
 /// Write a checksum blob to the cache. Touches mtime so TTL is from "last
 /// observed" rather than "first written" — a long-lived RC that keeps
 /// re-validating stays warm.
 pub fn write_cached_sha256(version: &str, body: &[u8]) -> Result<PathBuf> {
-    let path = cached_sha256_path(version).context("no ORCA_HOME or HOME set")?;
+    let home = files::ops::orca_home().context("no ORCA_HOME or HOME set")?;
+    write_cached_sha256_in(&home, version, body)
+}
+
+fn write_cached_sha256_in(home: &std::path::Path, version: &str, body: &[u8]) -> Result<PathBuf> {
+    let path = cached_sha256_path(home, version);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create_dir_all {}", parent.display()))?;
@@ -1651,49 +1666,39 @@ mod tests {
     // ── pending-restart marker round-trip ─────────────────────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
     fn pending_restart_marker_round_trips() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let home = tmp.path();
 
-        assert!(read_pending_restart().is_none());
-        write_pending_restart_marker("0.0.42");
-        let (target, age) = read_pending_restart().expect("marker present");
+        assert!(read_pending_restart_in(home).is_none());
+        write_pending_restart_marker_in(home, "0.0.42");
+        let (target, age) = read_pending_restart_in(home).expect("marker present");
         assert_eq!(target, "0.0.42");
         assert!(age < 60, "age should be near-zero, got {age}");
 
-        clear_pending_restart();
-        assert!(read_pending_restart().is_none());
-
-        utils::env::testing::unset("ORCA_HOME");
+        clear_pending_restart_in(home);
+        assert!(read_pending_restart_in(home).is_none());
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn read_pending_restart_none_on_malformed_marker() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let home = tmp.path();
 
         // Single line — missing timestamp line → parse fails → None.
         std::fs::write(tmp.path().join("pending_restart"), "0.0.42\n").expect("write");
-        assert!(read_pending_restart().is_none());
-
-        utils::env::testing::unset("ORCA_HOME");
+        assert!(read_pending_restart_in(home).is_none());
     }
 
     // ── versions cache ────────────────────────────────────────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
     fn versions_cache_round_trips_within_ttl() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let home = tmp.path();
 
         // Cold: nothing cached yet.
-        assert!(read_cached_versions(Channel::Beta).is_none());
+        assert!(read_cached_versions(home, Channel::Beta).is_none());
 
         let entries = vec![
             VersionEntry {
@@ -1706,17 +1711,15 @@ mod tests {
                 ..Default::default()
             },
         ];
-        write_cached_versions(Channel::Beta, &entries);
+        write_cached_versions(home, Channel::Beta, &entries);
 
-        let back = read_cached_versions(Channel::Beta).expect("cache hit within TTL");
+        let back = read_cached_versions(home, Channel::Beta).expect("cache hit within TTL");
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].tag, "v0.0.5-rc.1");
         assert!(back[0].prerelease);
 
         // Per-channel isolation: the stable cache is a separate file, untouched.
-        assert!(read_cached_versions(Channel::Stable).is_none());
-
-        utils::env::testing::unset("ORCA_HOME");
+        assert!(read_cached_versions(home, Channel::Stable).is_none());
     }
 
     #[test]
@@ -1752,18 +1755,14 @@ mod tests {
     // ── cached sha256 write + path ────────────────────────────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
     fn write_cached_sha256_creates_file_at_expected_path() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let home = tmp.path();
 
-        let path = write_cached_sha256("0.0.7", b"deadbeef  orca\n").expect("write");
+        let path = write_cached_sha256_in(home, "0.0.7", b"deadbeef  orca\n").expect("write");
         let expected = tmp.path().join("cache").join("sha256").join("0.0.7.sha256");
         assert_eq!(path, expected);
         assert_eq!(std::fs::read(&path).unwrap(), b"deadbeef  orca\n");
-
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── verify_on_disk size guard (no exec needed) ────────────────────────────
@@ -1912,21 +1911,16 @@ mod tests {
     // ── read_pending_restart edge cases ───────────────────────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
     fn read_pending_restart_none_when_marker_absent() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
-        assert!(read_pending_restart().is_none());
-        utils::env::testing::unset("ORCA_HOME");
+        let home = tmp.path();
+        assert!(read_pending_restart_in(home).is_none());
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn read_pending_restart_computes_age_from_past_timestamp() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let home = tmp.path();
         let ten_min_ago = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1937,47 +1931,38 @@ mod tests {
             format!("0.0.50\n{ten_min_ago}\n"),
         )
         .unwrap();
-        let (target, age) = read_pending_restart().expect("marker");
+        let (target, age) = read_pending_restart_in(home).expect("marker");
         assert_eq!(target, "0.0.50");
         assert!((590..=610).contains(&age), "age ~600s, got {age}");
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn read_pending_restart_none_on_non_numeric_timestamp() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let home = tmp.path();
         std::fs::write(tmp.path().join("pending_restart"), "0.0.50\nnotanumber\n").unwrap();
-        assert!(read_pending_restart().is_none());
-        utils::env::testing::unset("ORCA_HOME");
+        assert!(read_pending_restart_in(home).is_none());
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn write_pending_restart_marker_body_shape() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
-        write_pending_restart_marker("9.9.9");
+        let home = tmp.path();
+        write_pending_restart_marker_in(home, "9.9.9");
         let body = std::fs::read_to_string(tmp.path().join("pending_restart")).unwrap();
         let mut lines = body.lines();
         assert_eq!(lines.next(), Some("9.9.9"));
         // Second line parses as a plausible unix timestamp.
         assert!(lines.next().unwrap().parse::<u64>().unwrap() > 1_600_000_000);
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── prune_check_cache: keeps fresh, drops stale ───────────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
     fn prune_check_cache_keeps_fresh_and_drops_stale() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
-        let dir = check_cache_dir().expect("cache dir");
+        let home = tmp.path();
+        let dir = check_cache_dir(home);
         std::fs::create_dir_all(&dir).unwrap();
 
         let fresh = dir.join("fresh.sha256");
@@ -1994,38 +1979,31 @@ mod tests {
             .set_modified(old)
             .unwrap();
 
-        prune_check_cache();
+        prune_check_cache_in(home);
 
         assert!(fresh.exists(), "fresh entry kept");
         assert!(!stale.exists(), "stale entry pruned");
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn prune_check_cache_no_dir_is_noop() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let home = tmp.path();
         // Cache dir never created — prune must not panic.
-        prune_check_cache();
-        utils::env::testing::unset("ORCA_HOME");
+        prune_check_cache_in(home);
     }
 
     // ── cached_sha256_path naming ─────────────────────────────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
     fn cached_sha256_path_uses_version_filename() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
-        let p = cached_sha256_path("0.1.2").expect("path");
+        let home = tmp.path();
+        let p = cached_sha256_path(home, "0.1.2");
         assert_eq!(
             p,
             tmp.path().join("cache").join("sha256").join("0.1.2.sha256")
         );
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     /// A cached sha256 whose mtime is in the future by more than the TTL
@@ -2034,13 +2012,11 @@ mod tests {
     /// `continue`. The future-mtime fix treats the skew as the file's age,
     /// so an entry beyond the TTL is pruned regardless of clock direction.
     #[test]
-    #[serial_test::serial(env)]
     fn prune_check_cache_removes_future_mtime_past_ttl() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let home = tmp.path();
 
-        let dir = check_cache_dir().expect("cache dir resolves");
+        let dir = check_cache_dir(home);
         std::fs::create_dir_all(&dir).expect("mkdir cache dir");
         let target = dir.join("0.0.99.sha256");
         std::fs::write(&target, b"deadbeef").expect("write cache file");
@@ -2056,14 +2032,12 @@ mod tests {
             .expect("set future mtime");
         assert!(target.exists(), "precondition: file present before prune");
 
-        prune_check_cache();
+        prune_check_cache_in(home);
 
         assert!(
             !target.exists(),
             "future-mtime entry past TTL should be pruned"
         );
-
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── verify_on_disk: full success + exec-branch failures ───────────────────
@@ -2212,30 +2186,31 @@ mod tests {
     // ── is_dev: env-flag branch ───────────────────────────────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
-    fn is_dev_true_when_orca_dev_env_set() {
-        let _env = crate::test_env::snapshot();
-        utils::env::testing::set("ORCA_DEV", "1");
-        assert!(is_dev(), "ORCA_DEV=1 must force dev state");
-        utils::env::testing::set("ORCA_DEV", "true");
-        assert!(is_dev(), "ORCA_DEV=true must force dev state");
-        utils::env::testing::unset("ORCA_DEV");
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn is_dev_env_flag_ignores_disabled_values() {
-        let _env = crate::test_env::snapshot();
-        // "0" / "false" / empty do NOT set the env flag; the result then falls
-        // through to the compiled-version / daemon-mode signals, which we don't
-        // assert on here — we only assert the env branch itself is disabled by
-        // confirming these values are not what forces `true` (the dev-build
-        // suffix of a test binary may still make is_dev() true, so only check
-        // that the parse treats them as "off" via a direct re-derivation).
-        for v in ["0", "false", "FALSE", ""] {
-            let on = utils::env_flag::is_truthy(Some(std::ffi::OsStr::new(v)));
-            assert!(!on, "value {v:?} must be treated as disabled");
+    fn is_dev_reads_the_orca_dev_flag() {
+        let with = |key: &'static str, value: &'static str| {
+            move |name: &str| (name == key).then(|| value.into())
+        };
+        let release = "1.2.3";
+        assert!(is_dev_from(with("ORCA_DEV", "1"), release, || None));
+        assert!(is_dev_from(with("ORCA_DEV", "true"), release, || None));
+        for off in ["0", "false", "FALSE", ""] {
+            assert!(
+                !is_dev_from(with("ORCA_DEV", off), release, || None),
+                "ORCA_DEV={off:?} must not force dev"
+            );
         }
+        assert!(!is_dev_from(with("ORCA_DEVX", "1"), release, || None));
+        assert!(is_dev_from(|_| None, "1.2.3-dev+local", || None));
+        assert!(is_dev_from(
+            |_| None,
+            release,
+            || { Some(utils::state::DaemonMode::Dev) }
+        ));
+        assert!(!is_dev_from(
+            |_| None,
+            release,
+            || { Some(utils::state::DaemonMode::Daemon) }
+        ));
     }
 
     // ── current_binary_path ───────────────────────────────────────────────────
@@ -2371,26 +2346,21 @@ mod tests {
     // ── write_cached_sha256 overwrites an existing entry ──────────────────────
 
     #[test]
-    #[serial_test::serial(env)]
     fn write_cached_sha256_overwrites_existing_entry() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
-        let p1 = write_cached_sha256("0.2.0", b"aaaa  orca\n").expect("first write");
-        let p2 = write_cached_sha256("0.2.0", b"bbbb  orca\n").expect("second write");
+        let home = tmp.path();
+        let p1 = write_cached_sha256_in(home, "0.2.0", b"aaaa  orca\n").expect("first write");
+        let p2 = write_cached_sha256_in(home, "0.2.0", b"bbbb  orca\n").expect("second write");
         assert_eq!(p1, p2, "same version → same path");
         assert_eq!(std::fs::read(&p2).unwrap(), b"bbbb  orca\n");
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── read_pending_restart ignores trailing lines beyond the two it needs ───
 
     #[test]
-    #[serial_test::serial(env)]
     fn read_pending_restart_ignores_extra_trailing_lines() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        utils::env::testing::set("ORCA_HOME", tmp.path());
+        let home = tmp.path();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -2400,9 +2370,8 @@ mod tests {
             format!("0.0.77\n{now}\nextra junk\nmore\n"),
         )
         .unwrap();
-        let (target, _age) = read_pending_restart().expect("marker parses");
+        let (target, _age) = read_pending_restart_in(home).expect("marker parses");
         assert_eq!(target, "0.0.77");
-        utils::env::testing::unset("ORCA_HOME");
     }
 
     // ── UpdateInfo is a plain data carrier ────────────────────────────────────
@@ -2430,13 +2399,9 @@ mod tests {
     // against a real (unencrypted) db with no ambient secret.
 
     #[test]
-    #[serial_test::serial(env)]
     fn resolve_github_token_prefers_db_secret_over_env() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        utils::env::testing::set("ORCA_DB_PATH", &dbp);
-        utils::env::testing::set("GITHUB_TOKEN", "env-token");
         db::with_thread_db_path(&dbp, || {
             {
                 let conn = db::open_default().expect("open temp canonical db");
@@ -2452,65 +2417,48 @@ mod tests {
                     .expect("write inline value");
             }
             assert_eq!(
-                resolve_github_token(),
+                resolve_github_token_from(Some("env-token".to_owned())),
                 "db-token",
                 "db secret must win over $GITHUB_TOKEN"
             );
         });
-        utils::env::testing::unset("ORCA_DB_PATH");
-        utils::env::testing::unset("GITHUB_TOKEN");
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn resolve_github_token_falls_back_to_env_when_no_secret() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        utils::env::testing::set("ORCA_DB_PATH", &dbp);
-        utils::env::testing::set("GITHUB_TOKEN", "env-only-token");
         db::with_thread_db_path(&dbp, || {
             // Materialize an empty schema (no github_token secret row).
             db::open_default().expect("open temp canonical db");
             assert_eq!(
-                resolve_github_token(),
+                resolve_github_token_from(Some("env-only-token".to_owned())),
                 "env-only-token",
                 "with no db secret, fall back to $GITHUB_TOKEN"
             );
         });
-        utils::env::testing::unset("ORCA_DB_PATH");
-        utils::env::testing::unset("GITHUB_TOKEN");
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn resolve_github_token_empty_when_neither_present() {
-        let _env = crate::test_env::snapshot();
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        utils::env::testing::set("ORCA_DB_PATH", &dbp);
-        utils::env::testing::unset("GITHUB_TOKEN");
         db::with_thread_db_path(&dbp, || {
             db::open_default().expect("open temp canonical db");
             assert_eq!(
-                resolve_github_token(),
+                resolve_github_token_from(None),
                 "",
                 "no db secret and no env var → empty string"
             );
         });
-        utils::env::testing::unset("ORCA_DB_PATH");
     }
 
     #[test]
-    #[serial_test::serial(env)]
     fn resolve_github_token_ignores_empty_db_secret_and_uses_env() {
-        let _env = crate::test_env::snapshot();
         // An inline secret row whose value is the empty string must NOT satisfy
         // the `!v.is_empty()` guard — the resolver falls through to the env var.
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
-        utils::env::testing::set("ORCA_DB_PATH", &dbp);
-        utils::env::testing::set("GITHUB_TOKEN", "fallback-token");
         db::with_thread_db_path(&dbp, || {
             {
                 let conn = db::open_default().expect("open temp canonical db");
@@ -2526,13 +2474,11 @@ mod tests {
                     .expect("write empty inline value");
             }
             assert_eq!(
-                resolve_github_token(),
+                resolve_github_token_from(Some("fallback-token".to_owned())),
                 "fallback-token",
                 "an empty db secret must not shadow a real env token"
             );
         });
-        utils::env::testing::unset("ORCA_DB_PATH");
-        utils::env::testing::unset("GITHUB_TOKEN");
     }
 
     // ── is_unraid: reads /etc/os-release, false on ordinary hosts ──────────────
