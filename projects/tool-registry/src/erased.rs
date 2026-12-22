@@ -155,7 +155,7 @@ pub fn invalid_message(err: &anyhow::Error) -> Option<&str> {
 }
 
 pub trait ErasedTool: Send + Sync {
-    fn id(&self) -> Option<&'static str>;
+    fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn remote_ok(&self) -> bool;
@@ -237,7 +237,7 @@ fn dry_run_ctx_for<T: OrcaTool>(ctx: &ToolCtx) -> Result<ToolCtx> {
 }
 
 impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
-    fn id(&self) -> Option<&'static str> {
+    fn id(&self) -> &'static str {
         T::ID
     }
 
@@ -511,8 +511,8 @@ pub fn manifest_json(tools: &[Box<dyn ErasedTool>]) -> String {
     let defs: Vec<Value> = tools
         .iter()
         .map(|t| {
-            with_id(
-                serde_json::json!({
+            serde_json::json!({
+                    "id": t.id(),
                     "name": t.name(),
                     "description": t.description(),
                     "input_schema": t.input_schema(),
@@ -522,9 +522,7 @@ pub fn manifest_json(tools: &[Box<dyn ErasedTool>]) -> String {
                     "flags": tool_flags(t.as_ref()),
                     "reaches": t.reaches(),
                     "tool_calls": t.tool_calls(),
-                }),
-                t.id(),
-            )
+            })
         })
         .collect();
     serde_json::to_string(&defs).unwrap_or_else(|_| "[]".to_owned())
@@ -696,6 +694,7 @@ mod tests {
     struct DoubleTool;
 
     impl OrcaToolDef for DoubleTool {
+        const ID: &'static str = "516455e2-7cde-724c-91d2-89feb5c03d39";
         const NAME: &'static str = "double";
         const DESCRIPTION: &'static str = "doubles n";
         const REMOTE_OK: bool = true;
@@ -728,6 +727,7 @@ mod tests {
     struct ErrTool;
 
     impl OrcaToolDef for ErrTool {
+        const ID: &'static str = "856488a7-e623-7a68-add3-a382c52c8753";
         const NAME: &'static str = "err";
         const DESCRIPTION: &'static str = "always errs";
         type Args = Args;
@@ -744,6 +744,7 @@ mod tests {
     struct BrokenSerializeTool;
 
     impl OrcaToolDef for BrokenSerializeTool {
+        const ID: &'static str = "58c6d990-b731-77a4-b657-79166ae1b031";
         const NAME: &'static str = "broken";
         const DESCRIPTION: &'static str = "always fails to serialize";
         type Args = Args;
@@ -1020,6 +1021,7 @@ mod tests {
     struct GatedTool;
 
     impl OrcaToolDef for GatedTool {
+        const ID: &'static str = "b85e4d99-ffa5-7922-a012-bbe2a8d56753";
         const NAME: &'static str = "test.gated";
         const DESCRIPTION: &'static str = "applies a change";
         const EXECUTE_GATED: bool = true;
@@ -1044,6 +1046,7 @@ mod tests {
     struct AdminGatedTool;
 
     impl OrcaToolDef for AdminGatedTool {
+        const ID: &'static str = "c356af8a-b89b-7276-bb96-ab72a474c35b";
         const NAME: &'static str = "test.admin_gated";
         const DESCRIPTION: &'static str = "applies an admin-only change";
         const EXECUTE_GATED: bool = true;
@@ -1328,6 +1331,7 @@ mod tests {
     struct UngatedStrictTool;
 
     impl OrcaToolDef for UngatedStrictTool {
+        const ID: &'static str = "da046441-93b0-7969-bb52-5934015d79fe";
         const NAME: &'static str = "test.ungated_strict";
         const DESCRIPTION: &'static str = "applies without a dry run";
         type Args = GatedArgs;
@@ -1352,6 +1356,7 @@ mod tests {
     struct AwareTool;
 
     impl OrcaToolDef for AwareTool {
+        const ID: &'static str = "4a13327a-3906-7e69-a307-8f20b62a50ac";
         const NAME: &'static str = "test.aware";
         const DESCRIPTION: &'static str = "plans itself";
         const DRY_RUN_AWARE: bool = true;

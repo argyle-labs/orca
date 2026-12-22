@@ -141,6 +141,7 @@ pub struct ServiceInstanceListOutput {
 }
 
 #[orca_tool(
+    id = "77bf7c5c-0ebd-7421-8bba-590dbcb4b4fc",
     domain = "service.instance",
     verb = "list",
     description = "List registered service instances with their typed endpoints."
@@ -178,6 +179,7 @@ pub struct ServiceInstanceDetailOutput {
 }
 
 #[orca_tool(
+    id = "834dc98f-e71c-75d4-9bde-a9935ea5a325",
     domain = "service.instance",
     verb = "detail",
     description = "Show one service instance with its typed endpoints."
@@ -221,6 +223,7 @@ pub struct ServiceInstanceDeleteOutput {
 }
 
 #[orca_tool(
+    id = "d20aea4e-8460-75ea-9369-efca22303b9f",
     domain = "service.instance",
     verb = "delete",
     description = "Remove a service instance and its typed endpoints."
@@ -306,6 +309,7 @@ fn loopback_upstreams(views: &[ServiceInstanceView]) -> Vec<LoopbackUpstream> {
 }
 
 #[orca_tool(
+    id = "58c58f4f-cc6c-7868-ad90-b62f1b55fc13",
     domain = "service.instance",
     verb = "audit",
     role = "any",

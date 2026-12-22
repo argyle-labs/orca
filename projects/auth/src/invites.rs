@@ -694,6 +694,7 @@ fn device_access_from(
 }
 
 #[orca_tool(
+    id = "9ece3653-1fa7-7024-80b0-0b3b97136d5f",
     domain = "auth.invite",
     verb = "create",
     role = "admin",
@@ -763,6 +764,7 @@ fn auth_invite_create(
 }
 
 #[orca_tool(
+    id = "69b7343b-24e9-7ce8-a1e5-fed51b71d51f",
     domain = "auth.invite",
     verb = "list",
     role = "admin",
@@ -806,6 +808,7 @@ fn auth_invite_list(args: InviteListArgs, ctx: &contract::ToolCtx) -> Result<Inv
 }
 
 #[orca_tool(
+    id = "43ee1df7-1631-717b-9254-fb70dd91a064",
     domain = "auth.invite",
     verb = "delete",
     role = "admin",

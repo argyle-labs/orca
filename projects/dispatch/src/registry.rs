@@ -65,7 +65,7 @@ fn index_ids(ordered: &[Box<dyn ErasedTool>]) -> (HashMap<&'static str, usize>, 
     let mut by_id: HashMap<&'static str, usize> = HashMap::new();
     let mut conflicts = Vec::new();
     for (i, tool) in ordered.iter().enumerate() {
-        let Some(id) = tool.id() else { continue };
+        let id = tool.id();
         match by_id.get(id) {
             Some(&first) => conflicts.push(format!(
                 "tool id {id} is declared by both `{}` and `{}`",
@@ -436,14 +436,12 @@ pub fn mcp_definitions() -> Vec<Value> {
         .ordered
         .iter()
         .map(|t| {
-            with_id(
-                json!({
-                    "name": t.name(),
-                    "description": t.description(),
-                    "inputSchema": advertise_ambient(t.input_schema(), t.remote_ok()),
-                }),
-                t.id(),
-            )
+            json!({
+                "id": t.id(),
+                "name": t.name(),
+                "description": t.description(),
+                "inputSchema": advertise_ambient(t.input_schema(), t.remote_ok()),
+            })
         })
         .collect();
     // Merge dynamically-loaded plugin tools so `tools/list` surfaces
@@ -1344,7 +1342,7 @@ mod tests {
     struct EchoTool;
 
     impl OrcaToolDef for EchoTool {
-        const ID: Option<&'static str> = Some("019a5c1e-0000-7000-8000-000000000001");
+        const ID: &'static str = "019a5c1e-0000-7000-8000-000000000001";
         const NAME: &'static str = "echo.local";
         const DESCRIPTION: &'static str = "Echoes a message.";
         const REQUIRED_ROLE: &'static str = "admin";
@@ -1370,7 +1368,7 @@ mod tests {
     struct AddTool;
 
     impl OrcaToolDef for AddTool {
-        const ID: Option<&'static str> = Some("019a5c1e-0000-7000-8000-000000000002");
+        const ID: &'static str = "019a5c1e-0000-7000-8000-000000000002";
         const NAME: &'static str = "add.local";
         const DESCRIPTION: &'static str = "Adds two numbers.";
         const REMOTE_OK: bool = true;
@@ -2122,7 +2120,7 @@ mod tests {
     struct DupOfEcho;
 
     impl OrcaToolDef for DupOfEcho {
-        const ID: Option<&'static str> = EchoTool::ID;
+        const ID: &'static str = EchoTool::ID;
         const NAME: &'static str = "echo.dup";
         const DESCRIPTION: &'static str = "Shares echo's id.";
         type Args = EchoArgs;
@@ -2148,10 +2146,7 @@ mod tests {
         assert_eq!(conflicts.len(), 1);
         assert!(conflicts[0].contains("echo.local"), "{conflicts:?}");
         assert!(conflicts[0].contains("echo.dup"), "{conflicts:?}");
-        assert!(
-            conflicts[0].contains(EchoTool::ID.unwrap()),
-            "{conflicts:?}"
-        );
+        assert!(conflicts[0].contains(EchoTool::ID), "{conflicts:?}");
     }
 
     #[test]
@@ -2241,7 +2236,7 @@ mod tests {
         ];
         let (by_id, _) = index_ids(&tools);
         assert_eq!(by_id.len(), 2);
-        assert_eq!(tools[by_id[EchoTool::ID.unwrap()]].name(), "echo.local");
+        assert_eq!(tools[by_id[EchoTool::ID]].name(), "echo.local");
     }
 
     #[test]

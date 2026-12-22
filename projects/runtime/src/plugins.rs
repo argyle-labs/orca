@@ -79,6 +79,7 @@ pub struct PluginListOutput {
 }
 
 #[orca_tool(
+    id = "76c6694b-5034-7eaa-a327-b0ca2d295d11",
     domain = "plugin.data",
     verb = "list",
     description = "List plugins with their tier, enabled state, credentials, and data keys."
@@ -127,6 +128,7 @@ pub struct PluginDetailOutput {
 }
 
 #[orca_tool(
+    id = "1e338e88-3221-76df-bd22-423bd7135ca4",
     domain = "plugin.data",
     verb = "detail",
     description = "Show one installed plugin, optionally with the value stored at `data_key`."
@@ -177,6 +179,7 @@ pub struct PluginCreateOutput {
 }
 
 #[orca_tool(
+    id = "4d400fd2-b6e6-75da-a64b-379b8f4b72cd",
     domain = "plugin.data",
     verb = "create",
     description = "[MUTATES STATE] Install a plugin from a manifest. Errors if the resolved id already exists — use `plugin.data.update` to modify an already-installed plugin."
@@ -269,6 +272,7 @@ pub struct PluginUpdateOutput {
 }
 
 #[orca_tool(
+    id = "0da9c1ec-f74e-7d87-b413-752a56eda944",
     domain = "plugin.data",
     verb = "update",
     description = "[MUTATES STATE] Modify an existing plugin: toggle enabled, set/sync credentials, set data. Errors if `id` is not a registered plugin — use `plugin.data.create` to install."
@@ -361,6 +365,7 @@ pub struct PluginDeleteOutput {
 }
 
 #[orca_tool(
+    id = "26865651-6e79-7fc9-89f8-a4018b41783a",
     domain = "plugin.data",
     verb = "delete",
     description = "[MUTATES STATE] Delete the whole plugin, or just a single credential or data entry. Errors if `id` is not registered."

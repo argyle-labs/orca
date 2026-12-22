@@ -44,6 +44,7 @@ pub struct ProfileOutput {
 }
 
 #[orca_tool(
+    id = "ec310f9d-be43-7f5b-b5de-7aeb091bc0b0",
     domain = "system",
     verb = "profile",
     description = "[MUTATES STATE] Toggle heap profiling for a plugin. Takes effect on the plugin's next spawn."

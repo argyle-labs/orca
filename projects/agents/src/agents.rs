@@ -53,6 +53,7 @@ pub struct GetAgentOutput {
 // ── Native tool bodies ──────────────────────────────────────────────────────
 
 #[orca_tool(
+    id = "f8136a00-24c8-7cc0-bda6-a52afd9a35e3",
     domain = "agent",
     verb = "list",
     description = "List all available orca agents with their names and descriptions."
@@ -88,6 +89,7 @@ pub fn list_agents(
 }
 
 #[orca_tool(
+    id = "aa7fa0d2-5cf3-7879-9f5c-703d7ac1a96a",
     domain = "agent",
     verb = "detail",
     description = "Return the full system prompt for a named orca agent."

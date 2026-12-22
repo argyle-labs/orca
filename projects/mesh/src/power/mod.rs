@@ -202,6 +202,7 @@ pub struct PowerWakeOutput {
 }
 
 #[orca_tool(
+    id = "aa0d08f8-96c6-780b-b524-c4bc800270aa",
     domain = "system.power",
     verb = "wake",
     role = "admin",
@@ -254,6 +255,7 @@ pub struct PowerForgetAsleepOutput {
 }
 
 #[orca_tool(
+    id = "cc0f5760-270e-76dd-8373-fe01cb03dfea",
     domain = "system.power",
     verb = "forget_asleep",
     role = "admin",
@@ -288,6 +290,7 @@ pub struct PowerArmOutput {
 }
 
 #[orca_tool(
+    id = "7729d7b4-4cc9-7fcb-a5d5-9435abbb6c8c",
     domain = "system.power",
     verb = "arm",
     role = "admin",
@@ -324,6 +327,7 @@ pub struct PowerSleepOutput {
 }
 
 #[orca_tool(
+    id = "db5f886a-d654-7f2e-a767-c1b7e049b45d",
     domain = "system.power",
     verb = "sleep",
     role = "admin",
@@ -370,6 +374,7 @@ pub struct PowerStatusOutput {
 }
 
 #[orca_tool(
+    id = "f091cb7b-235f-75bd-852a-a86303c7b924",
     domain = "system.power",
     verb = "status",
     role = "read",

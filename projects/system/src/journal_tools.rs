@@ -302,6 +302,7 @@ async fn run_journalctl(
 }
 
 #[orca_tool(
+    id = "0a094309-eb39-7e5d-8eda-18dacab568dc",
     domain = "system.journal",
     verb = "read",
     role = "admin",

@@ -67,6 +67,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 rustls-platform-verifier = "0.7"
 rustls-pemfile = "2"
 mail-send = { version = "0.7", default-features = false, features = ["builder", "tls12"] }
+smtp-proto = { version = "0.2", default-features = false }
+gethostname = "1"
 
 # DB
 rusqlite = { version = "0.43", features = [

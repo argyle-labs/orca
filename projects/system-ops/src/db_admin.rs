@@ -81,6 +81,7 @@ pub enum DbDetailOutput {
 }
 
 #[orca_tool(
+    id = "32540b2f-d7b3-7696-a18b-89fcac72306b",
     domain = "db",
     verb = "detail",
     description = "Read-only DB detail. `view=summary` shows the current schema version and pending-migration count; `view=stats` returns per-table storage cost (bytes + row count) from the SQLite `dbstat` virtual table — use it to find which table drives db file growth."
@@ -185,6 +186,7 @@ pub enum DbUpdateOutput {
 }
 
 #[orca_tool(
+    id = "86487502-82db-7446-bd36-0517110ed6f3",
     domain = "db",
     verb = "update",
     description = "[MUTATES STATE] Drive DB maintenance. `action`:\n- `migrate`: apply all pending migrations.\n- `up`: apply the next pending migration (one step).\n- `down`: revert the most recently applied migration (one step).\n- `sweep`: delete rows older than `days` from `table` (FTS5 mirrors cascade;\n  run `compact` afterwards to reclaim disk).\n- `compact`: reclaim disk space — full `VACUUM` (default) or `incremental`."

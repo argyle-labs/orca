@@ -466,6 +466,7 @@ impl std::fmt::Debug for SecretItemReport {
 }
 
 #[orca_tool(
+    id = "d98b9571-c63d-7df1-ad92-27ccfa2fc382",
     domain = "secrets",
     verb = "inject",
     cli = manual,
@@ -496,6 +497,7 @@ pub struct SecretItemReport {
 }
 
 #[orca_tool(
+    id = "3783baee-0460-7ee7-82ed-b1f5366eab20",
     domain = "secrets",
     verb = "item",
     role = "admin",
@@ -540,6 +542,7 @@ pub struct AllowedRefsReport {
 }
 
 #[orca_tool(
+    id = "dc34abac-3412-7706-9a1e-c71172056f3b",
     domain = "secrets.allowed_refs",
     verb = "detail",
     role = "admin",
@@ -557,6 +560,7 @@ async fn secret_allowed_refs_detail(
 }
 
 #[orca_tool(
+    id = "d4234a89-9630-79f6-b77c-33403bf93c03",
     domain = "secrets.allowed_refs",
     verb = "update",
     role = "super-admin",

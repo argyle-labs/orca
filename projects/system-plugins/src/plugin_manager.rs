@@ -642,6 +642,7 @@ pub struct PluginListOutput {
 }
 
 #[orca_tool(
+    id = "8ce5360c-ab9d-7d84-9677-e472c4859035",
     domain = "plugin",
     verb = "list",
     description = "List the first-party catalog joined with installed + loaded plugins — THIN + paginated. Each row carries a `tool_count`; call `plugin.detail <name>` for a plugin's full tool list and compat ranges."
@@ -673,6 +674,7 @@ pub struct PluginDetailArgs {
 }
 
 #[orca_tool(
+    id = "7e678b5b-76bb-70ad-af32-a8ff63e7aef8",
     domain = "plugin",
     verb = "detail",
     description = "Full detail for ONE plugin — the heavy shape (full tool list + compat ranges). The fan-out companion to the thin `plugin.list`."
@@ -897,6 +899,7 @@ pub enum PluginCreateOutput {
 // reads or gate themselves, so an outer gate would plan a `docker.list` and hide
 // the plugin's own plan. Only `install` is gated, here.
 #[orca_tool(
+    id = "18542d87-6fff-78a8-aab9-af965a7d2699",
     domain = "plugin",
     verb = "create",
     execute_gated = false,
@@ -1508,6 +1511,7 @@ const fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
 // which the intercept-before-body gate cannot express. `dry_run_aware` routes
 // `dryRun: true` to its own plan path.
 #[orca_tool(
+    id = "70cc8d12-ff1c-7b7d-b877-6ed9ab64c208",
     domain = "plugin",
     verb = "update",
     execute_gated = false,
@@ -1672,6 +1676,7 @@ pub struct PluginServeAssetOutput {
 }
 
 #[orca_tool(
+    id = "38b2ecf7-9e53-7898-ba43-32ca7430878b",
     domain = "plugin",
     verb = "serve_asset",
     remote_admin = true,
@@ -1840,6 +1845,7 @@ pub struct PluginUninstallOutput {
 }
 
 #[orca_tool(
+    id = "cc066324-da54-7e17-a089-c2c9d919cc0e",
     domain = "plugin",
     verb = "delete",
     description = "[MUTATES STATE] Remove a plugin: delete its executable from the install dir and unregister its tools from the live registry. Idempotent — reports what it actually removed."
@@ -1953,6 +1959,7 @@ pub struct PluginFileFetchOutput {
 }
 
 #[orca_tool(
+    id = "0fa90759-6f38-7d69-b36f-791640de04b8",
     domain = "plugin",
     verb = "file_fetch",
     description = "Fetch a single file's raw content from a plugin's repo at a ref — e.g. a `compose.yml` the install flow needs but that never ships as a release asset. Reads the repo's hosting API directly (GitHub or Gitea, whichever `release_source_api` resolves to), not a release."

@@ -110,6 +110,7 @@ pub struct RemediationGetOutput {
 }
 
 #[orca_tool(
+    id = "b7e71eb6-6728-7e9d-9709-e37a45822dee",
     domain = "system",
     verb = "remediation.get",
     remote_admin = true,
@@ -140,6 +141,7 @@ pub struct RemediationSetOutput {
 }
 
 #[orca_tool(
+    id = "09eaeab6-0466-7df1-bf16-bf7a80790e72",
     domain = "system",
     verb = "remediation.set",
     description = "[MUTATES STATE] Set this host's self-heal remediation policy. Governs whether orca's self-healing controllers act automatically, propose the action for approval, or stay silent."

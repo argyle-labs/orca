@@ -229,6 +229,7 @@ pub struct ServiceRestartOutput {
 }
 
 #[orca_tool(
+    id = "66e095c1-b042-7630-bd94-2a436417d35f",
     domain = "system",
     verb = "service.restart",
     description = "[MUTATES STATE] Restart a service this host's init system manages.\n\nExists because `system.detail` can now name a crashed service but nothing could act on it without SSH, which our own operating rule treats as break-glass (#631). The OpenRC `zap`-before-`start` dance is in [`restart_plan`], so the caller never has to know it."

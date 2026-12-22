@@ -135,6 +135,7 @@ pub struct ApproveHookOutput {
 }
 
 #[orca_tool(
+    id = "51f9026e-b681-7a4a-9143-b7f185447403",
     domain = "agent_hook",
     verb = "list",
     description = "List every plugin-contributed hook with its hash and approval state. Unapproved hooks are never materialized into Claude settings."
@@ -159,6 +160,7 @@ pub fn list_hooks(
 }
 
 #[orca_tool(
+    id = "350f372b-93af-7ec7-a3bb-2c46d97d2e60",
     domain = "agent_hook",
     verb = "approve",
     role = "admin",

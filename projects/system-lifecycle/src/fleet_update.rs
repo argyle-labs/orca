@@ -981,6 +981,7 @@ pub struct FleetUpdateStatusOutput {
 pub struct FleetUpdateStatusArgs {}
 
 #[orca_tool(
+    id = "571ac827-75cf-7dd5-986c-1df54473e9c2",
     domain = "system",
     verb = "update.status",
     description = "Report the outcome of the most recent fleet roll on this host.\n\nA fleet roll takes longer than an MCP client's idle timeout, so the client aborts and the operator is left genuinely unsure what applied — the call reported failure while having done real, partial work (#626). The roll already writes a run record after EVERY host; nothing could read it back, so recovering the outcome meant SSH and a JSON file by hand.\n\nRead-only: it reports what a roll recorded, and never starts or resumes one."
@@ -1346,6 +1347,7 @@ mod tests {
         }
         struct Probe;
         impl OrcaToolDef for Probe {
+            const ID: &'static str = "e7ecf45c-4197-7531-9ee2-ad6fd051fa14";
             type Args = A;
             type Output = Out;
             const NAME: &'static str = "test.probe";

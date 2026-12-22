@@ -29,7 +29,8 @@ rust_checks() {
   check rustfmt env -u RUSTFMT cargo fmt --all -- --check --config-path "$ORCA_ROOT/rustfmt.toml"
   check rustfmt-attributes rustfmt_attributes
   check doc-descriptions doc_descriptions
-  check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}"
+  check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}" -A clippy::multiple_crate_versions
+  check dup-crates plugin_dup_crates
   local deny_config
   deny_config="$(mktemp)"
   if node_ts "$ORCA_ROOT/lint/deny-config.ts" "$ORCA_ROOT/lint/rules/deny.toml" "$REPO_ROOT/.config/lint/deny.toml" "$deny_config"; then
@@ -40,6 +41,20 @@ rust_checks() {
   rm -f "$deny_config"
   check architecture node_ts "$ORCA_ROOT/lint/architecture.ts"
   check shared-types node_ts "$ORCA_ROOT/lint/shared-types.ts"
+}
+
+plugin_dup_crates() {
+  local current added
+  current="$(cargo tree -d --workspace --locked -e normal,build --depth 0 --target all \
+    | grep '^[a-z]' | sed 's/ (proc-macro)$//' | sort -u \
+    | awk '{n[$1]++; l[NR]=$0; k[NR]=$1} END {for (i = 1; i <= NR; i++) if (n[k[i]] > 1) print l[i]}' || true)"
+  added="$(comm -13 <(grep . "$ORCA_ROOT/docs/dup-baseline.txt" | sort -u) <(printf '%s\n' "$current") | grep . || true)"
+  if [ -n "$added" ]; then
+    echo "dup-crates: duplicate crate versions orca's own graph does not have; unify them:" >&2
+    echo "$added" >&2
+    return 1
+  fi
+  echo "dup-crates: every duplicate is one orca already tracks in docs/dup-baseline.txt"
 }
 
 rustfmt_attributes() {
