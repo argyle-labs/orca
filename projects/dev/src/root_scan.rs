@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::search_roots::{RootLocation, SearchRoot, contain};
+use crate::search_roots::{RootLocation, SearchRoot, SearchRoots, contain};
 
 pub const DEFAULT_NETWORK_TIMEOUT_SECS: u32 = 30;
 pub const MAX_NETWORK_TIMEOUT_SECS: u32 = 600;
@@ -42,6 +42,146 @@ impl RootReport {
             detail,
         }
     }
+}
+
+#[derive::orca_struct(args)]
+#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone)]
+pub struct RootSelection {
+    #[arg(long)]
+    #[orca(description = "Search roots, by name. Default: every configured root.")]
+    pub root: Vec<String>,
+    #[arg(long)]
+    #[orca(description = "Also search network (mount) roots that are not searched by default.")]
+    pub network: bool,
+    #[arg(long)]
+    #[orca(description = "Wall-clock budget per network root in seconds (1-600, default 30).")]
+    pub network_timeout_secs: Option<u32>,
+}
+
+impl RootSelection {
+    #[must_use]
+    pub fn only(&self, root: &str) -> Self {
+        Self {
+            root: vec![root.to_owned()],
+            network: true,
+            network_timeout_secs: self.network_timeout_secs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResults<H> {
+    pub results: Vec<H>,
+    #[schemars(description = "True when the result cap stopped the scan early.")]
+    pub truncated: bool,
+    #[schemars(description = "What happened to each selected root.")]
+    pub roots: Vec<RootReport>,
+}
+
+impl<H> Default for ScanResults<H> {
+    fn default() -> Self {
+        Self {
+            results: Vec::new(),
+            truncated: false,
+            roots: Vec::new(),
+        }
+    }
+}
+
+pub trait RootTool: Clone + Send + Sync + 'static {
+    type Hit: Serialize + DeserializeOwned + Send + 'static;
+    type PeerArgs: Serialize + Sync;
+    const TOOL: &'static str;
+
+    fn selection(&self) -> &RootSelection;
+
+    fn peer_args(&self, root: &str, remaining: usize) -> Self::PeerArgs;
+
+    fn scan(
+        &self,
+        root: &str,
+        path: &Path,
+        cap: usize,
+        deadline: Option<Instant>,
+    ) -> Result<RootScan<Self::Hit>>;
+}
+
+pub async fn scan_roots<T: RootTool>(
+    job: &T,
+    cap: usize,
+    ctx: &contract::ToolCtx,
+) -> Result<ScanResults<T::Hit>> {
+    let selection = job.selection();
+    let policy = NetworkPolicy::new(selection.network, selection.network_timeout_secs)?;
+    let roots = tokio::task::spawn_blocking(SearchRoots::load)
+        .await
+        .context("load search roots")??;
+    let selected: Vec<_> = roots
+        .select(&selection.root)?
+        .into_iter()
+        .cloned()
+        .collect();
+    let mut out = ScanResults::default();
+    for root in &selected {
+        let remaining = cap.saturating_sub(out.results.len());
+        if remaining == 0 {
+            out.truncated = true;
+            out.roots.push(RootReport::new(
+                &root.name,
+                RootStatus::Skipped,
+                Some("result cap reached".to_owned()),
+            ));
+            continue;
+        }
+        match plan(root, policy, ctx).await {
+            RootPlan::Done(report) => out.roots.push(report),
+            RootPlan::Local {
+                name,
+                path,
+                deadline,
+            } => {
+                let local = job.clone();
+                let local_name = name.clone();
+                let scan = run_local(deadline, move || {
+                    local.scan(&local_name, &path, remaining, deadline)
+                })
+                .await?;
+                match scan {
+                    Some(scan) => {
+                        out.roots.push(scan.report(&name));
+                        out.truncated |= scan.truncated;
+                        out.results.extend(scan.items);
+                    }
+                    None => out
+                        .roots
+                        .push(RootReport::new(&name, RootStatus::TimedOut, None)),
+                }
+            }
+            RootPlan::Peer { name, host } => {
+                let args = job.peer_args(&name, remaining);
+                match on_peer::<_, ScanResults<T::Hit>>(ctx, &host, T::TOOL, &args, policy.budget)
+                    .await
+                {
+                    Ok(Some(peer)) => {
+                        out.truncated |= peer.truncated;
+                        out.results.extend(peer.results);
+                        out.roots.extend(peer.roots);
+                    }
+                    Ok(None) => out
+                        .roots
+                        .push(RootReport::new(&name, RootStatus::TimedOut, None)),
+                    Err(e) => out.roots.push(RootReport::new(
+                        &name,
+                        RootStatus::Unavailable,
+                        Some(format!("{e:#}")),
+                    )),
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

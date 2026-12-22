@@ -13,7 +13,7 @@ const VIRTUAL_FILESYSTEMS: [&str; 3] = ["/proc", "/sys", "/dev"];
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RootRow {
+struct SearchRootRow {
     name: String,
     #[serde(default)]
     path: Option<String>,
@@ -25,8 +25,8 @@ struct RootRow {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RootsRow {
-    roots: Vec<RootRow>,
+struct SearchRootsRow {
+    roots: Vec<SearchRootRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +96,7 @@ impl SearchRoots {
     }
 
     pub fn parse(json: &str) -> Result<Self> {
-        let row: RootsRow = serde_json::from_str(json).with_context(|| {
+        let row: SearchRootsRow = serde_json::from_str(json).with_context(|| {
             format!("config {CONFIG_NOUN}/{CONFIG_NAME} is not a valid search roots row")
         })?;
         let roots = row
@@ -133,7 +133,7 @@ impl SearchRoots {
     }
 }
 
-fn root_from_row(row: RootRow) -> Result<SearchRoot> {
+fn root_from_row(row: SearchRootRow) -> Result<SearchRoot> {
     let location = match (row.path, row.mount) {
         (Some(path), None) => {
             ensure!(

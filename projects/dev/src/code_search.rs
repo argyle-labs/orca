@@ -13,15 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::file_filter::{EntryType, FileFilter, facts};
 use crate::file_kind::{FileKind, KindMismatch, KindReport, detect};
-use crate::root_scan::{
-    NetworkPolicy, RootPlan, RootReport, RootScan, RootStatus, on_peer, plan, run_local,
-};
-use crate::search_roots::{SearchRoots, WalkSpec, relative_display, result_cap, walk};
+use crate::root_scan::{RootScan, RootSelection, RootTool, ScanResults, scan_roots};
+use crate::search_roots::{WalkSpec, relative_display, result_cap, walk};
 
 const DEFAULT_MAX_RESULTS: u32 = 200;
 const MAX_CONTEXT_LINES: u8 = 10;
 const PREVIEW_CHARS: usize = 400;
-const TOOL: &str = "code.search";
 
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -76,15 +73,9 @@ pub struct CodeSearchArgs {
     #[arg(long)]
     #[orca(description = "Maximum matches to return (1-2000, default 200).")]
     pub max_results: Option<u32>,
-    #[arg(long)]
-    #[orca(description = "Search roots, by name. Default: every configured root.")]
-    pub root: Vec<String>,
-    #[arg(long)]
-    #[orca(description = "Also search network (mount) roots that are not searched by default.")]
-    pub network: bool,
-    #[arg(long)]
-    #[orca(description = "Wall-clock budget per network root in seconds (1-600, default 30).")]
-    pub network_timeout_secs: Option<u32>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub roots: RootSelection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -111,15 +102,7 @@ pub struct CodeMatch {
     pub kind_mismatch: Option<KindMismatch>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CodeSearchOutput {
-    pub matches: Vec<CodeMatch>,
-    #[schemars(description = "True when the result cap stopped the search early.")]
-    pub truncated: bool,
-    #[schemars(description = "What happened to each selected root.")]
-    pub roots: Vec<RootReport>,
-}
+pub type CodeSearchOutput = ScanResults<CodeMatch>;
 
 #[derive(Debug, Clone)]
 pub struct CodeQuery {
@@ -289,77 +272,43 @@ fn preview(bytes: &[u8]) -> String {
     description = "Search file contents under the configured search roots in-process (ripgrep engine), with size, modification-time and content-detected kind filters. Honors .gitignore, skips binary files, never follows symlinks out of a root, skips /proc, /sys and /dev. Returns typed matches (root, path, line, column, preview, context, kind), capped by maxResults. Network (mount) roots are searched on the member that mounts them, only when opted in, within a per-root time budget; unhealthy mounts are reported unavailable. Dev mode only."
 )]
 async fn code_search(args: CodeSearchArgs, ctx: &contract::ToolCtx) -> Result<CodeSearchOutput> {
-    let query = CodeQuery::from_args(&args)?;
     let cap = result_cap(args.max_results, DEFAULT_MAX_RESULTS)?;
-    let policy = NetworkPolicy::new(args.network, args.network_timeout_secs)?;
-    let roots = tokio::task::spawn_blocking(SearchRoots::load)
-        .await
-        .context("load search roots")??;
-    let selected: Vec<_> = roots.select(&args.root)?.into_iter().cloned().collect();
-    let mut out = CodeSearchOutput::default();
-    for root in &selected {
-        let remaining = cap.saturating_sub(out.matches.len());
-        if remaining == 0 {
-            out.truncated = true;
-            out.roots.push(RootReport::new(
-                &root.name,
-                RootStatus::Skipped,
-                Some("result cap reached".to_owned()),
-            ));
-            continue;
-        }
-        match plan(root, policy, ctx).await {
-            RootPlan::Done(report) => out.roots.push(report),
-            RootPlan::Local {
-                name,
-                path,
-                deadline,
-            } => {
-                let job_query = query.clone().with_deadline(deadline);
-                let job_name = name.clone();
-                let scan = run_local(deadline, move || {
-                    search(&job_name, &path, &job_query, remaining)
-                })
-                .await?;
-                match scan {
-                    Some(scan) => {
-                        out.roots.push(scan.report(&name));
-                        out.truncated |= scan.truncated;
-                        out.matches.extend(scan.items);
-                    }
-                    None => out
-                        .roots
-                        .push(RootReport::new(&name, RootStatus::TimedOut, None)),
-                }
-            }
-            RootPlan::Peer { name, host } => {
-                let peer_args = CodeSearchArgs {
-                    root: vec![name.clone()],
-                    network: true,
-                    max_results: u32::try_from(remaining).ok(),
-                    ..args.clone()
-                };
-                match on_peer::<_, CodeSearchOutput>(ctx, &host, TOOL, &peer_args, policy.budget)
-                    .await
-                {
-                    Ok(Some(peer)) => {
-                        out.truncated |= peer.truncated;
-                        out.matches.extend(peer.matches);
-                        out.roots.extend(peer.roots);
-                    }
-                    Ok(None) => out
-                        .roots
-                        .push(RootReport::new(&name, RootStatus::TimedOut, None)),
-                    Err(e) => out.roots.push(RootReport::new(
-                        &name,
-                        RootStatus::Unavailable,
-                        Some(format!("{e:#}")),
-                    )),
-                }
-            }
+    let query = CodeQuery::from_args(&args)?;
+    scan_roots(&SearchJob { args, query }, cap, ctx).await
+}
+
+#[derive(Debug, Clone)]
+struct SearchJob {
+    args: CodeSearchArgs,
+    query: CodeQuery,
+}
+
+impl RootTool for SearchJob {
+    type Hit = CodeMatch;
+    type PeerArgs = CodeSearchArgs;
+    const TOOL: &'static str = "code.search";
+
+    fn selection(&self) -> &RootSelection {
+        &self.args.roots
+    }
+
+    fn peer_args(&self, root: &str, remaining: usize) -> CodeSearchArgs {
+        CodeSearchArgs {
+            roots: self.args.roots.only(root),
+            max_results: u32::try_from(remaining).ok(),
+            ..self.args.clone()
         }
     }
-    Ok(out)
+
+    fn scan(
+        &self,
+        root: &str,
+        path: &Path,
+        cap: usize,
+        deadline: Option<Instant>,
+    ) -> Result<RootScan<CodeMatch>> {
+        search(root, path, &self.query.clone().with_deadline(deadline), cap)
+    }
 }
 
 #[cfg(test)]

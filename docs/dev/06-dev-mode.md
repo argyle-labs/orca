@@ -77,8 +77,9 @@ Both file tools search only the configured roots. Config row `dev`/`search_roots
   default 30). When it runs out, the root is reported `timed_out` and the other
   roots still complete.
 
-Every response carries `roots[]`: `{root, status, detail?}`, where `status` is
-one of `searched`, `truncated`, `timed_out`, `skipped` or `unavailable`.
+Both tools answer `{results, truncated, roots}`. `roots[]` holds
+`{root, status, detail?}`, where `status` is one of `searched`, `truncated`,
+`timed_out`, `skipped` or `unavailable`.
 
 ### Filters and kinds
 

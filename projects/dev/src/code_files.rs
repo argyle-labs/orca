@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,13 +9,10 @@ use utils::time::Timestamp;
 
 use crate::file_filter::{EntryType, FileFilter, facts};
 use crate::file_kind::{FileKind, KindMismatch, detect};
-use crate::root_scan::{
-    NetworkPolicy, RootPlan, RootReport, RootScan, RootStatus, on_peer, plan, run_local,
-};
-use crate::search_roots::{SearchRoots, WalkSpec, relative_display, result_cap, walk};
+use crate::root_scan::{RootScan, RootSelection, RootTool, ScanResults, scan_roots};
+use crate::search_roots::{WalkSpec, relative_display, result_cap, walk};
 
 const DEFAULT_MAX_RESULTS: u32 = 500;
-const TOOL: &str = "code.files";
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -37,15 +34,9 @@ pub struct CodeFilesArgs {
     #[arg(long)]
     #[orca(description = "Maximum entries to return (1-2000, default 500).")]
     pub max_results: Option<u32>,
-    #[arg(long)]
-    #[orca(description = "Search roots, by name. Default: every configured root.")]
-    pub root: Vec<String>,
-    #[arg(long)]
-    #[orca(description = "Also search network (mount) roots that are not searched by default.")]
-    pub network: bool,
-    #[arg(long)]
-    #[orca(description = "Wall-clock budget per network root in seconds (1-600, default 30).")]
-    pub network_timeout_secs: Option<u32>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub roots: RootSelection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -64,15 +55,7 @@ pub struct CodeFile {
     pub kind_mismatch: Option<KindMismatch>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CodeFilesOutput {
-    pub files: Vec<CodeFile>,
-    #[schemars(description = "True when the result cap stopped the walk early.")]
-    pub truncated: bool,
-    #[schemars(description = "What happened to each selected root.")]
-    pub roots: Vec<RootReport>,
-}
+pub type CodeFilesOutput = ScanResults<CodeFile>;
 
 pub fn find(
     root: &str,
@@ -144,75 +127,35 @@ fn validate(args: &CodeFilesArgs) -> Result<()> {
 async fn code_files(args: CodeFilesArgs, ctx: &contract::ToolCtx) -> Result<CodeFilesOutput> {
     validate(&args)?;
     let cap = result_cap(args.max_results, DEFAULT_MAX_RESULTS)?;
-    let policy = NetworkPolicy::new(args.network, args.network_timeout_secs)?;
-    let roots = tokio::task::spawn_blocking(SearchRoots::load)
-        .await
-        .context("load search roots")??;
-    let selected: Vec<_> = roots.select(&args.root)?.into_iter().cloned().collect();
-    let mut out = CodeFilesOutput::default();
-    for root in &selected {
-        let remaining = cap.saturating_sub(out.files.len());
-        if remaining == 0 {
-            out.truncated = true;
-            out.roots.push(RootReport::new(
-                &root.name,
-                RootStatus::Skipped,
-                Some("result cap reached".to_owned()),
-            ));
-            continue;
-        }
-        match plan(root, policy, ctx).await {
-            RootPlan::Done(report) => out.roots.push(report),
-            RootPlan::Local {
-                name,
-                path,
-                deadline,
-            } => {
-                let job_args = args.clone();
-                let job_name = name.clone();
-                let scan = run_local(deadline, move || {
-                    find(&job_name, &path, &job_args, remaining, deadline)
-                })
-                .await?;
-                match scan {
-                    Some(scan) => {
-                        out.roots.push(scan.report(&name));
-                        out.truncated |= scan.truncated;
-                        out.files.extend(scan.items);
-                    }
-                    None => out
-                        .roots
-                        .push(RootReport::new(&name, RootStatus::TimedOut, None)),
-                }
-            }
-            RootPlan::Peer { name, host } => {
-                let peer_args = CodeFilesArgs {
-                    root: vec![name.clone()],
-                    network: true,
-                    max_results: u32::try_from(remaining).ok(),
-                    ..args.clone()
-                };
-                match on_peer::<_, CodeFilesOutput>(ctx, &host, TOOL, &peer_args, policy.budget)
-                    .await
-                {
-                    Ok(Some(peer)) => {
-                        out.truncated |= peer.truncated;
-                        out.files.extend(peer.files);
-                        out.roots.extend(peer.roots);
-                    }
-                    Ok(None) => out
-                        .roots
-                        .push(RootReport::new(&name, RootStatus::TimedOut, None)),
-                    Err(e) => out.roots.push(RootReport::new(
-                        &name,
-                        RootStatus::Unavailable,
-                        Some(format!("{e:#}")),
-                    )),
-                }
-            }
+    scan_roots(&args, cap, ctx).await
+}
+
+impl RootTool for CodeFilesArgs {
+    type Hit = CodeFile;
+    type PeerArgs = Self;
+    const TOOL: &'static str = "code.files";
+
+    fn selection(&self) -> &RootSelection {
+        &self.roots
+    }
+
+    fn peer_args(&self, root: &str, remaining: usize) -> Self {
+        Self {
+            roots: self.roots.only(root),
+            max_results: u32::try_from(remaining).ok(),
+            ..self.clone()
         }
     }
-    Ok(out)
+
+    fn scan(
+        &self,
+        root: &str,
+        path: &Path,
+        cap: usize,
+        deadline: Option<Instant>,
+    ) -> Result<RootScan<CodeFile>> {
+        find(root, path, self, cap, deadline)
+    }
 }
 
 #[cfg(test)]
@@ -297,7 +240,7 @@ mod tests {
             ..args(None)
         };
         let found = run(dir.path(), &images, 10)?.items;
-        let cover = found.first().context("the image")?;
+        let cover = found.first().ok_or_else(|| anyhow::anyhow!("the image"))?;
         assert_eq!(found.len(), 1);
         assert_eq!(cover.kind, Some(FileKind::Image));
         assert_eq!(cover.kind_mismatch, None);
@@ -325,13 +268,18 @@ mod tests {
         let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
             dir.path(),
         )));
-        let policy = NetworkPolicy::new(false, None)?;
+        let policy = crate::root_scan::NetworkPolicy::new(false, None)?;
         let root = crate::search_roots::SearchRoot::local("fx", dir.path());
-        let RootPlan::Local { path, .. } = plan(&root, policy, &ctx).await else {
+        let crate::root_scan::RootPlan::Local { path, .. } =
+            crate::root_scan::plan(&root, policy, &ctx).await
+        else {
             anyhow::bail!("a local root plans locally");
         };
         let scan = find("fx", &path, &args(Some("*.md")), 10, None)?;
-        assert_eq!(scan.report("fx").status, RootStatus::Searched);
+        assert_eq!(
+            scan.report("fx").status,
+            crate::root_scan::RootStatus::Searched
+        );
         Ok(())
     }
 }
