@@ -117,6 +117,7 @@ pub trait WebSearchBackend {
 #[orca_tool(
     domain = "web",
     verb = "search",
+    id = "01a29bf4-3e46-7486-900d-346014acc365",
     role = "admin",
     dev_only = true,
     description = "Search the web through the configured self-hosted SearXNG instance. Returns typed results (title, url, snippet, engine); URLs are validated. Errors when no backend is configured. Dev mode only."

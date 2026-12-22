@@ -132,6 +132,7 @@ fn only_rows_of(id: &str, out: TelemetrySnapshots) -> anyhow::Result<TelemetrySn
 }
 
 #[orca_tool(
+    id = "31981f67-600f-7c25-8e03-4cac4bf1115c",
     domain = "system.telemetry",
     verb = "list",
     description = "Per-host snapshot timeseries, newest-first. Latest snapshot is already on `system.list` (each member row enriches its `system` field from the same `host_status` table), so this verb is the timeseries tail behind it."

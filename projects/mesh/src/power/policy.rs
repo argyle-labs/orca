@@ -171,6 +171,7 @@ pub struct PowerConfigUpsertOutput {
 }
 
 #[orca_tool(
+    id = "6f284a52-d82f-70d2-aff3-f49d19dc9709",
     domain = "system.power.config",
     verb = "upsert",
     role = "admin",

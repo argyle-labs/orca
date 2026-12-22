@@ -2065,6 +2065,7 @@ fn store_list(generation: u64, key: String, out: &StorageQuotaListOutput) {
 }
 
 #[orca_tool(
+    id = "a5c6b426-8219-71c6-94be-9b225cbedcd9",
     domain = "storage.quota",
     verb = "list",
     description = "Usage of each declared path class against its budget, and free space of every volume a root lives on against the free floor. Reads only; results are cached for a minute."
@@ -2580,6 +2581,7 @@ async fn notify_enforce_outcome(out: &StorageQuotaEnforceOutput) {
 }
 
 #[orca_tool(
+    id = "a0634e73-477a-7da8-bb06-9a57462373b9",
     domain = "storage.quota",
     verb = "enforce",
     role = "admin",
@@ -2716,6 +2718,7 @@ pub struct StorageQuotaConfigUpsertOutput {
 }
 
 #[orca_tool(
+    id = "f07add29-6e28-79d9-9991-cde35314c510",
     domain = "storage.quota.config",
     verb = "upsert",
     role = "admin",

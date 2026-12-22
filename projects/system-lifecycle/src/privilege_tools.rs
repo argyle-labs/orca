@@ -430,6 +430,7 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
 }
 
 #[orca_tool(
+    id = "95841d87-3b23-7907-9b52-d9b0616abd34",
     domain = "identity.privilege",
     verb = "audit",
     role = "read",
@@ -467,6 +468,7 @@ pub struct IdentityPrivilegeRepairArgs {
 const fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
 
 #[orca_tool(
+    id = "cd0ddf68-e6da-7ccd-b0f1-0ae5e3332788",
     domain = "identity.privilege",
     verb = "repair",
     role = "admin",

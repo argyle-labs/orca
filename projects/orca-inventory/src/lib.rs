@@ -227,6 +227,7 @@ async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutpu
 }
 
 #[orca_tool(
+    id = "e18d8c80-55c6-775b-a6c3-41db1440720e",
     domain = "system",
     verb = "topology",
     tool_callable = true,

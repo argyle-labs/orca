@@ -1327,7 +1327,7 @@ pub enum ContainerUpdateOutput {
     Unwedge(ContainersUnwedgeOutput),
 }
 
-#[derive_tool::orca_tool(domain = "container", verb = "update", crate = ::macro_runtime, description = "[MUTATES STATE] Drive a container-lifecycle imperative. `reconcile`/`reconcile_dry` run a (real / plan-only) reconcile pass across every registered adapter; `unhold` clears a `Held` breaker record; `unwedge` manually triggers recovery for a wedged container — routing through the same free fns the auto-recovery loop uses (one handler, many skins, [[feedback-cli-api-mcp-one-path]]).")]
+#[derive_tool::orca_tool(id = "c2f58d30-e72f-793b-86d2-b18ead02a16c", domain = "container", verb = "update", crate = ::macro_runtime, description = "[MUTATES STATE] Drive a container-lifecycle imperative. `reconcile`/`reconcile_dry` run a (real / plan-only) reconcile pass across every registered adapter; `unhold` clears a `Held` breaker record; `unwedge` manually triggers recovery for a wedged container — routing through the same free fns the auto-recovery loop uses (one handler, many skins, [[feedback-cli-api-mcp-one-path]]).")]
 async fn container_update(
     args: ContainerUpdateArgs,
     ctx: &contract::ToolCtx,

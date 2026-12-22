@@ -269,6 +269,7 @@ pub struct FsDeleteOutput {
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[orca_tool(
+    id = "e082ca95-d32d-7c96-b8ba-dec4ae9ce5ad",
     domain = "files",
     verb = "list",
     role = "read",
@@ -297,6 +298,7 @@ fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsListOu
 }
 
 #[orca_tool(
+    id = "36a03854-7442-74b6-8afd-4d0648c6db39",
     domain = "files",
     verb = "tree",
     role = "read",
@@ -311,6 +313,7 @@ fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsTreeOu
 }
 
 #[orca_tool(
+    id = "d5ab421f-d037-7a62-bfc1-cef42b02a941",
     domain = "files",
     verb = "read",
     role = "read",
@@ -327,6 +330,7 @@ fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsReadOu
 }
 
 #[orca_tool(
+    id = "018bd82c-98e4-7452-a92a-9b2c6611277d",
     domain = "files",
     verb = "search",
     role = "read",
@@ -342,6 +346,7 @@ fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsSe
 }
 
 #[orca_tool(
+    id = "4b786b2a-e34c-7890-aefe-25edd966ea03",
     domain = "files",
     verb = "stat",
     role = "read",
@@ -354,6 +359,7 @@ fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsStatOu
 }
 
 #[orca_tool(
+    id = "5f92c683-a9d3-7593-9a71-7c732ec23860",
     domain = "files",
     verb = "update",
     description = "[MUTATES STATE] Combine any of: write a file (`path` + `content`), register/update a root (`register_root_*`), add a global ignore pattern (`add_ignore_pattern`)."
@@ -407,6 +413,7 @@ fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsU
 }
 
 #[orca_tool(
+    id = "7c2759a3-b81a-78a5-a9a1-1831bb917f16",
     domain = "files",
     verb = "delete",
     description = "[MUTATES STATE] Combine any of: delete a file (`path`), unregister a root (`unregister_root`), remove a global ignore pattern (`remove_ignore_pattern`)."

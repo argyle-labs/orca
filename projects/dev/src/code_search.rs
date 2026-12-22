@@ -283,6 +283,7 @@ fn preview(bytes: &[u8]) -> String {
 #[orca_tool(
     domain = "code",
     verb = "search",
+    id = "01a29bf4-3e2e-7e43-a4f6-7c4f55ba1f7d",
     role = "admin",
     dev_only = true,
     description = "Search file contents under the configured search roots in-process (ripgrep engine), with size, modification-time and content-detected kind filters. Honors .gitignore, skips binary files, never follows symlinks out of a root, skips /proc, /sys and /dev. Returns typed matches (root, path, line, column, preview, context, kind), capped by maxResults. Network (mount) roots are searched on the member that mounts them, only when opted in, within a per-root time budget; unhealthy mounts are reported unavailable. Dev mode only."

@@ -92,6 +92,7 @@ pub struct SecurityScanArgs {
 }
 
 #[orca_tool(
+    id = "818631a1-8737-7cb6-8118-70e7d8e94e23",
     domain = "security",
     verb = "scan",
     role = "admin",
@@ -141,6 +142,7 @@ pub struct SecurityFindingsListArgs {
 }
 
 #[orca_tool(
+    id = "e05fbea8-0f04-7dcd-aaeb-9672e29ff58a",
     domain = "security.findings",
     verb = "list",
     role = "admin",
@@ -179,6 +181,7 @@ pub struct SecurityFindingsDetailArgs {
 }
 
 #[orca_tool(
+    id = "2f1cb52a-9a42-7a50-b57b-300942d30abf",
     domain = "security.findings",
     verb = "detail",
     role = "admin",

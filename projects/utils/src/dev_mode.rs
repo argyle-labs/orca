@@ -44,39 +44,39 @@ impl DevSignals {
 mod tests {
     use super::*;
 
-    fn signals(orca_dev: bool, version: &str, dev_session_active: bool) -> DevSignals {
+    fn release() -> DevSignals {
         DevSignals {
-            orca_dev,
-            version: version.to_owned(),
-            dev_session_active,
+            version: "1.2.3".to_owned(),
+            ..DevSignals::default()
         }
     }
 
     #[test]
     fn any_signal_turns_dev_mode_on() {
-        assert_eq!(
-            DevMode::resolve(&signals(true, "1.2.3", false)),
-            DevMode::On
-        );
-        assert_eq!(
-            DevMode::resolve(&signals(false, "1.2.3-dev+local", false)),
-            DevMode::On
-        );
-        assert_eq!(
-            DevMode::resolve(&signals(false, "1.2.3", true)),
-            DevMode::On
-        );
+        let flagged = DevSignals {
+            orca_dev: true,
+            ..release()
+        };
+        let dev_build = DevSignals {
+            version: "1.2.3-dev+local".to_owned(),
+            ..release()
+        };
+        let session = DevSignals {
+            dev_session_active: true,
+            ..release()
+        };
+        for signals in [flagged, dev_build, session] {
+            assert_eq!(DevMode::resolve(&signals), DevMode::On, "{signals:?}");
+        }
     }
 
     #[test]
     fn a_release_build_without_signals_is_off() {
-        assert_eq!(
-            DevMode::resolve(&signals(false, "1.2.3", false)),
-            DevMode::Off
-        );
-        assert_eq!(
-            DevMode::resolve(&signals(false, "1.2.3-rc.4", false)),
-            DevMode::Off
-        );
+        assert_eq!(DevMode::resolve(&release()), DevMode::Off);
+        let rc = DevSignals {
+            version: "1.2.3-rc.4".to_owned(),
+            ..release()
+        };
+        assert_eq!(DevMode::resolve(&rc), DevMode::Off);
     }
 }

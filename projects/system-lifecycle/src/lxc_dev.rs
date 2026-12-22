@@ -168,6 +168,7 @@ pub struct LxcDevPassthroughArgs {
 }
 
 #[orca_tool(
+    id = "73d1c69f-b638-7cbe-a1f9-661ecf4f78d3",
     domain = "lxc",
     verb = "dev_passthrough",
     role = "admin",

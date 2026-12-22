@@ -231,6 +231,7 @@ static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>
     });
 
 #[orca_tool(
+    id = "d695327a-7a78-7d97-94de-4877b011441e",
     domain = "system",
     verb = "detail",
     description = "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, ~/.claude/CLAUDE.md, vault dir, agents symlink, PKI init, MCP registration, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy. Lean, peer-dispatchable host liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/ interfaces/history) and SVG chart projections live on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history`."
@@ -335,6 +336,7 @@ pub enum SystemHealthResult {
 }
 
 #[orca_tool(
+    id = "f3b1f54e-3c56-7da4-9383-74d94f75f659",
     domain = "system",
     verb = "health",
     description = "Host liveness/reachability probe. Reports whether the orca daemon is up on this host plus its identity (machine_id), display name, version, and daemon runtime snapshot — the reframed, first-class replacement for the retired user-facing ping verb. Cheap: local daemon state only for one system. `orca system health` reports on EVERY system in the mesh; `--id <id>` reports on one. The caller names the system it is asking ABOUT — it never selects a host to run on, and orca resolves the id to a route internally (#647)."
@@ -763,6 +765,7 @@ pub struct WebRouteArgs {
 }
 
 #[orca_tool(
+    id = "6935e8b4-831b-7ffc-9ffa-17761cbd0917",
     domain = "web",
     verb = "update",
     refresh_runtime = true,

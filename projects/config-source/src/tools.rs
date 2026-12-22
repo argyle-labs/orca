@@ -83,6 +83,7 @@ pub struct NotImplementedOutput {
 // ── Implemented verbs ────────────────────────────────────────────────────────
 
 #[orca_tool(
+    id = "1ca5a4e3-eaee-7542-8bde-8e68558d7c89",
     domain = "config.source",
     verb = "status",
     description = "Report ConfigSource readiness: daemon liveness, checkout presence, and the repo-vs-live row counts. Read-only; never touches the store."
@@ -126,6 +127,7 @@ fn config_source_status(
 }
 
 #[orca_tool(
+    id = "e7551c05-a8cb-76c7-baef-b1f687372df4",
     domain = "config.source",
     verb = "diff",
     description = "Dry-run reconcile: parse `config/<host>/*.toml`, validate each row against its live noun schema (Draft 2020-12), and diff against the live config store. Returns `{to_add, to_change, to_delete, schema_invalid}`. Mutates NOTHING — deletes are reported, never executed."
@@ -197,6 +199,7 @@ fn config_source_diff(args: DiffArgs, _ctx: &contract::ToolCtx) -> anyhow::Resul
 // ── Stubbed verbs (surface shape only) ───────────────────────────────────────
 
 #[orca_tool(
+    id = "c399f5e8-ae31-7d74-906d-31a84b4d2b11",
     domain = "config.source",
     verb = "apply",
     description = "[MUTATES STATE] [STUB] Write the reconcile plan to the live config store. Not implemented in the read-only slice — the mutation path (create/update/delete under `updated_by = \"config.source\"`) is a follow-up."
@@ -211,6 +214,7 @@ fn config_source_apply(
 }
 
 #[orca_tool(
+    id = "6f93966a-da57-743f-8884-2391f3358510",
     domain = "config.source",
     verb = "pull",
     description = "[MUTATES STATE] [STUB] Fetch/refresh the meerkat checkout (git pull). Not implemented in the read-only slice."
@@ -223,6 +227,7 @@ fn config_source_pull(
 }
 
 #[orca_tool(
+    id = "6f7b986a-da43-75c4-8866-2191f31c841b",
     domain = "config.source",
     verb = "push",
     description = "[MUTATES STATE] [STUB] PR-writeback of live rows back to git. Not implemented in the read-only slice."
@@ -237,6 +242,7 @@ fn config_source_push(
 }
 
 #[orca_tool(
+    id = "c2415f82-fc4d-78bb-b8cf-6679d3c69c18",
     domain = "config.source",
     verb = "sync",
     description = "[MUTATES STATE] [STUB] One-shot pull → diff → apply → push. Not implemented in the read-only slice."

@@ -102,6 +102,7 @@ pub struct ModelListOutput {
 }
 
 #[orca_tool(
+    id = "ec388b5d-a3eb-7a44-81b4-89a6c033928b",
     domain = "model",
     verb = "list",
     description = "List installed models (filter by provider / enabled) — THIN + paginated."
@@ -144,6 +145,7 @@ pub struct ModelDetailArgs {
 }
 
 #[orca_tool(
+    id = "a636bf4c-4ba9-776d-ae05-9d98eaf0cc52",
     domain = "model",
     verb = "detail",
     description = "Show one installed model."
@@ -221,6 +223,7 @@ pub struct ModelCreateOutput {
 }
 
 #[orca_tool(
+    id = "f26c8bf5-973b-7b68-ac6e-c090ffdf8f33",
     domain = "model",
     verb = "create",
     description = "[MUTATES STATE] Install a new model. Errors if `id` already exists."
@@ -300,6 +303,7 @@ impl std::fmt::Debug for ModelUpdateArgs {
 }
 
 #[orca_tool(
+    id = "ef20c0fe-ec0c-773d-bbcc-8347d4ffd2c2",
     domain = "model",
     verb = "update",
     description = "[MUTATES STATE] Modify an existing model. Errors if `id` is unknown; use `model.create` to install one."
@@ -356,6 +360,7 @@ pub struct ModelDeleteOutput {
 }
 
 #[orca_tool(
+    id = "4a5a9710-c743-79d7-8c23-3e562624d9a0",
     domain = "model",
     verb = "delete",
     description = "[MUTATES STATE] Remove a model row and its stored API key."
@@ -413,6 +418,7 @@ pub struct BackendsCheckArgs {}
 
 // `role = "read"`: the result names every configured backend endpoint.
 #[orca_tool(
+    id = "7d1d9017-b946-79ce-b5a9-9e97f9f3679d",
     domain = "model",
     verb = "backends_check",
     role = "read",

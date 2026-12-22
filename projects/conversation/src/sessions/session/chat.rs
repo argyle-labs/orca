@@ -151,7 +151,6 @@ mod tests {
     use ::model::backend::BoxFuture;
     use ::model::{BackendResponse, ModelBackend, OutputSink, buffer_sink};
     use contract::ToolCall;
-    use contract::ToolDef;
     use contract::config::Model;
     use std::sync::Arc;
     use std::sync::Mutex;

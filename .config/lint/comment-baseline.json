@@ -103,7 +103,7 @@
   "projects/contract/src/step_up.rs": 20,
   "projects/contract/src/subprocess_env.rs": 31,
   "projects/contract/src/sync.rs": 5,
-  "projects/contract/src/tool.rs": 33,
+  "projects/contract/src/tool.rs": 2,
   "projects/contract/src/topology.rs": 64,
   "projects/contract/src/tunnel.rs": 27,
   "projects/contract/src/types.rs": 11,

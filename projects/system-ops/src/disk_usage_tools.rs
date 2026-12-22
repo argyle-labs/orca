@@ -115,6 +115,7 @@ fn breakdown(path: &Path, limit: usize, max_secs: u64) -> (Vec<DiskUsageEntry>, 
 }
 
 #[orca_tool(
+    id = "94f181d2-0032-755b-a3d8-6ec0418c1be2",
     domain = "system",
     verb = "disk_usage",
     description = "Report the largest entries under a path, sorted by size."

@@ -1849,6 +1849,7 @@ async fn assemble_members() -> Result<Vec<MeshMember>> {
 }
 
 #[orca_tool(
+    id = "f3e38b54-7b42-7502-b8d1-e7e429428627",
     domain = "system",
     verb = "list",
     description = "Unified systems roster: joined members + in-flight handshakes + mDNS-discovered candidates, each row tagged by `state`. A \"peer\" is just another system, so this is `system.list` — the canonical roster of systems (local + remote), replacing the old `system.list`."
@@ -2081,6 +2082,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
 }
 
 #[orca_tool(
+    id = "2b52cb61-bc17-7782-afe4-c7f5f2d9dd3f",
     domain = "system",
     verb = "join",
     role = "admin",
@@ -2153,6 +2155,7 @@ fn cancel_offer_target(
 }
 
 #[orca_tool(
+    id = "dabc26ef-efd0-79c2-bd04-fb2a6cec3b35",
     domain = "system.mesh",
     verb = "update",
     role = "admin",
@@ -2209,6 +2212,7 @@ async fn mesh_update(args: MeshUpdateArgs, ctx: &contract::ToolCtx) -> Result<Me
 }
 
 #[orca_tool(
+    id = "9a6e07f8-cfee-76c6-970d-8b7bc58acb0b",
     domain = "system.mesh.tier",
     verb = "update",
     role = "super-admin",
@@ -2240,6 +2244,7 @@ async fn mesh_tier_update(args: MeshTierArgs, ctx: &contract::ToolCtx) -> Result
 }
 
 #[orca_tool(
+    id = "eb12e1fe-40f5-70a0-9af8-f6041bcaae3f",
     domain = "system.mesh",
     verb = "delete",
     role = "admin",
@@ -2270,6 +2275,7 @@ pub struct GateProbeArgs {}
 
 #[cfg(test)]
 #[derive_tool::orca_tool(
+    id = "ab4c2c4e-304e-7a52-a402-b823bf133db3",
     domain = "test.gate",
     verb = "probe",
     role = "admin",
@@ -2288,6 +2294,7 @@ pub struct UpdateRoleProbeArgs {}
 
 #[cfg(test)]
 #[derive_tool::orca_tool(
+    id = "1a7874cf-8e97-741f-bb79-e9abe23bf2ae",
     domain = "system",
     verb = "update",
     role = "admin",

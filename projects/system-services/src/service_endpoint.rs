@@ -501,6 +501,7 @@ pub struct EndpointListOutput {
 }
 
 #[orca_tool(
+    id = "0398a3ca-a7c3-7e62-8851-1e631268f87d",
     domain = "service.instance.endpoint",
     verb = "list",
     role = "read",
@@ -557,6 +558,7 @@ pub struct EndpointOutput {
 }
 
 #[orca_tool(
+    id = "8094ba9b-33b2-7212-8a4f-b106ca308f81",
     domain = "service.instance.endpoint",
     verb = "create",
     description = "Add a typed endpoint to a service instance."
@@ -619,6 +621,7 @@ pub struct EndpointUpdateOutput {
 }
 
 #[orca_tool(
+    id = "6455b50c-e264-777f-b0f9-6f15171d67d0",
     domain = "service.instance.endpoint",
     verb = "update",
     description = "Update a typed endpoint on a service instance."
@@ -656,6 +659,7 @@ pub struct EndpointDeleteOutput {
 }
 
 #[orca_tool(
+    id = "d31f88ee-6aee-7371-a8bd-83b26eea0c46",
     domain = "service.instance.endpoint",
     verb = "delete",
     dry_run_aware = true,

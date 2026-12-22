@@ -134,6 +134,7 @@ fn validate(args: &CodeFilesArgs) -> Result<()> {
 #[orca_tool(
     domain = "code",
     verb = "files",
+    id = "01a29bf4-3e3a-7387-87f2-60bf71de8cff",
     role = "admin",
     dev_only = true,
     execute_gated = false,
