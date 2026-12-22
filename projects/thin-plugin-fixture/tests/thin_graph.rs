@@ -10,7 +10,7 @@ const FORBIDDEN: &[&str] = &[
     "rusqlite",
     "libsqlite3-sys",
     "mysql_async",
-    "lettre",
+    "mail-send",
     "openssl",
     "openssl-sys",
     "blake3",

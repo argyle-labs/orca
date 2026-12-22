@@ -3,6 +3,7 @@ pub mod middleware;
 pub mod openapi;
 #[cfg(feature = "pdf")]
 pub mod pdf_gen;
+mod ws;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -1627,7 +1628,7 @@ async fn proxy_to(
     http_origin: String,
     ws_origin: String,
 ) -> axum::response::Response {
-    use axum::extract::ws::WebSocketUpgrade;
+    use ws::WebSocketUpgrade;
 
     let is_ws = req
         .headers()
@@ -1717,37 +1718,34 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
     }
 }
 
-async fn proxy_ws(mut browser: axum::extract::ws::WebSocket, path: String, ws_origin: String) {
-    use axum::extract::ws::Message as BMsg;
+async fn proxy_ws(mut browser: ws::WebSocket, path: String, ws_origin: String) {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::{connect_async, tungstenite::Message as VMsg};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
 
     let url = format!("{ws_origin}{path}");
     let Ok((mut vite, _)) = connect_async(&url).await else {
-        drop(browser.close().await);
+        drop(browser.close(None).await);
         return;
     };
 
     loop {
         tokio::select! {
-            msg = browser.recv() => match msg {
-                Some(Ok(BMsg::Text(t)))   => { drop(vite.send(VMsg::Text(t.as_str().into())).await); }
-                Some(Ok(BMsg::Binary(b))) => { drop(vite.send(VMsg::Binary(b.to_vec().into())).await); }
-                Some(Ok(BMsg::Ping(p)))   => { drop(vite.send(VMsg::Ping(p.to_vec().into())).await); }
-                Some(Ok(BMsg::Pong(p)))   => { drop(vite.send(VMsg::Pong(p.to_vec().into())).await); }
+            msg = browser.next() => match msg {
+                Some(Ok(m @ (Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_)))) => {
+                    drop(vite.send(m).await);
+                }
                 _ => break,
             },
             msg = vite.next() => match msg {
-                Some(Ok(VMsg::Text(t)))   => { drop(browser.send(BMsg::Text(t.as_str().into())).await); }
-                Some(Ok(VMsg::Binary(b))) => { drop(browser.send(BMsg::Binary(b.to_vec().into())).await); }
-                Some(Ok(VMsg::Ping(p)))   => { drop(browser.send(BMsg::Ping(p.to_vec().into())).await); }
-                Some(Ok(VMsg::Pong(p)))   => { drop(browser.send(BMsg::Pong(p.to_vec().into())).await); }
+                Some(Ok(m @ (Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_)))) => {
+                    drop(browser.send(m).await);
+                }
                 _ => break,
             },
         }
     }
 
-    drop(browser.close().await);
+    drop(browser.close(None).await);
 }
 
 /// Push fleet-update progress to a subscribed browser as it happens.
@@ -1756,22 +1754,20 @@ async fn proxy_ws(mut browser: axum::extract::ws::WebSocket, path: String, ws_or
 /// `system::mesh::subscribe`): no backfill, no polling — one WS text frame per
 /// bus event. `RecvError::Lagged` means the client's view now has a gap, not
 /// just a skip, so it gets an explicit frame rather than silent catch-up.
-async fn fleet_update_ws_handler(
-    ws: axum::extract::ws::WebSocketUpgrade,
-) -> axum::response::Response {
+async fn fleet_update_ws_handler(ws: ws::WebSocketUpgrade) -> axum::response::Response {
     ws.on_upgrade(fleet_update_ws)
 }
 
-async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
-    use axum::extract::ws::Message;
-    use futures_util::SinkExt;
+async fn fleet_update_ws(mut socket: ws::WebSocket) {
+    use futures_util::{SinkExt, StreamExt};
     use tokio::sync::broadcast::error::RecvError;
+    use tokio_tungstenite::tungstenite::Message;
 
     let mut rx = mesh::subscribe::subscribe_fleet_update();
     loop {
         let event = tokio::select! {
             ev = rx.recv() => ev,
-            incoming = socket.recv() => match incoming {
+            incoming = socket.next() => match incoming {
                 None | Some(Err(_) | Ok(Message::Close(_))) => break,
                 _ => continue,
             },
@@ -1791,13 +1787,13 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
             Err(RecvError::Closed) => break,
         }
     }
-    drop(socket.close().await);
+    drop(socket.close(None).await);
 }
 
 const ROSTER_PUSH_TICK: Duration = Duration::from_secs(2);
 
 async fn systems_ws_handler(
-    ws: axum::extract::ws::WebSocketUpgrade,
+    ws: ws::WebSocketUpgrade,
     caller: Option<axum::Extension<contract::CallerIdentity>>,
     unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
 ) -> axum::response::Response {
@@ -1825,16 +1821,16 @@ async fn systems_ws_handler(
     ws.on_upgrade(move |socket| systems_ws(socket, ctx))
 }
 
-async fn systems_ws(mut socket: axum::extract::ws::WebSocket, ctx: contract::ToolCtx) {
-    use axum::extract::ws::Message;
-    use futures_util::SinkExt;
+async fn systems_ws(mut socket: ws::WebSocket, ctx: contract::ToolCtx) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
 
     let mut tick = tokio::time::interval(ROSTER_PUSH_TICK);
     let mut last = String::new();
     loop {
         tokio::select! {
             _ = tick.tick() => {}
-            incoming = socket.recv() => match incoming {
+            incoming = socket.next() => match incoming {
                 None | Some(Err(_) | Ok(Message::Close(_))) => break,
                 _ => continue,
             },
@@ -1855,7 +1851,7 @@ async fn systems_ws(mut socket: axum::extract::ws::WebSocket, ctx: contract::Too
         }
         last = frame;
     }
-    drop(socket.close().await);
+    drop(socket.close(None).await);
 }
 
 /// Build the axum `Router` — exposed so integration tests can call it directly.

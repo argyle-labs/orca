@@ -3,8 +3,8 @@ use quote::quote;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
 use syn::{
-    FnArg, GenericParam, Item, Lifetime, LifetimeParam, ReceiverKind, ReturnType, Signature, Type,
-    WhereClause, parse_quote, parse2,
+    FnArg, GenericParam, Item, Lifetime, LifetimeParam, ReturnType, Signature, Type, WhereClause,
+    parse_quote, parse2,
 };
 
 pub(crate) fn expand(item: TokenStream2) -> TokenStream2 {
@@ -51,7 +51,7 @@ fn rewrite_async_sig(sig: &mut Signature) -> bool {
     for arg in &mut sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
-                if let ReceiverKind::Reference(_amp, lt, _mut) = &mut r.kind {
+                if let Some((_amp, lt)) = &mut r.reference {
                     assign_receiver_lifetime(lt, &mut counter, &mut fresh);
                 }
             }
