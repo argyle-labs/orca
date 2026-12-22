@@ -1,15 +1,5 @@
 {
   "linux": {
-    "orca-containers": {
-      "clippy::too_long_first_doc_paragraph": {
-        "projects/containers/src/reconciler.rs#1a77d8d056ed42a1": 1
-      }
-    },
-    "orca-dev": {
-      "clippy::disallowed_methods": {
-        "projects/dev/src/mode.rs#23acc7e9da66b7b9": 3
-      }
-    },
     "orca-inventory": {
       "clippy::multiple_crate_versions": {
         "clippy.toml#0081927d6e7591ed": 1,
@@ -51,31 +41,6 @@
         "projects/model/src/local.rs#a18be7bbe973ecec": 1
       }
     },
-    "orca-system": {
-      "clippy::branches_sharing_code": {
-        "projects/system/src/update.rs#6989c08725fe27e6": 1
-      },
-      "clippy::map_unwrap_or": {
-        "projects/system/src/update.rs#b8f98edd0c14844b": 1
-      },
-      "clippy::missing_const_for_fn": {
-        "projects/system/src/update.rs#dc11736c64c30e5a": 1
-      },
-      "clippy::must_use_candidate": {
-        "projects/system/src/update.rs#369173faf1a03e29": 1
-      },
-      "clippy::unnecessary_wraps": {
-        "projects/system/src/update.rs#ee8444744c8b5f0a": 1
-      }
-    },
-    "orca-system-storage": {
-      "clippy::doc_markdown": {
-        "projects/system-storage/src/ci_runner.rs#23a5df94755c05e6": 1
-      },
-      "clippy::must_use_candidate": {
-        "projects/system-storage/src/ci_runner.rs#fe18f37e4a0ddb1b": 1
-      }
-    },
     "orca-thin-plugin-fixture": {
       "clippy::multiple_crate_versions": {
         "clippy.toml#0081927d6e7591ed": 1,
@@ -89,19 +54,9 @@
         "clippy.toml#e279297891ec8da7": 1,
         "clippy.toml#ebcd193a12d61f26": 1
       }
-    },
-    "orca-wol": {
-      "clippy::wildcard_imports": {
-        "projects/wol/src/ethtool.rs#b470fd73c807bece": 1
-      }
     }
   },
   "macos": {
-    "orca-dev": {
-      "clippy::disallowed_methods": {
-        "projects/dev/src/mode.rs#23acc7e9da66b7b9": 3
-      }
-    },
     "orca-inventory": {
       "clippy::multiple_crate_versions": {
         "clippy.toml#0081927d6e7591ed": 1,
