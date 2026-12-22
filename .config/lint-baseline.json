@@ -125,24 +125,6 @@
         "clippy.toml#ff24cbbde755e7b0": 1
       }
     },
-    "orca-model": {
-      "clippy::excessive_nesting": {
-        "projects/model/src/local.rs#11a448127cc7a4d2": 1,
-        "projects/model/src/local.rs#674c5d642666f3a3": 1,
-        "projects/model/src/local.rs#7881d9f35706a7dd": 1,
-        "projects/model/src/local.rs#97fbcd5aeaa195a1": 1
-      },
-      "clippy::indexing_slicing": {
-        "projects/model/src/local.rs#1780feb8a8ffafc1": 1,
-        "projects/model/src/local.rs#3ca27b015bfc824e": 1,
-        "projects/model/src/local.rs#84c4d4df5fc25ca8": 1,
-        "projects/model/src/local.rs#9464700eaf80f950": 1,
-        "projects/model/src/local.rs#c7e1633fe85ffb7c": 1
-      },
-      "clippy::string_slice": {
-        "projects/model/src/local.rs#a18be7bbe973ecec": 1
-      }
-    },
     "orca-thin-plugin-fixture": {
       "clippy::multiple_crate_versions": {
         "clippy.toml#0081927d6e7591ed": 1,

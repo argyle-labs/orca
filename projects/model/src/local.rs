@@ -44,7 +44,7 @@ struct CompletionMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SearchHit {
+pub struct RerankHit {
     pub root: String,
     pub path: String,
     pub matches: Vec<String>,
@@ -221,9 +221,9 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
 pub async fn rerank_results(
     llm: &LocalLlm,
     query: &str,
-    results: &[SearchHit],
+    results: &[RerankHit],
     timeout_ms: u64,
-) -> Option<Vec<SearchHit>> {
+) -> Option<Vec<RerankHit>> {
     if results.is_empty() {
         return None;
     }
@@ -267,7 +267,7 @@ pub async fn present_text_results(
 }
 
 /// Extract the first JSON array from an LLM response, handling markdown fences.
-fn extract_json_array(text: &str) -> Option<Vec<SearchHit>> {
+fn extract_json_array(text: &str) -> Option<Vec<RerankHit>> {
     let text = text.trim();
     let inner = text
         .strip_prefix("```json")
@@ -338,8 +338,8 @@ mod tests {
 
     const HIT: &str = r#"{"root":"a","path":"b","matches":["m"]}"#;
 
-    fn hit() -> SearchHit {
-        SearchHit {
+    fn hit() -> RerankHit {
+        RerankHit {
             root: "a".into(),
             path: "b".into(),
             matches: vec!["m".into()],
