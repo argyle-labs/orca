@@ -299,7 +299,7 @@ pub fn open_encrypted(path: &Path) -> Result<Connection> {
     apply_cipher_pragmas(&conn)?;
 
     // Load or generate the 32-byte encryption key
-    let key_hex = load_or_create_key()?;
+    let key_hex = load_or_create_key(&db_key_path(path))?;
     // SQLCipher hex key syntax: x'...' — bypasses PBKDF2 and uses the raw key directly
     conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
         .context("failed to apply SQLCipher key")?;
@@ -849,32 +849,16 @@ fn apply_schema(conn: &Connection) -> Result<()> {
 
 // ── Key management ───────────────────────────────────────────────────────────
 
-/// Load the DB encryption key from `~/.orca/.db_key`, generating it on first run.
-///
-/// The key file is the backup unit alongside orca.db — copy both to restore.
-/// Never regenerate silently: if the file exists but is unreadable/corrupt, bail
-/// so the user knows they need to restore the key rather than destroying their data.
-fn load_or_create_key() -> Result<String> {
-    // Serialize key bootstrap across every connection in THIS process. On first
-    // boot the daemon opens the DB from many tasks at once (migrations + mdns +
-    // host_status + replicate); an unguarded check-then-create let each generate
-    // a DIFFERENT key with last-write-wins, so orca.db got encrypted with one
-    // key while .db_key on disk held another → "database key rejected" on every
-    // subsequent open. The lock makes generation happen exactly once per process.
+fn load_or_create_key(key_path: &Path) -> Result<String> {
     static KEY_LOCK: Mutex<()> = Mutex::new(());
     let _guard = KEY_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let key_path = contract::config::state_dir()?.join(".db_key");
-
-    if let Some(key) = read_key_file(&key_path)? {
+    if let Some(key) = read_key_file(key_path)? {
         return Ok(key);
     }
 
-    // First run: generate key. Use getrandom directly — rand 0.10 reorganized
-    // its OS RNG surface and for a one-shot 32-byte crypto key we don't need a
-    // full RNG abstraction.
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)
         .map_err(|e| anyhow::anyhow!("OS RNG failure generating db key: {e}"))?;
@@ -884,9 +868,42 @@ fn load_or_create_key() -> Result<String> {
         std::fs::create_dir_all(parent)?;
     }
 
-    // Create atomically (O_EXCL) so a racing PROCESS can't clobber our key after
-    // we've encrypted the DB with it. If another process won the race, adopt its
-    // key instead of overwriting.
+    if publish_key(key_path, &hex)? {
+        tracing::info!(
+            "generated new DB encryption key at {} — back this up alongside orca.db",
+            key_path.display()
+        );
+        Ok(hex)
+    } else {
+        read_key_file(key_path)?.context(".db_key created by a racing process but is unreadable")
+    }
+}
+
+const DB_KEY_FILE: &str = ".db_key";
+
+fn db_key_path(db_path: &Path) -> std::path::PathBuf {
+    db_path
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join(DB_KEY_FILE)
+}
+
+fn publish_key(key_path: &Path, hex: &str) -> Result<bool> {
+    let staged = key_path.with_file_name(format!("{DB_KEY_FILE}.{}.tmp", utils::id::new()));
+    write_private(&staged, hex)?;
+    let published = std::fs::hard_link(&staged, key_path);
+    if let Err(e) = std::fs::remove_file(&staged) {
+        tracing::warn!("could not remove staged key {}: {e}", staged.display());
+    }
+    match published {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e).context("failed to publish .db_key"),
+    }
+}
+
+fn write_private(path: &Path, contents: &str) -> Result<()> {
+    use std::io::Write as _;
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -894,22 +911,11 @@ fn load_or_create_key() -> Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    match opts.open(&key_path) {
-        Ok(mut f) => {
-            use std::io::Write as _;
-            f.write_all(hex.as_bytes())
-                .context("failed to write .db_key")?;
-            f.sync_all().ok();
-            tracing::info!(
-                "generated new DB encryption key at {} — back this up alongside orca.db",
-                key_path.display()
-            );
-            Ok(hex)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_key_file(&key_path)?
-            .context(".db_key created by a racing process but is unreadable"),
-        Err(e) => Err(e).context("failed to create .db_key"),
-    }
+    let mut file = opts.open(path).context("failed to stage .db_key")?;
+    file.write_all(contents.as_bytes())
+        .context("failed to write .db_key")?;
+    file.sync_all().context("failed to sync .db_key")?;
+    Ok(())
 }
 
 /// Read + validate the on-disk DB key. `Ok(None)` when the file is absent;
@@ -1733,6 +1739,69 @@ mod registry_tests {
     }
 
     // ── DB key file read/validate ─────────────────────────────────────────────
+
+    fn staged_keys(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+            .map(|p| p.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_key_lives_beside_the_database_it_encrypts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("nested").join("orca.db");
+        drop(open_encrypted(&db_path).unwrap());
+        let key = dir.path().join("nested").join(DB_KEY_FILE);
+        assert!(read_key_file(&key).unwrap().is_some());
+        assert!(staged_keys(&dir.path().join("nested")).is_empty());
+        drop(open_encrypted(&db_path).unwrap());
+    }
+
+    #[test]
+    fn publishing_never_replaces_an_existing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_KEY_FILE);
+        let first = "a".repeat(64);
+        assert!(publish_key(&path, &first).unwrap());
+        assert!(!publish_key(&path, &"b".repeat(64)).unwrap());
+        assert_eq!(read_key_file(&path).unwrap(), Some(first));
+        assert!(staged_keys(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn racing_publishers_agree_on_one_complete_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_KEY_FILE);
+        let winners: Vec<String> = std::thread::scope(|scope| {
+            let mut racers = Vec::new();
+            for i in 0..16 {
+                let path = &path;
+                racers.push(scope.spawn(move || {
+                    let key = format!("{i:064x}");
+                    let won = publish_key(path, &key).unwrap();
+                    let seen = read_key_file(path).unwrap().unwrap();
+                    (won, key, seen)
+                }));
+            }
+            let mut results = Vec::new();
+            for racer in racers {
+                results.push(racer.join().unwrap());
+            }
+            let on_disk = read_key_file(&path).unwrap().unwrap();
+            assert!(results.iter().all(|(_, _, seen)| *seen == on_disk));
+            results
+                .into_iter()
+                .filter(|(won, _, _)| *won)
+                .map(|(_, key, _)| key)
+                .collect()
+        });
+        assert_eq!(winners, [read_key_file(&path).unwrap().unwrap()]);
+        assert!(staged_keys(dir.path()).is_empty());
+    }
 
     #[test]
     fn read_key_file_absent_is_ok_none() {

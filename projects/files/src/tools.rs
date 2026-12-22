@@ -500,9 +500,6 @@ mod tests {
         base
     }
 
-    /// Registers `dir` as a root so absolute paths beneath it are in scope.
-    /// The DB is per test thread: guard tests plant a fake `.db_key` in the
-    /// shared state dir, which would break the encrypted default DB.
     fn register_root(dir: &Path) {
         db::set_thread_db_path(Some(&format!("{}.db", dir.display())));
         let conn = db::open_default().unwrap();
@@ -607,13 +604,7 @@ mod tests {
     }
 
     fn state_key() -> PathBuf {
-        let state = contract::config::state_dir().unwrap();
-        std::fs::create_dir_all(&state).unwrap();
-        let key = state.join(".db_key");
-        if !key.exists() {
-            std::fs::write(&key, "k").unwrap();
-        }
-        key
+        contract::config::state_dir().unwrap().join(".db_key")
     }
 
     fn assert_forbidden(err: &anyhow::Error) {

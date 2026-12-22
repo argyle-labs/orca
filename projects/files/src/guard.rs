@@ -23,13 +23,10 @@ const SYSTEM_KEY_DIRS: &[&str] = &[
     "/etc/pve/priv",
 ];
 
-fn denied_dirs() -> Vec<PathBuf> {
+fn denied_dirs(state: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = SYSTEM_KEY_DIRS.iter().map(PathBuf::from).collect();
-    if let Ok(state) = contract::config::state_dir() {
-        dirs.push(state);
-    }
-    if let Some(home) = utils::env::var_os("HOME").filter(|h| !h.is_empty()) {
-        let home = PathBuf::from(home);
+    dirs.extend(state);
+    if let Some(home) = home {
         dirs.extend(HOME_KEY_DIRS.iter().map(|d| home.join(d)));
     }
     // Resolved the same way as the request, so a symlinked home or `/etc`
@@ -40,6 +37,19 @@ fn denied_dirs() -> Vec<PathBuf> {
 /// Refuse `path` when it resolves — through symlinks and `..` — to a denied
 /// directory or anything beneath it.
 pub fn deny_key_material(path: &Path) -> Result<()> {
+    deny_key_material_in(
+        path,
+        &denied_dirs(contract::config::state_dir().ok(), daemon_home()),
+    )
+}
+
+fn daemon_home() -> Option<PathBuf> {
+    utils::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+fn deny_key_material_in(path: &Path, denied: &[PathBuf]) -> Result<()> {
     let refused = || {
         contract::OrcaError::forbidden(format!(
             "files: {} is key material and cannot be accessed through files.*",
@@ -56,8 +66,7 @@ pub fn deny_key_material(path: &Path) -> Result<()> {
     if cfg!(target_os = "macos") && real.starts_with("/.vol") {
         return Err(refused().into());
     }
-    let denied = denied_dirs();
-    if denied.iter().any(|d| path_under(&real, d)) || under_by_identity(&real, &denied) {
+    if denied.iter().any(|d| path_under(&real, d)) || under_by_identity(&real, denied) {
         return Err(refused().into());
     }
     Ok(())
@@ -163,18 +172,40 @@ mod tests {
         Scratch(dir)
     }
 
-    fn state_key() -> PathBuf {
-        let state = contract::config::state_dir().unwrap();
+    struct KeySandbox {
+        _scratch: Scratch,
+        key: PathBuf,
+    }
+
+    impl KeySandbox {
+        fn state(&self) -> &Path {
+            self.key.parent().unwrap()
+        }
+
+        fn assert_refused(&self, p: &Path) {
+            let denied = denied_dirs(Some(self.state().to_path_buf()), daemon_home());
+            assert_forbidden(p, deny_key_material_in(p, &denied));
+        }
+    }
+
+    fn key_sandbox(tag: &str) -> KeySandbox {
+        let scratch = scratch(tag);
+        let state = scratch.0.join("state");
         fs::create_dir_all(&state).unwrap();
         let key = state.join(".db_key");
-        if !key.exists() {
-            fs::write(&key, "k").unwrap();
+        fs::write(&key, "k").unwrap();
+        KeySandbox {
+            _scratch: scratch,
+            key,
         }
-        key
     }
 
     fn assert_refused(p: &Path) {
-        let err = deny_key_material(p).expect_err(&format!("{} must be refused", p.display()));
+        assert_forbidden(p, deny_key_material(p));
+    }
+
+    fn assert_forbidden(p: &Path, outcome: Result<()>) {
+        let err = outcome.expect_err(&format!("{} must be refused", p.display()));
         let oe = err
             .downcast_ref::<contract::OrcaError>()
             .unwrap_or_else(|| panic!("not an OrcaError: {err}"));
@@ -183,11 +214,18 @@ mod tests {
 
     #[test]
     fn the_state_dir_and_everything_under_it_is_refused() {
-        let key = state_key();
-        assert_refused(&key);
-        assert_refused(key.parent().unwrap());
-        assert_refused(&key.parent().unwrap().join("pki").join("ca.key"));
-        assert_refused(&key.parent().unwrap().join("orca.db"));
+        let sb = key_sandbox("state");
+        sb.assert_refused(&sb.key);
+        sb.assert_refused(sb.state());
+        sb.assert_refused(&sb.state().join("pki").join("ca.key"));
+        sb.assert_refused(&sb.state().join("orca.db"));
+    }
+
+    #[test]
+    fn the_live_state_dir_is_refused_without_planting_a_key() {
+        let state = contract::config::state_dir().unwrap();
+        assert_refused(&state.join(".db_key"));
+        assert_refused(&state.join("pki").join("ca.key"));
     }
 
     #[test]
@@ -200,42 +238,37 @@ mod tests {
 
     #[test]
     fn dot_dot_traversal_into_the_state_dir_is_refused() {
-        let key = state_key();
+        let sb = key_sandbox("dotdot-state");
         let s = scratch("dotdot");
         let mut p = s.0.clone();
         for _ in s.0.components().skip(1) {
             p.push("..");
         }
-        let p = p.join(key.strip_prefix("/").unwrap());
-        assert_refused(&p);
-        // `..` past a component that does not exist yet still lands there.
-        let state = key.parent().unwrap();
-        assert_refused(&state.join("not-yet").join("..").join(".db_key"));
+        let p = p.join(sb.key.strip_prefix("/").unwrap());
+        sb.assert_refused(&p);
+        sb.assert_refused(&sb.state().join("not-yet").join("..").join(".db_key"));
     }
 
     #[cfg(unix)]
     #[test]
     fn symlinks_into_key_dirs_are_refused() {
-        let key = state_key();
-        let state = key.parent().unwrap().to_path_buf();
+        let sb = key_sandbox("symlink-state");
+        let state = sb.state().to_path_buf();
         let s = scratch("symlink");
         let to_key = s.0.join("innocent.txt");
-        std::os::unix::fs::symlink(&key, &to_key).unwrap();
-        assert_refused(&to_key);
+        std::os::unix::fs::symlink(&sb.key, &to_key).unwrap();
+        sb.assert_refused(&to_key);
 
         let to_dir = s.0.join("docs");
         std::os::unix::fs::symlink(&state, &to_dir).unwrap();
-        assert_refused(&to_dir.join(".db_key"));
-        // A link whose target sits beside the key, then `..` back up to it.
+        sb.assert_refused(&to_dir.join(".db_key"));
         fs::create_dir_all(state.join("memory")).unwrap();
         let to_sub = s.0.join("mem");
         std::os::unix::fs::symlink(state.join("memory"), &to_sub).unwrap();
-        assert_refused(&to_sub.join("..").join(".db_key"));
-        // A dangling link: a write through it would create the file in the
-        // state dir.
+        sb.assert_refused(&to_sub.join("..").join(".db_key"));
         let dangling = s.0.join("new.txt");
         std::os::unix::fs::symlink(state.join("planted"), &dangling).unwrap();
-        assert_refused(&dangling);
+        sb.assert_refused(&dangling);
     }
 
     #[cfg(unix)]
@@ -259,12 +292,12 @@ mod tests {
 
     #[test]
     fn a_second_spelling_of_a_key_dir_is_refused() {
-        let key = state_key();
-        let state = key.parent().unwrap().to_path_buf();
+        let sb = key_sandbox("alias-state");
+        let state = sb.state().to_path_buf();
         if let Some(alias) = data_volume_alias(&state) {
-            assert_refused(&alias.join(".db_key"));
-            assert_refused(&alias.join("not-yet").join("file"));
-            assert_refused(&alias);
+            sb.assert_refused(&alias.join(".db_key"));
+            sb.assert_refused(&alias.join("not-yet").join("file"));
+            sb.assert_refused(&alias);
         }
         if let Some(home) = utils::env::var_os("HOME").map(PathBuf::from)
             && let Some(alias) = data_volume_alias(&home)
@@ -278,7 +311,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(state.parent().unwrap(), &parent).unwrap();
         #[cfg(unix)]
-        assert_refused(&parent.join(state.file_name().unwrap()).join(".db_key"));
+        sb.assert_refused(&parent.join(state.file_name().unwrap()).join(".db_key"));
     }
 
     #[cfg(unix)]
@@ -305,9 +338,10 @@ mod tests {
         let home = PathBuf::from(utils::env::var_os("HOME").unwrap());
         assert_refused(&home.join(".GNUPG").join("x"));
         assert_refused(&home.join(".Ssh").join("id_ed25519"));
-        let state = state_key().parent().unwrap().to_path_buf();
+        let sb = key_sandbox("case-state");
+        let state = sb.state().to_path_buf();
         let upper = state.file_name().unwrap().to_string_lossy().to_uppercase();
-        assert_refused(&state.parent().unwrap().join(upper).join("not-yet"));
+        sb.assert_refused(&state.parent().unwrap().join(upper).join("not-yet"));
     }
 
     #[test]
