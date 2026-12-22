@@ -835,7 +835,7 @@ fn parse_id(tool: &str, args: &Value) -> Result<UnitId> {
 pub(crate) mod tests {
     use super::*;
     use contract::BoxFuture;
-    use contract::config::Ports;
+    use contract::config::{DevMode, Ports};
     use contract::unit::{
         ActionDecl, ActionOutcome, ItemOutcome, ItemsOutcome, KindDeclaration, UnitDescriptor,
         UnitProvider, VerbDecl, VerbOutcome, register_provider,
@@ -1081,6 +1081,7 @@ pub(crate) mod tests {
             memory_root: std::env::temp_dir(),
             db_path: std::env::temp_dir().join("unit-surface-test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         };
         let host = contract::ToolCtx::new(Arc::new(cfg)).with_auth(who("host_admin"));
         let args = json!({ "id": uid(&name, &kind, "w1") });
@@ -1746,6 +1747,7 @@ pub(crate) mod tests {
             memory_root: std::env::temp_dir(),
             db_path: std::env::temp_dir().join("unit-surface-test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         };
         contract::ToolCtx::new(Arc::new(cfg))
     }

@@ -63,6 +63,7 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     const TOOL_CALLS: &'static [&'static str] = &[];
     const TOOL_CALLABLE: bool = false;
     const REMOTE_ADMIN: bool = false;
+    const DEV_ONLY: bool = false;
     /// Whether this tool must run in the calling process (pre-daemon ops only:
     /// `install`, `daemon`, `system bootstrap`, `--version`). When false (the
     /// default), CLI + MCP-stdio invocations are proxied to the local daemon's

@@ -41,6 +41,7 @@ const PEER_FLAG: &str = "__orca_peer";
 /// by `(domain, verb)`.
 pub fn ops() -> impl Iterator<Item = &'static CliOp> {
     inventory::iter::<CliOp>()
+        .filter(|op| !tool_registry::withheld(&format!("{}.{}", op.domain, op.verb)))
 }
 
 const CLI_ALIASES: &[(&str, &str, &str)] = &[("update", "system", "update")];

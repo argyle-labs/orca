@@ -209,9 +209,6 @@ fn dev_enable(env: &DevEnv, github_token: &str) -> Result<DevEnableResult> {
         .current_dir(&repo)
         .env("PATH", &augmented_path)
         .env("ORCA_DEV_PARENT_PID", "0")
-        // Dev is a STATE, signalled by this env var (see `update::is_dev`).
-        // The hot-reloaded daemon inherits it, so it reports mode=dev and the
-        // updater won't pull a GitHub release over the local build.
         .env("ORCA_DEV", "1")
         .spawn()?;
 
@@ -652,8 +649,6 @@ fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayRes
         .env("ORCA_HTTP_PORT", http.to_string())
         .env("ORCA_HTTPS_PORT", https.to_string())
         .env("ORCA_MESH_PORT", mesh.to_string())
-        // Dev is a STATE (see `update::is_dev`): the updater won't pull a GitHub
-        // release over the local build.
         .env("ORCA_DEV", "1")
         .env(DEV_OVERLAY_ENV, "1")
         .spawn()

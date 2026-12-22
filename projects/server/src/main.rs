@@ -493,6 +493,7 @@ async fn run_registered_op(rest: Vec<String>) -> Result<()> {
 async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
+    dispatch::install_dev_mode(db::startup::dev_mode());
     utils::privileged::ensure_shippable()?;
     let tee = log_tee_path();
     plugin_toolkit::logging::init(&plugin_toolkit::logging::LogInit {
@@ -1501,7 +1502,7 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
 mod tests {
     use super::*;
     use clap::CommandFactory;
-    use contract::config::{Config, Model, Ports};
+    use contract::config::{Config, DevMode, Model, Ports};
     use std::path::PathBuf;
 
     #[test]
@@ -1647,6 +1648,7 @@ mod tests {
             memory_root,
             db_path,
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         }
     }
 

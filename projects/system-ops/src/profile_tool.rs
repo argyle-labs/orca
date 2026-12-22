@@ -101,6 +101,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("profile-test.db"),
             ports: contract::config::Ports::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 

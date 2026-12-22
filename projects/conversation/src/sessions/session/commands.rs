@@ -460,7 +460,7 @@ mod tests {
     use crate::sessions::log::SessionLog;
     use ::model::buffer_sink;
     use contract::config::Config;
-    use contract::config::Ports;
+    use contract::config::{DevMode, Ports};
     use std::sync::{Arc, Mutex};
 
     /// Build a Config rooted at a throwaway temp dir so filesystem-touching
@@ -479,6 +479,7 @@ mod tests {
             memory_root: dir.join("memory"),
             db_path: dir.join("test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         }
     }
 

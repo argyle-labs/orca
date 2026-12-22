@@ -2,7 +2,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use contract::config::Config;
+use contract::config::{Config, DevMode};
+use utils::dev_mode::DevSignals;
 
 use crate::{open, to_json_arr, to_json_obj};
 
@@ -17,9 +18,14 @@ pub fn init(config: &Config) {
 
 pub fn load_config() -> anyhow::Result<Config> {
     Ok(with_stored_api_key(
-        Config::load()?,
+        Config::load()?.with_dev_mode(dev_mode()),
         utils::env::var("ORCA_DB_PATH"),
     ))
+}
+
+pub fn dev_mode() -> DevMode {
+    static MODE: OnceLock<DevMode> = OnceLock::new();
+    *MODE.get_or_init(|| DevMode::resolve(&DevSignals::from_process()))
 }
 
 pub fn shared_config() -> anyhow::Result<Arc<Config>> {

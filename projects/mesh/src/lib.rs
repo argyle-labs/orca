@@ -2334,6 +2334,7 @@ mod tests {
             memory_root: dir.path().to_path_buf(),
             db_path: dir.path().join("join-test.db"),
             ports: contract::config::Ports::default(),
+            dev_mode: contract::config::DevMode::Off,
         }));
         let tool = dispatch::ToolWrapper::<MeshCreate>(std::marker::PhantomData);
         for (role, can_mutate) in [("user", false), ("user", true), ("read", true)] {
@@ -5596,6 +5597,7 @@ mod handler_dispatch_tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-mesh-handler-test.db"),
             ports: contract::config::Ports::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 

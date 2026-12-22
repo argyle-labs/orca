@@ -347,6 +347,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/test.db"),
             ports: crate::config::Ports::default(),
+            dev_mode: crate::config::DevMode::Off,
         })
     }
 

@@ -412,7 +412,7 @@ fn plugin_delete(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::config::{Config, Model, Ports};
+    use contract::config::{Config, DevMode, Model, Ports};
     use std::future::Future;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -444,6 +444,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         }))
     }
 

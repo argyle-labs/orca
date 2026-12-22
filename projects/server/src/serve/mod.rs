@@ -1909,10 +1909,6 @@ fn assemble_router(
     // Ensures reqwest (rustls-no-provider) has a crypto provider; idempotent.
     ::model::ensure_crypto_provider();
 
-    // Plumb the dev flag to auth_routes so session cookies use SameSite=None
-    // in dev (cross-port) and SameSite=Strict in prod (same-origin).
-    auth_routes::set_dev_mode(dev);
-
     // Always mirror the requesting origin so cookie-bearing credentialed
     // fetches work in all access patterns: Vite dev server (:12004 → :12000
     // cross-port), direct embedded UI (same-origin), and remote browser

@@ -149,8 +149,8 @@ mod tests {
     use ::model::{BackendResponse, ModelBackend, OutputSink, buffer_sink};
     use contract::ToolCall;
     use contract::ToolDef;
-    use contract::config::Ports;
     use contract::config::{Config, Model};
+    use contract::config::{DevMode, Ports};
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -168,6 +168,7 @@ mod tests {
             memory_root: dir.join("memory"),
             db_path: dir.join("test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         }
     }
 

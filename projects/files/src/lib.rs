@@ -355,8 +355,8 @@ fn resolve_unguarded_path(config: &Config, root: Option<&str>, path: &str) -> Re
 mod tests {
     use super::*;
     use crate::tree::{NodeType, TreeNode};
-    use contract::config::Ports;
     use contract::config::{Config, Model};
+    use contract::config::{DevMode, Ports};
     use std::fs;
     use std::path::PathBuf;
 
@@ -375,6 +375,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-files-test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         }
     }
 

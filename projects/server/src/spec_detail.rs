@@ -78,8 +78,8 @@ mod tests {
         paths: std::collections::BTreeMap<String, Option<serde::de::IgnoredAny>>,
     }
 
-    use contract::config::Ports;
     use contract::config::{Config, Model};
+    use contract::config::{DevMode, Ports};
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -96,6 +96,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-spec-detail-test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         }))
     }
 

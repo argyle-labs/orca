@@ -996,11 +996,7 @@ async fn run_system_update(
     };
     let token = resolve_github_token();
 
-    // Dev-STATE gate (dev is a state, not a channel — see `update::is_dev`):
-    // a dev build tracks a local/HEAD stream, so never pull a GitHub release
-    // over it. An explicit `--version` is the operator saying "leave dev, go
-    // to this tagged build" — that alone lifts the gate.
-    let dev_gate_skip = system::update::is_dev() && args.version.is_none();
+    let dev_gate_skip = ctx.config.dev_mode.is_on() && args.version.is_none();
     if binary_intent && !dev_gate_skip {
         if let Some(src) = read_dev_source_in(&ctx.config.app_dir)
             && args.version.is_none()
@@ -2592,6 +2588,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("serve-test.db"),
             ports: contract::config::Ports::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 

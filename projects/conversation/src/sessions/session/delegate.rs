@@ -232,8 +232,8 @@ mod tests {
     use super::*;
     use crate::sessions::context::ProjectContext;
     use ::model::buffer_sink;
-    use contract::config::Ports;
     use contract::config::{Config, Model};
+    use contract::config::{DevMode, Ports};
     use std::sync::{Arc, Mutex};
 
     fn test_config(dir: &std::path::Path) -> Config {
@@ -249,6 +249,7 @@ mod tests {
             memory_root: dir.join("memory"),
             db_path: dir.join("test.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         }
     }
 

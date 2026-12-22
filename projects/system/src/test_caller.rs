@@ -15,6 +15,7 @@ pub fn ctx_as(dir: &Path, role: &str) -> contract::ToolCtx {
         memory_root: dir.to_path_buf(),
         db_path: dir.join("ctx.db"),
         ports: contract::config::Ports::default(),
+        dev_mode: contract::config::DevMode::Off,
     }))
     .with_auth(contract::CallerIdentity {
         user_id: "u".into(),

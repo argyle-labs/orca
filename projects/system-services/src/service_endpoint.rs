@@ -712,6 +712,7 @@ mod tests {
             memory_root: dir.to_path_buf(),
             db_path: dir.join("t.db"),
             ports: contract::config::Ports::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 

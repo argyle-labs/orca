@@ -476,7 +476,7 @@ fn backends_report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::config::Ports;
+    use contract::config::{DevMode, Ports};
 
     fn discovered(id: &str, backend: &str) -> DiscoveredModel {
         DiscoveredModel {
@@ -841,6 +841,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/unused.db"),
             ports: Ports::default(),
+            dev_mode: DevMode::Off,
         };
         contract::ToolCtx::new(Arc::new(cfg))
     }

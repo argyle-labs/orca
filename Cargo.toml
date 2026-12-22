@@ -141,6 +141,10 @@ tower = { version = "0.5", features = ["util"] }
 
 # Misc
 glob = "0.3"
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
 pulldown-cmark = "0.13"
 
 # System introspection for system.runtime-spec / system.list enrichment.

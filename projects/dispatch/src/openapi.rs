@@ -52,7 +52,7 @@ pub fn inject_tool_paths(spec: &mut Value) {
     );
 
     let mut surface = Surface::default();
-    for entry in inventory::iter::<OpenApiToolRegistration> {
+    for entry in admitted_registrations() {
         let dry_run = crate::registry::find(entry.name)
             .is_some_and(|t| t.execute_gated() || t.dry_run_aware());
         surface.add_tool(
@@ -125,6 +125,12 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
     conflicts.extend(schema_collisions.into_iter().map(|s| format!("schema {s}")));
     merge_tool_tags(obj, &tags, |_| None);
     conflicts
+}
+
+fn admitted_registrations() -> impl Iterator<Item = &'static OpenApiToolRegistration> {
+    inventory::iter::<OpenApiToolRegistration>
+        .into_iter()
+        .filter(|entry| !tool_registry::withheld(entry.name))
 }
 
 fn tool_path(name: &str) -> String {
@@ -538,7 +544,7 @@ pub fn colliding_schema_names_with(components: &Map<String, Value>) -> Vec<Strin
 fn tool_surface_defs() -> (Map<String, Value>, std::collections::BTreeSet<String>) {
     let mut defs: Map<String, Value> = Map::new();
     let mut collisions = std::collections::BTreeSet::new();
-    for entry in inventory::iter::<OpenApiToolRegistration> {
+    for entry in admitted_registrations() {
         hoist_defs(&mut (entry.args_schema)(), "", &mut defs, &mut collisions);
         hoist_defs(&mut (entry.output_schema)(), "", &mut defs, &mut collisions);
     }

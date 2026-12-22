@@ -12,14 +12,6 @@ use utoipa::ToSchema;
 
 use crate::serve::middleware::{AuthIdentity, AuthKind, SESSION_COOKIE, SESSION_TTL};
 
-/// Runtime-set by `serve::run` so cookie attributes can vary between dev
-/// (cross-port browser ↔ API: SameSite=Lax) and production.
-static DEV_MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
-pub fn set_dev_mode(dev: bool) {
-    _ = DEV_MODE.set(dev);
-}
-
 const fn same_site() -> &'static str {
     "Lax"
 }
@@ -792,11 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn set_dev_mode_is_idempotent() {
-        // Call twice — second call should be a silent no-op (OnceLock)
-        set_dev_mode(false);
-        set_dev_mode(true);
-        // After the first call wins, same_site/secure_attr are always fixed now
+    fn cookie_attributes_are_fixed() {
         assert_eq!(same_site(), "Lax");
         assert_eq!(secure_attr(), "");
     }

@@ -6,6 +6,7 @@ pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a
 // slice `plugin_toolkit` re-exports to plugins, so it must stay thin.
 pub mod atomic;
 pub mod build_info;
+pub mod dev_mode;
 pub mod encoding;
 pub mod env;
 pub mod env_flag;

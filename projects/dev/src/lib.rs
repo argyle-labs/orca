@@ -13,10 +13,18 @@
 //! else it needs to). Those crates do NOT call back into `dev` — that's
 //! how we keep production peers from carrying the dev surface.
 
+pub mod code_files;
+pub mod code_roots;
+pub mod code_search;
 pub mod dev_serve;
 pub mod mode;
+pub mod searxng;
 pub mod subscribe_tui;
 pub mod sweep;
+pub mod web_search;
+
+#[cfg(test)]
+mod surface_tests;
 
 /// Process-wide lock for tests that mutate or depend on the environment.
 ///
