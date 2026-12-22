@@ -274,6 +274,16 @@ fn count_open() {
 }
 
 pub fn open_encrypted(path: &Path) -> Result<Connection> {
+    open_encrypted_keyed(path, legacy_key_path().as_deref())
+}
+
+fn legacy_key_path() -> Option<std::path::PathBuf> {
+    contract::config::state_dir()
+        .ok()
+        .map(|dir| dir.join(DB_KEY_FILE))
+}
+
+fn open_encrypted_keyed(path: &Path, legacy_key: Option<&Path>) -> Result<Connection> {
     count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -299,7 +309,7 @@ pub fn open_encrypted(path: &Path) -> Result<Connection> {
     apply_cipher_pragmas(&conn)?;
 
     // Load or generate the 32-byte encryption key
-    let key_hex = load_or_create_key(&db_key_path(path))?;
+    let key_hex = load_or_create_key(&db_key_path(path), legacy_key)?;
     // SQLCipher hex key syntax: x'...' — bypasses PBKDF2 and uses the raw key directly
     conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
         .context("failed to apply SQLCipher key")?;
@@ -849,13 +859,31 @@ fn apply_schema(conn: &Connection) -> Result<()> {
 
 // ── Key management ───────────────────────────────────────────────────────────
 
-fn load_or_create_key(key_path: &Path) -> Result<String> {
+fn load_or_create_key(key_path: &Path, legacy_key: Option<&Path>) -> Result<String> {
     static KEY_LOCK: Mutex<()> = Mutex::new(());
     let _guard = KEY_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let legacy_key = legacy_key.filter(|legacy| !same_file(legacy, key_path));
 
     if let Some(key) = read_key_file(key_path)? {
+        if let Some(legacy) = legacy_key
+            && legacy.exists()
+        {
+            tracing::warn!(
+                "db keys exist at both {} and {}; using {} and leaving {} untouched",
+                key_path.display(),
+                legacy.display(),
+                key_path.display(),
+                legacy.display()
+            );
+        }
+        return Ok(key);
+    }
+
+    if let Some(legacy) = legacy_key
+        && let Some(key) = adopt_legacy_key(legacy, key_path)?
+    {
         return Ok(key);
     }
 
@@ -880,6 +908,35 @@ fn load_or_create_key(key_path: &Path) -> Result<String> {
 }
 
 const DB_KEY_FILE: &str = ".db_key";
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (a.canonicalize(), b.canonicalize()),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
+
+fn adopt_legacy_key(legacy: &Path, key_path: &Path) -> Result<Option<String>> {
+    let Some(key) = read_key_file(legacy)? else {
+        return Ok(None);
+    };
+    if let Some(parent) = key_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::hard_link(legacy, key_path) {
+        Ok(()) => {
+            tracing::info!(
+                "migrated db key from {} to {} (the old name is kept for databases still in the state dir)",
+                legacy.display(),
+                key_path.display()
+            );
+            Ok(Some(key))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_key_file(key_path),
+        Err(e) => Err(e).context("failed to migrate .db_key"),
+    }
+}
 
 fn db_key_path(db_path: &Path) -> std::path::PathBuf {
     db_path
@@ -1759,6 +1816,63 @@ mod registry_tests {
         assert!(read_key_file(&key).unwrap().is_some());
         assert!(staged_keys(&dir.path().join("nested")).is_empty());
         drop(open_encrypted(&db_path).unwrap());
+    }
+
+    #[test]
+    fn a_key_in_the_old_location_is_migrated_and_the_database_opens() {
+        let state = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let db_path = data.path().join("orca.db");
+        drop(open_encrypted_keyed(&db_path, None).unwrap());
+        let legacy = state.path().join(DB_KEY_FILE);
+        let new_key = data.path().join(DB_KEY_FILE);
+        std::fs::rename(&new_key, &legacy).unwrap();
+        let original = read_key_file(&legacy).unwrap();
+
+        drop(open_encrypted_keyed(&db_path, Some(&legacy)).unwrap());
+
+        assert_eq!(read_key_file(&new_key).unwrap(), original);
+        assert_eq!(read_key_file(&legacy).unwrap(), original);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&new_key).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn with_keys_in_both_locations_the_new_one_wins_and_the_old_is_untouched() {
+        let state = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let db_path = data.path().join("orca.db");
+        drop(open_encrypted_keyed(&db_path, None).unwrap());
+        let new_key = data.path().join(DB_KEY_FILE);
+        let legacy = state.path().join(DB_KEY_FILE);
+        let old = "c".repeat(64);
+        std::fs::write(&legacy, &old).unwrap();
+        let current = read_key_file(&new_key).unwrap();
+
+        drop(open_encrypted_keyed(&db_path, Some(&legacy)).unwrap());
+
+        assert_eq!(read_key_file(&new_key).unwrap(), current);
+        assert_eq!(read_key_file(&legacy).unwrap(), Some(old));
+    }
+
+    #[test]
+    fn with_no_key_anywhere_one_is_created_beside_the_database() {
+        let state = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let legacy = state.path().join(DB_KEY_FILE);
+
+        drop(open_encrypted_keyed(&data.path().join("orca.db"), Some(&legacy)).unwrap());
+
+        assert!(
+            read_key_file(&data.path().join(DB_KEY_FILE))
+                .unwrap()
+                .is_some()
+        );
+        assert!(!legacy.exists());
     }
 
     #[test]
