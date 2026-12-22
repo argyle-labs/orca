@@ -1,15 +1,54 @@
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use utils::http::Client;
-/// Lightweight local-LLM helper for non-streaming one-shot completions.
-///
-/// Supports LM Studio (OpenAI-compatible at `/v1/chat/completions`) and
-/// Ollama (`/api/chat` with OpenAI-compat bridge or `/v1/chat/completions`).
-///
-/// These functions are used for search reranking and result presentation.
-/// They never fall back to any cloud model — if all local providers are
-/// unreachable or time out, the caller gets `None` and uses raw Rust results.
-use utils::json::UpstreamJson;
+
+#[derive(Debug, Deserialize)]
+struct ModelList {
+    data: Vec<ModelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelEntry {
+    id: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CompletionRequest<'a> {
+    model: &'a str,
+    messages: [ChatMessage<'a>; 1],
+    stream: bool,
+    max_tokens: u32,
+    temperature: f32,
+}
+
+#[derive(Debug, Serialize)]
+struct ChatMessage<'a> {
+    role: &'a str,
+    content: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompletionResponse {
+    choices: Vec<CompletionChoice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompletionChoice {
+    message: CompletionMessage,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompletionMessage {
+    content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RerankHit {
+    pub root: String,
+    pub path: String,
+    pub matches: Vec<String>,
+}
 
 /// A local LLM provider endpoint.
 #[derive(Debug, Clone)]
@@ -39,6 +78,14 @@ impl LocalLlm {
         }
     }
 
+    fn of_kind(kind: &str, url: String) -> Self {
+        if kind == "ollama" {
+            Self::ollama(url)
+        } else {
+            Self::lmstudio(url)
+        }
+    }
+
     fn completions_url(&self) -> String {
         utils::url::join(&self.url, "v1/chat/completions")
     }
@@ -49,41 +96,9 @@ impl LocalLlm {
 /// Returns the first reachable provider with at least one chat model.
 pub async fn discover_local_llm(config: &contract::config::Config) -> Option<LocalLlm> {
     // 1. DB-registered providers
-    if let Ok(conn) = db::open_default()
-        && let Ok(providers) = crate::llm::list(&conn)
-    {
-        let enabled: Vec<_> = providers.into_iter().filter(|p| p.enabled).collect();
-        if !enabled.is_empty() {
-            let probes: Vec<_> = enabled
-                .iter()
-                .map(|p| {
-                    let url = p.url.clone();
-                    let kind = p.kind.clone();
-                    async move {
-                        let ok = if kind == "ollama" {
-                            probe_ollama(&url).await
-                        } else {
-                            probe_lmstudio(&url).await
-                        };
-                        if ok {
-                            Some(if kind == "ollama" {
-                                LocalLlm::ollama(url)
-                            } else {
-                                LocalLlm::lmstudio(url)
-                            })
-                        } else {
-                            None
-                        }
-                    }
-                })
-                .collect();
-            let results = futures_util::future::join_all(probes).await;
-            if let Some(llm) = results.into_iter().flatten().next() {
-                return Some(llm);
-            }
-        }
+    if let Some(llm) = first_registered_provider().await {
+        return Some(llm);
     }
-
     let lms_url = config.lmstudio_url.clone();
     let ollama_url = config.ollama_url.clone();
 
@@ -97,6 +112,28 @@ pub async fn discover_local_llm(config: &contract::config::Config) -> Option<Loc
         return Some(LocalLlm::ollama(ollama_url));
     }
     None
+}
+
+async fn first_registered_provider() -> Option<LocalLlm> {
+    let conn = db::open_default().ok()?;
+    let providers = crate::llm::list(&conn).ok()?;
+    let probes = providers
+        .into_iter()
+        .filter(|p| p.enabled)
+        .map(|p| probe_provider(LocalLlm::of_kind(&p.kind, p.url)));
+    futures_util::future::join_all(probes)
+        .await
+        .into_iter()
+        .flatten()
+        .next()
+}
+
+async fn probe_provider(llm: LocalLlm) -> Option<LocalLlm> {
+    let reachable = match llm.kind {
+        LocalLlmKind::Ollama => probe_ollama(&llm.url).await,
+        LocalLlmKind::LmStudio => probe_lmstudio(&llm.url).await,
+    };
+    reachable.then_some(llm)
 }
 
 fn probe_client() -> &'static Client {
@@ -122,13 +159,8 @@ async fn probe_lmstudio(base_url: &str) -> bool {
         return false;
     };
 
-    let Ok(val) = resp.json::<UpstreamJson>() else {
-        return false;
-    };
-    val["data"].as_array().is_some_and(|arr| {
-        arr.iter()
-            .any(|m| !m["id"].as_str().unwrap_or("").contains("embed"))
-    })
+    resp.json::<ModelList>()
+        .is_ok_and(|list| list.data.iter().any(|m| !m.id.contains("embed")))
 }
 
 async fn probe_ollama(base_url: &str) -> bool {
@@ -155,13 +187,16 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
             .build()
     });
 
-    let body = json!({
-        "model": "",
-        "messages": [{ "role": "user", "content": prompt }],
-        "stream": false,
-        "max_tokens": 2000,
-        "temperature": 0.1
-    });
+    let body = CompletionRequest {
+        model: "",
+        messages: [ChatMessage {
+            role: "user",
+            content: prompt,
+        }],
+        stream: false,
+        max_tokens: 2000,
+        temperature: 0.1,
+    };
 
     // `send()` returns `Err` on a non-2xx status, so `.ok()?` folds the old
     // explicit status check into the `None` path.
@@ -174,10 +209,8 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
         .await
         .ok()?;
 
-    let val: UpstreamJson = resp.json().ok()?;
-    val["choices"][0]["message"]["content"]
-        .as_str()
-        .map(String::from)
+    let reply: CompletionResponse = resp.json().ok()?;
+    reply.choices.into_iter().next().map(|c| c.message.content)
 }
 
 /// Rerank and filter a JSON search result list using a local LLM.
@@ -188,9 +221,9 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
 pub async fn rerank_results(
     llm: &LocalLlm,
     query: &str,
-    results: &[UpstreamJson],
+    results: &[RerankHit],
     timeout_ms: u64,
-) -> Option<Vec<UpstreamJson>> {
+) -> Option<Vec<RerankHit>> {
     if results.is_empty() {
         return None;
     }
@@ -234,7 +267,7 @@ pub async fn present_text_results(
 }
 
 /// Extract the first JSON array from an LLM response, handling markdown fences.
-fn extract_json_array(text: &str) -> Option<Vec<UpstreamJson>> {
+fn extract_json_array(text: &str) -> Option<Vec<RerankHit>> {
     let text = text.trim();
     let inner = text
         .strip_prefix("```json")
@@ -244,11 +277,9 @@ fn extract_json_array(text: &str) -> Option<Vec<UpstreamJson>> {
         .trim();
 
     let start = inner.find('[')?;
-    let end = inner.rfind(']').map(|i| i + 1)?;
-    if end <= start {
-        return None;
-    }
-    serde_json::from_str(&inner[start..end]).ok()
+    let end = inner.rfind(']')?;
+    let array = inner.get(start..=end)?;
+    serde_json::from_str(array).ok()
 }
 
 #[cfg(test)]
@@ -305,39 +336,37 @@ mod tests {
         assert!(!with.contains("//v1"));
     }
 
-    // ── extract_json_array ───────────────────────────────────────────────────
-    //
-    // Helper returns Vec<Value>; per repo rule we assert on the RE-SERIALIZED
-    // string rather than inspecting Value internals directly.
+    const HIT: &str = r#"{"root":"a","path":"b","matches":["m"]}"#;
 
-    fn serialized(text: &str) -> Option<String> {
-        extract_json_array(text).map(|v| serde_json::to_string(&v).unwrap())
+    fn hit() -> RerankHit {
+        RerankHit {
+            root: "a".into(),
+            path: "b".into(),
+            matches: vec!["m".into()],
+        }
     }
 
     #[test]
     fn extract_plain_array() {
-        assert_eq!(
-            serialized("[{\"root\":\"a\"}]").as_deref(),
-            Some("[{\"root\":\"a\"}]")
-        );
+        assert_eq!(extract_json_array(&format!("[{HIT}]")), Some(vec![hit()]));
     }
 
     #[test]
     fn extract_strips_json_fence() {
-        let text = "```json\n[1,2,3]\n```";
-        assert_eq!(serialized(text).as_deref(), Some("[1,2,3]"));
+        let text = format!("```json\n[{HIT}]\n```");
+        assert_eq!(extract_json_array(&text), Some(vec![hit()]));
     }
 
     #[test]
     fn extract_strips_bare_fence() {
-        let text = "```\n[\"x\"]\n```";
-        assert_eq!(serialized(text).as_deref(), Some("[\"x\"]"));
+        let text = format!("```\n[{HIT}]\n```");
+        assert_eq!(extract_json_array(&text), Some(vec![hit()]));
     }
 
     #[test]
     fn extract_finds_array_amid_prose() {
-        let text = "Here are the results: [10, 20] — done.";
-        assert_eq!(serialized(text).as_deref(), Some("[10,20]"));
+        let text = format!("Here are the results: [{HIT}] — done.");
+        assert_eq!(extract_json_array(&text), Some(vec![hit()]));
     }
 
     #[test]
@@ -347,7 +376,6 @@ mod tests {
 
     #[test]
     fn extract_returns_none_when_close_precedes_open() {
-        // rfind(']') is before find('['): end <= start guard trips.
         assert!(extract_json_array("] then [").is_none());
     }
 
@@ -357,8 +385,22 @@ mod tests {
     }
 
     #[test]
+    fn extract_refuses_entries_that_are_not_search_hits() {
+        assert!(extract_json_array("[1,2,3]").is_none());
+        assert!(
+            extract_json_array(r#"[{"root":"a","path":"b","matches":[],"extra":1}]"#).is_none()
+        );
+    }
+
+    #[test]
     fn extract_handles_empty_array() {
-        assert_eq!(serialized("[]").as_deref(), Some("[]"));
+        assert_eq!(extract_json_array("[]"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn extract_handles_multibyte_text_around_the_array() {
+        let text = format!("résumé → [{HIT}] ✓");
+        assert_eq!(extract_json_array(&text), Some(vec![hit()]));
     }
 
     // ── async early-return guards (no network reached) ───────────────────────
@@ -406,7 +448,7 @@ mod tests {
     async fn rerank_results_unreachable_llm_returns_none() {
         // Non-empty input passes the early guard, then complete() fails to dial.
         let llm = LocalLlm::ollama("http://127.0.0.1:1");
-        let results = vec![json!({"root": "a", "path": "b", "matches": []})];
+        let results = vec![hit()];
         assert!(rerank_results(&llm, "q", &results, 500).await.is_none());
     }
 
