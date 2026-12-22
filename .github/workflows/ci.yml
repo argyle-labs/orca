@@ -210,6 +210,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cargo clippy --locked -p orca-contract --no-default-features --all-targets -- -D unused
+          cargo clippy --locked -p orca-contract --all-features --all-targets -- -D unused
           cargo check --locked -p orca-notifications --no-default-features
           cargo check --locked -p orca-plugin-toolkit --no-default-features --features tools,notify
           cargo check --locked -p orca-plugin-toolkit --no-default-features --features tools,db,containers

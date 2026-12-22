@@ -248,7 +248,6 @@ orca-inventory = { path = "projects/orca-inventory", version = "=0.2.1-rc.21", r
 plugin-abi = { path = "projects/plugin-abi", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-abi" }
 plugin-loader = { path = "projects/plugin-loader", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-loader" }
 plugin-proto = { path = "projects/plugin-proto", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-proto" }
-plugin-runtime = { path = "projects/plugin-runtime", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-runtime" }
 plugin-toolkit = { path = "projects/plugin-toolkit", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-toolkit", default-features = false }
 plugin-toolkit-build = { path = "projects/plugin-toolkit-build", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-toolkit-build" }
 replicate = { path = "projects/replicate", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-replicate" }
@@ -289,7 +288,6 @@ members = [
     "projects/plugin-abi",
     "projects/plugin-proto",
     "projects/plugin-loader",
-    "projects/plugin-runtime",
     # Domain crates — one per cohesive surface. HARD RULE: package names are
     # `orca-*`; directories and import names stay flat. Each crate's
     # `#[orca_tool]` fns and their service trait live in the same module file.

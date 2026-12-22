@@ -108,10 +108,11 @@ dispatcher rebuilds only the crates that use them:
   assembly). It exports `dispatch::DISPATCHER` for the daemon and CLI; only
   they and the crates that call it directly depend on it. `macro-runtime` and
   `plugin-toolkit` re-export `tool-registry`, never `dispatch`.
-- `plugin-runtime` — a plugin binary's entry point: `serve(plugin)` runs the
-  `Plugin` builder on `tool_registry::INVENTORY_DISPATCHER`, which runs the
-  plugin's own registered tools, so no plugin links `dispatch`. A plugin depends on
-  `plugin-toolkit` and `plugin-runtime` only, never a core crate; the
+- A plugin binary's entry point is `plugin_toolkit::plugin::Plugin::serve`. It
+  clears inherited ambient capabilities, then runs the `Plugin` builder on
+  `tool_registry::INVENTORY_DISPATCHER`, which runs the plugin's own registered
+  tools, so no plugin links `dispatch`. A plugin depends on `plugin-toolkit`
+  (and `plugin-toolkit-build` for codegen) only, never a core crate; the
   architecture lint's seam rule enforces this.
 
 ---

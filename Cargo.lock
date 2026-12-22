@@ -4503,14 +4503,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orca-plugin-runtime"
-version = "0.2.1-rc.21"
-dependencies = [
- "orca-plugin-toolkit",
- "orca-tool-registry",
-]
-
-[[package]]
 name = "orca-plugin-toolkit"
 version = "0.2.1-rc.21"
 dependencies = [
@@ -4577,6 +4569,7 @@ dependencies = [
  "graphql_client_codegen",
  "heck",
  "openapiv3",
+ "orca-derive-support",
  "orca-dispatch",
  "orca-openapi",
  "orca-plugin-proto",
@@ -4996,7 +4989,6 @@ dependencies = [
 name = "orca-thin-plugin-fixture"
 version = "0.2.1-rc.21"
 dependencies = [
- "orca-plugin-runtime",
  "orca-plugin-toolkit",
 ]
 

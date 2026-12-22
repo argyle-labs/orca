@@ -496,13 +496,14 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
     };
     let kind = if *is_mutation { "mutation" } else { "query" };
     let description = format!("Auto-generated from the `{marker}` GraphQL {kind}.");
+    let id = derive_support::derived_tool_id(&format!("{plugin_name}.{module}"));
 
     format!(
         "#[derive(Serialize, Deserialize, JsonSchema)]\n\
          #[serde(crate = \"::plugin_toolkit::serde\")]\n\
          #[schemars(crate = \"::plugin_toolkit::schemars\")]\n\
          pub struct {args_ident} {{\n{fields}}}\n\n\
-         #[orca_tool(domain = \"{plugin_name}\", verb = \"{module}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
+         #[orca_tool(id = \"{id}\", domain = \"{plugin_name}\", verb = \"{module}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{module}(args: {args_ident}, _ctx: &ToolCtx) -> Result<{mod_path}::ResponseData> {{\n    \
          let client = crate::tools::surface_client(args.endpoint, args.from, args.api_key, args.insecure).await?;\n    \
          let vars = {vars_expr};\n    \
@@ -918,6 +919,17 @@ mod tests {
         assert!(out.starts_with(GENERATED_HEADER));
         assert!(out.contains("verb = \"a\""));
         assert!(out.contains("verb = \"b\""));
+    }
+
+    #[test]
+    fn every_generated_tool_carries_its_derived_id() {
+        let ops = vec![op("a", "A", false, vec![]), op("b", "B", true, vec![])];
+        let out = emit_surface(&ops, "crate::generated::v1", "demo", &HashMap::new());
+        assert_eq!(out.matches("#[orca_tool(id = \"").count(), ops.len());
+        for tool in ["demo.a", "demo.b"] {
+            let id = derive_support::derived_tool_id(tool);
+            assert_eq!(out.matches(&format!("id = \"{id}\"")).count(), 1, "{tool}");
+        }
     }
 
     fn scratch_dir(tag: &str) -> std::path::PathBuf {

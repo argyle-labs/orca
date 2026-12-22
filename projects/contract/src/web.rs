@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::{Arc, LazyLock, RwLock};
+#[cfg(feature = "in-process")]
 use utils::json::JsonRpcValue;
 
 use anyhow::Result;

@@ -20,6 +20,7 @@
 //! [`BoxFuture`] (no `async_trait` macro, per the workspace rule).
 
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+#[cfg(feature = "in-process")]
 use utils::json::JsonRpcValue;
 
 use anyhow::Result;
