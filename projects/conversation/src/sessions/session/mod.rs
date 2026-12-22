@@ -347,32 +347,25 @@ impl std::fmt::Debug for Session {
 }
 
 #[cfg(test)]
+pub(crate) fn test_config(dir: &std::path::Path) -> Config {
+    Config {
+        lmstudio_url: "http://127.0.0.1:1".into(),
+        ollama_url: "http://127.0.0.1:1".into(),
+        default_model: Model::LMStudio {
+            id: "test-model".into(),
+            url: String::new(),
+        },
+        memory_root: dir.join("memory"),
+        ..Config::under(dir)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sessions::context::ProjectContext;
     use ::model::buffer_sink;
-    use contract::config::{DevMode, Ports};
     use std::sync::{Arc, Mutex};
-
-    /// Config rooted at a throwaway temp dir so any filesystem access (logs,
-    /// history, agent resolution) resolves to an empty, isolated directory
-    /// rather than the developer's real `~/.orca`. Mirrors `commands.rs`.
-    fn test_config(dir: &std::path::Path) -> Config {
-        Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://127.0.0.1:1".into(),
-            ollama_url: "http://127.0.0.1:1".into(),
-            default_model: Model::LMStudio {
-                id: "test-model".into(),
-                url: String::new(),
-            },
-            app_dir: dir.to_path_buf(),
-            memory_root: dir.join("memory"),
-            db_path: dir.join("test.db"),
-            ports: Ports::default(),
-            dev_mode: DevMode::Off,
-        }
-    }
 
     /// A Session wired to an in-memory buffer with a forced local model (no
     /// network, no API key). `log` is forced to `None` for a deterministic

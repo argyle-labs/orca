@@ -412,7 +412,7 @@ fn plugin_delete(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::config::{Config, DevMode, Model, Ports};
+    use contract::config::Config;
     use std::future::Future;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -432,20 +432,7 @@ mod tests {
     /// A throwaway `ToolCtx`. Every tool body in this file ignores `_ctx`, so
     /// the config contents are irrelevant — only its existence matters.
     fn test_ctx() -> contract::ToolCtx {
-        contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://localhost:1234".into(),
-            ollama_url: "http://localhost:11434".into(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/test.db"),
-            ports: Ports::default(),
-            dev_mode: DevMode::Off,
-        }))
+        contract::ToolCtx::new(Arc::new(Config::under(&PathBuf::from("/tmp"))))
     }
 
     /// Open a fresh unencrypted DB inside `dir` (schema auto-created on open).

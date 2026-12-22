@@ -231,27 +231,10 @@ impl Session {
 mod tests {
     use super::*;
     use crate::sessions::context::ProjectContext;
+    use crate::sessions::session::test_config;
     use ::model::buffer_sink;
     use contract::config::{Config, Model};
-    use contract::config::{DevMode, Ports};
     use std::sync::{Arc, Mutex};
-
-    fn test_config(dir: &std::path::Path) -> Config {
-        Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://127.0.0.1:1".into(),
-            ollama_url: "http://127.0.0.1:1".into(),
-            default_model: Model::LMStudio {
-                id: "test-model".into(),
-                url: String::new(),
-            },
-            app_dir: dir.to_path_buf(),
-            memory_root: dir.join("memory"),
-            db_path: dir.join("test.db"),
-            ports: Ports::default(),
-            dev_mode: DevMode::Off,
-        }
-    }
 
     async fn test_session() -> (Session, Arc<Mutex<Vec<u8>>>, tempfile::TempDir) {
         colored::control::set_override(false);
