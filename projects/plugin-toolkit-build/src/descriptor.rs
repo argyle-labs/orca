@@ -466,7 +466,7 @@ mod tests {
             .unwrap()
             .clone();
         let src = emit(&ds, &defs, "proxmox").unwrap();
-        syn2::parse_file(&src).expect("emitted descriptor table must be valid Rust");
+        syn::parse_file(&src).expect("emitted descriptor table must be valid Rust");
         assert!(src.contains("PROXMOX_TABLE"));
         assert!(src.contains("PROXMOX_DEFS"));
     }

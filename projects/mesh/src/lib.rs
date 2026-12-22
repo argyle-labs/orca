@@ -9,14 +9,13 @@ pub mod topology_infer;
 
 pub use db::replicate_engine::PeerSyncReport;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use derive_tool::orca_tool;
 
 // ── Args / Output types (shared by every surface) ────────────────
 
-#[derive(Debug, Copy, Clone, clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Copy, Clone, clap::Args, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EmptyArgs {}
 
 pub use utils::route::{Route, Routes};
@@ -30,7 +29,7 @@ pub(crate) fn labeled(mut route: Route) -> Route {
     route
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema, Clone, Copy, Debug)]
 #[schemars(
     description = "Every member is mutually secure. Daemons that predate membership-as-trust still require both keys on a joined roster row, so `system.list` emits them only while the mesh still accepts unbound envelopes from such daemons (see [`trust_registry::require_bound`])."
 )]
@@ -49,7 +48,7 @@ impl Default for MemberTrustWire {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshPeerDto {
     #[serde(rename = "id", alias = "peer_id", alias = "peerId")]
     #[schemars(description = "Aliases decode rosters from peers that still emit `peer_id`.")]
@@ -139,7 +138,7 @@ pub struct MeshPeerDto {
     pub asleep: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "state", rename_all = "lowercase")]
 #[schemars(
     description = "Unified mesh-membership view. Every row carries a `state` discriminant so callers see joined members, in-flight handshakes, and mDNS-discovered candidates in one shape. Replaces the previous trio of `system.peer.list`, `system.peer.discovery.list`, and `system.peer.handshake.list` (2026-05-28 consolidation)."
@@ -258,7 +257,7 @@ pub struct MeshListArgs {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshListOutput {
     pub members: Vec<MeshMember>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -269,7 +268,7 @@ pub struct MeshListOutput {
     pub total: Option<u64>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 #[schemars(
     description = "Shape returned by `system.list`. Defaults to the thin paged roster ([`MeshListOutput`]); the `snapshot`/`instances` flags fold the former `system.list --snapshot` / `system.list --instances` rollups into this one verb. Untagged so the default roster shape stays wire-identical for existing consumers (roster-sync deserializes [`MeshListOutput`] directly)."
@@ -290,7 +289,7 @@ pub enum MeshListResult {
 // in-repo frontend, since extracted to the peacock plugin (argyle-labs/peacock).
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshCandidate {
     pub pubkey_fp: String,
     #[schemars(
@@ -306,7 +305,7 @@ pub struct MeshCandidate {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshStaleRow {
     pub id: String,
     pub peer_id: String,
@@ -321,7 +320,7 @@ pub struct MeshStaleRow {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshInboundOffer {
     pub offer_id: String,
     pub peer_hostname: String,
@@ -337,7 +336,7 @@ pub struct MeshInboundOffer {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshSnapshotOutput {
     #[schemars(
         description = "Same shape as `system.list.members` — the UI reuses the existing type."
@@ -730,14 +729,16 @@ fn match_clusters(
 // utilities and the ~60-line bucketing block in `peers.svelte.ts`.
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, Clone)]
 pub struct MeshInstanceAddress {
     pub kind: String,
     pub kind_label: String,
     pub value: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(
+    Serialize, Deserialize, schemars::JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default,
+)]
 #[serde(rename_all = "lowercase")]
 #[schemars(
     description = "Liveness of a roster row as orca sees it. `up`: answering. `asleep`: announced it is suspending, so nothing dials it. `busy`: a wake is in flight. `unreachable`: the last probe failed. `stale`: no fresh observation; `last_seen_at` says when it was last seen."
@@ -752,7 +753,7 @@ pub enum SystemState {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, Clone)]
 #[schemars(
     description = "Fully-shaped instance row the frontend systems UI renders directly, in the same camelCase wire form as the rest of the surface so the typed SDK from regen flows through unchanged."
 )]
@@ -843,7 +844,7 @@ pub struct MeshInstance {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshInstancesOutput {
     pub members: Vec<MeshInstance>,
     pub candidates: Vec<MeshCandidate>,
@@ -1095,7 +1096,7 @@ pub struct MeshCreateArgs {
     pub id: Option<system::system_id::SystemId>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 #[schemars(
     description = "Tagged result of `system.join`: `join`/`accept` return the membership accept payload; `offer` returns the minted pairing code."
@@ -1107,7 +1108,7 @@ pub enum MeshCreateOutput {
 
 // kept for internal use by accept path
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshAcceptOutput {
     pub mesh_id: String,
@@ -1120,13 +1121,13 @@ pub struct MeshAcceptOutput {
 
 // ── mesh ping transport ───────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshSyncOutput {
     pub peers: Vec<PeerSyncReport>,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshPingOutput {
     pub ok: bool,
@@ -1144,7 +1145,7 @@ pub struct MeshPingOutput {
 // ── system.list --discovery ─────────────────────────────────────────────────────────────
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshDiscoveryRowDto {
     pub pubkey_fp: String,
     #[serde(
@@ -1167,14 +1168,14 @@ pub struct MeshDiscoveryRowDto {
     pub last_seen_at: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct MeshDiscoveryListOutput(pub Vec<MeshDiscoveryRowDto>);
 
 // ── system.list --pending ──────────────────────────────────────────────────────────────
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshPendingOfferDto {
     pub offer_id: String,
     pub direction: String,
@@ -1191,14 +1192,14 @@ pub struct MeshPendingOfferDto {
     pub created_at: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct MeshPendingListOutput(pub Vec<MeshPendingOfferDto>);
 
 // ── system.join --action offer ────────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshOfferOutput {
     #[schemars(
@@ -1228,7 +1229,7 @@ impl std::fmt::Debug for MeshOfferOutput {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshJoinTokenOutput {
     #[schemars(
@@ -1277,7 +1278,7 @@ pub struct MeshDeleteArgs {
     pub id: Option<system::system_id::SystemId>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "Tagged result of `system.mesh.delete`.")]
 pub enum MeshDeleteOutput {
@@ -1287,7 +1288,7 @@ pub enum MeshDeleteOutput {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshLeaveOutput {
     pub peer_id: String,
@@ -1298,7 +1299,7 @@ pub struct MeshLeaveOutput {
 // ── mesh.leave (voluntary self exit) ──────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshLeaveSelfResult {
     pub peer_id: String,
@@ -1306,7 +1307,7 @@ pub struct MeshLeaveSelfResult {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshLeaveSelfOutput {
     #[schemars(
@@ -1319,7 +1320,7 @@ pub struct MeshLeaveSelfOutput {
 // ── mesh.recover ──────────────────────────────────────────────────────────────
 
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshRecoverOutput {
     pub peer_id: String,
     #[schemars(
@@ -1329,7 +1330,7 @@ pub struct MeshRecoverOutput {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshUnpinOutput {
     pub id: String,
@@ -1342,7 +1343,7 @@ pub struct MeshUnpinOutput {
 // ── mesh.forget ───────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshForgetNotice {
     #[schemars(description = "A live member we asked to forget the target.")]
@@ -1352,7 +1353,7 @@ pub struct MeshForgetNotice {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshForgetOutput {
     pub peer_id: String,
@@ -1364,7 +1365,7 @@ pub struct MeshForgetOutput {
 
 // ── mesh.cancel_offer ─────────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshCancelOfferOutput {
     pub addr: String,
@@ -1443,7 +1444,7 @@ pub struct MeshTierArgs {
     pub id: Option<system::system_id::SystemId>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "Tagged result of `system.mesh.tier.update`, one variant per action.")]
 pub enum MeshTierOutput {
@@ -1490,7 +1491,7 @@ pub struct MeshUpdateArgs {
 
 pub use contract::mesh_relay::{CaProven, RelayingPeer, custody_cleared};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Single-use promotion grant signed by the mesh CA over `<target>:<issued_at>:<expires_at>:<nonce>`."
@@ -1503,13 +1504,13 @@ pub struct PromotionGrant {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Copy, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(description = "Result of `system.mesh.update action=settings`.")]
 pub struct MeshSettingsOutput {
     pub secure: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "Tagged result of `system.mesh.update`, one variant per action.")]
 pub enum MeshUpdateOutput {
@@ -1524,7 +1525,7 @@ pub enum MeshUpdateOutput {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Copy, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshRequireBoundOutput {
     pub require_bound: bool,
 }

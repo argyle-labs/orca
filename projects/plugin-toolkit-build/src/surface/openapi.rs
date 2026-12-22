@@ -45,7 +45,7 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     let gen_path = out_dir.join(format!("{flavor}_codegen.rs"));
     let src = std::fs::read_to_string(&gen_path)
         .with_context(|| format!("read {}", gen_path.display()))?;
-    let mut file: syn2::File = syn2::parse_file(&src).context("parse generated codegen")?;
+    let mut file: syn::File = syn::parse_file(&src).context("parse generated codegen")?;
 
     let markers = operation_markers(specs_dir)?;
 
@@ -209,14 +209,14 @@ fn sends_request(doc: &str) -> Option<(String, String)> {
     })
 }
 
-fn client_operation_keys(file: &syn2::File) -> BTreeSet<(String, String)> {
+fn client_operation_keys(file: &syn::File) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
     for item in &file.items {
-        let syn2::Item::Impl(imp) = item else {
+        let syn::Item::Impl(imp) = item else {
             continue;
         };
         for ii in &imp.items {
-            let syn2::ImplItem::Fn(f) = ii else { continue };
+            let syn::ImplItem::Fn(f) = ii else { continue };
             if let Some(key) = sends_request(&collect_doc(&f.attrs)) {
                 out.insert(key);
             }
@@ -256,22 +256,22 @@ pub(crate) fn check_marker_usage(
 /// Walk every `impl Client` block and turn each surfaceable `pub async fn` into
 /// a [`Method`]. A method using an arg/return shape the emitter can't render is
 /// dropped (returns `None` from [`method_from_fn`]).
-fn collect_methods(file: &syn2::File, locals: &BTreeSet<String>) -> Result<Vec<Method>> {
+fn collect_methods(file: &syn::File, locals: &BTreeSet<String>) -> Result<Vec<Method>> {
     let mut out = Vec::new();
     let mut total = 0usize;
     let mut drops: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::default();
     for item in &file.items {
-        let syn2::Item::Impl(imp) = item else {
+        let syn::Item::Impl(imp) = item else {
             continue;
         };
-        let is_client = matches!(&*imp.self_ty, syn2::Type::Path(p)
+        let is_client = matches!(&*imp.self_ty, syn::Type::Path(p)
             if p.path.segments.last().is_some_and(|s| s.ident == "Client"));
         if !is_client {
             continue;
         }
         for ii in &imp.items {
-            let syn2::ImplItem::Fn(f) = ii else { continue };
+            let syn::ImplItem::Fn(f) = ii else { continue };
             total += 1;
             match method_from_fn(f, locals) {
                 Ok(m) => out.push(m),
@@ -292,17 +292,17 @@ fn collect_methods(file: &syn2::File, locals: &BTreeSet<String>) -> Result<Vec<M
     Ok(out)
 }
 
-fn method_from_fn(f: &syn2::ImplItemFn, locals: &BTreeSet<String>) -> Result<Method, &'static str> {
+fn method_from_fn(f: &syn::ImplItemFn, locals: &BTreeSet<String>) -> Result<Method, &'static str> {
     let doc = collect_doc(&f.attrs);
     let (http, path) = sends_request(&doc).ok_or("no-doc-path")?;
 
     let mut params = Vec::new();
     let mut seeds = Vec::new();
     for arg in &f.sig.inputs {
-        let syn2::FnArg::Typed(pt) = arg else {
+        let syn::FnArg::Typed(pt) = arg else {
             continue;
         };
-        let syn2::Pat::Ident(pi) = &*pt.pat else {
+        let syn::Pat::Ident(pi) = &*pt.pat else {
             return Err("non-ident-param");
         };
         let name = pi.ident.to_string();
@@ -323,19 +323,15 @@ fn method_from_fn(f: &syn2::ImplItemFn, locals: &BTreeSet<String>) -> Result<Met
     })
 }
 
-fn classify(
-    name: &str,
-    ty: &syn2::Type,
-    locals: &BTreeSet<String>,
-) -> Option<(Param, Vec<String>)> {
+fn classify(name: &str, ty: &syn::Type, locals: &BTreeSet<String>) -> Option<(Param, Vec<String>)> {
     // `&str` / `&'a str` path param → `String`, passed by ref.
-    if let syn2::Type::Reference(r) = ty
+    if let syn::Type::Reference(r) = ty
         && is_ident(&r.elem, "str")
     {
         return Some((field(name, "String", &format!("&args.{name}")), vec![]));
     }
     // `&Body` typed request body → nested typed field, passed by ref.
-    if let syn2::Type::Reference(r) = ty
+    if let syn::Type::Reference(r) = ty
         && let Some(rendered) = rendered_local_type(&r.elem, locals)
     {
         let mut seeds = Vec::new();
@@ -353,10 +349,10 @@ fn classify(
 
 fn classify_optional(
     name: &str,
-    inner: &syn2::Type,
+    inner: &syn::Type,
     locals: &BTreeSet<String>,
 ) -> Option<(Param, Vec<String>)> {
-    if let syn2::Type::Reference(r) = inner
+    if let syn::Type::Reference(r) = inner
         && is_ident(&r.elem, "str")
     {
         return Some((
@@ -369,8 +365,8 @@ fn classify_optional(
             .chain(SCALARS.iter())
             .find(|t| is_ident(elem, t))
     {
-        let call = if let syn2::Type::Reference(r) = inner {
-            if matches!(&*r.elem, syn2::Type::Slice(_)) {
+        let call = if let syn::Type::Reference(r) = inner {
+            if matches!(&*r.elem, syn::Type::Slice(_)) {
                 format!("args.{name}.as_deref()")
             } else {
                 format!("args.{name}.as_ref()")
@@ -388,7 +384,7 @@ fn classify_optional(
 
 fn classify_optional_value(
     name: &str,
-    inner: &syn2::Type,
+    inner: &syn::Type,
     locals: &BTreeSet<String>,
 ) -> Option<(Param, Vec<String>)> {
     for scalar in SCALARS {
@@ -411,7 +407,7 @@ fn classify_optional_value(
             ));
         }
     }
-    if let syn2::Type::Reference(r) = inner
+    if let syn::Type::Reference(r) = inner
         && let Some(rendered) = rendered_external_type(&r.elem)
     {
         return Some((
@@ -468,8 +464,8 @@ fn field(name: &str, ty: &str, call_expr: &str) -> Param {
 const EXTERNAL_TYPES: &[(&str, &str)] = &[("Timestamp", "::plugin_toolkit::time::Timestamp")];
 
 /// Render a known external type by its leaf ident, or `None`.
-fn rendered_external_type(ty: &syn2::Type) -> Option<String> {
-    let syn2::Type::Path(p) = ty else { return None };
+fn rendered_external_type(ty: &syn::Type) -> Option<String> {
+    let syn::Type::Path(p) = ty else { return None };
     let last = p.path.segments.last()?.ident.to_string();
     EXTERNAL_TYPES
         .iter()
@@ -479,8 +475,8 @@ fn rendered_external_type(ty: &syn2::Type) -> Option<String> {
 
 /// If `ty` is a `types::Foo` path (a locally-defined generated type), render it
 /// as `crate::generated::types::Foo`. Rejects non-local / primitive paths.
-fn rendered_local_type(ty: &syn2::Type, locals: &BTreeSet<String>) -> Option<String> {
-    let syn2::Type::Path(p) = ty else { return None };
+fn rendered_local_type(ty: &syn::Type, locals: &BTreeSet<String>) -> Option<String> {
+    let syn::Type::Path(p) = ty else { return None };
     let last = p.path.segments.last()?;
     let starts_types = p.path.segments.first().is_some_and(|s| s.ident == "types");
     if !(starts_types || locals.contains(&last.ident.to_string())) {
@@ -494,16 +490,16 @@ fn rendered_local_type(ty: &syn2::Type, locals: &BTreeSet<String>) -> Option<Str
 /// output (byte streams, opaque JSON) → skip the method entirely. `Some(None)`
 /// return means unit `()`.
 fn return_inner(
-    output: &syn2::ReturnType,
+    output: &syn::ReturnType,
     locals: &BTreeSet<String>,
 ) -> Option<(Option<String>, Vec<String>)> {
-    let syn2::ReturnType::Type(_, ty) = output else {
+    let syn::ReturnType::Type(_, ty) = output else {
         return Some((None, vec![]));
     };
     let result_ok = first_generic(ty, "Result")?;
     let inner = first_generic(result_ok, "ResponseValue")?;
     // Unit response.
-    if let syn2::Type::Tuple(t) = inner
+    if let syn::Type::Tuple(t) = inner
         && t.elems.is_empty()
     {
         return Some((None, vec![]));
@@ -520,8 +516,8 @@ fn return_inner(
 /// True if the return type is something we can hand to schemars: a local
 /// `types::*`, a `Vec`/`Option` thereof, `String`, or a scalar. Byte streams and
 /// opaque `serde_json::Value` are rejected.
-fn return_is_surfaceable(ty: &syn2::Type, locals: &BTreeSet<String>) -> bool {
-    let syn2::Type::Path(p) = ty else {
+fn return_is_surfaceable(ty: &syn::Type, locals: &BTreeSet<String>) -> bool {
+    let syn::Type::Path(p) = ty else {
         return false;
     };
     let Some(last) = p.path.segments.last() else {
@@ -592,7 +588,7 @@ fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
 }
 
 /// All type idents defined under `pub mod types { ... }`.
-fn collect_type_idents(file: &syn2::File) -> BTreeSet<String> {
+fn collect_type_idents(file: &syn::File) -> BTreeSet<String> {
     types_mod_items(file)
         .into_iter()
         .flatten()
@@ -603,7 +599,7 @@ fn collect_type_idents(file: &syn2::File) -> BTreeSet<String> {
 /// For each type ident, the local type idents it references — the adjacency for
 /// the closure.
 fn collect_type_field_refs(
-    file: &syn2::File,
+    file: &syn::File,
     locals: &BTreeSet<String>,
 ) -> HashMap<String, Vec<String>> {
     types_mod_items(file)
@@ -620,13 +616,13 @@ fn collect_type_field_refs(
         .collect()
 }
 
-fn item_field_types(item: &syn2::Item) -> Option<(String, Vec<&syn2::Type>)> {
-    if let syn2::Item::Struct(s) = item {
+fn item_field_types(item: &syn::Item) -> Option<(String, Vec<&syn::Type>)> {
+    if let syn::Item::Struct(s) = item {
         Some((
             s.ident.to_string(),
             s.fields.iter().map(|f| &f.ty).collect(),
         ))
-    } else if let syn2::Item::Enum(e) = item {
+    } else if let syn::Item::Enum(e) = item {
         let field_types = e
             .variants
             .iter()
@@ -651,13 +647,13 @@ fn close_over(seed: &str, refs: &HashMap<String, Vec<String>>, out: &mut BTreeSe
 }
 
 /// Add `#[derive(JsonSchema)] #[schemars(crate=...)]` to every type in `needed`.
-fn anchor_jsonschema(file: &mut syn2::File, needed: &BTreeSet<String>) -> usize {
+fn anchor_jsonschema(file: &mut syn::File, needed: &BTreeSet<String>) -> usize {
     let mut n = 0;
     if let Some(items) = types_mod_items_mut(file) {
         for it in items {
-            let (ident, attrs) = if let syn2::Item::Struct(s) = it {
+            let (ident, attrs) = if let syn::Item::Struct(s) = it {
                 (s.ident.to_string(), &mut s.attrs)
-            } else if let syn2::Item::Enum(e) = it {
+            } else if let syn::Item::Enum(e) = it {
                 (e.ident.to_string(), &mut e.attrs)
             } else {
                 continue;
@@ -672,9 +668,9 @@ fn anchor_jsonschema(file: &mut syn2::File, needed: &BTreeSet<String>) -> usize 
     n
 }
 
-fn types_mod_items(file: &syn2::File) -> Option<&Vec<syn2::Item>> {
+fn types_mod_items(file: &syn::File) -> Option<&Vec<syn::Item>> {
     file.items.iter().find_map(|it| {
-        if let syn2::Item::Mod(m) = it
+        if let syn::Item::Mod(m) = it
             && m.ident == "types"
         {
             m.content.as_ref().map(|(_, items)| items)
@@ -684,9 +680,9 @@ fn types_mod_items(file: &syn2::File) -> Option<&Vec<syn2::Item>> {
     })
 }
 
-fn types_mod_items_mut(file: &mut syn2::File) -> Option<&mut Vec<syn2::Item>> {
+fn types_mod_items_mut(file: &mut syn::File) -> Option<&mut Vec<syn::Item>> {
     file.items.iter_mut().find_map(|it| {
-        if let syn2::Item::Mod(m) = it
+        if let syn::Item::Mod(m) = it
             && m.ident == "types"
         {
             m.content.as_mut().map(|(_, items)| items)
@@ -697,19 +693,19 @@ fn types_mod_items_mut(file: &mut syn2::File) -> Option<&mut Vec<syn2::Item>> {
 }
 
 /// If `ty` is `&[T]` or `Vec<T>`, return `T`.
-fn slice_or_vec_inner(ty: &syn2::Type) -> Option<&syn2::Type> {
-    let syn2::Type::Reference(r) = ty else {
+fn slice_or_vec_inner(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Reference(r) = ty else {
         return first_generic(ty, "Vec");
     };
-    if let syn2::Type::Slice(s) = &*r.elem {
+    if let syn::Type::Slice(s) = &*r.elem {
         Some(&s.elem)
     } else {
         slice_or_vec_inner(&r.elem)
     }
 }
 
-fn type_args(seg: &syn2::PathSegment) -> impl Iterator<Item = &syn2::Type> {
-    let args = if let syn2::PathArguments::AngleBracketed(a) = &seg.arguments {
+fn type_args(seg: &syn::PathSegment) -> impl Iterator<Item = &syn::Type> {
+    let args = if let syn::PathArguments::AngleBracketed(a) = &seg.arguments {
         Some(a)
     } else {
         None
@@ -717,7 +713,7 @@ fn type_args(seg: &syn2::PathSegment) -> impl Iterator<Item = &syn2::Type> {
     args.into_iter()
         .flat_map(|a| a.args.iter())
         .filter_map(|arg| {
-            if let syn2::GenericArgument::Type(t) = arg {
+            if let syn::GenericArgument::Type(t) = arg {
                 Some(t)
             } else {
                 None
@@ -725,12 +721,12 @@ fn type_args(seg: &syn2::PathSegment) -> impl Iterator<Item = &syn2::Type> {
         })
 }
 
-fn wrapped_types(ty: &syn2::Type) -> Vec<&syn2::Type> {
-    if let syn2::Type::Reference(r) = ty {
+fn wrapped_types(ty: &syn::Type) -> Vec<&syn::Type> {
+    if let syn::Type::Reference(r) = ty {
         vec![&*r.elem]
-    } else if let syn2::Type::Slice(s) = ty {
+    } else if let syn::Type::Slice(s) = ty {
         vec![&*s.elem]
-    } else if let syn2::Type::Tuple(t) = ty {
+    } else if let syn::Type::Tuple(t) = ty {
         t.elems.iter().collect()
     } else {
         Vec::new()
@@ -738,8 +734,8 @@ fn wrapped_types(ty: &syn2::Type) -> Vec<&syn2::Type> {
 }
 
 /// Collect bare `types::Ident` leaf idents referenced anywhere in `ty`.
-fn collect_types_idents_in_ty(ty: &syn2::Type, out: &mut Vec<String>) {
-    if let syn2::Type::Path(p) = ty {
+fn collect_types_idents_in_ty(ty: &syn::Type, out: &mut Vec<String>) {
+    if let syn::Type::Path(p) = ty {
         if p.path.segments.first().is_some_and(|s| s.ident == "types")
             && let Some(last) = p.path.segments.last()
         {
@@ -755,8 +751,8 @@ fn collect_types_idents_in_ty(ty: &syn2::Type, out: &mut Vec<String>) {
 }
 
 /// Collect local (defined-in-`types`) idents referenced in `ty` for adjacency.
-fn collect_local_idents(ty: &syn2::Type, locals: &BTreeSet<String>, out: &mut Vec<String>) {
-    if let syn2::Type::Path(p) = ty
+fn collect_local_idents(ty: &syn::Type, locals: &BTreeSet<String>, out: &mut Vec<String>) {
+    if let syn::Type::Path(p) = ty
         && let Some(last) = p.path.segments.last()
     {
         let id = last.ident.to_string();
@@ -946,8 +942,8 @@ mod tests {
         );
     }
 
-    fn ty(s: &str) -> syn2::Type {
-        syn2::parse_str(s).unwrap()
+    fn ty(s: &str) -> syn::Type {
+        syn::parse_str(s).unwrap()
     }
 
     fn locals() -> BTreeSet<String> {
@@ -1195,8 +1191,8 @@ mod tests {
     }
 
     // ── return_inner / return_is_surfaceable ──
-    fn ret(s: &str) -> syn2::ReturnType {
-        syn2::parse_str(s).unwrap()
+    fn ret(s: &str) -> syn::ReturnType {
+        syn::parse_str(s).unwrap()
     }
 
     #[test]
@@ -1296,8 +1292,8 @@ mod tests {
         }
     ";
 
-    fn gen_file() -> syn2::File {
-        syn2::parse_file(GEN).unwrap()
+    fn gen_file() -> syn::File {
+        syn::parse_file(GEN).unwrap()
     }
 
     #[test]
@@ -1374,7 +1370,7 @@ mod tests {
 
     #[test]
     fn types_mod_items_absent_returns_none() {
-        let file: syn2::File = syn2::parse_file("pub struct X;").unwrap();
+        let file: syn::File = syn::parse_file("pub struct X;").unwrap();
         assert!(types_mod_items(&file).is_none());
         assert!(collect_type_idents(&file).is_empty());
     }
