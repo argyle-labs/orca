@@ -15,6 +15,7 @@ db = { workspace = true, default-features = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 macro-runtime = { workspace = true }
+storage = { workspace = true }
 utils = { workspace = true, default-features = true }
 
 grep-matcher = { workspace = true }

@@ -1,3 +1,6 @@
+use std::path::Path;
+use std::time::Instant;
+
 use anyhow::{Context, Result, ensure};
 use derive_tool::orca_tool;
 use grep_matcher::Matcher;
@@ -8,11 +11,17 @@ use grep_searcher::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::code_roots::{CodeRoot, CodeRoots, relative_display, result_cap, walk_files};
+use crate::file_filter::{EntryType, FileFilter, facts};
+use crate::file_kind::{FileKind, KindMismatch, KindReport, detect};
+use crate::root_scan::{
+    NetworkPolicy, RootPlan, RootReport, RootScan, RootStatus, on_peer, plan, run_local,
+};
+use crate::search_roots::{SearchRoots, WalkSpec, relative_display, result_cap, walk};
 
 const DEFAULT_MAX_RESULTS: u32 = 200;
 const MAX_CONTEXT_LINES: u8 = 10;
 const PREVIEW_CHARS: usize = 400;
+const TOOL: &str = "code.search";
 
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -42,7 +51,7 @@ pub enum CaseMode {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CodeSearchArgs {
     #[orca(description = "Text or regex to find.")]
     pub pattern: String,
@@ -58,6 +67,9 @@ pub struct CodeSearchArgs {
     #[arg(long)]
     #[orca(description = "Skip files matching these globs (gitignore syntax).")]
     pub exclude: Vec<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub filter: FileFilter,
     #[arg(long)]
     #[orca(description = "Lines of context before and after each match (0-10, default 0).")]
     pub context: Option<u8>,
@@ -65,8 +77,14 @@ pub struct CodeSearchArgs {
     #[orca(description = "Maximum matches to return (1-2000, default 200).")]
     pub max_results: Option<u32>,
     #[arg(long)]
-    #[orca(description = "Code roots to search, by name. Default: every configured root.")]
+    #[orca(description = "Search roots, by name. Default: every configured root.")]
     pub root: Vec<String>,
+    #[arg(long)]
+    #[orca(description = "Also search network (mount) roots that are not searched by default.")]
+    pub network: bool,
+    #[arg(long)]
+    #[orca(description = "Wall-clock budget per network root in seconds (1-600, default 30).")]
+    pub network_timeout_secs: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -88,28 +106,33 @@ pub struct CodeMatch {
     pub preview: String,
     pub before: Vec<ContextLine>,
     pub after: Vec<ContextLine>,
+    pub kind: FileKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind_mismatch: Option<KindMismatch>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeSearchOutput {
     pub matches: Vec<CodeMatch>,
     #[schemars(description = "True when the result cap stopped the search early.")]
     pub truncated: bool,
+    #[schemars(description = "What happened to each selected root.")]
+    pub roots: Vec<RootReport>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CodeQuery {
     matcher: RegexMatcher,
-    include: Vec<String>,
-    exclude: Vec<String>,
+    walk: WalkSpec,
+    filter: FileFilter,
     context: usize,
-    cap: usize,
 }
 
 impl CodeQuery {
     pub fn from_args(args: &CodeSearchArgs) -> Result<Self> {
         ensure!(!args.pattern.is_empty(), "pattern must not be empty");
+        args.filter.validate()?;
         let context = args.context.unwrap_or(0);
         ensure!(
             context <= MAX_CONTEXT_LINES,
@@ -125,15 +148,29 @@ impl CodeQuery {
             .with_context(|| format!("invalid pattern `{}`", args.pattern))?;
         Ok(Self {
             matcher,
-            include: args.include.clone(),
-            exclude: args.exclude.clone(),
+            walk: WalkSpec {
+                include: args.include.clone(),
+                exclude: args.exclude.clone(),
+                deadline: None,
+            },
+            filter: args.filter.clone(),
             context: usize::from(context),
-            cap: result_cap(args.max_results, DEFAULT_MAX_RESULTS)?,
         })
+    }
+
+    #[must_use]
+    pub const fn with_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.walk.deadline = deadline;
+        self
     }
 }
 
-pub fn search(roots: &[&CodeRoot], query: &CodeQuery) -> Result<CodeSearchOutput> {
+pub fn search(
+    root: &str,
+    path: &Path,
+    query: &CodeQuery,
+    cap: usize,
+) -> Result<RootScan<CodeMatch>> {
     let mut searcher = SearcherBuilder::new()
         .line_number(true)
         .before_context(query.context)
@@ -141,35 +178,48 @@ pub fn search(roots: &[&CodeRoot], query: &CodeQuery) -> Result<CodeSearchOutput
         .binary_detection(BinaryDetection::quit(b'\x00'))
         .build();
     let mut matches = Vec::new();
-    for root in roots {
-        for entry in walk_files(&root.path, &query.include, &query.exclude)? {
-            if matches.len() >= query.cap {
-                return Ok(CodeSearchOutput {
-                    matches,
-                    truncated: true,
-                });
-            }
-            let mut sink = MatchSink {
-                matcher: &query.matcher,
-                root,
-                path: relative_display(&root.path, entry.path()),
-                pending_before: Vec::new(),
-                matches: &mut matches,
-                cap: query.cap,
-            };
-            if let Err(e) = searcher.search_path(&query.matcher, entry.path(), &mut sink) {
-                tracing::debug!(path = %entry.path().display(), "code.search skipped file: {e}");
-            }
+    let mut entries = walk(path, &query.walk)?;
+    let mut truncated = false;
+    for entry in entries.by_ref() {
+        if matches.len() >= cap {
+            truncated = true;
+            break;
+        }
+        let Some(facts) = facts(&entry) else { continue };
+        if !query.filter.admits(EntryType::File, &facts) {
+            continue;
+        }
+        let Ok(kind) = detect(entry.path()) else {
+            continue;
+        };
+        if !query.filter.admits_kind(&kind) {
+            continue;
+        }
+        let mut sink = MatchSink {
+            matcher: &query.matcher,
+            root,
+            path: relative_display(path, entry.path()),
+            kind,
+            pending_before: Vec::new(),
+            matches: &mut matches,
+            cap,
+        };
+        if let Err(e) = searcher.search_path(&query.matcher, entry.path(), &mut sink) {
+            tracing::debug!(path = %entry.path().display(), "code.search skipped file: {e}");
         }
     }
-    let truncated = matches.len() >= query.cap;
-    Ok(CodeSearchOutput { matches, truncated })
+    Ok(RootScan {
+        truncated: truncated || matches.len() >= cap,
+        items: matches,
+        timed_out: entries.timed_out(),
+    })
 }
 
 struct MatchSink<'a> {
     matcher: &'a RegexMatcher,
-    root: &'a CodeRoot,
+    root: &'a str,
     path: String,
+    kind: KindReport,
     pending_before: Vec<ContextLine>,
     matches: &'a mut Vec<CodeMatch>,
     cap: usize,
@@ -190,13 +240,15 @@ impl Sink for MatchSink<'_> {
                     .saturating_add(1)
             });
         self.matches.push(CodeMatch {
-            root: self.root.name.clone(),
+            root: self.root.to_owned(),
             path: self.path.clone(),
             line: mat.line_number().unwrap_or(0),
             column,
             preview: preview(bytes),
             before: std::mem::take(&mut self.pending_before),
             after: Vec::new(),
+            kind: self.kind.kind,
+            kind_mismatch: self.kind.mismatch,
         });
         Ok(self.matches.len() < self.cap)
     }
@@ -233,24 +285,85 @@ fn preview(bytes: &[u8]) -> String {
     verb = "search",
     role = "admin",
     dev_only = true,
-    local_only = true,
-    description = "Search the configured code roots in-process (ripgrep engine). Honors .gitignore, skips binary files, and returns typed matches (root, path, line, column, preview, context), capped by maxResults. Dev mode only."
+    description = "Search file contents under the configured search roots in-process (ripgrep engine), with size, modification-time and content-detected kind filters. Honors .gitignore, skips binary files, never follows symlinks out of a root, skips /proc, /sys and /dev. Returns typed matches (root, path, line, column, preview, context, kind), capped by maxResults. Network (mount) roots are searched on the member that mounts them, only when opted in, within a per-root time budget; unhealthy mounts are reported unavailable. Dev mode only."
 )]
-async fn code_search(args: CodeSearchArgs, _ctx: &contract::ToolCtx) -> Result<CodeSearchOutput> {
+async fn code_search(args: CodeSearchArgs, ctx: &contract::ToolCtx) -> Result<CodeSearchOutput> {
     let query = CodeQuery::from_args(&args)?;
-    tokio::task::spawn_blocking(move || {
-        let roots = CodeRoots::load()?;
-        let selected = roots.select(&args.root)?;
-        search(&selected, &query)
-    })
-    .await
-    .context("code.search worker failed")?
+    let cap = result_cap(args.max_results, DEFAULT_MAX_RESULTS)?;
+    let policy = NetworkPolicy::new(args.network, args.network_timeout_secs)?;
+    let roots = tokio::task::spawn_blocking(SearchRoots::load)
+        .await
+        .context("load search roots")??;
+    let selected: Vec<_> = roots.select(&args.root)?.into_iter().cloned().collect();
+    let mut out = CodeSearchOutput::default();
+    for root in &selected {
+        let remaining = cap.saturating_sub(out.matches.len());
+        if remaining == 0 {
+            out.truncated = true;
+            out.roots.push(RootReport::new(
+                &root.name,
+                RootStatus::Skipped,
+                Some("result cap reached".to_owned()),
+            ));
+            continue;
+        }
+        match plan(root, policy, ctx).await {
+            RootPlan::Done(report) => out.roots.push(report),
+            RootPlan::Local {
+                name,
+                path,
+                deadline,
+            } => {
+                let job_query = query.clone().with_deadline(deadline);
+                let job_name = name.clone();
+                let scan = run_local(deadline, move || {
+                    search(&job_name, &path, &job_query, remaining)
+                })
+                .await?;
+                match scan {
+                    Some(scan) => {
+                        out.roots.push(scan.report(&name));
+                        out.truncated |= scan.truncated;
+                        out.matches.extend(scan.items);
+                    }
+                    None => out
+                        .roots
+                        .push(RootReport::new(&name, RootStatus::TimedOut, None)),
+                }
+            }
+            RootPlan::Peer { name, host } => {
+                let peer_args = CodeSearchArgs {
+                    root: vec![name.clone()],
+                    network: true,
+                    max_results: u32::try_from(remaining).ok(),
+                    ..args.clone()
+                };
+                match on_peer::<_, CodeSearchOutput>(ctx, &host, TOOL, &peer_args, policy.budget)
+                    .await
+                {
+                    Ok(Some(peer)) => {
+                        out.truncated |= peer.truncated;
+                        out.matches.extend(peer.matches);
+                        out.roots.extend(peer.roots);
+                    }
+                    Ok(None) => out
+                        .roots
+                        .push(RootReport::new(&name, RootStatus::TimedOut, None)),
+                    Err(e) => out.roots.push(RootReport::new(
+                        &name,
+                        RootStatus::Unavailable,
+                        Some(format!("{e:#}")),
+                    )),
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     fn fixture() -> Result<tempfile::TempDir> {
         let dir = tempfile::tempdir()?;
@@ -262,6 +375,7 @@ mod tests {
         std::fs::write(dir.path().join("notes.md"), "alpha in docs\n")?;
         std::fs::write(dir.path().join("ignored.rs"), "fn alpha() {}\n")?;
         std::fs::write(dir.path().join(".gitignore"), "ignored.rs\n")?;
+        std::fs::write(dir.path().join("blob.bin"), b"alpha\x00\x01\x02")?;
         Ok(dir)
     }
 
@@ -272,20 +386,17 @@ mod tests {
         }
     }
 
-    fn run(dir: &Path, args: &CodeSearchArgs) -> Result<CodeSearchOutput> {
-        let root = CodeRoot {
-            name: "fx".to_owned(),
-            path: dir.to_path_buf(),
-        };
-        search(&[&root], &CodeQuery::from_args(args)?)
+    fn run(dir: &Path, args: &CodeSearchArgs) -> Result<RootScan<CodeMatch>> {
+        let cap = result_cap(args.max_results, DEFAULT_MAX_RESULTS)?;
+        search("fx", dir, &CodeQuery::from_args(args)?, cap)
     }
 
     #[test]
-    fn smart_case_literal_search_respects_gitignore() -> Result<()> {
+    fn smart_case_literal_search_respects_gitignore_and_skips_binaries() -> Result<()> {
         let dir = fixture()?;
         let out = run(dir.path(), &args("alpha"))?;
         let paths: Vec<(&str, u64, u64)> = out
-            .matches
+            .items
             .iter()
             .map(|m| (m.path.as_str(), m.line, m.column))
             .collect();
@@ -297,6 +408,8 @@ mod tests {
                 ("src/lib.rs", 3, 4)
             ]
         );
+        assert_eq!(out.items.first().map(|m| m.kind), Some(FileKind::Document));
+        assert_eq!(out.items.get(1).map(|m| m.kind), Some(FileKind::Code));
         assert!(!out.truncated);
         Ok(())
     }
@@ -304,34 +417,42 @@ mod tests {
     #[test]
     fn literal_mode_does_not_interpret_regex_syntax() -> Result<()> {
         let dir = fixture()?;
-        assert_eq!(run(dir.path(), &args("a.b"))?.matches.len(), 1);
+        assert_eq!(run(dir.path(), &args("a.b"))?.items.len(), 1);
         let regex = CodeSearchArgs {
             mode: PatternMode::Regex,
             ..args("fn [ab]")
         };
-        assert_eq!(run(dir.path(), &regex)?.matches.len(), 3);
+        assert_eq!(run(dir.path(), &regex)?.items.len(), 3);
         Ok(())
     }
 
     #[test]
-    fn case_sensitive_and_globs_narrow_the_search() -> Result<()> {
+    fn case_globs_and_kind_narrow_the_search() -> Result<()> {
         let dir = fixture()?;
         let sensitive = CodeSearchArgs {
             case: CaseMode::Sensitive,
             include: vec!["*.rs".into()],
             ..args("alpha")
         };
-        assert_eq!(run(dir.path(), &sensitive)?.matches.len(), 1);
+        assert_eq!(run(dir.path(), &sensitive)?.items.len(), 1);
         let excluded = CodeSearchArgs {
             exclude: vec!["*.md".into()],
             ..args("alpha")
         };
         assert!(
             run(dir.path(), &excluded)?
-                .matches
+                .items
                 .iter()
                 .all(|m| m.path != "notes.md")
         );
+        let docs_only = CodeSearchArgs {
+            filter: FileFilter {
+                kind: vec![FileKind::Document],
+                ..FileFilter::default()
+            },
+            ..args("alpha")
+        };
+        assert_eq!(run(dir.path(), &docs_only)?.items.len(), 1);
         Ok(())
     }
 
@@ -344,7 +465,7 @@ mod tests {
             ..args("beta")
         };
         let out = run(dir.path(), &with_context)?;
-        let m = out.matches.first().context("one match")?;
+        let m = out.items.first().context("one match")?;
         assert_eq!(
             m.before.first().map(|l| l.text.as_str()),
             Some("fn alpha() {}")
@@ -355,7 +476,7 @@ mod tests {
             ..args("alpha")
         };
         let out = run(dir.path(), &capped)?;
-        assert_eq!(out.matches.len(), 1);
+        assert_eq!(out.items.len(), 1);
         assert!(out.truncated);
         Ok(())
     }

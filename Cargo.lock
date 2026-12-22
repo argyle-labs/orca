@@ -4122,6 +4122,7 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-macro-runtime",
+ "orca-storage",
  "orca-utils",
  "orca-workspace-hack",
  "ratatui",
