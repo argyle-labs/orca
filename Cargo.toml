@@ -231,6 +231,7 @@ derive-support = { path = "projects/derive-support", version = "=0.2.1-rc.21", r
 derive-tool = { path = "projects/derive-tool", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-derive-tool" }
 dev = { path = "projects/dev", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-dev" }
 dispatch = { path = "projects/dispatch", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-dispatch", default-features = false }
+environment = { path = "projects/env", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-env" }
 files = { path = "projects/files", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-files" }
 graphql = { path = "projects/graphql", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-graphql", default-features = false }
 hosts = { path = "projects/hosts", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-hosts" }
@@ -325,6 +326,7 @@ members = [
     "projects/secrets",
     "projects/identities",
     "projects/hosts",
+    "projects/env",
     "projects/utils",
     "projects/wol",
     # Per-backend integration crates — every backend builds + caches
@@ -369,6 +371,7 @@ default-members = [
     "projects/secrets",
     "projects/identities",
     "projects/hosts",
+    "projects/env",
     "projects/utils",
     "projects/wol",
     "projects/openapi",

@@ -1,0 +1,16 @@
+[package]
+name = "orca-env"
+version.workspace = true
+publish = ["gitea"]
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "environment"
+path = "src/lib.rs"
+
+[dependencies]
+utils = { workspace = true }
+
+[lints]
+workspace = true
