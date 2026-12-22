@@ -46,7 +46,7 @@ pub fn generate(out_dir: &Path, queries_dir: &Path, plugin_name: &str) -> Result
     let modules_path = out_dir.join("modules.rs");
     let src = std::fs::read_to_string(&modules_path)
         .with_context(|| format!("read {}", modules_path.display()))?;
-    let mut file: syn2::File = syn2::parse_file(&src).context("parse generated modules.rs")?;
+    let mut file: syn::File = syn::parse_file(&src).context("parse generated modules.rs")?;
 
     let markers = operation_markers(queries_dir)?;
 
@@ -63,7 +63,7 @@ pub fn generate(out_dir: &Path, queries_dir: &Path, plugin_name: &str) -> Result
     let mut anchored = 0usize;
     let mut excluded = 0usize;
     for item in gen_items.iter_mut() {
-        let syn2::Item::Mod(m) = item else { continue };
+        let syn::Item::Mod(m) = item else { continue };
         let Some((_, items)) = m.content.as_mut() else {
             continue;
         };
@@ -215,11 +215,11 @@ fn file_markers(text: &str) -> Result<Markers> {
 }
 
 /// The lexicographically-greatest `v*` module ident (newest version).
-fn newest_version(file: &syn2::File) -> Option<String> {
+fn newest_version(file: &syn::File) -> Option<String> {
     file.items
         .iter()
         .filter_map(|it| {
-            let syn2::Item::Mod(m) = it else { return None };
+            let syn::Item::Mod(m) = it else { return None };
             let id = m.ident.to_string();
             id.strip_prefix('v')
                 .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
@@ -230,9 +230,9 @@ fn newest_version(file: &syn2::File) -> Option<String> {
 
 /// Mutable access to the items inside `<version>::generated { ... }`.
 fn generated_items_mut<'a>(
-    file: &'a mut syn2::File,
+    file: &'a mut syn::File,
     version: &str,
-) -> Option<&'a mut Vec<syn2::Item>> {
+) -> Option<&'a mut Vec<syn::Item>> {
     let ver_items = file
         .items
         .iter_mut()
@@ -242,8 +242,8 @@ fn generated_items_mut<'a>(
         .find_map(|it| module_items(it, "generated"))
 }
 
-fn module_items<'a>(item: &'a mut syn2::Item, name: &str) -> Option<&'a mut Vec<syn2::Item>> {
-    let syn2::Item::Mod(m) = item else {
+fn module_items<'a>(item: &'a mut syn::Item, name: &str) -> Option<&'a mut Vec<syn::Item>> {
+    let syn::Item::Mod(m) = item else {
         return None;
     };
     if m.ident != name {
@@ -256,7 +256,7 @@ fn module_items<'a>(item: &'a mut syn2::Item, name: &str) -> Option<&'a mut Vec<
 /// as query vs mutation from the parsed `QUERY` document. `Ok(None)` when the
 /// module isn't an operation module (no `OPERATION_NAME` const); `Err` when the
 /// kind can't be determined unambiguously.
-fn op_meta(items: &[syn2::Item]) -> Result<Option<(String, bool)>> {
+fn op_meta(items: &[syn::Item]) -> Result<Option<(String, bool)>> {
     let Some(marker) = const_str_value(items, "OPERATION_NAME") else {
         return Ok(None);
     };
@@ -302,12 +302,12 @@ const fn op_name<'a>(o: &OperationDefinition<'a, &'a str>) -> Option<&'a str> {
 }
 
 /// Value of a `pub const <name>: &str = "...";` item.
-fn const_str_value(items: &[syn2::Item], name: &str) -> Option<String> {
+fn const_str_value(items: &[syn::Item], name: &str) -> Option<String> {
     items.iter().find_map(|it| {
-        if let syn2::Item::Const(c) = it
+        if let syn::Item::Const(c) = it
             && c.ident == name
-            && let syn2::Expr::Lit(syn2::ExprLit {
-                lit: syn2::Lit::Str(s),
+            && let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(s),
                 ..
             }) = &*c.expr
         {
@@ -323,12 +323,12 @@ fn const_str_value(items: &[syn2::Item], name: &str) -> Option<String> {
 /// can't be confidently rendered (⇒ skip surfacing that op rather than emit
 /// broken code).
 fn variables_fields(
-    items: &[syn2::Item],
+    items: &[syn::Item],
     version_qualifier: &str,
     mod_qualifier: &str,
 ) -> Option<Vec<(String, String)>> {
     let vars = items.iter().find_map(|it| {
-        if let syn2::Item::Struct(s) = it
+        if let syn::Item::Struct(s) = it
             && s.ident == "Variables"
         {
             Some(s)
@@ -337,8 +337,8 @@ fn variables_fields(
         }
     })?;
     match &vars.fields {
-        syn2::Fields::Unit => Some(vec![]),
-        syn2::Fields::Named(named) => {
+        syn::Fields::Unit => Some(vec![]),
+        syn::Fields::Named(named) => {
             let mut out = Vec::new();
             for f in &named.named {
                 let name = f.ident.as_ref()?.to_string();
@@ -347,7 +347,7 @@ fn variables_fields(
             }
             Some(out)
         }
-        syn2::Fields::Unnamed(_) => None,
+        syn::Fields::Unnamed(_) => None,
     }
 }
 
@@ -356,13 +356,13 @@ fn variables_fields(
 /// primitive; a custom scalar qualifies to the version module; a bare local
 /// ident (an input object) qualifies to its module path. Anything else
 /// (generics, references) ⇒ `None`.
-fn render_type(ty: &syn2::Type, version_qualifier: &str, mod_qualifier: &str) -> Option<String> {
-    let syn2::Type::Path(p) = ty else { return None };
+fn render_type(ty: &syn::Type, version_qualifier: &str, mod_qualifier: &str) -> Option<String> {
+    let syn::Type::Path(p) = ty else { return None };
     if p.qself.is_some() || p.path.segments.len() != 1 {
         return None;
     }
     let seg = p.path.segments.first()?;
-    if !matches!(seg.arguments, syn2::PathArguments::None) {
+    if !matches!(seg.arguments, syn::PathArguments::None) {
         return None;
     }
     let ident = seg.ident.to_string();
@@ -387,12 +387,12 @@ fn render_type(ty: &syn2::Type, version_qualifier: &str, mod_qualifier: &str) ->
 /// *serialize*, and both need `JsonSchema`. `#[serde(crate = ...)]` is already
 /// present on every derive-based generated type, so the added impls resolve
 /// serde correctly. Returns the count touched.
-fn anchor_module(items: &mut [syn2::Item]) -> usize {
+fn anchor_module(items: &mut [syn::Item]) -> usize {
     let mut n = 0;
     for it in items.iter_mut() {
-        let attrs = if let syn2::Item::Struct(s) = it {
+        let attrs = if let syn::Item::Struct(s) = it {
             &mut s.attrs
-        } else if let syn2::Item::Enum(e) = it {
+        } else if let syn::Item::Enum(e) = it {
             &mut e.attrs
         } else {
             continue;
@@ -411,12 +411,12 @@ fn anchor_module(items: &mut [syn2::Item]) -> usize {
         // need.
         if has_serde_crate_attr(attrs) {
             if !has("Serialize") {
-                attrs.push(syn2::parse_quote!(
+                attrs.push(syn::parse_quote!(
                     #[derive(::plugin_toolkit::serde::Serialize)]
                 ));
             }
             if !has("Deserialize") {
-                attrs.push(syn2::parse_quote!(
+                attrs.push(syn::parse_quote!(
                     #[derive(::plugin_toolkit::serde::Deserialize)]
                 ));
             }
@@ -586,8 +586,8 @@ mod tests {
         assert_eq!(scalar_primitive("MyInput"), None);
     }
 
-    fn ty(s: &str) -> syn2::Type {
-        syn2::parse_str(s).unwrap()
+    fn ty(s: &str) -> syn::Type {
+        syn::parse_str(s).unwrap()
     }
 
     #[test]
@@ -635,8 +635,8 @@ mod tests {
         assert_eq!(render_type(&ty("std::string::String"), "v", "q::m"), None);
     }
 
-    fn items(src: &str) -> Vec<syn2::Item> {
-        syn2::parse_str::<syn2::File>(src).unwrap().items
+    fn items(src: &str) -> Vec<syn::Item> {
+        syn::parse_str::<syn::File>(src).unwrap().items
     }
 
     #[test]
@@ -741,24 +741,24 @@ mod tests {
 
     #[test]
     fn newest_version_picks_lexicographic_max() {
-        let f: syn2::File =
-            syn2::parse_str("mod v1_0_0 {}\nmod v7_3_1 {}\nmod v2_0_0 {}\nmod helpers {}").unwrap();
+        let f: syn::File =
+            syn::parse_str("mod v1_0_0 {}\nmod v7_3_1 {}\nmod v2_0_0 {}\nmod helpers {}").unwrap();
         assert_eq!(newest_version(&f).as_deref(), Some("v7_3_1"));
 
-        let none: syn2::File = syn2::parse_str("mod helpers {}\nmod vx {}").unwrap();
+        let none: syn::File = syn::parse_str("mod helpers {}\nmod vx {}").unwrap();
         assert_eq!(newest_version(&none), None);
     }
 
     #[test]
     fn generated_items_mut_finds_nested_generated() {
-        let mut f: syn2::File =
-            syn2::parse_str("mod v1_0_0 { mod generated { struct A; } }").unwrap();
+        let mut f: syn::File =
+            syn::parse_str("mod v1_0_0 { mod generated { struct A; } }").unwrap();
         let got = generated_items_mut(&mut f, "v1_0_0");
         assert!(got.is_some());
         assert_eq!(got.unwrap().len(), 1);
 
         // Version module without a `generated` child ⇒ None.
-        let mut f2: syn2::File = syn2::parse_str("mod v1_0_0 { mod other { struct A; } }").unwrap();
+        let mut f2: syn::File = syn::parse_str("mod v1_0_0 { mod other { struct A; } }").unwrap();
         assert!(generated_items_mut(&mut f2, "v1_0_0").is_none());
     }
 
@@ -771,7 +771,7 @@ mod tests {
         );
         let n = anchor_module(&mut its);
         assert_eq!(n, 1);
-        let Some(syn2::Item::Struct(first)) = its.first() else {
+        let Some(syn::Item::Struct(first)) = its.first() else {
             panic!("expected a struct");
         };
         let attrs = &first.attrs;
@@ -783,7 +783,7 @@ mod tests {
         // A hand-serde type (no `#[serde(crate)]`) gains only JsonSchema.
         let mut hand = items("pub enum E { A, B }");
         anchor_module(&mut hand);
-        let Some(syn2::Item::Enum(first_enum)) = hand.first() else {
+        let Some(syn::Item::Enum(first_enum)) = hand.first() else {
             panic!("expected an enum");
         };
         let hattrs = &first_enum.attrs;

@@ -72,6 +72,29 @@ gate: it compares the exact list of duplicated `crate vX.Y.Z` entries from
 fails; a resolved one fails until `scripts/check-dup-crates.sh update` shrinks
 the list. `update` refuses to add entries.
 
+### Versions held back to keep one `syn`
+
+Every proc-macro in the graph builds on `syn` 2: `windows-implement`,
+`windows-interface`, `zerocopy-derive`, `strum_macros`, `phf_macros`,
+`rust-embed-impl`, `axum-macros` and others have no `syn` 3 release. The
+workspace's own derive crates and `plugin-toolkit-build` use `syn` 2, and
+`Cargo.lock` holds the newest `syn` 2 release of each dependency whose later
+releases moved to `syn` 3: `serde` 1.0.228, `clap` 4.6.3, `futures` 0.3.33,
+`async-trait` 0.1.89, `tokio-macros` 2.7.1, `tracing-attributes` 0.1.31,
+`schemars` 1.2.1, `instability` 0.3.12, `zbus` 5.18 / `zvariant` 5.13, ICU 2.2,
+and `wasm-bindgen` 0.2.127.
+
+Two codegen constraints follow:
+
+- `graphql_client_codegen` stays at 0.16.0. 0.16.1 accepts `syn` 2 or 3 and
+  resolves to 3 whenever `syn` 3 is anywhere in the graph, so the `syn::Visibility`
+  that `plugin-toolkit-build` hands to `set_module_visibility` no longer matches.
+- `progenitor` stays at 0.14 and `typify-impl` at 0.6, their last `syn` 2
+  releases. Both still build on `schemars` 0.8.
+
+A blanket `cargo update` moves these forward again, and
+`scripts/check-dup-crates.sh` then fails.
+
 ## Linux clippy from macOS
 
 Code under `#[cfg(target_os = "linux")]` is not compiled by a macOS clippy run,
