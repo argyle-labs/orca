@@ -104,13 +104,11 @@ fn guard_dev_single_user(db_path: &std::path::Path) -> Result<()> {
     dev_multi_user_guard(users)
 }
 
-fn register_dev_process() {
+fn register_dev_process(dev_parent_pid: Option<u32>) {
     let Ok(Some(s)) = utils::state::read() else {
         return;
     };
-    let active_pid = utils::env::var("ORCA_DEV_PARENT_PID")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(std::process::id);
+    let active_pid = dev_parent_pid.unwrap_or_else(std::process::id);
     if let Err(e) = utils::state::write(&DaemonState {
         mode: DaemonMode::Dev,
         active_pid,
@@ -159,7 +157,8 @@ async fn serve_until_shutdown(
     Ok(())
 }
 
-pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()> {
+pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) -> Result<()> {
+    let db_path = config.db_path.clone();
     install_panic_hook();
     dispatch::init()?;
     system::init()?;
@@ -170,7 +169,7 @@ pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join(contract::config::APP_PKI_DIR);
-    let app = build_router(dev, &db_path);
+    let app = build_router(dev, Arc::clone(&config));
     let addr: SocketAddr = if dev {
         format!("127.0.0.1:{port}").parse()?
     } else {
@@ -185,7 +184,7 @@ pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()
     let scheme = if dev { "http" } else { "https" };
     info!("[orca] binding {addr} ({scheme})...");
     if dev {
-        register_dev_process();
+        register_dev_process(config.env.dev_parent_pid);
     }
     spawn_all_runtime_tasks(&pki_dir).await;
     info!("[orca] listening on {scheme}://localhost:{port}");
@@ -238,10 +237,6 @@ fn verify_pending_restart() {
     }
 }
 
-fn dev_parent_pid() -> Option<u32> {
-    utils::env::var("ORCA_DEV_PARENT_PID").and_then(|v| v.parse().ok())
-}
-
 async fn repark_production_daemon(mut state: DaemonState, mesh_port: u16) -> DaemonState {
     if !matches!(state.mode, DaemonMode::Daemon) {
         return state;
@@ -276,7 +271,7 @@ async fn repark_production_daemon(mut state: DaemonState, mesh_port: u16) -> Dae
     state
 }
 
-async fn adopt_dev_state(listen: &DaemonListen, binary: &str) {
+async fn adopt_dev_state(listen: &DaemonListen, binary: &str, dev_parent_pid: Option<u32>) {
     if let Ok(Some(state)) = utils::state::read() {
         let mut state = repark_production_daemon(state, listen.mesh_port).await;
         state.active_pid = std::process::id();
@@ -288,7 +283,7 @@ async fn adopt_dev_state(listen: &DaemonListen, binary: &str) {
     }
     if let Err(e) = utils::state::write(&DaemonState {
         daemon_pid: std::process::id(),
-        active_pid: dev_parent_pid().unwrap_or_else(std::process::id),
+        active_pid: dev_parent_pid.unwrap_or_else(std::process::id),
         port: listen.port,
         mode: DaemonMode::Dev,
         binary: binary.to_owned(),
@@ -495,8 +490,9 @@ async fn wait_while_parked(
     }
 }
 
-pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
+pub async fn run_daemon(port: u16, config: Arc<contract::config::Config>) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
+    let db_path = config.db_path.clone();
 
     install_panic_hook();
     dispatch::init()?;
@@ -516,12 +512,12 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
             .unwrap_or_else(|| std::path::Path::new("."))
             .join(contract::config::APP_PKI_DIR),
     };
-    let app = build_router(false, &db_path);
+    let app = build_router(false, Arc::clone(&config));
     let binary = resolve_daemon_binary();
 
-    let dev_spawn = utils::env::var("ORCA_DEV_PARENT_PID").is_some() || spawned_by_cargo_watch();
+    let dev_spawn = config.env.dev_parent_pid.is_some() || spawned_by_cargo_watch();
     if dev_spawn {
-        adopt_dev_state(&listen, &binary).await;
+        adopt_dev_state(&listen, &binary, config.env.dev_parent_pid).await;
         return serve_dev_binary(app, &listen).await;
     }
     tokio::task::spawn_blocking(system_lifecycle::daemon::migrate_legacy_unit_on_startup);
@@ -1016,7 +1012,9 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = system::update_state::clear_version_pin() {
         tracing::debug!("clear stale version pin: {e}");
     }
-    tokio::spawn(system_lifecycle::commands::startup_update_check());
+    tokio::spawn(system_lifecycle::commands::startup_update_check(
+        env.clone(),
+    ));
     if let Some(src) = system_lifecycle::dev::read_dev_source() {
         tokio::spawn(dev_source_auto_poll(src));
     }
@@ -1852,11 +1850,12 @@ async fn systems_ws(mut socket: ws::WebSocket, ctx: contract::ToolCtx) {
 }
 
 /// Build the axum `Router` — exposed so integration tests can call it directly.
-pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
+pub fn build_router(dev: bool, config: Arc<contract::config::Config>) -> Router {
+    let db_path = config.db_path.clone();
     assemble_router(
         dev,
-        db_path,
-        db::startup::shared_config(),
+        &db_path,
+        Ok(config),
         &db::openapi_specs_registry::specs_dir(),
     )
 }
@@ -1945,6 +1944,7 @@ fn assemble_router(
     // Mount the OrcaTool registry under /api/v1. Same registry as MCP stdio
     // and CLI — one trait impl, three live surfaces (REST + MCP + CLI).
     let shared = config.as_ref().ok().cloned();
+    let env_db_path = shared.as_ref().and_then(|c| c.env.db_path.clone());
     let api = match config {
         Ok(cfg) => {
             // Reuse the same registry + service-trait setup that the CLI and
@@ -1979,7 +1979,7 @@ fn assemble_router(
         api.fallback(|req| api_not_found_or(req, static_handler))
     };
 
-    let relax = match open_router_db(db_path) {
+    let relax = match open_router_db(db_path, env_db_path.as_deref()) {
         Ok(c) => system_lifecycle::csp::Relaxations::load(&c),
         Err(e) => {
             tracing::warn!(
@@ -2019,11 +2019,13 @@ fn assemble_router(
         ))
 }
 
-fn open_router_db(path: &std::path::Path) -> Result<db::Conn> {
-    let unencrypted = db::db_path_override_snapshot()
-        .map(std::path::PathBuf::into_os_string)
-        .or_else(|| utils::env::var_os("ORCA_DB_PATH"));
-    if unencrypted.is_some_and(|p| std::path::Path::new(&p) == path) {
+fn open_router_db(
+    path: &std::path::Path,
+    env_db_path: Option<&std::path::Path>,
+) -> Result<db::Conn> {
+    let unencrypted =
+        db::db_path_override_snapshot().or_else(|| env_db_path.map(std::path::Path::to_path_buf));
+    if unencrypted.is_some_and(|p| p == path) {
         return db::open_unencrypted(path);
     }
     anyhow::ensure!(path.exists(), "no database at {}", path.display());

@@ -443,7 +443,7 @@ fn daemon_env() -> contract::config::OrcaEnv {
 /// Handle `mesh/dev-enable`: flip the peer into dev mode (clone repo if
 /// missing, park production daemon, spawn cargo-watch).
 async fn handle_dev_enable() -> Result<MeshDevEnableResult> {
-    let token = system::update::resolve_github_token();
+    let token = system::update::resolve_github_token(&daemon_env());
     match tokio::task::spawn_blocking(move || cmd_dev_enable(&daemon_env(), &token)).await {
         Ok(Ok(r)) => Ok(MeshDevEnableResult {
             status: "enabled".into(),

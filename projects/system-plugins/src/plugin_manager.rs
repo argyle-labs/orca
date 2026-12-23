@@ -136,7 +136,8 @@ async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
         }
     };
     let previous = stale.unwrap_or_else(|| load_disk_catalog(app_dir));
-    let (resolved, ttl) = match crate::plugin_discovery::discover(&previous).await {
+    let (resolved, ttl) = match crate::plugin_discovery::discover(&previous, &ctx.config.env).await
+    {
         Ok(d) if !d.entries.is_empty() => {
             if d.complete {
                 save_disk_catalog(app_dir, &d.entries);
@@ -1279,10 +1280,11 @@ async fn fetch_catalog_plugin(
         repo_url: &entry.repo_url,
         version,
         prereleases,
+        env: &ctx.config.env,
     };
     match crate::plugin_fetch::fetch(source, unsigned).await {
         Ok(f) => Ok(f),
-        Err(e) if system::update::resolve_github_token().is_empty() => {
+        Err(e) if system::update::resolve_github_token(&ctx.config.env).is_empty() => {
             delegate_plugin_fetch(entry, version, prereleases, unsigned, ctx)
                 .await
                 .with_context(|| format!("direct plugin fetch failed ({e}); delegate"))
@@ -1566,6 +1568,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
                 args.prereleases == crate::plugin_fetch::Prereleases::Include,
             ),
         ),
+        env: &ctx.config.env,
     })
     .await?;
 
@@ -1707,6 +1710,7 @@ async fn plugin_serve_asset(
             repo_url: &repo_url,
             version: args.version.as_deref(),
             prereleases: crate::plugin_fetch::Prereleases::included(args.prerelease),
+            env: &ctx.config.env,
         },
         &args.target,
     )
@@ -1991,7 +1995,9 @@ async fn plugin_file_fetch(
         bail!("--path is required");
     }
     let repo_url = catalog_repo_url(&catalog_resolved(ctx).await, name)?;
-    let fetched = crate::plugin_fetch::fetch_file(&repo_url, path, args.ref_.as_deref()).await?;
+    let fetched =
+        crate::plugin_fetch::fetch_file(&repo_url, path, args.ref_.as_deref(), &ctx.config.env)
+            .await?;
     Ok(PluginFileFetchOutput {
         content: fetched.content,
         ref_requested: fetched.ref_requested,

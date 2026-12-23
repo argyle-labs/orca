@@ -373,3 +373,10 @@ fn every_orca_name_the_repo_exports_is_declared() {
         "undeclared ORCA_* names: {undeclared:?}"
     );
 }
+
+#[test]
+fn tmp_dir_is_tmpdir_or_the_platform_default() {
+    let set = load(EntryPoint::Tool, &[("TMPDIR", "/var/tmp/x")]).unwrap();
+    assert_eq!(set.tmp_dir(), PathBuf::from("/var/tmp/x"));
+    assert_eq!(OrcaEnv::default().tmp_dir(), PathBuf::from("/tmp"));
+}

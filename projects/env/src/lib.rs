@@ -243,6 +243,11 @@ declare! {
     sig_plugin: Text = "ORCA_SIG_PLUGIN";
 }
 
+#[cfg(target_os = "android")]
+const DEFAULT_TMP_DIR: &str = "/data/local/tmp";
+#[cfg(not(target_os = "android"))]
+const DEFAULT_TMP_DIR: &str = "/tmp";
+
 pub const KNOWN: &[&str] = &[
     "ORCA_ADMIN_PUBKEY",
     "ORCA_API",
@@ -333,6 +338,13 @@ impl OrcaEnv {
         } else {
             Err(EnvReport { problems })
         }
+    }
+
+    #[must_use]
+    pub fn tmp_dir(&self) -> std::path::PathBuf {
+        self.tmpdir
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from(DEFAULT_TMP_DIR))
     }
 
     pub fn require(&self, entry: EntryPoint) -> Result<(), EnvReport> {
