@@ -4,27 +4,43 @@ const LEADING_VERBS: [&str; 2] = ["list", "detail"];
 const TRAILING_VERBS: [&str; 3] = ["create", "update", "delete"];
 const MAX_VERBS_PER_DOMAIN: usize = 12;
 
+enum PluginTools {
+    Loaded(Vec<db::plugin_tools::PluginToolRow>),
+    Unavailable,
+}
+
+enum PluginState {
+    Known { unloaded: Vec<String> },
+    Unavailable,
+}
+
 #[must_use]
 pub fn session_context() -> String {
     let plugin_tools = db::open_default()
         .and_then(|conn| db::plugin_tools::list_all(&conn))
-        .unwrap_or_default();
-    let loaded_plugins: BTreeSet<String> =
-        plugin_tools.iter().map(|t| t.plugin_id.clone()).collect();
-    let installed = contract::config::orca_home()
-        .map_or_default(|home| system_plugins::plugin_manager::installed_software_on_disk(&home));
-    let unloaded: Vec<String> = installed
-        .into_iter()
-        .filter(|name| !loaded_plugins.contains(name))
-        .collect();
-    let tool_names = dispatch::names()
-        .into_iter()
-        .map(str::to_owned)
-        .chain(plugin_tools.into_iter().map(|t| t.fq_name));
-    render(tool_names, unloaded)
+        .map_or(PluginTools::Unavailable, PluginTools::Loaded);
+    let builtin = dispatch::names().into_iter().map(str::to_owned);
+    match plugin_tools {
+        PluginTools::Loaded(rows) => {
+            let loaded_plugins: BTreeSet<String> =
+                rows.iter().map(|t| t.plugin_id.clone()).collect();
+            let installed = contract::config::orca_home().map_or_else(Vec::new, |home| {
+                system_plugins::plugin_manager::installed_software_on_disk(&home)
+            });
+            let unloaded = installed
+                .into_iter()
+                .filter(|name| !loaded_plugins.contains(name))
+                .collect();
+            render(
+                builtin.chain(rows.into_iter().map(|t| t.fq_name)),
+                PluginState::Known { unloaded },
+            )
+        }
+        PluginTools::Unavailable => render(builtin, PluginState::Unavailable),
+    }
 }
 
-fn render(tool_names: impl IntoIterator<Item = String>, unloaded: Vec<String>) -> String {
+fn render(tool_names: impl IntoIterator<Item = String>, plugins: PluginState) -> String {
     let mut lines = vec![
         "orca capabilities (domain: main verbs). Load a domain's tools with ToolSearch \"+orca <domain>\" before any SSH or direct API call."
             .to_owned(),
@@ -34,10 +50,16 @@ fn render(tool_names: impl IntoIterator<Item = String>, unloaded: Vec<String>) -
             .into_iter()
             .map(|(domain, verbs)| format!("{domain}: {}", ranked_verbs(verbs))),
     );
-    if !unloaded.is_empty() {
-        let mut unloaded = unloaded;
-        unloaded.sort();
-        lines.push(format!("installed, not loaded: {}", unloaded.join(" ")));
+    match plugins {
+        PluginState::Known { mut unloaded } if !unloaded.is_empty() => {
+            unloaded.sort();
+            lines.push(format!("installed, not loaded: {}", unloaded.join(" ")));
+        }
+        PluginState::Known { .. } => {}
+        PluginState::Unavailable => lines.push(
+            "plugin state unavailable (orca database could not be read); plugin domains omitted"
+                .to_owned(),
+        ),
     }
     lines.join("\n")
 }
@@ -103,7 +125,9 @@ mod tests {
                 "homeassistant.create",
                 "bare_tool",
             ]),
-            Vec::new(),
+            PluginState::Known {
+                unloaded: Vec::new(),
+            },
         );
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2);
@@ -116,13 +140,23 @@ mod tests {
     #[test]
     fn caps_verbs_and_counts_the_rest() {
         let tools: Vec<String> = (0..20).map(|i| format!("proxmox.verb{i:02}")).collect();
-        let out = render(tools, Vec::new());
+        let out = render(
+            tools,
+            PluginState::Known {
+                unloaded: Vec::new(),
+            },
+        );
         assert!(out.ends_with("proxmox: verb00 verb01 verb02 verb03 verb04 verb05 verb06 verb07 verb08 verb09 verb10 verb11 …+8"));
     }
 
     #[test]
     fn lists_installed_plugins_that_are_not_loaded() {
-        let out = render(names(&["plex.list"]), names(&["sonarr", "bazarr"]));
+        let out = render(
+            names(&["plex.list"]),
+            PluginState::Known {
+                unloaded: names(&["sonarr", "bazarr"]),
+            },
+        );
         assert_eq!(
             out.lines().last(),
             Some("installed, not loaded: bazarr sonarr")
@@ -131,7 +165,24 @@ mod tests {
 
     #[test]
     fn omits_unloaded_line_when_everything_is_loaded() {
-        let out = render(names(&["plex.list"]), Vec::new());
+        let out = render(
+            names(&["plex.list"]),
+            PluginState::Known {
+                unloaded: Vec::new(),
+            },
+        );
         assert!(!out.contains("not loaded"));
+    }
+
+    #[test]
+    fn reports_unavailable_plugin_state_instead_of_unloaded() {
+        let out = render(names(&["plex.list"]), PluginState::Unavailable);
+        assert!(!out.contains("not loaded"));
+        assert_eq!(
+            out.lines().last(),
+            Some(
+                "plugin state unavailable (orca database could not be read); plugin domains omitted"
+            )
+        );
     }
 }

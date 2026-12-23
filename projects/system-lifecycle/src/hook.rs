@@ -336,18 +336,23 @@ fn session_start() -> Result<()> {
 
     let record = SessionRecord::new(session_short, project.clone(), "user", None, prompt_trimmed);
 
-    let path = session_file(session_short, &project);
-    let first_event_of_session = !path.exists();
-    append_jsonl(&path, &record)?;
-    if first_event_of_session {
+    if record_is_first_of_session(&session_file(session_short, &project), &record)? {
         emit_capability_index(
+            &mut std::io::stdout().lock(),
             input
                 .hook_event_name
                 .as_deref()
                 .unwrap_or("UserPromptSubmit"),
+            crate::capability_index::session_context(),
         )?;
     }
     Ok(())
+}
+
+fn record_is_first_of_session(path: &Path, record: &impl Serialize) -> Result<bool> {
+    let first_event_of_session = !path.exists();
+    append_jsonl(path, record)?;
+    Ok(first_event_of_session)
 }
 
 #[derive(Serialize)]
@@ -363,16 +368,19 @@ struct HookContextOutput<'a> {
     hook_specific_output: HookSpecificOutput<'a>,
 }
 
-fn emit_capability_index(hook_event_name: &str) -> Result<()> {
+fn emit_capability_index(
+    out: &mut impl std::io::Write,
+    hook_event_name: &str,
+    additional_context: String,
+) -> Result<()> {
     let output = HookContextOutput {
         hook_specific_output: HookSpecificOutput {
             hook_event_name,
-            additional_context: crate::capability_index::session_context(),
+            additional_context,
         },
     };
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &output)?;
-    std::io::Write::write_all(&mut stdout, b"\n")?;
+    serde_json::to_writer(&mut *out, &output)?;
+    out.write_all(b"\n")?;
     Ok(())
 }
 
@@ -610,6 +618,27 @@ fn staged_diff_stop_reason() -> Result<Option<String>> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn capability_index_emits_hook_specific_output_json() {
+        let mut out = Vec::new();
+        emit_capability_index(&mut out, "SessionStart", "plex: list".to_owned()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            text,
+            "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"plex: list\"}}\n"
+        );
+    }
+
+    #[test]
+    fn only_the_first_event_of_a_session_is_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions").join("s.jsonl");
+        let record = SessionRecord::new("abcd1234", "proj".to_owned(), "user", None, "hi");
+        assert!(record_is_first_of_session(&path, &record).unwrap());
+        assert!(!record_is_first_of_session(&path, &record).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+    }
 
     // ── BashGuard pattern matching ────────────────────────────────────────────
 
