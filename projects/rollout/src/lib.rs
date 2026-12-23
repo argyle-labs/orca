@@ -1,4 +1,5 @@
 pub mod policy;
+pub mod roster;
 pub mod store;
 pub mod tools;
 

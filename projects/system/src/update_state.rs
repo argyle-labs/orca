@@ -48,25 +48,18 @@ pub enum Channel {
     #[schemars(description = "Released tags with no pre-release suffix (e.g. `v0.0.4`).")]
     Stable,
     #[schemars(
-        description = "Stable + prerelease tags. The prerelease tag scheme stays `-rc.N` (cosmetic: the *channel* is named \"beta\", the *tags* are unchanged), so this accepts both `-rc.` and `-beta.` suffixes. `rc` is accepted as input for the same channel."
+        description = "Stable + prerelease tags. The prerelease tag scheme stays `-rc.N` (cosmetic: the *channel* is named \"beta\", the *tags* are unchanged), so this accepts both `-rc.` and `-beta.` suffixes."
     )]
-    #[serde(alias = "rc")]
     Beta,
 }
 
 impl Channel {
     #[must_use]
-    pub fn parse(s: &str) -> Self {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
-            // "beta" is the current name. "rc" / "prerelease" are legacy
-            // markers (the channel was called "rc" through 2026-07, and
-            // "prerelease" in the original install.sh) — keep accepting them
-            // so existing installs don't silently downgrade to stable. A
-            // legacy "dev" marker maps to stable now that the dev *channel*
-            // is gone (local dev builds are guarded by version string, not a
-            // channel — see the update command).
-            "beta" | "rc" | "prerelease" => Self::Beta,
-            _ => Self::Stable,
+            "stable" | "dev" => Some(Self::Stable),
+            "beta" | "rc" | "prerelease" => Some(Self::Beta),
+            _ => None,
         }
     }
 
@@ -143,7 +136,7 @@ pub fn read_channel_marker_at(path: &Path) -> Option<Channel> {
     if trimmed.is_empty() {
         return None;
     }
-    Some(Channel::parse(trimmed))
+    Channel::parse(trimmed)
 }
 
 /// Write the channel marker. Best-effort: errors are returned but callers
@@ -172,20 +165,19 @@ pub fn write_channel_marker_at(path: &Path, ch: &Channel) -> Result<()> {
 /// 1. Non-empty explicit input → parse that.
 /// 2. Empty input → read the channel marker.
 /// 3. No marker → Stable.
-#[must_use]
-pub fn resolve_channel(explicit: &str) -> Channel {
+pub fn resolve_channel(explicit: &str) -> Result<Channel, String> {
     resolve_channel_at(channel_marker_path().as_deref(), explicit)
 }
 
-#[must_use]
-pub fn resolve_channel_at(marker: Option<&Path>, explicit: &str) -> Channel {
+pub fn resolve_channel_at(marker: Option<&Path>, explicit: &str) -> Result<Channel, String> {
     let explicit = explicit.trim();
     if !explicit.is_empty() {
-        return Channel::parse(explicit);
+        return Channel::parse(explicit)
+            .ok_or_else(|| format!("unknown update channel `{explicit}` (want stable or beta)"));
     }
-    marker
+    Ok(marker
         .and_then(read_channel_marker_at)
-        .unwrap_or(Channel::Stable)
+        .unwrap_or(Channel::Stable))
 }
 
 #[must_use]
@@ -289,30 +281,30 @@ mod tests {
 
     #[test]
     fn channel_from_str_known() {
-        assert_eq!(Channel::parse("stable"), Channel::Stable);
-        assert_eq!(Channel::parse("beta"), Channel::Beta);
+        assert_eq!(Channel::parse("stable"), Some(Channel::Stable));
+        assert_eq!(Channel::parse("beta"), Some(Channel::Beta));
     }
 
     #[test]
-    fn channel_from_str_unknown_defaults_to_stable() {
-        assert_eq!(Channel::parse(""), Channel::Stable);
-        assert_eq!(Channel::parse("nightly"), Channel::Stable);
-        assert_eq!(Channel::parse("STABLE"), Channel::Stable);
+    fn an_unknown_channel_is_refused_not_defaulted() {
+        assert_eq!(Channel::parse(""), None);
+        assert_eq!(Channel::parse("nightly"), None);
+        assert_eq!(Channel::parse("STABLE"), None);
     }
 
     #[test]
     fn channel_parses_legacy_markers_as_beta() {
         // Legacy "rc" / "prerelease" markers map to the renamed beta channel;
         // a legacy "dev" marker degrades to stable (dev channel removed).
-        assert_eq!(Channel::parse("prerelease"), Channel::Beta);
-        assert_eq!(Channel::parse("rc"), Channel::Beta);
-        assert_eq!(Channel::parse("dev"), Channel::Stable);
+        assert_eq!(Channel::parse("prerelease"), Some(Channel::Beta));
+        assert_eq!(Channel::parse("rc"), Some(Channel::Beta));
+        assert_eq!(Channel::parse("dev"), Some(Channel::Stable));
     }
 
     #[test]
     fn channel_as_marker_round_trips() {
         for ch in [Channel::Stable, Channel::Beta] {
-            assert_eq!(Channel::parse(ch.as_marker()), ch);
+            assert_eq!(Channel::parse(ch.as_marker()), Some(ch));
         }
     }
 
@@ -499,7 +491,7 @@ mod tests {
             write_channel_marker_at(&marker_in(&dir), &Channel::Stable).unwrap();
             assert_eq!(
                 resolve_channel_at(Some(&marker_in(&dir)), "rc"),
-                Channel::Beta
+                Ok(Channel::Beta)
             );
         }
 
@@ -509,11 +501,11 @@ mod tests {
             write_channel_marker_at(&marker_in(&dir), &Channel::Beta).unwrap();
             assert_eq!(
                 resolve_channel_at(Some(&marker_in(&dir)), ""),
-                Channel::Beta
+                Ok(Channel::Beta)
             );
             assert_eq!(
                 resolve_channel_at(Some(&marker_in(&dir)), "  "),
-                Channel::Beta
+                Ok(Channel::Beta)
             );
         }
 
@@ -522,7 +514,7 @@ mod tests {
             let dir = isolated_orca_home();
             assert_eq!(
                 resolve_channel_at(Some(&marker_in(&dir)), ""),
-                Channel::Stable
+                Ok(Channel::Stable)
             );
         }
 

@@ -266,7 +266,8 @@ async fn system_serve_release(
 
 async fn channel_latest_version(channel: Option<&str>, token: &str) -> Result<String> {
     let ch_name = channel.unwrap_or("stable");
-    let channel = Channel::parse(ch_name);
+    let channel = Channel::parse(ch_name)
+        .with_context(|| format!("unknown update channel `{ch_name}` (want stable or beta)"))?;
     let info = check_for_update(channel, token).await?.with_context(|| {
         format!("channel `{ch_name}` has no release newer than this peer to serve")
     })?;
@@ -890,7 +891,8 @@ fn apply_channel(raw: &str, log: &mut UpdateLog) -> Result<()> {
         return Ok(());
     }
     let prior = read_channel_marker().unwrap_or(Channel::Stable);
-    let ch = Channel::parse(raw);
+    let ch = Channel::parse(raw)
+        .with_context(|| format!("unknown update channel `{raw}` (want stable or beta)"))?;
     write_channel_marker(&ch).context("write channel marker")?;
     if ch != prior {
         log.notes.push(format!("channel set to {}", ch.as_marker()));

@@ -95,6 +95,28 @@ pub fn load_policy(conn: &Connection) -> Result<Option<AppliedPolicy>> {
     }))
 }
 
+pub fn retire_policy(
+    conn: &Connection,
+    controller: &system::system_id::SystemId,
+) -> Result<crate::tools::HandoverOutcome> {
+    use crate::tools::HandoverOutcome;
+    let held = conn
+        .query_row("SELECT source FROM rollout_policy WHERE id = 1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    let Some(source) = held else {
+        return Ok(HandoverOutcome::NotHeld);
+    };
+    let names_controller =
+        RolloutPolicy::parse(&source).is_ok_and(|p| &p.document().controller == controller);
+    if names_controller {
+        return Ok(HandoverOutcome::Kept);
+    }
+    conn.execute("DELETE FROM rollout_policy WHERE id = 1", [])?;
+    Ok(HandoverOutcome::Retired)
+}
+
 #[cfg(test)]
 pub(crate) fn test_conn() -> Connection {
     let conn = Connection::open_in_memory().expect("in-memory db");
@@ -128,6 +150,29 @@ mod tests {
         assert_eq!(loaded.policy.revision(), saved.revision());
         assert_eq!(loaded.actor, actor());
         assert_eq!(loaded.origin, "meerkat");
+    }
+
+    #[test]
+    fn a_former_controller_retires_its_policy() {
+        let conn = test_conn();
+        let other: system::system_id::SystemId =
+            "01a2a399-c9ff-7c4f-acc3-6f0aba71b0b7".parse().unwrap();
+        let this: system::system_id::SystemId =
+            "01a2a399-c9fa-7eb9-9860-a3fbd13b3c9a".parse().unwrap();
+        assert_eq!(
+            retire_policy(&conn, &other).unwrap(),
+            crate::tools::HandoverOutcome::NotHeld
+        );
+        save_policy(&conn, SOURCE, "meerkat", &actor()).unwrap();
+        assert_eq!(
+            retire_policy(&conn, &this).unwrap(),
+            crate::tools::HandoverOutcome::Kept
+        );
+        assert_eq!(
+            retire_policy(&conn, &other).unwrap(),
+            crate::tools::HandoverOutcome::Retired
+        );
+        assert!(load_policy(&conn).unwrap().is_none());
     }
 
     #[test]

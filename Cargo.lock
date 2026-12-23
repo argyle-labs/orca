@@ -4684,6 +4684,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "clap",
+ "futures",
  "inventory",
  "orca-config-source",
  "orca-contract",
@@ -4693,13 +4694,17 @@ dependencies = [
  "orca-macro-runtime",
  "orca-mesh",
  "orca-system",
+ "orca-system-lifecycle",
  "orca-system-plugins",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
  "schemars 1.2.1",
  "serde",
+ "serde_path_to_error",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "uuid",
 ]
 
 [[package]]

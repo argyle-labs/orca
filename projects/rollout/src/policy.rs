@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use system::system_id::SystemId;
 use system::update_state::Channel;
@@ -9,20 +10,24 @@ use system::update_state::Channel;
 pub const POLICY_FILE: &str = "rollout.toml";
 pub const CANARY_RING: &str = "canary";
 pub const FLEET_RING: &str = "fleet";
+pub const CONTROLLER_RING: &str = "controller";
+pub const DEFAULT_SOAK_MINUTES: u32 = 10;
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const EPOCH_WEEKDAY_OFFSET: i64 = 3;
 const MAX_NAME_LEN: usize = 63;
+const RESERVED_RINGS: [&str; 3] = [CANARY_RING, FLEET_RING, CONTROLLER_RING];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
-    description = "Whether orca applies a release to a system by itself. `manual` plans and notifies but never applies; an operator updates the system."
+    description = "Whether orca applies a release to a system by itself. `manual` plans and notifies but never applies. `protected` is for systems whose loss cuts the management path (gateway, DNS, mesh anchor): orca never applies anything to them, not even on `force`."
 )]
 pub enum UpdateMode {
     #[default]
     Manual,
     Auto,
+    Protected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -70,7 +75,7 @@ pub struct ClockTime {
 
 impl ClockTime {
     pub fn parse(raw: &str) -> Result<Self, String> {
-        let invalid = || format!("`{raw}` is not a 24-hour `HH:MM` time");
+        let invalid = || format!("`{raw}` is not a 24-hour UTC `HH:MM` time");
         let (hours, minutes) = raw.split_once(':').ok_or_else(invalid)?;
         if hours.len() != 2 || minutes.len() != 2 {
             return Err(invalid());
@@ -124,7 +129,7 @@ impl JsonSchema for ClockTime {
         schemars::json_schema!({
             "type": "string",
             "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
-            "description": "A UTC time of day, 24-hour `HH:MM`."
+            "description": "A time of day in UTC, 24-hour `HH:MM`."
         })
     }
 }
@@ -132,7 +137,7 @@ impl JsonSchema for ClockTime {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(
-    description = "A recurring UTC window in which updates may apply. `end` earlier than `start` wraps past midnight into the next day."
+    description = "A recurring window, in UTC, in which updates may apply. `end` earlier than `start` wraps past midnight into the next day."
 )]
 pub struct MaintenanceWindow {
     pub name: String,
@@ -155,18 +160,34 @@ impl MaintenanceWindow {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(description = "Fleet-wide defaults every system inherits unless it overrides them.")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[schemars(
+    description = "Fleet-wide defaults every named system inherits unless it overrides them."
+)]
 pub struct FleetDefaults {
     #[serde(default)]
     pub update: UpdateMode,
     #[serde(default = "stable")]
     pub channel: Channel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The window for systems whose ring and entry name none, including the `fleet` ring."
+    )]
+    pub window: Option<String>,
+    #[serde(default = "default_soak")]
+    #[schemars(
+        description = "Minutes a finished ring must stay healthy before the next ring starts, unless the ring sets its own."
+    )]
+    pub soak_minutes: u32,
 }
 
 const fn stable() -> Channel {
     Channel::Stable
+}
+
+const fn default_soak() -> u32 {
+    DEFAULT_SOAK_MINUTES
 }
 
 impl Default for FleetDefaults {
@@ -174,29 +195,35 @@ impl Default for FleetDefaults {
         Self {
             update: UpdateMode::Manual,
             channel: Channel::Stable,
+            window: None,
+            soak_minutes: DEFAULT_SOAK_MINUTES,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[schemars(description = "The canary ring: rolled first, before any named ring.")]
 pub struct CanaryPolicy {
     pub systems: Vec<SystemId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soak_minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[schemars(
-    description = "One rollout ring. Rings roll in the order written, after the canary; each must finish healthy before the next starts."
+    description = "One rollout ring. Rings roll in the order written, after the canary; each must finish healthy and soak before the next starts."
 )]
 pub struct RingPolicy {
     pub name: String,
     pub systems: Vec<SystemId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soak_minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -229,7 +256,7 @@ pub struct PluginPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(
-    description = "The fleet update policy, as written in meerkat at `config/_fleet/rollout.toml`. Systems are named by id."
+    description = "The fleet update policy, as written in meerkat at `config/_fleet/rollout.toml`. Systems are named by id; a system the policy does not name is never updated automatically."
 )]
 pub struct PolicyDocument {
     #[schemars(description = "The system that watches releases and drives every roll.")]
@@ -286,6 +313,7 @@ pub struct Ring<'a> {
     pub name: &'a str,
     pub systems: &'a [SystemId],
     pub window: Option<&'a MaintenanceWindow>,
+    pub soak_minutes: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,10 +324,87 @@ pub struct Effective<'a> {
     pub window: Option<&'a MaintenanceWindow>,
 }
 
+fn field<T: DeserializeOwned>(
+    path: &str,
+    value: toml::Value,
+    errors: &mut Vec<String>,
+) -> Option<T> {
+    serde_path_to_error::deserialize::<_, T>(value)
+        .map_err(|e| {
+            let at = e.path().to_string();
+            let inner = e.into_inner();
+            if at.is_empty() || at == "." {
+                errors.push(format!("{path}: {inner}"));
+            } else {
+                errors.push(format!("{path}.{at}: {inner}"));
+            }
+        })
+        .ok()
+}
+
+fn list<T: DeserializeOwned>(
+    key: &str,
+    value: Option<toml::Value>,
+    errors: &mut Vec<String>,
+) -> Vec<T> {
+    match value {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => items
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, item)| field(&format!("{key}[{i}]"), item, errors))
+            .collect(),
+        Some(_) => {
+            errors.push(format!("`{key}` must be written as `[[{key}]]` tables"));
+            Vec::new()
+        }
+    }
+}
+
+fn read_document(source: &str) -> Result<PolicyDocument, Vec<String>> {
+    let mut table: toml::Table = toml::from_str(source).map_err(|e| vec![e.to_string()])?;
+    let mut errors = Vec::new();
+    let controller = if let Some(v) = table.remove("controller") {
+        field::<SystemId>("controller", v, &mut errors)
+    } else {
+        errors.push(
+            "`controller` is required: the id of the system that drives every roll".to_owned(),
+        );
+        None
+    };
+    let defaults = table.remove("defaults").map_or_else(
+        || Some(FleetDefaults::default()),
+        |v| field("defaults", v, &mut errors),
+    );
+    let canary = table
+        .remove("canary")
+        .and_then(|v| field::<CanaryPolicy>("canary", v, &mut errors));
+    let windows = list("window", table.remove("window"), &mut errors);
+    let rings = list("ring", table.remove("ring"), &mut errors);
+    let systems = list("system", table.remove("system"), &mut errors);
+    let plugins = list("plugin", table.remove("plugin"), &mut errors);
+    for key in table.keys() {
+        errors.push(format!(
+            "unknown key `{key}` (expected controller, defaults, window, canary, ring, system or plugin)"
+        ));
+    }
+    match (controller, defaults) {
+        (Some(controller), Some(defaults)) if errors.is_empty() => Ok(PolicyDocument {
+            controller,
+            defaults,
+            windows,
+            canary,
+            rings,
+            systems,
+            plugins,
+        }),
+        _ => Err(errors),
+    }
+}
+
 impl RolloutPolicy {
     pub fn parse(source: &str) -> Result<Self, PolicyErrors> {
-        let document: PolicyDocument =
-            toml::from_str(source).map_err(|e| PolicyErrors(vec![e.to_string()]))?;
+        let document = read_document(source).map_err(PolicyErrors)?;
         let errors = validate(&document);
         if !errors.is_empty() {
             return Err(PolicyErrors(errors));
@@ -323,19 +428,40 @@ impl RolloutPolicy {
     #[must_use]
     pub fn rings(&self) -> Vec<Ring<'_>> {
         let doc = &self.document;
+        let soak = |own: Option<u32>| own.unwrap_or(doc.defaults.soak_minutes);
         doc.canary
             .iter()
             .map(|c| Ring {
                 name: CANARY_RING,
                 systems: &c.systems,
                 window: self.window(c.window.as_deref()),
+                soak_minutes: soak(c.soak_minutes),
             })
             .chain(doc.rings.iter().map(|r| Ring {
                 name: &r.name,
                 systems: &r.systems,
                 window: self.window(r.window.as_deref()),
+                soak_minutes: soak(r.soak_minutes),
             }))
             .collect()
+    }
+
+    #[must_use]
+    pub fn named_systems(&self) -> Vec<&SystemId> {
+        let doc = &self.document;
+        let mut ids: Vec<&SystemId> = Vec::new();
+        let all = doc
+            .canary
+            .iter()
+            .flat_map(|c| c.systems.iter())
+            .chain(doc.rings.iter().flat_map(|r| r.systems.iter()))
+            .chain(doc.systems.iter().map(|s| &s.id));
+        for id in all {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
     }
 
     #[must_use]
@@ -344,11 +470,19 @@ impl RolloutPolicy {
         let rings = self.rings();
         let ring = rings.iter().find(|r| r.systems.contains(system));
         let over = doc.systems.iter().find(|s| &s.id == system);
+        let named = ring.is_some() || over.is_some();
         let window = over
             .and_then(|o| self.window(o.window.as_deref()))
-            .or_else(|| ring.and_then(|r| r.window));
+            .or_else(|| ring.and_then(|r| r.window))
+            .or_else(|| self.window(doc.defaults.window.as_deref()));
+        let update = match over.and_then(|o| o.update) {
+            Some(UpdateMode::Protected) => UpdateMode::Protected,
+            _ if !named => UpdateMode::Manual,
+            Some(mode) => mode,
+            None => doc.defaults.update,
+        };
         Effective {
-            update: over.and_then(|o| o.update).unwrap_or(doc.defaults.update),
+            update,
             channel: over.and_then(|o| o.channel).unwrap_or(doc.defaults.channel),
             ring: ring.map_or(FLEET_RING, |r| r.name),
             window,
@@ -358,14 +492,32 @@ impl RolloutPolicy {
     #[must_use]
     pub fn plugin_effective(&self, plugin: &PluginPolicy, system: &SystemId) -> Effective<'_> {
         let base = self.effective(system);
+        let update = match (base.update, plugin.update) {
+            (UpdateMode::Protected, _) | (_, Some(UpdateMode::Protected)) => UpdateMode::Protected,
+            (UpdateMode::Manual, _) | (_, Some(UpdateMode::Manual)) => UpdateMode::Manual,
+            (UpdateMode::Auto, Some(UpdateMode::Auto) | None) => UpdateMode::Auto,
+        };
         Effective {
-            update: match (base.update, plugin.update) {
-                (UpdateMode::Manual, _) | (_, Some(UpdateMode::Manual)) => UpdateMode::Manual,
-                (UpdateMode::Auto, Some(UpdateMode::Auto) | None) => UpdateMode::Auto,
-            },
+            update,
             channel: plugin.channel.unwrap_or(base.channel),
             ..base
         }
+    }
+
+    #[must_use]
+    pub fn mode_for(&self, artifact_plugin: Option<&str>, system: &SystemId) -> UpdateMode {
+        artifact_plugin.map_or_else(
+            || self.effective(system).update,
+            |name| {
+                self.document
+                    .plugins
+                    .iter()
+                    .find(|p| p.name == name && p.systems.contains(system))
+                    .map_or(UpdateMode::Manual, |p| {
+                        self.plugin_effective(p, system).update
+                    })
+            },
+        )
     }
 
     fn window(&self, name: Option<&str>) -> Option<&MaintenanceWindow> {
@@ -387,6 +539,7 @@ fn validate(doc: &PolicyDocument) -> Vec<String> {
             ));
         }
     };
+    check_window("defaults", doc.defaults.window.as_deref(), &mut errors);
     let mut ring_of: HashMap<&str, String> = HashMap::new();
     if let Some(canary) = &doc.canary {
         check_window("canary", canary.window.as_deref(), &mut errors);
@@ -402,9 +555,9 @@ fn validate(doc: &PolicyDocument) -> Vec<String> {
     for (i, ring) in doc.rings.iter().enumerate() {
         let owner = format!("ring[{i}] `{}`", ring.name);
         check_name(&owner, &ring.name, &mut errors);
-        if ring.name == CANARY_RING || ring.name == FLEET_RING {
+        if RESERVED_RINGS.contains(&ring.name.as_str()) {
             errors.push(format!(
-                "{owner}: `{}` is reserved; write the canary as `[canary]`, and systems in no ring roll last as `{FLEET_RING}`",
+                "{owner}: `{}` is reserved; write the canary as `[canary]`, systems in no ring roll as `{FLEET_RING}`, and the controller always rolls last on its own as `{CONTROLLER_RING}`",
                 ring.name
             ));
         }
@@ -425,7 +578,25 @@ fn validate(doc: &PolicyDocument) -> Vec<String> {
         check_window(&owner, system.window.as_deref(), &mut errors);
     }
     validate_plugins(&doc.plugins, &mut errors);
+    if errors.is_empty() {
+        validate_auto_windows(doc, &mut errors);
+    }
     errors
+}
+
+fn validate_auto_windows(doc: &PolicyDocument, errors: &mut Vec<String>) {
+    let policy = RolloutPolicy {
+        document: doc.clone(),
+        revision: String::new(),
+    };
+    for id in policy.named_systems() {
+        let eff = policy.effective(id);
+        if eff.update == UpdateMode::Auto && eff.window.is_none() {
+            errors.push(format!(
+                "system `{id}` updates automatically but has no maintenance window; set `window` on its `[[system]]` entry, its ring, or `defaults`"
+            ));
+        }
+    }
 }
 
 fn validate_windows<'a>(
@@ -547,7 +718,8 @@ controller = "{CONTROLLER}"
 
 [defaults]
 update = "auto"
-channel = "rc"
+channel = "beta"
+window = "nightly"
 
 [[window]]
 name = "nightly"
@@ -565,7 +737,7 @@ window = "nightly"
 
 [[system]]
 id = "{GATEWAY}"
-update = "manual"
+update = "protected"
 channel = "stable"
 
 [[plugin]]
@@ -587,7 +759,7 @@ update = "auto"
         assert_eq!(rings, ["canary", "servers"]);
 
         let gateway = policy.effective(&id(GATEWAY));
-        assert_eq!(gateway.update, UpdateMode::Manual);
+        assert_eq!(gateway.update, UpdateMode::Protected);
         assert_eq!(gateway.channel, Channel::Stable);
         assert_eq!(gateway.ring, FLEET_RING);
 
@@ -600,8 +772,8 @@ update = "auto"
         let caddy = &policy.document().plugins[0];
         assert_eq!(
             policy.plugin_effective(caddy, &id(GATEWAY)).update,
-            UpdateMode::Manual,
-            "a manual system never takes plugin updates automatically"
+            UpdateMode::Protected,
+            "a protected system never takes plugin updates"
         );
         assert_eq!(
             policy.plugin_effective(caddy, &id(NAS)).update,
@@ -631,6 +803,7 @@ update = "auto"
         ));
         assert!(e[0].contains("autoupdate"), "{e:?}");
         let e = errors("controller = \"thor\"\n");
+        assert!(e[0].starts_with("controller:"), "{e:?}");
         assert!(e[0].contains("system id"), "{e:?}");
         let e = errors(&format!(
             "controller = \"{CONTROLLER}\"\n[[window]]\nname = \"n\"\ndays = [\"mon\"]\nstart = \"25:00\"\nend = \"01:00\"\n"
@@ -729,5 +902,80 @@ systems = []
         assert!(w.contains(at(4, 1, 0)), "early monday, opened sunday");
         assert!(!w.contains(at(4, 23, 0)), "monday night is not listed");
         assert!(!w.contains(at(3, 1, 0)), "early sunday opened saturday");
+    }
+
+    #[test]
+    fn type_errors_in_every_section_are_reported_together() {
+        let source = r#"
+controller = "thor"
+bogus = 1
+
+[defaults]
+update = "sometimes"
+
+[[window]]
+name = "n"
+days = ["funday"]
+start = "02:00"
+end = "03:00"
+
+[[ring]]
+name = "r"
+systems = ["nas"]
+"#;
+        let e = errors(source);
+        let has = |needle: &str| e.iter().any(|m| m.contains(needle));
+        assert!(has("controller:"), "{e:?}");
+        assert!(has("unknown key `bogus`"), "{e:?}");
+        assert!(has("defaults.update"), "{e:?}");
+        assert!(has("window[0].days"), "{e:?}");
+        assert!(has("ring[0].systems"), "{e:?}");
+        assert_eq!(e.len(), 5, "{e:?}");
+    }
+
+    #[test]
+    fn only_systems_the_policy_names_update_automatically() {
+        let policy = RolloutPolicy::parse(&full()).unwrap();
+        let stranger = id("01a2a399-ca0b-79b0-9df3-23ed8a094f96");
+        assert_eq!(policy.effective(&stranger).update, UpdateMode::Manual);
+        assert_eq!(policy.effective(&stranger).ring, FLEET_RING);
+        assert!(policy.named_systems().contains(&&id(NAS)));
+    }
+
+    #[test]
+    fn an_automatic_system_needs_a_window() {
+        let e = errors(&format!(
+            "controller = \"{CONTROLLER}\"\n[defaults]\nupdate = \"auto\"\n[[ring]]\nname = \"servers\"\nsystems = [\"{NAS}\"]\n"
+        ));
+        assert!(
+            e.iter().any(|m| m.contains("no maintenance window")),
+            "{e:?}"
+        );
+        let ok = format!(
+            "controller = \"{CONTROLLER}\"\n[defaults]\nupdate = \"auto\"\n[[ring]]\nname = \"servers\"\nsystems = [\"{NAS}\"]\n[[system]]\nid = \"{NAS}\"\nupdate = \"manual\"\n"
+        );
+        assert!(
+            RolloutPolicy::parse(&ok).is_ok(),
+            "a manual system needs no window"
+        );
+    }
+
+    #[test]
+    fn soak_defaults_and_overrides_per_ring() {
+        let policy = RolloutPolicy::parse(&full().replace(
+            "window = \"nightly\"\n\n[[system]]",
+            "window = \"nightly\"\nsoakMinutes = 30\n\n[[system]]",
+        ))
+        .unwrap();
+        let soaks: Vec<u32> = policy.rings().iter().map(|r| r.soak_minutes).collect();
+        assert_eq!(soaks, [DEFAULT_SOAK_MINUTES, 30]);
+    }
+
+    #[test]
+    fn the_channel_has_one_spelling() {
+        let e = errors(&format!(
+            "controller = \"{CONTROLLER}\"\n[defaults]\nchannel = \"rc\"\n"
+        ));
+        assert!(e[0].contains("defaults.channel"), "{e:?}");
     }
 }
