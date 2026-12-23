@@ -55,6 +55,8 @@ struct HookInput {
     prompt: Option<String>,
     #[serde(deserialize_with = "string_or_none")]
     transcript_path: Option<String>,
+    #[serde(deserialize_with = "string_or_none")]
+    hook_event_name: Option<String>,
     #[serde(deserialize_with = "tool_input_or_default")]
     tool_input: ToolInput,
 }
@@ -334,7 +336,44 @@ fn session_start() -> Result<()> {
 
     let record = SessionRecord::new(session_short, project.clone(), "user", None, prompt_trimmed);
 
-    append_jsonl(&session_file(session_short, &project), &record)
+    let path = session_file(session_short, &project);
+    let first_event_of_session = !path.exists();
+    append_jsonl(&path, &record)?;
+    if first_event_of_session {
+        emit_capability_index(
+            input
+                .hook_event_name
+                .as_deref()
+                .unwrap_or("UserPromptSubmit"),
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HookSpecificOutput<'a> {
+    hook_event_name: &'a str,
+    additional_context: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HookContextOutput<'a> {
+    hook_specific_output: HookSpecificOutput<'a>,
+}
+
+fn emit_capability_index(hook_event_name: &str) -> Result<()> {
+    let output = HookContextOutput {
+        hook_specific_output: HookSpecificOutput {
+            hook_event_name,
+            additional_context: crate::capability_index::session_context(),
+        },
+    };
+    let mut stdout = std::io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &output)?;
+    std::io::Write::write_all(&mut stdout, b"\n")?;
+    Ok(())
 }
 
 fn session_stop() -> Result<()> {
