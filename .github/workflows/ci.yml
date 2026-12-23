@@ -302,23 +302,6 @@ jobs:
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
-  test:
-    needs: [gate, build, lint-quick, lint-fmt, lint-deny]
-    if: ${{ needs.gate.outputs.hit != 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Record test pass
-        if: ${{ needs.build.outputs.tested != '[]' && needs.build.outputs.tested != '' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
-        with:
-          mode: record-batch
-          job: ${{ needs.build.outputs.test-job }}
-          hashes: ${{ needs.build.outputs.hashes }}
-          crates: ${{ needs.build.outputs.tested }}
-          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
-          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
-          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-
   feature-checks:
     needs: gate
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -809,30 +792,40 @@ jobs:
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
-  pass:
-    needs:
-      - gate
-      - build
-      - test
-      - package
-      - lint-quick
-      - lint-deny
-      - lint-fmt
-    if: ${{ always() && needs.gate.outputs.hit != 'true' }}
+  test:
+    needs: [gate, build, package, lint-quick, lint-fmt, lint-deny]
+    if: ${{ always() && needs.gate.outputs.hit != 'true' && contains('pull_request push', github.event_name) }}
     runs-on: ubuntu-latest
     steps:
-      - name: Every job passed
+      - name: Job results
         id: all
         env:
           NEEDS: ${{ toJSON(needs) }}
+          TESTED: ${{ needs.build.outputs.tested }}
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS"
-          if jq -e 'del(.gate) | length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" >/dev/null; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
+          ok() { jq -e "$1" <<< "$NEEDS" >/dev/null; }
+          gated='[.build, ."lint-quick", ."lint-fmt", ."lint-deny"] | all(.result == "success")'
+          if ok "$gated" && [ -n "$TESTED" ] && [ "$TESTED" != '[]' ]; then
+            echo "tests=true" >> "$GITHUB_OUTPUT"
           fi
+          if ok 'del(.gate) | length > 0 and all(.[]; .result == "success")'; then
+            echo "tree=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Record test pass
+        if: ${{ steps.all.outputs.tests == 'true' }}
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        with:
+          mode: record-batch
+          job: ${{ needs.build.outputs.test-job }}
+          hashes: ${{ needs.build.outputs.hashes }}
+          crates: ${{ needs.build.outputs.tested }}
+          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Record tree pass
-        if: ${{ steps.all.outputs.ok == 'true' }}
+        if: ${{ steps.all.outputs.tree == 'true' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: record
@@ -841,3 +834,8 @@ jobs:
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: Fail unless every job passed
+        if: ${{ steps.all.outputs.tree != 'true' }}
+        run: |
+          echo "::error title=CI::a required job did not succeed"
+          exit 1
