@@ -1,36 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="orca">
-  <defs>
-    <clipPath id="tile"><rect x="16" y="16" width="480" height="480" rx="108"/></clipPath>
-    <pattern id="argyle" width="120" height="160" patternUnits="userSpaceOnUse">
-      <rect width="120" height="160" fill="#0B1F3A"/>
-      <polygon points="60,0 120,80 60,160 0,80" fill="#17396A"/>
-      <polygon points="0,0 60,80 0,160" fill="#102E55"/>
-      <polygon points="120,0 60,80 120,160" fill="#102E55"/>
-      <g stroke="#2BD3D3" stroke-width="2" opacity="0.30" stroke-dasharray="6 7">
-        <path d="M60 -80 L200 80 M60 -80 L-80 80 M60 80 L200 240 M60 80 L-80 240 M60 240 L200 400 M60 240 L-80 400"/>
-      </g>
-    </pattern>
-    <!-- dorsal fin (left/right) for the orca whose head is at the BOTTOM lobe -->
-    <g id="app">
-      <path d="M118 300 C 72 256 34 250 26 270 C 40 300 82 326 120 336 Z"/>
-    </g>
-  </defs>
-
-  <g clip-path="url(#tile)"><rect x="16" y="16" width="480" height="480" fill="url(#argyle)"/></g>
-  <rect x="16" y="16" width="480" height="480" rx="108" fill="none" stroke="#2BD3D3" stroke-width="6"/>
-
-  <!-- yin-yang bodies -->
-  <circle cx="256" cy="256" r="172" fill="#F4F8FB"/>
-  <path d="M256 84 a172 172 0 1 0 0 344 a86 86 0 1 0 0 -172 a86 86 0 1 1 0 -172 z" fill="#0B1F3A"/>
-
-  <!-- dorsal fins: dark orca (left) + light orca (rotated 180, right) -->
-  <use href="#app" fill="#0B1F3A"/>
-  <use href="#app" fill="#F4F8FB" transform="rotate(180 256 256)"/>
-
-  <!-- signature white eye-patch on the dark orca; dark patch on the light orca -->
-  <ellipse cx="250" cy="324" rx="30" ry="15" transform="rotate(-22 250 324)" fill="#F4F8FB"/>
-  <ellipse cx="262" cy="188" rx="30" ry="15" transform="rotate(-22 262 188)" fill="#0B1F3A"/>
-  <!-- eyes -->
-  <circle cx="232" cy="330" r="7" fill="#0B1F3A"/>
-  <circle cx="280" cy="182" r="7" fill="#F4F8FB"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="orca">
+<defs><clipPath id="tile"><rect x="16" y="16" width="480" height="480" rx="108"/></clipPath>
+<clipPath id="body"><path d="M430 178 C420 140 370 118 320 124 C250 132 190 190 160 260 C148 290 136 318 122 340 C150 340 175 320 196 300 C240 262 300 236 360 226 C400 220 428 204 430 178 Z"/></clipPath><pattern id="argyle" width="120" height="160" patternUnits="userSpaceOnUse">
+<rect width="120" height="160" fill="#0B1F3A"/><polygon points="60,0 120,80 60,160 0,80" fill="#17396A"/>
+<polygon points="0,0 60,80 0,160" fill="#102E55"/><polygon points="120,0 60,80 120,160" fill="#102E55"/>
+<g stroke="#2BD3D3" stroke-width="2" opacity="0.30" stroke-dasharray="6 7"><path d="M60 -80 L200 80 M60 -80 L-80 80 M60 80 L200 240 M60 80 L-80 240 M60 240 L200 400 M60 240 L-80 400"/></g></pattern></defs>
+<g clip-path="url(#tile)"><rect x="16" y="16" width="480" height="480" fill="url(#argyle)"/></g>
+<g clip-path="url(#tile)"><g transform="translate(6 40)"><g stroke="#2BD3D3" stroke-width="22" stroke-linejoin="round" fill="#2BD3D3"><path d="M298 130 C292 92 274 62 246 40 C254 80 248 120 232 156 Z"/><path d="M130 334 C102 316 72 314 48 326 C74 338 96 350 112 362 C102 386 98 412 104 436 C120 412 134 382 140 350 Z"/><path d="M430 178 C420 140 370 118 320 124 C250 132 190 190 160 260 C148 290 136 318 122 340 C150 340 175 320 196 300 C240 262 300 236 360 226 C400 220 428 204 430 178 Z"/><path d="M342 230 C334 268 314 296 288 308 C294 282 302 254 312 238 Z"/></g><g stroke="#05080F" stroke-width="6" stroke-linejoin="round">
+<path d="M298 130 C292 92 274 62 246 40 C254 80 248 120 232 156 Z" fill="#05080F"/><path d="M130 334 C102 316 72 314 48 326 C74 338 96 350 112 362 C102 386 98 412 104 436 C120 412 134 382 140 350 Z" fill="#05080F"/><path d="M430 178 C420 140 370 118 320 124 C250 132 190 190 160 260 C148 290 136 318 122 340 C150 340 175 320 196 300 C240 262 300 236 360 226 C400 220 428 204 430 178 Z" fill="#05080F"/>
+<g clip-path="url(#body)" stroke="none"><path d="M432 176 C414 198 384 206 350 210 C296 216 236 244 192 296 L204 304 C246 266 304 240 362 228 C404 220 434 204 432 176 Z" fill="#F4F8FB"/>
+<ellipse cx="232" cy="170" rx="34" ry="14" transform="rotate(-30 232 170)" fill="#8FA4BA"/>
+<ellipse cx="362" cy="158" rx="24" ry="10" transform="rotate(-12 362 158)" fill="#F4F8FB"/></g>
+<path d="M430 178 C420 140 370 118 320 124 C250 132 190 190 160 260 C148 290 136 318 122 340 C150 340 175 320 196 300 C240 262 300 236 360 226 C400 220 428 204 430 178 Z" fill="none"/><path d="M342 230 C334 268 314 296 288 308 C294 282 302 254 312 238 Z" fill="#05080F"/></g></g></g>
+<rect x="16" y="16" width="480" height="480" rx="108" fill="none" stroke="#2BD3D3" stroke-width="6"/></svg>
