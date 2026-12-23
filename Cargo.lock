@@ -4414,6 +4414,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -4476,7 +4477,6 @@ dependencies = [
  "orca-macro-runtime",
  "orca-utils",
  "rusqlite",
- "rustls",
  "rustls-platform-verifier",
  "schemars 1.2.1",
  "serde",
