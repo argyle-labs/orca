@@ -303,7 +303,7 @@ jobs:
           mode: check
           job: lint-comments
           hash: ${{ steps.inputs.outputs.hash }}
-          force: ${{ github.event_name != 'pull_request' || inputs.force == true }}
+          force: ${{ github.event_name == 'schedule' || inputs.force == true }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -354,7 +354,7 @@ jobs:
           mode: check
           job: lint-architecture
           hash: ${{ steps.inputs.outputs.hash }}
-          force: ${{ github.event_name != 'pull_request' || inputs.force == true }}
+          force: ${{ github.event_name == 'schedule' || inputs.force == true }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -397,7 +397,7 @@ jobs:
           mode: check
           job: lint-duplication
           hash: ${{ steps.inputs.outputs.hash }}
-          force: ${{ github.event_name != 'pull_request' || inputs.force == true }}
+          force: ${{ github.event_name == 'schedule' || inputs.force == true }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -443,7 +443,7 @@ jobs:
           mode: check
           job: lint-no-compile
           hash: ${{ steps.inputs.outputs.hash }}
-          force: ${{ github.event_name != 'pull_request' || inputs.force == true }}
+          force: ${{ github.event_name == 'schedule' || inputs.force == true }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -481,7 +481,7 @@ jobs:
           mode: check
           job: lint-shell
           hash: ${{ steps.inputs.outputs.hash }}
-          force: ${{ github.event_name != 'pull_request' || inputs.force == true }}
+          force: ${{ github.event_name == 'schedule' || inputs.force == true }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -524,7 +524,7 @@ jobs:
           mode: check
           job: lint-yaml
           hash: ${{ steps.inputs.outputs.hash }}
-          force: ${{ github.event_name != 'pull_request' || inputs.force == true }}
+          force: ${{ github.event_name == 'schedule' || inputs.force == true }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -569,7 +569,7 @@ jobs:
           mode: check
           job: lint-deny
           hash: ${{ steps.inputs.outputs.hash }}
-          force: ${{ github.event_name != 'pull_request' || inputs.force == true }}
+          force: ${{ github.event_name == 'schedule' || inputs.force == true }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -625,7 +625,7 @@ jobs:
           mode: check
           job: lint-fmt
           hash: ${{ steps.inputs.outputs.hash }}
-          force: ${{ github.event_name != 'pull_request' || inputs.force == true }}
+          force: ${{ github.event_name == 'schedule' || inputs.force == true }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
