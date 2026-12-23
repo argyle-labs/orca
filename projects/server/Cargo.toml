@@ -56,6 +56,7 @@ notifications = { workspace = true, default-features = true }
 # ConfigSource domain (git-repo ⇆ config-store reconcile). Linked so its
 # `#[orca_tool]` inventory registers into the daemon surface (mirrors `system`).
 config-source = { workspace = true }
+rollout = { workspace = true }
 dev = { workspace = true }
 namespace = { workspace = true }
 spec = { workspace = true }

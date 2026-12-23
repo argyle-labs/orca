@@ -48,8 +48,9 @@ pub enum Channel {
     #[schemars(description = "Released tags with no pre-release suffix (e.g. `v0.0.4`).")]
     Stable,
     #[schemars(
-        description = "Stable + prerelease tags. The prerelease tag scheme stays `-rc.N` (cosmetic: the *channel* is named \"beta\", the *tags* are unchanged), so this accepts both `-rc.` and `-beta.` suffixes."
+        description = "Stable + prerelease tags. The prerelease tag scheme stays `-rc.N` (cosmetic: the *channel* is named \"beta\", the *tags* are unchanged), so this accepts both `-rc.` and `-beta.` suffixes. `rc` is accepted as input for the same channel."
     )]
+    #[serde(alias = "rc")]
     Beta,
 }
 
