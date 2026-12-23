@@ -7,10 +7,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::time::Timestamp;
 
-use crate::file_filter::{EntryType, FileFilter, facts};
+use crate::file_filter::{EntryType, FileFilter, facts, facts_of};
 use crate::file_kind::{FileKind, KindMismatch, detect};
 use crate::root_scan::{RootScan, RootSelection, RootTool, ScanResults, scan_roots};
-use crate::search_roots::{WalkSpec, relative_display, result_cap, walk};
+use crate::search_roots::{
+    WalkSpec, check_globs, open_regular, relative_display, result_cap, walk,
+};
 
 const DEFAULT_MAX_RESULTS: u32 = 500;
 
@@ -73,11 +75,25 @@ pub fn find(
     let mut items = Vec::new();
     let mut truncated = false;
     for entry in entries.by_ref() {
-        let Some(facts) = facts(&entry) else { continue };
-        if !args.filter.admits(args.entry_type, &facts) {
+        let Some(walked) = facts(&entry) else {
+            continue;
+        };
+        if !args.filter.admits(args.entry_type, &walked) {
             continue;
         }
-        let report = (!facts.is_dir).then(|| detect(entry.path()).ok()).flatten();
+        let (facts, report) = if walked.is_dir {
+            (walked, None)
+        } else {
+            let Some(mut file) = open_regular(entry.path()) else {
+                continue;
+            };
+            let Ok(meta) = file.metadata() else { continue };
+            let opened = facts_of(&meta);
+            if !args.filter.admits(args.entry_type, &opened) {
+                continue;
+            }
+            (opened, detect(entry.path(), &mut file).ok())
+        };
         if args.filter.wants_kind() && !report.is_some_and(|r| args.filter.admits_kind(&r)) {
             continue;
         }
@@ -111,6 +127,7 @@ fn validate(args: &CodeFilesArgs) -> Result<()> {
         args.glob.as_deref().is_none_or(|g| !g.trim().is_empty()),
         "glob must not be blank"
     );
+    check_globs(args.glob.iter().chain(&args.exclude))?;
     args.filter.validate()
 }
 
@@ -122,7 +139,7 @@ fn validate(args: &CodeFilesArgs) -> Result<()> {
     dev_only = true,
     execute_gated = false,
     risk = "low",
-    description = "Find files and directories under the configured search roots by glob, entry type, size, modification time and content-detected kind. Honors .gitignore, never follows symlinks out of a root, skips /proc, /sys and /dev. Network (mount) roots are searched on the member that mounts them, only when opted in, within a per-root time budget; unhealthy mounts are reported unavailable. Dev mode only."
+    description = "Find files and directories under the configured search roots by glob, entry type, size, modification time and content-detected kind. Includes hidden files, honors .gitignore, lists only regular files and directories, never follows symlinks or crosses into another filesystem, skips /proc, /sys and /dev. Every root has a wall-clock budget. Network (mount) roots are searched on the member that mounts them, only when opted in; unhealthy mounts are reported unavailable. Dev mode only."
 )]
 async fn code_files(args: CodeFilesArgs, ctx: &contract::ToolCtx) -> Result<CodeFilesOutput> {
     validate(&args)?;
@@ -248,6 +265,28 @@ mod tests {
     }
 
     #[test]
+    fn special_files_are_not_listed() -> Result<()> {
+        let dir = fixture()?;
+        nix::unistd::mkfifo(&dir.path().join("pipe"), nix::sys::stat::Mode::S_IRWXU)?;
+        let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("sock"))?;
+        let any = CodeFilesArgs {
+            entry_type: EntryType::Any,
+            ..args(None)
+        };
+        let names: Vec<String> = run(dir.path(), &any, 50)?
+            .items
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert!(
+            !names.iter().any(|n| n == "pipe" || n == "sock"),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|n| n == ".gitignore"));
+        Ok(())
+    }
+
+    #[test]
     fn excludes_and_the_cap_apply() -> Result<()> {
         let dir = fixture()?;
         let excluded = CodeFilesArgs {
@@ -268,7 +307,7 @@ mod tests {
         let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
             dir.path(),
         )));
-        let policy = crate::root_scan::NetworkPolicy::new(false, None)?;
+        let policy = crate::root_scan::RootPolicy::new(false, None)?;
         let root = crate::search_roots::SearchRoot::local("fx", dir.path());
         let crate::root_scan::RootPlan::Local { path, .. } =
             crate::root_scan::plan(&root, policy, &ctx).await

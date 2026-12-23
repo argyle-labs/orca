@@ -102,19 +102,24 @@ impl FileFilter {
     }
 }
 
+#[must_use]
 pub fn facts(entry: &ignore::DirEntry) -> Option<EntryFacts> {
-    let meta = entry.metadata().ok()?;
+    entry.metadata().ok().map(|meta| facts_of(&meta))
+}
+
+#[must_use]
+pub fn facts_of(meta: &std::fs::Metadata) -> EntryFacts {
     let modified = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .and_then(|d| i64::try_from(d.as_millis()).ok())
         .and_then(Timestamp::from_unix_millis);
-    Some(EntryFacts {
+    EntryFacts {
         is_dir: meta.is_dir(),
         size: meta.len(),
         modified,
-    })
+    }
 }
 
 #[cfg(test)]
