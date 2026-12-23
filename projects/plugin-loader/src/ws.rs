@@ -574,7 +574,7 @@ async fn connect(req: WsOpen, max_message: usize) -> Result<WebSocketStream<Box<
 /// when the plugin asked for `insecure`.
 fn tls_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>> {
     use rustls_platform_verifier::BuilderVerifierExt;
-    utils::http::ensure_crypto_provider();
+    utils::tls::ensure_crypto_provider();
     let builder = rustls::ClientConfig::builder();
     let config = if insecure {
         builder
@@ -629,7 +629,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyCert {
 }
 
 fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
-    rustls::crypto::ring::default_provider().signature_verification_algorithms
+    utils::tls::crypto_provider().signature_verification_algorithms
 }
 
 enum Flow {
@@ -818,19 +818,19 @@ mod tests {
     }
 
     fn tls_acceptor(impostor: bool) -> tokio_rustls::TlsAcceptor {
-        utils::http::ensure_crypto_provider();
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        utils::tls::ensure_crypto_provider();
+        let (cert, cert_key) = utils::pki::self_signed_cert(vec!["localhost".into()]).unwrap();
         let signing_key = if impostor {
-            rcgen::KeyPair::generate().unwrap()
+            utils::pki::KeyPair::generate_p256().unwrap()
         } else {
-            cert.signing_key
+            cert_key
         };
         let key = rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der()).unwrap();
-        let signer = rustls::crypto::ring::default_provider()
+        let signer = utils::tls::crypto_provider()
             .key_provider
             .load_private_key(key)
             .unwrap();
-        let ck = rustls::sign::CertifiedKey::new(vec![cert.cert.der().clone()], signer);
+        let ck = rustls::sign::CertifiedKey::new(vec![cert], signer);
         let config = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(FixedCert(Arc::new(ck))));

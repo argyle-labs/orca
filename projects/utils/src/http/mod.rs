@@ -250,7 +250,7 @@ impl ClientBuilder {
 
     #[must_use]
     pub fn build(self) -> Client {
-        ensure_crypto_provider();
+        crate::tls::ensure_crypto_provider();
         Client {
             inner: Arc::new(Inner {
                 config: self.config,
@@ -272,12 +272,6 @@ impl ClientBuilder {
     }
 }
 
-pub fn ensure_crypto_provider() {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .ok();
-}
-
 pub fn shared() -> &'static Client {
     static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(Client::new)
@@ -286,7 +280,7 @@ pub fn shared() -> &'static Client {
 impl Client {
     #[must_use]
     pub fn new() -> Self {
-        ensure_crypto_provider();
+        crate::tls::ensure_crypto_provider();
         Self::default()
     }
 
@@ -618,15 +612,7 @@ impl Inner {
     fn build_pool(&self, tls: Tls) -> Built {
         let cfg = &self.config;
         let built = std::panic::catch_unwind(|| {
-            // reqwest (rustls + ring, no aws-lc) panics `No provider set`
-            // unless a process-default crypto provider is installed before a
-            // client is built. Production entrypoints install ring at startup,
-            // but anything that reaches HTTP first (tests, early init, a plugin
-            // probe) would otherwise panic — and which runs first is not
-            // guaranteed. Install it idempotently here, the one chokepoint every
-            // `utils::http` client funnels through, so HTTP is self-healing
-            // regardless of init order.
-            ensure_crypto_provider();
+            crate::tls::ensure_crypto_provider();
             let mut b = reqwest::Client::builder()
                 // Redirects are followed in `RequestBuilder::dispatch`.
                 .redirect(reqwest::redirect::Policy::none())
@@ -2464,7 +2450,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pki"))]
 mod pin_tests {
     use super::*;
     use crate::tls_pin::Fingerprint;
@@ -2483,43 +2469,40 @@ mod pin_tests {
         drop(tls.shutdown().await);
     }
 
-    async fn tls_server() -> (String, Fingerprint) {
-        let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        let der = ck.cert.der().clone();
+    async fn tls_server() -> anyhow::Result<(String, Fingerprint)> {
+        let (der, signing_key) = crate::pki::self_signed_cert(vec!["localhost".into()])?;
         let fp = Fingerprint::of_der(&der);
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
-            rustls::pki_types::PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()),
+            rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()),
         );
-        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![der], key)
-        .unwrap();
+        let cfg =
+            rustls::ServerConfig::builder_with_provider(Arc::new(crate::tls::crypto_provider()))
+                .with_safe_default_protocol_versions()?
+                .with_no_client_auth()
+                .with_single_cert(vec![der], key)?;
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 tokio::spawn(answer_ok(acceptor.clone(), tcp));
             }
         });
-        (format!("https://localhost:{}/", addr.port()), fp)
+        Ok((format!("https://localhost:{}/", addr.port()), fp))
     }
 
     #[tokio::test]
-    async fn matching_pin_connects_to_self_signed_server() {
-        let (url, fp) = tls_server().await;
-        let resp = Client::new().get(&url).pin(fp).send_bytes().await.unwrap();
+    async fn matching_pin_connects_to_self_signed_server() -> anyhow::Result<()> {
+        let (url, fp) = tls_server().await?;
+        let resp = Client::new().get(&url).pin(fp).send_bytes().await?;
         assert_eq!(resp.body, b"ok");
+        Ok(())
     }
 
     #[tokio::test]
-    async fn wrong_pin_is_classified_as_pin_mismatch_not_connect() {
-        let (url, _) = tls_server().await;
-        let wrong = Fingerprint::parse(&"00".repeat(32)).unwrap();
+    async fn wrong_pin_is_classified_as_pin_mismatch_not_connect() -> anyhow::Result<()> {
+        let (url, _) = tls_server().await?;
+        let wrong = Fingerprint::parse(&"00".repeat(32))?;
         let err = Client::new()
             .get(&url)
             .pin(wrong)
@@ -2528,6 +2511,7 @@ mod pin_tests {
             .await
             .unwrap_err();
         assert!(err.is_pin_mismatch() && !err.is_connect(), "got: {err:?}");
+        Ok(())
     }
 
     #[tokio::test]

@@ -49,7 +49,7 @@ graphql = ["dep:graphql", "dep:graphql_client"]
 openapi = ["dep:openapi", "dep:progenitor-client", "dep:regress", "dep:bytes"]
 # HTTP transport facade (api_client/http modules + address reachability),
 # backed by reqwest + the utils http stack.
-http = ["utils/http", "graphql?/http", "dep:reqwest", "dep:http", "dep:rustls"]
+http = ["utils/http", "graphql?/http", "dep:reqwest", "dep:http"]
 # Socket.IO client transport (plugin_toolkit::socketio) for socket-only services
 # like dockge. Agnostic async client; the plugin owns its event vocabulary.
 socketio = ["in-process", "dep:rust_socketio", "dep:native-tls"]
@@ -147,10 +147,6 @@ utils = { workspace = true, features = ["scrub_text", "reactor"] }
 graphql = { workspace = true, optional = true }
 openapi = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["cookies", "multipart"], optional = true }
-# Install a process-default rustls CryptoProvider before building a reqwest
-# client — required because reqwest links `rustls-no-provider` and a plugin
-# cdylib carries its own rustls statics (see api_client::ensure_crypto_provider).
-rustls = { workspace = true, optional = true }
 # Rebuild a `reqwest::Response` after transport-layer body rewriting (envelope
 # unwrap). reqwest 0.13 is built on http 1.x, so this unifies to one version.
 http = { workspace = true, optional = true }
@@ -188,7 +184,6 @@ rustix = { workspace = true, features = ["thread"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 wiremock = { workspace = true }
-rustls = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
 
 # Pins the full plugin-facing surface (`#[orca_tool]`, ToolCtx, …).

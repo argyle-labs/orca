@@ -68,6 +68,8 @@ pub mod framing;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod invocation_scope;
+#[cfg(feature = "tls")]
+pub mod tls;
 #[cfg(feature = "http")]
 pub mod tls_pin;
 

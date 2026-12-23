@@ -3620,7 +3620,7 @@ mod mesh_tests {
     fn identityless_server_leaf_der() -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
         utils::pki::init_mesh_ca(dir.path(), "founder").unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = utils::pki::KeyPair::generate_p256().unwrap();
         let csr = rcgen::CertificateParams::new(vec![utils::pki::MESH_SERVER_SAN.to_owned()])
             .unwrap()
             .serialize_request(&key)

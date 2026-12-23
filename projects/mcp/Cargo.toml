@@ -33,4 +33,3 @@ workspace = true
 
 [dev-dependencies]
 db = { workspace = true, default-features = true, features = ["test-util"] }
-rustls = { workspace = true }

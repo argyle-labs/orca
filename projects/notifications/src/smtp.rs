@@ -109,14 +109,12 @@ impl Backend for SmtpBackend {
 const SMTP_TIMEOUT: Duration = Duration::from_mins(1);
 
 fn smtp_client(backend: &SmtpBackend) -> Result<SmtpClientBuilder<String>, BackendError> {
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| BackendError::Transport(format!("smtp tls setup: {e}")))?
-    .with_platform_verifier()
-    .map_err(|e| BackendError::Transport(format!("smtp tls roots: {e}")))?
-    .with_no_client_auth();
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(utils::tls::crypto_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| BackendError::Transport(format!("smtp tls setup: {e}")))?
+        .with_platform_verifier()
+        .map_err(|e| BackendError::Transport(format!("smtp tls roots: {e}")))?
+        .with_no_client_auth();
     Ok(SmtpClientBuilder::new_with_tls_connector(
         backend.host.clone(),
         backend.port,
