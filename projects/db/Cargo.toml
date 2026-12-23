@@ -66,7 +66,6 @@ tempfile = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
 wiremock = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
-rustls = { workspace = true }
 
 # `cargo run --release --example db_bench` to run the perf microbench. See
 # the file header for baseline-vs-current measurement methodology.

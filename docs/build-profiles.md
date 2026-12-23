@@ -9,7 +9,7 @@ uses which, and the build-speed rules that sit around them.
 | --- | --- | --- |
 | `release` | stable release tags, `make build` / `make deploy` | opt-level 3, thin LTO, 16 codegen units, `strip = "debuginfo"` |
 | `rc` | rc tags, `make release rc` (`scripts/release-local.sh`), the `scripts/dev.sh --serve-binary` Linux build | inherits `release`; opt-level 1, no LTO, 256 codegen units, no incremental |
-| `dev` | `cargo build`, `cargo nextest`, clippy, the pre-push gate | opt-level 0, no debuginfo, incremental; hot deps (`tokio`, `ring`, `rustls`, regex, `futures-util`) get a per-package opt-level |
+| `dev` | `cargo build`, `cargo nextest`, clippy, the pre-push gate | opt-level 0, no debuginfo, incremental; hot deps (`tokio`, `aws-lc-sys`, `rustls`, regex, `futures-util`) get a per-package opt-level |
 
 `release` keeps the ELF symbol table so jemalloc heap profiles symbolize on the
 fleet. `rc` trades runtime speed for build time: release candidates exist to be
@@ -74,14 +74,43 @@ the list. `update` refuses to add entries.
 
 ### Versions held back to keep one `syn`
 
-`windows-implement`, `windows-interface`, `zerocopy-derive`, `strum_macros`,
-`phf_macros`, `rust-embed-impl`, `axum-macros`, `curve25519-dalek-derive`,
-`derive_more-impl` and `enumflags2_derive` have no `syn` 3 release, so the graph
-standardizes on `syn` 2. The workspace's derive crates and `plugin-toolkit-build`
-use `syn` 2. One `syn` 3 copy remains: `thiserror` 2.0.21 needs `thiserror-impl`
-2.0.21, which is on `syn` 3, and `rsqlite-vfs` 0.2.0 (the wasm VFS under
-`rusqlite`) requires `thiserror` 2.0.20 or newer, which rules out 2.0.18, the
-last `syn` 2 release.
+The graph standardizes on `syn` 2. These crates have no `syn` 3 release, so
+moving to `syn` 3 waits on each of them (checked 2026-12-22):
+
+| Crate | Newest | Requires | Reaches the graph through |
+| --- | --- | --- | --- |
+| `windows-implement`, `windows-interface` | 0.101.0 | `syn` 2 | `windows-core`, from `sysinfo` and from `chrono` → `iana-time-zone` |
+| `zerocopy-derive` | 0.9.0-alpha.0 | `syn` 2 | `zerocopy`, from `ahash`, `ppv-lite86` and `jsonschema` |
+| `strum_macros` | 0.28.0 | `syn` 2 | `strum`, from `ratatui` and `jsonschema` |
+| `phf_macros` | 0.14.0 | `syn` 2 | `phf`, from `tokio-postgres` |
+| `rust-embed-impl` | 8.14.0 | `syn` 2 | `rust-embed` |
+| `axum-macros` | 0.5.1 | `syn` 2 | `axum`'s `macros` feature and `utoipa-axum` |
+| `curve25519-dalek-derive` | 0.1.1 | `syn` 2 | `curve25519-dalek`, from `ed25519-dalek` |
+| `derive_more-impl` | 2.1.1 | `syn` 2 | `derive_more`, from `crossterm` and `oas3` |
+| `enumflags2_derive` | 0.7.12 | `syn` 2 | `enumflags2`, from `zbus` and `zvariant` |
+| `jni-sys-macros` | 0.4.1 | `syn` 2 | `jni-sys`, from `rustls-platform-verifier` (Android) |
+| `mysql-common-derive` | 0.32.2 | `syn` 2 | `mysql_common`, from `mysql_async` |
+| `asn1-rs-derive`, `asn1-rs-impl` | 0.7.0, 0.3.0 | `syn` 2 | `asn1-rs`, from `x509-parser` |
+
+Replacing `sysinfo` in `utils::procs` alone removes neither `sysinfo` nor the
+`windows` crates: `system::system_info`, `system-storage` and
+`system-lifecycle` also use `sysinfo`, and `chrono` brings `windows-core` on
+its own.
+
+The workspace's derive crates and `plugin-toolkit-build` use `syn` 2. One
+`syn` 3 copy remains: `thiserror` 2.0.21 needs `thiserror-impl` 2.0.21, which
+is on `syn` 3 (every `thiserror-impl` from 2.0.19 on is), and `rsqlite-vfs`
+0.2.0 (the wasm VFS under `rusqlite`) requires `thiserror` 2.0.20 or newer,
+which rules out 2.0.18, the last `syn` 2 release. `rsqlite-vfs` stays in
+`Cargo.lock` even with `rusqlite`'s default features off, because the lockfile
+keeps the optional `sqlite-wasm-rs` dependency.
+
+To re-check a crate, compare its newest release's `syn` requirement:
+
+```
+curl -s https://crates.io/api/v1/crates/<crate>/<version>/dependencies \
+  | jq -r '.dependencies[] | select(.crate_id=="syn") | .req'
+```
 
 `Cargo.lock` holds these crates below their newest release:
 

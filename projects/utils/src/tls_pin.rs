@@ -144,7 +144,7 @@ impl ServerCertVerifier for PinVerifier {
 }
 
 pub fn pinned_client_config(pin: Fingerprint) -> Result<rustls::ClientConfig, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::tls::crypto_provider());
     let verifier = Arc::new(PinVerifier::new(pin, &provider));
     Ok(rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
@@ -153,23 +153,23 @@ pub fn pinned_client_config(pin: Fingerprint) -> Result<rustls::ClientConfig, ru
         .with_no_client_auth())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pki"))]
 mod tests {
     use super::*;
 
-    fn self_signed() -> Vec<u8> {
-        rcgen::generate_simple_self_signed(vec!["pin.test".into()])
-            .unwrap()
-            .cert
-            .der()
-            .to_vec()
+    fn self_signed() -> anyhow::Result<Vec<u8>> {
+        Ok(crate::pki::self_signed_cert(vec!["pin.test".into()])?
+            .0
+            .to_vec())
     }
 
     fn verify(v: &PinVerifier, der: &[u8]) -> Result<ServerCertVerified, rustls::Error> {
+        let name =
+            ServerName::try_from("pin.test").map_err(|e| rustls::Error::General(e.to_string()))?;
         v.verify_server_cert(
             &CertificateDer::from(der.to_vec()),
             &[],
-            &ServerName::try_from("pin.test").unwrap(),
+            &name,
             &[],
             UnixTime::now(),
         )
@@ -193,16 +193,17 @@ mod tests {
     }
 
     #[test]
-    fn verifier_accepts_only_the_pinned_certificate() {
-        let der = self_signed();
-        let provider = rustls::crypto::ring::default_provider();
+    fn verifier_accepts_only_the_pinned_certificate() -> anyhow::Result<()> {
+        let der = self_signed()?;
+        let provider = crate::tls::crypto_provider();
         let v = PinVerifier::new(Fingerprint::of_der(&der), &provider);
         assert!(verify(&v, &der).is_ok());
-        let err = verify(&v, &self_signed()).unwrap_err();
+        let err = verify(&v, &self_signed()?).unwrap_err();
         let found = PinMismatch::find(&err).expect("typed pin mismatch");
         assert_eq!(found.pin, Fingerprint::of_der(&der));
         let wrapped = std::io::Error::new(std::io::ErrorKind::InvalidData, err);
         assert!(PinMismatch::find(&wrapped).is_some());
+        Ok(())
     }
 
     #[test]
@@ -212,7 +213,8 @@ mod tests {
     }
 
     #[test]
-    fn pinned_config_builds() {
-        pinned_client_config(Fingerprint::of_der(&self_signed())).unwrap();
+    fn pinned_config_builds() -> anyhow::Result<()> {
+        pinned_client_config(Fingerprint::of_der(&self_signed()?))?;
+        Ok(())
     }
 }
