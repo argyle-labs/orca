@@ -81,14 +81,14 @@ jobs:
           fi
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: "ci-rust:1.95.0 base=${{ steps.base.outputs.sha }} ip=${{ steps.ip.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
           paths: .
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: tree
@@ -146,7 +146,7 @@ jobs:
       - name: Build
         id: build
         timeout-minutes: 30
-        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        uses: argyle-labs/.github/.github/actions/job-rust-build@reuse-stage-a-pin
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           slices: ".config/lint-baseline.json: [.[][$crate]]"
@@ -183,13 +183,13 @@ jobs:
 
       - name: actionlint
         if: ${{ !cancelled() }}
-        uses: argyle-labs/.github/.github/actions/actionlint@main
+        uses: argyle-labs/.github/.github/actions/actionlint@reuse-stage-a-pin
       - name: Plugin deps policy
         if: ${{ !cancelled() }}
-        uses: argyle-labs/.github/.github/actions/plugin-deps-policy@main
+        uses: argyle-labs/.github/.github/actions/plugin-deps-policy@reuse-stage-a-pin
       - name: Set up Rust (toolchain, sccache)
         if: ${{ hashFiles('nextest-archive.tar.zst') == '' }}
-        uses: argyle-labs/.github/.github/actions/rust-setup@main
+        uses: argyle-labs/.github/.github/actions/rust-setup@reuse-stage-a-pin
         with:
           drop-cargo-config: 'false'
           fast-linker: 'true'
@@ -248,7 +248,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Crate hashes
         id: crates
-        uses: argyle-labs/.github/.github/actions/crate-hashes@main
+        uses: argyle-labs/.github/.github/actions/crate-hashes@reuse-stage-a-pin
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -269,7 +269,7 @@ jobs:
           echo "hash=$key" | tee -a "$GITHUB_OUTPUT"
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: package
@@ -280,7 +280,7 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Set up Rust (toolchain)
         if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/rust-setup@main
+        uses: argyle-labs/.github/.github/actions/rust-setup@reuse-stage-a-pin
         with:
           drop-cargo-config: 'false'
           env: |
@@ -297,7 +297,7 @@ jobs:
           cargo package --no-verify --locked --registry gitea "${pkgs[@]}"
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: package
@@ -317,7 +317,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Test
-        uses: argyle-labs/.github/.github/actions/job-rust-test@main
+        uses: argyle-labs/.github/.github/actions/job-rust-test@reuse-stage-a-pin
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           force: ${{ needs.gate.outputs.force }}
@@ -340,7 +340,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -348,7 +348,7 @@ jobs:
           paths: .
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: feature-checks
@@ -359,7 +359,7 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Set up Rust (toolchain, sccache)
         if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/rust-setup@main
+        uses: argyle-labs/.github/.github/actions/rust-setup@reuse-stage-a-pin
         with:
           drop-cargo-config: 'false'
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
@@ -379,7 +379,7 @@ jobs:
           cargo check --locked -p orca-utils --no-default-features --features reactor --all-targets
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: feature-checks
@@ -400,7 +400,7 @@ jobs:
     steps:
       - name: Build
         timeout-minutes: 60
-        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        uses: argyle-labs/.github/.github/actions/job-rust-build@reuse-stage-a-pin
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           slices: ".config/lint-baseline.json: [.[][$crate]]"
@@ -426,7 +426,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Test with coverage
-        uses: argyle-labs/.github/.github/actions/job-rust-test@main
+        uses: argyle-labs/.github/.github/actions/job-rust-test@reuse-stage-a-pin
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           force: ${{ needs.gate.outputs.force }}
@@ -460,7 +460,7 @@ jobs:
           echo "sha=$(git rev-parse "$base")" >> "$GITHUB_OUTPUT"
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: "ci-rust:1.95.0 base=${{ steps.base.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
@@ -468,7 +468,7 @@ jobs:
           paths: .
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: lint-comments
@@ -490,7 +490,7 @@ jobs:
         run: node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$COMMENT_BASE" --head HEAD
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: lint-comments
@@ -513,7 +513,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -521,7 +521,7 @@ jobs:
           paths: "*Cargo.toml lint/architecture.ts lint/rules/architecture.json .config/lint/architecture.baseline"
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: lint-architecture
@@ -535,7 +535,7 @@ jobs:
         run: node --experimental-strip-types --no-warnings lint/architecture.ts
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: lint-architecture
@@ -558,7 +558,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -566,7 +566,7 @@ jobs:
           paths: "*.rs *.ts *.tsx *.js *.mjs *.cjs *.svelte *Cargo.toml lint .config/lint"
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: lint-duplication
@@ -583,7 +583,7 @@ jobs:
         run: node --experimental-strip-types --no-warnings lint/shared-types.ts
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: lint-duplication
@@ -606,7 +606,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -614,7 +614,7 @@ jobs:
           paths: .
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: lint-no-compile
@@ -625,10 +625,10 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: No-compile lint
         if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/job-lint-no-compile@main
+        uses: argyle-labs/.github/.github/actions/job-lint-no-compile@reuse-stage-a-pin
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: lint-no-compile
@@ -646,7 +646,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -654,7 +654,7 @@ jobs:
           paths: "*.sh .shellcheckrc"
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: lint-shell
@@ -665,10 +665,10 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Shell lint
         if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/job-shell-lint@main
+        uses: argyle-labs/.github/.github/actions/job-shell-lint@reuse-stage-a-pin
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: lint-shell
@@ -691,7 +691,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -699,7 +699,7 @@ jobs:
           paths: "*.yml *.yaml .yamllint.yaml scripts/install-lint-tools.sh"
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: lint-yaml
@@ -710,10 +710,10 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: YAML lint
         if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/job-lint-yaml@main
+        uses: argyle-labs/.github/.github/actions/job-lint-yaml@reuse-stage-a-pin
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: lint-yaml
@@ -736,7 +736,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -746,7 +746,7 @@ jobs:
             scripts/install-lint-tools.sh scripts/cargo-machete.sh
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: lint-deny
@@ -757,7 +757,7 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: cargo-deny
         if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/job-lint-deny@main
+        uses: argyle-labs/.github/.github/actions/job-lint-deny@reuse-stage-a-pin
       - name: Unused dependencies (cargo-machete)
         if: ${{ steps.pass.outputs.hit != 'true' }}
         shell: bash
@@ -767,7 +767,7 @@ jobs:
           PATH="$HOME/.local/bin:$PATH" scripts/cargo-machete.sh
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: lint-deny
@@ -796,7 +796,7 @@ jobs:
         run: echo "sha=$(printf '%s' "$ORCA_FORBIDDEN_IP_PATTERNS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@reuse-stage-a-pin
         with:
           image: "ci-rust:1.95.0 ip=${{ steps.ip.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
@@ -804,7 +804,7 @@ jobs:
           paths: .
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: check
           job: lint-fmt
@@ -826,20 +826,20 @@ jobs:
           ./scripts/test-orca-lint-lib.sh
       - name: Format (cargo fmt)
         if: ${{ !cancelled() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/cargo-fmt@main
+        uses: argyle-labs/.github/.github/actions/cargo-fmt@reuse-stage-a-pin
       - name: Workspace-hack (cargo hakari)
         if: ${{ !cancelled() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/cargo-hakari-check@main
+        uses: argyle-labs/.github/.github/actions/cargo-hakari-check@reuse-stage-a-pin
       - name: Restore committed Cargo files
         if: ${{ !cancelled() && steps.pass.outputs.hit != 'true' }}
         shell: bash
         run: git ls-files -z -- Cargo.lock '*Cargo.lock' '*Cargo.toml' | xargs -0 git checkout --
       - name: Lock file check
         if: ${{ !cancelled() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/cargo-lock-check@main
+        uses: argyle-labs/.github/.github/actions/cargo-lock-check@reuse-stage-a-pin
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: lint-fmt
@@ -877,7 +877,7 @@ jobs:
           fi
       - name: Record tree pass
         if: ${{ steps.all.outputs.ok == 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@reuse-stage-a-pin
         with:
           mode: record
           job: tree
