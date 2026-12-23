@@ -245,7 +245,7 @@
   "projects/mesh/src/host_status_sweep.rs": 21,
   "projects/mesh/src/host_status_writer.rs": 25,
   "projects/mesh/src/lib.rs": 396,
-  "projects/mesh/src/listener.rs": 143,
+  "projects/mesh/src/listener.rs": 141,
   "projects/mesh/src/mdns.rs": 17,
   "projects/mesh/src/mesh_listener.rs": 99,
   "projects/mesh/src/peer_info.rs": 25,

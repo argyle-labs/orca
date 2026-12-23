@@ -12,7 +12,6 @@ use orca::mcp;
 use orca::serve;
 use orca::serve::openapi::orca_spec_json;
 use system_lifecycle::hook::{self as hook_cmd, HookAction};
-use utils::dev_mode::DevSignals;
 
 #[derive(Parser)]
 #[command(
@@ -490,13 +489,20 @@ async fn run_registered_op(rest: Vec<String>) -> Result<()> {
     dispatch_op(rest, std::sync::Arc::new(config)).await
 }
 
+fn serves_dev(argv: &[String]) -> bool {
+    argv.get(1).is_some_and(|command| command == "serve") && argv.iter().any(|a| a == "--dev")
+}
+
 #[tokio::main]
 async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
-    let env = environment::OrcaEnv::load(environment::EntryPoint::Cli)
-        .map_err(|report| anyhow::anyhow!("{report}"))?;
-    let dev_mode = DevMode::resolve(&DevSignals::observe(env.dev));
+    let argv: Vec<String> = std::env::args().collect();
+    let dev_mode = if serves_dev(&argv) {
+        DevMode::On
+    } else {
+        DevMode::from_orca_dev(utils::env::var_os("ORCA_DEV").as_deref())
+    };
     db::startup::install_dev_mode(dev_mode);
     dispatch::install_dev_mode(dev_mode);
     utils::privileged::ensure_shippable()?;

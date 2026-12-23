@@ -1643,13 +1643,18 @@ mod tests {
 
     #[tokio::test]
     async fn dev_sync_skipped_when_not_in_dev_mode() {
-        // A production peer (not in Dev/Parked mode) short-circuits to a
-        // "skipped" status with an explanatory detail and no commit count —
         let r = handle_dev_sync_with(contract::config::DevMode::Off)
             .await
             .unwrap();
         assert_eq!(r.status, "skipped");
         assert_eq!(r.detail.as_deref(), Some("peer not in dev mode"));
+        assert!(r.commits_pulled.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_member_without_orca_dev_skips_dev_sync_rather_than_erroring() {
+        let r = handle_dev_sync().await.unwrap();
+        assert_eq!(r.status, "skipped");
         assert!(r.commits_pulled.is_none());
     }
 

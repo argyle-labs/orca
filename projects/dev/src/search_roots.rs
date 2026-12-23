@@ -109,7 +109,7 @@ impl SearchRoots {
 
     pub fn load() -> Result<Self> {
         let row = db::pool::with_pooled_or_open(|conn| {
-            db::config_store::get(conn, CONFIG_NOUN, CONFIG_NAME)
+            db::config_store::get_local(conn, CONFIG_NOUN, CONFIG_NAME)
         })?;
         row.map_or_else(|| Ok(Self::source_checkout()), |r| Self::parse(&r.json))
     }
@@ -243,7 +243,8 @@ impl Iterator for RootWalk {
             let Ok(entry) = self.walk.next()? else {
                 continue;
             };
-            if entry.depth() == 0 || entry.path_is_symlink() {
+            let regular_or_dir = entry.file_type().is_some_and(|t| t.is_file() || t.is_dir());
+            if entry.depth() == 0 || entry.path_is_symlink() || !regular_or_dir {
                 continue;
             }
             if self.included(&entry) {
@@ -253,7 +254,37 @@ impl Iterator for RootWalk {
     }
 }
 
+fn check_glob(glob: &str) -> Result<()> {
+    let path = Path::new(glob);
+    ensure!(
+        !path.has_root(),
+        "glob `{glob}` is absolute; globs are relative to the root"
+    );
+    ensure!(
+        !path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir),
+        "glob `{glob}` uses `..`; globs cannot leave the root"
+    );
+    Ok(())
+}
+
+pub fn check_globs<'a>(globs: impl IntoIterator<Item = &'a String>) -> Result<()> {
+    globs.into_iter().try_for_each(|g| check_glob(g))
+}
+
+#[must_use]
+pub fn descends(path: &Path, root_device: u64) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    !is_virtual(path) && std::fs::symlink_metadata(path).is_ok_and(|m| m.dev() == root_device)
+}
+
 pub fn walk(root: &Path, spec: &WalkSpec) -> Result<RootWalk> {
+    use std::os::unix::fs::MetadataExt;
+    check_globs(spec.include.iter().chain(&spec.exclude))?;
+    let root_device = std::fs::metadata(root)
+        .with_context(|| format!("stat root `{}`", root.display()))?
+        .dev();
     let mut overrides = ignore::overrides::OverrideBuilder::new(root);
     for glob in &spec.exclude {
         overrides
@@ -273,10 +304,12 @@ pub fn walk(root: &Path, spec: &WalkSpec) -> Result<RootWalk> {
         Some(globs.build().context("build include globs")?)
     };
     let walk = ignore::WalkBuilder::new(root)
+        .hidden(false)
         .require_git(false)
         .follow_links(false)
+        .same_file_system(true)
         .overrides(overrides)
-        .filter_entry(|e| !is_virtual(e.path()))
+        .filter_entry(move |e| e.depth() == 0 || descends(e.path(), root_device))
         .sort_by_file_path(Ord::cmp)
         .build();
     Ok(RootWalk {
@@ -285,6 +318,19 @@ pub fn walk(root: &Path, spec: &WalkSpec) -> Result<RootWalk> {
         deadline: spec.deadline,
         timed_out: false,
     })
+}
+
+#[must_use]
+pub fn open_regular(path: &Path) -> Option<std::fs::File> {
+    use rustix::fs::{Mode, OFlags};
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = std::fs::File::from(fd);
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 #[cfg(test)]
@@ -372,6 +418,99 @@ mod tests {
             .map(|e| relative_display(&canonical, e.path()))
             .collect();
         assert_eq!(found, vec!["inside.txt".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_files_are_walked_and_gitignore_still_applies() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join(".env.example"), "x")?;
+        std::fs::write(root.path().join(".gitignore"), "skip.txt\n")?;
+        std::fs::write(root.path().join("skip.txt"), "x")?;
+        let canonical = contain(root.path()).map_err(anyhow::Error::msg)?;
+        let found: Vec<String> = walk(&canonical, &WalkSpec::default())?
+            .map(|e| relative_display(&canonical, e.path()))
+            .collect();
+        assert_eq!(
+            found,
+            vec![".env.example".to_owned(), ".gitignore".to_owned()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn special_files_are_never_yielded_or_opened() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("plain.txt"), "x")?;
+        nix::unistd::mkfifo(&root.path().join("pipe"), nix::sys::stat::Mode::S_IRWXU)?;
+        let socket = root.path().join("sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket)?;
+        let canonical = contain(root.path()).map_err(anyhow::Error::msg)?;
+        let found: Vec<String> = walk(&canonical, &WalkSpec::default())?
+            .map(|e| relative_display(&canonical, e.path()))
+            .collect();
+        assert_eq!(found, vec!["plain.txt".to_owned()]);
+        assert!(open_regular(&canonical.join("pipe")).is_none());
+        assert!(open_regular(&socket).is_none());
+        assert!(open_regular(Path::new("/dev/null")).is_none());
+        assert!(open_regular(&canonical.join("plain.txt")).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_swapped_for_a_symlink_after_the_walk_is_not_opened() -> Result<()> {
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("secret.txt"), "s")?;
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("a.txt"), "a")?;
+        let canonical = contain(root.path()).map_err(anyhow::Error::msg)?;
+        let walked: Vec<PathBuf> = walk(&canonical, &WalkSpec::default())?
+            .map(|e| e.path().to_path_buf())
+            .collect();
+        let target = walked.first().context("the walked file")?;
+        std::fs::remove_file(target)?;
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), target)?;
+        assert!(open_regular(target).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn virtual_and_foreign_filesystems_are_not_descended() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir()?;
+        let device = std::fs::metadata(root.path())?.dev();
+        assert!(descends(root.path(), device));
+        for virtual_path in [
+            "/proc",
+            "/proc/self",
+            "/sys",
+            "/sys/kernel",
+            "/dev",
+            "/dev/null",
+        ] {
+            assert!(!descends(Path::new(virtual_path), device), "{virtual_path}");
+        }
+        let other_device = device.wrapping_add(1);
+        assert!(!descends(root.path(), other_device));
+        Ok(())
+    }
+
+    #[test]
+    fn absolute_and_parent_globs_are_refused() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for bad in ["/etc/passwd", "../outside/*", "src/../../x"] {
+            let spec = WalkSpec {
+                include: vec![bad.to_owned()],
+                ..WalkSpec::default()
+            };
+            assert!(walk(root.path(), &spec).is_err(), "{bad}");
+            let spec = WalkSpec {
+                exclude: vec![bad.to_owned()],
+                ..WalkSpec::default()
+            };
+            assert!(walk(root.path(), &spec).is_err(), "{bad}");
+        }
+        assert!(check_globs(&["src/**/*.rs".to_owned()]).is_ok());
         Ok(())
     }
 

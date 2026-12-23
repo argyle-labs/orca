@@ -12,30 +12,11 @@ impl DevMode {
     }
 
     #[must_use]
-    pub fn resolve(signals: &DevSignals) -> Self {
-        let on = signals.orca_dev || signals.version.contains("-dev") || signals.dev_session_active;
-        if on { Self::On } else { Self::Off }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct DevSignals {
-    pub orca_dev: bool,
-    pub version: String,
-    pub dev_session_active: bool,
-}
-
-#[cfg(feature = "state")]
-impl DevSignals {
-    #[must_use]
-    pub fn observe(orca_dev: bool) -> Self {
-        Self {
-            orca_dev,
-            version: crate::build_info::version().to_owned(),
-            dev_session_active: crate::state::read()
-                .ok()
-                .flatten()
-                .is_some_and(|s| s.mode == crate::state::DaemonMode::Dev),
+    pub fn from_orca_dev(raw: Option<&std::ffi::OsStr>) -> Self {
+        if crate::env_flag::is_truthy(raw) {
+            Self::On
+        } else {
+            Self::Off
         }
     }
 }
@@ -43,40 +24,37 @@ impl DevSignals {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn release() -> DevSignals {
-        DevSignals {
-            version: "1.2.3".to_owned(),
-            ..DevSignals::default()
-        }
-    }
+    use std::ffi::OsStr;
 
     #[test]
-    fn any_signal_turns_dev_mode_on() {
-        let flagged = DevSignals {
-            orca_dev: true,
-            ..release()
-        };
-        let dev_build = DevSignals {
-            version: "1.2.3-dev+local".to_owned(),
-            ..release()
-        };
-        let session = DevSignals {
-            dev_session_active: true,
-            ..release()
-        };
-        for signals in [flagged, dev_build, session] {
-            assert_eq!(DevMode::resolve(&signals), DevMode::On, "{signals:?}");
+    fn only_a_truthy_orca_dev_turns_dev_mode_on() {
+        for on in ["1", "true", "yes"] {
+            assert_eq!(DevMode::from_orca_dev(Some(OsStr::new(on))), DevMode::On);
         }
+        for off in ["0", "false", ""] {
+            assert_eq!(DevMode::from_orca_dev(Some(OsStr::new(off))), DevMode::Off);
+        }
+        assert_eq!(DevMode::from_orca_dev(None), DevMode::Off);
     }
 
+    #[cfg(feature = "state")]
     #[test]
-    fn a_release_build_without_signals_is_off() {
-        assert_eq!(DevMode::resolve(&release()), DevMode::Off);
-        let rc = DevSignals {
-            version: "1.2.3-rc.4".to_owned(),
-            ..release()
-        };
-        assert_eq!(DevMode::resolve(&rc), DevMode::Off);
+    fn a_dev_session_in_the_state_file_does_not_latch_dev_mode() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path().join("state.json");
+        crate::state::write_to(
+            &state,
+            &crate::state::DaemonState {
+                daemon_pid: 1,
+                active_pid: 1,
+                port: 1,
+                mode: crate::state::DaemonMode::Dev,
+                binary: String::new(),
+                version: "1.2.3-dev+gabcdef0".to_owned(),
+                started_at: crate::time::now(),
+            },
+        )?;
+        assert_eq!(DevMode::from_orca_dev(None), DevMode::Off);
+        Ok(())
     }
 }
