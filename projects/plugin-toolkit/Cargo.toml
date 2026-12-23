@@ -173,6 +173,9 @@ native-tls = { workspace = true, optional = true }
 rust-embed = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
 
+[target.'cfg(target_env = "musl")'.dependencies]
+native-tls = { workspace = true, optional = true, features = ["vendored"] }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process", "pipe"] }
 
