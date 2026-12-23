@@ -4683,6 +4683,7 @@ name = "orca-rollout"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "async-trait",
  "clap",
  "futures",
  "inventory",
@@ -4691,8 +4692,10 @@ dependencies = [
  "orca-db",
  "orca-derive",
  "orca-derive-tool",
+ "orca-identities",
  "orca-macro-runtime",
  "orca-mesh",
+ "orca-notifications",
  "orca-system",
  "orca-system-lifecycle",
  "orca-system-plugins",
@@ -4701,9 +4704,11 @@ dependencies = [
  "rusqlite",
  "schemars 1.2.1",
  "serde",
+ "serde_json",
  "serde_path_to_error",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "tracing",
  "uuid",
 ]
 

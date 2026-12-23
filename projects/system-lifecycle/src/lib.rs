@@ -21,4 +21,5 @@ pub mod schedule_tools;
 pub mod scheduler;
 pub mod sysadmin;
 pub mod system;
+pub mod target_roll;
 pub mod timezone_converge;

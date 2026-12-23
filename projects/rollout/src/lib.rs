@@ -1,7 +1,13 @@
+pub mod fleet;
+pub mod machine;
+pub mod plan;
 pub mod policy;
+pub mod release;
+pub mod roll;
 pub mod roster;
 pub mod store;
 pub mod tools;
+pub mod watch;
 
 fn validate_policy_source(source: &str) -> Vec<String> {
     policy::RolloutPolicy::parse(source)

@@ -7,7 +7,11 @@ use serde::{Deserialize, Serialize};
 use system::system_id::SystemId;
 use system::update_state::Channel;
 
+use crate::machine::{ControlAction, apply_control};
+use crate::plan::{PlanState, RollTargetStatus, RolloutPlan};
 use crate::policy::{POLICY_FILE, PolicyDocument, RolloutPolicy, UpdateMode};
+use crate::release::Artifact;
+use crate::roll::{AuditEntry, AuditOutcome, DbBook, update_plan};
 use crate::roster::{self, RosterEntry};
 use crate::store::{self, AppliedPolicy, PolicyActor};
 
@@ -453,6 +457,342 @@ pub(crate) fn policy_view(applied: &AppliedPolicy, roster: &[RosterEntry]) -> Po
         document: doc.clone(),
         systems,
     }
+}
+
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+#[orca(description = "Which plans to list.")]
+pub enum PlanScope {
+    #[default]
+    #[orca(description = "Plans still in play: scheduled, rolling, paused or halted.")]
+    Active,
+    #[orca(description = "Finished plans: completed, skipped or superseded.")]
+    History,
+    #[orca(description = "Every plan.")]
+    All,
+}
+
+impl PlanScope {
+    const fn states(self) -> &'static [PlanState] {
+        match self {
+            Self::Active => &[
+                PlanState::Scheduled,
+                PlanState::Rolling,
+                PlanState::Paused,
+                PlanState::Halted,
+            ],
+            Self::History => &[
+                PlanState::Completed,
+                PlanState::Skipped,
+                PlanState::Superseded,
+            ],
+            Self::All => &[],
+        }
+    }
+}
+
+const DEFAULT_PLAN_LIMIT: usize = 50;
+const MAX_PLAN_LIMIT: usize = 500;
+
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy)]
+pub struct RolloutListArgs {
+    #[arg(long, value_enum, default_value_t)]
+    #[serde(default)]
+    #[orca(description = "Active plans (default), finished ones, or all.")]
+    pub scope: PlanScope,
+    #[arg(long)]
+    #[orca(description = "Most plans to return, newest first (default 50, at most 500).")]
+    pub limit: Option<usize>,
+    #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
+    pub cursor: Option<usize>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanSummary {
+    pub id: String,
+    pub artifact: Artifact,
+    pub channel: Channel,
+    pub version: String,
+    pub state: PlanState,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The ring rolling or next to roll; absent once every ring is done.")]
+    pub current_ring: Option<String>,
+    pub targets: usize,
+    pub healthy: usize,
+    #[schemars(description = "Targets that failed, rolled back, or failed to roll back.")]
+    pub failed: usize,
+    pub held: usize,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseWatch {
+    pub artifact: Artifact,
+    pub channel: Channel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Newest release seen on this channel.")]
+    pub latest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why the last check or verification failed, when it did.")]
+    pub error: Option<String>,
+    pub checked_at: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RolloutListOutput {
+    pub plans: Vec<PlanSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Cursor for the next page, absent on the last page.")]
+    pub next_cursor: Option<usize>,
+    #[schemars(description = "Plans in this scope across every page.")]
+    pub total: usize,
+    #[schemars(description = "What the controller last saw on every release feed it watches.")]
+    pub releases: Vec<ReleaseWatch>,
+}
+
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy)]
+pub struct RolloutDetailArgs {
+    #[orca(description = "The plan id, from `rollout list`.")]
+    pub id: uuid::Uuid,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RolloutDetailOutput {
+    pub plan: RolloutPlan,
+    #[schemars(description = "Every audited step of this plan, oldest first.")]
+    pub audit: Vec<AuditEntry>,
+}
+
+fn summarize(plan: &RolloutPlan) -> PlanSummary {
+    let failed = plan
+        .rings
+        .iter()
+        .flat_map(|r| r.targets.iter())
+        .filter(|t| t.status.is_failure())
+        .count();
+    PlanSummary {
+        id: plan.id.to_string(),
+        artifact: plan.artifact.clone(),
+        channel: plan.channel,
+        version: plan.version.clone(),
+        state: plan.state,
+        created_at: plan.created_at.clone(),
+        updated_at: plan.updated_at.clone(),
+        current_ring: plan
+            .current_ring()
+            .and_then(|i| plan.rings.get(i))
+            .map(|r| r.name.clone()),
+        targets: plan.target_count(),
+        healthy: plan.count(RollTargetStatus::Healthy),
+        failed,
+        held: plan.held.len(),
+    }
+}
+
+#[orca_tool(
+    id = "01a2a548-1b43-764f-b0f4-5758d29e1758",
+    domain = "rollout",
+    verb = "list",
+    description = "List recorded roll plans with their progress, and what the controller last saw on each release feed it watches. `--scope history` lists finished plans. Read-only; answers from the controller's records."
+)]
+fn rollout_list(args: RolloutListArgs, _ctx: &contract::ToolCtx) -> Result<RolloutListOutput> {
+    let limit = args
+        .limit
+        .unwrap_or(DEFAULT_PLAN_LIMIT)
+        .clamp(1, MAX_PLAN_LIMIT);
+    let offset = args.cursor.unwrap_or(0);
+    let states = args.scope.states();
+    let (plans, total, releases) = db::pool::Db::process().read(|conn| {
+        Ok((
+            store::list_plans(
+                conn,
+                store::PlanPage {
+                    states,
+                    limit,
+                    offset,
+                },
+            )?,
+            store::count_plans(conn, states)?,
+            store::list_releases(conn)?,
+        ))
+    })?;
+    let next = offset + plans.len();
+    Ok(RolloutListOutput {
+        plans: plans.iter().map(|p| summarize(&p.plan)).collect(),
+        next_cursor: (next < total).then_some(next),
+        total,
+        releases: releases
+            .into_iter()
+            .map(|r| ReleaseWatch {
+                artifact: r.artifact,
+                channel: r.channel,
+                latest: r.latest,
+                error: r.error,
+                checked_at: r.checked_at,
+            })
+            .collect(),
+    })
+}
+
+#[orca_tool(
+    id = "01a2a548-1b48-7208-b689-b7b55e595a98",
+    domain = "rollout",
+    verb = "detail",
+    description = "One roll plan in full: the verified release, the policy revision it came from, every ring and target with its status, and every held system with the reason. Read-only."
+)]
+fn rollout_detail(
+    args: RolloutDetailArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<RolloutDetailOutput> {
+    let RolloutDetailArgs { id } = args;
+    let id = id.to_string();
+    let (stored, audit) = db::pool::Db::process()
+        .read(|conn| Ok((store::get_plan(conn, &id)?, store::list_audit(conn, &id)?)))?;
+    let stored = stored.with_context(|| format!("no rollout plan {id}"))?;
+    Ok(RolloutDetailOutput {
+        plan: stored.plan,
+        audit,
+    })
+}
+
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy)]
+pub struct RolloutControlArgs {
+    #[orca(description = "The plan id, from `rollout list`.")]
+    pub id: uuid::Uuid,
+    #[arg(long, value_enum, default_value_t)]
+    #[serde(default)]
+    #[orca(description = "What to do to the plan.")]
+    pub action: ControlAction,
+    #[arg(long)]
+    #[serde(default)]
+    #[orca(
+        description = "Confirm a `force`. Without it, `force` only describes what it would do and changes nothing."
+    )]
+    pub confirm: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlOutcome {
+    #[schemars(description = "The plan changed; the controller acts on it within a minute.")]
+    Applied,
+    #[schemars(description = "Dry run: the action is allowed and would be applied.")]
+    Previewed,
+    #[schemars(description = "A `force` needs `confirm`; nothing changed.")]
+    NeedsConfirmation,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RolloutControlOutput {
+    pub outcome: ControlOutcome,
+    #[schemars(description = "The plan's state after the action (unchanged unless `applied`).")]
+    pub state: PlanState,
+    pub message: String,
+}
+
+fn force_warning(plan: &RolloutPlan) -> String {
+    let ring = plan
+        .current_ring()
+        .and_then(|i| plan.rings.get(i))
+        .map_or_else(
+            || "no ring".to_owned(),
+            |r| {
+                let hosts: Vec<&str> = r.targets.iter().map(|t| t.host.as_str()).collect();
+                format!("ring `{}` ({})", r.name, hosts.join(", "))
+            },
+        );
+    format!(
+        "force rolls {} {} to {ring} now, outside any maintenance window; re-send with `confirm` to proceed",
+        plan.artifact.label(),
+        plan.version
+    )
+}
+
+#[orca_tool(
+    id = "01a2a548-1b4c-7700-a24c-562320a6cf73",
+    domain = "rollout",
+    verb = "control",
+    role = "admin",
+    execute_gated = false,
+    dry_run_aware = true,
+    description = "[MUTATES STATE] Pause, resume, skip or force a roll plan. `pause` stops after the system in flight; `resume` continues in maintenance windows and retries the failed systems of a halted ring; `skip` abandons the release; `force` rolls the next ring now, ignoring windows, and needs `confirm`. Changes the recorded plan only; the controller acts on it within a minute. `dryRun` checks the action without changing anything."
+)]
+fn rollout_control(
+    args: RolloutControlArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<RolloutControlOutput> {
+    let RolloutControlArgs {
+        id,
+        action,
+        confirm,
+    } = args;
+    let id = id.to_string();
+    let book = DbBook;
+    let mut preview = book_plan(&id)?;
+    let before = preview.state;
+    apply_control(&mut preview, action).map_err(anyhow::Error::msg)?;
+    if action == ControlAction::Force && !confirm {
+        return Ok(RolloutControlOutput {
+            outcome: ControlOutcome::NeedsConfirmation,
+            state: before,
+            message: force_warning(&preview),
+        });
+    }
+    if ctx.dry_run() {
+        return Ok(RolloutControlOutput {
+            outcome: ControlOutcome::Previewed,
+            state: before,
+            message: format!(
+                "would move the plan from {} to {}",
+                before.as_str(),
+                preview.state.as_str()
+            ),
+        });
+    }
+    let mut refusal = None;
+    let changed = update_plan(&book, &id, |plan| match apply_control(plan, action) {
+        Ok(()) => true,
+        Err(e) => {
+            refusal = Some(e);
+            false
+        }
+    })?;
+    if let Some(e) = refusal {
+        anyhow::bail!(e);
+    }
+    let plan = changed.with_context(|| format!("no rollout plan {id}"))?;
+    let actor = ctx.caller().map(|c| c.username).unwrap_or_default();
+    let entry = AuditEntry::for_plan(&plan, &actor, action.into(), AuditOutcome::Ok);
+    crate::roll::PlanBook::audit(&book, &entry)?;
+    Ok(RolloutControlOutput {
+        outcome: ControlOutcome::Applied,
+        state: plan.state,
+        message: format!(
+            "plan moved from {} to {}",
+            before.as_str(),
+            plan.state.as_str()
+        ),
+    })
+}
+
+fn book_plan(id: &str) -> Result<RolloutPlan> {
+    Ok(db::pool::Db::process()
+        .read(|conn| store::get_plan(conn, id))?
+        .with_context(|| format!("no rollout plan {id}"))?
+        .plan)
 }
 
 #[cfg(test)]
