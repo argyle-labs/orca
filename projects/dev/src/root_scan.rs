@@ -193,13 +193,13 @@ pub async fn scan_roots<T: RootTool>(
             continue;
         }
         let planned = plan(root, policy, ctx).await;
-        run_plan(job, planned, Slot { remaining, policy }, ctx, &mut out).await?;
+        run_plan(job, planned, ScanSlot { remaining, policy }, ctx, &mut out).await?;
     }
     Ok(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Slot {
+pub struct ScanSlot {
     pub remaining: usize,
     pub policy: RootPolicy,
 }
@@ -207,11 +207,11 @@ pub struct Slot {
 pub async fn run_plan<T: RootTool>(
     job: &T,
     planned: RootPlan,
-    slot: Slot,
+    slot: ScanSlot,
     ctx: &contract::ToolCtx,
     out: &mut ScanResults<T::Hit>,
 ) -> Result<()> {
-    let Slot { remaining, policy } = slot;
+    let ScanSlot { remaining, policy } = slot;
     match planned {
         RootPlan::Done(report) => out.roots.push(report),
         RootPlan::Local {
@@ -676,7 +676,7 @@ mod tests {
             name: "nas".into(),
             host: "sys-b".into(),
         };
-        let slot = Slot {
+        let slot = ScanSlot {
             remaining: 10,
             policy,
         };
