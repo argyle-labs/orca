@@ -153,6 +153,7 @@ mod secretprov {
                 db_path: dir.join("t.db"),
                 ports: contract::config::Ports::default(),
                 env: contract::config::OrcaEnv::default(),
+                dev_mode: contract::config::DevMode::Off,
             }))
         }
 

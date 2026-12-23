@@ -455,8 +455,8 @@ fn fs_delete(args: FsDeleteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsD
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::config::Ports;
     use contract::config::{Config, Model};
+    use contract::config::{DevMode, Ports};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -493,6 +493,7 @@ mod tests {
             db_path: PathBuf::from("/tmp/orca-files-tools-test.db"),
             ports: Ports::default(),
             env: contract::config::OrcaEnv::default(),
+            dev_mode: DevMode::Off,
         }))
     }
 

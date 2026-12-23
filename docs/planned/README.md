@@ -176,7 +176,7 @@ enabled-but-inactive.
 
 **Have** — orca self-update (`projects/system/src/update.rs`); partial OS
 package updates for `apt`/`apk`/`brew` (`commands.rs:879`). Update channels are
-**stable + beta** only (dev is a *state*, not a channel — `update::is_dev()`;
+**stable + beta** only (dev is a *state*, not a channel — `DevMode` in `Config`;
 `None` marker ≡ stable). Unraid self-update persists the binary to appdata and
 converges to USB at boot; the full plugin-management surface exists on the
 `argyle-labs/unraid` plugin (`unraid.install_plugin` / `plugins` /

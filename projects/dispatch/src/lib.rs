@@ -19,8 +19,8 @@ pub mod vpn_surface;
 
 pub use action_sink::{ActionSink, set_action_sink};
 pub use tool_registry::{
-    ErasedTool, ToolRegistration, ToolWrapper, dry_run_marked, require_dry_run_marked,
-    value_to_text, with_id,
+    ErasedTool, ToolRegistration, ToolWrapper, dry_run_marked, install_dev_mode,
+    require_dry_run_marked, value_to_text, with_id,
 };
 
 pub static DISPATCHER: tool_registry::ToolDispatcher = tool_registry::ToolDispatcher {

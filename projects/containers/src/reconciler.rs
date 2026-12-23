@@ -1550,7 +1550,7 @@ mod tests {
         AdapterError, ContainerMount, ContainerPort, ContainerState, LogTail, RestartPolicy,
         RuntimeKind,
     };
-    use contract::config::Ports;
+    use contract::config::{DevMode, Ports};
     use derive::orca_async;
     use std::collections::HashMap;
     use std::path::Path;
@@ -4217,6 +4217,7 @@ mod tests {
             db_path: PathBuf::from("/tmp/orca-containers-reconciler-test.db"),
             ports: Ports::default(),
             env: contract::config::OrcaEnv::default(),
+            dev_mode: DevMode::Off,
         }))
     }
 

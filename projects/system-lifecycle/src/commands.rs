@@ -804,7 +804,7 @@ async fn run_system_update(
         !ctx.dry_run() && (!args.self_only || args.execute || args.version.is_some());
     let ch_marker = effective_channel();
     let token = resolve_github_token();
-    let dev_gate_skip = system::update::is_dev() && args.version.is_none();
+    let dev_gate_skip = ctx.config.dev_mode.is_on() && args.version.is_none();
     let applied = if binary_intent && !dev_gate_skip {
         apply_binary_update(&args, ch_marker, &token, ctx, &mut log).await
     } else {
@@ -2641,6 +2641,7 @@ mod tests {
             db_path: dir.join("serve-test.db"),
             ports: contract::config::Ports::default(),
             env: contract::config::OrcaEnv::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 

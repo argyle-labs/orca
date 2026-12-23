@@ -253,6 +253,7 @@ mod tests {
             db_path: PathBuf::from("/tmp/test.db"),
             ports: crate::config::Ports::default(),
             env: crate::config::OrcaEnv::default(),
+            dev_mode: crate::config::DevMode::Off,
         })
     }
 

@@ -102,7 +102,7 @@ fn local_model_prompt() -> String {
 mod tests {
     use super::*;
     use contract::config::Model;
-    use contract::config::Ports;
+    use contract::config::{DevMode, Ports};
     use std::path::PathBuf;
 
     fn test_config(memory_root: PathBuf) -> Config {
@@ -119,6 +119,7 @@ mod tests {
             db_path: PathBuf::from("/tmp/test.db"),
             ports: Ports::default(),
             env: contract::config::OrcaEnv::default(),
+            dev_mode: DevMode::Off,
         }
     }
 

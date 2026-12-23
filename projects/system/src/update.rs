@@ -720,23 +720,6 @@ fn write_pending_restart_marker_in(home: &std::path::Path, target: &str) {
     }
 }
 
-#[must_use]
-pub fn is_dev() -> bool {
-    is_dev_from(utils::env::var_os, utils::build_info::version(), || {
-        utils::state::read().ok().flatten().map(|s| s.mode)
-    })
-}
-
-fn is_dev_from(
-    var: impl Fn(&str) -> Option<std::ffi::OsString>,
-    version: &str,
-    daemon_mode: impl FnOnce() -> Option<utils::state::DaemonMode>,
-) -> bool {
-    utils::env_flag::is_truthy(var("ORCA_DEV").as_deref())
-        || version.contains("-dev")
-        || daemon_mode() == Some(utils::state::DaemonMode::Dev)
-}
-
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn is_unraid() -> bool {
@@ -2177,36 +2160,6 @@ mod tests {
         let path = write_exec(tmp.path(), "orca-wrong-ver", script);
         let err = verify_on_disk(&path, script, "9.9.9").unwrap_err();
         assert!(err.to_string().contains("expected to contain"), "{err}");
-    }
-
-    // ── is_dev: env-flag branch ───────────────────────────────────────────────
-
-    #[test]
-    fn is_dev_reads_the_orca_dev_flag() {
-        let with = |key: &'static str, value: &'static str| {
-            move |name: &str| (name == key).then(|| value.into())
-        };
-        let release = "1.2.3";
-        assert!(is_dev_from(with("ORCA_DEV", "1"), release, || None));
-        assert!(is_dev_from(with("ORCA_DEV", "true"), release, || None));
-        for off in ["0", "false", "FALSE", ""] {
-            assert!(
-                !is_dev_from(with("ORCA_DEV", off), release, || None),
-                "ORCA_DEV={off:?} must not force dev"
-            );
-        }
-        assert!(!is_dev_from(with("ORCA_DEVX", "1"), release, || None));
-        assert!(is_dev_from(|_| None, "1.2.3-dev+local", || None));
-        assert!(is_dev_from(
-            |_| None,
-            release,
-            || { Some(utils::state::DaemonMode::Dev) }
-        ));
-        assert!(!is_dev_from(
-            |_| None,
-            release,
-            || { Some(utils::state::DaemonMode::Daemon) }
-        ));
     }
 
     // ── current_binary_path ───────────────────────────────────────────────────

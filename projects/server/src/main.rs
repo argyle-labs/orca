@@ -5,13 +5,14 @@ use std::io::Write as _;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-use contract::config::{Config, EntryPoint, OrcaEnv};
+use contract::config::{Config, DevMode, EntryPoint, OrcaEnv};
 use dev::dev_serve as dev_serve_cmd;
 use dev::mode as dev_mode;
 use orca::mcp;
 use orca::serve;
 use orca::serve::openapi::orca_spec_json;
 use system_lifecycle::hook::{self as hook_cmd, HookAction};
+use utils::dev_mode::DevSignals;
 
 #[derive(Parser)]
 #[command(
@@ -500,17 +501,17 @@ async fn names_registered_op(rest_args: &[String]) -> bool {
             .await
 }
 
-async fn route_registered_op(env: &OrcaEnv) -> Option<Result<()>> {
+async fn route_registered_op(env: &OrcaEnv, dev_mode: DevMode) -> Option<Result<()>> {
     let argv: Vec<String> = std::env::args().collect();
     let rest_args = argv.get(1..).filter(|rest| !rest.is_empty())?;
     if !names_registered_op(rest_args).await {
         return None;
     }
-    Some(run_registered_op(rest_args.to_vec(), env.clone()).await)
+    Some(run_registered_op(rest_args.to_vec(), env.clone(), dev_mode).await)
 }
 
-async fn run_registered_op(rest: Vec<String>, env: OrcaEnv) -> Result<()> {
-    let config = db::startup::load_config(env)?;
+async fn run_registered_op(rest: Vec<String>, env: OrcaEnv, dev_mode: DevMode) -> Result<()> {
+    let config = db::startup::load_config(env)?.with_dev_mode(dev_mode);
     system::host_identity::init(&config.app_dir)?;
     stamp_system_id_and_reconcile_config(&config);
     dispatch_op(rest, std::sync::Arc::new(config)).await
@@ -521,6 +522,8 @@ async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
     let env = load_env()?;
+    let dev_mode = DevMode::resolve(&DevSignals::observe(env.dev));
+    dispatch::install_dev_mode(dev_mode);
     utils::privileged::ensure_shippable()?;
     let tee = log_tee_path();
     plugin_toolkit::logging::init(&plugin_toolkit::logging::LogInit {
@@ -535,7 +538,7 @@ async fn run() -> Result<()> {
     dispatch::init()?;
     system::init()?;
 
-    if let Some(result) = route_registered_op(&env).await {
+    if let Some(result) = route_registered_op(&env, dev_mode).await {
         return result;
     }
 
@@ -548,7 +551,8 @@ async fn run() -> Result<()> {
         return hook_cmd::cmd_hook(action);
     }
 
-    let config = db::startup::install_shared_config(db::startup::load_config(env)?);
+    let config =
+        db::startup::install_shared_config(db::startup::load_config(env)?.with_dev_mode(dev_mode));
     // Capture hostname + load/generate machine_id once at startup so all
     // downstream code (mDNS, mesh scheduler, cert rotation) sees a stable
     // identity regardless of OS hostname churn.
@@ -1581,7 +1585,7 @@ mod tests {
         ));
     }
     use clap::CommandFactory;
-    use contract::config::{Config, Model, Ports};
+    use contract::config::{Config, DevMode, Model, Ports};
     use std::path::PathBuf;
 
     #[test]
@@ -1728,6 +1732,7 @@ mod tests {
             db_path,
             ports: Ports::default(),
             env: OrcaEnv::default(),
+            dev_mode: DevMode::Off,
         }
     }
 

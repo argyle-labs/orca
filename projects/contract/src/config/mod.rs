@@ -8,6 +8,7 @@ pub mod docs;
 pub mod paths;
 pub use consts::*;
 pub use paths::{db_path, memory_root, orca_home, pki_dir, profiles_dir, state_dir};
+pub use utils::dev_mode::DevMode;
 
 use anyhow::Result;
 pub use environment::{ChildEnv, EntryPoint, EnvReport, OrcaEnv};
@@ -41,6 +42,7 @@ pub struct Config {
     /// mesh dial targets, etc.
     pub ports: Ports,
     pub env: OrcaEnv,
+    pub dev_mode: DevMode,
 }
 
 /// Network port assignments for the orca daemon. All three protocols listen
@@ -156,6 +158,7 @@ impl Config {
             db_path,
             ports: Ports::default(),
             env,
+            dev_mode: DevMode::Off,
         })
     }
 
@@ -185,7 +188,14 @@ impl Config {
             db_path: app_dir.join("test.db"),
             ports: Ports::default(),
             env: OrcaEnv::default(),
+            dev_mode: DevMode::Off,
         }
+    }
+
+    #[must_use]
+    pub const fn with_dev_mode(mut self, dev_mode: DevMode) -> Self {
+        self.dev_mode = dev_mode;
+        self
     }
 
     #[must_use]

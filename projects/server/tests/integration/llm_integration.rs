@@ -4,8 +4,8 @@ use ::model::{
     select_for_task, stdout_sink,
 };
 use contract::ToolDef;
-use contract::config::Ports;
 use contract::config::{Config, Model};
+use contract::config::{DevMode, Ports};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -70,6 +70,7 @@ fn test_config() -> Config {
         db_path: PathBuf::from("/tmp/.orca-test/orca.db"),
         ports: Ports::default(),
         env: contract::config::OrcaEnv::default(),
+        dev_mode: DevMode::Off,
     }
 }
 

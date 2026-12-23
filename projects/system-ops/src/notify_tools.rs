@@ -636,6 +636,7 @@ mod tests {
             db_path: dir.join("notify-test.db"),
             ports: contract::config::Ports::default(),
             env: contract::config::OrcaEnv::default(),
+            dev_mode: contract::config::DevMode::Off,
         }))
     }
 

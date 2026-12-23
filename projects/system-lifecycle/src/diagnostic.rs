@@ -194,7 +194,7 @@ fn runner_cache_status(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::config::{Model, Ports};
+    use contract::config::{DevMode, Model, Ports};
     use std::path::PathBuf;
 
     fn find<'a>(entries: &'a [DoctorEntry], category: &str) -> Vec<&'a DoctorEntry> {
@@ -216,6 +216,7 @@ mod tests {
             memory_root,
             ports: Ports::default(),
             env: contract::config::OrcaEnv::default(),
+            dev_mode: DevMode::Off,
         }
     }
 

@@ -2599,12 +2599,31 @@ async fn storage_quota_enforce(
     enforce(loaded.config, ctx.dry_run()).await
 }
 
-/// Production refusals name no path or rule so they never reveal what is allowed.
+#[derive(Debug)]
+struct BaseRefused {
+    path: String,
+    reason: String,
+}
+
+impl std::fmt::Display for BaseRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a base was refused")
+    }
+}
+
+impl std::error::Error for BaseRefused {}
+
 fn base_refused(path: &str, reason: &str) -> anyhow::Error {
-    if system::update::is_dev() {
-        anyhow::anyhow!("base `{path}` refused: {reason}")
-    } else {
-        anyhow::anyhow!("a base was refused")
+    anyhow::Error::new(BaseRefused {
+        path: path.to_owned(),
+        reason: reason.to_owned(),
+    })
+}
+
+fn reveal_refusal_in_dev(err: anyhow::Error, dev_mode: contract::config::DevMode) -> anyhow::Error {
+    match err.downcast_ref::<BaseRefused>() {
+        Some(r) if dev_mode.is_on() => anyhow::anyhow!("base `{}` refused: {}", r.path, r.reason),
+        _ => err,
     }
 }
 
@@ -2711,7 +2730,8 @@ fn storage_quota_config_upsert(
 ) -> anyhow::Result<StorageQuotaConfigUpsertOutput> {
     let write = ScopeWrite::resolve(args.scope.as_deref())?;
     let here = write.scope == Scope::Member(write.local.clone());
-    validate(&args.config, home_dir().as_deref(), here)?;
+    validate(&args.config, home_dir().as_deref(), here)
+        .map_err(|e| reveal_refusal_in_dev(e, ctx.config.dev_mode))?;
     let json = serde_json::to_string(&args.config)?;
     db::pool::with_pooled_or_open(|conn| {
         write.store(conn, CONFIG_NOUN, &json, ctx)?;
@@ -5222,6 +5242,7 @@ mod tests {
                 db_path: dir.path().join("ctx.db"),
                 ports: contract::config::Ports::default(),
                 env: contract::config::OrcaEnv::default(),
+                dev_mode: contract::config::DevMode::Off,
             }));
             ctx.set_verified_caller(Some(contract::CallerIdentity {
                 user_id: "u-ann".into(),

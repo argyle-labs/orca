@@ -466,30 +466,9 @@ mod tests {
     use super::*;
     use crate::sessions::context::ProjectContext;
     use crate::sessions::log::SessionLog;
+    use crate::sessions::session::test_config;
     use ::model::buffer_sink;
-    use contract::config::Config;
-    use contract::config::Ports;
     use std::sync::{Arc, Mutex};
-
-    /// Build a Config rooted at a throwaway temp dir so filesystem-touching
-    /// commands (log search, sessions, recall) resolve to an empty, isolated
-    /// directory rather than the developer's real `~/.orca`.
-    fn test_config(dir: &std::path::Path) -> Config {
-        Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://127.0.0.1:1".into(),
-            ollama_url: "http://127.0.0.1:1".into(),
-            default_model: Model::LMStudio {
-                id: "test-model".into(),
-                url: String::new(),
-            },
-            app_dir: dir.to_path_buf(),
-            memory_root: dir.join("memory"),
-            db_path: dir.join("test.db"),
-            ports: Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-        }
-    }
 
     /// Construct a Session wired to an in-memory buffer with a forced local
     /// model (no network, no API key). `log` is forced to `None` so callers

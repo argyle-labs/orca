@@ -41,6 +41,13 @@ struct DryRunPolicy {
     neutralize: Option<syn::Path>,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Availability {
+    #[default]
+    Always,
+    DevOnly,
+}
+
 #[derive(Default)]
 struct AuthPolicy {
     role: Option<LitStr>,
@@ -60,6 +67,7 @@ struct ToolAttr {
     tool_calls: Vec<LitStr>,
     tool_callable: bool,
     auth: AuthPolicy,
+    availability: Availability,
     id: LitStr,
     risk: Option<&'static str>,
     title: Option<LitStr>,
@@ -81,6 +89,7 @@ struct ToolAttrBuilder {
     tool_calls: Vec<LitStr>,
     tool_callable: bool,
     auth: AuthPolicy,
+    availability: Availability,
     id: Option<LitStr>,
     risk: Option<&'static str>,
     title: Option<LitStr>,
@@ -116,6 +125,11 @@ impl ToolAttrBuilder {
             "tool_calls" => push_tool_calls(&mut self.tool_calls, value)?,
             "role" => self.auth.role = Some(parse_role(value)?),
             "second_factor" => self.auth.second_factor = lit_bool(value, "second_factor")?,
+            "dev_only" => {
+                if lit_bool(value, "dev_only")? {
+                    self.availability = Availability::DevOnly;
+                }
+            }
             "id" => self.id = Some(parse_id(value)?),
             "risk" => self.risk = Some(parse_risk(value)?),
             "title" => self.title = Some(lit_str(value)?),
@@ -172,6 +186,7 @@ impl ToolAttrBuilder {
             tool_calls: self.tool_calls,
             tool_callable: self.tool_callable,
             auth: self.auth,
+            availability: self.availability,
             id,
             risk: self.risk,
             title: self.title,
@@ -547,6 +562,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
     let dry_run_aware = attr.dry_run.aware;
     let tool_callable = attr.tool_callable;
     let second_factor = attr.auth.second_factor;
+    let dev_only = attr.availability == Availability::DevOnly;
     let reaches = &attr.reaches;
     let tool_calls = &attr.tool_calls;
     let risk_variant = Ident::new(
@@ -587,6 +603,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
             const TOOL_CALLS: &'static [&'static str] = &[#(#tool_calls),*];
             const TOOL_CALLABLE: bool = #tool_callable;
             const REMOTE_ADMIN: bool = #remote_admin;
+            const DEV_ONLY: bool = #dev_only;
             #role_const
             const REQUIRES_SECOND_FACTOR: bool = #second_factor;
             type Args = #args_ty;

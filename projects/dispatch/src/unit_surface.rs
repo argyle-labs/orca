@@ -842,7 +842,6 @@ pub(crate) mod tests {
 
     const TEST_WAIT: Duration = Duration::from_secs(15);
     use contract::BoxFuture;
-    use contract::config::Ports;
     use contract::unit::{
         ActionDecl, ActionOutcome, ItemOutcome, ItemsOutcome, KindDeclaration, UnitDescriptor,
         UnitProvider, VerbDecl, VerbOutcome, register_provider,
@@ -1077,20 +1076,8 @@ pub(crate) mod tests {
             role: "admin".into(),
             can_mutate: false,
         };
-        let cfg = contract::config::Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: contract::config::Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: std::env::temp_dir(),
-            memory_root: std::env::temp_dir(),
-            db_path: std::env::temp_dir().join("unit-surface-test.db"),
-            ports: Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-        };
+        let cfg = contract::config::Config::under(&std::env::temp_dir())
+            .with_db_path(std::env::temp_dir().join("unit-surface-test.db"));
         let host = contract::ToolCtx::new(Arc::new(cfg)).with_auth(who("host_admin"));
         let args = json!({ "id": uid(&name, &kind, "w1") });
         let tool = format!("{kind}.spin");
@@ -1767,20 +1754,8 @@ pub(crate) mod tests {
     }
 
     fn test_ctx() -> contract::ToolCtx {
-        let cfg = contract::config::Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: contract::config::Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: std::env::temp_dir(),
-            memory_root: std::env::temp_dir(),
-            db_path: std::env::temp_dir().join("unit-surface-test.db"),
-            ports: Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-        };
+        let cfg = contract::config::Config::under(&std::env::temp_dir())
+            .with_db_path(std::env::temp_dir().join("unit-surface-test.db"));
         contract::ToolCtx::new(Arc::new(cfg))
     }
 
