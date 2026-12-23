@@ -25,11 +25,12 @@ function installLintDependencies(): void {
   execFileSync("npm", ["ci", "--prefix", LINT_DIR, "--no-audit", "--no-fund"], { stdio: ["ignore", "ignore", "inherit"] });
 }
 
-const [policyPath, baselinePath, outputPath] = process.argv.slice(2);
+const [policyPath, baselinePath, outputPath, ...inheritedPaths] = process.argv.slice(2);
 if (policyPath === undefined || baselinePath === undefined || outputPath === undefined) {
-  throw new Error("usage: deny-config.ts <shared policy> <repo baseline> <output>");
+  throw new Error("usage: deny-config.ts <shared policy> <repo baseline> <output> [inherited baseline...]");
 }
 installLintDependencies();
 const { merge } = await import("./deny-merge.ts");
-const policy = readFileSync(policyPath, "utf8");
-writeFileSync(outputPath, existsSync(baselinePath) ? merge(policy, readFileSync(baselinePath, "utf8")) : policy);
+const baselines = [...inheritedPaths, baselinePath].filter((path) => existsSync(path));
+const config = baselines.reduce((merged, path) => merge(merged, readFileSync(path, "utf8")), readFileSync(policyPath, "utf8"));
+writeFileSync(outputPath, config);

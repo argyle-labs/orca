@@ -33,7 +33,7 @@ rust_checks() {
   check dup-crates plugin_dup_crates
   local deny_config
   deny_config="$(mktemp)"
-  if node_ts "$ORCA_ROOT/lint/deny-config.ts" "$ORCA_ROOT/lint/rules/deny.toml" "$REPO_ROOT/.config/lint/deny.toml" "$deny_config"; then
+  if node_ts "$ORCA_ROOT/lint/deny-config.ts" "$ORCA_ROOT/lint/rules/deny.toml" "$REPO_ROOT/.config/lint/deny.toml" "$deny_config" "$ORCA_ROOT/.config/lint/deny.toml"; then
     check cargo-deny cargo deny --manifest-path "$REPO_ROOT/Cargo.toml" --config "$deny_config" check
   else
     failed+=(deny-config)

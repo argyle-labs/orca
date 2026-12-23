@@ -59,7 +59,8 @@ export function merge(policyToml: string, baselineToml: string): string {
     const table = policy[array.table];
     const target = isTable(table) ? table[array.key] : undefined;
     if (!Array.isArray(target)) throw new Error(`shared deny policy has no ${array.table}.${array.key} array`);
-    target.push(...entries);
+    const present = new Set(target.map((item) => (isTable(item) ? item[array.idKey] : undefined)));
+    target.push(...entries.filter((entry) => !present.has(entry[array.idKey])));
   }
   return stringify(policy);
 }
