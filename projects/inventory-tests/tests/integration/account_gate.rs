@@ -4,8 +4,8 @@
 )]
 use contract::CallerIdentity;
 
-fn ctx(role: &str) -> anyhow::Result<contract::ToolCtx> {
-    let cfg = std::sync::Arc::new(contract::config::Config::load()?);
+fn ctx(role: &str) -> contract::ToolCtx {
+    let cfg = std::sync::Arc::new(contract::config::Config::sandboxed());
     let mut ctx = contract::ToolCtx::new(cfg);
     ctx.set_caller(Some(CallerIdentity {
         user_id: "u_probe".into(),
@@ -13,7 +13,7 @@ fn ctx(role: &str) -> anyhow::Result<contract::ToolCtx> {
         role: role.into(),
         can_mutate: true,
     }));
-    Ok(ctx)
+    ctx
 }
 
 const ID: &str = "019a0000-0000-7000-8000-000000000000";
@@ -84,14 +84,14 @@ async fn only_super_admins_reach_account_writes_and_their_dry_runs() {
             })
         });
         for (role, tool, call) in write_calls {
-            let err = dispatch::dispatch(tool, call, &ctx(role).unwrap())
+            let err = dispatch::dispatch(tool, call, &ctx(role))
                 .await
                 .expect_err(tool);
             assert_refused(&err, tool);
         }
         for role in ["user", "read-only"] {
             for tool in READ_VERBS {
-                let err = dispatch::dispatch(tool, args(tool), &ctx(role).unwrap())
+                let err = dispatch::dispatch(tool, args(tool), &ctx(role))
                     .await
                     .expect_err(tool);
                 assert_refused(&err, tool);

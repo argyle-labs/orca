@@ -5241,6 +5241,7 @@ mod tests {
                 memory_root: dir.path().to_path_buf(),
                 db_path: dir.path().join("ctx.db"),
                 ports: contract::config::Ports::default(),
+                env: contract::config::OrcaEnv::default(),
                 dev_mode: contract::config::DevMode::Off,
             }));
             ctx.set_verified_caller(Some(contract::CallerIdentity {

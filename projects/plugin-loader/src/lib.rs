@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use contract::ToolCtx;
+use contract::config::OrcaEnv;
 use plugin_toolkit::abi::{BackendDef, SchemaDecl, ToolDef, ToolFlag, ToolRole};
 // `Value` is the JSON dispatch protocol across the type-erased tool boundary —
 // the same opaque layer `dispatch::ErasedTool::run_json` uses. Aliased so the
@@ -1062,14 +1063,18 @@ fn check_tool_call_pins(
 }
 
 #[cfg(unix)]
-pub fn spawn_plugin(exe: &Path, expected_id: &str) -> Result<LoadReport> {
+pub fn spawn_plugin(exe: &Path, expected_id: &str, env: &OrcaEnv) -> Result<LoadReport> {
     let pins = read_tool_call_pins(exe)?;
-    spawn_plugin_with(exe, expected_id, Some(&pins))
+    spawn_plugin_with(exe, expected_id, Some(&pins), env)
 }
 
 #[cfg(unix)]
-pub fn spawn_plugin_for_install(exe: &Path, expected_id: &str) -> Result<LoadReport> {
-    spawn_plugin_with(exe, expected_id, None)
+pub fn spawn_plugin_for_install(
+    exe: &Path,
+    expected_id: &str,
+    env: &OrcaEnv,
+) -> Result<LoadReport> {
+    spawn_plugin_with(exe, expected_id, None, env)
 }
 
 #[cfg(unix)]
@@ -1174,8 +1179,9 @@ fn spawn_plugin_with(
     exe: &Path,
     expected_id: &str,
     pins: Option<&ToolCallPins>,
+    env: &OrcaEnv,
 ) -> Result<LoadReport> {
-    let proc = supervisor::PluginProcess::spawn(exe, expected_id)?;
+    let proc = supervisor::PluginProcess::spawn(exe, expected_id, env)?;
     let software = proc.software.clone();
     let semver = proc.semver.clone();
     let declared = read_declared(&proc, pins)?;
@@ -1674,8 +1680,8 @@ pub use contract::plugin::{RESERVED_PLUGIN_IDS, is_reserved_plugin_id, is_valid_
 /// Declared id + semver of a plugin binary, read via a capability-less
 /// handshake ([`supervisor::probe`]). Registers nothing.
 #[cfg(unix)]
-pub fn probe_plugin(exe: &Path) -> Result<(String, String)> {
-    let hs = supervisor::probe(exe)?;
+pub fn probe_plugin(exe: &Path, env: &OrcaEnv) -> Result<(String, String)> {
+    let hs = supervisor::probe(exe, env)?;
     Ok((hs.software, hs.semver))
 }
 
@@ -2028,8 +2034,10 @@ pub fn invoke_plugin(
 static FAKE_PLUGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
-pub(crate) fn fake_plugin_socket() -> Option<String> {
-    utils::env::var(supervisor::SOCKET_ENV)
+pub(crate) fn fake_plugin_socket() -> Option<std::path::PathBuf> {
+    OrcaEnv::load(contract::config::EntryPoint::Tool)
+        .ok()?
+        .plugin_socket
 }
 
 #[cfg(test)]
@@ -3257,7 +3265,7 @@ mod loader_tests {
             invoke_plugin(
                 "loader-test-never-a-tool-xyz",
                 &sj::json!({}),
-                &ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()))
+                &ToolCtx::new(Arc::new(contract::config::Config::sandboxed()))
             )
             .is_none()
         );
@@ -3339,7 +3347,7 @@ mod loader_tests {
         // statically linked `dispatch::dispatch`, which rejects an unknown tool
         // with an error (never a panic, never a fabricated success). This drives
         // the fallback arm past the plugin-registry miss.
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let cfg = Arc::new(contract::config::Config::sandboxed());
         let ctx = ToolCtx::new(cfg);
         let res = dispatch("loader-test-unowned-builtin-xyz", sj::json!({}), &ctx).await;
         assert!(res.is_err(), "unknown tool must error, got: {res:?}");
@@ -3959,7 +3967,7 @@ mod loader_tests {
 
     #[cfg(unix)]
     fn assert_probe_and_id_refusal(exe: &Path) {
-        let (id, version) = probe_plugin(exe).expect("probe reads Hello");
+        let (id, version) = probe_plugin(exe, &OrcaEnv::default()).expect("probe reads Hello");
         assert_eq!(
             (id.as_str(), version.as_str()),
             ("loaderfakeplugin", "9.9.9")
@@ -3968,8 +3976,8 @@ mod loader_tests {
             !is_loaded("loaderfakeplugin"),
             "probe must register nothing"
         );
-        let err =
-            spawn_plugin(exe, "someotherid").expect_err("declared id != expected id is refused");
+        let err = spawn_plugin(exe, "someotherid", &OrcaEnv::default())
+            .expect_err("declared id != expected id is refused");
         assert!(format!("{err:#}").contains("id mismatch"), "got: {err:#}");
         assert!(!is_loaded("someotherid") && !is_loaded("loaderfakeplugin"));
     }
@@ -4066,9 +4074,10 @@ mod loader_tests {
         unload_plugin("loaderfakeplugin");
         let exe = std::env::current_exe().expect("test binary path");
         assert_probe_and_id_refusal(&exe);
-        let report = spawn_plugin(&exe, "loaderfakeplugin").expect("fake plugin loads");
+        let report =
+            spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("fake plugin loads");
         assert_fake_plugin_registered(&report);
-        let ctx = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        let ctx = ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         assert_fake_plugin_dispatches(&ctx).await;
         assert_fake_plugin_unloads(&ctx);
     }
@@ -4099,7 +4108,7 @@ mod loader_tests {
         let _g = FAKE_PLUGIN_LOCK.blocking_lock();
         unload_plugin("loaderfakeplugin");
         let exe = std::env::current_exe().expect("test binary path");
-        spawn_plugin(&exe, "loaderfakeplugin").expect("first load");
+        spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("first load");
 
         // Another plugin owning one of its tool names makes the reload fail
         // after the previous load was detached.
@@ -4132,7 +4141,8 @@ mod loader_tests {
             drop(reg);
         }
 
-        let err = spawn_plugin(&exe, "loaderfakeplugin").expect_err("reload collides");
+        let err = spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default())
+            .expect_err("reload collides");
         assert!(format!("{err:#}").contains("collides"), "{err:#}");
         assert!(is_loaded("loaderfakeplugin"), "previous load restored");
         assert!(fake_agents_registered(), "previous backends restored");
@@ -4140,7 +4150,7 @@ mod loader_tests {
             invoke_plugin(
                 "loaderfakeplugin.fetch",
                 &sj::json!({}),
-                &ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()))
+                &ToolCtx::new(Arc::new(contract::config::Config::sandboxed()))
             )
             .is_some(),
             "previous tool routes restored"
@@ -4171,7 +4181,7 @@ mod loader_tests {
         let _g = FAKE_PLUGIN_LOCK.blocking_lock();
         unload_plugin("loaderfakeplugin");
         let exe = std::env::current_exe().expect("test binary path");
-        spawn_plugin(&exe, "loaderfakeplugin").expect("load");
+        spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("load");
         let Some((Backing::Process(proc), _)) = backing_for("loaderfakeplugin.ping") else {
             panic!("loaded plugin has a backing");
         };

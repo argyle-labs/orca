@@ -17,17 +17,27 @@ pub const APP_STATE_DIR: &str = ".orca";
 pub struct HomeEnv {
     pub orca_home: Option<PathBuf>,
     pub home: Option<PathBuf>,
+    pub cargo_test: bool,
 }
 
 impl HomeEnv {
     #[must_use]
-    pub fn from_process() -> Self {
+    pub fn resolve(orca_home: Option<PathBuf>, home: Option<PathBuf>, under_cargo: bool) -> Self {
+        let cargo_test = under_cargo_test(under_cargo);
         Self {
-            orca_home: crate::env::var_os(ENV_ORCA_HOME)
-                .filter(|_| !is_cargo_test_binary())
-                .map(PathBuf::from),
-            home: crate::env::var_os("HOME").map(PathBuf::from),
+            orca_home: orca_home.filter(|_| !cargo_test),
+            home,
+            cargo_test,
         }
+    }
+
+    #[must_use]
+    pub fn from_process() -> Self {
+        Self::resolve(
+            crate::env::var_os(ENV_ORCA_HOME).map(PathBuf::from),
+            crate::env::var_os("HOME").map(PathBuf::from),
+            crate::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+        )
     }
 
     #[must_use]
@@ -38,7 +48,7 @@ impl HomeEnv {
             }
             return Some(explicit.clone());
         }
-        if is_cargo_test_binary() && self.home_state_dir().is_some() {
+        if self.cargo_test && self.home_state_dir().is_some() {
             return Some(test_sandbox_home());
         }
         self.home_state_dir()
@@ -46,7 +56,7 @@ impl HomeEnv {
 
     #[must_use]
     pub fn diverts_to_sandbox(&self, requested: &Path) -> bool {
-        is_cargo_test_binary()
+        self.cargo_test
             && !requested.starts_with(std::env::temp_dir())
             && self.home_state_dir().is_some()
     }
@@ -80,13 +90,9 @@ pub fn orca_config_path() -> PathBuf {
     )
 }
 
-#[doc(hidden)]
 #[must_use]
-pub fn is_cargo_test_binary() -> bool {
-    if crate::env::var_os("CARGO_MANIFEST_DIR").is_none() {
-        return false;
-    }
-    std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
+pub fn under_cargo_test(under_cargo: bool) -> bool {
+    under_cargo && std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
 }
 
 #[doc(hidden)]

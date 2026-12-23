@@ -4,8 +4,8 @@
 )]
 use contract::CallerIdentity;
 
-fn ctx(user_id: &str, role: &str) -> anyhow::Result<contract::ToolCtx> {
-    let cfg = std::sync::Arc::new(contract::config::Config::load()?);
+fn ctx(user_id: &str, role: &str) -> contract::ToolCtx {
+    let cfg = std::sync::Arc::new(contract::config::Config::sandboxed());
     let mut ctx = contract::ToolCtx::new(cfg);
     ctx.set_caller(Some(CallerIdentity {
         user_id: user_id.into(),
@@ -13,7 +13,7 @@ fn ctx(user_id: &str, role: &str) -> anyhow::Result<contract::ToolCtx> {
         role: role.into(),
         can_mutate: false,
     }));
-    Ok(ctx)
+    ctx
 }
 
 fn verbs() -> [(&'static str, serde_json::Value); 3] {
@@ -46,7 +46,7 @@ async fn non_admins_are_refused_every_invite_verb() {
     db::with_db_path(path, async {
         for role in ["user", "read-only"] {
             for (tool, args) in verbs() {
-                let err = dispatch::dispatch(tool, args, &ctx("u_probe", role).unwrap())
+                let err = dispatch::dispatch(tool, args, &ctx("u_probe", role))
                     .await
                     .expect_err(tool);
                 assert_refused(&err, tool);
@@ -69,7 +69,7 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
         )
         .unwrap();
     let (created, listed) = db::with_db_path(path.clone(), async {
-        let admin = ctx("u_admin", "admin").unwrap();
+        let admin = ctx("u_admin", "admin");
         let created = dispatch::dispatch(
             "auth.invite.create",
             serde_json::json!({ "grants": ["role:read-only"], "note": "for jo" }),
@@ -109,7 +109,7 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
         dispatch::dispatch(
             "auth.invite.list",
             serde_json::json!({}),
-            &ctx(&redeemed.user.id, &redeemed.user.role).unwrap(),
+            &ctx(&redeemed.user.id, &redeemed.user.role),
         )
         .await
         .expect_err("neighbouring admin verb")
@@ -124,7 +124,7 @@ async fn unknown_and_oversized_grants_are_refused_at_create() {
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
     db::with_db_path(path, async {
-        let admin = ctx("u_admin", "admin").unwrap();
+        let admin = ctx("u_admin", "admin");
         for grants in [
             serde_json::json!([]),
             serde_json::json!(["service:sonarr:request"]),

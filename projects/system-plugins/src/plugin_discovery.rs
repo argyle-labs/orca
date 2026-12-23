@@ -219,9 +219,12 @@ pub struct Discovery {
     pub complete: bool,
 }
 
-pub async fn discover(previous: &[CatalogEntry]) -> Result<Discovery> {
+pub async fn discover(
+    previous: &[CatalogEntry],
+    env: &contract::config::OrcaEnv,
+) -> Result<Discovery> {
     let token = if update::source_is_github() {
-        update::resolve_github_token()
+        update::resolve_github_token(env)
     } else {
         String::new()
     };

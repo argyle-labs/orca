@@ -293,6 +293,7 @@ mod tests {
             memory_root: dir.path().to_path_buf(),
             db_path: dir.path().join("t.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
             dev_mode: contract::config::DevMode::Off,
         }));
         let plan = dispatch::dispatch(

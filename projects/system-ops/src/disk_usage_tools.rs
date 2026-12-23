@@ -122,11 +122,16 @@ fn breakdown(path: &Path, limit: usize, max_secs: u64) -> (Vec<DiskUsageEntry>, 
 )]
 fn system_disk_usage(
     args: DiskUsageArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<DiskUsageOutput> {
     let requested = match args.path {
         Some(p) => PathBuf::from(p),
-        None => std::env::home_dir().context("cannot determine home directory")?,
+        None => ctx
+            .config
+            .env
+            .home
+            .clone()
+            .context("HOME is not set, so there is no default path")?,
     };
     let resolved = std::fs::canonicalize(&requested).unwrap_or(requested);
     let limit = args

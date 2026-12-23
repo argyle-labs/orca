@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn system_update_refuses_keys_it_does_not_know() {
-    let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().expect("config")));
+    let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
     for key in [
         "osPackages",
         "refreshHost",

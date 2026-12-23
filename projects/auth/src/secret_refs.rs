@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail};
+use contract::config::ChildEnv;
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -341,12 +341,6 @@ fn ref_labels<'a>(pieces: impl IntoIterator<Item = &'a Piece<'a>>) -> Vec<String
         .collect()
 }
 
-fn ambient_env(name: &str) -> Option<String> {
-    std::env::vars_os()
-        .find(|(key, _)| key == name)
-        .and_then(|(_, value)| value.into_string().ok())
-}
-
 fn audit_caller(ctx: &contract::ToolCtx) -> String {
     if let Some(caller) = ctx.relay_caller().filter(|c| !c.username.is_empty()) {
         return caller.username;
@@ -354,7 +348,11 @@ fn audit_caller(ctx: &contract::ToolCtx) -> String {
     if ctx.relayed() {
         return "unverified-relay".to_owned();
     }
-    ambient_env("USER")
+    ctx.config
+        .env
+        .user
+        .as_ref()
+        .map(|u| u.to_string_lossy().into_owned())
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| "local".to_owned())
 }
@@ -720,24 +718,18 @@ fn needs_resolution(value: &str) -> bool {
         })
 }
 
-fn is_stripped_env(name: &OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|n| n.starts_with("OP_") || n.starts_with("ORCA_"))
-}
-
 fn child_command(
     command: &[String],
     env: &[(String, Secret<String>)],
-    ambient: impl IntoIterator<Item = OsString>,
+    base: ChildEnv,
 ) -> anyhow::Result<std::process::Command> {
     let (program, args) = command
         .split_first()
         .ok_or_else(|| anyhow!("no command given after `--`"))?;
     let mut child = utils::command::new(program);
     child.args(args);
-    for name in ambient.into_iter().filter(|n| is_stripped_env(n)) {
-        child.env_remove(name);
-    }
+    child.env_clear();
+    child.envs(base.into_vars());
     for (name, value) in env {
         child.env(name, value.expose_secret());
     }
@@ -870,7 +862,8 @@ async fn resolve_env_file(
 ) -> anyhow::Result<Vec<(String, Secret<String>)>> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| anyhow!("read env file '{}': {e}", path.display()))?;
-    let parsed = parse_env_file(&text, ambient_env)?;
+    let base = ctx.config.env.secrets_run_child_env();
+    let parsed = parse_env_file(&text, |name| base.get(name))?;
     let entries: BTreeMap<String, String> = parsed
         .iter()
         .filter(|(_, v)| needs_resolution(v))
@@ -918,7 +911,7 @@ fn run_cli_run(
             .map(|v| v.cloned().collect())
             .unwrap_or_default();
         let env = resolve_env_file(dispatcher, env_file, &ctx).await?;
-        let child = child_command(&command, &env, std::env::vars_os().map(|(k, _)| k))?;
+        let child = child_command(&command, &env, ctx.config.env.secrets_run_child_env())?;
         drop(env);
         run_child(child, command.first().map_or("", String::as_str))
     })
@@ -1154,7 +1147,7 @@ mod tests {
         let m = inject_cli_command()
             .try_get_matches_from(["inject"])
             .expect("parse");
-        let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
+        let cfg = std::sync::Arc::new(contract::config::Config::sandboxed());
         let ctx = std::sync::Arc::new(contract::ToolCtx::new(cfg).with_peer("node-a"));
         let err = tokio::runtime::Runtime::new()
             .unwrap()
@@ -1246,7 +1239,7 @@ mod tests {
             seed("vault-one").await;
             let _slot = FAKE_BACKEND_SLOT.lock().await;
             let fake = fake_backend();
-            let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
+            let cfg = std::sync::Arc::new(contract::config::Config::sandboxed());
             let ctx = contract::ToolCtx::new(cfg);
             let entries = BTreeMap::from([
                 ("A".to_owned(), "fv://vault-one/item/f".to_owned()),
@@ -1437,16 +1430,13 @@ mod tests {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        for stripped in [
-            "OP_SERVICE_ACCOUNT_TOKEN",
-            "OP_SESSION_acct",
-            "OP_CONNECT_TOKEN",
-            "ORCA_TOKEN",
-        ] {
-            assert!(is_stripped_env(OsStr::new(stripped)), "{stripped}");
-        }
-        assert!(!is_stripped_env(OsStr::new("PATH")));
-        let ambient = || std::env::vars_os().map(|(k, _)| k);
+        let orca = contract::config::OrcaEnv {
+            path: Some("/usr/bin:/bin".into()),
+            token: Some(Secret::new("orca-token".to_owned())),
+            op_bin: Some("/opt/op".into()),
+            ..contract::config::OrcaEnv::default()
+        };
+        let ambient = || orca.secrets_run_child_env();
         let env = vec![(
             "ORCA_TEST_SECRET".to_owned(),
             Secret::new(VALUE_A.to_owned()),
@@ -1465,7 +1455,7 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(3));
-        assert!(child_command(&[], &env, Vec::new()).is_err());
+        assert!(child_command(&[], &env, ChildEnv::default()).is_err());
     }
 
     #[cfg(unix)]

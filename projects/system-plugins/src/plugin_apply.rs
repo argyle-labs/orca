@@ -129,36 +129,17 @@ fn validate_op_name(op: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn invoking_orca_home() -> Result<PathBuf> {
-    invoking_orca_home_for(utils::env::var("SUDO_UID"))
-}
-
-fn invoking_orca_home_for(sudo_uid: Option<String>) -> Result<PathBuf> {
-    if sudo_uid.is_some() {
-        return orca_home_for_uid(invoking_uid_from(sudo_uid)?);
-    }
-    files::ops::orca_home().context("no orca home for this process")
+pub fn invoking_orca_home(sudo_uid: Option<u32>, own_home: &Path) -> Result<PathBuf> {
+    sudo_uid.map_or_else(|| Ok(own_home.to_path_buf()), orca_home_for_uid)
 }
 
 pub fn orca_home_for_uid(uid: u32) -> Result<PathBuf> {
     Ok(utils::user::home_for_uid(uid)?.join(contract::config::APP_STATE_DIR))
 }
 
-/// The invoking user's uid: `SUDO_UID` under sudo, else this process's own
-/// euid (0 when root runs it directly). A present but non-numeric `SUDO_UID`
-/// is refused rather than falling back.
-pub fn invoking_uid() -> Result<u32> {
-    invoking_uid_from(utils::env::var("SUDO_UID"))
-}
-
-fn invoking_uid_from(sudo_uid: Option<String>) -> Result<u32> {
-    sudo_uid.map_or_else(
-        || Ok(rustix::process::geteuid().as_raw()),
-        |raw| {
-            raw.parse()
-                .with_context(|| format!("SUDO_UID {raw:?} is not a uid"))
-        },
-    )
+#[must_use]
+pub fn invoking_uid(sudo_uid: Option<u32>) -> u32 {
+    sudo_uid.unwrap_or_else(|| rustix::process::geteuid().as_raw())
 }
 
 /// Root-owned directory of expected plugin hashes, one `<name>.sha256` each.
@@ -934,7 +915,7 @@ esac
 
     #[test]
     fn a_sudo_uid_with_no_account_is_an_error() {
-        assert!(invoking_orca_home_for(Some("3999999999".to_owned())).is_err());
+        assert!(invoking_orca_home(Some(3_999_999_999), Path::new("/unused")).is_err());
     }
 
     #[tokio::test]

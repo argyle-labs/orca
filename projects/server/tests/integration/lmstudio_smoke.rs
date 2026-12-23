@@ -665,6 +665,7 @@ async fn lmstudio_mcp_run_agent_offload() {
         memory_root: std::path::PathBuf::from(format!("{home}/.orca/memory")),
         db_path: std::path::PathBuf::from(format!("{home}/.orca/orca.db")),
         ports: Ports::default(),
+        env: contract::config::OrcaEnv::default(),
         dev_mode: DevMode::Off,
     };
 

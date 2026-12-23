@@ -204,3 +204,179 @@ fn secret_kinds_are_marked() {
         assert!(secrets.contains(&name), "{name}");
     }
 }
+
+fn names(child: ChildEnv) -> Vec<String> {
+    let mut names: Vec<String> = child
+        .into_vars()
+        .into_iter()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_plugin_child_gets_its_allowlist_and_no_secrets() {
+    let env = load(
+        EntryPoint::Tool,
+        &[
+            ("PATH", "/usr/bin"),
+            ("LC_ALL", "C.UTF-8"),
+            ("https_proxy", "http://p"),
+            ("ORCA_OP_BIN", "/opt/op"),
+            ("TERM", "xterm"),
+            ("ANTHROPIC_API_KEY", "sk"),
+            ("GITHUB_TOKEN", "gh"),
+            ("ORCA_TOKEN", "t"),
+            ("ORCA_MCP_TOKEN", "t"),
+            ("ORCA_OAUTH_CLIENT_SECRET", "s"),
+            ("EDITOR", "vi"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        names(env.plugin_child_env()),
+        ["LC_ALL", "ORCA_OP_BIN", "PATH", "https_proxy"]
+    );
+}
+
+#[test]
+fn a_secrets_run_child_gets_only_process_basics() {
+    let env = load(
+        EntryPoint::Tool,
+        &[
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/orca"),
+            ("TERM", "xterm"),
+            ("SHELL", "/bin/zsh"),
+            ("LC_CTYPE", "C"),
+            ("ORCA_TOKEN", "t"),
+            ("ORCA_OP_BIN", "/opt/op"),
+            ("https_proxy", "http://p"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        names(env.secrets_run_child_env()),
+        ["HOME", "LC_CTYPE", "PATH", "SHELL", "TERM"]
+    );
+}
+
+#[test]
+fn home_is_required_by_the_daemon_only() {
+    assert!(load(EntryPoint::Cli, &[]).is_ok());
+    assert!(load(EntryPoint::Daemon, &[("HOME", "/home/orca")]).is_ok());
+    assert!(load(EntryPoint::Daemon, &[]).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn pass_through_variables_accept_any_bytes() {
+    use std::os::unix::ffi::OsStringExt;
+    let raw = OsString::from_vec(vec![0xff, 0xfe]);
+    let env = OrcaEnv::from_vars(
+        EntryPoint::Tool,
+        [
+            ("LANG".into(), raw.clone()),
+            ("TERM".into(), raw.clone()),
+            ("USER".into(), raw.clone()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(env.lang, Some(raw));
+}
+
+#[test]
+fn a_model_url_without_a_scheme_is_malformed() {
+    let report = load(EntryPoint::Tool, &[("LMSTUDIO_URL", "localhost:1234")]).unwrap_err();
+    assert_eq!(
+        report.problems,
+        [Problem::Malformed {
+            name: "LMSTUDIO_URL",
+            expected: "an http:// or https:// URL",
+        }]
+    );
+}
+
+fn orca_names_in(path: &std::path::Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let bytes = text.as_bytes();
+    let word = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+    for (start, _) in text.match_indices("ORCA_") {
+        if start > 0 && bytes.get(start - 1).copied().is_some_and(word) {
+            continue;
+        }
+        let len = bytes
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|b| word(**b))
+            .count();
+        let name = text
+            .get(start..start + len)
+            .unwrap_or_default()
+            .trim_end_matches('_');
+        out.push((name.to_owned(), path.to_path_buf()));
+    }
+}
+
+fn scan(dir: &std::path::Path, out: &mut Vec<(String, PathBuf)>) {
+    const EXTENSIONS: &[&str] = &[
+        "sh", "yml", "yaml", "toml", "plist", "service", "tpl", "env",
+    ];
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if path.is_dir() {
+            if name != "target" && name != "node_modules" && name != ".git" {
+                scan(&path, out);
+            }
+        } else if dir.ends_with(".githooks")
+            || path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| EXTENSIONS.contains(&e))
+        {
+            orca_names_in(&path, out);
+        }
+    }
+}
+
+#[test]
+fn every_orca_name_the_repo_exports_is_declared() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    for top in [
+        ".github",
+        ".githooks",
+        ".cargo",
+        ".config",
+        "scripts",
+        "projects",
+    ] {
+        scan(&root.join(top), &mut found);
+    }
+    assert!(found.len() > 10, "the scan found almost nothing: {found:?}");
+    let undeclared: Vec<_> = found
+        .into_iter()
+        .filter(|(name, _)| {
+            !DECLARED.iter().any(|d| d.name == name) && !KNOWN.contains(&name.as_str())
+        })
+        .collect();
+    assert!(
+        undeclared.is_empty(),
+        "undeclared ORCA_* names: {undeclared:?}"
+    );
+}
+
+#[test]
+fn tmp_dir_is_tmpdir_or_the_platform_default() {
+    let set = load(EntryPoint::Tool, &[("TMPDIR", "/var/tmp/x")]).unwrap();
+    assert_eq!(set.tmp_dir(), PathBuf::from("/var/tmp/x"));
+    assert_eq!(OrcaEnv::default().tmp_dir(), PathBuf::from("/tmp"));
+}

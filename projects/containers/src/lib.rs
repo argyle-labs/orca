@@ -1783,6 +1783,7 @@ pub(crate) mod tests {
             memory_root: std::path::PathBuf::from("/tmp"),
             db_path: std::path::PathBuf::from("/tmp/orca-containers-lib-test.db"),
             ports: Ports::default(),
+            env: contract::config::OrcaEnv::default(),
             dev_mode: DevMode::Off,
         }))
     }

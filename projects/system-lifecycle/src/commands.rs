@@ -216,7 +216,7 @@ pub struct FetchReleaseAssetOutput {
 )]
 async fn system_serve_release(
     args: FetchReleaseAssetArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> Result<FetchReleaseAssetOutput> {
     // Fast path — serve our own on-disk binary. When the requester wants the
     // exact version + target this peer is already running, we don't need a
@@ -246,7 +246,7 @@ async fn system_serve_release(
     // No token needed for the public repo — fetch_release_asset runs
     // unauthenticated when the secret is absent. A token (if present) just
     // raises the rate limit. This peer only needs GitHub egress to serve.
-    let token = resolve_github_token();
+    let token = resolve_github_token(&ctx.config.env);
     let v_tag = match args
         .version
         .as_deref()
@@ -803,7 +803,7 @@ async fn run_system_update(
     let binary_intent =
         !ctx.dry_run() && (!args.self_only || args.execute || args.version.is_some());
     let ch_marker = effective_channel();
-    let token = resolve_github_token();
+    let token = resolve_github_token(&ctx.config.env);
     let dev_gate_skip = ctx.config.dev_mode.is_on() && args.version.is_none();
     let applied = if binary_intent && !dev_gate_skip {
         apply_binary_update(&args, ch_marker, &token, ctx, &mut log).await
@@ -826,7 +826,7 @@ async fn run_system_update(
 
     let pending_restart = system::update::read_pending_restart()
         .map(|(target, age_secs)| PendingRestart { target, age_secs });
-    let (fetch_blocked, fetch_blocked_reason) = fetch_capability();
+    let (fetch_blocked, fetch_blocked_reason) = fetch_capability(&ctx.config.env);
 
     Ok(SystemUpdateOutput {
         current_version: utils::build_info::version().to_owned(),
@@ -1111,7 +1111,7 @@ async fn apply_one_shot_version(
     log: &mut UpdateLog,
 ) -> Option<String> {
     let normalised = normalise_version(ver);
-    match apply_specific_version(&ch_marker, &normalised, token).await {
+    match apply_specific_version(&ch_marker, &normalised, token, &ctx.config.env).await {
         Ok(v) => {
             log.notes.push(format!("applied v{v}"));
             Some(v)
@@ -1134,7 +1134,7 @@ async fn apply_channel_latest(
     log: &mut UpdateLog,
 ) -> Option<String> {
     match check_for_update(ch_marker, token).await {
-        Ok(Some(info)) => match apply_update(&info, token).await {
+        Ok(Some(info)) => match apply_update(&info, token, &ctx.config.env).await {
             Ok(()) => {
                 log.notes.push(format!("applied v{}", info.version));
                 Some(info.version)
@@ -1276,8 +1276,8 @@ fn current_fqdn() -> Option<String> {
 /// A peer-enumeration failure yields `(false, None)`: "unknown" must never be
 /// rendered as "blocked", because a false block would tell an operator to skip a
 /// host that can in fact update itself.
-pub(crate) fn fetch_capability() -> (bool, Option<String>) {
-    if !system::update::source_is_github() || !resolve_github_token().is_empty() {
+pub(crate) fn fetch_capability(env: &contract::config::OrcaEnv) -> (bool, Option<String>) {
+    if !system::update::source_is_github() || !resolve_github_token(env).is_empty() {
         return (false, None);
     }
     let Ok(conn) = db::open_default() else {
@@ -1360,7 +1360,7 @@ async fn delegate_fetch_and_apply(
             errs.push(format!("{}: sha256 verify: {e}", peer.peer_hostname));
             continue;
         }
-        if let Err(e) = apply_binary(&bytes, &out.version) {
+        if let Err(e) = apply_binary(&bytes, &out.version, &ctx.config.env) {
             errs.push(format!("{}: apply_binary: {e}", peer.peer_hostname));
             continue;
         }
@@ -1386,11 +1386,12 @@ async fn apply_specific_version(
     channel: &Channel,
     pinned_v_tag: &str, // "v0.0.6-rc.4"
     token: &str,
+    env: &contract::config::OrcaEnv,
 ) -> Result<String> {
     let info = find_release_by_tag(channel, pinned_v_tag, token)
         .await?
         .with_context(|| format!("no release found for {pinned_v_tag}"))?;
-    apply_update(&info, token).await?;
+    apply_update(&info, token, env).await?;
     Ok(info.version)
 }
 
@@ -1683,9 +1684,8 @@ fn which(cmd: &str) -> bool {
 
 /// Non-blocking startup update check — prints a notice, never downloads or
 /// applies. Updates are only applied on an explicit operator `system update`.
-pub async fn startup_update_check() {
-    // Token optional — public-repo checks run unauthenticated.
-    let token = resolve_github_token();
+pub async fn startup_update_check(env: contract::config::OrcaEnv) {
+    let token = resolve_github_token(&env);
     let channel = read_channel_marker().unwrap_or(Channel::Stable);
     if let Ok(Some(info)) = check_for_update(channel, &token).await {
         crate::console::say!(
@@ -2640,6 +2640,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("serve-test.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
             dev_mode: contract::config::DevMode::Off,
         }))
     }
@@ -3049,7 +3050,7 @@ mod tests {
         // The default flip, asserted behaviourally: with no id and no hook
         // registered, a bare call must fail asking for the mesh wiring. Before
         // #647 it silently meant "just me" and would have succeeded.
-        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         let err = SystemUpdate::run(SystemUpdateArgs::default(), &ctx)
             .await
             .map(|_| ())
@@ -3066,7 +3067,7 @@ mod tests {
         // `{"scope":"host"}` would otherwise be accepted and promoted from
         // "just me" to "every system" — the one migration that must not be
         // silent.
-        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         let args: SystemUpdateArgs = serde_json::from_str(r#"{"scope":"host"}"#).unwrap();
         assert_eq!(args.scope.as_deref(), Some("host"));
         let err = SystemUpdate::run(args, &ctx)

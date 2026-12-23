@@ -39,13 +39,22 @@ pub use utils::home::ENV_ORCA_HOME;
 /// `<state_dir>/orca.db` default. Used for test isolation and unusual layouts.
 pub const ENV_ORCA_DB_PATH: &str = "ORCA_DB_PATH";
 
-pub use utils::home::{HomeEnv, home_state_dir, orca_home};
 #[cfg(test)]
-use utils::home::{is_cargo_test_binary, test_sandbox_home};
+use utils::home::test_sandbox_home;
+pub use utils::home::{HomeEnv, home_state_dir, orca_home};
 
 /// Like [`orca_home`] but errors (with context) when no home can be resolved.
 pub fn state_dir() -> Result<PathBuf> {
     state_dir_for(&HomeEnv::from_process())
+}
+
+#[must_use]
+pub fn home_env(env: &environment::OrcaEnv) -> HomeEnv {
+    HomeEnv::resolve(
+        env.orca_home.clone(),
+        env.home.clone(),
+        env.cargo_manifest_dir.is_some(),
+    )
 }
 
 pub fn state_dir_for(home: &HomeEnv) -> Result<PathBuf> {
@@ -98,6 +107,7 @@ mod tests {
         HomeEnv {
             orca_home: orca_home.map(std::path::Path::to_path_buf),
             home: Some(home.to_path_buf()),
+            cargo_test: true,
         }
     }
 
@@ -125,7 +135,6 @@ mod tests {
         );
 
         let resolved = env.orca_home().unwrap();
-        assert!(is_cargo_test_binary(), "this is a cargo test binary");
         assert_ne!(resolved, home.join(consts::APP_STATE_DIR));
         assert!(
             resolved.starts_with(std::env::temp_dir()),

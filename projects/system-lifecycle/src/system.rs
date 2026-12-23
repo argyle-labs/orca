@@ -918,6 +918,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("system-test.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
             dev_mode: contract::config::DevMode::Off,
         }))
     }

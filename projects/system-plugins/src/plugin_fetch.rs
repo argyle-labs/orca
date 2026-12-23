@@ -341,14 +341,11 @@ pub struct PluginSource<'a> {
     pub repo_url: &'a str,
     pub version: Option<&'a str>,
     pub prereleases: Prereleases,
+    pub env: &'a contract::config::OrcaEnv,
 }
 
 pub async fn resolve_version(source: PluginSource<'_>) -> Result<String> {
-    let token = if update::source_is_github() {
-        update::resolve_github_token()
-    } else {
-        String::new()
-    };
+    let token = active_api_token(source.env);
     let client = utils::http::shared();
     let release = resolve_release(source, client, &token).await?;
     Ok(release.tag_name.trim_start_matches('v').to_owned())
@@ -364,6 +361,7 @@ async fn resolve_release(
         repo_url,
         version,
         prereleases,
+        ..
     } = source;
     let api = repo_api_base(repo_url)
         .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
@@ -460,9 +458,9 @@ pub async fn fetch(source: PluginSource<'_>, unsigned: Unsigned) -> Result<Fetch
     Ok(fetched)
 }
 
-fn active_api_token() -> String {
+fn active_api_token(env: &contract::config::OrcaEnv) -> String {
     if update::source_is_github() {
-        update::resolve_github_token()
+        update::resolve_github_token(env)
     } else {
         String::new()
     }
@@ -473,7 +471,7 @@ pub async fn fetch_for_target(source: PluginSource<'_>, triple: &str) -> Result<
     if triple == "unknown-target" {
         bail!("empty/unknown target triple; cannot resolve a matching plugin asset");
     }
-    let token = active_api_token();
+    let token = active_api_token(source.env);
 
     let client = utils::http::shared();
     let release = resolve_release(source, client, &token).await?;
@@ -612,10 +610,15 @@ struct ContentsFile {
 /// * `repo_url` — the catalog entry's `repoUrl`.
 /// * `path` — file path within the repo root, e.g. `"compose.yml"`.
 /// * `ref_` — explicit git ref/tag/branch, or `None` for the repo's default branch.
-pub async fn fetch_file(repo_url: &str, path: &str, ref_: Option<&str>) -> Result<FetchedFile> {
+pub async fn fetch_file(
+    repo_url: &str,
+    path: &str,
+    ref_: Option<&str>,
+    env: &contract::config::OrcaEnv,
+) -> Result<FetchedFile> {
     let api = repo_api_base(repo_url)
         .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
-    let token = active_api_token();
+    let token = active_api_token(env);
     let client = utils::http::shared();
     fetch_file_from(client, &api, &token, path, ref_).await
 }
@@ -976,6 +979,7 @@ mod tests {
                 repo_url: "https://gitlab.com/argyle-labs/proxmox",
                 version: None,
                 prereleases: Prereleases::Exclude,
+                env: &contract::config::OrcaEnv::default(),
             },
             "x86_64-unknown-linux-gnu",
         )
@@ -1001,6 +1005,7 @@ mod tests {
                 repo_url: "https://github.com/argyle-labs/proxmox",
                 version: None,
                 prereleases: Prereleases::Exclude,
+                env: &contract::config::OrcaEnv::default(),
             },
             "unknown-target",
         )
@@ -1052,6 +1057,7 @@ mod tests {
             "https://gitlab.com/argyle-labs/proxmox",
             "compose.yml",
             None,
+            &contract::config::OrcaEnv::default(),
         )
         .await;
         let Err(err) = res else {
@@ -1081,6 +1087,7 @@ mod tests {
                 repo_url: "https://gitlab.com/argyle-labs/proxmox",
                 version: None,
                 prereleases: Prereleases::Exclude,
+                env: &contract::config::OrcaEnv::default(),
             },
             Unsigned::Refuse,
         )
@@ -1147,6 +1154,7 @@ mod tests {
                 repo_url: "https://example.com/not-github",
                 version: Some("0.1.1"),
                 prereleases: Prereleases::Include,
+                env: &contract::config::OrcaEnv::default(),
             },
             Unsigned::Refuse,
         )
@@ -1476,7 +1484,7 @@ mod tests {
                     .expect("upsert secret metadata");
                     secrets::write_inline_value(&conn, "orca.github_token", "reused-tok")
                         .expect("write inline value");
-                    let token = update::resolve_github_token();
+                    let token = update::resolve_github_token(&contract::config::OrcaEnv::default());
                     assert_eq!(token, "reused-tok");
                     rt().block_on(async {
                         let server = MockServer::start().await;

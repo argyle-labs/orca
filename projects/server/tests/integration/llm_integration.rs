@@ -69,6 +69,7 @@ fn test_config() -> Config {
         memory_root: PathBuf::from("/tmp"),
         db_path: PathBuf::from("/tmp/.orca-test/orca.db"),
         ports: Ports::default(),
+        env: contract::config::OrcaEnv::default(),
         dev_mode: DevMode::Off,
     }
 }

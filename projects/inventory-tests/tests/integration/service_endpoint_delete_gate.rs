@@ -75,8 +75,7 @@ async fn an_origin_that_refuses_the_delete_stops_it_before_anything_is_deleted()
     let exec = Arc::new(OriginsExec {
         calls: Mutex::new(Vec::new()),
     });
-    let mut ctx =
-        contract::ToolCtx::new(Arc::new(contract::config::Config::load().expect("config")));
+    let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
     let svc: Arc<dyn RemoteExec> = Arc::<OriginsExec>::clone(&exec);
     ctx.register_service(svc);
 
@@ -122,7 +121,7 @@ async fn a_wire_preview_flag_is_rejected_rather_than_turning_the_delete_into_a_n
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
-    let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().expect("config")));
+    let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
 
     db::with_db_path(path, async {
         let conn = db::open_default().unwrap();

@@ -210,7 +210,7 @@ fn every_gated_verb_advertises_the_opt_in() {
 /// second failed is precisely how a gate becomes decorative.
 #[tokio::test]
 async fn a_gated_verb_called_with_dry_run_returns_a_plan_and_applies_nothing() {
-    let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
+    let cfg = std::sync::Arc::new(contract::config::Config::sandboxed());
     let ctx = contract::ToolCtx::new(cfg);
 
     // `config.delete` is representative: write-shaped, no bespoke dry-run, and

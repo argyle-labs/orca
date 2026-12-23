@@ -188,9 +188,7 @@ pub fn should_warn_once(key: &str) -> bool {
 /// Logging setup options for binary entry points.
 #[derive(Debug)]
 pub struct LogInit<'a> {
-    /// Env var name that overrides the default filter (e.g. `"ORCA_LOG"`).
-    pub env_var: &'a str,
-    /// Default filter applied when the env var is unset / invalid.
+    pub filter: Option<&'a str>,
     pub default_filter: &'a str,
     /// Optional path for a tee'd append-mode log file. `None` =
     /// stderr-only.
@@ -300,11 +298,20 @@ impl StderrKind {
     }
 }
 
+pub fn check_filter(directives: &str) -> Result<()> {
+    tracing_subscriber::EnvFilter::try_new(directives)
+        .map(drop)
+        .with_context(|| format!("invalid log filter {directives:?}"))
+}
+
 pub fn init(opts: &LogInit<'_>) -> Result<()> {
     use tracing_subscriber::EnvFilter;
 
-    let filter = EnvFilter::try_from_env(opts.env_var)
-        .unwrap_or_else(|_| EnvFilter::new(opts.default_filter));
+    let filter = match opts.filter {
+        Some(directives) => EnvFilter::try_new(directives)
+            .with_context(|| format!("invalid log filter {directives:?}"))?,
+        None => EnvFilter::new(opts.default_filter),
+    };
 
     // Open the tee file ONCE, not per log event. `make_writer` is a
     // `MakeWriter` that tracing invokes on every event; opening the file in
@@ -446,15 +453,6 @@ impl<A: Write, B: Write> Write for Tee<A, B> {
         self.1.flush().ok();
         self.0.flush()
     }
-}
-
-/// Tracing subscriber init helper used by binaries that need finer
-/// control than [`init`] (e.g. custom layer stacks). Returns the
-/// `EnvFilter` so callers can compose their own layer set.
-pub fn env_filter(env_var: &str, default_filter: &str) -> Result<tracing_subscriber::EnvFilter> {
-    tracing_subscriber::EnvFilter::try_from_env(env_var).or_else(|_| {
-        tracing_subscriber::EnvFilter::try_new(default_filter).context("invalid default log filter")
-    })
 }
 
 #[cfg(test)]

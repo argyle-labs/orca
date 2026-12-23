@@ -33,17 +33,40 @@ prints the whole report and exits:
 - **Secrets** are never echoed. A report names the variable and the expected
   format; no value appears in any error, and secret fields print as
   `<redacted>`.
+- **Pass-through variables** (`USER`, `LOGNAME`, `LANG`, `TZ`, `TERM`, the
+  proxy variables, `RUST_LOG`, `RUST_BACKTRACE`, the `DOCKER_*` connection
+  settings, `NUT_UPSD_HOST`) accept any bytes. orca only hands them to
+  children, so a non-UTF-8 value is never an error.
+- **Validated variables** are the ones orca itself acts on: ports, durations,
+  ids, flags, addresses, `LMSTUDIO_URL` and `OLLAMA_URL` (which need an
+  `http://` or `https://` scheme), and `ORCA_LOG` (which must be a valid
+  tracing filter).
+
+`orca` prints the report on stderr and exits with status 78 (`EX_CONFIG`).
+The generated systemd units set `RestartPreventExitStatus=78` and the Unraid
+respawn wrapper stops on 78, so a bad environment stops the daemon instead of
+putting it in a restart loop. launchd has no equivalent; its 30-second
+`ThrottleInterval` bounds the retries. Every generated unit sets `HOME`, the
+daemon's one required variable.
 
 A plugin process loads with `EntryPoint::Tool` and then calls
 `require(EntryPoint::Plugin)` unless it was started only to dump its manifest
 or surface, which needs no socket.
 
+`ORCA_PLUGIN_DUMP_MANIFEST` makes a plugin print its tool manifest as JSON and
+exit without a socket; the release gate fails on an empty manifest, which
+catches a linker dead-strip of the `#[orca_tool]` inventory.
+`ORCA_PLUGIN_DUMP_SURFACE` prints the full declared surface (tools, and
+backends with their capabilities) so a release gate can compare the declared
+capabilities with the target orca release (#605). They stay separate because
+plugin CI parses the manifest dump as a bare tool array.
+
 ## Entry points
 
 | Entry point | Who | Required |
 |---|---|---|
-| `Daemon` | `orca daemon` | `HOME` |
-| `Cli` | every other `orca` subcommand | `HOME` |
+| `Daemon` | `orca daemon`, `orca serve` | `HOME` |
+| `Cli` | every other `orca` subcommand | nothing; a command that needs a state dir fails when it resolves one without `HOME` or `ORCA_HOME` |
 | `Plugin` | a plugin process served by `plugin-toolkit` | `ORCA_PLUGIN_SOCKET` |
 | `Tool` | auxiliary binaries (`orca-wol`, `lint-ratchet`) | nothing |
 
@@ -61,46 +84,48 @@ explicit list built from `OrcaEnv` fields:
   `ORCA_DOCKER_BACKUP_ROOTS`, `ORCA_DOCKER_MANAGED_ROOTS`,
   `ORCA_GITEA_RUNNER_RELEASE_SOURCE`, `ORCA_GITEA_RUNNER_RELEASE_HOSTS`,
   `ORCA_GITEA_RUNNER_PLAINTEXT_ORIGINS`, `ORCA_UNRAID_ICON_HOSTS`,
-  `DOCKER_CONFIG`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY`,
+  `ORCA_OP_WRITE_VAULTS`, `DOCKER_CONFIG`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY`,
   `DOCKER_CERT_PATH`, `NUT_UPSD_HOST`), plus `ORCA_PLUGIN_SOCKET` and
   `ORCA_BIN`, which the supervisor sets itself. Tokens, API keys and OAuth
   secrets are never passed.
 - **`orca secrets run -- <command>`**: `PATH`, `HOME`, `USER`, `LOGNAME`,
   `TMPDIR`, `LANG`, `TZ`, `TERM`, `SHELL`, every `LC_*`, plus the variables
   resolved from the `--env-file`. Nothing else from orca's environment
-  reaches the command.
+  reaches the command. `${NAME}` in the env file expands only names from
+  that same list.
 
 ## Declared variables
+
 | Variable | Field | Type | Expected | Default | Required by | Secret |
 |---|---|---|---|---|---|---|
-| `HOME` | `home` | `Option<PathBuf>` | a filesystem path | unset | Daemon, Cli |  |
+| `HOME` | `home` | `Option<PathBuf>` | a filesystem path | unset | Daemon |  |
 | `PATH` | `path` | `Option<OsString>` | any value | unset | - |  |
-| `USER` | `user` | `Option<String>` | UTF-8 text | unset | - |  |
-| `LOGNAME` | `logname` | `Option<String>` | UTF-8 text | unset | - |  |
+| `USER` | `user` | `Option<OsString>` | any value | unset | - |  |
+| `LOGNAME` | `logname` | `Option<OsString>` | any value | unset | - |  |
 | `TMPDIR` | `tmpdir` | `Option<PathBuf>` | a filesystem path | unset | - |  |
-| `LANG` | `lang` | `Option<String>` | UTF-8 text | unset | - |  |
-| `TZ` | `tz` | `Option<String>` | UTF-8 text | unset | - |  |
-| `TERM` | `term` | `Option<String>` | UTF-8 text | unset | - |  |
+| `LANG` | `lang` | `Option<OsString>` | any value | unset | - |  |
+| `TZ` | `tz` | `Option<OsString>` | any value | unset | - |  |
+| `TERM` | `term` | `Option<OsString>` | any value | unset | - |  |
 | `SHELL` | `shell` | `Option<PathBuf>` | a filesystem path | unset | - |  |
-| `SUDO_UID` | `sudo_uid` | `Option<u32>` | a non-negative integer id | unset | - |  |
-| `HTTPS_PROXY` | `https_proxy` | `Option<String>` | UTF-8 text | unset | - |  |
-| `HTTP_PROXY` | `http_proxy` | `Option<String>` | UTF-8 text | unset | - |  |
-| `NO_PROXY` | `no_proxy` | `Option<String>` | UTF-8 text | unset | - |  |
-| `ALL_PROXY` | `all_proxy` | `Option<String>` | UTF-8 text | unset | - |  |
-| `https_proxy` | `https_proxy_lower` | `Option<String>` | UTF-8 text | unset | - |  |
-| `http_proxy` | `http_proxy_lower` | `Option<String>` | UTF-8 text | unset | - |  |
-| `no_proxy` | `no_proxy_lower` | `Option<String>` | UTF-8 text | unset | - |  |
-| `all_proxy` | `all_proxy_lower` | `Option<String>` | UTF-8 text | unset | - |  |
+| `SUDO_UID` | `sudo_uid` | `Option<u32>` | a non-negative integer | unset | - |  |
+| `HTTPS_PROXY` | `https_proxy` | `Option<OsString>` | any value | unset | - |  |
+| `HTTP_PROXY` | `http_proxy` | `Option<OsString>` | any value | unset | - |  |
+| `NO_PROXY` | `no_proxy` | `Option<OsString>` | any value | unset | - |  |
+| `ALL_PROXY` | `all_proxy` | `Option<OsString>` | any value | unset | - |  |
+| `https_proxy` | `https_proxy_lower` | `Option<OsString>` | any value | unset | - |  |
+| `http_proxy` | `http_proxy_lower` | `Option<OsString>` | any value | unset | - |  |
+| `no_proxy` | `no_proxy_lower` | `Option<OsString>` | any value | unset | - |  |
+| `all_proxy` | `all_proxy_lower` | `Option<OsString>` | any value | unset | - |  |
 | `SSL_CERT_FILE` | `ssl_cert_file` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `SSL_CERT_DIR` | `ssl_cert_dir` | `Option<PathBuf>` | a filesystem path | unset | - |  |
-| `RUST_LOG` | `rust_log` | `Option<String>` | UTF-8 text | unset | - |  |
-| `RUST_BACKTRACE` | `rust_backtrace` | `Option<String>` | UTF-8 text | unset | - |  |
+| `RUST_LOG` | `rust_log` | `Option<OsString>` | any value | unset | - |  |
+| `RUST_BACKTRACE` | `rust_backtrace` | `Option<OsString>` | any value | unset | - |  |
 | `DOCKER_CONFIG` | `docker_config` | `Option<PathBuf>` | a filesystem path | unset | - |  |
-| `DOCKER_HOST` | `docker_host` | `Option<String>` | UTF-8 text | unset | - |  |
-| `DOCKER_CONTEXT` | `docker_context` | `Option<String>` | UTF-8 text | unset | - |  |
-| `DOCKER_TLS_VERIFY` | `docker_tls_verify` | `Option<String>` | UTF-8 text | unset | - |  |
+| `DOCKER_HOST` | `docker_host` | `Option<OsString>` | any value | unset | - |  |
+| `DOCKER_CONTEXT` | `docker_context` | `Option<OsString>` | any value | unset | - |  |
+| `DOCKER_TLS_VERIFY` | `docker_tls_verify` | `Option<OsString>` | any value | unset | - |  |
 | `DOCKER_CERT_PATH` | `docker_cert_path` | `Option<PathBuf>` | a filesystem path | unset | - |  |
-| `NUT_UPSD_HOST` | `nut_upsd_host` | `Option<String>` | UTF-8 text | unset | - |  |
+| `NUT_UPSD_HOST` | `nut_upsd_host` | `Option<OsString>` | any value | unset | - |  |
 | `GITHUB_TOKEN` | `github_token` | `Option<Secret>` | a UTF-8 secret | unset | - | yes |
 | `ANTHROPIC_API_KEY` | `anthropic_api_key` | `Option<Secret>` | a UTF-8 secret | unset | - | yes |
 | `GITHUB_OAUTH_CLIENT_ID` | `github_oauth_client_id` | `Option<String>` | UTF-8 text | unset | - |  |
@@ -139,8 +164,8 @@ explicit list built from `OrcaEnv` fields:
 | `ORCA_LOG` | `log` | `Option<String>` | UTF-8 text | unset | - |  |
 | `ORCA_PROFILE` | `profile` | `Option<String>` | UTF-8 text | unset | - |  |
 | `ORCA_DEV` | `dev` | `bool` | a boolean (1/0, true/false, yes/no) | false | - |  |
-| `ORCA_DEV_PARENT_PID` | `dev_parent_pid` | `Option<u32>` | a non-negative integer id | unset | - |  |
-| `ORCA_DEV_OVERLAY` | `dev_overlay` | `bool` | any value (presence is the signal) | false | - |  |
+| `ORCA_DEV_PARENT_PID` | `dev_parent_pid` | `Option<u32>` | a non-negative integer | unset | - |  |
+| `ORCA_DEV_OVERLAY` | `dev_overlay` | `bool` | a boolean (1/0, true/false, yes/no) | false | - |  |
 | `ORCA_TEST_FAST_KDF` | `test_fast_kdf` | `bool` | any value (presence is the signal) | false | - |  |
 | `ORCA_PRIVILEGED_REFUSE` | `privileged_refuse` | `bool` | any value (presence is the signal) | false | - |  |
 | `ORCA_HOOK_TEST_CHILD` | `hook_test_child` | `Option<String>` | UTF-8 text | unset | - |  |
@@ -160,7 +185,7 @@ explicit list built from `OrcaEnv` fields:
 | `ORCA_UNIT_RESOLVE_TIMEOUT_SECS` | `unit_resolve_timeout` | `Duration` | a positive whole number of seconds | 15s | - |  |
 | `ORCA_PLUGIN_INVOKE_THREADS` | `plugin_invoke_threads` | `NonZeroUsize` | a positive whole number | 32 | - |  |
 | `ORCA_BIN` | `bin` | `Option<PathBuf>` | a filesystem path | unset | - |  |
-| `ORCA_CALLER_UID` | `caller_uid` | `Option<u32>` | a non-negative integer id | unset | - |  |
+| `ORCA_CALLER_UID` | `caller_uid` | `Option<u32>` | a non-negative integer | unset | - |  |
 | `ORCA_OP_BIN` | `op_bin` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `ORCA_RCLONE_BIN` | `rclone_bin` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `ORCA_PBS_STORAGE` | `pbs_storage` | `Option<String>` | UTF-8 text | unset | - |  |
@@ -173,7 +198,8 @@ explicit list built from `OrcaEnv` fields:
 | `ORCA_GITEA_RUNNER_RELEASE_HOSTS` | `gitea_runner_release_hosts` | `Option<String>` | UTF-8 text | unset | - |  |
 | `ORCA_GITEA_RUNNER_PLAINTEXT_ORIGINS` | `gitea_runner_plaintext_origins` | `Option<String>` | UTF-8 text | unset | - |  |
 | `ORCA_UNRAID_ICON_HOSTS` | `unraid_icon_hosts` | `Option<String>` | UTF-8 text | unset | - |  |
+| `ORCA_OP_WRITE_VAULTS` | `op_write_vaults` | `Option<String>` | UTF-8 text | unset | - |  |
 | `ORCA_SIG_ASSET` | `sig_asset` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `ORCA_SIG_PLUGIN` | `sig_plugin` | `Option<String>` | UTF-8 text | unset | - |  |
 
-**Known, not read by the binary** (accepted so scripts and CI that export them can still run `orca`): `ORCA_ADMIN_PUBKEY`, `ORCA_API`, `ORCA_CODESIGN_IDENTIFIER`, `ORCA_CODESIGN_KEYCHAIN`, `ORCA_CODESIGN_KEYCHAIN_PASSWORD`, `ORCA_CODESIGN_P12_PASSWORD`, `ORCA_DEV_SETUP`, `ORCA_DEV_SETUP_ONLY`, `ORCA_FETCH_TOKEN`, `ORCA_FORBIDDEN_IP_PATTERNS`, `ORCA_FROM_FILE`, `ORCA_HOME_DIR`, `ORCA_HOME_TARGET`, `ORCA_INSTALL_DIR`, `ORCA_OAUTH_CLIENT_SECRET`, `ORCA_PRERELEASE`, `ORCA_PREPUSH_SKIP_FRESH`, `ORCA_RELEASE_LIB_SOURCED`, `ORCA_RELEASE_TOKEN`, `ORCA_RELEASE_VERSION`, `ORCA_SERVICE_BIN`, `ORCA_SKIP_SHA`, `ORCA_TAG`, `ORCA_TARGET`, `ORCA_TEST_ENV`, `ORCA_TEST_SECRET`, `ORCA_USER`, `ORCA_VERSION`
+**Known, not read by the binary** (accepted so scripts, CI, other argyle-labs repos and dotfiles that export them can still run `orca`): `ORCA_ADMIN_PUBKEY`, `ORCA_API`, `ORCA_API_URL`, `ORCA_BUILD_NUMBER`, `ORCA_BUILD_TARGET`, `ORCA_CODESIGN_IDENTIFIER`, `ORCA_CODESIGN_KEYCHAIN`, `ORCA_CODESIGN_KEYCHAIN_PASSWORD`, `ORCA_CODESIGN_P12_PASSWORD`, `ORCA_COMMANDS_DIR`, `ORCA_DEV_SETUP`, `ORCA_DEV_SETUP_ONLY`, `ORCA_DIR`, `ORCA_FETCH_TOKEN`, `ORCA_FORBIDDEN_IP_PATTERNS`, `ORCA_FROM_FILE`, `ORCA_GOLDEN_GITEA_SPECS`, `ORCA_GOLDEN_PROXMOX_SPECS`, `ORCA_GOLDEN_UNRAID`, `ORCA_HOME_DIR`, `ORCA_HOME_TARGET`, `ORCA_HOST`, `ORCA_INSTALL_DIR`, `ORCA_LIVE_DOCKER_SOCKET`, `ORCA_OAUTH_CLIENT_SECRET`, `ORCA_OP_BYPASS`, `ORCA_PLUGIN_DIR`, `ORCA_PREPUSH_SKIP_CLIPPY`, `ORCA_PREPUSH_SKIP_FRESH`, `ORCA_PREPUSH_SKIP_TEST`, `ORCA_PRERELEASE`, `ORCA_RELEASES_API`, `ORCA_RELEASE_LIB_SOURCED`, `ORCA_RELEASE_TOKEN`, `ORCA_RELEASE_VERSION`, `ORCA_ROOT`, `ORCA_SERVICE_BIN`, `ORCA_SKIP_SHA`, `ORCA_SMB_LIVE_HOST`, `ORCA_SMB_LIVE_PASS`, `ORCA_SMB_LIVE_PATH`, `ORCA_SMB_LIVE_SHARE`, `ORCA_SMB_LIVE_USER`, `ORCA_SOURCE`, `ORCA_SPEC_FILE`, `ORCA_SSH_BYPASS`, `ORCA_TAG`, `ORCA_TARGET`, `ORCA_TEST_ENV`, `ORCA_TEST_SCENARIO`, `ORCA_TEST_SECRET`, `ORCA_URL`, `ORCA_USER`, `ORCA_VERSION`

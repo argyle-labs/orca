@@ -5,7 +5,7 @@ use std::io::Write as _;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-use contract::config::{Config, DevMode};
+use contract::config::{Config, DevMode, EntryPoint, OrcaEnv};
 use dev::dev_serve as dev_serve_cmd;
 use dev::mode as dev_mode;
 use orca::mcp;
@@ -368,6 +368,33 @@ impl std::fmt::Display for ExitWith {
 
 impl std::error::Error for ExitWith {}
 
+const ENV_CONFIG_EXIT: i32 = 78;
+
+fn entry_point(argv: &[String]) -> EntryPoint {
+    match argv.get(1).map(String::as_str) {
+        Some("daemon" | "serve") => EntryPoint::Daemon,
+        _ => EntryPoint::Cli,
+    }
+}
+
+fn load_env() -> Result<OrcaEnv> {
+    let argv: Vec<String> = std::env::args().collect();
+    let env = match OrcaEnv::load(entry_point(&argv)) {
+        Ok(env) => env,
+        Err(report) => {
+            say_err(format_args!("orca: {report}"))?;
+            return Err(ExitWith(ENV_CONFIG_EXIT).into());
+        }
+    };
+    if let Some(filter) = env.log.as_deref()
+        && let Err(e) = plugin_toolkit::logging::check_filter(filter)
+    {
+        say_err(format_args!("orca: ORCA_LOG: {e:#}"))?;
+        return Err(ExitWith(ENV_CONFIG_EXIT).into());
+    }
+    Ok(env)
+}
+
 fn exit_for_requested_restart() -> Result<()> {
     if serve::restart_requested() {
         return Err(ExitWith(serve::RESTART_EXIT_CODE).into());
@@ -473,17 +500,17 @@ async fn names_registered_op(rest_args: &[String]) -> bool {
             .await
 }
 
-async fn route_registered_op() -> Option<Result<()>> {
+async fn route_registered_op(env: &OrcaEnv, dev_mode: DevMode) -> Option<Result<()>> {
     let argv: Vec<String> = std::env::args().collect();
     let rest_args = argv.get(1..).filter(|rest| !rest.is_empty())?;
     if !names_registered_op(rest_args).await {
         return None;
     }
-    Some(run_registered_op(rest_args.to_vec()).await)
+    Some(run_registered_op(rest_args.to_vec(), env.clone(), dev_mode).await)
 }
 
-async fn run_registered_op(rest: Vec<String>) -> Result<()> {
-    let config = db::startup::load_config()?;
+async fn run_registered_op(rest: Vec<String>, env: OrcaEnv, dev_mode: DevMode) -> Result<()> {
+    let config = db::startup::load_config(env)?.with_dev_mode(dev_mode);
     system::host_identity::init(&config.app_dir)?;
     stamp_system_id_and_reconcile_config(&config);
     dispatch_op(rest, std::sync::Arc::new(config)).await
@@ -497,18 +524,18 @@ fn serves_dev(argv: &[String]) -> bool {
 async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
+    let env = load_env()?;
     let argv: Vec<String> = std::env::args().collect();
-    let dev_mode = if serves_dev(&argv) {
+    let dev_mode = if serves_dev(&argv) || env.dev {
         DevMode::On
     } else {
-        DevMode::from_orca_dev(utils::env::var_os("ORCA_DEV").as_deref())
+        DevMode::Off
     };
-    db::startup::install_dev_mode(dev_mode);
     dispatch::install_dev_mode(dev_mode);
     utils::privileged::ensure_shippable()?;
     let tee = log_tee_path();
     plugin_toolkit::logging::init(&plugin_toolkit::logging::LogInit {
-        env_var: "ORCA_LOG",
+        filter: env.log.as_deref(),
         default_filter: "warn,orca=info,tower_http=warn,axum=warn,mdns_sd=warn,mdns=warn",
         tee_path: tee.as_deref(),
         tee_max_bytes: None,
@@ -519,7 +546,7 @@ async fn run() -> Result<()> {
     dispatch::init()?;
     system::init()?;
 
-    if let Some(result) = route_registered_op().await {
+    if let Some(result) = route_registered_op(&env, dev_mode).await {
         return result;
     }
 
@@ -532,7 +559,8 @@ async fn run() -> Result<()> {
         return hook_cmd::cmd_hook(action);
     }
 
-    let config = db::startup::shared_config()?;
+    let config =
+        db::startup::install_shared_config(db::startup::load_config(env)?.with_dev_mode(dev_mode));
     // Capture hostname + load/generate machine_id once at startup so all
     // downstream code (mDNS, mesh scheduler, cert rotation) sees a stable
     // identity regardless of OS hostname churn.
@@ -549,7 +577,10 @@ async fn run() -> Result<()> {
     }
 
     match cli.command {
-        Some(Command::Logs { path, tail_bytes }) => system_ops::logs_tui::run(path, tail_bytes),
+        Some(Command::Logs { path, tail_bytes }) => system_ops::logs_tui::run(
+            path.unwrap_or_else(|| config.app_dir.join("logs").join("daemon.jsonl")),
+            tail_bytes,
+        ),
         Some(Command::McpServe) => {
             serve::install_panic_hook();
             mcp::serve(&config).await
@@ -557,22 +588,22 @@ async fn run() -> Result<()> {
         // Unset `--port` resolves per-instance (env > persisted DB port > const).
         Some(Command::Serve { dev, port }) => {
             let port = port.unwrap_or_else(db::ports::http_port);
-            serve::run(dev, port, config.db_path.clone()).await?;
+            serve::run(dev, port, std::sync::Arc::clone(&config)).await?;
             exit_for_requested_restart()
         }
         Some(Command::Daemon { port }) => {
             let port = port.unwrap_or_else(db::ports::http_port);
-            serve::run_daemon(port, config.db_path.clone()).await?;
+            serve::run_daemon(port, std::sync::Arc::clone(&config)).await?;
             exit_for_requested_restart()
         }
         Some(Command::Dev { action, port }) => cmd_dev_action(action, port, &config).await,
         Some(Command::Hook { action }) => hook_cmd::cmd_hook(action),
-        Some(Command::Admin { action }) => cmd_admin(action).await,
+        Some(Command::Admin { action }) => cmd_admin(action, &config).await,
         Some(Command::Op(argv)) => dispatch_op(argv, config).await,
         Some(Command::DevServe { binary, port }) => {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
-        Some(Command::Mesh { action }) => cmd_mesh(action).await,
+        Some(Command::Mesh { action }) => cmd_mesh(action, &config.env).await,
         Some(Command::Openapi {
             action: OpenapiAction::Emit { plugin_manifests },
         }) => cmd_openapi_emit(&plugin_manifests),
@@ -580,18 +611,18 @@ async fn run() -> Result<()> {
     }
 }
 
-async fn cmd_mesh(action: MeshAction) -> Result<()> {
+async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
     match action {
         MeshAction::Init => cmd_mesh_init(),
         MeshAction::Discover => mesh::cli::cmd_mesh_discover(),
         MeshAction::Pending => mesh::cli::cmd_mesh_pending(),
         MeshAction::Accept { code } => mesh::cli::cmd_mesh_accept(&code).await,
         MeshAction::Connect { addr, token } => {
-            let token = mesh::cli::resolve_join_token(token.as_deref())?;
+            let token = mesh::cli::resolve_join_token(token.as_deref(), env)?;
             mesh::cli::cmd_mesh_connect(&addr, &token).await
         }
         MeshAction::Join { addr, token } => {
-            let token = mesh::cli::resolve_join_token(token.as_deref())?;
+            let token = mesh::cli::resolve_join_token(token.as_deref(), env)?;
             mesh::cli::cmd_mesh_join(&addr, &token).await
         }
         MeshAction::Token => {
@@ -769,11 +800,11 @@ async fn cmd_dev_action(
             let port = port.unwrap_or_else(db::ports::http_port);
             cmd_dev(port, config).await
         }
-        Some(DevAction::Enable { path }) => cmd_dev_enable(path.as_deref()),
-        Some(DevAction::Disable { purge }) => cmd_dev_disable(purge),
-        Some(DevAction::Status) => cmd_dev_status(),
-        Some(DevAction::Exec { cmd }) => cmd_dev_exec(&cmd),
-        Some(DevAction::Sync) => cmd_dev_sync(),
+        Some(DevAction::Enable { path }) => cmd_dev_enable(&config.env, path.as_deref()),
+        Some(DevAction::Disable { purge }) => cmd_dev_disable(&config.env, purge),
+        Some(DevAction::Status) => cmd_dev_status(&config.env),
+        Some(DevAction::Exec { cmd }) => cmd_dev_exec(&config.env, &cmd),
+        Some(DevAction::Sync) => cmd_dev_sync(&config.env),
         Some(DevAction::SubscribeTui { url, token }) => {
             let url = url.unwrap_or_else(|| {
                 format!(
@@ -786,8 +817,8 @@ async fn cmd_dev_action(
     }
 }
 
-fn cmd_dev_enable(path: Option<&std::path::Path>) -> Result<()> {
-    let r = dev_mode::cmd_dev_overlay_enable(path)?;
+fn cmd_dev_enable(env: &OrcaEnv, path: Option<&std::path::Path>) -> Result<()> {
+    let r = dev_mode::cmd_dev_overlay_enable(env, path)?;
     let supervisor = if r.used_cargo_watch {
         "cargo watch (hot reload)"
     } else {
@@ -810,8 +841,8 @@ fn cmd_dev_enable(path: Option<&std::path::Path>) -> Result<()> {
     ))
 }
 
-fn cmd_dev_disable(purge: bool) -> Result<()> {
-    let r = dev_mode::cmd_dev_overlay_disable(purge)?;
+fn cmd_dev_disable(env: &OrcaEnv, purge: bool) -> Result<()> {
+    let r = dev_mode::cmd_dev_overlay_disable(env, purge)?;
     let Some(home) = r.dev_home else {
         return say("[orca] no dev overlay running");
     };
@@ -828,8 +859,8 @@ fn cmd_dev_disable(purge: bool) -> Result<()> {
     }
 }
 
-fn cmd_dev_status() -> Result<()> {
-    let s = dev_mode::cmd_dev_overlay_status()?;
+fn cmd_dev_status(env: &OrcaEnv) -> Result<()> {
+    let s = dev_mode::cmd_dev_overlay_status(env)?;
     if !s.running && s.pid.is_none() {
         return say("[orca] dev overlay: not running");
     }
@@ -861,22 +892,22 @@ fn cmd_dev_status() -> Result<()> {
     Ok(())
 }
 
-fn cmd_dev_exec(cmd: &[String]) -> Result<()> {
+fn cmd_dev_exec(env: &OrcaEnv, cmd: &[String]) -> Result<()> {
     let Some((program, args)) = cmd.split_first() else {
         anyhow::bail!("usage: orca dev exec -- <cmd> [args...]");
     };
-    let env = dev_mode::dev_overlay_exec_env()?;
+    let vars = dev_mode::dev_overlay_exec_env(env)?;
     let mut c = utils::command::new(program);
     c.args(args);
-    for (k, v) in env {
+    for (k, v) in vars {
         c.env(k, v);
     }
     let status = c.status().context("spawn dev exec command")?;
     Err(ExitWith(status.code().unwrap_or(1)).into())
 }
 
-fn cmd_dev_sync() -> Result<()> {
-    let r = dev_mode::cmd_dev_sync()?;
+fn cmd_dev_sync(env: &OrcaEnv) -> Result<()> {
+    let r = dev_mode::cmd_dev_sync(env)?;
     if r.already_up_to_date {
         say("[orca] dev repo already up to date")
     } else {
@@ -931,7 +962,7 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
     }
 
     // Run dev server (Ctrl-C will exit)
-    let result = serve::run(true, port, config.db_path.clone()).await;
+    let result = serve::run(true, port, std::sync::Arc::new(config.clone())).await;
 
     // Reclaim: read current state (daemon may have been restarted by launchd with a new PID)
     if daemon_pid.is_some() {
@@ -1097,16 +1128,17 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
 
 const ROOT_DEADLINE_EXIT: i32 = 124;
 
-async fn cmd_admin(action: AdminAction) -> Result<()> {
+async fn cmd_admin(action: AdminAction, config: &Config) -> Result<()> {
     let Some((operation, limit)) = root_deadline(&action) else {
-        return run_admin_action(action).await;
+        return run_admin_action(action, config).await;
     };
+    let config = config.clone();
     run_with_root_deadline(operation, limit, move || {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .map_err(anyhow::Error::from)
-            .and_then(|rt| rt.block_on(run_admin_action(action)))
+            .and_then(|rt| rt.block_on(run_admin_action(action, &config)))
     })
     .await
 }
@@ -1132,7 +1164,7 @@ async fn run_with_root_deadline(
     }
 }
 
-async fn run_admin_action(action: AdminAction) -> Result<()> {
+async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
     // Every op the daemon reaches through `utils::privileged::run` (never the
     // CLI-only admin commands below), so `run_child` on the other end of the
     // `sudo` pipe can tell a genuine finish from a kill mid-flight (N1).
@@ -1156,11 +1188,13 @@ async fn run_admin_action(action: AdminAction) -> Result<()> {
         AdminAction::LxcExec => cmd_admin_lxc_exec().await,
         AdminAction::LxcPush => cmd_admin_lxc_push().await,
         AdminAction::LxcDevPassthrough => cmd_admin_lxc_dev_passthrough().await,
-        AdminAction::CronApply => cmd_admin_cron_apply().await,
+        AdminAction::CronApply => cmd_admin_cron_apply(config.env.sudo_uid).await,
         AdminAction::UnitMigrate => system_lifecycle::daemon::admin_unit_migrate(),
-        AdminAction::PluginApply => cmd_admin_plugin_apply().await,
-        AdminAction::PluginTrust { name, unsigned } => cmd_admin_plugin_trust(&name, unsigned),
-        AdminAction::PluginTrustSigned => cmd_admin_plugin_trust_signed(),
+        AdminAction::PluginApply => cmd_admin_plugin_apply(config).await,
+        AdminAction::PluginTrust { name, unsigned } => {
+            cmd_admin_plugin_trust(&name, unsigned, config)
+        }
+        AdminAction::PluginTrustSigned => cmd_admin_plugin_trust_signed(config),
         AdminAction::ListUsers => cmd_admin_list_users(),
         AdminAction::PruneUser { id, force } => cmd_admin_prune_user(&id, force),
         AdminAction::SetRole { id, role } => cmd_admin_set_role(&id, &role),
@@ -1342,10 +1376,10 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
 /// `sudo -n orca admin cron-apply`; target authorization (allow-list, never
 /// uid 0) happens in the executor. Every invocation is audited (caller uid, op,
 /// target user, outcome); crontab text never is.
-async fn cmd_admin_cron_apply() -> Result<()> {
+async fn cmd_admin_cron_apply(sudo_uid: Option<u32>) -> Result<()> {
     use std::io::Read;
     use system_lifecycle::cron::{CRON_OP_MAX_BYTES, CronOp, CronOpResult};
-    let caller_uid = utils::env::var("SUDO_UID").unwrap_or_else(|| "direct".into());
+    let caller_uid = sudo_uid.map_or_else(|| "direct".to_owned(), |uid| uid.to_string());
     let mut buf = String::new();
     std::io::stdin()
         .take(u64::try_from(CRON_OP_MAX_BYTES)?)
@@ -1396,24 +1430,27 @@ async fn cmd_admin_cron_apply() -> Result<()> {
 /// `{ok:false, error}` line and exits 1, the same shape a plugin's own refusal
 /// takes. Every invocation is audited (plugin, op, caller uid, outcome); the
 /// payload never is.
-async fn cmd_admin_plugin_apply() -> Result<()> {
+async fn cmd_admin_plugin_apply(config: &Config) -> Result<()> {
     use std::io::Read;
     use system_plugins::plugin_apply::{self, SeamReply};
-    let caller_uid = utils::env::var("SUDO_UID").unwrap_or_else(|| "direct".into());
+    let caller_uid = config
+        .env
+        .sudo_uid
+        .map_or_else(|| "direct".to_owned(), |uid| uid.to_string());
     let mut buf = String::new();
     let run = async {
         std::io::stdin()
             .read_to_string(&mut buf)
             .context("read plugin-apply request from stdin")?;
         let req = plugin_apply::parse_request(&buf)?;
-        let home = plugin_apply::invoking_orca_home()
+        let home = plugin_apply::invoking_orca_home(config.env.sudo_uid, &config.app_dir)
             .context("cannot resolve the invoking user's orca home")?;
         let store = plugin_apply::TrustStore::system();
         let out = plugin_apply::apply(
             &home,
             &store,
             &req,
-            plugin_apply::invoking_uid()?,
+            plugin_apply::invoking_uid(config.env.sudo_uid),
             plugin_apply::PLUGIN_APPLY_TIMEOUT,
         )
         .await;
@@ -1450,7 +1487,7 @@ async fn cmd_admin_plugin_apply() -> Result<()> {
     }
 }
 
-fn cmd_admin_plugin_trust_signed() -> Result<()> {
+fn cmd_admin_plugin_trust_signed(config: &Config) -> Result<()> {
     use std::io::Read;
     let mut name = String::new();
     std::io::stdin()
@@ -1459,16 +1496,16 @@ fn cmd_admin_plugin_trust_signed() -> Result<()> {
         .context("read plugin name from stdin")?;
     let name = name.trim();
     system_plugins::plugin_apply::validate_plugin_name(name)?;
-    cmd_admin_plugin_trust(name, false)
+    cmd_admin_plugin_trust(name, false, config)
 }
 
-fn cmd_admin_plugin_trust(name: &str, unsigned: bool) -> Result<()> {
+fn cmd_admin_plugin_trust(name: &str, unsigned: bool, config: &Config) -> Result<()> {
     use system_plugins::plugin_apply::{self, Signing};
     anyhow::ensure!(
         plugin_apply::is_root(),
         "plugin-trust must run as root (sudo orca admin plugin-trust {name})"
     );
-    let home = plugin_apply::invoking_orca_home()
+    let home = plugin_apply::invoking_orca_home(config.env.sudo_uid, &config.app_dir)
         .context("cannot resolve the invoking user's orca home")?;
     let signing = if unsigned {
         tracing::warn!(plugin = %name, "plugin-trust --unsigned: recording without a signature check");
@@ -1480,10 +1517,13 @@ fn cmd_admin_plugin_trust(name: &str, unsigned: bool) -> Result<()> {
         &home,
         &plugin_apply::TrustStore::system(),
         name,
-        plugin_apply::invoking_uid()?,
+        plugin_apply::invoking_uid(config.env.sudo_uid),
         signing,
     )?;
-    let caller_uid = utils::env::var("SUDO_UID").unwrap_or_else(|| "direct".into());
+    let caller_uid = config
+        .env
+        .sudo_uid
+        .map_or_else(|| "direct".to_owned(), |uid| uid.to_string());
     let version = trusted.version.as_deref().unwrap_or("unsigned");
     tracing::info!(plugin = %name, sha256 = %trusted.sha256, version = %version, caller_uid = %caller_uid, "plugin-trust recorded");
     say(format_args!(
@@ -1723,6 +1763,7 @@ mod tests {
             memory_root,
             db_path,
             ports: Ports::default(),
+            env: OrcaEnv::default(),
             dev_mode: DevMode::Off,
         }
     }
@@ -1875,5 +1916,21 @@ mod tests {
         let path = daemon_log_path_under(dir.path()).expect("resolves under ORCA_HOME");
         assert!(path.ends_with("logs/daemon.jsonl"), "got {path}");
         assert!(dir.path().join("logs").is_dir());
+    }
+
+    #[test]
+    fn the_daemon_commands_load_as_the_daemon_entry_point() {
+        let argv = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        for daemon in ["daemon", "serve"] {
+            assert_eq!(
+                entry_point(&argv(&["orca", daemon, "--port", "1"])),
+                EntryPoint::Daemon
+            );
+        }
+        assert_eq!(
+            entry_point(&argv(&["orca", "mesh", "list"])),
+            EntryPoint::Cli
+        );
+        assert_eq!(entry_point(&argv(&["orca"])), EntryPoint::Cli);
     }
 }

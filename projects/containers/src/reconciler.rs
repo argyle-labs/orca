@@ -4216,6 +4216,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-containers-reconciler-test.db"),
             ports: Ports::default(),
+            env: contract::config::OrcaEnv::default(),
             dev_mode: DevMode::Off,
         }))
     }
