@@ -103,17 +103,12 @@ jobs:
 
   build:
     if: ${{ needs.gate.outputs.hit != 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
-    needs:
-      - gate
-      - lint-fmt
-      - lint-comments
-      - lint-architecture
-      - lint-duplication
-      - lint-no-compile
-      - lint-shell
-      - lint-yaml
-      - lint-deny
+    needs: gate
     runs-on: ci-large
+    outputs:
+      hashes: ${{ steps.build.outputs.hashes }}
+      tested: ${{ steps.build.outputs.tested }}
+      test-job: ${{ steps.build.outputs.test-job }}
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
       credentials:
@@ -140,7 +135,7 @@ jobs:
           jobs=$((mem / (2 * 1024 * 1024 * 1024)))
           [ "$jobs" -ge 1 ] || jobs=1
           [ "$jobs" -le "$cores" ] || jobs=$cores
-          [ "$jobs" -le 4 ] || jobs=4
+          [ "$jobs" -le 6 ] || jobs=6
           echo "cores=$cores memory=$mem build-jobs=$jobs"
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
       - name: Build
@@ -155,6 +150,7 @@ jobs:
           drop-cargo-config: 'false'
           version-env: ORCA_RELEASE_VERSION
           doctests: 'true'
+          run-tests: 'true'
           coverage: 'false'
           size-check: 'false'
           build-jobs: ${{ steps.jobs.outputs.jobs }}
@@ -306,26 +302,6 @@ jobs:
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
-  test:
-    needs: [gate, build]
-    if: ${{ needs.gate.outputs.hit != 'true' }}
-    runs-on: ci-large
-    container:
-      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
-      credentials:
-        username: ${{ secrets.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_REGISTRY_TOKEN }}
-    steps:
-      - name: Test
-        uses: argyle-labs/.github/.github/actions/job-rust-test@main
-        with:
-          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
-          force: ${{ needs.gate.outputs.force }}
-          drop-cargo-config: 'false'
-          sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
-          sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
-          sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-
   feature-checks:
     needs: gate
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -435,8 +411,8 @@ jobs:
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
-  lint-comments:
-    name: lint (comments)
+  lint-quick:
+    name: lint (quick)
     needs: gate
     if: ${{ needs.gate.outputs.hit != 'true' }}
     runs-on: ubuntu-latest
@@ -449,7 +425,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Resolve base
+      - name: Resolve comment base
         id: base
         env:
           GATE_BASE: ${{ needs.gate.outputs.base }}
@@ -458,266 +434,234 @@ jobs:
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=origin/main; fi
           echo "COMMENT_BASE=$base" >> "$GITHUB_ENV"
           echo "sha=$(git rev-parse "$base")" >> "$GITHUB_OUTPUT"
-      - name: Input hash
-        id: inputs
+      - name: Input hash (comments)
+        id: comments-hash
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: "ci-rust:1.95.0 base=${{ steps.base.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
           actions: ci-pass-cache
           paths: .
-      - name: Pass cache
-        id: pass
+      - name: Pass cache (comments)
+        id: comments-pass
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: check
           job: lint-comments
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.comments-hash.outputs.hash }}
           force: ${{ needs.gate.outputs.force }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-      - name: Test checker
-        if: ${{ steps.pass.outputs.hit != 'true' }}
+      - name: Comments (checker tests, baseline, added comments)
+        id: comments-run
+        if: ${{ !cancelled() && steps.comments-pass.outputs.hit != 'true' }}
+        shell: bash
         run: |
+          set -euo pipefail
           npm ci --prefix lint --no-audit --no-fund
           node --experimental-strip-types --no-warnings --test lint/*.test.ts
-      - name: Baseline
-        if: ${{ steps.pass.outputs.hit != 'true' }}
-        run: node --experimental-strip-types --no-warnings lint/comments.ts check --base "$COMMENT_BASE"
-      - name: Added comments
-        if: ${{ steps.pass.outputs.hit != 'true' }}
-        run: node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$COMMENT_BASE" --head HEAD
-      - name: Record pass
-        if: ${{ success() && steps.pass.outputs.hit != 'true' }}
+          node --experimental-strip-types --no-warnings lint/comments.ts check --base "$COMMENT_BASE"
+          node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$COMMENT_BASE" --head HEAD
+      - name: Record pass (comments)
+        if: ${{ !cancelled() && steps.comments-run.outcome == 'success' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: record
           job: lint-comments
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.comments-hash.outputs.hash }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-
-  lint-architecture:
-    name: lint (architecture)
-    needs: gate
-    if: ${{ needs.gate.outputs.hit != 'true' }}
-    runs-on: ubuntu-latest
-    container:
-      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
-      credentials:
-        username: ${{ secrets.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_REGISTRY_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Input hash
-        id: inputs
+      - name: Input hash (architecture)
+        id: architecture-hash
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
           actions: ci-pass-cache
           paths: "*Cargo.toml lint/architecture.ts lint/rules/architecture.json .config/lint/architecture.baseline"
-      - name: Pass cache
-        id: pass
+      - name: Pass cache (architecture)
+        id: architecture-pass
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: check
           job: lint-architecture
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.architecture-hash.outputs.hash }}
           force: ${{ needs.gate.outputs.force }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Architecture
-        if: ${{ steps.pass.outputs.hit != 'true' }}
+        id: architecture-run
+        if: ${{ !cancelled() && steps.architecture-pass.outputs.hit != 'true' }}
         run: node --experimental-strip-types --no-warnings lint/architecture.ts
-      - name: Record pass
-        if: ${{ success() && steps.pass.outputs.hit != 'true' }}
+      - name: Record pass (architecture)
+        if: ${{ !cancelled() && steps.architecture-run.outcome == 'success' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: record
           job: lint-architecture
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.architecture-hash.outputs.hash }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-
-  lint-duplication:
-    name: lint (duplication)
-    needs: gate
-    if: ${{ needs.gate.outputs.hit != 'true' }}
-    runs-on: ubuntu-latest
-    container:
-      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
-      credentials:
-        username: ${{ secrets.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_REGISTRY_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Input hash
-        id: inputs
+      - name: Input hash (duplication)
+        id: duplication-hash
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
           actions: ci-pass-cache
           paths: "*.rs *.ts *.tsx *.js *.mjs *.cjs *.svelte *Cargo.toml lint .config/lint"
-      - name: Pass cache
-        id: pass
+      - name: Pass cache (duplication)
+        id: duplication-pass
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: check
           job: lint-duplication
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.duplication-hash.outputs.hash }}
           force: ${{ needs.gate.outputs.force }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-      - name: Duplicate code
-        if: ${{ steps.pass.outputs.hit != 'true' }}
-        run: node --experimental-strip-types --no-warnings lint/duplication.ts
-      - name: Shared types
-        if: ${{ steps.pass.outputs.hit != 'true' }}
-        run: node --experimental-strip-types --no-warnings lint/shared-types.ts
-      - name: Record pass
-        if: ${{ success() && steps.pass.outputs.hit != 'true' }}
+      - name: Duplicate code and shared types
+        id: duplication-run
+        if: ${{ !cancelled() && steps.duplication-pass.outputs.hit != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types --no-warnings lint/duplication.ts
+          node --experimental-strip-types --no-warnings lint/shared-types.ts
+      - name: Record pass (duplication)
+        if: ${{ !cancelled() && steps.duplication-run.outcome == 'success' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: record
           job: lint-duplication
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.duplication-hash.outputs.hash }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-
-  lint-no-compile:
-    name: lint (no-compile)
-    needs: gate
-    if: ${{ needs.gate.outputs.hit != 'true' }}
-    runs-on: ubuntu-latest
-    container:
-      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
-      credentials:
-        username: ${{ secrets.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_REGISTRY_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Input hash
-        id: inputs
+      - name: Input hash (no-compile)
+        id: no-compile-hash
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
           actions: job-lint-no-compile
           paths: .
-      - name: Pass cache
-        id: pass
+      - name: Pass cache (no-compile)
+        id: no-compile-pass
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: check
           job: lint-no-compile
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.no-compile-hash.outputs.hash }}
           force: ${{ needs.gate.outputs.force }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: No-compile lint
-        if: ${{ steps.pass.outputs.hit != 'true' }}
+        id: no-compile-run
+        if: ${{ !cancelled() && steps.no-compile-pass.outputs.hit != 'true' }}
         uses: argyle-labs/.github/.github/actions/job-lint-no-compile@main
-      - name: Record pass
-        if: ${{ success() && steps.pass.outputs.hit != 'true' }}
+      - name: Record pass (no-compile)
+        if: ${{ !cancelled() && steps.no-compile-run.outcome == 'success' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: record
           job: lint-no-compile
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.no-compile-hash.outputs.hash }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-
-  lint-shell:
-    name: lint (shell)
-    needs: gate
-    if: ${{ needs.gate.outputs.hit != 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Input hash
-        id: inputs
+      - name: Input hash (shell)
+        id: shell-hash
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
-          actions: job-shell-lint
-          paths: "*.sh .shellcheckrc"
-      - name: Pass cache
-        id: pass
+          actions: ci-pass-cache
+          paths: "*.sh .shellcheckrc scripts/install-lint-tools.sh"
+      - name: Pass cache (shell)
+        id: shell-pass
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: check
           job: lint-shell
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.shell-hash.outputs.hash }}
           force: ${{ needs.gate.outputs.force }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Shell lint
-        if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/job-shell-lint@main
-      - name: Record pass
-        if: ${{ success() && steps.pass.outputs.hit != 'true' }}
+        id: shell-run
+        if: ${{ !cancelled() && steps.shell-pass.outputs.hit != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/install-lint-tools.sh --dest "$HOME/.local/bin" shellcheck
+          mapfile -t files < <(git ls-files '*.sh')
+          [ "${#files[@]}" -gt 0 ] || exit 0
+          rc=0
+          for f in "${files[@]}"; do
+            bash -n "$f" || { echo "::error file=$f::bash -n failed"; rc=1; }
+          done
+          "$HOME/.local/bin/shellcheck" "${files[@]}" || rc=1
+          exit "$rc"
+      - name: Record pass (shell)
+        if: ${{ !cancelled() && steps.shell-run.outcome == 'success' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: record
           job: lint-shell
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.shell-hash.outputs.hash }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-
-  lint-yaml:
-    name: lint (yaml)
-    needs: gate
-    if: ${{ needs.gate.outputs.hit != 'true' }}
-    runs-on: ubuntu-latest
-    container:
-      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
-      credentials:
-        username: ${{ secrets.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_REGISTRY_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Input hash
-        id: inputs
+      - name: Input hash (yaml)
+        id: yaml-hash
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
           actions: job-lint-yaml
           paths: "*.yml *.yaml .yamllint.yaml scripts/install-lint-tools.sh"
-      - name: Pass cache
-        id: pass
+      - name: Pass cache (yaml)
+        id: yaml-pass
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: check
           job: lint-yaml
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.yaml-hash.outputs.hash }}
           force: ${{ needs.gate.outputs.force }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: YAML lint
-        if: ${{ steps.pass.outputs.hit != 'true' }}
+        id: yaml-run
+        if: ${{ !cancelled() && steps.yaml-pass.outputs.hit != 'true' }}
         uses: argyle-labs/.github/.github/actions/job-lint-yaml@main
-      - name: Record pass
-        if: ${{ success() && steps.pass.outputs.hit != 'true' }}
+      - name: Record pass (yaml)
+        if: ${{ !cancelled() && steps.yaml-run.outcome == 'success' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: record
           job: lint-yaml
-          hash: ${{ steps.inputs.outputs.hash }}
+          hash: ${{ steps.yaml-hash.outputs.hash }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -848,35 +792,40 @@ jobs:
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
-  pass:
-    needs:
-      - gate
-      - build
-      - test
-      - package
-      - lint-comments
-      - lint-architecture
-      - lint-duplication
-      - lint-no-compile
-      - lint-shell
-      - lint-yaml
-      - lint-deny
-      - lint-fmt
-    if: ${{ always() && needs.gate.outputs.hit != 'true' }}
+  test:
+    needs: [gate, build, package, lint-quick, lint-fmt, lint-deny]
+    if: ${{ always() && needs.gate.outputs.hit != 'true' && contains('pull_request push', github.event_name) }}
     runs-on: ubuntu-latest
     steps:
-      - name: Every job passed
+      - name: Job results
         id: all
         env:
           NEEDS: ${{ toJSON(needs) }}
+          TESTED: ${{ needs.build.outputs.tested }}
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS"
-          if jq -e 'del(.gate) | length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" >/dev/null; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
+          ok() { jq -e "$1" <<< "$NEEDS" >/dev/null; }
+          gated='[.build, ."lint-quick", ."lint-fmt", ."lint-deny"] | all(.result == "success")'
+          if ok "$gated" && [ -n "$TESTED" ] && [ "$TESTED" != '[]' ]; then
+            echo "tests=true" >> "$GITHUB_OUTPUT"
           fi
+          if ok 'del(.gate) | length > 0 and all(.[]; .result == "success")'; then
+            echo "tree=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Record test pass
+        if: ${{ steps.all.outputs.tests == 'true' }}
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        with:
+          mode: record-batch
+          job: ${{ needs.build.outputs.test-job }}
+          hashes: ${{ needs.build.outputs.hashes }}
+          crates: ${{ needs.build.outputs.tested }}
+          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Record tree pass
-        if: ${{ steps.all.outputs.ok == 'true' }}
+        if: ${{ steps.all.outputs.tree == 'true' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: record
@@ -885,3 +834,8 @@ jobs:
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: Fail unless every job passed
+        if: ${{ steps.all.outputs.tree != 'true' }}
+        run: |
+          echo "::error title=CI::a required job did not succeed"
+          exit 1
