@@ -569,7 +569,10 @@ async fn run() -> Result<()> {
     }
 
     match cli.command {
-        Some(Command::Logs { path, tail_bytes }) => system_ops::logs_tui::run(path, tail_bytes),
+        Some(Command::Logs { path, tail_bytes }) => system_ops::logs_tui::run(
+            path.unwrap_or_else(|| config.app_dir.join("logs").join("daemon.jsonl")),
+            tail_bytes,
+        ),
         Some(Command::McpServe) => {
             serve::install_panic_hook();
             mcp::serve(&config).await
@@ -592,7 +595,7 @@ async fn run() -> Result<()> {
         Some(Command::DevServe { binary, port }) => {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
-        Some(Command::Mesh { action }) => cmd_mesh(action).await,
+        Some(Command::Mesh { action }) => cmd_mesh(action, &config.env).await,
         Some(Command::Openapi {
             action: OpenapiAction::Emit { plugin_manifests },
         }) => cmd_openapi_emit(&plugin_manifests),
@@ -600,18 +603,18 @@ async fn run() -> Result<()> {
     }
 }
 
-async fn cmd_mesh(action: MeshAction) -> Result<()> {
+async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
     match action {
         MeshAction::Init => cmd_mesh_init(),
         MeshAction::Discover => mesh::cli::cmd_mesh_discover(),
         MeshAction::Pending => mesh::cli::cmd_mesh_pending(),
         MeshAction::Accept { code } => mesh::cli::cmd_mesh_accept(&code).await,
         MeshAction::Connect { addr, token } => {
-            let token = mesh::cli::resolve_join_token(token.as_deref())?;
+            let token = mesh::cli::resolve_join_token(token.as_deref(), env)?;
             mesh::cli::cmd_mesh_connect(&addr, &token).await
         }
         MeshAction::Join { addr, token } => {
-            let token = mesh::cli::resolve_join_token(token.as_deref())?;
+            let token = mesh::cli::resolve_join_token(token.as_deref(), env)?;
             mesh::cli::cmd_mesh_join(&addr, &token).await
         }
         MeshAction::Token => {

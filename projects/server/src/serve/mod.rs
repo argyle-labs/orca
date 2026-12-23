@@ -922,7 +922,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Core-owned diagnostics provider that reports config-parse failures found in
     // orca's own logs — a service running on fallback defaults instead of the
     // config it was given. No capability gate: it only reads `~/.orca/logs`.
-    system_ops::config_parse_diagnostics::register();
+    system_ops::config_parse_diagnostics::register(&env);
     // Core-owned capacity provider: reports filesystems trending toward full by
     // fitting the history ring, so "85% and climbing" is distinguishable from
     // "85% for two years". Reads the metrics series only.
@@ -936,7 +936,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Core-owned DNS-resolver provider: reports hosts whose resolv.conf has
     // drifted from the internal nameserver/search-domain convention, which
     // capability gate: it only reads /etc/resolv.conf.
-    system_ops::dns_diagnostics::register();
+    system_ops::dns_diagnostics::register(&env);
     // Default POSIX permissions provider so the share-permission introspection
     // capability works before any filesystem plugin loads; plugins may register
     // richer providers for their filesystem.
@@ -991,7 +991,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     plugin_loader::tool_call::set_ctx_factory(Box::new(|| {
         Ok(crate::mcp::build_tool_ctx(db::startup::shared_config()?))
     }));
-    system::system_info::spawn_refresher();
+    system::system_info::spawn_refresher(env.rss_ceiling_mb);
     // Only this host's OWN status is captured on a timer, kept local, and
     // retention-capped (host_status_sweep). Peer telemetry is NOT synced or
     // polled — consumers fetch it on demand via `system::mesh::peer_info` (see the

@@ -98,8 +98,8 @@ fn parse_level(line: &str) -> Option<Level> {
     None
 }
 
-fn resolve_log_path() -> String {
-    let home = utils::env::var("HOME").unwrap_or_default();
+fn resolve_log_path(home: &std::path::Path) -> String {
+    let home = home.display();
     let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
     // The STRUCTURED log. This read `daemon.log` — the supervisor's
     // stdout/stderr capture — which after the stream split holds only panics
@@ -282,7 +282,7 @@ fn keep_line(line: &str, show_audit: bool, grep: Option<&str>, min_level: Option
     description = "Read the orca daemon log tail on this system, filtered by level and substring and paginated by cursor.\n\nMissing log file → empty `lines` with the resolved path and `truncated=false` (a host may not have logged yet), never an error."
 )]
 fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
-    let path = resolve_log_path();
+    let path = resolve_log_path(&ctx.config.env.home.clone().unwrap_or_default());
     let show_audit = ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
 
     let LogsArgs {
@@ -380,7 +380,7 @@ mod tests {
         // After the stream split the supervisor's file holds only panics and
         // early-boot output. Reading it would make `system.logs` return
         // almost nothing on a healthy daemon.
-        let p = resolve_log_path();
+        let p = resolve_log_path(std::path::Path::new("/home/orca"));
         assert!(
             p.ends_with("daemon.jsonl"),
             "system.logs must read the structured log, got {p}"

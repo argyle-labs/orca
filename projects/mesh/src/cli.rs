@@ -1063,10 +1063,10 @@ async fn dial_mesh_mtls(
         .with_context(|| format!("mesh exchange with {target} timed out"))?
 }
 
-pub fn resolve_join_token(arg: Option<&str>) -> Result<String> {
+pub fn resolve_join_token(arg: Option<&str>, env: &contract::config::OrcaEnv) -> Result<String> {
     resolve_join_token_from(
         arg,
-        utils::env::var("ORCA_JOIN_TOKEN"),
+        env.join_token.as_ref().map(|t| t.expose_secret().clone()),
         std::io::stdin().lock(),
     )
 }

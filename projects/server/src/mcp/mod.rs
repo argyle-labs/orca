@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+#[must_use]
 pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     let mut ctx = ToolCtx::new(config);
     // Host-addressing refresh hook: host.refresh tool calls into this to
@@ -69,7 +70,8 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
             .chain(dispatch::vpn_surface::vpn_mutation_names()),
     );
     dispatch::tool_roles::install_second_factor(dispatch::second_factor_names());
-    match resolve_host_operator().or_else(resolve_token_operator) {
+    let token_operator = || resolve_token_operator(&ctx.config.env);
+    match resolve_host_operator().or_else(token_operator) {
         Some(id) => ctx.with_auth(id),
         None => ctx,
     }
@@ -83,11 +85,10 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
 /// "local DB access does not imply admin" rule that bars a `first_admin`
 /// fallback. Without it, remote peer-dispatch over MCP cannot mint a signed
 /// caller token and every admin mesh op refuses (see the mesh-admin-auth gap).
-fn resolve_token_operator() -> Option<contract::CallerIdentity> {
-    token_operator_from(
-        utils::env::var("ORCA_TOKEN"),
-        utils::env::var("ORCA_MCP_TOKEN"),
-    )
+fn resolve_token_operator(env: &contract::config::OrcaEnv) -> Option<contract::CallerIdentity> {
+    let secret =
+        |t: &Option<utils::secret::Secret<String>>| t.as_ref().map(|t| t.expose_secret().clone());
+    token_operator_from(secret(&env.token), secret(&env.mcp_token))
 }
 
 fn token_operator_from(

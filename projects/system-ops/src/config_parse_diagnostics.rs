@@ -37,12 +37,8 @@ pub const PROVIDER_NAME: &str = "config-parse";
 /// and an unbounded read of a multi-GB log is not something a health check may do.
 const MAX_SCAN_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Resolve orca's own log directory.
-fn logs_dir() -> std::path::PathBuf {
-    let home = utils::env::var("HOME").unwrap_or_default();
-    std::path::Path::new(&home)
-        .join(APP_STATE_DIR)
-        .join(APP_LOGS_SUBDIR)
+fn logs_dir_under(home: &std::path::Path) -> std::path::PathBuf {
+    home.join(APP_STATE_DIR).join(APP_LOGS_SUBDIR)
 }
 
 /// Read at most the last `MAX_SCAN_BYTES` of `path` as lossy UTF-8.
@@ -97,8 +93,10 @@ fn finding_for(source: &str, f: &ParseFailure) -> Finding {
 
 /// Diagnoses config-parse failures in orca's own logs. See the module docs for
 /// why the guest half belongs to plugins.
-#[derive(Clone, Copy, Debug)]
-pub struct ConfigParseDiagnostics;
+#[derive(Clone, Debug)]
+pub struct ConfigParseDiagnostics {
+    logs_dir: std::path::PathBuf,
+}
 
 impl DiagnosticsProvider for ConfigParseDiagnostics {
     fn name(&self) -> &str {
@@ -107,8 +105,8 @@ impl DiagnosticsProvider for ConfigParseDiagnostics {
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         Box::pin(async move {
-            let dir = logs_dir();
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+            let dir = &self.logs_dir;
+            let Ok(entries) = std::fs::read_dir(dir) else {
                 // No log dir yet (fresh install) is healthy, not an error — a
                 // provider that errors here would blank its own report.
                 return Ok(Vec::new());
@@ -151,8 +149,10 @@ impl DiagnosticsProvider for ConfigParseDiagnostics {
 }
 
 /// Register this provider. Idempotent — `register_provider` replaces by name.
-pub fn register() {
-    contract::diagnostics::register_provider(Arc::new(ConfigParseDiagnostics));
+pub fn register(env: &contract::config::OrcaEnv) {
+    contract::diagnostics::register_provider(Arc::new(ConfigParseDiagnostics {
+        logs_dir: logs_dir_under(&env.home.clone().unwrap_or_default()),
+    }));
 }
 
 #[cfg(test)]
@@ -219,7 +219,9 @@ mod tests {
 
     #[tokio::test]
     async fn repair_is_an_honest_error_not_a_fake_success() {
-        let p = ConfigParseDiagnostics;
+        let p = ConfigParseDiagnostics {
+            logs_dir: std::path::PathBuf::from("/nonexistent"),
+        };
         let r = p
             .repair(RepairArgs {
                 provider: PROVIDER_NAME.to_owned(),
@@ -237,8 +239,8 @@ mod tests {
     /// `diagnose` fan-out — otherwise the detector is still unreachable.
     #[tokio::test]
     async fn register_is_idempotent_and_the_provider_is_reachable() {
-        register();
-        register();
+        register(&contract::config::OrcaEnv::default());
+        register(&contract::config::OrcaEnv::default());
         let n = contract::diagnostics::providers()
             .iter()
             .filter(|p| p.name() == PROVIDER_NAME)
