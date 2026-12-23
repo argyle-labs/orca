@@ -80,9 +80,9 @@ pub struct SystemInstallArgs {
     local_only = true,
     description = "[MUTATES STATE] Create/install orca on this host (`action=install`). Always wires the user-level install (binary, ~/.claude symlinks, MCP registration, PKI). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool. `local_only`: an install is a host-local action, never peer-dispatchable."
 )]
-fn system_create(args: SystemInstallArgs, _ctx: &contract::ToolCtx) -> InstallReport {
+fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallReport {
     let SystemCreateAction::Install = args.action;
-    let mut report = cmd_install_report();
+    let mut report = cmd_install_report(&ctx.config.env);
     if let Some(user) = &args.service_user {
         let home = args
             .home_dir
@@ -98,7 +98,7 @@ fn system_create(args: SystemInstallArgs, _ctx: &contract::ToolCtx) -> InstallRe
         }
     }
     let port = args.port.unwrap_or(crate::daemon::DEFAULT_HTTP_PORT);
-    match crate::daemon::install(port, args.service_user) {
+    match crate::daemon::install(port, args.service_user, &ctx.config.env) {
         Ok(()) => report
             .done
             .push(format!("daemon supervisor installed on port {port}")),
@@ -145,11 +145,11 @@ pub enum SystemDeleteOutput {
     local_only = true,
     description = "[MUTATES STATE] Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, MCP registration, CLAUDE.md symlinks, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`). `local_only`: both act on host-local processes/state and are never peer-dispatchable."
 )]
-fn system_delete(args: SystemDeleteArgs, _ctx: &contract::ToolCtx) -> SystemDeleteOutput {
+fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDeleteOutput {
     match args.action {
         SystemDeleteAction::Remove => {
-            let mut report = cmd_uninstall_report();
-            match crate::daemon::uninstall_service() {
+            let mut report = cmd_uninstall_report(&ctx.config.env);
+            match crate::daemon::uninstall_service(&ctx.config.env) {
                 Ok(()) => report.done.push("daemon supervisor removed".to_owned()),
                 Err(e) => report
                     .errors

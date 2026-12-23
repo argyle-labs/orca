@@ -90,7 +90,7 @@ fn open_confined(config: &Config, root: Option<&str>, path: &str) -> Result<Conf
     };
     let full = r.path.join(&rel);
     // A root may contain a key dir (e.g. a root at `~`).
-    guard::deny_key_material(&full)?;
+    guard::deny_key_material(&full, config)?;
     let file = confine::open_beneath(&r.path, &rel)?;
     Ok(Confined {
         file,
@@ -248,7 +248,7 @@ pub fn search(config: &Config, query: &str, filter: &str) -> Result<Vec<FsSearch
         for file in files {
             let rel = file.path;
             // A root that contains a key dir (e.g. `~`) must not search into it.
-            if guard::deny_key_material(&r.path.join(&rel)).is_err() {
+            if guard::deny_key_material(&r.path.join(&rel), config).is_err() {
                 continue;
             }
             let Ok(content) = confine::open_beneath(&r.path, Path::new(&rel)).and_then(read_text)

@@ -143,6 +143,8 @@ explicit list built from `OrcaEnv` fields:
 | `CARGO_MANIFEST_DIR` | `cargo_manifest_dir` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `CARGO_TARGET_TMPDIR` | `cargo_target_tmpdir` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `CARGO_ENCODED_RUSTFLAGS` | `cargo_encoded_rustflags` | `Option<String>` | UTF-8 text | unset | - |  |
+| `RUSTFLAGS` | `rustflags` | `Option<String>` | UTF-8 text | unset | - |  |
+| `CARGO_BUILD_RUSTFLAGS` | `cargo_build_rustflags` | `Option<String>` | UTF-8 text | unset | - |  |
 | `OUT_DIR` | `out_dir` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `NEXTEST` | `nextest` | `bool` | any value (presence is the signal) | false | - |  |
 | `NEXTEST_RUN_ID` | `nextest_run_id` | `bool` | any value (presence is the signal) | false | - |  |

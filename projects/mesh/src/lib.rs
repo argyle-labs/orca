@@ -2767,9 +2767,7 @@ pub fn pki_dir() -> PathBuf {
     if let Ok(dir) = contract::config::paths::pki_dir() {
         return dir;
     }
-    PathBuf::from(utils::env::var("HOME").unwrap_or_default())
-        .join(APP_STATE_DIR)
-        .join(APP_PKI_DIR)
+    PathBuf::from(APP_STATE_DIR).join(APP_PKI_DIR)
 }
 
 /// Outcome of [`reconcile_mesh_leaf_identity`]. Distinguishes the paths so

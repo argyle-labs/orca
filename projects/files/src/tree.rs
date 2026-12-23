@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::BuildHasher;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -23,50 +23,6 @@ pub struct TreeNode {
 pub enum NodeType {
     File,
     Dir,
-}
-
-#[must_use]
-pub fn get_roots() -> HashMap<String, PathBuf> {
-    let home = utils::env::var("HOME").unwrap_or_default();
-    let mut roots = HashMap::new();
-    roots.insert(
-        "orca".to_owned(),
-        PathBuf::from(
-            utils::env::var("ORCA_CODE_ROOT")
-                .unwrap_or_else(|| format!("{home}/code/argyle-labs/orca")),
-        ),
-    );
-    roots.insert(
-        "dotfiles".to_owned(),
-        PathBuf::from(
-            utils::env::var("DOTFILES_ROOT").unwrap_or_else(|| format!("{home}/dotfiles")),
-        ),
-    );
-    roots
-}
-
-#[must_use]
-pub fn get_ignored(root_name: &str) -> HashSet<String> {
-    match root_name {
-        "orca" => [".git", "target", "node_modules", "dist", "build", ".next"]
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
-        _ => HashSet::new(),
-    }
-}
-
-// Search intentionally includes memory/ (unlike the nav tree) so Claude can
-// find relevant context across past decisions without exposing the raw tree.
-#[must_use]
-pub fn get_search_ignored(root_name: &str) -> HashSet<String> {
-    match root_name {
-        "orca" => [".git", "logs", ".trash", "node_modules", "plugins"]
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
-        _ => HashSet::new(),
-    }
 }
 
 fn parse_numeric_prefix(name: &str) -> (Option<u32>, String) {
@@ -194,99 +150,6 @@ pub fn build_tree_raw<S: BuildHasher>(
     nodes
 }
 
-fn count_files(nodes: &[TreeNode]) -> usize {
-    nodes
-        .iter()
-        .map(|n| n.children.as_ref().map_or(1, |c| count_files(c)))
-        .sum()
-}
-
-fn find_single_file(nodes: &[TreeNode]) -> Option<TreeNode> {
-    for node in nodes {
-        if node.node_type == NodeType::File {
-            return Some(node.clone());
-        }
-        if let Some(ref children) = node.children
-            && let Some(f) = find_single_file(children)
-        {
-            return Some(f);
-        }
-    }
-    None
-}
-
-fn compact_tree(nodes: Vec<TreeNode>) -> Vec<TreeNode> {
-    let mut result = Vec::new();
-    for node in nodes {
-        if node.node_type == NodeType::File {
-            result.push(node);
-            continue;
-        }
-        let mut children = compact_tree(node.children.unwrap_or_default());
-        if count_files(&children) == 1
-            && let Some(f) = find_single_file(&children)
-        {
-            result.push(f);
-            continue;
-        }
-        if children.len() == 1
-            && children
-                .first()
-                .is_some_and(|c| c.node_type == NodeType::Dir)
-            && let Some(child) = children.pop()
-        {
-            result.push(TreeNode {
-                name: format!("{}/{}", node.name, child.name),
-                ..child
-            });
-            continue;
-        }
-        result.push(TreeNode {
-            children: Some(children),
-            ..node
-        });
-    }
-    result
-}
-
-/// Returns the tree without compaction — directory structure matches the filesystem exactly.
-#[must_use]
-pub fn get_root_tree_raw(root_name: &str) -> Vec<TreeNode> {
-    let roots = get_roots();
-    let Some(root_dir) = roots.get(root_name) else {
-        return vec![];
-    };
-    let ignored = get_ignored(root_name);
-    let root_dir = root_dir.canonicalize().unwrap_or_else(|_| root_dir.clone());
-    build_tree_raw(&root_dir, &root_dir, &ignored)
-}
-
-#[must_use]
-pub fn get_root_tree(root_name: &str) -> Vec<TreeNode> {
-    let roots = get_roots();
-    let Some(root_dir) = roots.get(root_name) else {
-        return vec![];
-    };
-    let ignored = get_ignored(root_name);
-    // Canonicalize so strip_prefix works correctly when root_dir is a symlink
-    let root_dir = root_dir.canonicalize().unwrap_or_else(|_| root_dir.clone());
-    compact_tree(build_tree_raw(&root_dir, &root_dir, &ignored))
-}
-
-#[must_use]
-pub fn collect_all_files(nodes: &[TreeNode]) -> Vec<TreeNode> {
-    let mut files = Vec::new();
-    for node in nodes {
-        match node.node_type {
-            NodeType::File => files.push(node.clone()),
-            NodeType::Dir => files.extend(collect_all_files(
-                node.children.as_deref().unwrap_or_default(),
-            )),
-        }
-    }
-    files
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,7 +160,7 @@ mod tests {
         fs::write(dir.join(name), content).unwrap();
     }
 
-    fn make_dir(dir: &Path, name: &str) -> PathBuf {
+    fn make_dir(dir: &Path, name: &str) -> std::path::PathBuf {
         let p = dir.join(name);
         fs::create_dir_all(&p).unwrap();
         p
@@ -347,48 +210,6 @@ mod tests {
         let f = tmp.path().join("empty.md");
         fs::write(&f, "").unwrap();
         assert_eq!(extract_title(&f), None);
-    }
-
-    #[test]
-    fn compact_tree_single_file_dir_collapses() {
-        // guides/ has only intro.md → collapse to the file itself
-        let tmp = tempfile::tempdir().unwrap();
-        let guides = make_dir(tmp.path(), "guides");
-        make_file(&guides, "intro.md", "# Intro");
-        let ignored = HashSet::new();
-        let raw = build_tree_raw(tmp.path(), tmp.path(), &ignored);
-        let compacted = compact_tree(raw);
-        assert_eq!(compacted.len(), 1);
-        assert_eq!(compacted[0].node_type, NodeType::File);
-        assert_eq!(compacted[0].name, "Intro");
-    }
-
-    #[test]
-    fn compact_tree_single_child_dir_merges_name() {
-        // parent/ → child/ → [file1.md, file2.md] → becomes "parent/child" dir node
-        let tmp = tempfile::tempdir().unwrap();
-        let child = make_dir(tmp.path(), "parent/child");
-        make_file(&child, "a.md", "# A");
-        make_file(&child, "b.md", "# B");
-        let ignored = HashSet::new();
-        let raw = build_tree_raw(tmp.path(), tmp.path(), &ignored);
-        let compacted = compact_tree(raw);
-        assert_eq!(compacted.len(), 1);
-        assert_eq!(compacted[0].name, "parent/child");
-        assert_eq!(compacted[0].node_type, NodeType::Dir);
-    }
-
-    #[test]
-    fn collect_all_files_flattens_nested() {
-        let tmp = tempfile::tempdir().unwrap();
-        let sub = make_dir(tmp.path(), "sub");
-        make_file(tmp.path(), "root.md", "# Root");
-        make_file(&sub, "nested.md", "# Nested");
-        let ignored = HashSet::new();
-        let raw = build_tree_raw(tmp.path(), tmp.path(), &ignored);
-        let files = collect_all_files(&raw);
-        assert_eq!(files.len(), 2);
-        assert!(files.iter().all(|f| f.node_type == NodeType::File));
     }
 
     #[test]

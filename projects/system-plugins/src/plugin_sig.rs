@@ -152,10 +152,11 @@ mod tests {
     #[test]
     #[ignore = "set ORCA_SIG_ASSET to a release binary with its .minisig beside it, and ORCA_SIG_PLUGIN to its plugin name"]
     fn a_real_release_asset_verifies() {
-        let asset = utils::env::var("ORCA_SIG_ASSET").unwrap();
-        let name = utils::env::var("ORCA_SIG_PLUGIN").unwrap();
+        let env = contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool).unwrap();
+        let asset = env.sig_asset.unwrap();
+        let name = env.sig_plugin.unwrap();
         let bytes = std::fs::read(&asset).unwrap();
-        let sig = std::fs::read_to_string(format!("{asset}.minisig")).unwrap();
+        let sig = std::fs::read_to_string(format!("{}.minisig", asset.display())).unwrap();
         verify(&bytes, &sig, &name, trusted_keys()).unwrap();
     }
 }

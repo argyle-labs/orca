@@ -97,13 +97,15 @@ fn ms(d: Duration) -> f64 {
 }
 
 fn main() -> Result<()> {
+    let env = contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)?;
     let db = Db::init_process()?;
     seed(&db)?;
 
     emit(&format!(
         "orca-db concurrency bench — {SEED_ROWS} rows, {READS_PER_THREAD} reads/thread\n\
          path={}\n",
-        utils::env::var("ORCA_DB_PATH").unwrap_or_else(|| "<default>".into())
+        env.db_path
+            .map_or_else(|| "<default>".into(), |p| p.display().to_string())
     ))?;
     emit(&format!(
         "{:>8} | {:<7} | {:>10} {:>9} {:>9} {:>9}",

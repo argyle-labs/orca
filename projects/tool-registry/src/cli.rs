@@ -181,26 +181,18 @@ pub struct DaemonEndpoint {
 
 impl DaemonEndpoint {
     #[must_use]
-    pub fn from_process() -> Self {
-        let orca_home = contract::config::orca_home();
+    pub fn from_env(env: &contract::config::OrcaEnv) -> Self {
+        let orca_home = contract::config::paths::home_env(env).orca_home();
         Self {
             state_dir: orca_home.clone(),
-            ..Self::from_lookup(utils::env::var, orca_home.as_deref())
+            ..Self::resolve(env.daemon_url.clone(), env.http_port, orca_home.as_deref())
         }
-    }
-
-    #[must_use]
-    pub fn from_lookup(
-        var: impl Fn(&str) -> Option<String>,
-        orca_home: Option<&std::path::Path>,
-    ) -> Self {
-        Self::resolve(var("ORCA_DAEMON_URL"), var("ORCA_HTTP_PORT"), orca_home)
     }
 
     #[must_use]
     pub fn resolve(
         daemon_url: Option<String>,
-        http_port: Option<String>,
+        http_port: Option<u16>,
         orca_home: Option<&std::path::Path>,
     ) -> Self {
         if let Some(url) = daemon_url {
@@ -229,7 +221,7 @@ impl DaemonEndpoint {
             state_dir: Some(ctx.config.app_dir.clone()),
             ..ctx
                 .service::<Self>()
-                .unwrap_or_else(|_| Self::from_process())
+                .unwrap_or_else(|_| Self::from_env(&ctx.config.env))
         }
     }
 
@@ -264,8 +256,8 @@ impl DaemonEndpoint {
 }
 
 #[must_use]
-pub fn resolve_http_port(http_port: Option<String>, orca_home: Option<&std::path::Path>) -> u16 {
-    if let Some(p) = http_port.and_then(|raw| raw.trim().parse::<u16>().ok()) {
+pub fn resolve_http_port(http_port: Option<u16>, orca_home: Option<&std::path::Path>) -> u16 {
+    if let Some(p) = http_port {
         return p;
     }
     if let Some(dir) = orca_home
@@ -278,21 +270,23 @@ pub fn resolve_http_port(http_port: Option<String>, orca_home: Option<&std::path
 }
 
 #[must_use]
-pub fn local_daemon_url() -> String {
-    DaemonEndpoint::from_process().url
+pub fn local_daemon_url(env: &contract::config::OrcaEnv) -> String {
+    DaemonEndpoint::from_env(env).url
 }
 
 #[must_use]
-pub fn local_http_port() -> u16 {
+pub fn local_http_port(env: &contract::config::OrcaEnv) -> u16 {
     resolve_http_port(
-        utils::env::var("ORCA_HTTP_PORT"),
-        contract::config::orca_home().as_deref(),
+        env.http_port,
+        contract::config::paths::home_env(env)
+            .orca_home()
+            .as_deref(),
     )
 }
 
 #[must_use]
-pub fn local_daemon_reachable() -> bool {
-    DaemonEndpoint::from_process().reachable()
+pub fn local_daemon_reachable(env: &contract::config::OrcaEnv) -> bool {
+    DaemonEndpoint::from_env(env).reachable()
 }
 
 pub async fn exec_local_daemon<T: OrcaToolDef>(

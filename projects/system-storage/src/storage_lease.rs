@@ -317,14 +317,15 @@ pub struct StorageLockArgs {
     role = "admin",
     description = "[MUTATES STATE] Lease a path on this member so the storage quota janitor leaves it, everything under it and anything containing it alone until the lease expires or is unlocked. Without orca, holding an exclusive flock on an `.orca-in-use` file inside a directory protects it the same way."
 )]
-async fn storage_lock(args: StorageLockArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<Lease> {
-    let max = crate::storage_quota::max_lease_secs()?;
+async fn storage_lock(args: StorageLockArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Lease> {
+    let max = crate::storage_quota::max_lease_secs(ctx.config.env.home.as_deref())?;
     let ttl = args
         .ttl_secs
         .unwrap_or_else(|| DEFAULT_LEASE_TTL_SECS.min(max));
+    let home = ctx.config.env.home.clone();
     tokio::task::spawn_blocking(move || {
         let path = Path::new(&args.path);
-        refuse_covering(path, &crate::storage_quota::janitor_roots()?)?;
+        refuse_covering(path, &crate::storage_quota::janitor_roots(home.as_deref())?)?;
         LeaseStore::local()?.grant(path, &args.holder, ttl, max)
     })
     .await?
@@ -426,11 +427,12 @@ fn listing(leases: Vec<Lease>, now: u64, janitor_roots: &[PathBuf]) -> StorageLo
 )]
 async fn storage_lock_list(
     _args: StorageLockListArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageLockListOutput> {
-    tokio::task::spawn_blocking(|| {
+    let home = ctx.config.env.home.clone();
+    tokio::task::spawn_blocking(move || {
         let leases = LeaseStore::local()?.load()?;
-        let janitor_roots = crate::storage_quota::janitor_roots().unwrap_or_else(|e| {
+        let janitor_roots = crate::storage_quota::janitor_roots(home.as_deref()).unwrap_or_else(|e| {
             tracing::warn!(error = %e, "storage quota config failed to load; lock list cannot mark janitor roots");
             Vec::new()
         });

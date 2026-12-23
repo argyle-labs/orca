@@ -27,6 +27,7 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = { workspace = true }
 derive-support = { workspace = true }
+environment = { workspace = true }
 serde_json = { workspace = true }
 utils = { workspace = true, features = ["yaml"] }
 openapi = { workspace = true }

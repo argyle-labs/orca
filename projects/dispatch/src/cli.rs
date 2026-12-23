@@ -1464,15 +1464,15 @@ mod tests {
 
     #[test]
     fn the_daemon_endpoint_reads_its_url_and_port_from_the_environment() {
-        let url = DaemonEndpoint::from_lookup(
-            |key| (key == "ORCA_DAEMON_URL").then(|| "http://example.test:9999/".to_owned()),
-            None,
-        );
+        let url = DaemonEndpoint::from_env(&contract::config::OrcaEnv {
+            daemon_url: Some("http://example.test:9999/".to_owned()),
+            ..Default::default()
+        });
         assert_eq!(url.url(), "http://example.test:9999");
-        let port = DaemonEndpoint::from_lookup(
-            |key| (key == "ORCA_HTTP_PORT").then(|| "13579".to_owned()),
-            None,
-        );
+        let port = DaemonEndpoint::from_env(&contract::config::OrcaEnv {
+            http_port: Some(13579),
+            ..Default::default()
+        });
         assert_eq!(port.url(), "http://127.0.0.1:13579");
     }
 
@@ -1483,15 +1483,15 @@ mod tests {
             "http://example.test:9999"
         );
 
-        assert_eq!(resolve_http_port(Some("13579".into()), None), 13579);
+        assert_eq!(resolve_http_port(Some(13579), None), 13579);
         assert_eq!(
-            DaemonEndpoint::resolve(Some(String::new()), Some("13579".into()), None).url(),
+            DaemonEndpoint::resolve(Some(String::new()), Some(13579), None).url(),
             "http://127.0.0.1:13579"
         );
 
         let empty_home = std::env::temp_dir().join(format!("orca-cli-test-{}", utils::id::new()));
         assert_eq!(
-            resolve_http_port(Some("not-a-port".into()), Some(&empty_home)),
+            resolve_http_port(None, Some(&empty_home)),
             contract::config::APP_REST_HTTP_PORT
         );
     }

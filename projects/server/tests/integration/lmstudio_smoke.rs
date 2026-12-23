@@ -652,7 +652,11 @@ async fn lmstudio_mcp_run_agent_offload() {
 
     // Build a Config that points at LM Studio and has no Anthropic key — ensures
     // build_backend can only produce an LMStudioBackend.
-    let home = utils::env::var("HOME").expect("HOME not set");
+    let home = contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)
+        .expect("test environment")
+        .home
+        .expect("HOME not set");
+    let home = home.display();
     let config = contract::config::Config {
         anthropic_api_key: None,
         lmstudio_url: LMS_URL.to_owned(),

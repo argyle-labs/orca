@@ -91,17 +91,11 @@ mod mcp_sync {
     use super::{Context, Result, SyncMcpSpecsResult, anyhow};
     use serde_json::{Value, json};
 
-    fn make_mcp_pool() -> ::mcp::client::McpPool {
-        // Canonical DB path (honors $ORCA_DB_PATH then $ORCA_HOME); was a
-        // dirs::home_dir() fallback that ignored $ORCA_HOME.
-        contract::config::db_path().map_or_else(
-            |_| ::mcp::client::McpPool::new(),
-            ::mcp::client::McpPool::new_with_db,
-        )
-    }
-
-    pub(crate) async fn sync_mcp_specs(server: &str) -> Result<SyncMcpSpecsResult> {
-        let pool = make_mcp_pool();
+    pub(crate) async fn sync_mcp_specs(
+        server: &str,
+        config: &contract::config::Config,
+    ) -> Result<SyncMcpSpecsResult> {
+        let pool = ::mcp::client::McpPool::new_with_db(config.db_path.clone(), &config.env);
         let prefix = server.split('-').next().unwrap_or(server).to_owned();
         let list_tool = format!("{prefix}_spec_list");
         let client = pool
@@ -401,7 +395,7 @@ impl std::fmt::Debug for SpecUpdateOutput {
     verb = "update",
     description = "[MUTATES STATE] Update a spec surface. `format=openapi` (default) drives the registry: `action=refresh` re-fetches a registered OpenAPI spec from its stored URL; `action=sync_mcp` connects to an MCP server and upserts every advertised repo. `format=graphql` proxies a GraphQL request to a Shopify shop using the supplied shop+token and returns the raw upstream JSON body."
 )]
-async fn spec_update(args: SpecUpdateArgs, _ctx: &contract::ToolCtx) -> Result<SpecUpdateOutput> {
+async fn spec_update(args: SpecUpdateArgs, ctx: &contract::ToolCtx) -> Result<SpecUpdateOutput> {
     match args.format {
         SpecFormat::Graphql => {
             let repo = args
@@ -447,7 +441,7 @@ async fn spec_update(args: SpecUpdateArgs, _ctx: &contract::ToolCtx) -> Result<S
                         .server
                         .ok_or_else(|| anyhow!("`server` is required for action=sync_mcp"))?;
                     Ok(SpecUpdateOutput::SyncMcp(
-                        mcp_sync::sync_mcp_specs(&server).await?,
+                        mcp_sync::sync_mcp_specs(&server, &ctx.config).await?,
                     ))
                 }
             }

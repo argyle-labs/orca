@@ -146,7 +146,7 @@ fn auth_session_delete(
 )]
 async fn auth_session_create(
     args: AuthLoginArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<AuthLoginOutput> {
     let provider = args.provider.as_str();
     match provider {
@@ -164,7 +164,7 @@ async fn auth_session_create(
             })
         }
         "github" => {
-            crate::oauth::cmd_oauth_github().await?;
+            crate::oauth::cmd_oauth_github(&ctx.config.env).await?;
             let id = crate::oauth::load_github_token()
                 .as_deref()
                 .map(db::settings::mask_key);
@@ -175,7 +175,7 @@ async fn auth_session_create(
             })
         }
         "atlassian" => {
-            crate::oauth::cmd_oauth_atlassian().await?;
+            crate::oauth::cmd_oauth_atlassian(&ctx.config.env).await?;
             let id = crate::oauth::load_atlassian_access_token()
                 .as_deref()
                 .map(db::settings::mask_key);

@@ -183,6 +183,8 @@ declare! {
     cargo_manifest_dir: Path = "CARGO_MANIFEST_DIR";
     cargo_target_tmpdir: Path = "CARGO_TARGET_TMPDIR";
     cargo_encoded_rustflags: Text = "CARGO_ENCODED_RUSTFLAGS";
+    rustflags: Text = "RUSTFLAGS";
+    cargo_build_rustflags: Text = "CARGO_BUILD_RUSTFLAGS";
     out_dir: Path = "OUT_DIR";
     nextest: Present = "NEXTEST" => false;
     nextest_run_id: Present = "NEXTEST_RUN_ID" => false;
