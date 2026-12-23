@@ -4109,6 +4109,7 @@ name = "orca-dev"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "clap",
  "crossterm",
@@ -4117,6 +4118,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "nix",
  "notify",
  "orca-contract",
  "orca-db",
@@ -4127,6 +4129,7 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "ratatui",
+ "rustix",
  "schemars 1.2.1",
  "serde",
  "serde_json",

@@ -11,14 +11,19 @@ use grep_searcher::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::file_filter::{EntryType, FileFilter, facts};
+use crate::file_filter::{EntryFacts, EntryType, FileFilter, facts, facts_of};
 use crate::file_kind::{FileKind, KindMismatch, KindReport, detect};
 use crate::root_scan::{RootScan, RootSelection, RootTool, ScanResults, scan_roots};
-use crate::search_roots::{WalkSpec, relative_display, result_cap, walk};
+use crate::search_roots::{
+    WalkSpec, check_globs, open_regular, relative_display, result_cap, walk,
+};
 
 const DEFAULT_MAX_RESULTS: u32 = 200;
 const MAX_CONTEXT_LINES: u8 = 10;
 const PREVIEW_CHARS: usize = 400;
+const HEAP_LIMIT_BYTES: usize = 8 * 1024 * 1024;
+pub const DEFAULT_MAX_FILE_SIZE: u64 = 16 * 1024 * 1024;
+pub const MAX_FILE_SIZE_CEILING: u64 = 256 * 1024 * 1024;
 
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -68,6 +73,11 @@ pub struct CodeSearchArgs {
     #[serde(flatten)]
     pub filter: FileFilter,
     #[arg(long)]
+    #[orca(
+        description = "Skip files larger than this many bytes (1 to 268435456, default 16777216)."
+    )]
+    pub max_file_size: Option<u64>,
+    #[arg(long)]
     #[orca(description = "Lines of context before and after each match (0-10, default 0).")]
     pub context: Option<u8>,
     #[arg(long)]
@@ -110,12 +120,20 @@ pub struct CodeQuery {
     walk: WalkSpec,
     filter: FileFilter,
     context: usize,
+    max_file_size: u64,
+    heap_limit: usize,
 }
 
 impl CodeQuery {
     pub fn from_args(args: &CodeSearchArgs) -> Result<Self> {
         ensure!(!args.pattern.is_empty(), "pattern must not be empty");
         args.filter.validate()?;
+        check_globs(args.include.iter().chain(&args.exclude))?;
+        let max_file_size = args.max_file_size.unwrap_or(DEFAULT_MAX_FILE_SIZE);
+        ensure!(
+            (1..=MAX_FILE_SIZE_CEILING).contains(&max_file_size),
+            "maxFileSize must be between 1 and {MAX_FILE_SIZE_CEILING}, got {max_file_size}"
+        );
         let context = args.context.unwrap_or(0);
         ensure!(
             context <= MAX_CONTEXT_LINES,
@@ -138,7 +156,13 @@ impl CodeQuery {
             },
             filter: args.filter.clone(),
             context: usize::from(context),
+            max_file_size,
+            heap_limit: HEAP_LIMIT_BYTES,
         })
+    }
+
+    fn admits(&self, facts: &EntryFacts) -> bool {
+        facts.size <= self.max_file_size && self.filter.admits(EntryType::File, facts)
     }
 
     #[must_use]
@@ -159,6 +183,7 @@ pub fn search(
         .before_context(query.context)
         .after_context(query.context)
         .binary_detection(BinaryDetection::quit(b'\x00'))
+        .heap_limit(Some(query.heap_limit))
         .build();
     let mut matches = Vec::new();
     let mut entries = walk(path, &query.walk)?;
@@ -168,11 +193,20 @@ pub fn search(
             truncated = true;
             break;
         }
-        let Some(facts) = facts(&entry) else { continue };
-        if !query.filter.admits(EntryType::File, &facts) {
+        let Some(walked) = facts(&entry) else {
+            continue;
+        };
+        if !query.admits(&walked) {
             continue;
         }
-        let Ok(kind) = detect(entry.path()) else {
+        let Some(mut file) = open_regular(entry.path()) else {
+            continue;
+        };
+        let Ok(meta) = file.metadata() else { continue };
+        if !query.admits(&facts_of(&meta)) {
+            continue;
+        }
+        let Ok(kind) = detect(entry.path(), &mut file) else {
             continue;
         };
         if !query.filter.admits_kind(&kind) {
@@ -187,7 +221,7 @@ pub fn search(
             matches: &mut matches,
             cap,
         };
-        if let Err(e) = searcher.search_path(&query.matcher, entry.path(), &mut sink) {
+        if let Err(e) = searcher.search_file(&query.matcher, &file, &mut sink) {
             tracing::debug!(path = %entry.path().display(), "code.search skipped file: {e}");
         }
     }
@@ -269,7 +303,7 @@ fn preview(bytes: &[u8]) -> String {
     id = "01a29bf4-3e2e-7e43-a4f6-7c4f55ba1f7d",
     role = "admin",
     dev_only = true,
-    description = "Search file contents under the configured search roots in-process (ripgrep engine), with size, modification-time and content-detected kind filters. Honors .gitignore, skips binary files, never follows symlinks out of a root, skips /proc, /sys and /dev. Returns typed matches (root, path, line, column, preview, context, kind), capped by maxResults. Network (mount) roots are searched on the member that mounts them, only when opted in, within a per-root time budget; unhealthy mounts are reported unavailable. Dev mode only."
+    description = "Search file contents under the configured search roots in-process (ripgrep engine), with size, modification-time and content-detected kind filters. Includes hidden files, honors .gitignore, reads only regular files, skips binary and oversized files, never follows symlinks or crosses into another filesystem, skips /proc, /sys and /dev. Returns typed matches (root, path, line, column, preview, context, kind), capped by maxResults. Every root has a wall-clock budget. Network (mount) roots are searched on the member that mounts them, only when opted in; unhealthy mounts are reported unavailable. Dev mode only."
 )]
 async fn code_search(args: CodeSearchArgs, ctx: &contract::ToolCtx) -> Result<CodeSearchOutput> {
     let cap = result_cap(args.max_results, DEFAULT_MAX_RESULTS)?;
@@ -432,7 +466,64 @@ mod tests {
     }
 
     #[test]
+    fn hidden_files_are_searched() -> Result<()> {
+        let dir = fixture()?;
+        std::fs::write(dir.path().join(".env"), "alpha=1\n")?;
+        let out = run(dir.path(), &args("alpha"))?;
+        assert!(out.items.iter().any(|m| m.path == ".env"));
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_files_and_overlong_lines_are_skipped_not_buffered() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let long_line = format!("{}needle\n", "x".repeat(256 * 1024));
+        std::fs::write(dir.path().join("long.txt"), &long_line)?;
+        std::fs::write(dir.path().join("short.txt"), "needle\n")?;
+        let mut query = CodeQuery::from_args(&args("needle"))?;
+        query.heap_limit = 128 * 1024;
+        let out = search("fx", dir.path(), &query, 10)?;
+        let paths: Vec<&str> = out.items.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(paths, vec!["short.txt"]);
+        let small = CodeSearchArgs {
+            max_file_size: Some(8),
+            ..args("needle")
+        };
+        let out = run(dir.path(), &small)?;
+        assert_eq!(out.items.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn special_files_do_not_hang_the_search() -> Result<()> {
+        let dir = fixture()?;
+        nix::unistd::mkfifo(&dir.path().join("pipe.txt"), nix::sys::stat::Mode::S_IRWXU)?;
+        let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("sock.txt"))?;
+        let out = run(dir.path(), &args("alpha"))?;
+        assert!(
+            out.items
+                .iter()
+                .all(|m| m.path != "pipe.txt" && m.path != "sock.txt")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn invalid_args_are_refused() {
+        assert!(
+            CodeQuery::from_args(&CodeSearchArgs {
+                max_file_size: Some(MAX_FILE_SIZE_CEILING + 1),
+                ..args("x")
+            })
+            .is_err()
+        );
+        assert!(
+            CodeQuery::from_args(&CodeSearchArgs {
+                include: vec!["../x".into()],
+                ..args("x")
+            })
+            .is_err()
+        );
         assert!(CodeQuery::from_args(&args("")).is_err());
         assert!(
             CodeQuery::from_args(&CodeSearchArgs {

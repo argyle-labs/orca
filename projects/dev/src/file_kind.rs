@@ -41,6 +41,8 @@ pub enum FileKind {
     Database,
     #[orca(description = "Other plain text.")]
     Text,
+    #[orca(description = "Zero bytes long.")]
+    Empty,
     #[default]
     #[orca(description = "Unrecognised content.")]
     Other,
@@ -130,7 +132,7 @@ impl Content {
             FileKind::Image => matches!(self, Self::Image),
             FileKind::Executable => matches!(self, Self::Elf | Self::MachO | Self::Pe),
             FileKind::Database => matches!(self, Self::Sqlite),
-            FileKind::Other => true,
+            FileKind::Empty | FileKind::Other => true,
         }
     }
 }
@@ -194,13 +196,22 @@ fn zip_content(head: &[u8]) -> Content {
     }
 }
 
+fn has_utf16_bom(head: &[u8]) -> bool {
+    head.starts_with(b"\xff\xfe") || head.starts_with(b"\xfe\xff")
+}
+
+const fn is_latin1_text_byte(b: u8) -> bool {
+    matches!(b, b'\t' | b'\n' | b'\r' | 0x0c | 0x20..=0x7e | 0xa0..=0xff)
+}
+
 fn is_text(head: &[u8]) -> bool {
     if head.contains(&0) {
         return false;
     }
     match std::str::from_utf8(head) {
         Ok(_) => true,
-        Err(e) => e.error_len().is_none(),
+        Err(e) if e.error_len().is_none() => true,
+        Err(_) => head.iter().all(|b| is_latin1_text_byte(*b)),
     }
 }
 
@@ -254,6 +265,9 @@ fn sniff(head: &[u8]) -> Content {
     if mach_o.iter().any(|m| head.starts_with(m)) {
         return Content::MachO;
     }
+    if has_utf16_bom(head) {
+        return Content::Text;
+    }
     if is_mp3_frame(head) {
         return Content::Audio;
     }
@@ -274,6 +288,12 @@ fn sniff(head: &[u8]) -> Content {
 
 #[must_use]
 pub fn classify(path: &Path, head: &[u8]) -> KindReport {
+    if head.is_empty() {
+        return KindReport {
+            kind: FileKind::Empty,
+            mismatch: None,
+        };
+    }
     let content = sniff(head);
     match claimed_by_extension(path) {
         Some(claimed) if content.supports(claimed) => KindReport {
@@ -294,11 +314,13 @@ pub fn classify(path: &Path, head: &[u8]) -> KindReport {
     }
 }
 
-pub fn detect(path: &Path) -> std::io::Result<KindReport> {
+pub fn detect(path: &Path, file: &mut std::fs::File) -> std::io::Result<KindReport> {
+    use std::io::{Seek, SeekFrom};
     let mut head = Vec::new();
-    std::fs::File::open(path)?
+    Read::by_ref(file)
         .take(HEADER_BYTES)
         .read_to_end(&mut head)?;
+    file.seek(SeekFrom::Start(0))?;
     Ok(classify(path, &head))
 }
 
@@ -369,10 +391,35 @@ mod tests {
     }
 
     #[test]
+    fn utf16_latin1_and_empty_files_are_classified() {
+        assert_eq!(kind_of("notes", b"\xff\xfeh\x00i\x00").kind, FileKind::Text);
+        assert_eq!(kind_of("notes", b"\xfe\xff\x00h\x00i").kind, FileKind::Text);
+        assert_eq!(
+            kind_of("notes.txt", b"r\xe9sum\xe9 na\xefve").kind,
+            FileKind::Text
+        );
+        let empty = kind_of("lib.rs", b"");
+        assert_eq!(empty.kind, FileKind::Empty);
+        assert_eq!(empty.mismatch, None);
+    }
+
+    #[test]
+    fn detection_reads_the_open_handle_and_rewinds_it() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a.toml");
+        std::fs::write(&path, "[a]\nb = 1\n")?;
+        let mut file = std::fs::File::open(&path)?;
+        assert_eq!(detect(&path, &mut file)?.kind, FileKind::Config);
+        let rest = std::io::read_to_string(&mut file)?;
+        assert_eq!(rest, "[a]\nb = 1\n");
+        Ok(())
+    }
+
+    #[test]
     fn binary_without_magic_is_other_and_utf8_prefixes_are_text() {
         assert_eq!(kind_of("blob", b"\x00\x01\x02\x03").kind, FileKind::Other);
         assert_eq!(
-            kind_of("notes", "caf\u{e9}".as_bytes()).kind,
+            kind_of("notes", "r\u{e9}sum\u{e9}".as_bytes()).kind,
             FileKind::Text
         );
         let truncated = "\u{e9}"

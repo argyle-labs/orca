@@ -12,7 +12,6 @@ use orca::mcp;
 use orca::serve;
 use orca::serve::openapi::orca_spec_json;
 use system_lifecycle::hook::{self as hook_cmd, HookAction};
-use utils::dev_mode::DevSignals;
 
 #[derive(Parser)]
 #[command(
@@ -517,12 +516,21 @@ async fn run_registered_op(rest: Vec<String>, env: OrcaEnv, dev_mode: DevMode) -
     dispatch_op(rest, std::sync::Arc::new(config)).await
 }
 
+fn serves_dev(argv: &[String]) -> bool {
+    argv.get(1).is_some_and(|command| command == "serve") && argv.iter().any(|a| a == "--dev")
+}
+
 #[tokio::main]
 async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
     let env = load_env()?;
-    let dev_mode = DevMode::resolve(&DevSignals::observe(env.dev));
+    let argv: Vec<String> = std::env::args().collect();
+    let dev_mode = if serves_dev(&argv) || env.dev {
+        DevMode::On
+    } else {
+        DevMode::Off
+    };
     dispatch::install_dev_mode(dev_mode);
     utils::privileged::ensure_shippable()?;
     let tee = log_tee_path();
@@ -1567,6 +1575,18 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_serve_dev_forces_dev_mode() {
+        let argv = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert!(serves_dev(&argv(&["orca", "serve", "--dev"])));
+        assert!(serves_dev(&argv(&[
+            "orca", "serve", "--port", "1", "--dev"
+        ])));
+        assert!(!serves_dev(&argv(&["orca", "serve"])));
+        assert!(!serves_dev(&argv(&["orca", "daemon"])));
+        assert!(!serves_dev(&argv(&["orca", "code", "search", "--dev"])));
+    }
 
     #[tokio::test]
     async fn a_root_op_that_finishes_in_time_returns_its_outcome() {

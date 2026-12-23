@@ -106,9 +106,19 @@ const fn time_range_name(range: TimeRange) -> &'static str {
     }
 }
 
+const TITLE_CHARS: usize = 300;
+const SNIPPET_CHARS: usize = 2000;
+const ENGINE_CHARS: usize = 64;
+
 fn valid_result_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.host().is_some()).then(|| url.into())
+    let web = matches!(url.scheme(), "http" | "https") && url.host().is_some();
+    let no_userinfo = url.username().is_empty() && url.password().is_none();
+    (web && no_userinfo).then(|| url.into())
+}
+
+fn clip(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
 }
 
 fn into_response(query: &str, max: usize, body: SearxngResponse) -> WebSearchResponse {
@@ -120,10 +130,10 @@ fn into_response(query: &str, max: usize, body: SearxngResponse) -> WebSearchRes
         }
         match valid_result_url(&r.url) {
             Some(url) => results.push(WebSearchResult {
-                title: r.title,
+                title: clip(&r.title, TITLE_CHARS),
                 url,
-                snippet: r.content,
-                engine: r.engine,
+                snippet: clip(&r.content, SNIPPET_CHARS),
+                engine: clip(&r.engine, ENGINE_CHARS),
             }),
             None => rejected = rejected.saturating_add(1),
         }
@@ -269,6 +279,33 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn credentials_in_result_urls_are_rejected_and_long_fields_clipped() {
+        let body = SearxngResponse {
+            results: vec![
+                SearxngResult {
+                    url: "https://user:pw@example.com/".into(),
+                    title: "t".into(),
+                    content: String::new(),
+                    engine: "e".into(),
+                },
+                SearxngResult {
+                    url: "https://example.com/".into(),
+                    title: "t".repeat(TITLE_CHARS + 50),
+                    content: "s".repeat(SNIPPET_CHARS + 50),
+                    engine: "e".into(),
+                },
+            ],
+        };
+        let out = into_response("q", 10, body);
+        assert_eq!(out.rejected, 1);
+        let kept = out
+            .results
+            .first()
+            .map(|r| (r.title.chars().count(), r.snippet.chars().count()));
+        assert_eq!(kept, Some((TITLE_CHARS, SNIPPET_CHARS)));
     }
 
     #[test]
