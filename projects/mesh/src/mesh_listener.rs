@@ -415,13 +415,7 @@ mod tests {
     /// completes once the in-flight connection task itself finishes.
     #[tokio::test]
     async fn in_flight_connection_drains_through_tracker() {
-        // build_acceptor needs a rustls crypto provider; idempotent install.
-        if rustls::crypto::ring::default_provider()
-            .install_default()
-            .is_err()
-        {
-            // a provider was already installed by another test — fine.
-        }
+        utils::tls::ensure_crypto_provider();
 
         let pki = tempfile::tempdir().expect("tempdir");
         let acceptor = build_acceptor(pki.path()).expect("acceptor");
@@ -468,12 +462,7 @@ mod tests {
 
     #[test]
     fn supported_verify_schemes_pre_pair_does_not_panic() {
-        if rustls::crypto::ring::default_provider()
-            .install_default()
-            .is_err()
-        {
-            // already installed by another test — fine.
-        }
+        utils::tls::ensure_crypto_provider();
         let pki = tempfile::tempdir().expect("tempdir");
         // No mesh CA written → inner verifier is `NoClientAuth`.
         let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
@@ -486,12 +475,7 @@ mod tests {
     }
 
     fn install_provider() {
-        if rustls::crypto::ring::default_provider()
-            .install_default()
-            .is_err()
-        {
-            // already installed by another test — fine.
-        }
+        utils::tls::ensure_crypto_provider();
     }
 
     #[test]

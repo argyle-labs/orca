@@ -9,7 +9,7 @@ uses which, and the build-speed rules that sit around them.
 | --- | --- | --- |
 | `release` | stable release tags, `make build` / `make deploy` | opt-level 3, thin LTO, 16 codegen units, `strip = "debuginfo"` |
 | `rc` | rc tags, `make release rc` (`scripts/release-local.sh`), the `scripts/dev.sh --serve-binary` Linux build | inherits `release`; opt-level 1, no LTO, 256 codegen units, no incremental |
-| `dev` | `cargo build`, `cargo nextest`, clippy, the pre-push gate | opt-level 0, no debuginfo, incremental; hot deps (`tokio`, `ring`, `rustls`, regex, `futures-util`) get a per-package opt-level |
+| `dev` | `cargo build`, `cargo nextest`, clippy, the pre-push gate | opt-level 0, no debuginfo, incremental; hot deps (`tokio`, `aws-lc-sys`, `rustls`, regex, `futures-util`) get a per-package opt-level |
 
 `release` keeps the ELF symbol table so jemalloc heap profiles symbolize on the
 fleet. `rc` trades runtime speed for build time: release candidates exist to be

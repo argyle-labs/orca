@@ -1982,14 +1982,6 @@ for line in sys.stdin:
 
     // ── SSE transport (connect_sse / request SSE branch / notify SSE branch) ──
 
-    // Install the process-wide rustls crypto provider once so the HTTP client
-    // (built with `rustls-no-provider`) can construct. Idempotent: a second
-    // `install_default` returns `Err`, which we intentionally ignore.
-    #[cfg(unix)]
-    fn ensure_crypto_provider() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-    }
-
     // A minimal, protocol-correct MCP-over-SSE server on a raw tokio TCP listener
     // (no extra HTTP-server dep). It handles exactly the surface the SSE transport
     // drives: GET /health (200, or 500 when unhealthy), GET /sse (text/event-stream
@@ -2181,7 +2173,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sse_connect_handshake_and_call_tool() {
-        ensure_crypto_provider();
+        utils::tls::ensure_crypto_provider();
         let (base, handle) = spawn_sse_server(true).await;
         let cfg = McpServerConfig {
             command: base.clone(),
@@ -2228,7 +2220,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sse_connect_fails_on_unhealthy_server() {
-        ensure_crypto_provider();
+        utils::tls::ensure_crypto_provider();
         let (base, handle) = spawn_sse_server(false).await;
         let cfg = McpServerConfig {
             command: base,
@@ -2253,7 +2245,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_uses_fallback_url_when_primary_unreachable() {
-        ensure_crypto_provider();
+        utils::tls::ensure_crypto_provider();
         let (good, handle) = spawn_sse_server(true).await;
         // A port we never bind — connection refused, so the primary candidate errors.
         let cfg = McpServerConfig {
@@ -2276,7 +2268,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_returns_last_error_when_all_urls_fail() {
-        ensure_crypto_provider();
+        utils::tls::ensure_crypto_provider();
         let cfg = McpServerConfig {
             command: "http://127.0.0.1:1".to_owned(),
             args: vec![],
