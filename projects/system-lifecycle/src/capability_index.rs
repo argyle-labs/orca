@@ -12,8 +12,7 @@ pub fn session_context() -> String {
     let loaded_plugins: BTreeSet<String> =
         plugin_tools.iter().map(|t| t.plugin_id.clone()).collect();
     let installed = contract::config::orca_home()
-        .map(|home| system_plugins::plugin_manager::installed_software_on_disk(&home))
-        .unwrap_or_default();
+        .map_or_default(|home| system_plugins::plugin_manager::installed_software_on_disk(&home));
     let unloaded: Vec<String> = installed
         .into_iter()
         .filter(|name| !loaded_plugins.contains(name))
