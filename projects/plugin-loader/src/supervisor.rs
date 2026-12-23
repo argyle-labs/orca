@@ -40,70 +40,13 @@ use plugin_proto::{
 };
 
 use crate::capability::{self, CAPABILITIES};
+use contract::config::OrcaEnv;
 
 /// Env var naming the UDS path a plugin connects back on. Mirrors
 /// `plugin_toolkit::serve::SOCKET_ENV`.
 pub const SOCKET_ENV: &str = "ORCA_PLUGIN_SOCKET";
 
 pub const ORCA_BIN_ENV: &str = "ORCA_BIN";
-
-/// Daemon env vars a plugin inherits; everything else (API keys, tokens, OAuth
-/// secrets) is withheld. Process basics, locale, proxy/CA trust, log filters,
-/// and the per-plugin config knobs plugins read (`ORCA_OP_BIN` for onepassword,
-/// `DOCKER_*` for docker, `NUT_UPSD_HOST` for nut, …). `LC_*` is matched by
-/// prefix in [`inherited_env`].
-const INHERITED_ENV: &[&str] = &[
-    "PATH",
-    "HOME",
-    "TMPDIR",
-    "USER",
-    "LOGNAME",
-    "LANG",
-    "TZ",
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "https_proxy",
-    "http_proxy",
-    "no_proxy",
-    "all_proxy",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "ORCA_LOG",
-    "RUST_LOG",
-    "RUST_BACKTRACE",
-    "ORCA_HOME",
-    "ORCA_DB_PATH",
-    "ORCA_OP_BIN",
-    "ORCA_RCLONE_BIN",
-    "ORCA_PBS_IMAGE",
-    "ORCA_PBS_VOLUME_ROOT",
-    "ORCA_DOCKER_BACKUP_ROOTS",
-    "ORCA_DOCKER_MANAGED_ROOTS",
-    "ORCA_GITEA_RUNNER_RELEASE_SOURCE",
-    "ORCA_GITEA_RUNNER_RELEASE_HOSTS",
-    "ORCA_GITEA_RUNNER_PLAINTEXT_ORIGINS",
-    "ORCA_UNRAID_ICON_HOSTS",
-    "DOCKER_CONFIG",
-    "DOCKER_HOST",
-    "DOCKER_CONTEXT",
-    "DOCKER_TLS_VERIFY",
-    "DOCKER_CERT_PATH",
-    "NUT_UPSD_HOST",
-];
-
-/// Filter `vars` down to the [`INHERITED_ENV`] allowlist plus `LC_*`.
-fn inherited_env(
-    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    vars.into_iter()
-        .filter(|(k, _)| {
-            k.to_str()
-                .is_some_and(|k| INHERITED_ENV.contains(&k) || k.starts_with("LC_"))
-        })
-        .collect()
-}
 
 /// The plugin surface learned from the handshake `Hello`.
 #[derive(Debug, Clone)]
@@ -196,6 +139,7 @@ impl std::error::Error for ToolFailed {
 pub struct CapCaller<'a> {
     pub principal: &'a str,
     pub inv: Option<&'a spec::surfaces::Invocation>,
+    pub idle: Duration,
 }
 
 pub fn invoke_on<S: Read + Write>(
@@ -245,7 +189,7 @@ pub fn invoke_on<S: Read + Write>(
                 args,
                 ..
             } if capability::is_streaming_cap(&cap) => {
-                relay_streaming_cap(stream, cap_id, &cap, args, caller.principal)?;
+                relay_streaming_cap(stream, cap_id, &cap, args, caller)?;
             }
             Frame::Cap {
                 id: cap_id,
@@ -306,26 +250,32 @@ fn relay_streaming_cap<S: Read + Write>(
     cap_id: u64,
     cap: &str,
     args: JsonRpcValue,
-    principal: &str,
+    caller: CapCaller<'_>,
 ) -> Result<()> {
     let mut sink_err: Option<anyhow::Error> = None;
     let result = {
         let sink_err = &mut sink_err;
-        capability::handle_cap_stream(cap, args, principal, &mut |seq, data| {
-            write_frame(
-                stream,
-                &Frame::CapStreamChunk {
-                    id: cap_id,
-                    seq,
-                    data,
-                },
-            )
-            .map_err(|e| {
-                let msg = anyhow!("streaming capability '{cap}': write chunk: {e}");
-                *sink_err = Some(anyhow::Error::from(e).context("write chunk"));
-                msg
-            })
-        })
+        capability::handle_cap_stream(
+            cap,
+            args,
+            caller.principal,
+            caller.idle,
+            &mut |seq, data| {
+                write_frame(
+                    stream,
+                    &Frame::CapStreamChunk {
+                        id: cap_id,
+                        seq,
+                        data,
+                    },
+                )
+                .map_err(|e| {
+                    let msg = anyhow!("streaming capability '{cap}': write chunk: {e}");
+                    *sink_err = Some(anyhow::Error::from(e).context("write chunk"));
+                    msg
+                })
+            },
+        )
     };
     if let Some(e) = sink_err {
         return Err(e).with_context(|| format!("streaming capability '{cap}'"));
@@ -349,7 +299,7 @@ fn relay_streaming_cap<S: Read + Write>(
 }
 
 fn run_cap(cap: &str, args: JsonRpcValue, caller: CapCaller<'_>) -> Result<JsonRpcValue> {
-    let CapCaller { principal, inv } = caller;
+    let CapCaller { principal, inv, .. } = caller;
     if cap == capability::API_CALL {
         capability::handle_api_call(args, principal, inv)
     } else if cap == plugin_toolkit::abi::TOOL_CALL {
@@ -477,6 +427,7 @@ pub struct PluginProcess {
     pub schema: JsonRpcValue,
     pub api_surfaces: Vec<ApiSurfaceRef>,
     exe: PathBuf,
+    env: OrcaEnv,
     session: Mutex<Session>,
     gate: SessionGate,
     idle_timeout: Duration,
@@ -566,8 +517,8 @@ impl PluginProcess {
     /// self-declared `Hello` id is validated against it (mismatch is refused)
     /// and it becomes the session **principal** for capability namespace
     /// scoping — so a plugin cannot widen its reach by lying in `Hello`.
-    pub fn spawn(exe: &Path, expected_id: &str) -> Result<Self> {
-        let (child, stream, hs, principal) = start(exe, expected_id)?;
+    pub fn spawn(exe: &Path, expected_id: &str, env: &OrcaEnv) -> Result<Self> {
+        let (child, stream, hs, principal) = start(exe, expected_id, env)?;
         tracing::info!(
             plugin = %principal,
             version = %hs.semver,
@@ -591,9 +542,10 @@ impl PluginProcess {
                 state: SessionState::Healthy,
             }),
             gate: SessionGate::default(),
-            idle_timeout: dispatch::plugin_idle_timeout(),
-            max_invoke: dispatch::plugin_max_invoke(),
-            session_wait: dispatch::plugin_permit_wait(),
+            idle_timeout: env.plugin_idle_timeout,
+            max_invoke: env.plugin_max_invoke,
+            session_wait: env.plugin_permit_wait,
+            env: env.clone(),
             drain_grace: DRAIN_GRACE,
             next_id: AtomicU64::new(1),
         })
@@ -649,6 +601,7 @@ impl PluginProcess {
                 CapCaller {
                     principal: &self.software,
                     inv,
+                    idle: self.idle_timeout,
                 },
             )
         });
@@ -727,7 +680,7 @@ impl PluginProcess {
         tracing::warn!(plugin = %self.software, "respawning plugin after a broken session");
         session.stop();
         crate::ws::drop_sessions(&self.software);
-        let (child, stream, hs, _) = start(&self.exe, &self.software)
+        let (child, stream, hs, _) = start(&self.exe, &self.software, &self.env)
             .with_context(|| format!("respawning plugin '{}'", self.software))?;
         let mut fresh = Session {
             child,
@@ -907,8 +860,9 @@ fn drain(stream: &mut std::os::unix::net::UnixStream, stale: u64, grace: Duratio
 fn start(
     exe: &Path,
     expected_id: &str,
+    env: &OrcaEnv,
 ) -> Result<(Child, std::os::unix::net::UnixStream, Handshake, String)> {
-    let (mut child, mut stream) = launch(exe, |cmd| {
+    let (mut child, mut stream) = launch(exe, env, |cmd| {
         // Tell the plugin which orca binary the sudoers grants name, so
         // toolkit helpers that need a privileged round-trip (e.g. `sudo -n
         // <orca> admin lxc-exec`) can reach it — a plugin never guesses it.
@@ -938,8 +892,8 @@ fn start(
     Ok((child, stream, hs, principal))
 }
 
-pub fn probe(exe: &Path) -> Result<Handshake> {
-    let (mut child, mut stream) = launch(exe, |_| {})?;
+pub fn probe(exe: &Path, env: &OrcaEnv) -> Result<Handshake> {
+    let (mut child, mut stream) = launch(exe, env, |_| {})?;
     let hs = handshake(&mut stream, &[]);
     log_teardown_failure("shutdown", write_frame(&mut stream, &Frame::Shutdown));
     log_teardown_failure("kill", child.kill());
@@ -952,6 +906,7 @@ pub fn probe(exe: &Path) -> Result<Handshake> {
 /// The child is killed and reaped on any failure.
 fn launch(
     exe: &Path,
+    env: &OrcaEnv,
     configure: impl FnOnce(&mut Command),
 ) -> Result<(Child, std::os::unix::net::UnixStream)> {
     // Bind BEFORE spawn so the child's connect() can't race an unbound path.
@@ -964,7 +919,7 @@ fn launch(
     // not an isolation boundary; installed plugins are trusted code.
     let mut cmd = utils::command::new(exe);
     cmd.env_clear();
-    cmd.envs(inherited_env(std::env::vars_os()));
+    cmd.envs(env.plugin_child_env().into_vars());
     cmd.env(SOCKET_ENV, &sock_path);
     configure(&mut cmd);
     let spawned = cmd
@@ -1103,6 +1058,8 @@ fn check_peer_pid(peer_pid: i32, child_pid: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_IDLE: Duration = Duration::from_mins(5);
     use plugin_proto::session::serve;
     use serde_json::json;
     use std::os::unix::net::UnixStream;
@@ -1186,28 +1143,6 @@ mod tests {
         let (a, _b) = UnixStream::pair().unwrap();
         verify_peer(&a, std::process::id()).unwrap();
         assert!(verify_peer(&a, std::process::id() + 1).is_err());
-    }
-
-    #[test]
-    fn inherited_env_withholds_secrets() {
-        let vars = [
-            ("PATH", "/usr/bin"),
-            ("LC_ALL", "C.UTF-8"),
-            ("https_proxy", "http://p"),
-            ("ORCA_OP_BIN", "/opt/op"),
-            ("ANTHROPIC_API_KEY", "sk"),
-            ("GITHUB_TOKEN", "gh"),
-            ("ORCA_TOKEN", "t"),
-            ("ORCA_MCP_TOKEN", "t"),
-            ("ORCA_OAUTH_CLIENT_SECRET", "s"),
-        ]
-        .map(|(k, v)| (k.into(), v.into()));
-        let mut kept: Vec<String> = inherited_env(vars)
-            .into_iter()
-            .map(|(k, _)| k.into_string().unwrap())
-            .collect();
-        kept.sort();
-        assert_eq!(kept, ["LC_ALL", "ORCA_OP_BIN", "PATH", "https_proxy"]);
     }
 
     #[test]
@@ -1423,6 +1358,7 @@ mod tests {
             CapCaller {
                 principal: "fake",
                 inv: None,
+                idle: TEST_IDLE,
             },
         )
         .unwrap();
@@ -1436,6 +1372,7 @@ mod tests {
             CapCaller {
                 principal: "fake",
                 inv: None,
+                idle: TEST_IDLE,
             },
         )
         .unwrap_err()
@@ -1516,6 +1453,7 @@ mod tests {
             CapCaller {
                 principal: "p",
                 inv: None,
+                idle: TEST_IDLE,
             },
         )
         .unwrap();
@@ -1549,6 +1487,7 @@ mod tests {
             CapCaller {
                 principal: "p",
                 inv: None,
+                idle: TEST_IDLE,
             },
         )
         .unwrap_err();
@@ -1593,6 +1532,7 @@ mod tests {
             CapCaller {
                 principal: "p",
                 inv: Some(&alice),
+                idle: TEST_IDLE,
             },
         )
         .unwrap();
@@ -1601,9 +1541,8 @@ mod tests {
     }
 
     fn invocation(username: &str, role: &str) -> spec::surfaces::Invocation {
-        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ));
+        let mut ctx =
+            contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
         ctx.set_verified_caller(Some(contract::CallerIdentity {
             user_id: format!("u-{username}"),
             username: username.into(),
@@ -1657,6 +1596,7 @@ mod tests {
             CapCaller {
                 principal: "apip",
                 inv,
+                idle: TEST_IDLE,
             },
         )
         .unwrap();
@@ -1755,6 +1695,7 @@ mod tests {
             CapCaller {
                 principal: "p",
                 inv: None,
+                idle: TEST_IDLE,
             },
         )
         .unwrap_err()
@@ -1795,6 +1736,7 @@ mod tests {
             CapCaller {
                 principal: "p",
                 inv: None,
+                idle: TEST_IDLE,
             },
         )
         .unwrap_err();
@@ -1825,6 +1767,7 @@ mod tests {
             CapCaller {
                 principal: "p",
                 inv: None,
+                idle: TEST_IDLE,
             },
         )
         .unwrap_err()
@@ -1922,7 +1865,7 @@ mod tests {
             return None;
         }
         let exe = std::env::current_exe().expect("test binary path");
-        let proc = PluginProcess::spawn(&exe, "loaderfakeplugin")
+        let proc = PluginProcess::spawn(&exe, "loaderfakeplugin", &OrcaEnv::default())
             .unwrap_or_else(|e| panic!("fake plugin failed to spawn from {exe:?}: {e:#}"));
         assert_eq!(proc.software, "loaderfakeplugin");
         Some(proc)
@@ -2077,6 +2020,7 @@ mod tests {
                 CapCaller {
                     principal: "fake",
                     inv: None,
+                    idle: TEST_IDLE,
                 },
             )
         })

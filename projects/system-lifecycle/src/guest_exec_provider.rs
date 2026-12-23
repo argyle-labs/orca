@@ -476,7 +476,7 @@ mod tests {
     use serde_json::json;
 
     fn hermetic_ctx() -> ToolCtx {
-        plugin_toolkit::tool_manifest::minimal_ctx()
+        plugin_toolkit::tool_manifest::minimal_ctx(contract::config::OrcaEnv::default())
     }
 
     fn plugin_parent(role: &str, execute: bool) -> spec::surfaces::Invocation {

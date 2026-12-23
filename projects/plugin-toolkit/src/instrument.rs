@@ -28,11 +28,6 @@ use std::time::{Duration, Instant};
 /// activate instrumentation. Absent/unset → the plugin runs stock.
 pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 
-#[must_use]
-pub fn enabled() -> bool {
-    utils::env::var_os(INSTRUMENT_ENV).is_some_and(|v| v == "1")
-}
-
 // ── Allocator substrate ──────────────────────────────────────────────────────
 
 /// The serve macros emit this for every plugin automatically. A **hand-rolled
@@ -726,13 +721,6 @@ mod tests {
             !after.iter().any(|s| s.name == "t-registry-live"),
             "dropped inventory pruned from registry"
         );
-    }
-
-    #[test]
-    fn enabled_reads_the_marker() {
-        // Off by default in the test process (marker unset or not "1").
-        // Guard against a parallel test setting it: only assert the exact-match rule.
-        assert!(!enabled() || utils::env::var(INSTRUMENT_ENV).as_deref() == Some("1"));
     }
 }
 

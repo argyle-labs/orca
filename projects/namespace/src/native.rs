@@ -203,6 +203,7 @@ mod tests {
             memory_root: tmp.path().to_path_buf(),
             db_path: tmp.path().join("orca.db"),
             ports: Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         };
         (cfg, tmp)
     }

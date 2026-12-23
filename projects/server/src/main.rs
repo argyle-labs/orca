@@ -5,7 +5,7 @@ use std::io::Write as _;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-use contract::config::Config;
+use contract::config::{Config, EntryPoint, OrcaEnv};
 use dev::dev_serve as dev_serve_cmd;
 use dev::mode as dev_mode;
 use orca::mcp;
@@ -368,6 +368,33 @@ impl std::fmt::Display for ExitWith {
 
 impl std::error::Error for ExitWith {}
 
+const ENV_CONFIG_EXIT: i32 = 78;
+
+fn entry_point(argv: &[String]) -> EntryPoint {
+    match argv.get(1).map(String::as_str) {
+        Some("daemon" | "serve") => EntryPoint::Daemon,
+        _ => EntryPoint::Cli,
+    }
+}
+
+fn load_env() -> Result<OrcaEnv> {
+    let argv: Vec<String> = std::env::args().collect();
+    let env = match OrcaEnv::load(entry_point(&argv)) {
+        Ok(env) => env,
+        Err(report) => {
+            say_err(format_args!("orca: {report}"))?;
+            return Err(ExitWith(ENV_CONFIG_EXIT).into());
+        }
+    };
+    if let Some(filter) = env.log.as_deref()
+        && let Err(e) = plugin_toolkit::logging::check_filter(filter)
+    {
+        say_err(format_args!("orca: ORCA_LOG: {e:#}"))?;
+        return Err(ExitWith(ENV_CONFIG_EXIT).into());
+    }
+    Ok(env)
+}
+
 fn exit_for_requested_restart() -> Result<()> {
     if serve::restart_requested() {
         return Err(ExitWith(serve::RESTART_EXIT_CODE).into());
@@ -473,17 +500,17 @@ async fn names_registered_op(rest_args: &[String]) -> bool {
             .await
 }
 
-async fn route_registered_op() -> Option<Result<()>> {
+async fn route_registered_op(env: &OrcaEnv) -> Option<Result<()>> {
     let argv: Vec<String> = std::env::args().collect();
     let rest_args = argv.get(1..).filter(|rest| !rest.is_empty())?;
     if !names_registered_op(rest_args).await {
         return None;
     }
-    Some(run_registered_op(rest_args.to_vec()).await)
+    Some(run_registered_op(rest_args.to_vec(), env.clone()).await)
 }
 
-async fn run_registered_op(rest: Vec<String>) -> Result<()> {
-    let config = db::startup::load_config()?;
+async fn run_registered_op(rest: Vec<String>, env: OrcaEnv) -> Result<()> {
+    let config = db::startup::load_config(env)?;
     system::host_identity::init(&config.app_dir)?;
     stamp_system_id_and_reconcile_config(&config);
     dispatch_op(rest, std::sync::Arc::new(config)).await
@@ -493,10 +520,11 @@ async fn run_registered_op(rest: Vec<String>) -> Result<()> {
 async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
+    let env = load_env()?;
     utils::privileged::ensure_shippable()?;
     let tee = log_tee_path();
     plugin_toolkit::logging::init(&plugin_toolkit::logging::LogInit {
-        env_var: "ORCA_LOG",
+        filter: env.log.as_deref(),
         default_filter: "warn,orca=info,tower_http=warn,axum=warn,mdns_sd=warn,mdns=warn",
         tee_path: tee.as_deref(),
         tee_max_bytes: None,
@@ -507,7 +535,7 @@ async fn run() -> Result<()> {
     dispatch::init()?;
     system::init()?;
 
-    if let Some(result) = route_registered_op().await {
+    if let Some(result) = route_registered_op(&env).await {
         return result;
     }
 
@@ -520,7 +548,7 @@ async fn run() -> Result<()> {
         return hook_cmd::cmd_hook(action);
     }
 
-    let config = db::startup::shared_config()?;
+    let config = db::startup::install_shared_config(db::startup::load_config(env)?);
     // Capture hostname + load/generate machine_id once at startup so all
     // downstream code (mDNS, mesh scheduler, cert rotation) sees a stable
     // identity regardless of OS hostname churn.
@@ -757,11 +785,11 @@ async fn cmd_dev_action(
             let port = port.unwrap_or_else(db::ports::http_port);
             cmd_dev(port, config).await
         }
-        Some(DevAction::Enable { path }) => cmd_dev_enable(path.as_deref()),
-        Some(DevAction::Disable { purge }) => cmd_dev_disable(purge),
-        Some(DevAction::Status) => cmd_dev_status(),
-        Some(DevAction::Exec { cmd }) => cmd_dev_exec(&cmd),
-        Some(DevAction::Sync) => cmd_dev_sync(),
+        Some(DevAction::Enable { path }) => cmd_dev_enable(&config.env, path.as_deref()),
+        Some(DevAction::Disable { purge }) => cmd_dev_disable(&config.env, purge),
+        Some(DevAction::Status) => cmd_dev_status(&config.env),
+        Some(DevAction::Exec { cmd }) => cmd_dev_exec(&config.env, &cmd),
+        Some(DevAction::Sync) => cmd_dev_sync(&config.env),
         Some(DevAction::SubscribeTui { url, token }) => {
             let url = url.unwrap_or_else(|| {
                 format!(
@@ -774,8 +802,8 @@ async fn cmd_dev_action(
     }
 }
 
-fn cmd_dev_enable(path: Option<&std::path::Path>) -> Result<()> {
-    let r = dev_mode::cmd_dev_overlay_enable(path)?;
+fn cmd_dev_enable(env: &OrcaEnv, path: Option<&std::path::Path>) -> Result<()> {
+    let r = dev_mode::cmd_dev_overlay_enable(env, path)?;
     let supervisor = if r.used_cargo_watch {
         "cargo watch (hot reload)"
     } else {
@@ -798,8 +826,8 @@ fn cmd_dev_enable(path: Option<&std::path::Path>) -> Result<()> {
     ))
 }
 
-fn cmd_dev_disable(purge: bool) -> Result<()> {
-    let r = dev_mode::cmd_dev_overlay_disable(purge)?;
+fn cmd_dev_disable(env: &OrcaEnv, purge: bool) -> Result<()> {
+    let r = dev_mode::cmd_dev_overlay_disable(env, purge)?;
     let Some(home) = r.dev_home else {
         return say("[orca] no dev overlay running");
     };
@@ -816,8 +844,8 @@ fn cmd_dev_disable(purge: bool) -> Result<()> {
     }
 }
 
-fn cmd_dev_status() -> Result<()> {
-    let s = dev_mode::cmd_dev_overlay_status()?;
+fn cmd_dev_status(env: &OrcaEnv) -> Result<()> {
+    let s = dev_mode::cmd_dev_overlay_status(env)?;
     if !s.running && s.pid.is_none() {
         return say("[orca] dev overlay: not running");
     }
@@ -849,22 +877,22 @@ fn cmd_dev_status() -> Result<()> {
     Ok(())
 }
 
-fn cmd_dev_exec(cmd: &[String]) -> Result<()> {
+fn cmd_dev_exec(env: &OrcaEnv, cmd: &[String]) -> Result<()> {
     let Some((program, args)) = cmd.split_first() else {
         anyhow::bail!("usage: orca dev exec -- <cmd> [args...]");
     };
-    let env = dev_mode::dev_overlay_exec_env()?;
+    let vars = dev_mode::dev_overlay_exec_env(env)?;
     let mut c = utils::command::new(program);
     c.args(args);
-    for (k, v) in env {
+    for (k, v) in vars {
         c.env(k, v);
     }
     let status = c.status().context("spawn dev exec command")?;
     Err(ExitWith(status.code().unwrap_or(1)).into())
 }
 
-fn cmd_dev_sync() -> Result<()> {
-    let r = dev_mode::cmd_dev_sync()?;
+fn cmd_dev_sync(env: &OrcaEnv) -> Result<()> {
+    let r = dev_mode::cmd_dev_sync(env)?;
     if r.already_up_to_date {
         say("[orca] dev repo already up to date")
     } else {
@@ -1699,6 +1727,7 @@ mod tests {
             memory_root,
             db_path,
             ports: Ports::default(),
+            env: OrcaEnv::default(),
         }
     }
 
@@ -1850,5 +1879,21 @@ mod tests {
         let path = daemon_log_path_under(dir.path()).expect("resolves under ORCA_HOME");
         assert!(path.ends_with("logs/daemon.jsonl"), "got {path}");
         assert!(dir.path().join("logs").is_dir());
+    }
+
+    #[test]
+    fn the_daemon_commands_load_as_the_daemon_entry_point() {
+        let argv = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        for daemon in ["daemon", "serve"] {
+            assert_eq!(
+                entry_point(&argv(&["orca", daemon, "--port", "1"])),
+                EntryPoint::Daemon
+            );
+        }
+        assert_eq!(
+            entry_point(&argv(&["orca", "mesh", "list"])),
+            EntryPoint::Cli
+        );
+        assert_eq!(entry_point(&argv(&["orca"])), EntryPoint::Cli);
     }
 }

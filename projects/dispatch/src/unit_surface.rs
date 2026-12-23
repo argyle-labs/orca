@@ -5,6 +5,7 @@
 
 use anyhow::Result;
 use serde_json::{Map, Value, json};
+use std::time::Duration;
 
 use contract::unit::{
     self, CreateArgs, DeleteArgs, DetailArgs, ListArgs, QueryArgs, UnitId, UpdateArgs, UpsertArgs,
@@ -565,15 +566,17 @@ pub async fn unit_dispatch(
     name: &str,
     args: &Value,
     caller: Option<&contract::CallerIdentity>,
+    resolve_wait: Duration,
 ) -> Option<Result<Value>> {
     let spec = resolve(name)?;
-    Some(run(spec, args, caller.cloned()).await)
+    Some(run(spec, args, caller.cloned(), resolve_wait).await)
 }
 
 async fn run(
     spec: OpSpec,
     args: &Value,
     caller: Option<contract::CallerIdentity>,
+    resolve_wait: Duration,
 ) -> Result<Value> {
     let outcome = match spec.verb {
         Verb::List => {
@@ -582,20 +585,20 @@ async fn run(
             unit::dispatch(VerbArgs::List(ListArgs { query })).await?
         }
         Verb::Detail => {
-            let id = target_id(&spec, args).await?.id;
+            let id = target_id(&spec, args, resolve_wait).await?.id;
             let query = query_arg(args)?;
             unit::dispatch(VerbArgs::Detail(DetailArgs { id, query })).await?
         }
         Verb::Delete => {
-            let target = target_id(&spec, args).await?;
+            let target = target_id(&spec, args, resolve_wait).await?;
             if tool_registry::dry_run_requested(args)? {
-                return delete_plan(&spec.kind, target).await;
+                return delete_plan(&spec.kind, target, resolve_wait).await;
             }
             let id = target.id;
             unit::dispatch(VerbArgs::Delete(DeleteArgs { id, caller })).await?
         }
         Verb::Update => {
-            let id = target_id(&spec, args).await?.id;
+            let id = target_id(&spec, args, resolve_wait).await?.id;
             unit::dispatch(VerbArgs::Update(UpdateArgs {
                 id,
                 action: spec_action(&spec, "update")?,
@@ -605,7 +608,7 @@ async fn run(
             .await?
         }
         Verb::Upsert => {
-            let id = target_id(&spec, args).await?.id;
+            let id = target_id(&spec, args, resolve_wait).await?.id;
             unit::dispatch(VerbArgs::Upsert(UpsertArgs {
                 id,
                 action: spec_action(&spec, "upsert")?,
@@ -677,10 +680,10 @@ struct Target {
     listed: bool,
 }
 
-async fn target_id(spec: &OpSpec, args: &Value) -> Result<Target> {
+async fn target_id(spec: &OpSpec, args: &Value, resolve_wait: Duration) -> Result<Target> {
     match args.get("id").and_then(Value::as_str).map(str::trim) {
         Some(sel) if !sel.is_empty() => Ok(Target {
-            id: resolve_unit(&spec.kind, sel, spec.verb != Verb::Detail).await?,
+            id: resolve_unit(&spec.kind, sel, spec.verb != Verb::Detail, resolve_wait).await?,
             listed: true,
         }),
         _ => Ok(Target {
@@ -690,22 +693,18 @@ async fn target_id(spec: &OpSpec, args: &Value) -> Result<Target> {
     }
 }
 
-fn resolve_timeout() -> std::time::Duration {
-    static WAIT: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
-    *WAIT.get_or_init(|| crate::registry::secs_from_env("ORCA_UNIT_RESOLVE_TIMEOUT_SECS", 15))
-}
-
 #[cfg(feature = "in-process")]
-async fn bounded<T>(fut: impl Future<Output = Result<T>>) -> Result<T> {
-    let wait = resolve_timeout();
+async fn bounded<T>(wait: Duration, fut: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(wait, fut)
         .await
         .map_err(|_| anyhow::anyhow!("timed out after {wait:?}"))?
 }
 
 #[cfg(not(feature = "in-process"))]
-async fn bounded<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result<T> {
-    let _ = resolve_timeout;
+async fn bounded<T>(
+    _wait: Duration,
+    fut: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
     fut.await
 }
 
@@ -741,13 +740,19 @@ async fn listed(provider: &dyn unit::UnitProvider, kind: &str) -> Result<Vec<Uni
     Ok(ids)
 }
 
-pub async fn resolve_unit(kind: &str, sel: &str, strict: bool) -> Result<UnitId> {
+pub async fn resolve_unit(
+    kind: &str,
+    sel: &str,
+    strict: bool,
+    resolve_wait: Duration,
+) -> Result<UnitId> {
     let providers = unit::providers_for_kind(kind);
-    let answers = futures::future::join_all(
-        providers
-            .iter()
-            .map(|p| async move { (p.name(), bounded(listed(p.as_ref(), kind)).await) }),
-    )
+    let answers = futures::future::join_all(providers.iter().map(|p| async move {
+        (
+            p.name(),
+            bounded(resolve_wait, listed(p.as_ref(), kind)).await,
+        )
+    }))
     .await;
     let mut found: Vec<UnitId> = Vec::new();
     let mut failed: Vec<&str> = Vec::new();
@@ -791,7 +796,7 @@ pub async fn resolve_unit(kind: &str, sel: &str, strict: bool) -> Result<UnitId>
     }
 }
 
-async fn delete_plan(kind: &str, target: Target) -> Result<Value> {
+async fn delete_plan(kind: &str, target: Target, resolve_wait: Duration) -> Result<Value> {
     let id = target.id;
     let owner = unit::owner_of(&id).ok_or_else(|| {
         anyhow::anyhow!(
@@ -801,7 +806,7 @@ async fn delete_plan(kind: &str, target: Target) -> Result<Value> {
         )
     })?;
     if !target.listed {
-        let ids = bounded(listed(owner.as_ref(), kind)).await.map_err(|e| {
+        let ids = bounded(resolve_wait, listed(owner.as_ref(), kind)).await.map_err(|e| {
             tracing::warn!(provider = %owner.name(), error = %format!("{e:#}"), "unit delete dry run: list failed");
             contract::OrcaError::unavailable(format!("manager '{}' unreachable", id.manager))
         })?;
@@ -834,6 +839,8 @@ fn parse_id(tool: &str, args: &Value) -> Result<UnitId> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    const TEST_WAIT: Duration = Duration::from_secs(15);
     use contract::BoxFuture;
     use contract::config::Ports;
     use contract::unit::{
@@ -996,7 +1003,7 @@ pub(crate) mod tests {
     async fn dispatch_list_routes_and_scopes_kind() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let (name, kind) = setup("list");
-        let out = unit_dispatch(&format!("{kind}.list"), &json!({}), None)
+        let out = unit_dispatch(&format!("{kind}.list"), &json!({}), None, TEST_WAIT)
             .await
             .expect("is a unit op")
             .expect("ok");
@@ -1018,6 +1025,7 @@ pub(crate) mod tests {
             &format!("{kind}.spin"),
             &json!({ "id": uid(&name, &kind, "w1") }),
             None,
+            TEST_WAIT,
         )
         .await
         .expect("is a unit op")
@@ -1081,6 +1089,7 @@ pub(crate) mod tests {
             memory_root: std::env::temp_dir(),
             db_path: std::env::temp_dir().join("unit-surface-test.db"),
             ports: Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         };
         let host = contract::ToolCtx::new(Arc::new(cfg)).with_auth(who("host_admin"));
         let args = json!({ "id": uid(&name, &kind, "w1") });
@@ -1106,7 +1115,7 @@ pub(crate) mod tests {
     async fn dispatch_create_infers_sole_provider() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let (name, kind) = setup("crt");
-        let out = unit_dispatch(&format!("{kind}.forge"), &json!({}), None)
+        let out = unit_dispatch(&format!("{kind}.forge"), &json!({}), None, TEST_WAIT)
             .await
             .expect("is a unit op")
             .expect("ok");
@@ -1118,12 +1127,12 @@ pub(crate) mod tests {
     async fn dispatch_unknown_name_returns_none() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         assert!(
-            unit_dispatch("not.a.unit.op", &json!({}), None)
+            unit_dispatch("not.a.unit.op", &json!({}), None, TEST_WAIT)
                 .await
                 .is_none()
         );
         assert!(
-            unit_dispatch("ghost_xyz.list", &json!({}), None)
+            unit_dispatch("ghost_xyz.list", &json!({}), None, TEST_WAIT)
                 .await
                 .is_none()
         );
@@ -1133,7 +1142,7 @@ pub(crate) mod tests {
     async fn dispatch_update_missing_id_errors() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let (name, kind) = setup("noid");
-        let err = unit_dispatch(&format!("{kind}.spin"), &json!({}), None)
+        let err = unit_dispatch(&format!("{kind}.spin"), &json!({}), None, TEST_WAIT)
             .await
             .expect("is a unit op")
             .expect_err("missing id");
@@ -1283,6 +1292,7 @@ pub(crate) mod tests {
             &format!("{kind}.detail"),
             &json!({ "id": uid(&name, &kind, "w1") }),
             None,
+            TEST_WAIT,
         )
         .await
         .expect("is a unit op")
@@ -1299,6 +1309,7 @@ pub(crate) mod tests {
             &format!("{kind}.detail"),
             &json!({ "id": uid(&name, &kind, "w1"), "query": 42 }),
             None,
+            TEST_WAIT,
         )
         .await
         .expect("is a unit op")
@@ -1315,6 +1326,7 @@ pub(crate) mod tests {
             &format!("{kind}.sync"),
             &json!({ "id": uid(&name, &kind, "w1"), "payload": { "size": 3 } }),
             None,
+            TEST_WAIT,
         )
         .await
         .expect("is a unit op")
@@ -1366,7 +1378,7 @@ pub(crate) mod tests {
             kind: kind.clone(),
         }));
         // No provider ⇒ ambiguous error.
-        let err = unit_dispatch(&format!("{kind}.build"), &json!({}), None)
+        let err = unit_dispatch(&format!("{kind}.build"), &json!({}), None, TEST_WAIT)
             .await
             .expect("is a unit op")
             .expect_err("ambiguous");
@@ -1376,6 +1388,7 @@ pub(crate) mod tests {
             &format!("{kind}.build"),
             &json!({ "provider": name_a }),
             None,
+            TEST_WAIT,
         )
         .await
         .expect("is a unit op")
@@ -1594,12 +1607,12 @@ pub(crate) mod tests {
         let claimed = units_of("unraid-f@tower", kind, &[("abc", "plex"), ("zzz", "ghost")]);
         owner_with("docker-f", kind, claimed, false, None);
         let tool = format!("{kind}.start");
-        let out = unit_dispatch(&tool, &json!({ "id": "plex" }), None)
+        let out = unit_dispatch(&tool, &json!({ "id": "plex" }), None, TEST_WAIT)
             .await
             .expect("is a unit op")
             .expect("one owner");
         assert_eq!(out["message"], "unraid-f:start:unraid-f@tower");
-        let err = unit_dispatch(&tool, &json!({ "id": "ghost" }), None)
+        let err = unit_dispatch(&tool, &json!({ "id": "ghost" }), None, TEST_WAIT)
             .await
             .expect("is a unit op")
             .expect_err("only the foreign claimant lists it");
@@ -1620,7 +1633,7 @@ pub(crate) mod tests {
             ("delete", json!({ "id": "plex", "dryRun": true })),
         ];
         for (op, args) in cases {
-            let err = unit_dispatch(&format!("{kind}.{op}"), &args, None)
+            let err = unit_dispatch(&format!("{kind}.{op}"), &args, None, TEST_WAIT)
                 .await
                 .expect("is a unit op")
                 .expect_err("refused");
@@ -1631,10 +1644,15 @@ pub(crate) mod tests {
             );
             assert!(!msg.contains("secret backend detail"), "{msg}");
         }
-        let out = unit_dispatch(&format!("{kind}.detail"), &json!({ "id": "plex" }), None)
-            .await
-            .expect("is a unit op")
-            .expect("detail is lenient");
+        let out = unit_dispatch(
+            &format!("{kind}.detail"),
+            &json!({ "id": "plex" }),
+            None,
+            TEST_WAIT,
+        )
+        .await
+        .expect("is a unit op")
+        .expect("detail is lenient");
         assert_eq!(out["id"]["manager"], "unraid-d2@tower");
         assert!(unit::deregister_provider("unraid-d2"));
         assert!(unit::deregister_provider("docker-d2"));
@@ -1650,10 +1668,15 @@ pub(crate) mod tests {
             &[("a", "one"), ("b", "two"), ("c", "three")],
         );
         owner_with("unraid-p", kind, units, false, Some(1));
-        let out = unit_dispatch(&format!("{kind}.start"), &json!({ "id": "three" }), None)
-            .await
-            .expect("is a unit op")
-            .expect("found on the last page");
+        let out = unit_dispatch(
+            &format!("{kind}.start"),
+            &json!({ "id": "three" }),
+            None,
+            TEST_WAIT,
+        )
+        .await
+        .expect("is a unit op")
+        .expect("found on the last page");
         assert_eq!(out["message"], "unraid-p:start:unraid-p@tower");
         assert!(unit::deregister_provider("unraid-p"));
     }
@@ -1686,12 +1709,12 @@ pub(crate) mod tests {
         owner("unraid-r", "tower", kind, &[("abc123", "plex")]);
         owner("docker-r", "nas-11", kind, &[("def456", "sonarr")]);
         let tool = format!("{kind}.start");
-        let out = unit_dispatch(&tool, &json!({ "id": "plex" }), None)
+        let out = unit_dispatch(&tool, &json!({ "id": "plex" }), None, TEST_WAIT)
             .await
             .expect("is a unit op")
             .expect("ok");
         assert_eq!(out["message"], "unraid-r:start:unraid-r@tower");
-        let out = unit_dispatch(&tool, &json!({ "id": "def456" }), None)
+        let out = unit_dispatch(&tool, &json!({ "id": "def456" }), None, TEST_WAIT)
             .await
             .expect("is a unit op")
             .expect("ok");
@@ -1706,10 +1729,15 @@ pub(crate) mod tests {
         let kind = "own_amb";
         owner("unraid-a", "tower", kind, &[("abc", "plex")]);
         owner("docker-a", "nas-11", kind, &[("def", "plex")]);
-        let err = unit_dispatch(&format!("{kind}.start"), &json!({ "id": "plex" }), None)
-            .await
-            .expect("is a unit op")
-            .expect_err("ambiguous");
+        let err = unit_dispatch(
+            &format!("{kind}.start"),
+            &json!({ "id": "plex" }),
+            None,
+            TEST_WAIT,
+        )
+        .await
+        .expect("is a unit op")
+        .expect_err("ambiguous");
         let msg = err.to_string();
         assert!(msg.contains("ambiguous"), "{msg}");
         assert!(msg.contains("unraid-a@tower/abc"), "{msg}");
@@ -1723,10 +1751,15 @@ pub(crate) mod tests {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let kind = "own_none";
         owner("unraid-n", "tower", kind, &[("abc", "plex")]);
-        let err = unit_dispatch(&format!("{kind}.start"), &json!({ "id": "ghost" }), None)
-            .await
-            .expect("is a unit op")
-            .expect_err("not found");
+        let err = unit_dispatch(
+            &format!("{kind}.start"),
+            &json!({ "id": "ghost" }),
+            None,
+            TEST_WAIT,
+        )
+        .await
+        .expect("is a unit op")
+        .expect_err("not found");
         let msg = err.to_string();
         assert!(msg.contains("no own_none 'ghost'"), "{msg}");
         assert!(msg.contains("unraid-n"), "{msg}");
@@ -1746,6 +1779,7 @@ pub(crate) mod tests {
             memory_root: std::env::temp_dir(),
             db_path: std::env::temp_dir().join("unit-surface-test.db"),
             ports: Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         };
         contract::ToolCtx::new(Arc::new(cfg))
     }

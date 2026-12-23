@@ -30,6 +30,7 @@ use plugin_proto::{
 };
 
 use crate::capsink::{CapSink, CapStreamSink, with_cap_sink, with_cap_stream_sink};
+use crate::contract::config::{EntryPoint, OrcaEnv};
 use crate::contract::{CallerIdentity, ToolCtx};
 use crate::tool_manifest::{manifest_for_prefixes, minimal_ctx};
 
@@ -87,35 +88,6 @@ pub(crate) type BackendDispatch =
 /// Environment variable orca's supervisor sets to the per-plugin socket path.
 pub const SOCKET_ENV: &str = "ORCA_PLUGIN_SOCKET";
 
-/// When set (to any value), [`serve`] prints the plugin's derived tool manifest
-/// as JSON to stdout and exits 0 WITHOUT connecting a socket. Lets a plugin be
-/// introspected off-orca — the release CI gate runs the built binary with this
-/// set and fails if the manifest is empty, catching the linker dead-strip that
-/// silently drops a plugin's `#[orca_tool]` inventory when its `[[bin]]` never
-/// references its `[lib]` (which is why a tool plugin's `main` force-links its
-/// lib via `use <crate> as _;`).
-pub(crate) const DUMP_MANIFEST_ENV: &str = "ORCA_PLUGIN_DUMP_MANIFEST";
-
-/// When set, [`serve`] prints the plugin's FULL declared surface as JSON and
-/// exits 0 — name, version, tools, and the `backends` array carrying each
-/// backend's declared `capabilities`.
-///
-/// [`DUMP_MANIFEST_ENV`] emits only the tool list, so nothing off-orca could see
-/// which capabilities a build declares. That is the gap that let unraid rc.9
-/// publish declaring `export_write` — a capability that existed only on orca
-/// main — and be unloadable on every host in the fleet (#605). A release gate
-/// reads this, compares the declared capabilities against those the target orca
-/// release implements, and fails before publishing rather than at handshake
-/// time on a real host.
-///
-/// Separate from `DUMP_MANIFEST_ENV` rather than a change to it: plugin CI
-/// already parses that output as a bare tool array, and widening it in place
-/// would break every existing gate.
-pub const DUMP_SURFACE_ENV: &str = "ORCA_PLUGIN_DUMP_SURFACE";
-
-/// The plugin's derived tool manifest, filtered to `prefixes` from the linked
-/// `#[orca_tool]` inventory. Shared by the handshake and the [`DUMP_MANIFEST_ENV`]
-/// introspection path so both see exactly the same surface.
 fn derive_manifest(spec: &PluginSpec) -> Result<Vec<ToolDef>> {
     let prefixes: Vec<&str> = spec.prefixes.iter().map(String::as_str).collect();
     serde_json::from_str(&manifest_for_prefixes(spec.dispatcher, &prefixes)?)
@@ -244,22 +216,25 @@ fn surface_reply(surfaces: &[(String, &'static [u8])], id: u64, name: &str) -> F
 pub(crate) fn serve(spec: PluginSpec) -> Result<()> {
     utils::capabilities::clear_inherited_ambient();
     utils::privileged::ensure_shippable()?;
+    let env = OrcaEnv::load(EntryPoint::Tool).map_err(|report| anyhow::anyhow!("{report}"))?;
     prepare(&spec)?;
-    // Off-orca introspection: dump the manifest and exit before touching a
-    // socket. The CI gate (and local validation) drives this path.
-    if utils::env::var_os(DUMP_MANIFEST_ENV).is_some() {
+    if env.plugin_dump_manifest {
         let manifest = derive_manifest(&spec)?;
         return print_line(&serde_json::to_string(&manifest).context("serialize manifest")?);
     }
-    if utils::env::var_os(DUMP_SURFACE_ENV).is_some() {
+    if env.plugin_dump_surface {
         return print_line(&serde_json::to_string(&declared_surface(&spec)?)?);
     }
-    let path = utils::env::var(SOCKET_ENV)
+    env.require(EntryPoint::Plugin)
+        .map_err(|report| anyhow::anyhow!("{report} — this binary must be run by orca"))?;
+    let path = env
+        .plugin_socket
+        .clone()
         .with_context(|| format!("{SOCKET_ENV} not set — this binary must be run by orca"))?;
     let stream = std::os::unix::net::UnixStream::connect(&path)
-        .with_context(|| format!("connect plugin socket {path}"))?;
+        .with_context(|| format!("connect plugin socket {}", path.display()))?;
     let beat = stream.try_clone().context("clone plugin socket")?;
-    serve_session(stream, spec, Some((Box::new(beat), HEARTBEAT_EVERY)))
+    serve_session(stream, spec, Some((Box::new(beat), HEARTBEAT_EVERY)), env)
 }
 
 fn print_line(line: &str) -> Result<()> {
@@ -270,7 +245,7 @@ fn print_line(line: &str) -> Result<()> {
 pub fn serve_on<S: Read + Write + 'static>(stream: S, spec: PluginSpec) -> Result<()> {
     utils::capabilities::clear_inherited_ambient();
     prepare(&spec)?;
-    serve_session(stream, spec, None)
+    serve_session(stream, spec, None, OrcaEnv::default())
 }
 
 fn prepare(spec: &PluginSpec) -> Result<()> {
@@ -311,6 +286,7 @@ fn serve_session<S: Read + Write + 'static>(
     stream: S,
     spec: PluginSpec,
     heartbeat: Option<(Box<dyn Write + Send>, Duration)>,
+    env: OrcaEnv,
 ) -> Result<()> {
     let write_lock = Arc::new(Mutex::new(()));
     let stream = Rc::new(RefCell::new(FrameWriter {
@@ -319,23 +295,29 @@ fn serve_session<S: Read + Write + 'static>(
         lock: Arc::clone(&write_lock),
     }));
     let heartbeat = heartbeat.map(|(writer, every)| Heartbeat::start(writer, write_lock, every));
-    handshake(&mut *stream.borrow_mut(), &spec)?;
+    let instrumented = env.plugin_instrument;
+    handshake(&mut *stream.borrow_mut(), &spec, instrumented)?;
     DaemonLink {
         stream,
         spec,
         heartbeat,
-        base_ctx: minimal_ctx(),
+        instrumented,
+        base_ctx: minimal_ctx(env),
         cap_id: Rc::new(Cell::new(0)),
         desync: Rc::new(Cell::new(false)),
     }
     .serve()
 }
 
-fn handshake(stream: &mut (impl Read + Write), spec: &PluginSpec) -> Result<()> {
+fn handshake(
+    stream: &mut (impl Read + Write),
+    spec: &PluginSpec,
+    instrumented: bool,
+) -> Result<()> {
     let manifest: Vec<ToolDef> = derive_manifest(spec)?;
     let mut backends: Vec<JsonRpcValue> =
         serde_json::from_str(&spec.backends_json).context("parse backends json")?;
-    if crate::instrument::enabled() {
+    if instrumented {
         backends.push(crate::instrument::diag::backend_def(&spec.name));
     }
     let schema: JsonRpcValue =
@@ -370,6 +352,7 @@ struct DaemonLink<S> {
     stream: Rc<RefCell<FrameWriter<S>>>,
     spec: PluginSpec,
     heartbeat: Option<Heartbeat>,
+    instrumented: bool,
     base_ctx: ToolCtx,
     cap_id: Rc<Cell<u64>>,
     desync: Rc<Cell<bool>>,
@@ -453,7 +436,7 @@ impl<S: Read + Write + 'static> DaemonLink<S> {
     }
 
     fn dispatch(&self, tool: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<JsonRpcValue> {
-        if crate::instrument::enabled()
+        if self.instrumented
             && let Some(res) =
                 crate::instrument::diag::dispatch(&self.spec.name, tool, args.clone())
         {
@@ -1060,7 +1043,7 @@ mod tests {
     //  cap_stream_sink_delivers_chunks/error_end/on_chunk_error/shutdown/bad_op_json)
     #[test]
     fn invoke_ctx_carries_the_frame_caller_and_nothing_else() {
-        let base = minimal_ctx();
+        let base = minimal_ctx(OrcaEnv::default());
         assert!(invoke_ctx(&base, None, Vec::new()).caller().is_none());
         let ctx = invoke_ctx(
             &base,
@@ -1325,7 +1308,7 @@ mod tests {
         let plugin = thread::spawn(move || {
             let mut s = spec();
             s.backend_dispatch = Some(Box::new(cap_calling));
-            serve_session(plugin_end, s, None)
+            serve_session(plugin_end, s, None, OrcaEnv::default())
         });
         drop(read_frame(&mut orca).unwrap().unwrap());
         write_frame(

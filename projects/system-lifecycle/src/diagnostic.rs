@@ -215,6 +215,7 @@ mod tests {
             app_dir,
             memory_root,
             ports: Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         }
     }
 

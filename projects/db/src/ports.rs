@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use contract::config::Ports;
+use contract::config::{OrcaEnv, Ports};
 use rusqlite::Connection;
 use std::sync::OnceLock;
 
@@ -37,21 +37,26 @@ impl PortsRow {
 /// must boot even when the encrypted DB hasn't been opened yet.
 pub fn current() -> Ports {
     *CACHE.get_or_init(|| {
-        resolve_uncached_from_default_db()
-            .unwrap_or_else(|_| Ports::default().apply_env_overrides())
+        let env = crate::startup::shared_config()
+            .map(|config| config.env.clone())
+            .unwrap_or_default();
+        resolve_uncached_from_default_db(&env)
+            .unwrap_or_else(|_| Ports::default().apply_env_overrides(&env))
     })
 }
 
 /// Bypass the cache — used by writers after persisting a new value and
 /// by tests that need to verify resolution without process-wide state.
-pub fn resolve_uncached(conn: &Connection) -> Result<Ports> {
+pub fn resolve_uncached(conn: &Connection, env: &OrcaEnv) -> Result<Ports> {
     let from_db = read_row(conn)?.unwrap_or_default();
-    Ok(from_db.merge_into(Ports::default()).apply_env_overrides())
+    Ok(from_db
+        .merge_into(Ports::default())
+        .apply_env_overrides(env))
 }
 
-fn resolve_uncached_from_default_db() -> Result<Ports> {
+fn resolve_uncached_from_default_db(env: &OrcaEnv) -> Result<Ports> {
     let conn = crate::open_default()?;
-    resolve_uncached(&conn)
+    resolve_uncached(&conn, env)
 }
 
 pub fn read_row(conn: &Connection) -> Result<Option<PortsRow>> {
@@ -133,18 +138,10 @@ mod tests {
     #[test]
     fn resolve_uncached_returns_consts_when_db_empty() {
         let conn = open_test_db();
-        let p = resolve_uncached(&conn).unwrap();
-        // Env vars in the test environment may shift these; only assert
-        // when we know env is clean.
-        if utils::env::var("ORCA_HTTP_PORT").is_none() {
-            assert_eq!(p.http, APP_REST_HTTP_PORT);
-        }
-        if utils::env::var("ORCA_HTTPS_PORT").is_none() {
-            assert_eq!(p.https, APP_REST_HTTPS_PORT);
-        }
-        if utils::env::var("ORCA_MESH_PORT").is_none() {
-            assert_eq!(p.mesh, APP_PLUGIN_PORT);
-        }
+        let p = resolve_uncached(&conn, &OrcaEnv::default()).unwrap();
+        assert_eq!(p.http, APP_REST_HTTP_PORT);
+        assert_eq!(p.https, APP_REST_HTTPS_PORT);
+        assert_eq!(p.mesh, APP_PLUGIN_PORT);
     }
 
     #[test]
@@ -206,11 +203,13 @@ mod tests {
             },
         )
         .unwrap();
-        let p = resolve_uncached(&conn).unwrap();
-        // Env may still override; assert only on the unaffected channels.
-        if utils::env::var("ORCA_HTTP_PORT").is_none() {
-            assert_eq!(p.http, 18000);
-        }
+        let p = resolve_uncached(&conn, &OrcaEnv::default()).unwrap();
+        assert_eq!(p.http, 18000);
+        let env = OrcaEnv {
+            http_port: Some(19000),
+            ..OrcaEnv::default()
+        };
+        assert_eq!(resolve_uncached(&conn, &env).unwrap().http, 19000);
     }
 
     #[test]

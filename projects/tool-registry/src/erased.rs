@@ -143,6 +143,7 @@ pub fn test_ctx() -> ToolCtx {
         memory_root: PathBuf::from("/tmp"),
         db_path: PathBuf::from("/tmp/test.db"),
         ports: contract::config::Ports::default(),
+        env: contract::config::OrcaEnv::default(),
     }))
 }
 

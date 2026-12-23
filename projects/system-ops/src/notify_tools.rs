@@ -635,6 +635,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("notify-test.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         }))
     }
 

@@ -2640,6 +2640,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("serve-test.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         }))
     }
 
@@ -3048,7 +3049,7 @@ mod tests {
         // The default flip, asserted behaviourally: with no id and no hook
         // registered, a bare call must fail asking for the mesh wiring. Before
         // #647 it silently meant "just me" and would have succeeded.
-        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         let err = SystemUpdate::run(SystemUpdateArgs::default(), &ctx)
             .await
             .map(|_| ())
@@ -3065,7 +3066,7 @@ mod tests {
         // `{"scope":"host"}` would otherwise be accepted and promoted from
         // "just me" to "every system" — the one migration that must not be
         // silent.
-        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         let args: SystemUpdateArgs = serde_json::from_str(r#"{"scope":"host"}"#).unwrap();
         assert_eq!(args.scope.as_deref(), Some("host"));
         let err = SystemUpdate::run(args, &ctx)

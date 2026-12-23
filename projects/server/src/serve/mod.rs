@@ -653,9 +653,7 @@ fn progress_token_probe(req: &JsonRpcValue) -> Option<&'static str> {
 
 async fn mcp_jsonrpc_handler(
     axum::extract::State(pool): axum::extract::State<Arc<::mcp::client::McpPool>>,
-    caller: Option<axum::Extension<contract::CallerIdentity>>,
-    unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
-    auth: Option<axum::Extension<middleware::AuthIdentity>>,
+    extensions: axum::http::Extensions,
     axum::Json(req): axum::Json<JsonRpcValue>,
 ) -> axum::response::Response {
     // #626 instrumentation: one line per tools/call saying whether the client
@@ -672,32 +670,29 @@ async fn mcp_jsonrpc_handler(
             "progress_probe"
         );
     }
-    let cfg = match db::startup::shared_config() {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                format!("config load failed: {e}"),
-            )
-                .into_response();
-        }
+    let Some(cfg) = extensions.get::<Arc<contract::config::Config>>().cloned() else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "config is not loaded",
+        )
+            .into_response();
     };
     // Same registry + service wiring the /api/v1 nest and stdio bridge use; fold
     // the request's resolved caller so peer-dispatch mints a token bound to it.
     let mut tool_ctx = crate::mcp::build_tool_ctx(Arc::clone(&cfg));
     tool_ctx.set_local_transport(false);
     tool_ctx.set_second_factor(false);
-    if unbound.is_some() {
+    if extensions.get::<dispatch::UnboundCaller>().is_some() {
         tool_ctx.set_caller(None);
         tool_ctx.set_unbound(true);
     }
-    if let Some(axum::Extension(c)) = caller {
+    if let Some(c) = extensions.get::<contract::CallerIdentity>().cloned() {
         tool_ctx.set_verified_caller(Some(c.clone()));
         tool_ctx = tool_ctx.with_auth(c);
     }
-    let (caller_role, can_mutate) = auth
-        .as_ref()
-        .map(|axum::Extension(a)| (a.role.clone(), a.can_mutate))
+    let (caller_role, can_mutate) = extensions
+        .get::<middleware::AuthIdentity>()
+        .map(|a| (a.role.clone(), a.can_mutate))
         .unzip();
     // Per-request local registry: tools/list rebuilds federation on demand.
     let mut tool_registry = crate::mcp::FederatedTools::default();
@@ -900,9 +895,13 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = db::ensure_rollback_journal() {
         tracing::warn!("rollback-journal conversion failed at startup: {e:#}");
     }
-    if let Err(e) = db::startup::shared_config() {
-        tracing::warn!("config load failed at startup: {e:#}");
-    }
+    let env = match db::startup::shared_config() {
+        Ok(config) => config.env.clone(),
+        Err(e) => {
+            tracing::warn!("config load failed at startup: {e:#}");
+            contract::config::OrcaEnv::default()
+        }
+    };
     // Initialize the process-wide DB connection pool BEFORE any task that
     // touches the DB spawns. Pays the SQLCipher KDF + page-cache allocation
     // once at startup instead of on every tool call.
@@ -964,7 +963,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // plugin tools are then routable the moment the listener binds.
     let (loaded, failed) = db::startup::shared_config().map_or_else(
         |_| (Vec::new(), Vec::new()),
-        |cfg| system_plugins::plugin_manager::scan_and_load(&cfg.app_dir),
+        |cfg| system_plugins::plugin_manager::scan_and_load(&cfg),
     );
     if !loaded.is_empty() || !failed.is_empty() {
         tracing::info!(
@@ -1009,7 +1008,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     system_storage::storage_quota::spawn_periodic();
     mesh::power::idle::spawn();
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
-    spawn_mesh_runtime(pki_dir).await;
+    spawn_mesh_runtime(pki_dir, &env).await;
     spawn_scheduler_runtime();
     // Migration: the version-pin feature was removed (hosts always track
     // channel-latest). Clear any leftover pin file from an older build so a
@@ -1052,7 +1051,7 @@ async fn dev_source_auto_poll(src: String) {
 /// PKI dir unwritable) — mesh features are simply unavailable for this run.
 static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> = std::sync::OnceLock::new();
 
-async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
+async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
     // Reconcile the on-disk mesh leaf to this host's current identity/format,
     // MIGRATING it in place from the existing CA when it has drifted (e.g. an
     // older CN convention) rather than wiping pairing. Membership + peer trust
@@ -1088,7 +1087,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
                 }
                 Err(e) => tracing::warn!("[mesh] stale-self eviction: db open failed: {e:#}"),
             }
-            if dev::mode::is_dev_overlay_instance() {
+            if dev::mode::is_dev_overlay_instance(env) {
                 info!("[mesh] dev overlay instance: mDNS disabled (no discovery)");
             } else {
                 match mesh::mdns::Mdns::start(ad) {
@@ -1796,16 +1795,14 @@ async fn systems_ws_handler(
     ws: ws::WebSocketUpgrade,
     caller: Option<axum::Extension<contract::CallerIdentity>>,
     unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
+    config: Option<axum::Extension<Arc<contract::config::Config>>>,
 ) -> axum::response::Response {
-    let cfg = match db::startup::shared_config() {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                format!("config load failed: {e}"),
-            )
-                .into_response();
-        }
+    let Some(axum::Extension(cfg)) = config else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "config is not loaded",
+        )
+            .into_response();
     };
     let mut ctx = crate::mcp::build_tool_ctx(cfg);
     ctx.set_local_transport(false);
@@ -1951,6 +1948,7 @@ fn assemble_router(
 
     // Mount the OrcaTool registry under /api/v1. Same registry as MCP stdio
     // and CLI — one trait impl, three live surfaces (REST + MCP + CLI).
+    let shared = config.as_ref().ok().cloned();
     let api = match config {
         Ok(cfg) => {
             // Reuse the same registry + service-trait setup that the CLI and
@@ -2003,6 +2001,10 @@ fn assemble_router(
     tracing::info!(policy = %csp.default, "content-security-policy");
     system_lifecycle::csp::set_enforced(&csp.default);
 
+    let api = match shared {
+        Some(config) => api.layer(axum::Extension(config)),
+        None => api,
+    };
     api
         // Cap request bodies so a malicious or runaway client can't OOM the
         // daemon by streaming an unbounded payload at a `Bytes`/raw-body

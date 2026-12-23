@@ -46,14 +46,14 @@ impl RemoteExec for OwnerLogs {
     }
 }
 
-fn host_ctx(relayed: bool) -> anyhow::Result<contract::ToolCtx> {
-    let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load()?));
+fn host_ctx(relayed: bool) -> contract::ToolCtx {
+    let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
     ctx.register_service::<Arc<dyn RemoteExec>>(Arc::new(OwnerLogs));
     ctx.set_caller(Some(identity("host_admin", "admin")));
     if relayed {
         ctx.register_service(mesh::RelayingPeer(RELAY.into()));
     }
-    Ok(ctx)
+    ctx
 }
 
 #[derive(serde::Deserialize)]
@@ -73,14 +73,14 @@ async fn owner_logs(id: &str, ctx: &contract::ToolCtx) -> anyhow::Result<String>
 
 #[tokio::test]
 async fn a_relayed_caller_less_container_detail_strips_audit_records() -> anyhow::Result<()> {
-    let logs = owner_logs("web", &host_ctx(true)?).await?;
+    let logs = owner_logs("web", &host_ctx(true)).await?;
     assert_eq!(logs, "a\nb\n");
     Ok(())
 }
 
 #[tokio::test]
 async fn the_local_host_operator_reads_audit_records() -> anyhow::Result<()> {
-    let logs = owner_logs("web", &host_ctx(false)?).await?;
+    let logs = owner_logs("web", &host_ctx(false)).await?;
     assert!(logs.contains(RECORD), "{logs}");
     Ok(())
 }
@@ -115,7 +115,7 @@ impl dispatch::action_sink::ActionSink for Recorder {
 #[tokio::test]
 async fn a_relayed_caller_less_call_is_not_recorded_as_the_host_operator() -> anyhow::Result<()> {
     dispatch::action_sink::set_action_sink(Box::new(Recorder));
-    drop(owner_logs(RECORDED_ID, &host_ctx(true)?).await);
+    drop(owner_logs(RECORDED_ID, &host_ctx(true)).await);
     let recorded = RECORDED.lock().map_err(|e| anyhow::anyhow!("{e}"))?.clone();
     assert!(!recorded.is_empty());
     assert!(

@@ -10,6 +10,7 @@ pub use consts::*;
 pub use paths::{db_path, memory_root, orca_home, pki_dir, profiles_dir, state_dir};
 
 use anyhow::Result;
+pub use environment::{ChildEnv, EntryPoint, EnvReport, OrcaEnv};
 use std::path::{Path, PathBuf};
 
 /// All runtime configuration for the orca binary.
@@ -39,6 +40,7 @@ pub struct Config {
     /// consts, so a single override flows through to bind, loopback URLs,
     /// mesh dial targets, etc.
     pub ports: Ports,
+    pub env: OrcaEnv,
 }
 
 /// Network port assignments for the orca daemon. All three protocols listen
@@ -69,30 +71,14 @@ impl Default for Ports {
 }
 
 impl Ports {
-    /// Layer env-var overrides onto a base set. Used by the DB-backed
-    /// resolver in `db::ports` after it reads the persisted ports
-    /// — env vars are the highest-precedence runtime knob and apply on
-    /// top of whatever was stored.
-    ///
-    /// Unparseable values log a warning and pass the base through
-    /// unchanged so operator typos don't take a daemon offline.
     #[must_use]
-    pub fn apply_env_overrides(self) -> Self {
+    pub fn apply_env_overrides(self, env: &OrcaEnv) -> Self {
         Self {
-            http: parse_port_env("ORCA_HTTP_PORT", self.http),
-            https: parse_port_env("ORCA_HTTPS_PORT", self.https),
-            mesh: parse_port_env("ORCA_MESH_PORT", self.mesh),
+            http: env.http_port.unwrap_or(self.http),
+            https: env.https_port.unwrap_or(self.https),
+            mesh: env.mesh_port.unwrap_or(self.mesh),
         }
     }
-}
-
-fn parse_port_env(name: &str, fallback: u16) -> u16 {
-    utils::env::var(name).map_or(fallback, |raw| {
-        raw.parse::<u16>().unwrap_or_else(|_| {
-            tracing::warn!("{name}={raw:?} could not be parsed as u16; using default {fallback}");
-            fallback
-        })
-    })
 }
 
 /// Which model backend and model ID to use for a session.
@@ -150,37 +136,38 @@ const DEFAULT_LMSTUDIO_URL: &str = "http://localhost:1234";
 const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 
 impl Config {
-    /// Load config from the environment and filesystem paths only.
-    pub fn load() -> Result<Self> {
-        // Resolve through the canonical path module so `$ORCA_HOME` /
-        // `$ORCA_DB_PATH` move the WHOLE instance (db included), not just the
-        // loopback token. Previously this hard-coded `dirs::home_dir()` and
-        // silently ignored `$ORCA_HOME`, so two instances shared one DB.
-        let app_dir = state_dir()?;
-        let memory_root = memory_root()?;
-        let db_path = db_path()?;
-
-        let api_key = utils::env::var("ANTHROPIC_API_KEY");
-        let lmstudio_url =
-            utils::env::var("LMSTUDIO_URL").unwrap_or_else(|| DEFAULT_LMSTUDIO_URL.to_owned());
-        let ollama_url =
-            utils::env::var("OLLAMA_URL").unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_owned());
-
+    pub fn load(env: OrcaEnv) -> Result<Self> {
+        let home = paths::home_env(&env);
+        let app_dir = paths::state_dir_for(&home)?;
+        let db_path = paths::db_path_from(env.db_path.clone(), &home)?;
         Ok(Self {
-            anthropic_api_key: api_key,
-            lmstudio_url,
-            ollama_url,
+            anthropic_api_key: env
+                .anthropic_api_key
+                .as_ref()
+                .map(|k| k.expose_secret().clone()),
+            lmstudio_url: env.lmstudio_url.clone(),
+            ollama_url: env.ollama_url.clone(),
             default_model: Model::LMStudio {
                 id: String::new(),
                 url: String::new(),
             },
+            memory_root: app_dir.join("memory"),
             app_dir,
-            memory_root,
             db_path,
-            // Compile-time-default ports. Runtime callers must read from
-            // `db::ports::current()` to see operator overrides.
             ports: Ports::default(),
+            env,
         })
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn sandboxed() -> Self {
+        let app_dir = utils::home::test_sandbox_home();
+        Self {
+            memory_root: app_dir.join("memory"),
+            db_path: app_dir.join(APP_DB_FILE),
+            ..Self::under(&app_dir)
+        }
     }
 
     #[must_use]
@@ -197,6 +184,7 @@ impl Config {
             memory_root: app_dir.to_path_buf(),
             db_path: app_dir.join("test.db"),
             ports: Ports::default(),
+            env: OrcaEnv::default(),
         }
     }
 
@@ -216,20 +204,6 @@ impl Config {
         self.app_dir.join("logs/sessions")
     }
 
-    /// Deprecated: config docs are now embedded into the binary via
-    /// `config::docs::get(name)` and `config::docs::list_basenames()`. Path
-    /// returned here exists only for callers that haven't migrated yet — it
-    /// will not exist on most installs.
-    #[deprecated(note = "use config::docs::get(name) — config docs are embedded")]
-    #[must_use]
-    pub fn config_dir(&self) -> PathBuf {
-        std::env::home_dir()
-            .unwrap_or_default()
-            .join("code/argyle-labs/orca/config")
-    }
-
-    /// Root directory for per-profile content: `~/.orca/profiles/`.
-    /// Each profile's content lives under `<profiles_dir>/<profile-id>/`.
     #[must_use]
     pub fn profiles_dir(&self) -> PathBuf {
         self.app_dir.join(APP_PROFILES_DIR)
@@ -285,31 +259,20 @@ mod tests {
         );
     }
 
-    // Ports resolution lives in `db::ports` because the DB is the
-    // source of truth. See that module's tests for the precedence chain
-    // (env > DB > const). `apply_env_overrides` is the only pure piece
-    // that's testable here without a DB connection.
-
     #[test]
-    fn apply_env_overrides_passes_through_when_unset() {
-        // Don't touch env in this test — it'd race with other tests.
-        // Just verify the no-op case using a sentinel base.
+    fn env_ports_override_the_base() {
         let base = Ports {
             http: 11111,
             https: 22222,
             mesh: 33333,
         };
-        // If env vars happen to be set in the calling shell they'd
-        // override, but the typical test env has them unset. Skip the
-        // assertion in that case to keep the test robust.
-        let out = base.apply_env_overrides();
-        if utils::env::var("ORCA_HTTP_PORT").is_none()
-            && utils::env::var("ORCA_HTTPS_PORT").is_none()
-            && utils::env::var("ORCA_MESH_PORT").is_none()
-        {
-            assert_eq!(out.http, base.http);
-            assert_eq!(out.https, base.https);
-            assert_eq!(out.mesh, base.mesh);
-        }
+        let unset = base.apply_env_overrides(&OrcaEnv::default());
+        assert_eq!((unset.http, unset.https, unset.mesh), (11111, 22222, 33333));
+        let env = OrcaEnv {
+            https_port: Some(4443),
+            ..OrcaEnv::default()
+        };
+        let out = base.apply_env_overrides(&env);
+        assert_eq!((out.http, out.https, out.mesh), (11111, 4443, 33333));
     }
 }

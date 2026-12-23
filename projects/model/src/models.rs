@@ -840,6 +840,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/unused.db"),
             ports: Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         };
         contract::ToolCtx::new(Arc::new(cfg))
     }

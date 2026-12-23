@@ -99,9 +99,8 @@ mod tests {
     }
 
     fn invocation(role: &str, reaches: &[&str], dry_run: bool) -> spec::surfaces::Invocation {
-        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ));
+        let mut ctx =
+            contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
         ctx.set_verified_caller(Some(contract::CallerIdentity {
             user_id: "u".into(),
             username: "u".into(),

@@ -1,11 +1,13 @@
+mod child;
 mod report;
 mod value;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::time::Duration;
 
+pub use child::ChildEnv;
 pub use report::{EnvReport, Problem};
 use value::Kind;
 
@@ -78,12 +80,13 @@ macro_rules! declare {
     (@present $v:ident, $default:expr) => { $v };
     (@defaulted) => { false };
     (@defaulted $default:expr) => { true };
+    (@is_set $self:ident . $field:ident) => { $self.$field.is_some() };
+    (@is_set $self:ident . $field:ident, $default:expr) => { true };
     ($( $field:ident : $kind:ident = $name:literal $(=> $default:expr)? $(, required [$($entry:ident),+])? ; )*) => {
         #[derive(Debug, Clone)]
         pub struct OrcaEnv {
             $( pub $field: declare!(@ty $kind $(, $default)?), )*
             pub locale: Vec<(String, OsString)>,
-            set: BTreeSet<&'static str>,
         }
 
         impl Default for OrcaEnv {
@@ -91,7 +94,6 @@ macro_rules! declare {
                 Self {
                     $( $field: declare!(@absent $($default)?), )*
                     locale: Vec::new(),
-                    set: BTreeSet::new(),
                 }
             }
         }
@@ -107,13 +109,16 @@ macro_rules! declare {
         )*];
 
         impl OrcaEnv {
+            fn is_set(&self, name: &str) -> bool {
+                $( if name == $name { return declare!(@is_set self.$field $(, $default)?); } )*
+                false
+            }
+
             fn parse_declared(raw: &mut Raw, problems: &mut Vec<Problem>) -> Self {
-                let mut set = BTreeSet::new();
                 Self {
                     $( $field: match raw.take($name) {
                         None => declare!(@absent $($default)?),
                         Some(v) => {
-                            set.insert($name);
                             if let Some(parsed) = <value::$kind as Kind>::parse(&v) {
                                 declare!(@present parsed $(, $default)?)
                             } else {
@@ -126,7 +131,6 @@ macro_rules! declare {
                         }
                     }, )*
                     locale: raw.take_prefix("LC_"),
-                    set,
                 }
             }
         }
@@ -134,34 +138,34 @@ macro_rules! declare {
 }
 
 declare! {
-    home: Path = "HOME", required [Daemon, Cli];
+    home: Path = "HOME", required [Daemon];
     path: Os = "PATH";
-    user: Text = "USER";
-    logname: Text = "LOGNAME";
+    user: Os = "USER";
+    logname: Os = "LOGNAME";
     tmpdir: Path = "TMPDIR";
-    lang: Text = "LANG";
-    tz: Text = "TZ";
-    term: Text = "TERM";
+    lang: Os = "LANG";
+    tz: Os = "TZ";
+    term: Os = "TERM";
     shell: Path = "SHELL";
     sudo_uid: Integer = "SUDO_UID";
-    https_proxy: Text = "HTTPS_PROXY";
-    http_proxy: Text = "HTTP_PROXY";
-    no_proxy: Text = "NO_PROXY";
-    all_proxy: Text = "ALL_PROXY";
-    https_proxy_lower: Text = "https_proxy";
-    http_proxy_lower: Text = "http_proxy";
-    no_proxy_lower: Text = "no_proxy";
-    all_proxy_lower: Text = "all_proxy";
+    https_proxy: Os = "HTTPS_PROXY";
+    http_proxy: Os = "HTTP_PROXY";
+    no_proxy: Os = "NO_PROXY";
+    all_proxy: Os = "ALL_PROXY";
+    https_proxy_lower: Os = "https_proxy";
+    http_proxy_lower: Os = "http_proxy";
+    no_proxy_lower: Os = "no_proxy";
+    all_proxy_lower: Os = "all_proxy";
     ssl_cert_file: Path = "SSL_CERT_FILE";
     ssl_cert_dir: Path = "SSL_CERT_DIR";
-    rust_log: Text = "RUST_LOG";
-    rust_backtrace: Text = "RUST_BACKTRACE";
+    rust_log: Os = "RUST_LOG";
+    rust_backtrace: Os = "RUST_BACKTRACE";
     docker_config: Path = "DOCKER_CONFIG";
-    docker_host: Text = "DOCKER_HOST";
-    docker_context: Text = "DOCKER_CONTEXT";
-    docker_tls_verify: Text = "DOCKER_TLS_VERIFY";
+    docker_host: Os = "DOCKER_HOST";
+    docker_context: Os = "DOCKER_CONTEXT";
+    docker_tls_verify: Os = "DOCKER_TLS_VERIFY";
     docker_cert_path: Path = "DOCKER_CERT_PATH";
-    nut_upsd_host: Text = "NUT_UPSD_HOST";
+    nut_upsd_host: Os = "NUT_UPSD_HOST";
     github_token: Token = "GITHUB_TOKEN";
     anthropic_api_key: Token = "ANTHROPIC_API_KEY";
     github_oauth_client_id: Text = "GITHUB_OAUTH_CLIENT_ID";
@@ -201,7 +205,7 @@ declare! {
     profile: Text = "ORCA_PROFILE";
     dev: Flag = "ORCA_DEV" => false;
     dev_parent_pid: Integer = "ORCA_DEV_PARENT_PID";
-    dev_overlay: Present = "ORCA_DEV_OVERLAY" => false;
+    dev_overlay: Flag = "ORCA_DEV_OVERLAY" => false;
     test_fast_kdf: Present = "ORCA_TEST_FAST_KDF" => false;
     privileged_refuse: Present = "ORCA_PRIVILEGED_REFUSE" => false;
     hook_test_child: Text = "ORCA_HOOK_TEST_CHILD";
@@ -234,6 +238,7 @@ declare! {
     gitea_runner_release_hosts: Text = "ORCA_GITEA_RUNNER_RELEASE_HOSTS";
     gitea_runner_plaintext_origins: Text = "ORCA_GITEA_RUNNER_PLAINTEXT_ORIGINS";
     unraid_icon_hosts: Text = "ORCA_UNRAID_ICON_HOSTS";
+    op_write_vaults: Text = "ORCA_OP_WRITE_VAULTS";
     sig_asset: Path = "ORCA_SIG_ASSET";
     sig_plugin: Text = "ORCA_SIG_PLUGIN";
 }
@@ -241,35 +246,65 @@ declare! {
 pub const KNOWN: &[&str] = &[
     "ORCA_ADMIN_PUBKEY",
     "ORCA_API",
+    "ORCA_API_URL",
+    "ORCA_BUILD_NUMBER",
+    "ORCA_BUILD_TARGET",
     "ORCA_CODESIGN_IDENTIFIER",
     "ORCA_CODESIGN_KEYCHAIN",
     "ORCA_CODESIGN_KEYCHAIN_PASSWORD",
     "ORCA_CODESIGN_P12_PASSWORD",
+    "ORCA_COMMANDS_DIR",
     "ORCA_DEV_SETUP",
     "ORCA_DEV_SETUP_ONLY",
+    "ORCA_DIR",
     "ORCA_FETCH_TOKEN",
     "ORCA_FORBIDDEN_IP_PATTERNS",
     "ORCA_FROM_FILE",
+    "ORCA_GOLDEN_GITEA_SPECS",
+    "ORCA_GOLDEN_PROXMOX_SPECS",
+    "ORCA_GOLDEN_UNRAID",
     "ORCA_HOME_DIR",
     "ORCA_HOME_TARGET",
+    "ORCA_HOST",
     "ORCA_INSTALL_DIR",
+    "ORCA_LIVE_DOCKER_SOCKET",
     "ORCA_OAUTH_CLIENT_SECRET",
-    "ORCA_PRERELEASE",
+    "ORCA_OP_BYPASS",
+    "ORCA_PLUGIN_DIR",
+    "ORCA_PREPUSH_SKIP_CLIPPY",
     "ORCA_PREPUSH_SKIP_FRESH",
+    "ORCA_PREPUSH_SKIP_TEST",
+    "ORCA_PRERELEASE",
+    "ORCA_RELEASES_API",
     "ORCA_RELEASE_LIB_SOURCED",
     "ORCA_RELEASE_TOKEN",
     "ORCA_RELEASE_VERSION",
+    "ORCA_ROOT",
     "ORCA_SERVICE_BIN",
     "ORCA_SKIP_SHA",
+    "ORCA_SMB_LIVE_HOST",
+    "ORCA_SMB_LIVE_PASS",
+    "ORCA_SMB_LIVE_PATH",
+    "ORCA_SMB_LIVE_SHARE",
+    "ORCA_SMB_LIVE_USER",
+    "ORCA_SOURCE",
+    "ORCA_SPEC_FILE",
+    "ORCA_SSH_BYPASS",
     "ORCA_TAG",
     "ORCA_TARGET",
     "ORCA_TEST_ENV",
+    "ORCA_TEST_SCENARIO",
     "ORCA_TEST_SECRET",
+    "ORCA_URL",
     "ORCA_USER",
     "ORCA_VERSION",
 ];
 
 impl OrcaEnv {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one process-environment read"
+    )]
     pub fn load(entry: EntryPoint) -> Result<Self, EnvReport> {
         Self::from_vars(entry, std::env::vars_os())
     }
@@ -312,7 +347,7 @@ impl OrcaEnv {
     fn missing_for(&self, entry: EntryPoint) -> Vec<Problem> {
         DECLARED
             .iter()
-            .filter(|d| d.required.contains(&entry) && !self.set.contains(d.name))
+            .filter(|d| d.required.contains(&entry) && !self.is_set(d.name))
             .map(|d| Problem::Missing {
                 name: d.name,
                 expected: d.expected,

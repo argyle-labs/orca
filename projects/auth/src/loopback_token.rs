@@ -176,6 +176,7 @@ mod tests {
         let env = utils::home::HomeEnv {
             orca_home: Some(orca.path().to_path_buf()),
             home: Some(home.path().to_path_buf()),
+            cargo_test: true,
         };
         let path = secrets_dir_under(&env.orca_home().unwrap()).join(TOKEN_FILENAME);
         assert_eq!(path, secrets.join("loopback.token"));

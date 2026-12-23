@@ -13,10 +13,10 @@ use serde_json as sj;
 
 use crate::abi::ToolDef;
 use crate::contract::ToolCtx;
-use crate::contract::config::{Config, Model, Ports};
+use crate::contract::config::{Config, Model, OrcaEnv, Ports};
 
 #[must_use]
-pub fn minimal_ctx() -> ToolCtx {
+pub fn minimal_ctx(env: OrcaEnv) -> ToolCtx {
     let config = Config {
         anthropic_api_key: None,
         lmstudio_url: String::new(),
@@ -29,6 +29,7 @@ pub fn minimal_ctx() -> ToolCtx {
         memory_root: std::env::temp_dir(),
         db_path: std::env::temp_dir().join("orca-plugin.db"),
         ports: Ports::default(),
+        env,
     };
     ToolCtx::new(Arc::new(config))
 }

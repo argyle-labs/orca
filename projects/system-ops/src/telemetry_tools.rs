@@ -330,6 +330,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("telemetry-test.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         }));
         let calls = std::sync::Arc::default();
         let mesh: std::sync::Arc<dyn contract::RemoteExec> = std::sync::Arc::new(SpyMesh {

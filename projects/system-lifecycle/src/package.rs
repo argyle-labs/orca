@@ -1108,6 +1108,10 @@ while true; do
   setsid --wait runuser -u $USER -- env HOME=$HOME_DIR \
     "\$0_target" daemon --port $PORT >> "$LOG_FILE" 2>&1
   status=\$?
+  if [ "\$status" = 78 ]; then
+    echo "[wrapper] orca refused its environment (status=78); not respawning" >> "$LOG_FILE"
+    break
+  fi
   echo "[wrapper] orca exited (status=\$status); respawning in 1s" >> "$LOG_FILE"
   sleep 1
 done
@@ -1791,6 +1795,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-tools-system-package-test.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         }))
     }
 
@@ -2444,6 +2449,7 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("pkg-test.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         }))
     }
 

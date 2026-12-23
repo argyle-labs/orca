@@ -448,6 +448,7 @@ mod tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/test.db"),
             ports: Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         }))
     }
 

@@ -6,12 +6,12 @@ const NEXT_HOP: &str = "019f0000-0000-7000-8000-0000000000c3";
 const AUDIT: &str = "service.instance.audit";
 const RELAY: &str = "019f0000-0000-7000-8000-0000000000b2";
 
-fn relayed_ctx(transport: Arc<dyn RemoteExec>) -> anyhow::Result<contract::ToolCtx> {
-    let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load()?));
+fn relayed_ctx(transport: Arc<dyn RemoteExec>) -> contract::ToolCtx {
+    let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
     ctx.register_service(transport);
     ctx.register_service(mesh::RelayingPeer(RELAY.into()));
     ctx.set_peer(Some(NEXT_HOP.into()));
-    Ok(ctx)
+    ctx
 }
 
 fn identity(name: &str, role: &str) -> CallerIdentity {
@@ -130,7 +130,7 @@ impl RemoteExec for CallerSpy {
 async fn a_relay_cannot_sign_the_original_caller_onward() -> anyhow::Result<()> {
     dispatch::init().map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let spy = CallerSpy::around_relay();
-    let mut ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy))?;
+    let mut ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy));
     ctx.set_verified_caller(Some(identity("admin", "admin")));
 
     let Err(err) = dispatch::dispatch(AUDIT, serde_json::json!({}), &ctx).await else {
@@ -148,7 +148,7 @@ async fn a_relay_cannot_sign_the_original_caller_onward() -> anyhow::Result<()> 
 #[tokio::test]
 async fn a_relay_never_forwards_its_host_operator_as_the_caller() -> anyhow::Result<()> {
     let spy = CallerSpy::answering();
-    let mut ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy))?;
+    let mut ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy));
     ctx.set_caller(Some(identity("operator", "super-admin")));
 
     dispatch::dispatch(AUDIT, serde_json::json!({}), &ctx).await?;
@@ -160,7 +160,7 @@ async fn a_relay_never_forwards_its_host_operator_as_the_caller() -> anyhow::Res
 #[tokio::test]
 async fn a_local_call_forwards_its_real_caller() -> anyhow::Result<()> {
     let spy = CallerSpy::answering();
-    let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load()?));
+    let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
     ctx.register_service::<Arc<dyn RemoteExec>>(Arc::<CallerSpy>::clone(&spy));
     ctx.set_peer(Some(NEXT_HOP.into()));
     ctx.set_caller(Some(identity("operator", "super-admin")));
@@ -174,7 +174,7 @@ async fn a_local_call_forwards_its_real_caller() -> anyhow::Result<()> {
 #[tokio::test]
 async fn a_relayed_forward_with_no_caller_dials_with_no_token() -> anyhow::Result<()> {
     let spy = CallerSpy::around_relay();
-    let ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy))?;
+    let ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy));
 
     let Err(err) = dispatch::dispatch(AUDIT, serde_json::json!({}), &ctx).await else {
         anyhow::bail!("{NEXT_HOP} is not a member, so the dial cannot succeed");
@@ -188,7 +188,7 @@ async fn a_relayed_forward_with_no_caller_dials_with_no_token() -> anyhow::Resul
 
 #[tokio::test]
 async fn a_relayed_ctx_cannot_sign_a_caller_through_a_direct_exec() -> anyhow::Result<()> {
-    let mut ctx = relayed_ctx(CallerSpy::answering())?;
+    let mut ctx = relayed_ctx(CallerSpy::answering());
     ctx.set_verified_caller(Some(identity("admin", "admin")));
 
     let route = mesh::ExecRoute {
@@ -214,7 +214,7 @@ async fn a_relayed_ctx_cannot_sign_a_caller_through_a_direct_exec() -> anyhow::R
 #[tokio::test]
 async fn a_relayed_fan_out_says_it_cannot_fan_out_further() -> anyhow::Result<()> {
     let spy = CallerSpy::answering();
-    let mut ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy))?;
+    let mut ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy));
     ctx.set_peer(None);
     ctx.set_verified_caller(Some(identity("admin", "admin")));
 
@@ -239,7 +239,7 @@ async fn a_relayed_fan_out_says_it_cannot_fan_out_further() -> anyhow::Result<()
 
 #[tokio::test]
 async fn a_relayed_call_with_no_caller_has_no_role() -> anyhow::Result<()> {
-    let mut ctx = relayed_ctx(CallerSpy::answering())?;
+    let mut ctx = relayed_ctx(CallerSpy::answering());
     ctx.set_peer(None);
     ctx.set_caller(Some(identity("operator", "super-admin")));
 

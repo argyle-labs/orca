@@ -908,7 +908,7 @@ mod tests {
         // build_tool_ctx wires the role/mutation/remote-ok tables and registers
         // the host/remote/cluster services. After it runs, the dispatch
         // inventory must be populated (the tables it installs are process-global).
-        let cfg = Arc::new(Config::load().expect("config load"));
+        let cfg = Arc::new(Config::sandboxed());
         let ctx = build_tool_ctx(Arc::clone(&cfg));
         assert!(!ctx.local_transport());
         assert!(!ctx.second_factor());
@@ -1100,7 +1100,7 @@ mod tests {
         // Legacy context7 federation dispatch only knows two names; anything
         // else must error out (never silently succeed) without touching the
         // network.
-        let cfg = Config::load().expect("config load");
+        let cfg = Config::sandboxed();
         let err = dispatch("nope_not_a_tool", &json!({}), &cfg)
             .await
             .expect_err("unknown tool must error");
@@ -1491,7 +1491,7 @@ mod tests {
 
     // Build the collaborators handle_jsonrpc needs without a running daemon.
     fn jsonrpc_fixtures() -> (ToolCtx, ::mcp::client::McpPool, Config) {
-        let cfg = Config::load().expect("config load");
+        let cfg = Config::sandboxed();
         let ctx = build_tool_ctx(Arc::new(cfg.clone()));
         let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone());
         (ctx, pool, cfg)
@@ -1504,7 +1504,7 @@ mod tests {
         // out. Role alone (asserted elsewhere) still gates it.
         use auth as _;
         ::model::ensure_crypto_provider();
-        let cfg = Config::load().expect("config load");
+        let cfg = Config::sandboxed();
         let ctx = build_local_tool_ctx(Arc::new(cfg.clone()));
         assert!(!ctx.owner_cli());
         let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone());

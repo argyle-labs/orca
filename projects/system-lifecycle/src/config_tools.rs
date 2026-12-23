@@ -341,6 +341,7 @@ mod tests {
             memory_root: dir.to_path_buf(),
             db_path: dir.join("ctx.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         }))
     }
 

@@ -423,7 +423,7 @@ async fn handle_dev_sync_with(in_dev_mode: bool) -> Result<MeshDevSyncResult> {
         });
     }
 
-    match tokio::task::spawn_blocking(cmd_dev_sync).await {
+    match tokio::task::spawn_blocking(|| cmd_dev_sync(&daemon_env())).await {
         Ok(Ok(r)) => Ok(MeshDevSyncResult {
             status: "synced".into(),
             detail: Some(r.detail),
@@ -442,11 +442,17 @@ async fn handle_dev_sync_with(in_dev_mode: bool) -> Result<MeshDevSyncResult> {
     }
 }
 
+fn daemon_env() -> contract::config::OrcaEnv {
+    db::startup::shared_config()
+        .map(|config| config.env.clone())
+        .unwrap_or_default()
+}
+
 /// Handle `mesh/dev-enable`: flip the peer into dev mode (clone repo if
 /// missing, park production daemon, spawn cargo-watch).
 async fn handle_dev_enable() -> Result<MeshDevEnableResult> {
     let token = system::update::resolve_github_token();
-    match tokio::task::spawn_blocking(move || cmd_dev_enable(&token)).await {
+    match tokio::task::spawn_blocking(move || cmd_dev_enable(&daemon_env(), &token)).await {
         Ok(Ok(r)) => Ok(MeshDevEnableResult {
             status: "enabled".into(),
             detail: None,
@@ -474,7 +480,7 @@ async fn handle_dev_enable() -> Result<MeshDevEnableResult> {
 /// Handle `mesh/dev-disable`: stop cargo-watch and let the production daemon
 /// reclaim the port.
 async fn handle_dev_disable() -> Result<MeshDevDisableResult> {
-    match tokio::task::spawn_blocking(cmd_dev_disable).await {
+    match tokio::task::spawn_blocking(|| cmd_dev_disable(&daemon_env())).await {
         Ok(Ok(r)) => Ok(MeshDevDisableResult {
             status: "disabled".into(),
             detail: None,

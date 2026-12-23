@@ -15,7 +15,7 @@ async fn super_admin_without_a_second_factor_passes_the_gate() {
     let out = dispatch::dispatch(
         TOOL,
         serde_json::json!({ "action": "demote", "dryRun": true }),
-        &ctx("super-admin", false).unwrap(),
+        &ctx("super-admin", false),
     )
     .await
     .expect("plan");
@@ -27,7 +27,7 @@ async fn admin_is_forbidden() {
     let err = dispatch::dispatch(
         TOOL,
         serde_json::json!({ "action": "demote", "dryRun": true }),
-        &ctx("admin", true).unwrap(),
+        &ctx("admin", true),
     )
     .await
     .expect_err("admin");
@@ -39,7 +39,7 @@ async fn admin_is_forbidden() {
 
 #[tokio::test]
 async fn owner_cli_passes_without_a_second_factor() {
-    let mut ctx = ctx("super-admin", false).unwrap();
+    let mut ctx = ctx("super-admin", false);
     ctx.set_owner_cli(true);
     let out = dispatch::dispatch(
         TOOL,
@@ -56,7 +56,7 @@ async fn super_admin_with_a_second_factor_passes_the_gate() {
     let out = dispatch::dispatch(
         TOOL,
         serde_json::json!({ "action": "demote", "dryRun": true }),
-        &ctx("super-admin", true).unwrap(),
+        &ctx("super-admin", true),
     )
     .await
     .expect("plan");

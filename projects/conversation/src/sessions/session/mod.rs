@@ -370,6 +370,7 @@ mod tests {
             memory_root: dir.join("memory"),
             db_path: dir.join("test.db"),
             ports: Ports::default(),
+            env: contract::config::OrcaEnv::default(),
         }
     }
 
