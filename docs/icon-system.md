@@ -34,8 +34,10 @@ in its own repo. One house style ties the whole roster together.
     where no clean official logo exists (nfs share-folder, smb networked
     monitor, s3 bucket, mcp plug, agents orchestrator graph, whisper mic, db
     cylinder).
-  - **orca itself**: two killer whales (eye-patch + dorsal fin) interlocked as a
-    yin-yang.
+  - **orca itself**: a single leaping killer whale (white eye patch, grey saddle,
+    white belly) with a teal outer and dark inner outline on the navy argyle tile.
+    The menu bar uses `assets/branding/orca-menubar-template.svg`, a black
+    silhouette that macOS tints as a template image.
 
 ## Per-repo layout
 
