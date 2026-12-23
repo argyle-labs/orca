@@ -314,6 +314,12 @@ fingerprints and pairing-code hashes.
 * No client cert on `mesh-bootstrap.orca.local` — application-layer
   signed envelopes (Ed25519 signature over canonical JSON, embedded
   pubkey for fp lookup) authenticate the sender instead.
+* Every rustls config uses the one provider from `utils::tls::crypto_provider`
+  (aws-lc-rs). Key exchange prefers the post-quantum hybrid X25519MLKEM768,
+  then X25519, P-256 and P-384, so a peer without ML-KEM still connects.
+* Keys are generated and used through aws-lc-rs (`utils::pki::KeyPair`).
+  A peer CSR is signed only if its signature verifies, and only if it is
+  Ed25519, ECDSA P-256 or ECDSA P-384.
 
 ### Trust anchors at pairing time
 
