@@ -1545,6 +1545,18 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_serve_dev_forces_dev_mode() {
+        let argv = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert!(serves_dev(&argv(&["orca", "serve", "--dev"])));
+        assert!(serves_dev(&argv(&[
+            "orca", "serve", "--port", "1", "--dev"
+        ])));
+        assert!(!serves_dev(&argv(&["orca", "serve"])));
+        assert!(!serves_dev(&argv(&["orca", "daemon"])));
+        assert!(!serves_dev(&argv(&["orca", "code", "search", "--dev"])));
+    }
+
     #[tokio::test]
     async fn a_root_op_that_finishes_in_time_returns_its_outcome() {
         let out = run_with_root_deadline("t", std::time::Duration::from_mins(1), || Ok(())).await;
