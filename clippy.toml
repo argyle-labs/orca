@@ -18,6 +18,8 @@ disallowed-methods = [
     { path = "std::env::var", reason = "read environment through config" },
     { path = "std::env::var_os", reason = "read environment through config" },
     { path = "std::env::vars", reason = "read environment through config" },
+    { path = "std::env::vars_os", reason = "read environment through config" },
+    { path = "std::env::home_dir", reason = "read environment through config" },
     { path = "std::thread::sleep", reason = "blocks the async runtime; tests wait on signals, never timeouts" },
 ]
 allow-unwrap-in-tests = true

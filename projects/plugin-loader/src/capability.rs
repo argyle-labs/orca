@@ -382,13 +382,14 @@ pub fn handle_cap_stream(
     cap: &str,
     args: JsonRpcValue,
     principal: &str,
+    send_timeout: Duration,
     on_chunk: &mut dyn FnMut(u64, JsonRpcValue) -> Result<()>,
 ) -> Result<()> {
     match cap {
         "http.stream" => {
             let req: HttpStreamRequest = serde_json::from_value(args)
                 .map_err(|e| anyhow!("http.stream: bad request payload: {e}"))?;
-            exec_http_stream(req, principal, on_chunk)
+            exec_http_stream(req, principal, send_timeout, on_chunk)
         }
         other => Err(anyhow!("unknown streaming capability '{other}'")),
     }
@@ -401,6 +402,7 @@ pub fn handle_cap_stream(
 fn exec_http_stream(
     req: HttpStreamRequest,
     principal: &str,
+    send_timeout: Duration,
     on_chunk: &mut dyn FnMut(u64, JsonRpcValue) -> Result<()>,
 ) -> Result<()> {
     let insecure = crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
@@ -422,7 +424,6 @@ fn exec_http_stream(
     // The bounded channel gives backpressure; a consumer that stalls past the
     // plugin idle timeout, or drops the receiver, ends the task. The invoke
     // ceiling bounds the task too, since no socket op runs while waiting on `rx`.
-    let send_timeout = dispatch::plugin_idle_timeout();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<JsonRpcValue>>(16);
     let deadline = crate::ws::invoke_deadline();
     cap_runtime()?.spawn(
@@ -549,7 +550,13 @@ pub(crate) fn handle_cap_stream_full(
     principal: &str,
     on_chunk: &mut dyn FnMut(u64, JsonRpcValue) -> Result<()>,
 ) -> Result<()> {
-    handle_cap_stream(cap, complete_args(cap, args), principal, on_chunk)
+    handle_cap_stream(
+        cap,
+        complete_args(cap, args),
+        principal,
+        Duration::from_mins(5),
+        on_chunk,
+    )
 }
 
 #[cfg(test)]

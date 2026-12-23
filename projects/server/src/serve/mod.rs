@@ -104,13 +104,11 @@ fn guard_dev_single_user(db_path: &std::path::Path) -> Result<()> {
     dev_multi_user_guard(users)
 }
 
-fn register_dev_process() {
+fn register_dev_process(dev_parent_pid: Option<u32>) {
     let Ok(Some(s)) = utils::state::read() else {
         return;
     };
-    let active_pid = utils::env::var("ORCA_DEV_PARENT_PID")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(std::process::id);
+    let active_pid = dev_parent_pid.unwrap_or_else(std::process::id);
     if let Err(e) = utils::state::write(&DaemonState {
         mode: DaemonMode::Dev,
         active_pid,
@@ -159,7 +157,8 @@ async fn serve_until_shutdown(
     Ok(())
 }
 
-pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()> {
+pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) -> Result<()> {
+    let db_path = config.db_path.clone();
     install_panic_hook();
     dispatch::init()?;
     system::init()?;
@@ -170,7 +169,7 @@ pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join(contract::config::APP_PKI_DIR);
-    let app = build_router(dev, &db_path);
+    let app = build_router(dev, Arc::clone(&config));
     let addr: SocketAddr = if dev {
         format!("127.0.0.1:{port}").parse()?
     } else {
@@ -185,7 +184,7 @@ pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()
     let scheme = if dev { "http" } else { "https" };
     info!("[orca] binding {addr} ({scheme})...");
     if dev {
-        register_dev_process();
+        register_dev_process(config.env.dev_parent_pid);
     }
     spawn_all_runtime_tasks(&pki_dir).await;
     info!("[orca] listening on {scheme}://localhost:{port}");
@@ -238,10 +237,6 @@ fn verify_pending_restart() {
     }
 }
 
-fn dev_parent_pid() -> Option<u32> {
-    utils::env::var("ORCA_DEV_PARENT_PID").and_then(|v| v.parse().ok())
-}
-
 async fn repark_production_daemon(mut state: DaemonState, mesh_port: u16) -> DaemonState {
     if !matches!(state.mode, DaemonMode::Daemon) {
         return state;
@@ -276,7 +271,7 @@ async fn repark_production_daemon(mut state: DaemonState, mesh_port: u16) -> Dae
     state
 }
 
-async fn adopt_dev_state(listen: &DaemonListen, binary: &str) {
+async fn adopt_dev_state(listen: &DaemonListen, binary: &str, dev_parent_pid: Option<u32>) {
     if let Ok(Some(state)) = utils::state::read() {
         let mut state = repark_production_daemon(state, listen.mesh_port).await;
         state.active_pid = std::process::id();
@@ -288,7 +283,7 @@ async fn adopt_dev_state(listen: &DaemonListen, binary: &str) {
     }
     if let Err(e) = utils::state::write(&DaemonState {
         daemon_pid: std::process::id(),
-        active_pid: dev_parent_pid().unwrap_or_else(std::process::id),
+        active_pid: dev_parent_pid.unwrap_or_else(std::process::id),
         port: listen.port,
         mode: DaemonMode::Dev,
         binary: binary.to_owned(),
@@ -495,8 +490,9 @@ async fn wait_while_parked(
     }
 }
 
-pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
+pub async fn run_daemon(port: u16, config: Arc<contract::config::Config>) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
+    let db_path = config.db_path.clone();
 
     install_panic_hook();
     dispatch::init()?;
@@ -516,12 +512,12 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
             .unwrap_or_else(|| std::path::Path::new("."))
             .join(contract::config::APP_PKI_DIR),
     };
-    let app = build_router(false, &db_path);
+    let app = build_router(false, Arc::clone(&config));
     let binary = resolve_daemon_binary();
 
-    let dev_spawn = utils::env::var("ORCA_DEV_PARENT_PID").is_some() || spawned_by_cargo_watch();
+    let dev_spawn = config.env.dev_parent_pid.is_some() || spawned_by_cargo_watch();
     if dev_spawn {
-        adopt_dev_state(&listen, &binary).await;
+        adopt_dev_state(&listen, &binary, config.env.dev_parent_pid).await;
         return serve_dev_binary(app, &listen).await;
     }
     tokio::task::spawn_blocking(system_lifecycle::daemon::migrate_legacy_unit_on_startup);
@@ -653,9 +649,7 @@ fn progress_token_probe(req: &JsonRpcValue) -> Option<&'static str> {
 
 async fn mcp_jsonrpc_handler(
     axum::extract::State(pool): axum::extract::State<Arc<::mcp::client::McpPool>>,
-    caller: Option<axum::Extension<contract::CallerIdentity>>,
-    unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
-    auth: Option<axum::Extension<middleware::AuthIdentity>>,
+    extensions: axum::http::Extensions,
     axum::Json(req): axum::Json<JsonRpcValue>,
 ) -> axum::response::Response {
     // #626 instrumentation: one line per tools/call saying whether the client
@@ -672,32 +666,29 @@ async fn mcp_jsonrpc_handler(
             "progress_probe"
         );
     }
-    let cfg = match db::startup::shared_config() {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                format!("config load failed: {e}"),
-            )
-                .into_response();
-        }
+    let Some(cfg) = extensions.get::<Arc<contract::config::Config>>().cloned() else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "config is not loaded",
+        )
+            .into_response();
     };
     // Same registry + service wiring the /api/v1 nest and stdio bridge use; fold
     // the request's resolved caller so peer-dispatch mints a token bound to it.
     let mut tool_ctx = crate::mcp::build_tool_ctx(Arc::clone(&cfg));
     tool_ctx.set_local_transport(false);
     tool_ctx.set_second_factor(false);
-    if unbound.is_some() {
+    if extensions.get::<dispatch::UnboundCaller>().is_some() {
         tool_ctx.set_caller(None);
         tool_ctx.set_unbound(true);
     }
-    if let Some(axum::Extension(c)) = caller {
+    if let Some(c) = extensions.get::<contract::CallerIdentity>().cloned() {
         tool_ctx.set_verified_caller(Some(c.clone()));
         tool_ctx = tool_ctx.with_auth(c);
     }
-    let (caller_role, can_mutate) = auth
-        .as_ref()
-        .map(|axum::Extension(a)| (a.role.clone(), a.can_mutate))
+    let (caller_role, can_mutate) = extensions
+        .get::<middleware::AuthIdentity>()
+        .map(|a| (a.role.clone(), a.can_mutate))
         .unzip();
     // Per-request local registry: tools/list rebuilds federation on demand.
     let mut tool_registry = crate::mcp::FederatedTools::default();
@@ -900,9 +891,13 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = db::ensure_rollback_journal() {
         tracing::warn!("rollback-journal conversion failed at startup: {e:#}");
     }
-    if let Err(e) = db::startup::shared_config() {
-        tracing::warn!("config load failed at startup: {e:#}");
-    }
+    let env = match db::startup::shared_config() {
+        Ok(config) => config.env.clone(),
+        Err(e) => {
+            tracing::warn!("config load failed at startup: {e:#}");
+            contract::config::OrcaEnv::default()
+        }
+    };
     // Initialize the process-wide DB connection pool BEFORE any task that
     // touches the DB spawns. Pays the SQLCipher KDF + page-cache allocation
     // once at startup instead of on every tool call.
@@ -923,7 +918,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Core-owned diagnostics provider that reports config-parse failures found in
     // orca's own logs — a service running on fallback defaults instead of the
     // config it was given. No capability gate: it only reads `~/.orca/logs`.
-    system_ops::config_parse_diagnostics::register();
+    system_ops::config_parse_diagnostics::register(&env);
     // Core-owned capacity provider: reports filesystems trending toward full by
     // fitting the history ring, so "85% and climbing" is distinguishable from
     // "85% for two years". Reads the metrics series only.
@@ -937,7 +932,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Core-owned DNS-resolver provider: reports hosts whose resolv.conf has
     // drifted from the internal nameserver/search-domain convention, which
     // capability gate: it only reads /etc/resolv.conf.
-    system_ops::dns_diagnostics::register();
+    system_ops::dns_diagnostics::register(&env);
     // Default POSIX permissions provider so the share-permission introspection
     // capability works before any filesystem plugin loads; plugins may register
     // richer providers for their filesystem.
@@ -964,7 +959,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // plugin tools are then routable the moment the listener binds.
     let (loaded, failed) = db::startup::shared_config().map_or_else(
         |_| (Vec::new(), Vec::new()),
-        |cfg| system_plugins::plugin_manager::scan_and_load(&cfg.app_dir),
+        |cfg| system_plugins::plugin_manager::scan_and_load(&cfg),
     );
     if !loaded.is_empty() || !failed.is_empty() {
         tracing::info!(
@@ -992,7 +987,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     plugin_loader::tool_call::set_ctx_factory(Box::new(|| {
         Ok(crate::mcp::build_tool_ctx(db::startup::shared_config()?))
     }));
-    system::system_info::spawn_refresher();
+    system::system_info::spawn_refresher(env.rss_ceiling_mb);
     // Only this host's OWN status is captured on a timer, kept local, and
     // retention-capped (host_status_sweep). Peer telemetry is NOT synced or
     // polled — consumers fetch it on demand via `system::mesh::peer_info` (see the
@@ -1009,7 +1004,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     system_storage::storage_quota::spawn_periodic();
     mesh::power::idle::spawn();
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
-    spawn_mesh_runtime(pki_dir).await;
+    spawn_mesh_runtime(pki_dir, &env).await;
     spawn_scheduler_runtime();
     // Migration: the version-pin feature was removed (hosts always track
     // channel-latest). Clear any leftover pin file from an older build so a
@@ -1017,7 +1012,9 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = system::update_state::clear_version_pin() {
         tracing::debug!("clear stale version pin: {e}");
     }
-    tokio::spawn(system_lifecycle::commands::startup_update_check());
+    tokio::spawn(system_lifecycle::commands::startup_update_check(
+        env.clone(),
+    ));
     if let Some(src) = system_lifecycle::dev::read_dev_source() {
         tokio::spawn(dev_source_auto_poll(src));
     }
@@ -1052,7 +1049,7 @@ async fn dev_source_auto_poll(src: String) {
 /// PKI dir unwritable) — mesh features are simply unavailable for this run.
 static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> = std::sync::OnceLock::new();
 
-async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
+async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
     // Reconcile the on-disk mesh leaf to this host's current identity/format,
     // MIGRATING it in place from the existing CA when it has drifted (e.g. an
     // older CN convention) rather than wiping pairing. Membership + peer trust
@@ -1088,7 +1085,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
                 }
                 Err(e) => tracing::warn!("[mesh] stale-self eviction: db open failed: {e:#}"),
             }
-            if dev::mode::is_dev_overlay_instance() {
+            if dev::mode::is_dev_overlay_instance(env) {
                 info!("[mesh] dev overlay instance: mDNS disabled (no discovery)");
             } else {
                 match mesh::mdns::Mdns::start(ad) {
@@ -1796,16 +1793,14 @@ async fn systems_ws_handler(
     ws: ws::WebSocketUpgrade,
     caller: Option<axum::Extension<contract::CallerIdentity>>,
     unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
+    config: Option<axum::Extension<Arc<contract::config::Config>>>,
 ) -> axum::response::Response {
-    let cfg = match db::startup::shared_config() {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                format!("config load failed: {e}"),
-            )
-                .into_response();
-        }
+    let Some(axum::Extension(cfg)) = config else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "config is not loaded",
+        )
+            .into_response();
     };
     let mut ctx = crate::mcp::build_tool_ctx(cfg);
     ctx.set_local_transport(false);
@@ -1855,11 +1850,12 @@ async fn systems_ws(mut socket: ws::WebSocket, ctx: contract::ToolCtx) {
 }
 
 /// Build the axum `Router` — exposed so integration tests can call it directly.
-pub fn build_router(dev: bool, db_path: &std::path::Path) -> Router {
+pub fn build_router(dev: bool, config: Arc<contract::config::Config>) -> Router {
+    let db_path = config.db_path.clone();
     assemble_router(
         dev,
-        db_path,
-        db::startup::shared_config(),
+        &db_path,
+        Ok(config),
         &db::openapi_specs_registry::specs_dir(),
     )
 }
@@ -1947,6 +1943,8 @@ fn assemble_router(
 
     // Mount the OrcaTool registry under /api/v1. Same registry as MCP stdio
     // and CLI — one trait impl, three live surfaces (REST + MCP + CLI).
+    let shared = config.as_ref().ok().cloned();
+    let env_db_path = shared.as_ref().and_then(|c| c.env.db_path.clone());
     let api = match config {
         Ok(cfg) => {
             // Reuse the same registry + service-trait setup that the CLI and
@@ -1981,7 +1979,7 @@ fn assemble_router(
         api.fallback(|req| api_not_found_or(req, static_handler))
     };
 
-    let relax = match open_router_db(db_path) {
+    let relax = match open_router_db(db_path, env_db_path.as_deref()) {
         Ok(c) => system_lifecycle::csp::Relaxations::load(&c),
         Err(e) => {
             tracing::warn!(
@@ -1999,6 +1997,10 @@ fn assemble_router(
     tracing::info!(policy = %csp.default, "content-security-policy");
     system_lifecycle::csp::set_enforced(&csp.default);
 
+    let api = match shared {
+        Some(config) => api.layer(axum::Extension(config)),
+        None => api,
+    };
     api
         // Cap request bodies so a malicious or runaway client can't OOM the
         // daemon by streaming an unbounded payload at a `Bytes`/raw-body
@@ -2017,11 +2019,13 @@ fn assemble_router(
         ))
 }
 
-fn open_router_db(path: &std::path::Path) -> Result<db::Conn> {
-    let unencrypted = db::db_path_override_snapshot()
-        .map(std::path::PathBuf::into_os_string)
-        .or_else(|| utils::env::var_os("ORCA_DB_PATH"));
-    if unencrypted.is_some_and(|p| std::path::Path::new(&p) == path) {
+fn open_router_db(
+    path: &std::path::Path,
+    env_db_path: Option<&std::path::Path>,
+) -> Result<db::Conn> {
+    let unencrypted =
+        db::db_path_override_snapshot().or_else(|| env_db_path.map(std::path::Path::to_path_buf));
+    if unencrypted.is_some_and(|p| p == path) {
         return db::open_unencrypted(path);
     }
     anyhow::ensure!(path.exists(), "no database at {}", path.display());

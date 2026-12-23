@@ -2342,6 +2342,7 @@ mod tests {
             memory_root: dir.path().to_path_buf(),
             db_path: dir.path().join("join-test.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
             dev_mode: contract::config::DevMode::Off,
         }));
         let tool = dispatch::ToolWrapper::<MeshCreate>(std::marker::PhantomData);
@@ -4340,7 +4341,7 @@ mod mesh_snapshot_tests {
     #[test]
     fn update_state_is_shown_only_to_callers_the_update_verb_admits() {
         let as_role = |role: &str| {
-            contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap())).with_auth(
+            contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed())).with_auth(
                 contract::CallerIdentity {
                     user_id: format!("u-{role}"),
                     username: role.into(),
@@ -4352,7 +4353,7 @@ mod mesh_snapshot_tests {
         assert!(!may_see_update_state(&as_role("read-only")));
         assert!(!may_see_update_state(&as_role("user")));
         assert!(may_see_update_state(&as_role("admin")));
-        let mut owner = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        let mut owner = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         owner.set_owner_cli(true);
         assert!(may_see_update_state(&owner));
         let mut peer = make_peer("p1", "h", "active", false);
@@ -4373,7 +4374,7 @@ mod mesh_snapshot_tests {
     #[test]
     fn alerts_are_shown_only_to_callers_the_notify_list_verb_admits() {
         let as_role = |role: &str| {
-            contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap())).with_auth(
+            contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed())).with_auth(
                 contract::CallerIdentity {
                     user_id: format!("u-{role}"),
                     username: role.into(),
@@ -4395,7 +4396,7 @@ mod mesh_snapshot_tests {
         }
         assert!(!may_read_alerts(&as_role("read-only")));
         assert!(may_read_alerts(&as_role("super-admin")));
-        let mut owner = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        let mut owner = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         owner.set_owner_cli(true);
         assert!(may_read_alerts(&owner));
         let mut inst = build_instance(&make_peer("p1", "h", "active", false), false, 0);
@@ -5605,6 +5606,7 @@ mod handler_dispatch_tests {
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-mesh-handler-test.db"),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
             dev_mode: contract::config::DevMode::Off,
         }))
     }

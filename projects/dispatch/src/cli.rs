@@ -939,7 +939,14 @@ async fn run_unit(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
     } else if routed {
         anyhow::bail!("--system-id needs the local daemon, which is not reachable");
     } else {
-        match crate::unit_surface::unit_dispatch(name, &args, None).await {
+        match crate::unit_surface::unit_dispatch(
+            name,
+            &args,
+            None,
+            ctx.config.env.unit_resolve_timeout,
+        )
+        .await
+        {
             Some(r) => r?,
             None => anyhow::bail!("unknown unit op: {name}"),
         }
@@ -1151,7 +1158,7 @@ mod tests {
                 .subcommand(Command::new("nope")),
         );
         let m = cmd.get_matches_from(["orca", "__orca_unregistered_domain_xyz", "nope"]);
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let cfg = Arc::new(contract::config::Config::sandboxed());
         let ctx = Arc::new(ToolCtx::new(cfg));
         assert!(try_dispatch(&m, ctx).await.is_none());
     }
@@ -1159,7 +1166,7 @@ mod tests {
     #[tokio::test]
     async fn try_dispatch_returns_none_when_no_subcommand_selected() {
         let m = Command::new("orca").get_matches_from(["orca"]);
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let cfg = Arc::new(contract::config::Config::sandboxed());
         let ctx = Arc::new(ToolCtx::new(cfg));
         assert!(try_dispatch(&m, ctx).await.is_none());
     }
@@ -1206,7 +1213,7 @@ mod tests {
             }
         }
 
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let cfg = Arc::new(contract::config::Config::sandboxed());
         let mut ctx = ToolCtx::new(cfg);
         let svc: Arc<dyn RemoteExec> = Arc::new(DoubleExec);
         ctx.register_service(svc);
@@ -1255,7 +1262,7 @@ mod tests {
             }
         }
 
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let cfg = Arc::new(contract::config::Config::sandboxed());
         let mut ctx = ToolCtx::new(cfg);
         let spy = Arc::new(Spy(Mutex::new(Vec::new())));
         ctx.register_service::<Arc<dyn RemoteExec>>(Arc::<Spy>::clone(&spy));
@@ -1316,7 +1323,7 @@ mod tests {
             const DESCRIPTION: &'static str = "t2";
         }
 
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let cfg = Arc::new(contract::config::Config::sandboxed());
         let ctx = ToolCtx::new(cfg);
         assert!(exec_remote::<T2>("h", A, &ctx).await.is_err());
     }
@@ -1423,7 +1430,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_unit_system_id_with_peer_errors() {
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let cfg = Arc::new(contract::config::Config::sandboxed());
         let mut ctx = ToolCtx::new(cfg);
         ctx.set_peer(Some("there".into()));
         let args = serde_json::json!({ "systemId": "0190a1b2-0000-7000-8000-000000000002" });
@@ -1496,7 +1503,7 @@ mod tests {
     }
 
     fn ctx_with_daemon(daemon: DaemonEndpoint) -> Arc<ToolCtx> {
-        let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         ctx.register_service(daemon);
         Arc::new(ctx)
     }
@@ -2035,7 +2042,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_shared_fetch_sends_what_the_request_would_except_correlation_and_dry_run() {
-        let direct = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()))
+        let direct = ToolCtx::new(Arc::new(contract::config::Config::sandboxed()))
             .with_auth(identity("host", "admin"));
         let mut verified = direct.clone();
         verified.set_verified_caller(Some(identity("alice", "member")));
@@ -2063,7 +2070,7 @@ mod tests {
 
     fn peer_ctx() -> (Arc<RecordingExec>, Arc<ToolCtx>) {
         let rec = Arc::new(RecordingExec(std::sync::Mutex::new(Vec::new())));
-        let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         let svc: Arc<dyn RemoteExec> = Arc::<RecordingExec>::clone(&rec);
         ctx.register_service(svc);
         ctx.register_service(closed_port());

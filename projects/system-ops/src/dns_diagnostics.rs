@@ -16,23 +16,6 @@ const DEFAULT_SEARCH_DOMAIN: &str = "scottkey.me";
 
 const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 
-/// Internal gateway/resolver every managed host is expected to point at,
-/// sourced from `ORCA_DNS_EXPECTED_NAMESERVER` so the real address never ships
-/// in source (same convention as `hook::opnsense_patterns`'s
-/// `ORCA_ROUTER_GUARD_IP`). `None` when unset — the nameserver check is then
-/// skipped entirely, rather than compared against a placeholder that would
-/// never match any real host's actual resolver.
-fn expected_nameserver() -> Option<String> {
-    utils::env::var("ORCA_DNS_EXPECTED_NAMESERVER")
-}
-
-/// Internal search domain, sourced from `ORCA_DNS_EXPECTED_SEARCH_DOMAIN` so a
-/// deployment can override it without a rebuild.
-fn expected_search_domain() -> String {
-    utils::env::var("ORCA_DNS_EXPECTED_SEARCH_DOMAIN")
-        .unwrap_or_else(|| DEFAULT_SEARCH_DOMAIN.to_owned())
-}
-
 /// What's wrong with a host's resolver configuration, or nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Drift {
@@ -136,8 +119,24 @@ fn finding_for(
 
 /// Reports hosts whose resolver config has drifted from the internal
 /// nameserver/search-domain convention. See the module docs for scope.
-#[derive(Clone, Copy, Debug)]
-pub struct DnsDiagnostics;
+#[derive(Clone, Debug)]
+pub struct DnsDiagnostics {
+    nameserver: Option<String>,
+    search_domain: String,
+}
+
+impl DnsDiagnostics {
+    #[must_use]
+    pub fn from_env(env: &contract::config::OrcaEnv) -> Self {
+        Self {
+            nameserver: env.dns_expected_nameserver.map(|ip| ip.to_string()),
+            search_domain: env
+                .dns_expected_search_domain
+                .clone()
+                .unwrap_or_else(|| DEFAULT_SEARCH_DOMAIN.to_owned()),
+        }
+    }
+}
 
 impl DiagnosticsProvider for DnsDiagnostics {
     fn name(&self) -> &str {
@@ -149,13 +148,13 @@ impl DiagnosticsProvider for DnsDiagnostics {
             let text = tokio::fs::read_to_string(RESOLV_CONF_PATH)
                 .await
                 .map_err(|e| anyhow!("read {RESOLV_CONF_PATH}: {e}"))?;
-            let (nameserver, search_domain) = (expected_nameserver(), expected_search_domain());
-            let drift = parse(&text, nameserver.as_deref(), &search_domain);
+            let (nameserver, search_domain) = (&self.nameserver, &self.search_domain);
+            let drift = parse(&text, nameserver.as_deref(), search_domain);
             Ok(finding_for(
                 &drift,
                 system::host_identity::hostname(),
                 nameserver.as_deref(),
-                &search_domain,
+                search_domain,
             )
             .into_iter()
             .collect())
@@ -174,8 +173,8 @@ impl DiagnosticsProvider for DnsDiagnostics {
 }
 
 /// Register this provider. Idempotent — `register_provider` replaces by name.
-pub fn register() {
-    contract::diagnostics::register_provider(Arc::new(DnsDiagnostics));
+pub fn register(env: &contract::config::OrcaEnv) {
+    contract::diagnostics::register_provider(Arc::new(DnsDiagnostics::from_env(env)));
 }
 
 #[cfg(test)]
@@ -307,8 +306,8 @@ domain example.com
 
     #[tokio::test]
     async fn register_is_idempotent_and_the_provider_is_reachable() {
-        register();
-        register();
+        register(&contract::config::OrcaEnv::default());
+        register(&contract::config::OrcaEnv::default());
         let n = contract::diagnostics::providers()
             .iter()
             .filter(|p| p.name() == PROVIDER_NAME)
@@ -318,7 +317,7 @@ domain example.com
 
     #[tokio::test]
     async fn repair_is_an_honest_error_not_a_fake_success() {
-        let r = DnsDiagnostics
+        let r = DnsDiagnostics::from_env(&contract::config::OrcaEnv::default())
             .repair(RepairArgs {
                 provider: PROVIDER_NAME.to_owned(),
                 repair_id: "dns-resolver-drift::falko".to_owned(),

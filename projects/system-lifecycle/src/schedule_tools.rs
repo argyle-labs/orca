@@ -365,9 +365,8 @@ mod tests {
             )
             .unwrap();
             drop(conn);
-            let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
-                contract::config::Config::load().unwrap(),
-            ));
+            let mut ctx =
+                contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
             ctx.register_service(mesh::RelayingPeer("peer-a".into()));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()

@@ -132,20 +132,13 @@ pub fn set_dynamic_dispatch(invoke: Box<DynamicInvoker>, defs: Box<DynamicDefs>)
     }
 }
 
-/// Try the installed dynamic fallback for `name`. `None` when no fallback is
-/// installed or no loaded plugin owns the name.
-///
-/// This layer owns keeping plugin invokes off async workers: the invoker blocks
-/// on plugin socket I/O, so it runs on a dedicated thread (a nested `block_on`
-/// there would panic, #798). Threads are capped by [`invoke_permits`] and each
-/// call waits at most [`plugin_permit_wait`] for a thread. The plugin loader
-/// bounds the call itself: socket silence by [`plugin_idle_timeout`], total
-/// time by [`plugin_max_invoke`].
 #[cfg(feature = "in-process")]
 async fn dynamic_dispatch(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Result<Value>> {
     let invoker = DYNAMIC_INVOKER.get()?;
     let (owned, args, ctx) = (name.to_owned(), args.clone(), ctx.clone());
-    let result = run_off_worker(invoke_permits(), plugin_permit_wait(), move || {
+    let env = &ctx.config.env;
+    let permits = invoke_permits(env.plugin_invoke_threads);
+    let result = run_off_worker(permits, env.plugin_permit_wait, move || {
         invoker(&owned, &args, &ctx)
     })
     .await;
@@ -161,49 +154,10 @@ async fn dynamic_dispatch(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Res
     DYNAMIC_INVOKER.get().and_then(|f| f(name, args, ctx))
 }
 
-pub(crate) fn secs_from_env(var: &str, default: u64) -> Duration {
-    let secs = utils::env::var(var)
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|s| *s > 0)
-        .unwrap_or(default);
-    Duration::from_secs(secs)
-}
-
-/// How long a plugin invoke waits for a free invoke thread, from
-/// `ORCA_PLUGIN_PERMIT_WAIT_SECS` (default 60s).
-pub fn plugin_permit_wait() -> Duration {
-    static WAIT: OnceLock<Duration> = OnceLock::new();
-    *WAIT.get_or_init(|| secs_from_env("ORCA_PLUGIN_PERMIT_WAIT_SECS", 60))
-}
-
-/// How long a plugin session may go without a frame mid-invoke, from
-/// `ORCA_PLUGIN_IDLE_TIMEOUT_SECS` (default 300s). Plugins heartbeat while a
-/// tool runs, so only a silent plugin hits it.
-pub fn plugin_idle_timeout() -> Duration {
-    static IDLE: OnceLock<Duration> = OnceLock::new();
-    *IDLE.get_or_init(|| secs_from_env("ORCA_PLUGIN_IDLE_TIMEOUT_SECS", 300))
-}
-
-/// Wall-clock ceiling on one plugin invoke, from `ORCA_PLUGIN_MAX_INVOKE_SECS`
-/// (default 3600s). Heartbeats don't extend it, so a plugin that heartbeats
-/// while deadlocked is still cut off.
-pub fn plugin_max_invoke() -> Duration {
-    static MAX: OnceLock<Duration> = OnceLock::new();
-    *MAX.get_or_init(|| secs_from_env("ORCA_PLUGIN_MAX_INVOKE_SECS", 3600))
-}
-
-/// Concurrent plugin-invoke threads, from `ORCA_PLUGIN_INVOKE_THREADS`
-/// (default 32).
 #[cfg(feature = "in-process")]
-fn invoke_permits() -> Arc<tokio::sync::Semaphore> {
+fn invoke_permits(threads: std::num::NonZeroUsize) -> Arc<tokio::sync::Semaphore> {
     static PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-    Arc::clone(PERMITS.get_or_init(|| {
-        let n = utils::env::var("ORCA_PLUGIN_INVOKE_THREADS")
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(32);
-        Arc::new(tokio::sync::Semaphore::new(n))
-    }))
+    Arc::clone(PERMITS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(threads.get()))))
 }
 
 /// Run blocking `f` on its own thread, holding a permit from `permits` for the
@@ -660,8 +614,13 @@ fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
 }
 
 async fn dispatch_fixed_surfaces(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
-    if let Some(result) =
-        crate::unit_surface::unit_dispatch(name, &args, ctx.verified_caller()).await
+    if let Some(result) = crate::unit_surface::unit_dispatch(
+        name,
+        &args,
+        ctx.verified_caller(),
+        ctx.config.env.unit_resolve_timeout,
+    )
+    .await
     {
         return result;
     }

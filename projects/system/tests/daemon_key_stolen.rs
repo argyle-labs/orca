@@ -9,7 +9,7 @@ fn init_refuses_when_the_daemon_key_was_stolen() {
 #[tokio::test]
 async fn daemon_tasks_refuse_to_start_without_the_key() {
     let _stolen = DaemonKey::claim();
-    system::system_info::spawn_refresher();
+    system::system_info::spawn_refresher(None);
     let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = std::sync::Arc::clone(&ran);
     let handle = system::periodic::spawn(

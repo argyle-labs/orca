@@ -1311,9 +1311,8 @@ mod tests {
             peer_id: peer_id.clone(),
             is_local: false,
         };
-        let ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ));
+        let ctx =
+            contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
         let row = run_system(&target, true, &ctx).await;
         assert_eq!(row.status, UpdateRowStatus::Asleep);
         assert_eq!(row.reason.as_deref(), Some("asleep, skipped"));
@@ -1361,7 +1360,7 @@ mod tests {
             }
         }
 
-        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let cfg = Arc::new(contract::config::Config::sandboxed());
         // No RemoteExec service registered: the mesh path would error, so a
         // successful call proves the local target ran in-process (#451).
         let ctx = contract::ToolCtx::new(cfg);

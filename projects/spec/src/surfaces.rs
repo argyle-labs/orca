@@ -867,6 +867,7 @@ mod tests {
             memory_root: "/tmp".into(),
             db_path: "/tmp/test.db".into(),
             ports: contract::config::Ports::default(),
+            env: contract::config::OrcaEnv::default(),
             dev_mode: contract::config::DevMode::Off,
         }));
         ctx.set_verified_caller(Some(caller.clone()));

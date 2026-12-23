@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use contract::config::OrcaEnv;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
@@ -29,15 +30,11 @@ pub struct DevEnv {
 
 impl DevEnv {
     #[must_use]
-    pub fn from_process() -> Self {
-        Self::from_lookup(utils::env::var_os)
-    }
-
-    #[must_use]
-    pub fn from_lookup(var: impl Fn(&str) -> Option<OsString>) -> Self {
+    pub fn from_env(env: &OrcaEnv) -> Self {
         let homes = utils::home::HomeEnv {
-            orca_home: var(utils::home::ENV_ORCA_HOME).map(PathBuf::from),
-            home: var("HOME").map(PathBuf::from),
+            orca_home: env.orca_home.clone(),
+            home: env.home.clone(),
+            cargo_test: utils::home::under_cargo_test(env.cargo_manifest_dir.is_some()),
         };
         let state_dir = homes
             .orca_home
@@ -48,10 +45,10 @@ impl DevEnv {
             orca_home: homes.orca_home(),
             state_file: utils::state::state_path_in(&state_dir),
             home: homes.home,
-            cargo: var("CARGO").map(PathBuf::from),
-            cargo_home: var("CARGO_HOME").map(PathBuf::from),
-            path: var("PATH"),
-            cargo_build_target: var("CARGO_BUILD_TARGET").and_then(|v| v.into_string().ok()),
+            cargo: env.cargo.clone(),
+            cargo_home: env.cargo_home.clone(),
+            path: env.path.clone(),
+            cargo_build_target: env.cargo_build_target.clone(),
         }
     }
 
@@ -162,8 +159,8 @@ pub struct DevEnableResult {
     pub daemon_parked: bool,
 }
 
-pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
-    dev_enable(&DevEnv::from_process(), github_token)
+pub fn cmd_dev_enable(env: &OrcaEnv, github_token: &str) -> Result<DevEnableResult> {
+    dev_enable(&DevEnv::from_env(env), github_token)
 }
 
 fn dev_enable(env: &DevEnv, github_token: &str) -> Result<DevEnableResult> {
@@ -333,8 +330,8 @@ pub struct DevDisableResult {
     pub daemon_reclaimed: bool,
 }
 
-pub fn cmd_dev_disable() -> Result<DevDisableResult> {
-    dev_disable(&DevEnv::from_process())
+pub fn cmd_dev_disable(env: &OrcaEnv) -> Result<DevDisableResult> {
+    dev_disable(&DevEnv::from_env(env))
 }
 
 fn dev_disable(env: &DevEnv) -> Result<DevDisableResult> {
@@ -374,8 +371,8 @@ pub struct DevSyncResult {
     pub detail: String,
 }
 
-pub fn cmd_dev_sync() -> Result<DevSyncResult> {
-    dev_sync(&DevEnv::from_process())
+pub fn cmd_dev_sync(env: &OrcaEnv) -> Result<DevSyncResult> {
+    dev_sync(&DevEnv::from_env(env))
 }
 
 fn dev_sync(env: &DevEnv) -> Result<DevSyncResult> {
@@ -497,12 +494,8 @@ fn clear_overlay(env: &DevEnv) {
 const DEV_OVERLAY_ENV: &str = "ORCA_DEV_OVERLAY";
 
 #[must_use]
-pub fn is_dev_overlay_instance() -> bool {
-    is_dev_overlay(utils::env::var_os)
-}
-
-fn is_dev_overlay(var: impl Fn(&str) -> Option<OsString>) -> bool {
-    utils::env_flag::is_truthy(var(DEV_OVERLAY_ENV).as_deref())
+pub const fn is_dev_overlay_instance(env: &OrcaEnv) -> bool {
+    env.dev_overlay
 }
 
 /// Default isolated dev home: `<prod ORCA_HOME>/dev-instance`.
@@ -613,8 +606,8 @@ pub struct DevOverlayResult {
 
 /// Bring up the isolated dev daemon from the working checkout. Prod is left
 /// running and untouched — a different port block + home means no park.
-pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
-    dev_overlay_enable(&DevEnv::from_process(), path)
+pub fn cmd_dev_overlay_enable(env: &OrcaEnv, path: Option<&Path>) -> Result<DevOverlayResult> {
+    dev_overlay_enable(&DevEnv::from_env(env), path)
 }
 
 fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayResult> {
@@ -757,8 +750,8 @@ pub struct DevOverlayDisableResult {
     pub dev_home: Option<String>,
 }
 
-pub fn cmd_dev_overlay_disable(purge: bool) -> Result<DevOverlayDisableResult> {
-    dev_overlay_disable(&DevEnv::from_process(), purge)
+pub fn cmd_dev_overlay_disable(env: &OrcaEnv, purge: bool) -> Result<DevOverlayDisableResult> {
+    dev_overlay_disable(&DevEnv::from_env(env), purge)
 }
 
 fn dev_overlay_disable(env: &DevEnv, purge: bool) -> Result<DevOverlayDisableResult> {
@@ -832,8 +825,8 @@ fn git_rev_dirty(env: &DevEnv, checkout: &Path) -> (Option<String>, Option<bool>
     (rev, dirty)
 }
 
-pub fn cmd_dev_overlay_status() -> Result<DevOverlayStatus> {
-    dev_overlay_status(&DevEnv::from_process())
+pub fn cmd_dev_overlay_status(env: &OrcaEnv) -> Result<DevOverlayStatus> {
+    dev_overlay_status(&DevEnv::from_env(env))
 }
 
 fn dev_overlay_status(env: &DevEnv) -> Result<DevOverlayStatus> {
@@ -853,8 +846,8 @@ fn dev_overlay_status(env: &DevEnv) -> Result<DevOverlayStatus> {
 }
 
 /// Env pairs that point a command at the dev instance (`orca dev exec`).
-pub fn dev_overlay_exec_env() -> Result<Vec<(String, String)>> {
-    overlay_exec_env_for(&DevEnv::from_process())
+pub fn dev_overlay_exec_env(env: &OrcaEnv) -> Result<Vec<(String, String)>> {
+    overlay_exec_env_for(&DevEnv::from_env(env))
 }
 
 fn overlay_exec_env_for(env: &DevEnv) -> Result<Vec<(String, String)>> {
@@ -1008,8 +1001,9 @@ mod tests {
     fn dev_repo_path_composes_onto_the_resolved_state_dir() {
         let home = tempfile::tempdir().unwrap();
         let orca_home = home.path().join("state");
-        let env = DevEnv::from_lookup(|key| {
-            (key == utils::home::ENV_ORCA_HOME).then(|| orca_home.clone().into_os_string())
+        let env = DevEnv::from_env(&OrcaEnv {
+            orca_home: Some(orca_home.clone()),
+            ..OrcaEnv::default()
         });
         assert_eq!(
             dev_repo_path(&env).unwrap(),
@@ -1017,7 +1011,10 @@ mod tests {
         );
         assert_eq!(env.state_file, orca_home.join("state.json"));
 
-        let env = DevEnv::from_lookup(|key| (key == "HOME").then(|| home.path().into()));
+        let env = DevEnv::from_env(&OrcaEnv {
+            home: Some(home.path().to_path_buf()),
+            ..OrcaEnv::default()
+        });
         assert_eq!(env.home.as_deref(), Some(home.path()));
         assert_eq!(env.state_file, home.path().join(".orca").join("state.json"));
         assert!(dev_repo_path(&env).unwrap().ends_with("dev/orca"));
@@ -1789,14 +1786,17 @@ mod tests {
 
     #[test]
     fn only_the_overlay_flag_marks_the_overlay_instance() {
-        let with =
-            |value: &'static str| move |name: &str| (name == DEV_OVERLAY_ENV).then(|| value.into());
-        assert!(is_dev_overlay(with("1")));
-        assert!(!is_dev_overlay(with("0")));
-        assert!(!is_dev_overlay(|_| None));
-        assert!(!is_dev_overlay(
-            |name: &str| (name == "ORCA_DEV").then(|| "1".into())
-        ));
+        let with = |pairs: &[(&str, &str)]| {
+            OrcaEnv::from_vars(
+                contract::config::EntryPoint::Tool,
+                pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())),
+            )
+            .unwrap()
+        };
+        assert!(is_dev_overlay_instance(&with(&[(DEV_OVERLAY_ENV, "1")])));
+        assert!(!is_dev_overlay_instance(&with(&[(DEV_OVERLAY_ENV, "0")])));
+        assert!(!is_dev_overlay_instance(&with(&[])));
+        assert!(!is_dev_overlay_instance(&with(&[("ORCA_DEV", "1")])));
     }
 
     #[test]

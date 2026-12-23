@@ -326,7 +326,7 @@ mod tests {
     use plugin_toolkit::serde_json::json;
 
     fn ctx() -> ToolCtx {
-        ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()))
+        ToolCtx::new(Arc::new(contract::config::Config::sandboxed()))
     }
 
     fn inv_with(

@@ -46,16 +46,8 @@ const RSS_WARN_INTERVAL: Duration = Duration::from_mins(5);
 /// crossing warns immediately again.
 static RSS_ABOVE_CEILING: AtomicBool = AtomicBool::new(false);
 
-/// Resolve the RSS ceiling, honoring `ORCA_RSS_CEILING_MB`. A value of `0`
-/// (default or override) means "no ceiling" and yields `None`.
-fn rss_ceiling_mb() -> Option<u64> {
-    rss_ceiling_mb_from(utils::env::var("ORCA_RSS_CEILING_MB"))
-}
-
-fn rss_ceiling_mb_from(raw: Option<String>) -> Option<u64> {
-    let limit = raw
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_RSS_CEILING_MB);
+fn rss_ceiling_mb(configured: Option<u64>) -> Option<u64> {
+    let limit = configured.unwrap_or(DEFAULT_RSS_CEILING_MB);
     (limit > 0).then_some(limit)
 }
 
@@ -137,7 +129,7 @@ pub fn current_or_collect() -> Arc<SystemInfoReport> {
 ///
 /// Keeps a single `sysinfo::System` alive between ticks so CPU usage is
 /// measured as a delta between refreshes rather than always returning 0 %.
-pub fn spawn_refresher() {
+pub fn spawn_refresher(rss_ceiling: Option<u64>) {
     static SPAWNED: OnceLock<()> = OnceLock::new();
     let Some(key) = crate::periodic::daemon_key() else {
         return;
@@ -190,7 +182,7 @@ pub fn spawn_refresher() {
             snap.amd_gpu_device_gids.clone_from(&cached_amd_gids);
             snap.claims.clone_from(&cached_claims);
             snap.cluster.clone_from(&cached_facts.cluster);
-            if let Some(limit) = rss_ceiling_mb() {
+            if let Some(limit) = rss_ceiling_mb(rss_ceiling) {
                 rss_ceiling_watch(snap.process_rss_mb, rss_exceeds(&snap, limit), limit);
             }
             if let Some(point) = history::point_from(&snap) {
@@ -1070,12 +1062,9 @@ mod tests {
     }
 
     #[test]
-    fn rss_ceiling_mb_honors_env_override() {
-        let from = |raw: &str| rss_ceiling_mb_from(Some(raw.to_owned()));
-        assert_eq!(from("2048"), Some(2048));
-        assert_eq!(from("0"), None);
-        assert_eq!(from("  512  "), Some(512));
-        assert_eq!(from("not-a-number"), Some(DEFAULT_RSS_CEILING_MB));
-        assert_eq!(rss_ceiling_mb_from(None), Some(DEFAULT_RSS_CEILING_MB));
+    fn rss_ceiling_mb_honors_the_configured_ceiling() {
+        assert_eq!(rss_ceiling_mb(Some(2048)), Some(2048));
+        assert_eq!(rss_ceiling_mb(Some(0)), None);
+        assert_eq!(rss_ceiling_mb(None), Some(DEFAULT_RSS_CEILING_MB));
     }
 }

@@ -383,6 +383,7 @@ mod tests {
         let home = utils::home::HomeEnv {
             orca_home: Some(dir.path().to_path_buf()),
             home: None,
+            cargo_test: true,
         };
         assert_eq!(pin_path_for(&home), Some(dir.path().join("version-pin")));
         assert_eq!(pin_path_for(&utils::home::HomeEnv::default()), None);
@@ -394,6 +395,7 @@ mod tests {
         let home = utils::home::HomeEnv {
             orca_home: Some(dir.path().to_path_buf()),
             home: None,
+            cargo_test: true,
         };
         assert_eq!(
             channel_marker_path_for(&home),

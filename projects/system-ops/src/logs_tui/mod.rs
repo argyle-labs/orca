@@ -635,8 +635,7 @@ fn copy_view(app: &mut App) {
 }
 
 /// Run the viewer. Blocks until the operator quits.
-pub fn run(path: Option<std::path::PathBuf>, tail_bytes: Option<u64>) -> Result<()> {
-    let path = path.unwrap_or_else(default_log_path);
+pub fn run(path: std::path::PathBuf, tail_bytes: Option<u64>) -> Result<()> {
     let (records, read_to) = load_tail(&path, tail_bytes.unwrap_or(DEFAULT_TAIL_BYTES))?;
 
     let mut app = App {
@@ -718,14 +717,6 @@ fn event_loop(term: &mut Terminal<CrosstermBackend<std::io::Stdout>>, app: &mut 
             }
         }
     }
-}
-
-/// `$ORCA_HOME/logs/daemon.jsonl`, else `$HOME/.orca/logs/daemon.jsonl`.
-fn default_log_path() -> std::path::PathBuf {
-    let home = contract::config::orca_home().unwrap_or_else(|| {
-        std::path::PathBuf::from(utils::env::var("HOME").unwrap_or_default()).join(".orca")
-    });
-    home.join("logs").join("daemon.jsonl")
 }
 
 #[cfg(test)]

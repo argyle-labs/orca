@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn require_admin_reads_the_ctx_caller() {
-        let mut ctx = crate::tool_manifest::minimal_ctx();
+        let mut ctx = crate::tool_manifest::minimal_ctx(contract::config::OrcaEnv::default());
         assert!(require_admin("t", &ctx).is_err());
         ctx.set_caller(Some(caller("admin")));
         assert!(require_admin("t", &ctx).is_ok());

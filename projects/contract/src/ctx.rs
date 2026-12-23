@@ -331,24 +331,11 @@ impl ToolCtx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, Model};
+    use crate::config::Config;
     use std::path::PathBuf;
 
     fn cfg() -> Arc<Config> {
-        Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://localhost:1234".into(),
-            ollama_url: "http://localhost:11434".into(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/test.db"),
-            ports: crate::config::Ports::default(),
-            dev_mode: crate::config::DevMode::Off,
-        })
+        Arc::new(Config::under(&PathBuf::from("/tmp")))
     }
 
     fn id(user: &str) -> crate::CallerIdentity {

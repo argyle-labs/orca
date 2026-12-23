@@ -22,7 +22,7 @@ async fn super_admin_without_a_second_factor_passes_the_gate() {
             serde_json::json!({ "name": "orca-gate-probe", "dryRun": true }),
         ),
     ] {
-        let out = dispatch::dispatch(tool, args, &ctx("super-admin", false).unwrap())
+        let out = dispatch::dispatch(tool, args, &ctx("super-admin", false))
             .await
             .expect(tool);
         assert_eq!(out["dryRun"], serde_json::json!(true), "{tool}: {out}");
@@ -40,7 +40,7 @@ async fn admin_is_forbidden_on_secret_writes() {
         let err = dispatch::dispatch(
             tool,
             serde_json::json!({ "name": "orca-gate-probe", "value": "v", "dryRun": true }),
-            &ctx("admin", true).unwrap(),
+            &ctx("admin", true),
         )
         .await
         .expect_err("admin");
@@ -56,7 +56,7 @@ async fn super_admin_with_a_second_factor_passes_the_gate() {
     let out = dispatch::dispatch(
         "secrets.put",
         serde_json::json!({ "name": "orca-gate-probe", "value": "v", "dryRun": true }),
-        &ctx("super-admin", true).unwrap(),
+        &ctx("super-admin", true),
     )
     .await
     .expect("plan");

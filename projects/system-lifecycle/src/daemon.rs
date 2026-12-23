@@ -373,6 +373,7 @@ fn render_user_unit(binary: &str, port: u16, home: &str, daemon_log: &str) -> St
          Conflicts={APP_SYSTEMD_SERVICE_LEGACY}.service\n\n\
          [Service]\nExecStart={binary} daemon --port {port}\n\
          Environment=HOME={home}\nUnsetEnvironment={unset}\nRestart=always\nRestartSec=5\n\
+         RestartPreventExitStatus=78\n\
          StandardOutput=append:{daemon_log}\nStandardError=append:{daemon_log}\n\n\
          [Install]\nWantedBy=default.target\n"
     )
@@ -386,7 +387,7 @@ fn render_system_unit(binary: &str, port: u16, user: &str, home: &str, daemon_lo
          Conflicts={APP_SYSTEMD_SERVICE_LEGACY}.service\n\n\
          [Service]\nType=simple\nUser={user}\n\
          Environment=HOME={home}\nUnsetEnvironment={unset}\nExecStart={binary} daemon --port {port}\n\
-         Restart=always\nRestartSec=5\n\
+         Restart=always\nRestartSec=5\nRestartPreventExitStatus=78\n\
          StandardOutput=append:{daemon_log}\nStandardError=append:{daemon_log}\n\n\
          [Install]\nWantedBy=multi-user.target\n"
     )

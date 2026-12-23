@@ -4893,6 +4893,7 @@ mod tests {
         let home = utils::home::HomeEnv {
             orca_home: Some(dir.path().to_path_buf()),
             home: None,
+            cargo_test: true,
         };
         let state = converge_state_dir(&home).expect("state dir from $ORCA_HOME");
         assert_eq!(ledger_file(&state), dir.path().join("managed_mounts.json"));

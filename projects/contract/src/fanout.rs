@@ -240,20 +240,7 @@ mod tests {
 
     fn cfg() -> Arc<crate::config::Config> {
         use std::path::PathBuf;
-        Arc::new(crate::config::Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://localhost:1234".into(),
-            ollama_url: "http://localhost:11434".into(),
-            default_model: crate::config::Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/test.db"),
-            ports: crate::config::Ports::default(),
-            dev_mode: crate::config::DevMode::Off,
-        })
+        Arc::new(crate::config::Config::under(&PathBuf::from("/tmp")))
     }
 
     fn node_and_nas() -> Arc<Roster> {

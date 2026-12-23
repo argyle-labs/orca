@@ -20,8 +20,8 @@ use std::path::PathBuf;
 use crate::update_state::{Channel, is_newer_full};
 
 #[must_use]
-pub fn resolve_github_token() -> String {
-    resolve_github_token_from(utils::env::var("GITHUB_TOKEN"))
+pub fn resolve_github_token(env: &contract::config::OrcaEnv) -> String {
+    resolve_github_token_from(env.github_token.as_ref().map(|t| t.expose_secret().clone()))
 }
 
 fn resolve_github_token_from(env_token: Option<String>) -> String {
@@ -423,7 +423,11 @@ pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionE
 
 /// Download the new binary, verify its checksum, and atomically replace the
 /// current binary. Token must be the same one used for `check_for_update`.
-pub async fn apply_update(info: &UpdateInfo, token: &str) -> Result<()> {
+pub async fn apply_update(
+    info: &UpdateInfo,
+    token: &str,
+    env: &contract::config::OrcaEnv,
+) -> Result<()> {
     // Public-repo assets download unauthenticated; token is optional (sent when
     // present for the higher rate limit). See `check_for_update`. A GitHub PAT
     // is invalid against a non-GitHub origin, so drop it there.
@@ -453,7 +457,7 @@ pub async fn apply_update(info: &UpdateInfo, token: &str) -> Result<()> {
     verify_sha256(&binary, &expected)?;
     tracing::info!("[orca] checksum OK");
 
-    apply_binary(&binary, &info.version)
+    apply_binary(&binary, &info.version, env)
 }
 
 pub const CODESIGN_IDENTIFIER: &str = "wtf.argyle.orca";
@@ -496,20 +500,10 @@ pub fn codesign_attempts(
     }
 }
 
-#[must_use]
-pub fn env_flag(value: Option<&str>) -> bool {
-    value.is_some_and(|v| {
-        let v = v.trim();
-        ["1", "true", "yes"]
-            .iter()
-            .any(|t| v.eq_ignore_ascii_case(t))
-    })
-}
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Codesign<'a> {
     pub identity: Option<&'a str>,
-    pub require_identity: Option<&'a str>,
+    pub require_identity: bool,
 }
 
 fn remove_quietly(path: &std::path::Path) {
@@ -525,7 +519,7 @@ pub fn install_binary(
     codesign: Codesign<'_>,
     sign: impl FnOnce(&std::path::Path, &[Vec<String>]) -> Result<()>,
 ) -> Result<()> {
-    let attempts = codesign_attempts(codesign.identity, env_flag(codesign.require_identity))?;
+    let attempts = codesign_attempts(codesign.identity, codesign.require_identity)?;
     let tmp = current.with_extension("tmp");
     let backup = current.with_extension("prev");
 
@@ -611,10 +605,8 @@ pub struct PostApplyHook(pub fn(&[u8]));
 
 inventory::collect!(PostApplyHook);
 
-pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
+pub fn apply_binary(bytes: &[u8], version: &str, env: &contract::config::OrcaEnv) -> Result<()> {
     let current = current_binary_path()?;
-    let identity = utils::env::var("ORCA_CODESIGN_IDENTITY");
-    let require_identity = utils::env::var("ORCA_CODESIGN_REQUIRE_IDENTITY");
     #[cfg(target_os = "macos")]
     let sign = sign_staged;
     #[cfg(not(target_os = "macos"))]
@@ -624,8 +616,8 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
         bytes,
         version,
         Codesign {
-            identity: identity.as_deref(),
-            require_identity: require_identity.as_deref(),
+            identity: env.codesign_identity.as_deref(),
+            require_identity: env.codesign_require_identity,
         },
         sign,
     )?;
@@ -2039,18 +2031,6 @@ mod tests {
     }
 
     #[test]
-    fn env_flag_parses_bool_values() {
-        for v in ["1", "true", "TRUE", "Yes", "yes"] {
-            assert!(env_flag(Some(v)), "{v}");
-        }
-        for v in ["0", "false", "No", "", "maybe"] {
-            assert!(!env_flag(Some(v)), "{v}");
-        }
-        assert!(!env_flag(None));
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn install_binary_config_error_changes_nothing() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let old = b"#!/bin/sh\necho 'orca 0.0.1'\n";
@@ -2061,7 +2041,7 @@ mod tests {
             "0.0.2",
             Codesign {
                 identity: None,
-                require_identity: Some("1"),
+                require_identity: true,
             },
             |_, _| panic!("sign must not run"),
         )
@@ -2084,7 +2064,7 @@ mod tests {
             "0.0.2",
             Codesign {
                 identity: Some("Argyle Labs orca Code Signing"),
-                require_identity: Some("true"),
+                require_identity: true,
             },
             |_, attempts| {
                 assert_eq!(attempts.len(), 1);
@@ -2112,7 +2092,7 @@ mod tests {
             "0.0.2",
             Codesign {
                 identity: None,
-                require_identity: None,
+                require_identity: false,
             },
             |p, _| {
                 let mut b = std::fs::read(p)?;
@@ -2457,7 +2437,11 @@ mod tests {
         /// mock origin and break these hermetic HTTP tests).
         async fn apply_update_isolated(info: &UpdateInfo) -> Result<()> {
             let tmp = tempfile::tempdir().expect("tempdir");
-            db::with_db_path(tmp.path().join("orca.db"), apply_update(info, "")).await
+            db::with_db_path(
+                tmp.path().join("orca.db"),
+                apply_update(info, "", &contract::config::OrcaEnv::default()),
+            )
+            .await
         }
 
         #[tokio::test]

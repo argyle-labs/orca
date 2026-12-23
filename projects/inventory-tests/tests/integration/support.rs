@@ -1,7 +1,7 @@
 use contract::CallerIdentity;
 
-pub(crate) fn caller_ctx(role: &str, second_factor: bool) -> anyhow::Result<contract::ToolCtx> {
-    let cfg = std::sync::Arc::new(contract::config::Config::load()?);
+pub(crate) fn caller_ctx(role: &str, second_factor: bool) -> contract::ToolCtx {
+    let cfg = std::sync::Arc::new(contract::config::Config::sandboxed());
     let mut ctx = contract::ToolCtx::new(cfg);
     ctx.set_caller(Some(CallerIdentity {
         user_id: format!("u_{role}"),
@@ -10,5 +10,5 @@ pub(crate) fn caller_ctx(role: &str, second_factor: bool) -> anyhow::Result<cont
         can_mutate: false,
     }));
     ctx.set_second_factor(second_factor);
-    Ok(ctx)
+    ctx
 }
