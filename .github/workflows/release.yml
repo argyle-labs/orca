@@ -174,8 +174,44 @@ jobs:
           version-commit: "false"
           targets: '["x86_64-unknown-linux-gnu","x86_64-unknown-linux-musl","aarch64-apple-darwin"]'
           asset-profile: full
+          mirror: "false"
           release-token: ${{ secrets.ORCA_RELEASE_TOKEN }}
+
+  mirror-github:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch release assets
+        id: rel
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ secrets.ORCA_RELEASE_TOKEN }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rel="$(curl -fsS -H "Authorization: token $GITEA_TOKEN" "$API/releases/tags/$TAG")"
+          mkdir -p release-assets
+          jq -r '.assets[] | [.name, .browser_download_url] | @tsv' <<<"$rel" |
+            while IFS=$'\t' read -r name url; do
+              curl -fsSL -H "Authorization: token $GITEA_TOKEN" -o "release-assets/$name" "$url"
+            done
+          {
+            echo "name=$(jq -r .name <<<"$rel")"
+            echo "prerelease=$(jq -r .prerelease <<<"$rel")"
+            echo "body<<EOF"
+            jq -r '.body // ""' <<<"$rel"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Mirror to GitHub
+        uses: argyle-labs/.github/.github/actions/mirror-github@main
+        with:
           github-token: ${{ secrets.GH_RELEASE_TOKEN }}
+          gitea-token: ${{ secrets.ORCA_RELEASE_TOKEN }}
+          tag: ${{ env.TAG }}
+          name: ${{ steps.rel.outputs.name }}
+          body: ${{ steps.rel.outputs.body }}
+          prerelease: ${{ steps.rel.outputs.prerelease }}
+          assets-dir: release-assets
 
   stable-draft:
     needs: [publish]
