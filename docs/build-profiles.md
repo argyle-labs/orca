@@ -177,8 +177,18 @@ scripts/clippy-linux.sh orca-utils      # named crates only
 ```
 
 It needs `cargo-zigbuild`, `zig`, and OpenSSL headers (`brew install openssl`,
-or set `OPENSSL_INCLUDE_DIR`): the bundled SQLCipher compiles against
-`openssl/crypto.h`. Nothing links, so no Linux `libcrypto` is needed. The
+or set `OPENSSL_INCLUDE_DIR`): the bundled SQLCipher and `openssl-sys` compile
+against them, and the script points `openssl-sys` at that install for the
+target. Nothing links, so no Linux `libcrypto` is needed.
+
+### OpenSSL per target
+
+Linux gnu builds link the system OpenSSL 3 (SQLCipher, and `native-tls` for
+the Socket.IO transport). musl builds vendor it (`openssl-src`), because a
+static binary can't load the system library: `db` enables
+`bundled-sqlcipher-vendored-openssl` and `plugin-toolkit` enables
+`native-tls/vendored` only under `cfg(target_env = "musl")`. Apple targets use
+CommonCrypto and Security.framework. The
 cargo JSON goes to `$TMPDIR/orca-clippy-linux.json` (override with
 `CLIPPY_LINUX_JSON`). Run it before pushing a change that touches Linux-only
 code.

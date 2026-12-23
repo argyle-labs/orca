@@ -28,6 +28,9 @@ done
 
 target_env="$(printf '%s' "$TARGET" | tr '-' '_')"
 export "CFLAGS_${target_env}=-I${openssl_include}"
+target_upper="$(printf '%s' "$target_env" | tr '[:lower:]' '[:upper:]')"
+export "${target_upper}_OPENSSL_INCLUDE_DIR=${openssl_include}"
+export "${target_upper}_OPENSSL_LIB_DIR=${openssl_include%/include}/lib"
 
 cd "$ROOT"
 toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
