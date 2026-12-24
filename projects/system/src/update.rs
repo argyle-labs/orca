@@ -84,13 +84,8 @@ fn split_origin(url: &str) -> Option<(&str, &str)> {
     url.split_at_checked(scheme.len() + "://".len() + slash)
 }
 
-/// Point a release asset's absolute `browser_download_url` at the **reachable**
-/// release source, mirroring `plugin_fetch::localize_asset_url` (#422). Gitea
-/// stamps the URL from its configured `ROOT_URL` (the public vanity), so a host
-/// Rewriting the origin to the active `release_source` host keeps the download
-/// on a host this daemon can actually reach. No-op for GitHub (its browser host
-/// deliberately differs from the api host) and when origins already match.
-fn localize_asset_url(browser: &str) -> String {
+#[must_use]
+pub fn localize_asset_url(browser: &str) -> String {
     localize_against(browser, source_is_github(), &release_host_api_base())
 }
 
@@ -428,6 +423,15 @@ pub async fn apply_update(
     token: &str,
     env: &contract::config::OrcaEnv,
 ) -> Result<()> {
+    apply_update_pinned(info, token, env, &[]).await
+}
+
+pub async fn apply_update_pinned(
+    info: &UpdateInfo,
+    token: &str,
+    env: &contract::config::OrcaEnv,
+    pinned: &[AssetDigest],
+) -> Result<()> {
     // Public-repo assets download unauthenticated; token is optional (sent when
     // present for the higher rate limit). See `check_for_update`. A GitHub PAT
     // is invalid against a non-GitHub origin, so drop it there.
@@ -455,6 +459,7 @@ pub async fn apply_update(
     let binary = download_asset(client, &asset_url, token).await?;
 
     verify_sha256(&binary, &expected)?;
+    require_pinned(&binary, pinned)?;
     tracing::info!("[orca] checksum OK");
 
     apply_binary(&binary, &info.version, env)
@@ -692,6 +697,11 @@ pub fn apply_binary(bytes: &[u8], version: &str, env: &contract::config::OrcaEnv
     write_pending_restart_marker(version);
     let method = schedule_self_restart();
     tracing::info!("[orca] restart method: {method}");
+    if method == RESTART_SPAWN_FAILED {
+        bail!(
+            "installed v{version}, but the self-restart could not be spawned; the daemon still runs the old binary until it is restarted"
+        );
+    }
     Ok(())
 }
 
@@ -748,6 +758,8 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Falls back to a plain SIGTERM-to-self for daemons not under a supervisor
 /// (e.g. nohup'd dev runs) — they have to be restarted manually, but at
 /// least we don't keep serving a deleted-inode old binary.
+pub const RESTART_SPAWN_FAILED: &str = "spawn-failed";
+
 #[must_use]
 pub fn schedule_self_restart() -> &'static str {
     let my_pid = std::process::id();
@@ -768,7 +780,7 @@ pub fn schedule_self_restart() -> &'static str {
 
     let spawned = command.spawn().is_ok();
     if !spawned {
-        return "spawn-failed";
+        return RESTART_SPAWN_FAILED;
     }
     method
 }
@@ -1111,7 +1123,32 @@ pub fn verify_on_disk(path: &std::path::Path, expected_bytes: &[u8], version: &s
     Ok(())
 }
 
-/// Verify `data` matches `expected` hex sha256. Returns `Err` on mismatch.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(
+    description = "The sha256 a release asset was verified with before it was rolled out. A pinned apply refuses any downloaded bytes that match none of the pinned digests."
+)]
+pub struct AssetDigest {
+    pub asset: String,
+    pub sha256: String,
+}
+
+pub fn require_pinned(data: &[u8], pinned: &[AssetDigest]) -> Result<()> {
+    if pinned.is_empty() {
+        return Ok(());
+    }
+    let got = utils::hash::sha256_hex(data);
+    if pinned.iter().any(|d| d.sha256.eq_ignore_ascii_case(&got)) {
+        return Ok(());
+    }
+    bail!(
+        "downloaded bytes (sha256 {got}) match none of the {} digests this release was verified with; refusing to install",
+        pinned.len()
+    )
+}
+
 pub fn verify_sha256(data: &[u8], expected: &str) -> Result<()> {
     let got = utils::hash::sha256_hex(data);
     if got != expected {
