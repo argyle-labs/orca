@@ -9,9 +9,37 @@ registers no free commands. Core owns the verbs, the plan/apply engine, the
 policy, the audits, the loops and the remediation. The plugin owns the upstream
 API calls and the mapping onto the seam's types.
 
+**Any plugin can be anything.** A plugin implements every seam it supports, and
+no plugin belongs to a single category. Libation is a library and an
+acquisition source. LazyLibrarian is a library and an acquisition manager.
+Proxmox is a deploy provider, a host, a cluster, storage, backup, network,
+identity, cert, notify, logs and task provider at once. The
+[seams implemented per plugin](#seams-implemented-per-plugin) table lists them
+all.
+
 Today 34 plugins expose 1,049 bespoke tools. This document is the catalog of
-seams that replaces them, a disposition for every tool, the gaps, the loader
-enforcement, and the PR order.
+seams that replaces them, a disposition for every tool, the gaps, and the
+migration plan. The plan is the point: build the seams and migrate every plugin
+until no bespoke tools are left. There is no enforcement mechanism (no loader
+refusal, no allowlist); the end state is simply that none remain.
+
+### Principles that order the work
+
+1. **UI first.** Build the peacock UI proof of concept first and derive each
+   seam's data needs from it. The frontend gets only what it needs to draw and
+   interact; everything else stays server-side. Large, rarely used areas (the
+   PVE firewall, SDN and Ceph) follow the UI rather than lead it.
+2. **No generic unit layer.** `UnitProvider` and its free-string unit kinds are
+   removed as the typed seams land. Nothing replaces them.
+3. **Two MCP concepts.** orca exposes its own typed MCP, identical to the REST
+   API and CLI because all three are generated from the seam verb enums. orca
+   also federates arbitrary external MCP servers, whose tools are untyped. Both
+   stay; the mcp plugin's federation (`run`, `sync_specs`) is kept (see
+   [MCP](#24-mcp-typed-surface-and-federation)).
+4. **Settings go through seams.** App settings are exposed through seams.
+   Values a plugin needs set securely live in a plugin-scoped protected store
+   that only that plugin can use and that never returns them to clients (see
+   [Settings](#4-settings-app-settings-and-plugin-private-values)).
 
 ### How the 1,049 tools are counted
 
@@ -26,32 +54,33 @@ enforcement, and the PR order.
 
 | Disposition | Tools | Meaning |
 |---|---|---|
-| M: maps to a seam verb | 604 | The plugin implements the verb; the tool is deleted. |
-| C: covered by an existing core verb | 247 | Core already has the verb or the policy; the tool is deleted. |
+| M: maps to a seam verb | 606 | The plugin implements the verb; the tool is deleted. |
+| C: covered by an existing core verb | 246 | Core already has the verb or the policy; the tool is deleted. |
 | P: provider-specific | 178 | Becomes a typed capability variant on a seam, never a free command. |
-| D: dead or duplicate | 20 | Deleted. |
+| D: dead or duplicate | 19 | Deleted. |
 
 ### Tools absorbed per seam
 
 | Seam | Tools | Seam | Tools |
 |---|---|---|---|
 | network (router, firewall, DHCP, NAT, SDN, interfaces, UniFi) | 175 | cert | 24 |
-| **workload** (VM, LXC, Docker, Podman, Apple containers, cloud; stacks are groups) | 148 | acquire | 18 |
+| **workload** (VM, LXC, Docker, Podman, Apple containers, cloud; stacks are groups) | 148 | acquire | 17 |
 | instance (endpoint registry, core-only) | 132 | logs and metrics | 17 |
 | storage (disks, pools, shares, mounts, replication, buckets, object clusters) | 123 | dns | 14 |
 | host | 68 | task | 10 |
 | backup | 41 | account | 9 |
 | identity | 40 | download | 9 |
 | cluster | 37 | proxy | 8 |
-| library | 36 | schedule (core) | 7 |
+| library | 37 | schedule (core) | 7 |
 | notify | 32 | topology, template, deploy_target, security, model, federation, web, agents, system.power (existing core) | 24 |
 | health (findings and remediation, core-owned checks) | 30 | settings | 4 |
 | service | 24 | home | 4 |
 | deleted outright (no seam) | 15 | | |
 
 Counts are what each seam absorbs from today's tools. They undercount the UI
-value of seams such as `account` and `home`, where the gap is that nothing
-implements the seam yet.
+value of seams such as `account`, `home` and `cost`, where the gap is that
+nothing implements the seam yet. `cost` absorbs no tools because no tool
+reports cost today.
 
 ## Shape every seam shares
 
@@ -61,10 +90,11 @@ rules apply to all of them.
 
 1. **A small verb enum per seam.** Each verb is a variant that carries its typed
    args and returns a typed output. There are no free `kind`/`action` strings
-   and no JSON-string payloads. This replaces the stringly parts of today's
-   `UnitProvider` (`contract/src/unit.rs`): `UnitId.kind` is a free string,
+   and no JSON-string payloads. Today's `UnitProvider` (`contract/src/unit.rs`)
+   is the opposite: `UnitId.kind` is a free string,
    `CreateArgs.action`/`UpdateArgs.action` are free strings, and `payload` is a
-   JSON string. That surface is what let 1,049 tools grow.
+   JSON string. That surface is what let 1,049 tools grow. It is removed as the
+   typed seams land, and no generic unit layer replaces it.
 2. **Capabilities are an enum, never bools.** A provider returns
    `Vec<Capability>` (or a typed `Capabilities` struct of enums). Core refuses an
    unsupported verb before dispatch and the UI hides it. Today's bool-heavy
@@ -107,9 +137,10 @@ pub trait VerbSet: Serialize + DeserializeOwned + JsonSchema {
 ```
 
 Every provider registration is `(seam, provider, instance)` with a typed
-`Capabilities` value. One plugin may register on many seams: proxmox registers
-`workload`, `host`, `cluster`, `storage`, `backup`, `network`, `identity`,
-`cert`, `notify`, `logs` and `task`.
+`Capabilities` value. A plugin registers on every seam it supports, with no
+limit and no category: proxmox registers `workload` (as a deploy provider),
+`host`, `cluster`, `storage`, `backup`, `network`, `identity`, `cert`,
+`notify`, `logs` and `task`; lazylibrarian registers `library` and `acquire`.
 
 ---
 
@@ -152,8 +183,10 @@ Three roles, and nothing crosses them:
 2. **Deployment-provider plugins implement the generics.** Each one declares
    the artifact kinds it accepts and the target kinds it can place them on, as
    typed capabilities, and does the vendor work:
-   - **docker / podman:** an `OciImage` to a system;
-   - **apple:** an `OciImage` to a macOS system as an Apple container;
+   - **docker** (Docker and Podman engines): an `OciImage` to a system;
+   - **walrus** (the existing macOS workstation plugin,
+     `argyle-labs/walrus`): an `OciImage` to a macOS system as an Apple
+     container;
    - **proxmox:** `VmImage` and `RootfsTemplate` (or an `OciImage` via an OCI
      to LXC conversion) to a node;
    - **k8s:** an `OciImage` to a cluster;
@@ -179,8 +212,8 @@ generic, never a provider.
 Consequences for the model below:
 - **No vendor enum in core.** `Runtime { ProxmoxVm, Docker, AwsEc2, … }` is
   replaced by provider-declared capability records: provider id, accepted
-  artifact kinds, target kinds and typed capability flags. Adding a cloud is
-  a new plugin, with no core change.
+  artifact kinds, target kinds and typed capabilities. Adding a cloud is a new
+  plugin, with no core change. The Model below follows this.
 - **The workload is the deployed instance.** It stays one concept (one
   lifecycle: start, stop, update, delete, snapshot, exec, logs, …) regardless
   of provider. Its runtime-specific config is the provider's typed section, and
@@ -196,10 +229,10 @@ Consequences for the model below:
 | `container.list/detail/create/update` tools | `projects/containers/src/lib.rs`, `reconciler.rs` | `workload.List/Detail/Deploy/Update` |
 | `guest.exec`, `guest.read_packages`, `guest.write_file` tools and the `GuestExec` seam | `projects/system/src/guest_exec_provider.rs`, `contract/src/guest_exec.rs` | `workload.Exec`, `workload.File`, `host.Packages` |
 | `lxc.dev_passthrough` tool | `projects/system/src/lxc_dev.rs` | `workload.Configure { devices }` behind `Capability::DevicePassthrough` |
-| `UnitProvider` kinds `vm`, `lxc` (proxmox) and `container` (docker, dockge) with free-string actions (`start`, `stop`, `provision`, `backup`, `restore`, `set_resources`, …) | `contract/src/unit.rs`, `proxmox/src/unit_provider.rs`, `docker`, `dockge` | `workload` verbs; `kind` becomes the `Runtime` enum |
-| `DeployTarget` + `Runtime {Docker, Podman, Lxc, Vm}` + `TargetKind {Cli, Dockge, Compose, Proxmox, Quadlet}` | `projects/deploy-target/src/lib.rs` | `workload` providers plus `Target` (below) |
-| `RuntimeAdapter`, `WedgeRecoverer`, `ContainerRuntime` (container runtime adapters) | `projects/container-runtime`, `projects/containers`, `plugin-toolkit/src/mount_recover.rs` | one `WorkloadProvider` trait; wedge recovery becomes a health finding plus its remediation |
-| Three backup paths: `ServiceBackend::backup` + `BackupMethod`, the `UnitProvider` `ACTION_BACKUP`, docker `backup` | `service`, `contract::backup`, docker | `workload.Backup` delegating to the `backup` seam |
+| `UnitProvider` kinds `vm`, `lxc` (proxmox) and `container` (docker, dockge) with free-string actions (`start`, `stop`, `provision`, `backup`, `restore`, `set_resources`, …) | `contract/src/unit.rs`, `proxmox/src/unit_provider.rs`, `docker`, `dockge` | the typed `workload` verbs; `UnitProvider`, `UnitId.kind` and the unit kinds are deleted and nothing replaces them |
+| `DeployTarget` + `Runtime {Docker, Podman, Lxc, Vm}` + `TargetKind {Cli, Dockge, Compose, Proxmox, Quadlet}` | `projects/deploy-target/src/lib.rs` | `DeployProvider` capability records plus `Target` (below); no runtime or vendor enum survives in core |
+| `RuntimeAdapter`, `WedgeRecoverer`, `ContainerRuntime` (container runtime adapters) | `projects/container-runtime`, `projects/containers`, `plugin-toolkit/src/mount_recover.rs` | one `DeployProvider` trait; wedge recovery becomes a health finding plus its remediation |
+| Three backup paths: `ServiceBackend::backup` + `BackupMethod`, the `UnitProvider` `ACTION_BACKUP`, docker `backup` | `service`, `contract::backup`, docker | `workload.Backup` delegating to the `backup` seam; `ACTION_BACKUP` goes with `UnitProvider` |
 | docker `stack_*` (16 tools), dockge stack units, `TargetKind::Compose`/`Dockge` | docker, dockge, deploy-target | `WorkloadGroup` + `workload.Group::*` |
 
 #### Model
@@ -208,22 +241,27 @@ Consequences for the model below:
 pub struct Workload {
     pub id: Id,
     pub name: String,
-    pub runtime: Runtime,
+    pub provider: ProviderId,
     pub target: TargetId,
     pub group: Option<Id>,
     pub spec: WorkloadSpec,
     pub state: WorkloadState,
 }
 
-pub enum Runtime {
-    ProxmoxVm, ProxmoxLxc, Docker, Podman, AppleContainer,
-    AwsEc2, AwsEcs, AwsLambda, GcpCompute, GcpCloudRun,
-    LinodeInstance, DoDroplet, DoApp,
-    CloudflareWorker, CloudflareContainer, CloudflarePages,
+pub enum ArtifactKind { OciImage, VmImage, RootfsTemplate, HostPackage, FunctionBundle }
+
+pub enum TargetKind { System, Cluster, CloudAccount }
+
+pub struct DeployProviderRecord {
+    pub provider: ProviderId,
+    pub accepts: Vec<ArtifactKind>,
+    pub places_on: Vec<TargetKind>,
+    pub capabilities: Vec<WorkloadCapability>,
+    pub config_schema: ProviderConfigSchema,
 }
 
 pub struct WorkloadSpec {
-    pub source: Source,
+    pub artifact: Artifact,
     pub resources: Resources,
     pub mounts: Vec<MountSpec>,
     pub networks: Vec<NetworkAttachment>,
@@ -233,21 +271,20 @@ pub struct WorkloadSpec {
     pub labels: Labels,
     pub health: Option<HealthCheck>,
     pub placement: Placement,
-    pub runtime_config: RuntimeConfig,
+    pub provider_config: Option<ProviderConfig>,
 }
 
-pub enum Source {
-    Image { reference: ImageRef, pin: Option<Digest> },
-    Template { template: TemplateId },
-    Bundle { artifact: ArtifactRef },
+pub enum Artifact {
+    OciImage { reference: ImageRef, pin: Option<Digest> },
+    VmImage { image: ArtifactRef },
+    RootfsTemplate { template: TemplateId },
+    HostPackage { package: PackageRef },
+    FunctionBundle { bundle: ArtifactRef },
 }
 
-pub enum RuntimeConfig {
-    ProxmoxVm(QemuConfig),
-    ProxmoxLxc(LxcConfig),
-    Oci(OciConfig),
-    AppleContainer(AppleConfig),
-    Cloud(CloudConfig),
+pub struct ProviderConfig {
+    pub provider: ProviderId,
+    pub section: TypedSection,
 }
 
 pub struct WorkloadGroup {
@@ -263,6 +300,15 @@ pub struct WorkloadGroup {
 `EnvVar` values are literals or `SecretRef`s. `MountSpec` is the storage
 seam's type. `Routes` is `utils::route::Routes`. `Resources` absorbs
 `SetResourcesPayload`.
+
+Core names no runtime and no vendor. `ArtifactKind` and `TargetKind` are the
+closed generic sets from the deployment model. A provider's runtime-specific
+settings (QEMU or LXC options, OCI engine flags, Apple container options, a
+cloud instance class) are a `TypedSection` whose schema the provider declares
+in `config_schema` and core validates at plan time. Core matches a spec to the
+providers whose record accepts its artifact kind for the target's kind and
+carries the capabilities the spec needs; `Workload.provider` records the one
+chosen.
 
 #### Verbs
 
@@ -325,7 +371,10 @@ pub enum WorkloadCapability {
 }
 ```
 
-| Capability | Proxmox VM | Proxmox LXC | Docker | Podman | Apple containers | Cloud (typical) |
+What each provider declares today's runtimes would support (the columns are
+provider records, not core enum variants):
+
+| Capability | proxmox (VM) | proxmox (LXC) | docker (Docker) | docker (Podman) | walrus (Apple containers) | Cloud plugins (typical) |
 |---|---|---|---|---|---|---|
 | LiveMigrate | yes | no (restart migrate) | no | no | no | provider-specific |
 | CrossHostMove (core composite) | yes | yes | yes | yes | yes | region move |
@@ -361,58 +410,65 @@ A deployment is **a spec plus a target, realized by a provider**.
 
 ```rust
 pub enum Target {
-    System { system: Id, runtime: Runtime },
-    Cluster { cluster: Id, runtime: Runtime, node: Option<Id> },
-    Cloud { account: AccountRef, region: Region, runtime: Runtime, tier: Option<PricingTier> },
+    System { system: Id },
+    Cluster { cluster: Id, node: Option<Id> },
+    Cloud { account: AccountRef, region: Region, tier: Option<PricingTier> },
 }
 ```
 
-`ServiceSpec.placement` (#1602) is a `Target` plus `WorkloadSpec`. Placing
-audiobookshelf on a proxmox LXC, on a docker host, or on Cloud Run goes through
-the same flow: build the spec, resolve the target, plan, then apply in one
-composite plan with routes, shares and accounts.
+A target never names a runtime; the provider is chosen by capability matching
+against it. `ServiceSpec.placement` (#1602) is a `Target` plus `WorkloadSpec`.
+Placing audiobookshelf on a proxmox LXC, on a docker host, or on Cloud Run goes
+through the same flow: build the spec, resolve the target, match providers,
+plan, then apply in one composite plan with routes, shares and accounts.
 
 #### Cloud providers
 
-Cloud providers are runtimes and targets of the same seam. They are not a
-second deployment API.
+Cloud plugins are deploy providers of the same seam, one plugin per cloud. They
+are not a second deployment API. The offerings below are what each plugin
+declares in its provider record; none of them is a core enum variant.
 
-| Provider | Runtimes | Capabilities that differ | Routes realized | Storage and backup |
+| Plugin | Offerings it declares | Capabilities that differ | Routes realized | Storage and backup |
 |---|---|---|---|---|
-| AWS | `AwsEc2`, `AwsEcs` (Fargate), `AwsLambda` | Serverless, ScaleToZero (Lambda), Autoscale, Regions, ManagedVolumes (EBS/EFS), Snapshots (EC2) | ALB/NLB, Route 53 | EBS snapshots, S3 buckets via the storage seam |
-| GCP | `GcpCompute`, `GcpCloudRun` | ScaleToZero (Cloud Run), Regions, ManagedVolumes | Cloud Load Balancing, Cloud DNS | PD snapshots, GCS buckets |
-| Linode | `LinodeInstance` | Regions, Snapshots (backups), ManagedVolumes | NodeBalancer, Linode DNS | Block storage, Object Storage |
-| DigitalOcean | `DoDroplet`, `DoApp` (App Platform) | Regions, Snapshots, MultiWorkloadGroup (App) | DO Load Balancer, DO DNS | Volumes, Spaces |
-| Cloudflare | `CloudflareWorker`, `CloudflareContainer`, `CloudflarePages` | Edge, Serverless, ScaleToZero, MultiWorkloadGroup (bindings) | Cloudflare DNS, Workers routes, Tunnel | R2 buckets, D1/KV as typed `ManagedVolumes` kinds |
+| aws | EC2 (`VmImage`), ECS/Fargate (`OciImage`), Lambda (`FunctionBundle`) | Serverless, ScaleToZero (Lambda), Autoscale, Regions, ManagedVolumes (EBS/EFS), Snapshots (EC2) | ALB/NLB, Route 53 | EBS snapshots, S3 buckets via the storage seam |
+| gcp | Compute Engine (`VmImage`), Cloud Run (`OciImage`), Cloud Functions (`FunctionBundle`) | ScaleToZero (Cloud Run), Regions, ManagedVolumes | Cloud Load Balancing, Cloud DNS | PD snapshots, GCS buckets |
+| linode | Instances (`VmImage`) | Regions, Snapshots (backups), ManagedVolumes | NodeBalancer, Linode DNS | Block storage, Object Storage |
+| digitalocean | Droplets (`VmImage`), App Platform (`OciImage`) | Regions, Snapshots, MultiWorkloadGroup (App) | DO Load Balancer, DO DNS | Volumes, Spaces |
+| cloudflare | Workers and Pages (`FunctionBundle`), Containers (`OciImage`) | Edge, Serverless, ScaleToZero, MultiWorkloadGroup (bindings) | Cloudflare DNS, Workers routes, Tunnel | R2 buckets, D1/KV as typed `ManagedVolumes` kinds |
 
 Rules:
 - Cloud credentials are `account`/`secrets` refs (`AccountRef`). They never sit
   on the spec.
-- `CloudConfig` is a typed enum per provider (instance type, memory/CPU class,
-  concurrency, min/max instances, compatibility date for Workers). It is not a
-  free map.
-- Pricing tier and region are typed fields of `Target::Cloud`. Plan output
-  includes the cost class, so a plan to scale up says so.
+- Each cloud plugin's `ProviderConfig` section is typed (instance type,
+  memory/CPU class, concurrency, min/max instances, compatibility date for
+  Workers). It is not a free map.
+- Pricing tier and region are typed fields of `Target::Cloud`. Every cloud
+  plugin implements the `cost` seam, so a plan carries its estimated cost and a
+  plan to scale up says how much it adds (see [Cost](#23-cost)).
 - Route realization extends to cloud load balancers and cloud DNS through the
   same `RouteRealizer` registry, opted in per route (public exposure stays an
   explicit opt-in per [[never-public-internet-one-fqdn-all-paths]]).
 - ronin prod runs on Cloudflare, never on our hardware
   ([[ronin-prod-never-on-own-hardware]]). This seam is how orca manages that
-  deployment: `Target::Cloud { account: cloudflare/ronin, runtime:
-  CloudflareWorker | CloudflarePages | CloudflareContainer }`, with routes
-  realized by Cloudflare DNS and R2 buckets by the storage seam.
+  deployment: `Target::Cloud { account: cloudflare/ronin, region }`, with the
+  cloudflare plugin chosen because it accepts ronin's `FunctionBundle` and
+  `OciImage` artifacts, routes realized by Cloudflare DNS, and R2 buckets by
+  the storage seam.
 
-**What exists today:** no cloud workload provider exists as a plugin. The
+**What exists today:** no cloud deploy provider exists as a plugin. The
 `s3` plugin (a generic S3 `StorageBackend`) and `garage` (self-hosted S3) cover
 object storage only. Cloudflare appears in core only as a planned public-DNS
 `RouteRealizer` (`projects/route`) and in caddy as an ACME DNS-challenge
-provider. `tailscale` exists for tailnet routes.
+provider. `tailscale` exists for tailnet routes. `walrus` exists as the macOS
+workstation plugin and today registers only diagnostics checks (Homebrew,
+casks, Node, disk cleanup, Spotlight, launchd, power); it does not run Apple
+containers yet.
 
 **Missing:** a `cloudflare` plugin (Workers, Pages, Containers, DNS, R2,
 Tunnel; first, because ronin needs it), then `aws`, `gcp`, `linode` and
-`digitalocean` plugins. There is also no Apple containers provider yet
-(`Runtime` has no variant, and no plugin wraps `container` CLI); it is needed
-for macOS members.
+`digitalocean` plugins. Apple containers are added to `walrus`, which
+implements `DeployProvider` for them (an `OciImage` on a macOS system through
+the `container` CLI); there is no separate Apple plugin.
 
 ### 2. Instance (endpoint registry, core-only)
 
@@ -455,10 +511,14 @@ Its deploy path becomes `workload.Deploy`.
 - Absorbs 24 tools: install/update/upgrade/backup/restore/restart for plex,
   jellyfin, homeassistant, ntfy and the docker engine.
 
-### 4. Settings (typed app configuration drift)
+### 4. Settings (app settings and plugin-private values)
 
-Some app settings are not users, routes or storage: daemon registries, Mylar
-form settings, Caddy persistence. They become typed sections.
+App settings are exposed through seams. There are two kinds, and they never
+mix.
+
+**App settings (typed configuration drift).** Some app settings are not users,
+routes or storage: daemon registries, Mylar form settings, Caddy persistence.
+They become typed sections.
 
 - Verbs: `Observe { section }`, `Plan { desired }`, `Apply(Plan)`.
 - `SettingsSection` is an enum declared per provider family. Values are typed
@@ -466,6 +526,23 @@ form settings, Caddy persistence. They become typed sections.
   `AppSettings(Mylar3Settings)`). There is no free key/value map.
 - Core holds the desired value in config, diffs it, and raises
   `Finding::SettingsDrift`.
+
+**Plugin-private values (protected store).** When a plugin needs arbitrary
+values set securely (an upstream API key it alone uses, a pairing token, a
+webhook secret), that is a seam too: a plugin-scoped protected store.
+
+- Verbs: `Private::{List, Set, Clear}`. `List` returns key names, set/unset
+  state and last-set time only. No verb returns a value.
+- Scope: values are keyed by `(plugin, instance, key)`. Core hands a value only
+  to the owning plugin's process, at call time. No other plugin, no client
+  (CLI, REST, MCP, peacock) and no log ever receives it.
+- The plugin declares each key it accepts with a typed schema (name, kind,
+  required, description), so `Set` is validated and the UI can draw a
+  write-only field for it.
+- Storage is the core secrets store; the protected store is a scoped view onto
+  it, not a second secrets system.
+- `Set` and `Clear` are `manage` class; a missing required key is a
+  `MissingPrivateValue` finding whose remediation is `Private::Set`.
 
 ### 5. Health (findings and remediation)
 
@@ -548,6 +625,9 @@ That is three ways to do one thing today.
   jellyfin.
 - Plan/apply: metadata and collection edits diff against current state. A
   delete with `files: Delete` is admin plus execute-gated.
+- Providers: audiobookshelf, plex, jellyfin, komga, navidrome, immich,
+  calibre-web, lazylibrarian and libation. LazyLibrarian and Libation also
+  implement `acquire`.
 
 ### 9. Acquire (wanted, search, queue, import, snatched)
 
@@ -563,6 +643,8 @@ This merges `Requester` and `SeriesManager`.
 - Core owns snatched reconciliation (acquire `History` joined with download
   `History`), stuck-grab resolution, series audit, and the pacing/deadline
   drivers that grew in mylar3.
+- Providers: mylar3, lazylibrarian and libation (`Purchased`). LazyLibrarian
+  and Libation also implement `library`.
 
 ### 10. Download (download clients)
 
@@ -718,14 +800,61 @@ These are the facets from #535.
   upstream op (scan, GC, sync, verify, vzdump) returns `TaskRef`. Core owns the
   wait and poll.
 
+### 23. Cost
+
+Cost is a seam so every deployment, service and the fleet as a whole shows what
+it costs, before and after it runs.
+
+- Verbs:
+  - `Estimate(Plan)`: the expected cost of a plan, computed at plan time. Every
+    `deploy.plan` and `service.Configure` plan that touches a cost provider
+    carries it, so a plan shows what it adds or removes per month.
+  - `Actual { scope, period }`: measured cost for a closed or current month,
+    from the provider's billing data (for example Lambda invocations and
+    duration, EC2 hours, R2 storage and operations).
+  - `Forecast { scope, horizon }`: projected cost from the actuals to date and
+    the current plan.
+- `CostScope ::= Deployment(Id) | Service(Id) | Account(AccountRef) | Fleet`.
+  Core attributes provider line items to deployments by the labels and ids it
+  applied at deploy time, then rolls deployments up to services and the fleet.
+- `Money { amount, currency }` and a typed `CostBreakdown` of line items
+  (compute, storage, egress, requests, other). No free strings.
+- Capabilities: `PlanEstimate`, `MeasuredActuals`, `Forecast`, `Granularity(
+  Daily | Monthly)`.
+- Providers: every cloud plugin (aws, gcp, linode, digitalocean, cloudflare).
+  A self-hosted provider may implement it for power or amortized hardware, but
+  is not required to.
+- Findings: `CostOverForecast`, `CostUnattributed` (billing items core cannot
+  tie to a deployment), with remediations naming the deployment to inspect or
+  the label to apply.
+- UI: cost appears on each deployment, on each service (the sum of its
+  deployments), and fleet-wide, month to month.
+
+### 24. MCP (typed surface and federation)
+
+orca has two MCP concepts and keeps both.
+
+1. **orca's own typed MCP.** Generated from the seam verb enums, exactly like
+   the REST API and CLI. Every typed verb is on all three surfaces with the
+   same args, output and role.
+2. **Federated external MCP servers.** orca registers arbitrary external MCP
+   servers and exposes their tools. Those tools are untyped by nature: their
+   schemas come from the remote server. The mcp plugin implements this as the
+   `federation` seam: `Server::{List, Detail, Register, Remove}` (through the
+   instance registry), `Sync` (today's `sync_specs`) and `Invoke` (today's
+   `run`). The McpFederation registry is planned in `CAPABILITY-REGISTRIES.md`.
+
+Federation is not a bespoke-tool escape hatch for orca plugins. An orca plugin
+reaches clients through typed seams; federation exists for MCP servers orca
+does not own.
+
 ### Existing core seams that already cover tools
 
 These seams exist. Their tool faces are deleted and their registration is the
 only surface: `TopologyCollector` (`collect_claims`), `ClusterRoster`
 (`list_clusters`), `HostFactsProvider` (`get_facts`), `WebProvider` (peacock
 `render`), `AgentProvider` (agents `install`), `TemplateKindProvider`,
-`SecurityScanner`, `system.power`, and core `schedule`. The McpFederation
-registry is planned in `CAPABILITY-REGISTRIES.md`; mcp `sync_specs` maps there.
+`SecurityScanner`, `system.power`, and core `schedule`.
 
 ---
 
@@ -737,7 +866,64 @@ policy (delete), **P** is provider-specific and becomes a typed capability,
 show their tool count in parentheses. Former `guest`, `container` and `stack`
 targets are all on the one `workload` seam.
 
+Each plugin heading lists every seam the plugin implements, including seams no
+current tool maps to. The `instance` registry is core-only: every plugin with
+an upstream declares its connection schema there, so it is not repeated per
+plugin. Every app plugin also declares its deploy artifacts (usually one
+`OciImage`) per the deployment model; that is a declaration, not a provider
+role, and is not repeated either.
+
+### Seams implemented per plugin
+
+| Plugin | Seams implemented |
+|---|---|
+| proxmox | workload (deploy provider: `VmImage`, `RootfsTemplate`, `OciImage` via conversion), host, cluster, storage, backup, network, identity, cert, notify, logs, task |
+| docker | workload (deploy provider: `OciImage` on Docker and Podman engines; groups), service (engine), settings, storage (mounts), health observations |
+| dockge | workload (groups) |
+| walrus | workload (deploy provider: `OciImage` as Apple containers), host (macOS facts and packages), health (diagnostics findings) |
+| pbs | backup, account, task, health observations |
+| opnsense | network, dns, vpn, health observations |
+| garage | storage (buckets, object cluster), account, health observations |
+| homeassistant | home, backup, storage (mounts), service, health (upstream repairs), account |
+| plex | service, library, account, health observations, security |
+| jellyfin | service, library, account, health observations |
+| mylar3 | acquire, settings, logs, health observations |
+| caddy | proxy, cert, settings |
+| audiobookshelf | library, account |
+| lazylibrarian | library, acquire |
+| libation | library, acquire (purchased source) |
+| komga | library, account |
+| adguard | dns |
+| sabnzbd | download, health (upstream warnings) |
+| qbittorrent | download, health observations |
+| navidrome | service, library, account, task |
+| immich | service, library, account |
+| calibre-web | library, account |
+| unifi | network |
+| syncthing | storage (replication) |
+| ntfy | notify, service |
+| ollama | model |
+| lmstudio | model |
+| whisper-ai | model |
+| mcp | federation |
+| s3 | storage (buckets) |
+| traefik | proxy |
+| mikrotik | network |
+| tailscale | network (tailnet routes) |
+| hydra | identity |
+| peacock | web |
+| agents | agents |
+| aws, gcp, linode, digitalocean, cloudflare (new) | workload (deploy provider), cost, dns, storage (buckets and volumes), route realizers (cloud load balancers) |
+
+Rows for plugins with no tools today (lmstudio, whisper-ai, s3, traefik,
+mikrotik, tailscale, hydra) come from the seams this document already assigns
+them. walrus's `host` and `health` rows reflect its existing diagnostics
+checks.
+
 ### proxmox (684)
+
+Seams: workload, host, cluster, storage, backup, network, identity, cert,
+notify, logs, task, health observations.
 
 Hand-written tools and endpoint CRUD:
 
@@ -760,20 +946,20 @@ Hand-written tools and endpoint CRUD:
 | `deploy_target_delete` | C | deploy_target | core registry |  |
 | `guest.config` | M | workload | Config{view=Redacted} |  |
 | `guest.config_raw` | M | workload | Config{view=Raw} | admin-only enum variant, not a second tool |
-| `guest.disk.grow` | C | workload | set_resources{disk_gib} | ACTION_SET_RESOURCES exists |
+| `guest.disk.grow` | M | workload | Update{resources.disk_gib} | capability DiskGrow |
 | `guest.file_pull` | M | workload | File::Read | pairs with existing guest.write_file |
-| `guest.label.audit` | M | health | Probe{check=GuestLabels} | core check over guest.List |
+| `guest.label.audit` | M | health | Probe{check=GuestLabels} | core check over workload.List |
 | `guest.label.apply` | M | workload | SetLabels |  |
 | `guest.migration.plan` | M | workload | Migrate (plan) | core composes replacement plan |
 | `guest.pxarexclude` | P | backup | cap FileExcludes | Job/guest exclude list |
-| `guest.standard.audit` | C | health | Probe{check=GuestStandard} | core policy driven through guest.Exec |
-| `guest.standard.apply` | C | health | Remediate | core policy driven through guest.Exec |
+| `guest.standard.audit` | C | health | Probe{check=GuestStandard} | core policy driven through workload.Exec |
+| `guest.standard.apply` | C | health | Remediate | core policy driven through workload.Exec |
 | `guest.update` | C | service | update-with-backup | core backup-then-update flow |
 | `host_logs` | M | logs | Query{source=Journal} |  |
-| `lxc_data.plan` | M | backup | Coverage | core joins guest.Config + storage.Mount |
+| `lxc_data.plan` | M | backup | Coverage | core joins workload.Detail + storage.Mount |
 | `memory` | M | host | Pressure |  |
 | `nodes` | M | cluster | Members |  |
-| `node_detail` | C | workload | List{host=…} | unit list filtered by parent |
+| `node_detail` | C | workload | List{target=…} | workload list filtered by target |
 | `thin.audit` | M | health | Probe{check=ThinDiscard} |  |
 | `thin.enable_discard` | M | storage | Pool::SetDiscard | the remediation the finding names |
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -799,9 +985,9 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 | nodes/journal, nodes/syslog | 2 | M | logs | Query{source=Journal|Syslog} |
 | cluster/jobs | 7 | C | schedule | core schedule + identity Realm::Sync |
 | cluster/replication, nodes/replication | 10 | M | storage | Replication::* |
-| cluster/resources, status, index, nextid | 4 | C | topology | unit list / topology already cover |
+| cluster/resources, status, index, nextid | 4 | C | topology | workload list / topology already cover |
 | cluster/mapping, nodes/hardware | 21 | P | host | cap Passthrough: Device::{List,Map} |
-| cluster/bulk-action, nodes/startall/stopall/suspendall/migrateall | 10 | C | workload | core fan-out over guest.Power/Migrate |
+| cluster/bulk-action, nodes/startall/stopall/suspendall/migrateall | 10 | C | workload | core fan-out over workload.Power/Migrate |
 | nodes/wakeonlan | 1 | C | system.power | exists |
 | nodes index/status/version/time/dns/hosts/config/subscription/capabilities/report/netstat, /version | 26 | M | host | Detail/Settings/Capabilities |
 | nodes/apt | 8 | M | host | Packages::{List,Refresh,Upgrade} (packages primitive) |
@@ -820,13 +1006,16 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 | qemu/lxc migrate, remote_migrate | 6 | M | workload | Migrate |
 | qemu/lxc mtunnel, mtunnelwebsocket | 4 | D | - | migration internals |
 | qemu/lxc snapshot | 14 | M | workload | Snapshot::{List,Create,Rollback,Delete} |
-| qemu/lxc resize, move_disk, move_volume, unlink | 5 | M | workload | set_resources / Disk::{Move,Detach} |
-| qemu/agent | 27 | C | workload | GuestExec seam exists |
+| qemu/lxc resize, move_disk, move_volume, unlink | 5 | M | workload | Update{resources} / Disk::{Move,Detach} |
+| qemu/agent | 27 | C | workload | Exec / File (the existing GuestExec seam collapses into them) |
 | lxc/interfaces | 1 | M | workload | Detail{interfaces} |
 | qemu/lxc vncproxy/vncwebsocket/spiceproxy/termproxy | 8 | P | workload | cap Console: Console::Open |
 | qemu monitor, sendkey, dbus-vmstate | 3 | D | - | raw hypervisor internals |
 
 ### docker (40)
+
+Seams: workload (Docker and Podman; groups), service, settings, storage
+(mounts), health observations.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
@@ -844,11 +1033,11 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 | `image_status` | M | workload | Group::Images (update status) |  |
 | `daemon_config` | M | settings | Observe{section=EngineRegistries} |  |
 | `daemon_config_update` | M | settings | Apply{section=EngineRegistries} |  |
-| `buildkit_guard` | M | health | Probe{check=DataRootPressure} | remediation=container.Prune |
+| `buildkit_guard` | M | health | Probe{check=DataRootPressure} | remediation=workload.Prune |
 | `host_probe` | M | health | Probe{check=CgroupDelegation} |  |
 | `host_prepare` | M | health | Remediate{CgroupDelegation} |  |
-| `label_audit` | C | health | Probe{check=OwnershipLabels} | core check over container.List |
-| `manageability_audit` | C | health | Probe{check=Manageability} | core check over container.List |
+| `label_audit` | C | health | Probe{check=OwnershipLabels} | core check over workload.List |
+| `manageability_audit` | C | health | Probe{check=Manageability} | core check over workload.List |
 | `mount_check` | M | health | Probe{check=StaleNetworkMount} |  |
 | `mount_gate` | M | storage | Mount::OrderBefore | remediation the finding names |
 | `path_writable` | M | storage | Mount::Probe{Writable} |  |
@@ -865,9 +1054,11 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 | `stack_move_import` | C | workload | core composite stack.move |  |
 | `stack_move_finish` | C | workload | core composite stack.move |  |
 | `stack_relocate` | C | workload | core composite stack.move{same host} |  |
-| `stack_wait_healthy` | C | workload | core wait over stack.Detail | poll loop is core |
+| `stack_wait_healthy` | C | workload | core wait over workload.Group::Detail | poll loop is core |
 
 ### pbs (33)
+
+Seams: backup, account, task, health observations.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
@@ -903,6 +1094,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### opnsense (26)
 
+Seams: network, dns, vpn, health observations.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -930,6 +1123,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### garage (23)
 
+Seams: storage (buckets, object cluster), account, health observations.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -954,6 +1149,9 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### homeassistant (21)
 
+Seams: home, backup, storage (mounts), service, account, health (upstream
+repairs).
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -976,6 +1174,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### plex (19)
 
+Seams: service, library, account, security, health observations.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (4)` | C | instance | List/Detail/Register/Update/Remove | 4 counted in the inventory |
@@ -997,6 +1197,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### mylar3 (18)
 
+Seams: acquire, settings, logs, health observations.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -1016,6 +1218,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### caddy (16)
 
+Seams: proxy, cert, settings.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | 4 hand-written + 1 generated |
@@ -1033,6 +1237,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### audiobookshelf (15)
 
+Seams: library, account.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -1048,6 +1254,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 | `series.gaps` | C | library | core gap math |  |
 
 ### jellyfin (14)
+
+Seams: service, library, account, health observations.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
@@ -1065,19 +1273,24 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### lazylibrarian (13)
 
+Seams: library, acquire. LazyLibrarian holds its own ebook and audiobook
+library and manages acquisition into it, so it is both.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
-| `authors.list` | M | acquire | Monitored{kind=Author} |  |
-| `books.list` | M | acquire | Monitored{kind=Book} |  |
+| `authors.list` | M | acquire | Monitored{kind=Author} | the same authors are library `Collections{kind=Author}` |
+| `books.list` | M | acquire | Monitored{kind=Book} | the same books are library `Items` |
 | `parity.list` | C | acquire | core format parity |  |
 | `books.want` | M | acquire | Want |  |
 | `books.skip` | M | acquire | Unwant |  |
 | `wanted.search` | M | acquire | Search{scope=Wanted} |  |
-| `library.scan` | M | acquire | Rescan |  |
+| `library.scan` | M | library | Scan |  |
 | `downloads.process` | M | acquire | Import |  |
 
 ### komga (12)
+
+Seams: library, account.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
@@ -1092,6 +1305,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### adguard (12)
 
+Seams: dns.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -1105,6 +1320,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### sabnzbd (11)
 
+Seams: download, health (upstream warnings).
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -1116,6 +1333,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 | `warnings.status` | M | health | Probe{source=Upstream} |  |
 
 ### qbittorrent (11)
+
+Seams: download, health observations.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
@@ -1129,6 +1348,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### navidrome (10)
 
+Seams: service, library, account, task.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -1139,6 +1360,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 | `now_playing` | M | library | Sessions |  |
 
 ### immich (10)
+
+Seams: service, library, account.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
@@ -1151,6 +1374,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### calibre-web (9)
 
+Seams: library, account.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -1161,6 +1386,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### unifi (8)
 
+Seams: network.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -1169,6 +1396,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 | `clients` | M | network | Client::List |  |
 
 ### syncthing (8)
+
+Seams: storage (replication).
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
@@ -1179,6 +1408,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### ntfy (8)
 
+Seams: notify, service.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
@@ -1188,6 +1419,8 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### ollama (7)
 
+Seams: model.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | 2 hand-written + 3 generated |
@@ -1196,22 +1429,31 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### mcp (7)
 
+Seams: federation (external MCP servers; kept, see
+[MCP](#24-mcp-typed-surface-and-federation)).
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `list/detail/update/delete (4)` | C | instance | List/Detail/Register/Remove |  |
 | `health` | C | instance | Verify |  |
 | `sync_specs` | M | federation | Sync |  |
-| `run` | D | federation | (open question) | free passthrough of remote tools |
+| `run` | M | federation | Invoke | kept: invokes a federated external MCP tool |
 
 ### libation (7)
+
+Seams: library, acquire. Libation holds the purchased Audible library and is
+the acquisition source that feeds it into the ebook and audiobook pipeline
+(capability `Purchased`).
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
-| `library.list` | M | library | Items{role=Source} | purchased-store inventory |
+| `library.list` | M | library | Items | purchased-store inventory; the same items are acquire `History` for the purchased source |
 | `library.summary` | C | library | core aggregate over Items |  |
 
 ### dockge (5)
+
+Seams: workload (groups).
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
@@ -1219,11 +1461,15 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 
 ### peacock (1)
 
+Seams: web.
+
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `render` | C | web | WebProvider::render | registration, not a tool |
 
 ### agents (1)
+
+Seams: agents.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
@@ -1233,15 +1479,16 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 ## Gaps: seams core lacks today, in priority order
 
 Priority weighs the tools each gap unlocks against its UI value (peacock
-service and topology pages). Audiobookshelf users and service composition come
-first.
+service and topology pages). The UI proof of concept decides what each seam
+must return; audiobookshelf users and service composition are the first seams
+it drives.
 
 | # | Gap | State today | Unlocks |
 |---|---|---|---|
 | 1 | **App users (account seam implementations), starting with audiobookshelf** | `AccountProvider` exists, but zero plugins implement it, and its capabilities are four bools | 9 tools directly, plus per-app user management for every media app, the "users" section of `ServiceSpec`, and per-user join/SSO info (#535) |
 | 2 | **Service composition (#1602)** | `ServiceBackend` exists; there is no `ServiceSpec`, no composite cross-provider plan, and no transactional apply | 24 lifecycle tools, plus the single service page that drives placement, IP, FQDN, tailnet, shares and users from one plan |
-| 3 | **Workload seam (one concept)** | Split across `container.*`, `guest.*`, `lxc.dev_passthrough`, `UnitProvider` free-string kinds, `DeployTarget`/`TargetKind`, `RuntimeAdapter`, and docker `stack_*` | 148 tools, one workload page for VMs, LXCs, containers and groups, the placement section of #1602, and cloud and Apple runtimes |
-| 4 | **Instance registry as the only endpoint store** | `service.instance.endpoint.*` exists alongside per-plugin `endpoint_resource!` tables | 132 tools deleted; prerequisite for enforcement |
+| 3 | **Workload seam (one concept) and `DeployProvider`** | Split across `container.*`, `guest.*`, `lxc.dev_passthrough`, `UnitProvider` free-string kinds, `DeployTarget`/`TargetKind`, `RuntimeAdapter`, and docker `stack_*` | 148 tools, one workload page for VMs, LXCs, containers and groups, the placement section of #1602, cloud providers and Apple containers (walrus); `UnitProvider` deleted |
+| 4 | **Instance registry as the only endpoint store** | `service.instance.endpoint.*` exists alongside per-plugin `endpoint_resource!` tables | 132 tools deleted; one instance page per plugin |
 | 5 | **Route realizers in plugins** | `RouteRealizer` exists, but no plugin implements it; adguard, caddy and opnsense expose bespoke record/route/reservation tools instead | dns (14), proxy (8), and network reservation and forward (6), plus the routes section of #1602 and like-provider migration |
 | 6 | **Health findings with remediation** | `contract::remediation` has `Remediation`/`MissingAccess`, but there is no `FindingKind`, no check registry, and no remediation ladder | 30 tools directly; replaces about 60 status/sync and check/repair tools spread across the seams; "every problem shows its remediation" in the UI |
 | 7 | **Network seam (firewall, overlay, interfaces, inventory)** | No seam | 175 tools (mostly the PVE firewall and SDN, plus OPNsense and UniFi) |
@@ -1251,122 +1498,171 @@ first.
 | 11 | **Identity, cert, host/cluster, notify sources, logs/metrics, task** | Partial (`pki`, `notify`, `ClusterRoster`, `HostFactsProvider`) | 40 + 24 + 105 + 32 + 27 tools |
 | 12 | **Download client seam** | `acquisition::DownloadClient` is data only | 9 tools, plus the qBittorrent-to-VPN port composite |
 | 13 | **Home facets** | Nothing beyond a free service call | 4 tools, plus the `play(media, device)` convergence (#535) |
-| 14 | **Typed settings sections** | None | 4 tools, plus every drift finding |
-| 15 | **Cloud runtimes (Cloudflare first) and Apple containers** | No plugin and no `Runtime` variants | ronin prod managed by orca; macOS members run containers |
+| 14 | **Typed settings sections and the plugin-private protected store** | None; plugins that need private values keep them in ad-hoc config | 4 tools, every drift finding, and write-only secure fields per plugin in the UI |
+| 15 | **Cloud deploy providers (Cloudflare first) and Apple containers in walrus** | No cloud plugin; walrus registers diagnostics only | ronin prod managed by orca; macOS members run containers |
+| 16 | **Cost seam** | None; no plugin reports cost | estimate on every plan, monthly actuals and forecast per deployment, per service and fleet-wide |
 
 ---
 
-## Enforcement
+## Toolkit registration and tests
 
-**Goal:** a plugin can only implement seams. It cannot express a free command,
-at compile time or at load time.
+There is no enforcement mechanism. Plugins stop having bespoke tools because
+every one is migrated onto seams, not because a gate refuses them.
 
-### Compile time (toolkit API)
+### Registration (toolkit API)
 - `plugin_toolkit::plugin::Plugin` gains one registration method,
-  `.implements::<S: Seam>(provider, capabilities)`. The per-seam methods
-  (`.service`, `.storage`, `.media`, `.unit`, `.account`, …) collapse into it.
-- `Plugin::tools(prefixes)`, `#[orca_tool]`, `#[endpoint_tool]` and
-  `endpoint_resource!` are removed from the toolkit's public API. `orca_tool`
-  stays a core-internal macro, used only by core seam surfaces.
+  `.implements::<S: Seam>(provider, capabilities)`. A plugin calls it once per
+  seam it supports. The per-seam methods (`.service`, `.storage`, `.media`,
+  `.unit`, `.account`, …) collapse into it, and `.unit` goes away with
+  `UnitProvider`.
 - The CLI/REST/MCP surface for a seam is generated in core from the seam's verb
-  enum. A plugin contributes schemas only through the typed `Capability` and
-  `RuntimeConfig`/`SettingsSection` variants that core defines.
-- A plugin migrated to the new toolkit therefore cannot compile a free tool.
-  There is no allowlist and no baseline.
-
-### Load time (loader)
+  enum. A plugin contributes schemas only through the typed `Capability`
+  values, its declared `ProviderConfig` section schema, and the
+  `SettingsSection` variants and protected-store keys it declares.
 - The plugin `Hello` manifest carries `Vec<SeamRegistration { seam: SeamId,
-  provider, capabilities }>` and no `ToolDef`s. `plugin-proto` drops the tool
-  field.
-- `plugin-loader/src/lib.rs` gains `check_seam_only(software, manifest)` next
-  to `check_tool_calls`/`check_reaches`. It refuses:
-  - an unknown `SeamId`;
-  - a capability outside the seam's enum;
-  - any `ToolDef`;
-  - any api-surface op without `x-orca-no-tool`. Surfaces such as proxmox's
-    generated table stay as the adapter's typed internal client and its
-    `reaches` declaration, never as tools.
-- A refusal is a typed `LoadError::NonSeamSurface { plugin, item }` shown in
-  `plugin.list` with its remediation. The plugin does not load.
+  provider, capabilities }>` alongside any remaining tools while migration is
+  under way.
+- Generated api-surface tables such as proxmox's stay as the adapter's typed
+  internal client and its `reaches` declaration, with every op marked
+  `x-orca-no-tool`.
+
+### Final cleanup
+Once no plugin uses them, `Plugin::tools(prefixes)`, `#[orca_tool]`,
+`#[endpoint_tool]` and `endpoint_resource!` are removed from the toolkit's
+public API, and `plugin-proto` drops the tool field. `orca_tool` stays a
+core-internal macro used only by core seam surfaces. This is cleanup of dead
+API, not a gate.
 
 ### Tests
-- A loader unit test with a fixture plugin (`projects/thin-plugin-fixture`)
-  that declares a free tool, an unknown seam, and a non-`x-orca-no-tool`
-  surface op. Each is refused with the typed error.
-- `projects/inventory-tests`: every catalog entry's name is in the set generated
-  from seam verb enums, and no name has a plugin prefix.
-- A toolkit seam conformance kit, `seam_conformance!(Workload, MyProvider)`, that
-  every plugin runs in its own tests. It checks:
-  - plan/apply idempotency (applying a plan twice is a no-op);
-  - a stale plan is refused;
-  - an unsupported capability is refused before transport;
-  - `View::Redacted` never carries secrets;
-  - every finding names a remediation.
-- CI in every plugin repo builds against the toolkit with `.tools` removed. A
-  plugin that still has bespoke tools fails to compile.
+A toolkit seam conformance kit, `seam_conformance!(Workload, MyProvider)`, that
+every plugin runs in its own tests for each seam it implements. It checks:
+- plan/apply idempotency (applying a plan twice is a no-op);
+- a stale plan is refused;
+- an unsupported capability is refused before transport;
+- `View::Redacted` never carries secrets;
+- protected-store values never appear in any verb output;
+- every finding names a remediation.
 
 ---
 
-## Migration order (PR-sized slices)
+## Migration plan (one continuous stream)
 
-Each slice is: core seam PR, then the plugin PRs that implement it, then
-deletion of those plugins' bespoke tools in the same plugin PRs. Every plugin
-is fully migrated, with no exceptions. Slices 2 and 3 lead, per the user's
-priority.
+Migration is one stream of work, not gated phases. It starts with the UI and
+keeps going until every plugin implements seams and no bespoke tool is left.
+Each step is a core seam PR followed by the plugin PRs that implement it, and
+each plugin PR deletes the bespoke tools it replaces. Every plugin is fully
+migrated; a plugin that implements several seams is touched in each step that
+covers one of them.
 
-| # | Core PR | Plugin PRs (implement, then delete tools) | Tools removed |
-|---|---|---|---|
-| 0 | `seam` contract: `Seam`, `VerbSet`, `VerbClass`, `Plan<Change>`/apply engine, `Finding`/`Remediation`, `.implements::<S>()`, generated surface from verb enums, conformance kit | none | 0 |
-| 1 | Instance registry becomes the only endpoint store; `Verify`/`Bootstrap`/`RefusalHints` | All 28 plugins: drop `endpoint_resource!`/hand CRUD; proxmox `access_*`, `upstream_remediation`; opnsense `privileges`; mcp `health` | 132 |
-| 2 | Account seam: enum capabilities, `Grant`, reconcile from `identities::users` | **audiobookshelf users first**, then plex, jellyfin, komga, navidrome, immich, calibre-web, homeassistant; garage keys and grants; pbs `host.enroll`/`revoke` | 9 + new coverage |
-| 3 | **Service composition #1602**: `ServiceSpec`, composite plan across seams, transactional apply with whole-set rollback | plex, jellyfin, homeassistant, ntfy, docker engine (install/update/backup/restore/restart/status) | 24 |
-| 4 | Health: `FindingKind`, check registry, remediation ladder, upstream findings; settings sections | sabnzbd, qbittorrent, mylar3 `status`/`configure`, opnsense vpn/netflow, syncthing, homeassistant repairs/voice/backup-check, plex/jellyfin storage/memory/discover/apt/heal, docker audits, proxmox thin/labels/standard | about 34 |
-| 5 | **Workload seam**: `Workload`, `Runtime`, `Target`, `WorkloadProvider`; collapse `container.*`, `guest.*`, `lxc.dev_passthrough`, `UnitProvider` kinds, `DeployTarget`, `RuntimeAdapter`; core composites (move, relocate, update-with-backup, bulk power, wait-healthy) | none (core adapters move) | core tools only |
-| 6 | none | proxmox workload provider: hand guest tools plus the generated qemu/lxc/pools/bulk areas | about 130 |
-| 7 | none | docker and podman providers (stacks become groups), dockge | about 30 |
-| 8 | `Runtime::AppleContainer` | new Apple containers plugin | 0 |
-| 9 | Route realizers: dns, proxy and network reservation/forward seams | adguard, opnsense (unbound, kea, nat), caddy (route, config, tls), traefik, mikrotik | about 34 |
-| 10 | Network: firewall, overlay, interfaces, inventory | proxmox firewall/SDN/network areas, opnsense, unifi | about 170 |
-| 11 | Storage widening | proxmox disks/storage/ceph/replication, garage, s3, syncthing, homeassistant mounts, docker mount tools | about 125 |
-| 12 | Backup consolidation into one trait | pbs, proxmox vzdump jobs, homeassistant native backups; delete the four old trait families | about 41 |
-| 13 | Library merge (one seam, core audits and gaps) | audiobookshelf, komga, calibre-web, navidrome, immich, plex, jellyfin, libation | about 36 |
-| 14 | Acquire and download seams; snatched reconcile in core | mylar3, lazylibrarian, sabnzbd, qbittorrent | about 27 |
-| 15 | Identity | proxmox access areas, hydra | 40 |
-| 16 | Cert and notify sources | caddy `tls.ensure`, proxmox ACME/certs/notifications, ntfy `send` | about 56 |
-| 17 | Host, cluster, logs/metrics, task | proxmox nodes/apt/services/journal/rrd/tasks/cluster/HA/mapping, pbs tasks, mylar3 logs, navidrome scan status | about 130 |
-| 18 | Home facets | homeassistant | 4 |
-| 19 | Model, federation, web, agents registrations | ollama, mcp, peacock, agents | about 8 |
-| 20 | Proxmox api-surface: every op `x-orca-no-tool`; delete remaining passthrough | proxmox | remainder |
-| 21 | Enforcement on: remove `.tools()`/`#[orca_tool]` from the toolkit public API; loader `check_seam_only` refuses | every plugin builds against it | 0 left |
-| 22 | Cloud targets (`Target::Cloud`, cloud `RuntimeConfig`, cloud route realizers) | new cloudflare plugin (ronin first), then aws, gcp, linode, digitalocean | 0 |
+The stream, in order:
 
-The "about" figures come from the mapping table above and shift by a few where
-a tool is split across slices.
+1. **UI proof of concept first.** Build the peacock service, topology and
+   workload pages as a proof of concept against today's data, and record what
+   each page draws and which actions it takes. That record is the data
+   contract: each seam returns what the UI needs to draw and interact, and
+   everything else stays server-side.
+2. **Seam contract.** `Seam`, `VerbSet`, `VerbClass`, the `Plan<Change>`/apply
+   engine, `Finding`/`Remediation`, `.implements::<S>()`, the surface generated
+   from verb enums (typed MCP, REST and CLI alike), and the conformance kit.
+3. **Instance registry** becomes the only endpoint store, with
+   `Verify`/`Bootstrap`/`RefusalHints`. Every plugin drops `endpoint_resource!`
+   and hand CRUD; proxmox `access_*` and `upstream_remediation`, opnsense
+   `privileges`, mcp `health`. (132 tools.)
+4. **Account seam**: enum capabilities, `Grant`, reconcile from
+   `identities::users`. Audiobookshelf users first, then plex, jellyfin, komga,
+   navidrome, immich, calibre-web and homeassistant; garage keys and grants;
+   pbs `host.enroll`/`revoke`. (9 tools, plus user management for every app.)
+5. **Service composition (#1602)**: `ServiceSpec`, the composite plan across
+   seams, transactional apply with whole-set rollback. plex, jellyfin,
+   homeassistant, ntfy and the docker engine. (24 tools.)
+6. **Health and settings**: `FindingKind`, the check registry, the remediation
+   ladder, upstream findings, typed settings sections, and the plugin-private
+   protected store. sabnzbd, qbittorrent, mylar3, opnsense vpn/netflow,
+   syncthing, homeassistant repairs/voice/backup-check, plex and jellyfin
+   storage/memory/discover/apt/heal, docker audits, proxmox thin/labels/standard,
+   and walrus's diagnostics checks. (About 34 tools.)
+7. **Workload seam and `DeployProvider`**: `Workload`, `Artifact`, `Target`,
+   provider capability records and matching; collapse `container.*`, `guest.*`,
+   `lxc.dev_passthrough`, `DeployTarget` and `RuntimeAdapter`; core composites
+   (move, relocate, update-with-backup, bulk power, wait-healthy). Delete
+   `UnitProvider` and its unit kinds as proxmox, docker and dockge move off
+   them. proxmox (hand guest tools plus the generated qemu/lxc/pools/bulk
+   areas, about 130), docker for Docker and Podman with stacks as groups, and
+   dockge (about 30). walrus implements `DeployProvider` for Apple containers.
+8. **Route realizers**: dns, proxy, and network reservation/forward. adguard,
+   opnsense (unbound, kea, nat), caddy (route, config, tls), traefik, mikrotik.
+   (About 34 tools.)
+9. **Library and acquire**: one library seam with core audits and gaps, plus
+   the acquire and download seams with snatched reconcile in core.
+   audiobookshelf, komga, calibre-web, navidrome, immich, plex, jellyfin,
+   lazylibrarian (library and acquire), libation (library and acquire), mylar3,
+   sabnzbd and qbittorrent. (About 63 tools.)
+10. **Backup consolidation** into one trait: pbs, proxmox vzdump jobs,
+    homeassistant native backups; delete the four old trait families. (About
+    41 tools.)
+11. **Storage widening** for what the UI uses: disks, pools, buckets,
+    replication and mounts. proxmox disks/storage/replication, garage, s3,
+    syncthing, homeassistant mounts, docker mount tools.
+12. **Host, cluster, logs/metrics and task**: proxmox
+    nodes/apt/services/journal/rrd/tasks/cluster/HA/mapping, pbs tasks, mylar3
+    logs, navidrome scan status, walrus host facts. (About 130 tools.)
+13. **Identity, cert and notify sources**: proxmox access areas, hydra, caddy
+    `tls.ensure`, proxmox ACME/certs/notifications, ntfy `send`. (About 96
+    tools.)
+14. **Home facets** (homeassistant, 4 tools) and the model, federation, web and
+    agents registrations (ollama, lmstudio, whisper-ai, mcp with `run` and
+    `sync_specs` kept as federation, peacock, agents; about 8 tools).
+15. **Cloud deploy providers and cost**: `Target::Cloud`, provider config
+    sections, cloud route realizers, and the cost seam (estimate at plan time,
+    monthly actuals, forecast; per deployment, per service and fleet-wide). The
+    cloudflare plugin first for ronin, then aws, gcp, linode and digitalocean.
+16. **Large, rarely used PVE areas after the UI covers them**: firewall (86),
+    SDN (72) and Ceph (47), plus the network interface and UniFi/OPNsense
+    inventory areas, as network and storage capabilities. Each lands once the
+    UI has a page for it.
+17. **Proxmox api-surface**: every op marked `x-orca-no-tool`; the remaining
+    passthrough is deleted.
+18. **Final cleanup**: with no plugin using them, remove `.tools()`,
+    `#[orca_tool]`, `#[endpoint_tool]` and `endpoint_resource!` from the
+    toolkit's public API and the tool field from `plugin-proto`.
+
+The end state is simply that no bespoke tools are left. The "about" figures
+come from the mapping table above and shift by a few where a tool is split
+across steps.
 
 ---
+
+## Decisions
+
+Recorded from the user's review of this document (PR #1610):
+
+1. **Two MCP concepts stay.** orca's own typed MCP matches the API and CLI; the
+   mcp plugin's federation of external MCP servers, including `run`, is kept.
+2. **Plugin-private settings are a seam**: a plugin-scoped protected store
+   whose values only that plugin can use and that are never returned to
+   clients. App settings are exposed through seams.
+3. **UI first.** The UI proof of concept comes first and sets the data
+   contract. Large, rarely used PVE areas (firewall, SDN, Ceph) follow the UI.
+4. **No generic unit layer.** `UnitProvider` and its unit kinds are removed as
+   seams land; nothing replaces them.
+5. **Cost is a seam**: estimate at plan time, measured monthly actuals and a
+   forecast, implemented by cloud providers and shown per deployment, per
+   service and fleet-wide.
+6. **Apple containers live in walrus**, which implements `DeployProvider` for
+   them. There is no new repo.
+7. **No enforcement mechanism.** No loader refusal, no allowlist. The plan is
+   to migrate every plugin until none have bespoke tools; removing the tool API
+   from the toolkit is the final cleanup.
+8. **Any plugin can be anything.** A plugin implements every seam it supports.
+   Libation and LazyLibrarian are each library and acquisition.
+9. **One plugin per cloud**, and no vendor enum in core (the deployment model).
 
 ## Open questions for the user
 
-1. **mcp `run`**: a federated external MCP tool is a free command by
-   definition. Should it be deleted, or kept as one sanctioned admin-only
-   `federation.Invoke` verb whose remote tool names never enter the catalog?
-2. **Typed app settings**: "fully typed" means core defines
-   `Mylar3Settings`-style structs, so core learns each app's settings schema.
-   The alternative is a plugin-declared schema that core validates, which is
-   still typed at the boundary but defined by the plugin. Which one?
-3. **Large low-use PVE areas** (firewall 86, SDN 72, Ceph 47): implement them
-   now as seam capabilities in slices 10 and 11, or only once there is a UI for
-   them? Both delete the passthrough; the question is only ordering.
-4. **`UnitProvider`**: delete it once the typed seams land (recommended), or
-   keep it as a read-only cross-seam catalog?
-5. **Cloud**: one plugin per cloud, or one `cloud` plugin with per-provider
-   adapters? Should paid resources use the `buy` verb class, so that any plan
-   that creates billable resources needs that grant?
-6. **Apple containers**: which repo name, and which macOS members should run
-   it?
-7. **Enforcement timing**: compile-time removal per plugin as it migrates, with
-   the loader refusal turned on after the last plugin (no interim allowlist,
-   consistent with the no-baselines rule). Confirm.
-8. **libation and lazylibrarian roles**: should a purchased-store inventory be
-   `library` (role Source) or `acquire` (`Purchased`)? This doc maps libation
-   to `library` and LazyLibrarian to `acquire`.
+1. **Typed app settings schema**: provider config sections are
+   provider-declared and core-validated. Should app `SettingsSection` values
+   (such as `Mylar3Settings`) follow the same rule, or be structs core defines?
+2. **Billable plans**: should a plan that creates billable cloud resources
+   require the `buy` verb class, so it needs that grant?
+3. **Apple containers placement**: which macOS members should walrus offer as
+   Apple container targets?
