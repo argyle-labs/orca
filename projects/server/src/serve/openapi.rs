@@ -70,6 +70,7 @@ fn orca_spec_json_with(plugin_tool_defs: &[OpenApiDoc]) -> OpenApiDoc {
     // Live, plugin-driven unit surface — reflects currently-loaded providers.
     dispatch::openapi::inject_unit_paths(&mut value);
     dispatch::openapi::inject_plugin_tool_paths(&mut value, plugin_tool_defs);
+    dispatch::openapi::inject_event_streams(&mut value, event_streams());
     dispatch::openapi::replace_boolean_schemas(&mut value);
     if let Some(doc) = value.as_object_mut() {
         doc.insert(
@@ -82,6 +83,27 @@ fn orca_spec_json_with(plugin_tool_defs: &[OpenApiDoc]) -> OpenApiDoc {
         );
     }
     value
+}
+
+fn event_streams() -> Vec<dispatch::openapi::PushStream> {
+    vec![
+        dispatch::openapi::PushStream {
+            path: "/api/subscribe/fleet-update",
+            operation_id: "subscribeFleetUpdate",
+            summary: "Fleet-update progress, one frame per note, system row or error",
+            role: dispatch::tool_roles::ToolRole::Admin,
+            frame_name: "FleetUpdateFrame",
+            frame: schemars::schema_for!(mesh::subscribe::FleetUpdateFrame),
+        },
+        dispatch::openapi::PushStream {
+            path: "/api/subscribe/systems",
+            operation_id: "subscribeSystems",
+            summary: "The systems roster the caller may see, sent when it changes",
+            role: dispatch::tool_roles::ToolRole::Any,
+            frame_name: "SystemsFrame",
+            frame: schemars::schema_for!(mesh::subscribe::SystemsFrame),
+        },
+    ]
 }
 
 pub async fn openapi_handler(

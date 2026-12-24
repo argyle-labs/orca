@@ -548,7 +548,7 @@ pub struct StorageShareUpdateArgs {
     #[arg(long, hide = true)]
     pub options_rendered: Option<String>,
     #[arg(long)]
-    #[schemars(extend("x-orca-secret" = true))]
+    #[schemars(extend("x-orca-ref" = "secret"))]
     pub credential: Option<String>,
     #[arg(long)]
     #[orca(

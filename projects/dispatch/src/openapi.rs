@@ -135,6 +135,54 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
     conflicts
 }
 
+#[derive(Debug)]
+pub struct PushStream {
+    pub path: &'static str,
+    pub operation_id: &'static str,
+    pub summary: &'static str,
+    pub role: plugin_abi::ToolRole,
+    pub frame_name: &'static str,
+    pub frame: schemars::Schema,
+}
+
+const EVENTS_EXTENSION: &str = "x-orca-events";
+const SUBSCRIBE_TAG: &str = "subscribe";
+
+pub fn inject_event_streams(spec: &mut Value, streams: Vec<PushStream>) {
+    let Some(obj) = spec.as_object_mut() else {
+        return;
+    };
+    let mut surface = Surface::default();
+    surface.add_contract_schemas();
+    for stream in streams {
+        surface.add_component(stream.frame_name, stream.frame);
+        surface.paths.insert(
+            stream.path.to_owned(),
+            json!({ "get": {
+                "operationId": stream.operation_id,
+                "summary": stream.summary,
+                "description": format!(
+                    "WebSocket upgrade. Every text frame is one `{}`.",
+                    stream.frame_name
+                ),
+                "tags": [SUBSCRIBE_TAG],
+                (crate::verb_meta::ROLE_EXTENSION): stream.role.as_str(),
+                (EVENTS_EXTENSION): { "$ref": component_ref(stream.frame_name) },
+                "responses": {
+                    "101": { "description": "Switching to WebSocket" },
+                    "default": tool_error_response(ERROR_RESPONSE),
+                },
+            }}),
+        );
+    }
+    surface.tags.insert(SUBSCRIBE_TAG.to_owned());
+    let tags = std::mem::take(&mut surface.tags);
+    surface.merge_into(obj, "event stream");
+    merge_tool_tags(obj, &tags, |_| {
+        Some("Server push over WebSocket; `x-orca-events` names the frame schema".to_owned())
+    });
+}
+
 fn admitted_registrations() -> impl Iterator<Item = &'static OpenApiToolRegistration> {
     inventory::iter::<OpenApiToolRegistration>
         .into_iter()
@@ -1070,6 +1118,34 @@ mod tests {
         assert_eq!(op["x-orca-local-only"], true);
         assert_eq!(op["x-orca-second-factor"], false);
         assert_eq!(op["x-orca-sensitive"], false);
+    }
+
+    #[test]
+    fn an_event_stream_declares_its_frame_schema() {
+        #[derive(schemars::JsonSchema)]
+        #[expect(dead_code, reason = "only its schema is under test")]
+        struct GizmoFrame {
+            seq: u64,
+        }
+        let mut spec = json!({ "paths": {} });
+        inject_event_streams(
+            &mut spec,
+            vec![PushStream {
+                path: "/api/subscribe/gizmo",
+                operation_id: "subscribeGizmo",
+                summary: "Gizmo frames",
+                role: plugin_abi::ToolRole::Admin,
+                frame_name: "GizmoFrame",
+                frame: schemars::schema_for!(GizmoFrame),
+            }],
+        );
+        let op = &spec["paths"]["/api/subscribe/gizmo"]["get"];
+        assert_eq!(
+            op["x-orca-events"]["$ref"],
+            "#/components/schemas/GizmoFrame"
+        );
+        assert_eq!(op["x-orca-role"], "admin");
+        assert!(spec["components"]["schemas"]["GizmoFrame"]["properties"]["seq"].is_object());
     }
 
     #[test]

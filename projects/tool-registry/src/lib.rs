@@ -1,4 +1,5 @@
 mod erased;
+pub mod secret_args;
 
 pub mod cli;
 

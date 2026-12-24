@@ -208,6 +208,8 @@ pub use topology::TopologyClaim;
 pub mod host_facts;
 pub use host_facts::{HostFacts, HostFactsProvider};
 
+pub mod secret_arg;
+pub use secret_arg::{SecretRefArg, SecretRefResolver};
 pub mod secrets_backend;
 pub use secrets_backend::SecretsBackend;
 

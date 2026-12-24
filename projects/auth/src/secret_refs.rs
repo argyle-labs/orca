@@ -357,6 +357,35 @@ fn audit_caller(ctx: &contract::ToolCtx) -> String {
         .unwrap_or_else(|| "local".to_owned())
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SecretRefs;
+
+impl contract::SecretRefResolver for SecretRefs {
+    fn resolve<'a>(
+        &'a self,
+        secret: &'a utils::secret::SecretRef,
+        ctx: &'a contract::ToolCtx,
+    ) -> contract::BoxFuture<'a, anyhow::Result<String>> {
+        Box::pin(async move {
+            if let Some(caller) = ctx.relay_caller()
+                && !contract::roles::satisfies(&caller.role, "admin")
+            {
+                return Err(contract::OrcaError::forbidden(format!(
+                    "resolving a secret reference requires role 'admin'; caller '{}' has '{}'",
+                    caller.username, caller.role
+                ))
+                .into());
+            }
+            let template = if secret.as_str().contains("://") {
+                secret.as_str().to_owned()
+            } else {
+                format!("{{{{ secret \"{}\" }}}}", secret.as_str())
+            };
+            render_template(&template).await
+        })
+    }
+}
+
 pub async fn render_template(template: &str) -> anyhow::Result<String> {
     let schemes = registered_schemes().await;
     let pieces = parse_template(template, &schemes)?;

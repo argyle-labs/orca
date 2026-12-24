@@ -323,7 +323,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
     }
 
     fn input_schema(&self) -> Value {
-        let schema = schema_for::<T::Args>();
+        let schema = crate::secret_args::advertise(schema_for::<T::Args>());
         if T::EXECUTE_GATED || T::DRY_RUN_AWARE {
             return with_dry_run_opt_in(schema, T::EXECUTE_GATED);
         }
@@ -339,6 +339,13 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
             authorize_call::<T>(ctx)?;
             let dry_run = dry_run_requested(&args)?;
             let mut args = without_dry_run_field(args);
+            crate::secret_args::resolve(
+                T::NAME,
+                || schemars::schema_for!(T::Args).to_value(),
+                &mut args,
+                ctx,
+            )
+            .await?;
             let dry_run_ctx;
             let mut ctx = ctx;
             if T::EXECUTE_GATED {
@@ -586,10 +593,14 @@ impl OpenApiToolRegistration {
             title,
             description: T::DESCRIPTION,
             domain,
-            args_schema: raw_schema::<T::Args>,
+            args_schema: advertised_args_schema::<T::Args>,
             output_schema: raw_schema::<T::Output>,
         }
     }
+}
+
+fn advertised_args_schema<T: schemars::JsonSchema>() -> Value {
+    crate::secret_args::advertise(raw_schema::<T>())
 }
 
 fn raw_schema<T: schemars::JsonSchema>() -> Value {
