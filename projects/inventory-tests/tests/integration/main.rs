@@ -42,6 +42,7 @@ mod openapi_surface;
 mod peer_forward_execute;
 mod plugin_authoring_doc_paths;
 mod registry_sets;
+mod rollout_surface;
 mod secrets_run_cli_only;
 mod secrets_write_gate;
 mod service_endpoint_delete_gate;

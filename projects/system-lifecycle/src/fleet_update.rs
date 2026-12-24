@@ -13,9 +13,6 @@ use system_plugins::plugin_manager::{
     PluginListArgs, PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput,
 };
 
-/// Max wall-clock to wait for a peer to come back on the new version after an
-/// apply before we give up on the health-gate and move to the next host.
-const HEALTH_GATE_TIMEOUT: Duration = Duration::from_mins(3);
 /// Poll interval while waiting for a peer to restart onto the new version.
 const HEALTH_GATE_POLL: Duration = Duration::from_secs(5);
 /// Where a fan-out writes its run record. One file per run, under the orca
@@ -105,7 +102,8 @@ fn fleet_lock_path() -> Option<std::path::PathBuf> {
 
 /// Holder of the fleet lock; releases on drop so a panicking or early-returning
 /// roll cannot strand it.
-struct FleetLock {
+#[derive(Debug)]
+pub struct FleetLock {
     path: std::path::PathBuf,
 }
 
@@ -169,41 +167,81 @@ fn lock_refusal(rec: &LockRecord) -> String {
     )
 }
 
-/// Take the fleet-wide single-flight lock, or explain why not.
-///
-/// `Ok(None)` means there is nowhere to persist a lock (no resolvable orca
-/// home) — the roll proceeds unlocked rather than refusing to run at all.
-/// `Err` is a live holder, and the caller must NOT proceed (#616).
-fn acquire_fleet_lock(
+fn lock_record(now: &utils::time::Timestamp) -> Vec<u8> {
+    let rec = LockRecord {
+        host: system::host_identity::cli_hostname_or_fallback(),
+        pid: Some(std::process::id()),
+        started_at: now.to_rfc3339(),
+    };
+    serde_json::to_vec_pretty(&rec).unwrap_or_default()
+}
+
+pub fn acquire_fleet_lock(
     break_lock: bool,
     now: &utils::time::Timestamp,
 ) -> Result<Option<FleetLock>, String> {
     let Some(path) = fleet_lock_path() else {
         return Ok(None);
     };
-    if let Ok(bytes) = std::fs::read(&path) {
-        let rec: LockRecord = serde_json::from_slice(&bytes).unwrap_or_default();
-        if !break_lock && !lock_is_stale(&rec.started_at, now) {
-            return Err(lock_refusal(&rec));
-        }
-    }
-    let rec = LockRecord {
-        host: system::host_identity::cli_hostname_or_fallback(),
-        pid: Some(std::process::id()),
-        started_at: now.to_rfc3339(),
-    };
+    acquire_fleet_lock_at(path, break_lock, now)
+}
+
+fn acquire_fleet_lock_at(
+    path: std::path::PathBuf,
+    break_lock: bool,
+    now: &utils::time::Timestamp,
+) -> Result<Option<FleetLock>, String> {
+    use std::io::Write as _;
     if let Some(dir) = path.parent()
         && let Err(e) = std::fs::create_dir_all(dir)
     {
         tracing::warn!(dir = %dir.display(), error = %e, "fleet lock dir not created");
     }
-    match std::fs::write(&path, serde_json::to_vec_pretty(&rec).unwrap_or_default()) {
-        Ok(()) => Ok(Some(FleetLock { path })),
-        // A lock we cannot write is a lock we cannot honour. Say so and run:
-        // blocking every roll on a read-only home would be the worse failure.
-        Err(e) => {
-            tracing::warn!(path = %path.display(), error = %e, "fleet lock not taken");
-            Ok(None)
+    for _ in 0..2 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(&lock_record(now)) {
+                    tracing::warn!(path = %path.display(), error = %e, "fleet lock not written");
+                }
+                return Ok(Some(FleetLock { path }));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let rec: LockRecord = std::fs::read(&path)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default();
+                if !break_lock && !lock_is_stale(&rec.started_at, now) {
+                    return Err(lock_refusal(&rec));
+                }
+                if let Err(e) = std::fs::remove_file(&path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(format!(
+                        "stale fleet lock {} not removable: {e}",
+                        path.display()
+                    ));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "fleet lock not taken");
+                return Ok(None);
+            }
+        }
+    }
+    Err("another roll took the fleet lock at the same moment; retry".to_owned())
+}
+
+impl FleetLock {
+    pub fn renew(&self) {
+        let tmp = self.path.with_extension("renew");
+        let written = std::fs::write(&tmp, lock_record(&utils::time::now()))
+            .and_then(|()| std::fs::rename(&tmp, &self.path));
+        if let Err(e) = written {
+            tracing::warn!(path = %self.path.display(), error = %e, "fleet lock not renewed");
         }
     }
 }
@@ -225,94 +263,84 @@ pub async fn dispatch_at<T: contract::OrcaTool>(
     }
 }
 
-/// Poll a peer until it reports the new version (or `!update_available`), or the
-/// health-gate times out. Transient errors (peer restarting) are retried.
-///
-/// Probes through [`dispatch_at`] — the SAME authenticated path the apply uses —
-/// deliberately. It previously went via `peer_info::peer_update` -> `exec_peer`,
-/// whose signature takes no `ToolCtx`, so it had nothing to source a signed
-/// caller token from and every peer that enforces `role = admin` on
-/// `system.update` refused it:
-///
-/// ```text
-/// system.update: permission denied (ref <id>)
-/// ```
-///
-/// That was not a version-skew problem. It was structural, it applied to every
-/// host, and it meant this gate had never once verified a peer — the between-host
-/// safety check from [[orca-must-never-bring-down-host]] was inert while looking
-/// merely slow, because the refusal was retried for the full timeout.
-///
-/// A dry-run `system.update` is the right probe: it reports the peer's current
-/// version and whether an update is still outstanding, which is exactly the
-/// convergence question, and it reuses the credential the operator already
-/// presented to drive the apply.
-async fn health_gate(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GateTiming {
+    pub poll: Duration,
+    pub probes: u32,
+    pub stable: u32,
+}
+
+impl GateTiming {
+    pub const APPLY: Self = Self {
+        poll: HEALTH_GATE_POLL,
+        probes: 36,
+        stable: 2,
+    };
+    pub const RECOVERY: Self = Self {
+        poll: HEALTH_GATE_POLL,
+        probes: 72,
+        stable: 2,
+    };
+
+    fn window_secs(self) -> u64 {
+        self.poll.as_secs().saturating_mul(u64::from(self.probes))
+    }
+}
+
+#[must_use]
+pub fn gate_converged(out: &system::fleet::SystemUpdateOutput, target: &str) -> bool {
+    !out.current_version.is_empty() && norm(&out.current_version) == norm(target)
+}
+
+pub async fn health_gate(
     t: &Target,
     target: &str,
     ctx: &contract::ToolCtx,
+    timing: GateTiming,
 ) -> std::result::Result<(), String> {
-    let start = std::time::Instant::now();
-    // Kept so a timeout can say WHY it never converged. Reporting a bare
-    // "timed out" leaves the operator with 180s of silence and no cause.
-    let mut last_err: Option<String> = None;
-    // `ctx` here is the real-apply context carried through from the caller
-    // (`dry_run() == false` — this fan-out is genuinely applying), but this
-    // poll must never itself apply: a forced-dry-run clone is what keeps it a
-    // probe now that `system.update` fires by default on `!ctx.dry_run()`.
     let mut probe_ctx = ctx.clone();
     probe_ctx.set_dry_run(true);
-    loop {
-        // Give the peer a moment to restart before the first probe.
-        tokio::time::sleep(HEALTH_GATE_POLL).await;
-        // `self_only` for the same reason the apply pins it — a per-host leg
-        // must not re-enter the fan-out.
+    let mut streak = 0;
+    let mut last = String::from("no probe answered");
+    for _ in 0..timing.probes {
+        tokio::time::sleep(timing.poll).await;
         let probe = SystemUpdateArgs {
             self_only: true,
             ..Default::default()
         };
         match dispatch_at::<crate::commands::SystemUpdate>(t, probe, &probe_ctx).await {
-            Ok(SystemUpdateResult::Update(out)) => {
-                let on_target = norm(&out.current_version) == norm(target);
-                if on_target || !out.update_available.unwrap_or(false) {
+            Ok(SystemUpdateResult::Update(out)) if gate_converged(&out, target) => {
+                streak += 1;
+                if streak >= timing.stable {
                     return Ok(());
                 }
             }
-            // A shape we don't recognise is not convergence evidence. Record it
-            // and keep polling rather than reporting a peer healthy on a guess.
+            Ok(SystemUpdateResult::Update(out)) => {
+                streak = 0;
+                last = format!("it reports {}", out.current_version);
+            }
             Ok(_) => {
-                last_err = Some("unexpected non-update system.update result".into());
+                streak = 0;
+                last = "unexpected non-update system.update result".into();
             }
             Err(e) => {
+                streak = 0;
                 let msg = e.to_string();
-                // A restart makes the peer unreachable for a few seconds, which is
-                // the whole reason this loop exists — but an error retrying cannot
-                // fix (the verb is gone from the peer's build, the credential was
-                // refused) must abort NOW. Swallowing it burnt the full 180s on
-                // all 7 hosts of the rc.2 -> rc.3 roll, turning the between-host
-                // safety check into a sleep ([[orca-must-never-bring-down-host]]).
                 if utils::probe_error::classify(&msg) == utils::probe_error::ProbeOutcome::Permanent
                 {
                     return Err(format!(
-                        "health-gate cannot verify {target}: {msg} (unretryable — \
-                         not waiting out the {}s gate)",
-                        HEALTH_GATE_TIMEOUT.as_secs()
+                        "health-gate cannot verify {target}: {msg} (unretryable)"
                     ));
                 }
-                last_err = Some(msg);
+                last = msg;
             }
         }
-        if start.elapsed() > HEALTH_GATE_TIMEOUT {
-            return Err(last_err.map_or_else(|| format!(
-                    "health-gate timed out after {}s waiting for {target}; peer answered but \
-                     never reported {target}",
-                    HEALTH_GATE_TIMEOUT.as_secs()
-                ), |e| format!(
-                    "health-gate timed out after {}s waiting for {target}; last probe error: {e}",
-                    HEALTH_GATE_TIMEOUT.as_secs()
-                )));
-        }
     }
+    Err(format!(
+        "health-gate saw no {} consecutive probes on {target} within {}s; last: {last}",
+        timing.stable,
+        timing.window_secs()
+    ))
 }
 
 /// Probe (or apply, when `execute`) the daemon update on one host.
@@ -497,6 +525,7 @@ async fn probe_or_apply(
 ) -> FleetPluginResult {
     let args = PluginUpdateArgs {
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
+        expected_digests: Vec::new(),
         name: name.to_owned(),
         execute: mode.execute,
         version: None,
@@ -706,7 +735,7 @@ async fn roll_remote_daemons(targets: &[Target], ctx: &contract::ToolCtx, run: &
             && let Some(applied) = row.applied.clone()
         {
             run.note(format!("{}: applied {applied}, health-gating…", t.host));
-            let note = match health_gate(t, &applied, ctx).await {
+            let note = match health_gate(t, &applied, ctx, GateTiming::APPLY).await {
                 Err(e) => {
                     row.status = UpdateRowStatus::Failed;
                     row.reason = Some(e.clone());
@@ -1246,6 +1275,41 @@ mod tests {
             .rfind("let _lock = if execute {")
             .expect("lock must be taken only under `if execute`");
         assert!(guard < acquire);
+    }
+
+    #[test]
+    fn the_fleet_lock_is_exclusive_until_released_or_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fleet-update.lock");
+        let now = utils::time::now();
+        let held = acquire_fleet_lock_at(path.clone(), false, &now)
+            .unwrap()
+            .unwrap();
+        let refusal = acquire_fleet_lock_at(path.clone(), false, &now).unwrap_err();
+        assert!(refusal.contains("already in flight"), "{refusal}");
+        held.renew();
+        assert!(
+            acquire_fleet_lock_at(path.clone(), false, &now).is_err(),
+            "renewal keeps it held"
+        );
+        drop(held);
+        let again = acquire_fleet_lock_at(path.clone(), false, &now).unwrap();
+        assert!(again.is_some(), "a released lock is free");
+        drop(again);
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&LockRecord {
+                host: "gone".into(),
+                pid: None,
+                started_at: "2020-01-01T00:00:00Z".into(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            acquire_fleet_lock_at(path, false, &now).unwrap().is_some(),
+            "a stale lock is taken over"
+        );
     }
 
     #[test]
