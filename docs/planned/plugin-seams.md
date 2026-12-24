@@ -128,6 +128,67 @@ capabilities and a runtime-specific typed config section, all inside this one
 seam. A compose stack is a **workload group** (a multi-workload spec), not a
 separate concept.
 
+#### Deployment model (binding; supersedes anything below that conflicts)
+
+**User rule (2026-12-23):** "we have a deploy, plugins define how they can be
+deployed (bare metal, vm, lxc, docker, podman, apple container, cloud provider),
+and orca facilitates … deployment plugins answer seams that they are initiated
+against … NOTHING SHOULD KNOW OR CARE ABOUT WHERE IT IS GOING, IT SHOULD JUST
+DEFINE HOW IT WOULD BE DEPLOYED TO THAT PLACE." This includes k8s.
+
+Three roles, and nothing crosses them:
+
+1. **orca core owns the generics.** Core defines typed, vendor-free deployment
+   generics and never names a vendor:
+   - `Artifact`: how something can be packaged. A closed set of generic kinds,
+     for example `OciImage`, `VmImage`, `RootfsTemplate`, `HostPackage`
+     (bare metal) and `FunctionBundle`. Each has a typed spec: image/ref,
+     entrypoint, ports, volumes, env and secret refs, resources, health, users.
+   - `Target`: where it can go (a system, a cluster, or a cloud account and
+     region) with a UUID. It is opaque to the artifact.
+   - `Deployment = Artifact + Target + overrides`, planned (`deploy.plan`
+     returns a Plan) and applied (`plan.apply`).
+   - `DeployProvider`: the seam a deployment plugin implements.
+2. **Deployment-provider plugins implement the generics.** Each one declares
+   the artifact kinds it accepts and the target kinds it can place them on, as
+   typed capabilities, and does the vendor work:
+   - **docker / podman:** an `OciImage` to a system;
+   - **apple:** an `OciImage` to a macOS system as an Apple container;
+   - **proxmox:** `VmImage` and `RootfsTemplate` (or an `OciImage` via an OCI
+     to LXC conversion) to a node;
+   - **k8s:** an `OciImage` to a cluster;
+   - **aws / gcp / digitalocean / linode / cloudflare:** whatever their targets
+     support, e.g. `OciImage` to ECS/Cloud Run/App Platform/Containers,
+     `VmImage` to EC2/Compute/Droplets, `FunctionBundle` to Lambda/Cloud
+     Functions/Workers;
+   - **bare metal:** a `HostPackage` to a system.
+3. **App plugins only declare how they can be deployed.** audiobookshelf,
+   plex, the arrs and the rest declare their artifacts and nothing else.
+   Most declare one `OciImage`; LXC, Apple containers and cloud container
+   targets derive from it, so the plugin writes it once. A plugin adds another
+   artifact kind only when it genuinely needs one (e.g. a `VmImage`). An app
+   plugin never names a target, runtime or vendor, and never calls a provider
+   directly. It calls the core generic (`deploy.plan`).
+
+orca facilitates. Given an app's declared artifacts and a chosen target, core
+asks the registered providers which of them accept that artifact kind for that
+target kind, picks one (or offers the choice), and builds one Plan. Any plugin
+(e.g. service composition, #1602) gets its deployment done by calling the core
+generic, never a provider.
+
+Consequences for the model below:
+- **No vendor enum in core.** `Runtime { ProxmoxVm, Docker, AwsEc2, … }` is
+  replaced by provider-declared capability records: provider id, accepted
+  artifact kinds, target kinds and typed capability flags. Adding a cloud is
+  a new plugin, with no core change.
+- **The workload is the deployed instance.** It stays one concept (one
+  lifecycle: start, stop, update, delete, snapshot, exec, logs, …) regardless
+  of provider. Its runtime-specific config is the provider's typed section, and
+  the provider is chosen by capability matching, not by name.
+- **One `OciImage` declaration should serve docker, podman, apple, LXC, k8s
+  and cloud containers.** Providers that can't run OCI directly convert it or
+  refuse it with a typed reason in the plan.
+
 #### Duplication in core today that this collapses
 
 | Today | Where | Collapses into |
