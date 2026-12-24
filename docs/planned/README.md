@@ -19,6 +19,8 @@ top-level so that tree stays current-state only):
 - [`minimal-backup-rfc.md`](minimal-backup-rfc.md) — originating RFC for universal
   minimal-backup + update-with-backup. As-built subsystem:
   [`../BACKUP-SUBSYSTEM.md`](../BACKUP-SUBSYSTEM.md).
+- [`plugin-seams.md`](plugin-seams.md) — every plugin tool mapped onto typed generic core seams
+  (one workload seam incl. cloud), enforcement, and the migration slices.
 - [`holistic-deploy-converge.md`](holistic-deploy-converge.md) — design-of-record
   for one reconcile engine across surfaces and deployables (not yet implemented).
 - [`packages-primitive.md`](packages-primitive.md) — proposal for a cross-platform
