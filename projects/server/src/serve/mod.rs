@@ -13,7 +13,7 @@ use utils::json::JsonRpcValue;
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::FromRequest;
-use axum::http::{HeaderName, Method};
+use axum::http::{HeaderName, Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{any, get, post};
 use axum_server::tls_rustls::RustlsConfig;
@@ -671,11 +671,7 @@ async fn mcp_jsonrpc_handler(
         );
     }
     let Some(cfg) = extensions.get::<Arc<contract::config::Config>>().cloned() else {
-        return (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "config is not loaded",
-        )
-            .into_response();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "config is not loaded").into_response();
     };
     // Same registry + service wiring the /api/v1 nest and stdio bridge use; fold
     // the request's resolved caller so peer-dispatch mints a token bound to it.
@@ -713,7 +709,7 @@ async fn mcp_jsonrpc_handler(
     )
     .await
     .map_or_else(
-        || axum::http::StatusCode::ACCEPTED.into_response(),
+        || StatusCode::ACCEPTED.into_response(),
         |v| axum::Json(v).into_response(),
     )
 }
@@ -1008,6 +1004,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     rollout::watch::spawn(crate::mcp::build_tool_ctx);
     system_storage::storage_quota::spawn_periodic();
     mesh::power::idle::spawn();
+    drop(config_source::watcher::spawn());
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
     spawn_mesh_runtime(pki_dir, &env).await;
     spawn_scheduler_runtime();
@@ -1022,6 +1019,51 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     ));
     if let Some(src) = system_lifecycle::dev::read_dev_source() {
         tokio::spawn(dev_source_auto_poll(src));
+    }
+}
+
+async fn config_source_webhook_handler(
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> (StatusCode, String) {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let signature = header("x-gitea-signature").or_else(|| header("x-hub-signature-256"));
+    let event = header("x-gitea-event").or_else(|| header("x-github-event"));
+    let verdict = tokio::task::spawn_blocking(move || {
+        db::pool::Db::process().write(|conn| {
+            config_source::watcher::receive(
+                conn,
+                config_source::watcher::WebhookDelivery {
+                    signature: signature.as_deref(),
+                    event: event.as_deref(),
+                    body: &body,
+                },
+            )
+        })
+    })
+    .await;
+    match verdict {
+        Ok(Ok(config_source::watcher::WebhookVerdict::Accepted)) => {
+            (StatusCode::ACCEPTED, "accepted".to_owned())
+        }
+        Ok(Ok(config_source::watcher::WebhookVerdict::Ignored(why))) => (StatusCode::OK, why),
+        Ok(Ok(config_source::watcher::WebhookVerdict::Refused(why))) => {
+            tracing::warn!("[config.source] webhook refused: {why}");
+            (StatusCode::UNAUTHORIZED, "refused".to_owned())
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("[config.source] webhook failed: {e:#}");
+            (StatusCode::BAD_REQUEST, "unreadable delivery".to_owned())
+        }
+        Err(e) => {
+            tracing::warn!("[config.source] webhook task failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "failed".to_owned())
+        }
     }
 }
 
@@ -1351,7 +1393,7 @@ where
     Fut: Future<Output = axum::response::Response>,
 {
     if req.uri().path() == "/api" || req.uri().path().starts_with("/api/") {
-        return axum::http::StatusCode::NOT_FOUND.into_response();
+        return StatusCode::NOT_FOUND.into_response();
     }
     next(req).await
 }
@@ -1361,7 +1403,7 @@ async fn static_handler(req: axum::extract::Request) -> axum::response::Response
 
     let Some(provider) = contract::web::resolve(req.uri().path()) else {
         return (
-            axum::http::StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND,
             [(axum::http::header::CONTENT_TYPE, "text/plain")],
             Body::from("no web UI plugin registered — install a web provider (e.g. peacock)"),
         )
@@ -1435,7 +1477,7 @@ fn render_web_response(wr: contract::web::WebResponse) -> axum::response::Respon
     let body = utils::encoding::base64_decode(&wr.body_b64).unwrap_or_default();
     builder
         .body(Body::from(body))
-        .unwrap_or_else(|_| axum::http::StatusCode::BAD_GATEWAY.into_response())
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
 }
 
 async fn render_static(
@@ -1451,7 +1493,7 @@ async fn render_static(
     // Non-root asset/viewer providers are not toggled by it.
     if provider.route().prefix == "/" && !ui_enabled() {
         return (
-            axum::http::StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND,
             [(header::CONTENT_TYPE, "text/plain")],
             Body::from("web UI disabled — set settings.ui.enabled = 'true' and restart"),
         )
@@ -1500,7 +1542,7 @@ async fn render_static(
         Err(e) => {
             tracing::warn!(provider = %provider.name(), error = %e, "web render failed");
             return (
-                axum::http::StatusCode::BAD_GATEWAY,
+                StatusCode::BAD_GATEWAY,
                 Body::from("web provider render failed"),
             )
                 .into_response();
@@ -1665,7 +1707,7 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
     let url = format!("{origin}{path_and_query}");
 
     let Ok(mut rb) = utils::http::shared().request_str(req.method().as_str(), &url) else {
-        return axum::http::StatusCode::METHOD_NOT_ALLOWED.into_response();
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
     };
     // Relay 30x to the browser; following would forward its cookies and
     // custom headers to whatever host the upstream names.
@@ -1691,8 +1733,7 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
 
     match rb.send_raw().await {
         Ok(resp) => {
-            let status = axum::http::StatusCode::from_u16(resp.status)
-                .unwrap_or(axum::http::StatusCode::BAD_GATEWAY);
+            let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut builder = Response::builder().status(status);
             for (k, v) in &resp.header_pairs {
                 if is_hop_by_hop(k) {
@@ -1710,10 +1751,10 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
             }
             builder
                 .body(Body::from(resp.body))
-                .unwrap_or_else(|_| axum::http::StatusCode::BAD_GATEWAY.into_response())
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
         }
         Err(_) => (
-            axum::http::StatusCode::BAD_GATEWAY,
+            StatusCode::BAD_GATEWAY,
             Body::from("orca: dev upstream unreachable — is the dev server running?"),
         )
             .into_response(),
@@ -1801,11 +1842,7 @@ async fn systems_ws_handler(
     config: Option<axum::Extension<Arc<contract::config::Config>>>,
 ) -> axum::response::Response {
     let Some(axum::Extension(cfg)) = config else {
-        return (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "config is not loaded",
-        )
-            .into_response();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "config is not loaded").into_response();
     };
     let mut ctx = crate::mcp::build_tool_ctx(cfg);
     ctx.set_local_transport(false);
@@ -1941,6 +1978,10 @@ fn assemble_router(
         // Open probe: lets the browser TokenGate decide which UI to show
         // (one-click bootstrap vs. paste an existing token).
         .route("/api/auth/bootstrap", get(bootstrap_status_handler))
+        .route(
+            "/api/hooks/config-source",
+            post(config_source_webhook_handler),
+        )
         // Web-UI account auth routes (signup_status / signup / signin /
         // signout / me) are wired via `openapi_router()` so they appear in
         // the emitted OpenAPI spec for the hey-api codegen pipeline.

@@ -22,6 +22,12 @@ derive-tool = { workspace = true }
 # in-process connection (mirrors `system`).
 db = { workspace = true, default-features = true }
 
+identities = { workspace = true }
+secrets = { workspace = true }
+plugin-abi = { workspace = true }
+rusqlite = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,6 +38,10 @@ anyhow = { workspace = true }
 inventory = { workspace = true }
 clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+db = { workspace = true, default-features = true, features = ["test-util"] }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

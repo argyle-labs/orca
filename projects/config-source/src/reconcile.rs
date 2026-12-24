@@ -126,47 +126,21 @@ pub struct DiffPlan {
 /// export = "10.0.0.10:/mnt/user/data"
 /// ```
 pub fn parse_host_config(host_owner: &str, toml_src: &str) -> anyhow::Result<Vec<RepoRow>> {
-    let table: toml::Table = toml::from_str(toml_src)?;
-    let mut rows = Vec::new();
-
-    for (noun, value) in table {
-        let toml::Value::Array(items) = value else {
-            anyhow::bail!(
-                "config for host `{host_owner}`: noun `{noun}` must be an array-of-tables ([[{noun}]])"
-            );
-        };
-        for (idx, item) in items.into_iter().enumerate() {
-            let toml::Value::Table(row_table) = item else {
-                anyhow::bail!("config for host `{host_owner}`: `{noun}[{idx}]` must be a table");
-            };
-            let name = row_table
-                .get("name")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "config for host `{host_owner}`: `{noun}[{idx}]` is missing a string `name`"
-                    )
-                })?
-                .to_owned();
-            let json = toml_table_to_json(row_table)?;
-            rows.push(RepoRow {
-                host_owner: host_owner.to_owned(),
-                noun: noun.clone(),
-                name,
-                json,
-            });
-        }
+    let read = crate::native_toml::read_rows(host_owner, host_owner, toml_src);
+    if !read.problems.is_empty() {
+        let messages: Vec<String> = read.problems.into_iter().map(|p| p.message).collect();
+        anyhow::bail!("config for host `{host_owner}`: {}", messages.join("; "));
     }
-
-    rows.sort_by(|a, b| (a.noun.as_str(), a.name.as_str()).cmp(&(&b.noun, &b.name)));
-    Ok(rows)
-}
-
-fn toml_table_to_json(table: toml::Table) -> anyhow::Result<ConfigJson> {
-    // Round-trip through serde_json's data model. TOML values are a strict
-    // subset (no null), so this is lossless for our purposes.
-    let value = serde_json::to_value(table)?;
-    Ok(value)
+    Ok(read
+        .objects
+        .into_iter()
+        .map(|o| RepoRow {
+            host_owner: o.key.host_owner,
+            noun: o.key.noun,
+            name: o.key.name,
+            json: o.body,
+        })
+        .collect())
 }
 
 // ── Validation ───────────────────────────────────────────────────────────────

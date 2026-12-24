@@ -64,7 +64,6 @@ Severity: orca-contract orca-notifications
 Share: orca-storage orca-system-storage
 ShareRow: orca-namespace orca-system-storage
 State: orca-auth orca-notifications
-StatusArgs: orca-config-source orca-storage
 Target: orca-deploy-target orca-dispatch orca-mesh orca-plugin-loader
 ToolCall: orca-contract orca-plugin-proto
 ToolDef: orca-contract orca-plugin-abi orca-plugin-proto

@@ -1,3 +1,11 @@
+pub mod authority;
 pub mod fleet_docs;
+pub mod git;
+pub mod native_toml;
+pub mod pipeline;
 pub mod reconcile;
+pub mod repo;
+pub mod store;
+pub mod sync;
 pub mod tools;
+pub mod watcher;

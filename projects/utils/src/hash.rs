@@ -39,6 +39,42 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(hex_encode(&h.finalize()))
 }
 
+const HMAC_BLOCK: usize = 64;
+
+#[must_use]
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let digest;
+    let key = if key.len() > HMAC_BLOCK {
+        digest = sha256(key);
+        digest.as_slice()
+    } else {
+        key
+    };
+    let mut block = [0u8; HMAC_BLOCK];
+    for (slot, byte) in block.iter_mut().zip(key) {
+        *slot = *byte;
+    }
+    let pad = |byte: u8| block.map(|b| b ^ byte);
+    let mut inner = Sha256::new();
+    inner.update(pad(0x36));
+    inner.update(message);
+    let mut outer = Sha256::new();
+    outer.update(pad(0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().into()
+}
+
+#[must_use]
+pub fn hmac_sha256_hex_matches(key: &[u8], message: &[u8], expected_hex: &str) -> bool {
+    let actual = hex_encode(&hmac_sha256(key, message));
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    actual.len() == expected.len()
+        && bool::from(subtle::ConstantTimeEq::ct_eq(
+            actual.as_bytes(),
+            expected.as_bytes(),
+        ))
+}
+
 /// Lowercase-hex encode a byte slice. Exposed so callers needing only the
 /// hex step (e.g. random-token serialization) don't reinvent it.
 #[must_use]
@@ -57,6 +93,29 @@ mod tests {
     // sha256("hello") = 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
     const HELLO_SHA256_HEX: &str =
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+    #[test]
+    fn hmac_sha256_matches_rfc_4231() {
+        let mac = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+        assert_eq!(
+            hex_encode(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            mac
+        );
+        assert!(hmac_sha256_hex_matches(
+            b"Jefe",
+            b"what do ya want for nothing?",
+            &mac.to_ascii_uppercase()
+        ));
+        assert!(!hmac_sha256_hex_matches(b"Jefe", b"tampered", mac));
+        let long_key = [0xaa_u8; 131];
+        assert_eq!(
+            hex_encode(&hmac_sha256(
+                &long_key,
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+    }
 
     #[test]
     fn sha256_hex_matches_known_vector() {
