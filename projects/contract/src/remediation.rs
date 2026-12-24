@@ -216,6 +216,46 @@ pub enum Remediation {
     Manual(ManualSteps),
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A state that needs attention, with what orca knows about why and the ways out, best first."
+)]
+pub struct Remedy {
+    #[schemars(description = "Stable code for the state, e.g. `system.asleep`.")]
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    #[schemars(
+        description = "The fixes, best first. An `automatic` one runs `tool` with `args`: call it with `dryRun: true` for a plan, then `plan.apply`."
+    )]
+    pub actions: Vec<Remediation>,
+}
+
+impl Remedy {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            cause: None,
+            actions: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn cause(mut self, cause: impl Into<String>) -> Self {
+        self.cause = Some(cause.into());
+        self
+    }
+
+    #[must_use]
+    pub fn action(mut self, action: impl Into<Remediation>) -> Self {
+        self.actions.push(action.into());
+        self
+    }
+}
+
 impl From<ManualSteps> for Remediation {
     fn from(steps: ManualSteps) -> Self {
         Self::Manual(steps)

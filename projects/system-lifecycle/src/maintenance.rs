@@ -418,14 +418,18 @@ const fn level_for(used_pct: i64, warn: i64, crit: i64) -> DiskLevel {
     }
 }
 
-pub(crate) fn worst_local_disk() -> Option<crate::system::DiskPressure> {
-    let (warn, crit) = db::pool::with_pooled_or_open(|conn| {
+pub(crate) fn disk_thresholds() -> (i64, i64) {
+    db::pool::with_pooled_or_open(|conn| {
         Ok((
             threshold(conn, "disk.alert.warn_pct", DEFAULT_DISK_WARN_PCT),
             threshold(conn, "disk.alert.crit_pct", DEFAULT_DISK_CRIT_PCT),
         ))
     })
-    .unwrap_or((DEFAULT_DISK_WARN_PCT, DEFAULT_DISK_CRIT_PCT));
+    .unwrap_or((DEFAULT_DISK_WARN_PCT, DEFAULT_DISK_CRIT_PCT))
+}
+
+pub(crate) fn worst_local_disk() -> Option<crate::system::DiskPressure> {
+    let (warn, crit) = disk_thresholds();
     probe_local_disks()
         .into_iter()
         .max_by_key(|u| u.used_pct)
@@ -497,13 +501,7 @@ async fn disk_tick() -> anyhow::Result<()> {
 /// errors — a probe hiccup must not kill the loop; problems are logged.
 fn disk_pass() -> Vec<DiskAlert> {
     let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_owned());
-    let (warn, crit) = db::pool::with_pooled_or_open(|conn| {
-        Ok((
-            threshold(conn, "disk.alert.warn_pct", DEFAULT_DISK_WARN_PCT),
-            threshold(conn, "disk.alert.crit_pct", DEFAULT_DISK_CRIT_PCT),
-        ))
-    })
-    .unwrap_or((DEFAULT_DISK_WARN_PCT, DEFAULT_DISK_CRIT_PCT));
+    let (warn, crit) = disk_thresholds();
 
     let mut alerts = Vec::new();
     for u in probe_local_disks() {
@@ -632,13 +630,7 @@ async fn guest_disk_tick() -> anyhow::Result<()> {
     if guests.is_empty() {
         return Ok(());
     }
-    let (warn, crit) = db::pool::with_pooled_or_open(|conn| {
-        Ok((
-            threshold(conn, "disk.alert.warn_pct", DEFAULT_DISK_WARN_PCT),
-            threshold(conn, "disk.alert.crit_pct", DEFAULT_DISK_CRIT_PCT),
-        ))
-    })
-    .unwrap_or((DEFAULT_DISK_WARN_PCT, DEFAULT_DISK_CRIT_PCT));
+    let (warn, crit) = disk_thresholds();
     for (vmid, name) in guests {
         let Some(usage) = guest_root_usage(&vmid, &name).await else {
             continue;

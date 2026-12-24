@@ -736,6 +736,9 @@ pub struct ServiceHealthRow {
     pub health: contract::health::Health,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "What this row needs, and the fixes.")]
+    pub remedies: Vec<contract::Remedy>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -831,9 +834,29 @@ async fn probe_named(
             instance: (!args.instance.is_empty()).then(|| args.instance.clone()),
             health,
             detail,
+            remedies: Vec::new(),
         }],
         errors,
     })
+}
+
+fn unregistered_remedy(provider: &str) -> contract::Remedy {
+    contract::Remedy::new(
+        "service.unregistered",
+        format!("no {provider} instance is registered"),
+    )
+    .cause("there is no route to probe, so its health is unknown")
+    .action(
+        contract::ManualSteps::new("only the operator knows where the instance answers")
+            .step(
+                format!("Register a {provider} instance"),
+                "Name it `<provider>/<instance>` and give the URL it answers on.",
+            )
+            .command(format!(
+                "orca service instance create --name {provider}/main --route <url>"
+            ))
+            .verify(format!("orca service health --service {provider}")),
+    )
 }
 
 async fn probe_registered_instances(timeout: std::time::Duration) -> ServiceHealthOutput {
@@ -859,6 +882,7 @@ async fn probe_registered_instances(timeout: std::time::Duration) -> ServiceHeal
                     "no instance registered for `{provider}` — register one with \
                      `service.instance.create` so there is a route to probe"
                 )),
+                remedies: vec![unregistered_remedy(&provider)],
             });
             continue;
         }
@@ -887,6 +911,7 @@ async fn probe_registered_instances(timeout: std::time::Duration) -> ServiceHeal
                     instance: Some(instance),
                     health,
                     detail,
+                    remedies: Vec::new(),
                 });
             }
             Err(join_err) => errors.push(format!("probe task failed to join: {join_err}")),
@@ -1248,6 +1273,7 @@ mod tests {
                 instance: Some("main".into()),
                 health: contract::health::Health::Healthy,
                 detail: None,
+                remedies: Vec::new(),
             }],
             errors: vec![],
         };
@@ -1823,6 +1849,13 @@ mod tests {
             detail.contains("service.instance.create"),
             "and names the verb that fixes it: {detail}"
         );
+        let remedy = row.remedies.first().expect("the row carries its remedy");
+        assert_eq!(remedy.id, "service.unregistered");
+        assert!(matches!(
+            remedy.actions.first(),
+            Some(contract::Remediation::Manual(m))
+                if m.steps[0].command.as_deref().is_some_and(|c| c.contains("service instance create"))
+        ));
     }
 
     #[test]
