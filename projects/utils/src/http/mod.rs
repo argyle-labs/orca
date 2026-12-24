@@ -2473,13 +2473,11 @@ mod pin_tests {
         let (der, signing_key) = crate::pki::self_signed_cert(vec!["localhost".into()])?;
         let fp = Fingerprint::of_der(&der);
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
-            rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()),
+            rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der().to_vec()),
         );
-        let cfg =
-            rustls::ServerConfig::builder_with_provider(Arc::new(crate::tls::crypto_provider()))
-                .with_safe_default_protocol_versions()?
-                .with_no_client_auth()
-                .with_single_cert(vec![der], key)?;
+        let cfg = crate::tls::server_config(crate::tls::TlsVersions::Tls12And13)?
+            .with_no_client_auth()
+            .with_single_cert(vec![der], key)?;
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use notifications::dismissable::{RaiseInput, Severity};
-use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -486,26 +485,25 @@ struct RefreshLeaves {
     pki_d: std::path::PathBuf,
     signing: utils::pki::BootstrapKey,
     csrs: crate::listener::RefreshCsrs,
-    client_key: String,
-    server_key: String,
+    client_key: zeroize::Zeroizing<String>,
+    server_key: zeroize::Zeroizing<String>,
 }
 
 impl RefreshLeaves {
     fn build(host: &str) -> Result<Self> {
         let pki_d = pki_dir();
-        let (csr_client, client_key, csr_server, server_key) =
-            utils::pki::build_refresh_csrs(host)?;
+        let requests = utils::pki::build_refresh_csrs(host)?;
         let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
         Ok(Self {
             pki_d,
             signing,
             csrs: crate::listener::RefreshCsrs {
                 joiner_hostname: host.to_owned(),
-                csr_client_pem: csr_client,
-                csr_server_pem: csr_server,
+                csr_client_pem: requests.client_csr,
+                csr_server_pem: requests.server_csr,
             },
-            client_key,
-            server_key,
+            client_key: requests.client_key,
+            server_key: requests.server_key,
         })
     }
 
@@ -556,13 +554,7 @@ async fn call_refresh(
 ) -> Result<(String, String)> {
     let pki_d = pki_dir();
     let bundle = utils::pki::load_mesh_client(&pki_d)?;
-    let (chain, key) = utils::pki::parse_cert_and_key(&bundle.cert_pem, &bundle.key_pem)?;
-    let roots = utils::pki::ca_root_store(&bundle.ca_cert_pem)?;
-    let client_config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_client_auth_cert(chain, key)?;
-
-    let connector = TlsConnector::from(Arc::new(client_config));
+    let connector = TlsConnector::from(Arc::new(crate::mesh_client_tls(&bundle)?));
     let target = format!("{host}:{port}");
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&target))
         .await
@@ -1158,7 +1150,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         utils::pki::init_mesh_ca(pki, TEST_CN).unwrap();
-        let (csr_c, key_c, csr_s, key_s) = utils::pki::build_refresh_csrs(TEST_CN).unwrap();
+        let utils::pki::RefreshCsrPems {
+            client_csr: csr_c,
+            client_key: key_c,
+            server_csr: csr_s,
+            server_key: key_s,
+        } = utils::pki::build_refresh_csrs(TEST_CN).unwrap();
         let sign =
             |csr: &str, cn: &str, role| utils::pki::sign_peer_csr(pki, csr, cn, role).unwrap().0;
         let good = (

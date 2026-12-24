@@ -47,8 +47,8 @@ pub(crate) struct JoinConfirmResponse {
 }
 
 pub(crate) struct LeafKeys {
-    pub(crate) client: String,
-    pub(crate) server: String,
+    pub(crate) client: zeroize::Zeroizing<String>,
+    pub(crate) server: zeroize::Zeroizing<String>,
 }
 
 pub(crate) async fn join_offer(
