@@ -1,0 +1,41 @@
+[package]
+name = "orca-rollout"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rollout"
+path = "src/lib.rs"
+
+[dependencies]
+macro-runtime = { workspace = true }
+config-source = { workspace = true }
+system = { workspace = true }
+system-plugins = { workspace = true }
+mesh = { workspace = true }
+system-lifecycle = { workspace = true }
+contract = { workspace = true }
+derive = { workspace = true }
+derive-tool = { workspace = true }
+db = { workspace = true, default-features = true }
+utils = { workspace = true, default-features = true }
+inventory = { workspace = true }
+rusqlite = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_path_to_error = { workspace = true }
+toml = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[lints]
+workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["clap"]

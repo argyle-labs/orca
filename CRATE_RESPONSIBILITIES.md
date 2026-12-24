@@ -175,6 +175,16 @@ Declarative configuration: a per-noun **schema registry** + **reconcile**
 user chooses** — DB-backed config rows, on-system config files, and git. *Git is
 one path, not the store.* **Seam:** plugins register their own config
 nouns/schema and can supply their own config source.
+Fleet-wide documents under `config/_fleet/` register a typed validator
+(`config_source::fleet_docs::FleetDocument`) so `diff` checks them too.
+
+### `rollout`
+Automatic deployment of orca and plugin releases to the fleet: the typed update
+policy from meerkat (`config/_fleet/rollout.toml`), the release watcher, the
+recorded roll plan, and the executor that drives `system.update` /
+`plugin.update` ring by ring. Its own crate because it changes often and sits
+above `system-lifecycle`, whose fleet roll it reuses; only `server` depends on
+it. See [docs/rollout.md](docs/rollout.md).
 
 ### `storage`  🔌 seam
 Storage adapter trait + registry. **Seam:** storage backends — NFS / SMB / S3

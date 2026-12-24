@@ -53,6 +53,7 @@ model = { workspace = true }
 namespace = { workspace = true }
 conversation = { workspace = true }
 config-source = { workspace = true }
+rollout = { workspace = true }
 containers = { workspace = true }
 dev = { workspace = true }
 mcp = { workspace = true }
