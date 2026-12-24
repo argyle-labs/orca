@@ -1,3 +1,4 @@
+pub mod capability_index;
 pub mod commands;
 pub mod config_tools;
 mod console;
@@ -21,4 +22,5 @@ pub mod schedule_tools;
 pub mod scheduler;
 pub mod sysadmin;
 pub mod system;
+pub mod target_roll;
 pub mod timezone_converge;

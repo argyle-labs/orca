@@ -176,6 +176,7 @@ jobs:
           asset-profile: full
           mirror: "false"
           release-token: ${{ secrets.ORCA_RELEASE_TOKEN }}
+          signing-key: ${{ secrets.ORCA_RELEASE_SIGNING_KEY }}
 
   mirror-github:
     needs: publish

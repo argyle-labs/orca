@@ -1,5 +1,24 @@
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::aws_lc_rs::{self, kx_group};
+use rustls::{ClientConfig, ConfigBuilder, ServerConfig, SupportedProtocolVersion, WantsVerifier};
+use std::sync::Arc;
+
+static TLS13_ONLY: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsVersions {
+    Tls13,
+    Tls12And13,
+}
+
+impl TlsVersions {
+    fn protocols(self) -> &'static [&'static SupportedProtocolVersion] {
+        match self {
+            Self::Tls13 => TLS13_ONLY,
+            Self::Tls12And13 => rustls::DEFAULT_VERSIONS,
+        }
+    }
+}
 
 #[must_use]
 pub fn crypto_provider() -> CryptoProvider {
@@ -18,35 +37,64 @@ pub fn ensure_crypto_provider() {
     drop(crypto_provider().install_default());
 }
 
+pub fn client_config(
+    versions: TlsVersions,
+) -> Result<ConfigBuilder<ClientConfig, WantsVerifier>, rustls::Error> {
+    ClientConfig::builder_with_provider(Arc::new(crypto_provider()))
+        .with_protocol_versions(versions.protocols())
+}
+
+pub fn server_config(
+    versions: TlsVersions,
+) -> Result<ConfigBuilder<ServerConfig, WantsVerifier>, rustls::Error> {
+    ServerConfig::builder_with_provider(Arc::new(crypto_provider()))
+        .with_protocol_versions(versions.protocols())
+}
+
 #[cfg(all(test, feature = "pki"))]
 mod tests {
     use super::*;
     use rustls::crypto::SupportedKxGroup;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-    use rustls::{ClientConfig, ClientConnection, NamedGroup, RootCertStore, ServerConfig};
-    use rustls::{ServerConnection, version};
-    use std::sync::Arc;
+    use rustls::{ClientConnection, HandshakeKind, NamedGroup, RootCertStore, ServerConnection};
 
     const HOST: &str = "tls.test";
 
-    fn server_config() -> anyhow::Result<(ServerConfig, CertificateDer<'static>)> {
+    struct Negotiated {
+        group: Option<NamedGroup>,
+        kind: Option<HandshakeKind>,
+    }
+
+    fn tls13_server() -> anyhow::Result<(ServerConfig, CertificateDer<'static>)> {
         let (cert, key) = crate::pki::self_signed_cert(vec![HOST.to_owned()])?;
-        let key = PrivateKeyDer::try_from(key.serialize_der()).map_err(anyhow::Error::msg)?;
-        let config = ServerConfig::builder_with_provider(Arc::new(crypto_provider()))
-            .with_protocol_versions(&[&version::TLS13])?
+        let key =
+            PrivateKeyDer::try_from(key.serialize_der().to_vec()).map_err(anyhow::Error::msg)?;
+        let config = server_config(TlsVersions::Tls13)?
             .with_no_client_auth()
             .with_single_cert(vec![cert.clone()], key)?;
         Ok((config, cert))
     }
 
-    fn negotiated_group(client_provider: CryptoProvider) -> anyhow::Result<Option<NamedGroup>> {
-        let (server_cfg, cert) = server_config()?;
+    fn client_for(
+        provider: CryptoProvider,
+        versions: &[&'static SupportedProtocolVersion],
+        server_cert: CertificateDer<'static>,
+    ) -> anyhow::Result<ClientConfig> {
         let mut roots = RootCertStore::empty();
-        roots.add(cert)?;
-        let client_cfg = ClientConfig::builder_with_provider(Arc::new(client_provider))
-            .with_protocol_versions(&[&version::TLS13])?
+        roots.add(server_cert)?;
+        Ok(ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(versions)?
             .with_root_certificates(roots)
-            .with_no_client_auth();
+            .with_no_client_auth())
+    }
+
+    fn negotiate(client_provider: CryptoProvider) -> anyhow::Result<Negotiated> {
+        let (server_cfg, cert) = tls13_server()?;
+        let client_cfg = client_for(client_provider, TlsVersions::Tls13.protocols(), cert)?;
+        handshake(server_cfg, client_cfg)
+    }
+
+    fn handshake(server_cfg: ServerConfig, client_cfg: ClientConfig) -> anyhow::Result<Negotiated> {
         let mut client = ClientConnection::new(Arc::new(client_cfg), ServerName::try_from(HOST)?)?;
         let mut server = ServerConnection::new(Arc::new(server_cfg))?;
         for _ in 0..16 {
@@ -70,15 +118,17 @@ mod tests {
             .negotiated_key_exchange_group()
             .map(SupportedKxGroup::name);
         anyhow::ensure!(server_group == client_group, "peers disagree on the group");
-        Ok(client_group)
+        Ok(Negotiated {
+            group: client_group,
+            kind: client.handshake_kind(),
+        })
     }
 
     #[test]
     fn handshake_negotiates_x25519mlkem768() -> anyhow::Result<()> {
-        assert_eq!(
-            negotiated_group(crypto_provider())?,
-            Some(NamedGroup::X25519MLKEM768)
-        );
+        let negotiated = negotiate(crypto_provider())?;
+        assert_eq!(negotiated.group, Some(NamedGroup::X25519MLKEM768));
+        assert_eq!(negotiated.kind, Some(HandshakeKind::Full));
         Ok(())
     }
 
@@ -88,7 +138,45 @@ mod tests {
             kx_groups: vec![kx_group::X25519],
             ..crypto_provider()
         };
-        assert_eq!(negotiated_group(classical)?, Some(NamedGroup::X25519));
+        assert_eq!(negotiate(classical)?.group, Some(NamedGroup::X25519));
         Ok(())
+    }
+
+    #[test]
+    fn a_client_that_prefers_x25519_is_given_x25519_without_a_retry() -> anyhow::Result<()> {
+        let x25519_first = CryptoProvider {
+            kx_groups: vec![kx_group::X25519, kx_group::X25519MLKEM768],
+            ..crypto_provider()
+        };
+        let negotiated = negotiate(x25519_first)?;
+        assert_eq!(negotiated.group, Some(NamedGroup::X25519));
+        assert_eq!(negotiated.kind, Some(HandshakeKind::Full));
+        Ok(())
+    }
+
+    #[test]
+    fn a_pq_capable_client_with_only_an_x25519_share_is_retried_into_x25519mlkem768()
+    -> anyhow::Result<()> {
+        use rustls::client::{ClientSessionMemoryCache, ClientSessionStore, Resumption};
+
+        let (server_cfg, cert) = tls13_server()?;
+        let mut client_cfg = client_for(crypto_provider(), TlsVersions::Tls13.protocols(), cert)?;
+        let hints = ClientSessionMemoryCache::new(1);
+        hints.set_kx_hint(ServerName::try_from(HOST)?, NamedGroup::X25519);
+        client_cfg.resumption = Resumption::store(Arc::new(hints));
+        let negotiated = handshake(server_cfg, client_cfg)?;
+        assert_eq!(negotiated.group, Some(NamedGroup::X25519MLKEM768));
+        assert_eq!(
+            negotiated.kind,
+            Some(HandshakeKind::FullWithHelloRetryRequest)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_tls13_server_refuses_a_tls12_only_client() {
+        let (server_cfg, cert) = tls13_server().unwrap();
+        let client_cfg = client_for(crypto_provider(), &[&rustls::version::TLS12], cert).unwrap();
+        assert!(handshake(server_cfg, client_cfg).is_err());
     }
 }

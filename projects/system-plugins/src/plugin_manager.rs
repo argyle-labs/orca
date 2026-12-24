@@ -157,6 +157,10 @@ async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
     resolved
 }
 
+pub async fn catalog_entry(ctx: &ToolCtx, name: &str) -> Option<CatalogEntry> {
+    find_catalog_entry(catalog_resolved(ctx).await, name, false)
+}
+
 fn find_catalog_entry(
     catalog: Vec<CatalogEntry>,
     name: &str,
@@ -1095,6 +1099,7 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
                 version: args.version.as_deref(),
                 prereleases: args.prereleases,
                 unsigned: args.unsigned,
+                pinned: &[],
             },
             ctx,
         )
@@ -1214,6 +1219,7 @@ pub struct CatalogInstall<'a> {
     pub version: Option<&'a str>,
     pub prereleases: crate::plugin_fetch::Prereleases,
     pub unsigned: crate::plugin_fetch::Unsigned,
+    pub pinned: &'a [system::update::AssetDigest],
 }
 
 pub async fn install_from_catalog(
@@ -1242,6 +1248,10 @@ pub async fn install_from_catalog(
     })?;
     let fetched =
         fetch_catalog_plugin(&entry, request.version, prereleases, request.unsigned, ctx).await?;
+    if !request.pinned.is_empty() && request.version.is_none() {
+        bail!("pinned digests for '{name}' need an explicit version");
+    }
+    system::update::require_pinned(&fetched.bytes, request.pinned)?;
     let dir = install_dir_in(&ctx.config.app_dir);
     files::ops::mkdir_p(&dir)?;
     let (dest, incumbent) = swap_in_candidate(
@@ -1427,6 +1437,11 @@ pub struct PluginUpdateArgs {
         description = "Accept a release published without a `.minisig` signature. Development builds only."
     )]
     pub unsigned: crate::plugin_fetch::Unsigned,
+    #[arg(skip)]
+    #[orca(
+        description = "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded plugin must match one of them."
+    )]
+    pub expected_digests: Vec<system::update::AssetDigest>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -1613,6 +1628,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
             version: args.version.as_deref(),
             prereleases: args.prereleases,
             unsigned: args.unsigned,
+            pinned: &args.expected_digests,
         },
         ctx,
     )
@@ -2047,6 +2063,7 @@ mod tests {
             version: None,
             prereleases: crate::plugin_fetch::Prereleases::Exclude,
             unsigned: crate::plugin_fetch::Unsigned::Refuse,
+            pinned: &[],
         }
     }
 
@@ -3616,6 +3633,7 @@ mod tests {
         let err = plugin_update(
             PluginUpdateArgs {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
+                expected_digests: Vec::new(),
                 name: "wip".to_owned(),
                 execute: false,
                 version: None,
@@ -3647,6 +3665,7 @@ mod tests {
         let out = plugin_update(
             PluginUpdateArgs {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
+                expected_digests: Vec::new(),
                 name: "sideloaded-xyz".to_owned(),
                 execute: false,
                 version: None,
@@ -3678,6 +3697,7 @@ mod tests {
         let err = plugin_update(
             PluginUpdateArgs {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
+                expected_digests: Vec::new(),
                 name: "released-xyz".to_owned(),
                 execute: false,
                 version: None,

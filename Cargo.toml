@@ -246,6 +246,7 @@ plugin-loader = { path = "projects/plugin-loader", version = "=0.2.1-rc.21", reg
 plugin-proto = { path = "projects/plugin-proto", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-proto" }
 plugin-toolkit = { path = "projects/plugin-toolkit", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-toolkit", default-features = false }
 plugin-toolkit-build = { path = "projects/plugin-toolkit-build", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-toolkit-build" }
+rollout = { path = "projects/rollout", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-rollout" }
 replicate = { path = "projects/replicate", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-replicate" }
 plugins = { path = "projects/runtime", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugins" }
 route = { path = "projects/route", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-route" }
@@ -317,6 +318,7 @@ members = [
     "projects/backup",
     "projects/system-lifecycle",
     "projects/config-source",
+    "projects/rollout",
     "projects/secrets",
     "projects/identities",
     "projects/hosts",

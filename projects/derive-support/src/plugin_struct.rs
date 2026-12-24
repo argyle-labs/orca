@@ -48,8 +48,7 @@ impl Parse for PluginStructAttr {
                     let key = nv
                         .path
                         .get_ident()
-                        .map(ToString::to_string)
-                        .unwrap_or_default();
+                        .map_or_else(String::new, ToString::to_string);
                     match key.as_str() {
                         "crate" => out.crate_path = crate::parse_path(&nv.value)?,
                         other => {

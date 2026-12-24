@@ -3296,6 +3296,24 @@ pub async fn dev_disable(host: &str) -> Result<MeshDevDisableResult> {
 
 const MESH_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+pub(crate) fn mesh_client_tls(bundle: &utils::pki::NodeBundle) -> Result<ClientConfig> {
+    let (chain, key) = utils::pki::parse_cert_and_key(&bundle.cert_pem, &bundle.key_pem)?;
+    let roots = utils::pki::ca_root_store(&bundle.ca_cert_pem)?;
+    utils::tls::client_config(utils::tls::TlsVersions::Tls13)?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(chain, key)
+        .context("build mesh client TLS config")
+}
+
+pub(crate) fn bootstrap_client_tls(
+    verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
+) -> Result<ClientConfig> {
+    Ok(utils::tls::client_config(utils::tls::TlsVersions::Tls13)?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth())
+}
+
 async fn connect_tcp(addr: &str, limit: Duration) -> Result<TcpStream> {
     tokio::time::timeout(limit, TcpStream::connect(addr))
         .await
@@ -3312,15 +3330,7 @@ pub(crate) async fn connect_mesh_tls(
     let pki = pki_dir();
     let bundle = utils::pki::load_mesh_client(&pki)
         .context("load mesh client bundle (run `orca mesh init`)")?;
-    let (chain, key) = utils::pki::parse_cert_and_key(&bundle.cert_pem, &bundle.key_pem)?;
-    let roots = Arc::new(utils::pki::ca_root_store(&bundle.ca_cert_pem)?);
-
-    let client_config = ClientConfig::builder()
-        .with_root_certificates((*roots).clone())
-        .with_client_auth_cert(chain, key)
-        .context("build client TLS config")?;
-
-    let connector = TlsConnector::from(Arc::new(client_config));
+    let connector = TlsConnector::from(Arc::new(mesh_client_tls(&bundle)?));
     let addr = format!("{host}:{}", mesh_port());
 
     let dial = |name: &'static str| {

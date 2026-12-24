@@ -57,7 +57,7 @@ pub fn verify(
             .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
             .with_context(|| format!("plugin signature comment {comment:?} has no `{key}=`"))
     };
-    let name = field("plugin")?;
+    let name = field("artifact").or_else(|_| field("plugin"))?;
     let version = field("version")?;
     let sha256 = field("sha256")?.to_ascii_lowercase();
     if name != expected_name {

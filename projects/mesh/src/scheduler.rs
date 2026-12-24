@@ -7,7 +7,6 @@
 use anyhow::{Context, Result};
 use db::ports::mesh_port;
 use rand::Rng;
-use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
 use std::sync::Arc;
 use std::time::Duration;
@@ -159,11 +158,7 @@ pub async fn push_offer(
 
     // Pinned dial to the joiner's bootstrap surface.
     let verifier = utils::pki::pinned_bootstrap_verifier(joiner_pubkey_fp.to_owned());
-    let client_config = ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
-    let connector = TlsConnector::from(Arc::new(client_config));
+    let connector = TlsConnector::from(Arc::new(crate::bootstrap_client_tls(verifier)?));
 
     let target = format!("{joiner_addr}:{joiner_port}");
     let tcp = TcpStream::connect(&target)

@@ -25,6 +25,7 @@
     ["orca-backup"],
     ["orca-inventory"],
     ["orca-system-lifecycle"],
+    ["orca-rollout"],
     ["orca-server"],
     ["orca-inventory-tests"]
   ]

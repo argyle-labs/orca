@@ -314,12 +314,34 @@ fingerprints and pairing-code hashes.
 * No client cert on `mesh-bootstrap.orca.local` — application-layer
   signed envelopes (Ed25519 signature over canonical JSON, embedded
   pubkey for fp lookup) authenticate the sender instead.
-* Every rustls config uses the one provider from `utils::tls::crypto_provider`
-  (aws-lc-rs). Key exchange prefers the post-quantum hybrid X25519MLKEM768,
-  then X25519, P-256 and P-384, so a peer without ML-KEM still connects.
+* Every rustls config is built with `utils::tls::client_config` or
+  `utils::tls::server_config`, which use the one provider from
+  `utils::tls::crypto_provider` (aws-lc-rs) and an explicit protocol-version
+  set. Clippy's `disallowed-methods` rejects the bare
+  `ClientConfig::builder()` / `ServerConfig::builder()`, the default-provider
+  verifier builders and `CryptoProvider::get_default`, so no config can fall
+  back to the process default.
+* Key exchange prefers the post-quantum hybrid X25519MLKEM768, then X25519,
+  P-256 and P-384, so a peer without ML-KEM still connects. The server
+  follows the client's group order: a client that lists X25519MLKEM768 first
+  but only sent an X25519 key share is sent a HelloRetryRequest and ends up
+  on X25519MLKEM768, while a client that lists X25519 first gets X25519.
 * Keys are generated and used through aws-lc-rs (`utils::pki::KeyPair`).
-  A peer CSR is signed only if its signature verifies, and only if it is
-  Ed25519, ECDSA P-256 or ECDSA P-384.
+  Serialized private keys are returned as `Zeroizing` buffers.
+* A peer CSR is signed only if:
+  * its signature verifies over the certificationRequestInfo bytes exactly
+    as received;
+  * the signature algorithm is Ed25519, ECDSA P-256/SHA-256 or ECDSA
+    P-384/SHA-384, and the subject public key is of that same type and
+    curve;
+  * its only attribute is the extension request.
+
+  Besides the key, the only thing taken from the request is whether a server
+  cert carries the host's identity name. The issued cert is always a leaf:
+  no `CA:TRUE`, no keyCertSign.
+* Every cert gets a random 20-byte serial with the top bit cleared, so
+  re-issuing for the same key never repeats a serial.
+* Signing refuses a CA key that does not match the CA certificate.
 
 ### Trust anchors at pairing time
 

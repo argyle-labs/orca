@@ -1024,12 +1024,7 @@ async fn call_mesh_method(
     let pki_d = pki_dir();
     let bundle = utils::pki::load_mesh_client(&pki_d)
         .context("load mesh client bundle (this host is not a mesh member)")?;
-    let (chain, key) = utils::pki::parse_cert_and_key(&bundle.cert_pem, &bundle.key_pem)?;
-    let roots = utils::pki::ca_root_store(&bundle.ca_cert_pem)?;
-    let client_config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_client_auth_cert(chain, key)?;
-    dial_mesh_mtls(host, port, client_config, method, params).await
+    dial_mesh_mtls(host, port, crate::mesh_client_tls(&bundle)?, method, params).await
 }
 
 async fn dial_mesh_mtls(
@@ -1173,11 +1168,7 @@ async fn dial_bootstrap_with(
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let client_config = ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
-    let connector = TlsConnector::from(Arc::new(client_config));
+    let connector = TlsConnector::from(Arc::new(crate::bootstrap_client_tls(verifier)?));
     let target = format!("{host}:{port}");
     let exchange = async {
         let tcp = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&target))
