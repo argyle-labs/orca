@@ -54,7 +54,7 @@ pub enum Confirmation {
     #[schemars(description = "A plain confirm.")]
     Click,
     #[schemars(
-        description = "Type `phrase` exactly and pass it to `plan.apply` as `confirmation`. The server compares; a client never does."
+        description = "Type `phrase` exactly and pass it to `plan.apply` as `confirmation`. The server compares; a client never does. `plan.apply` enforces it, and refusals; calling the verb directly without `dryRun` does not."
     )]
     Typed { phrase: String },
 }
