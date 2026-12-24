@@ -103,9 +103,17 @@ impl VerbMeta {
             || !verb_shape::is_read_shaped(&decl.name);
         Self {
             role: role_of(policy.role),
-            risk: decl.risk.unwrap_or_else(|| Risk::derived(!mutates)),
+            risk: decl
+                .risk
+                .unwrap_or(Risk::Low)
+                .max(plugin_risk_floor(&decl.name, mutates)),
             second_factor: false,
-            sensitive: policy.is_sensitive(),
+            sensitive: policy.is_sensitive()
+                || tool_registry::carries_secret(&decl.input_schema)
+                || decl
+                    .output_schema
+                    .as_ref()
+                    .is_some_and(tool_registry::carries_secret),
             effect: VerbEffect::of(mutates),
             scope: TargetScope::of(policy.is_local_only()),
         }
@@ -140,7 +148,7 @@ impl VerbMeta {
 
     #[must_use]
     pub fn mcp_annotations(self) -> Value {
-        serde_json::json!({ "readOnlyHint": !self.mutates() })
+        serde_json::json!({ "readOnlyHint": !self.mutates() && !self.sensitive })
     }
 
     #[must_use]
@@ -151,6 +159,17 @@ impl VerbMeta {
     #[must_use]
     pub const fn local_only(self) -> bool {
         matches!(self.scope, TargetScope::LocalOnly)
+    }
+}
+
+const DESTRUCTIVE_VERBS: &[&str] = &["delete", "destroy", "format", "purge", "wipe", "reset"];
+
+fn plugin_risk_floor(name: &str, mutates: bool) -> Risk {
+    let verb = name.rsplit('.').next().unwrap_or(name);
+    if DESTRUCTIVE_VERBS.contains(&verb) {
+        Risk::High
+    } else {
+        Risk::derived(!mutates)
     }
 }
 
@@ -240,7 +259,7 @@ mod tests {
         assert_eq!(meta.role, ToolRole::Admin);
         assert!(meta.mutates());
         assert!(meta.local_only());
-        assert_eq!(meta.risk, Risk::Medium);
+        assert_eq!(meta.risk, Risk::High);
     }
 
     #[test]
@@ -267,6 +286,28 @@ mod tests {
         assert_eq!(meta.risk, Risk::High);
         assert!(meta.sensitive);
         assert_eq!(meta.role, ToolRole::SuperAdmin);
+    }
+
+    #[test]
+    fn a_plugin_cannot_declare_a_mutation_below_medium() {
+        let meta = decl(&json!({ "name": "gizmo.widget.tune", "risk": "low" })).meta();
+        assert_eq!(meta.risk, Risk::Medium);
+        let read = decl(&json!({ "name": "gizmo.widget.list", "role": "read", "risk": "low", "flags": ["ungated"] })).meta();
+        assert_eq!(read.risk, Risk::Low);
+    }
+
+    #[test]
+    fn a_secret_field_makes_a_plugin_verb_sensitive_and_never_read_only() {
+        let meta = decl(&json!({
+            "name": "gizmo.key.get",
+            "role": "admin",
+            "flags": ["ungated"],
+            "output_schema": { "properties": { "key": { "type": "string", "x-orca-secret": true } } },
+        }))
+        .meta();
+        assert!(meta.sensitive);
+        assert!(!meta.mutates());
+        assert_eq!(meta.mcp_annotations()["readOnlyHint"], false);
     }
 
     #[test]

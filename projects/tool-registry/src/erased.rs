@@ -105,6 +105,31 @@ fn reject_unknown_keys(tool: &str, args: &Value, accepted: &AcceptedKeys) -> Res
     .into())
 }
 
+#[must_use]
+pub fn carries_secret(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => {
+            map.get(contract::SECRET_EXTENSION) == Some(&Value::Bool(true))
+                || map.values().any(carries_secret)
+        }
+        Value::Array(items) => items.iter().any(carries_secret),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    }
+}
+
+fn carries_secret_fields<T: OrcaTool>() -> bool {
+    static CACHE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, bool>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *cache.entry(T::NAME).or_insert_with(|| {
+        carries_secret(&schemars::schema_for!(T::Args).to_value())
+            || carries_secret(&schemars::schema_for!(T::Output).to_value())
+    })
+}
+
 fn with_refusal_hint(err: anyhow::Error, ctx: &ToolCtx) -> anyhow::Error {
     let Ok(hinter) = ctx.service::<std::sync::Arc<dyn contract::ArgRefusalHint>>() else {
         return err;
@@ -262,7 +287,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
     }
 
     fn sensitive(&self) -> bool {
-        T::SENSITIVE
+        T::SENSITIVE || carries_secret_fields::<T>()
     }
 
     fn execute_gated(&self) -> bool {
