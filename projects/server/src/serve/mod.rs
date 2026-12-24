@@ -1005,6 +1005,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     mesh::power_state::spawn_expiry();
     system_lifecycle::maintenance::spawn_periodic();
+    rollout::watch::spawn(crate::mcp::build_tool_ctx);
     system_storage::storage_quota::spawn_periodic();
     mesh::power::idle::spawn();
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
