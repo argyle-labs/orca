@@ -144,13 +144,13 @@ impl ServerCertVerifier for PinVerifier {
 }
 
 pub fn pinned_client_config(pin: Fingerprint) -> Result<rustls::ClientConfig, rustls::Error> {
-    let provider = Arc::new(crate::tls::crypto_provider());
-    let verifier = Arc::new(PinVerifier::new(pin, &provider));
-    Ok(rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth())
+    let verifier = Arc::new(PinVerifier::new(pin, &crate::tls::crypto_provider()));
+    Ok(
+        crate::tls::client_config(crate::tls::TlsVersions::Tls12And13)?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth(),
+    )
 }
 
 #[cfg(all(test, feature = "pki"))]

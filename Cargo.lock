@@ -3879,6 +3879,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "clap",
+ "inventory",
  "jsonschema",
  "orca-contract",
  "orca-db",
@@ -4285,6 +4286,7 @@ dependencies = [
  "orca-notifications",
  "orca-plugin-toolkit",
  "orca-plugins",
+ "orca-rollout",
  "orca-server",
  "orca-spec",
  "orca-system",
@@ -4414,6 +4416,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -4476,7 +4479,6 @@ dependencies = [
  "orca-macro-runtime",
  "orca-utils",
  "rusqlite",
- "rustls",
  "rustls-platform-verifier",
  "schemars 1.2.1",
  "serde",
@@ -4677,6 +4679,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-rollout"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "inventory",
+ "orca-config-source",
+ "orca-contract",
+ "orca-db",
+ "orca-derive",
+ "orca-derive-tool",
+ "orca-macro-runtime",
+ "orca-mesh",
+ "orca-system",
+ "orca-system-lifecycle",
+ "orca-system-plugins",
+ "orca-utils",
+ "orca-workspace-hack",
+ "rusqlite",
+ "schemars 1.2.1",
+ "serde",
+ "serde_path_to_error",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
 name = "orca-route"
 version = "0.2.1-rc.21"
 dependencies = [
@@ -4740,6 +4771,7 @@ dependencies = [
  "orca-plugin-loader",
  "orca-plugin-toolkit",
  "orca-plugins",
+ "orca-rollout",
  "orca-spec",
  "orca-system",
  "orca-system-lifecycle",

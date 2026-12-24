@@ -574,8 +574,8 @@ async fn connect(req: WsOpen, max_message: usize) -> Result<WebSocketStream<Box<
 /// when the plugin asked for `insecure`.
 fn tls_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>> {
     use rustls_platform_verifier::BuilderVerifierExt;
-    utils::tls::ensure_crypto_provider();
-    let builder = rustls::ClientConfig::builder();
+    let builder = utils::tls::client_config(utils::tls::TlsVersions::Tls12And13)
+        .map_err(|e| anyhow!("ws.open: TLS versions: {e}"))?;
     let config = if insecure {
         builder
             .dangerous()
@@ -825,13 +825,15 @@ mod tests {
         } else {
             cert_key
         };
-        let key = rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der()).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der().to_vec())
+            .unwrap();
         let signer = utils::tls::crypto_provider()
             .key_provider
             .load_private_key(key)
             .unwrap();
         let ck = rustls::sign::CertifiedKey::new(vec![cert], signer);
-        let config = rustls::ServerConfig::builder()
+        let config = utils::tls::server_config(utils::tls::TlsVersions::Tls12And13)
+            .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(FixedCert(Arc::new(ck))));
         tokio_rustls::TlsAcceptor::from(Arc::new(config))

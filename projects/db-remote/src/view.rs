@@ -12,6 +12,42 @@ use crate::types::{
 
 type RawColumn = (String, String, String, String, String, String);
 
+const MYSQL_TABLES_SQL: &str = "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES \
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME";
+const MYSQL_COLUMNS_SQL: &str = "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, EXTRA \
+     FROM information_schema.COLUMNS \
+     WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME, ORDINAL_POSITION";
+const MYSQL_FOREIGN_KEYS_SQL: &str = "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
+     FROM information_schema.KEY_COLUMN_USAGE \
+     WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MysqlDatabaseName(String);
+
+impl MysqlDatabaseName {
+    const MAX_LEN: usize = 64;
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<&str> for MysqlDatabaseName {
+    type Error = anyhow::Error;
+
+    fn try_from(name: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            (1..=Self::MAX_LEN).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$'),
+            "invalid MySQL database name {name:?}: use 1-{} of A-Z, a-z, 0-9, _ and $",
+            Self::MAX_LEN
+        );
+        Ok(Self(name.to_owned()))
+    }
+}
+
 #[derive(Debug)]
 pub enum SchemaBuildError {
     NoDatabases,
@@ -219,41 +255,25 @@ async fn query_database(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
     }
 }
 
-async fn query_database_mysql_native(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
-    let opts = mysql_async::OptsBuilder::default()
+fn mysql_native_opts(cfg: &DbConfig) -> anyhow::Result<mysql_async::OptsBuilder> {
+    let database = MysqlDatabaseName::try_from(cfg.database.as_str())?;
+    utils::tls::ensure_crypto_provider();
+    Ok(mysql_async::OptsBuilder::default()
         .ip_or_hostname(cfg.host.clone())
         .tcp_port(cfg.port)
         .user(Some(cfg.user.clone()))
         .pass(Some(cfg.password.clone()))
-        .db_name(Some(cfg.database.clone()));
+        .db_name(Some(database.as_str()))
+        .ssl_opts(mysql_async::SslOpts::default()))
+}
 
-    let pool = Pool::new(opts);
+async fn query_database_mysql_native(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
+    let pool = Pool::new(mysql_native_opts(cfg)?);
     let mut conn = pool.get_conn().await?;
 
-    let db = &cfg.database;
-
-    let raw_tables: Vec<(String, Option<String>)> = conn
-        .query(format!(
-            "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES \
-             WHERE TABLE_SCHEMA='{db}' AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME"
-        ))
-        .await?;
-
-    let raw_cols: Vec<RawColumn> = conn
-        .query(format!(
-            "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, EXTRA \
-             FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA='{db}' ORDER BY TABLE_NAME, ORDINAL_POSITION"
-        ))
-        .await?;
-
-    let raw_fks: Vec<(String, String, String, String)> = conn
-        .query(format!(
-            "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
-             FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE TABLE_SCHEMA='{db}' AND REFERENCED_TABLE_NAME IS NOT NULL"
-        ))
-        .await?;
+    let raw_tables: Vec<(String, Option<String>)> = conn.query(MYSQL_TABLES_SQL).await?;
+    let raw_cols: Vec<RawColumn> = conn.query(MYSQL_COLUMNS_SQL).await?;
+    let raw_fks: Vec<(String, String, String, String)> = conn.query(MYSQL_FOREIGN_KEYS_SQL).await?;
 
     drop(conn);
     pool.disconnect().await.ok();
@@ -262,7 +282,7 @@ async fn query_database_mysql_native(cfg: &DbConfig) -> anyhow::Result<SchemaTab
 }
 
 async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Result<SchemaTab> {
-    let db = &cfg.database;
+    let database = MysqlDatabaseName::try_from(cfg.database.as_str())?;
     let pass_arg = format!("-p{}", cfg.password);
     let base_args: Vec<String> = vec![
         "exec".into(),
@@ -271,14 +291,14 @@ async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Resul
         "-u".into(),
         cfg.user.clone(),
         pass_arg,
-        cfg.database.clone(),
+        database.as_str().to_owned(),
         "--batch".into(),
         "--silent".into(),
     ];
 
-    let run = |sql: String| {
+    let run = |sql: &'static str| {
         let mut args = base_args.clone();
-        args.extend(["-e".into(), sql]);
+        args.extend(["-e".into(), sql.to_owned()]);
         async move {
             let out = utils::privileged::host_command("docker")?
                 .args(&args)
@@ -291,22 +311,11 @@ async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Resul
         }
     };
 
-    let tables_sql = format!(
-        "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES \
-         WHERE TABLE_SCHEMA='{db}' AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME"
-    );
-    let cols_sql = format!(
-        "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, EXTRA \
-         FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='{db}' ORDER BY TABLE_NAME, ORDINAL_POSITION"
-    );
-    let fk_sql = format!(
-        "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
-         FROM information_schema.KEY_COLUMN_USAGE \
-         WHERE TABLE_SCHEMA='{db}' AND REFERENCED_TABLE_NAME IS NOT NULL"
-    );
-
-    let (tables_tsv, cols_tsv, fk_tsv) =
-        tokio::try_join!(run(tables_sql), run(cols_sql), run(fk_sql))?;
+    let (tables_tsv, cols_tsv, fk_tsv) = tokio::try_join!(
+        run(MYSQL_TABLES_SQL),
+        run(MYSQL_COLUMNS_SQL),
+        run(MYSQL_FOREIGN_KEYS_SQL)
+    )?;
 
     let raw_tables: Vec<(String, Option<String>)> = tsv_rows(&tables_tsv, 2)
         .into_iter()
@@ -333,11 +342,14 @@ async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Resul
 }
 
 async fn query_database_postgres(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
-    let conn_str = format!(
-        "host={} port={} user={} password={} dbname={}",
-        cfg.host, cfg.port, cfg.user, cfg.password, cfg.database
-    );
-    let (client, connection) = tokio_postgres::connect(&conn_str, tokio_postgres::NoTls).await?;
+    let (client, connection) = tokio_postgres::Config::new()
+        .host(&cfg.host)
+        .port(cfg.port)
+        .user(&cfg.user)
+        .password(&cfg.password)
+        .dbname(&cfg.database)
+        .connect(tokio_postgres::NoTls)
+        .await?;
     tokio::spawn(connection);
 
     let tables_rows = client
@@ -408,8 +420,8 @@ fn sqlite_table_columns(
     conn: &rusqlite::Connection,
     table: &str,
 ) -> rusqlite::Result<Vec<RawColumn>> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info(\"{table}\")"))?;
-    stmt.query_map([], |r| {
+    let mut stmt = conn.prepare("SELECT * FROM pragma_table_info(?1)")?;
+    stmt.query_map([table], |r| {
         let nullable = if r.get::<_, i32>(3)? != 0 {
             "NO"
         } else {
@@ -456,8 +468,8 @@ async fn query_database_sqlite(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
             raw_cols.extend(sqlite_table_columns(&conn, table)?);
 
             let fks: Vec<(String, String, String, String)> = {
-                let mut stmt = conn.prepare(&format!("PRAGMA foreign_key_list(\"{table}\")"))?;
-                stmt.query_map([], |r| {
+                let mut stmt = conn.prepare("SELECT * FROM pragma_foreign_key_list(?1)")?;
+                stmt.query_map([table], |r| {
                     Ok((
                         table.clone(),
                         r.get::<_, String>(3)?,
@@ -981,6 +993,61 @@ domainsFile = "~/domains.json"
             container: None,
             domains_file: None,
         }
+    }
+
+    #[test]
+    fn mysql_database_names_are_validated() {
+        for ok in ["app", "app_db", "App$2", &"a".repeat(64)] {
+            assert!(MysqlDatabaseName::try_from(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "d' OR '1'='1",
+            "-e",
+            "db name",
+            "db;DROP",
+            "db`x",
+            &"a".repeat(65),
+        ] {
+            assert!(MysqlDatabaseName::try_from(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mysql_native_requires_tls() {
+        let mut cfg = refused_cfg("mysql");
+        cfg.database = "app".into();
+        let opts = mysql_async::Opts::from(mysql_native_opts(&cfg).unwrap());
+        assert!(opts.ssl_opts().is_some());
+        assert_eq!(opts.db_name(), Some("app"));
+    }
+
+    #[tokio::test]
+    async fn mysql_paths_refuse_an_invalid_database_name_before_connecting() {
+        let mut cfg = refused_cfg("mysql");
+        cfg.database = "d' OR '1'='1".into();
+        let native = query_database_mysql_native(&cfg).await.unwrap_err();
+        assert!(format!("{native:#}").contains("invalid MySQL database name"));
+        let docker = query_database_docker(&cfg, "orca-nonexistent-test-container")
+            .await
+            .unwrap_err();
+        assert!(format!("{docker:#}").contains("invalid MySQL database name"));
+    }
+
+    #[tokio::test]
+    async fn query_database_sqlite_handles_quotes_in_table_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("app.sqlite");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE \"we\"\"ird\" (id INTEGER PRIMARY KEY);\n\
+             CREATE TABLE child (parent_id INTEGER REFERENCES \"we\"\"ird\"(id));",
+        )
+        .unwrap();
+        drop(conn);
+        let tab = query_database_sqlite(&sqlite_cfg(&db_path)).await.unwrap();
+        assert_eq!(tab.columns["we\"ird"][0].key, "PRI");
+        assert_eq!(tab.foreign_keys[0].ref_table, "we\"ird");
     }
 
     #[tokio::test]

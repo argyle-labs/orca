@@ -2771,7 +2771,11 @@ mod tests {
     }
 
     fn refresh_params(cn: &str) -> Value {
-        let (csr_client_pem, _, csr_server_pem, _) = utils::pki::build_refresh_csrs(cn).unwrap();
+        let utils::pki::RefreshCsrPems {
+            client_csr: csr_client_pem,
+            server_csr: csr_server_pem,
+            ..
+        } = utils::pki::build_refresh_csrs(cn).unwrap();
         serde_json::json!({
             "joiner_hostname": cn,
             "csr_client_pem": csr_client_pem,
@@ -3114,7 +3118,7 @@ mod tests {
         let (leaf, leaf_key) = utils::pki::load_or_init_bootstrap_cert(f.dir.path()).unwrap();
         let mut p = rotation(&f, &f.old_key, Some(NOW + 86_400));
         p.current_cert_pem = leaf;
-        p.current_key_pem = leaf_key;
+        p.current_key_pem = leaf_key.to_string();
         let err = check_ca_rotation(&p, &f.old_cert, None, &[], NOW).unwrap_err();
         assert!(format!("{err:#}").contains("not a CA"), "got: {err:#}");
     }
