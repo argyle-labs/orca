@@ -914,7 +914,7 @@ pub enum PluginCreateOutput {
     domain = "plugin",
     verb = "create",
     execute_gated = false,
-    description = "[MUTATES STATE] Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`."
+    description = "Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`."
 )]
 async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCreateOutput> {
     match args.action {
@@ -1548,7 +1548,7 @@ const fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
     execute_gated = false,
     dry_run_aware = true,
     dry_run_neutralize = neutralize_plugin_update,
-    description = "[MUTATES STATE] Update ONE installed plugin to the newest release (or a pinned `--version`). DRY RUN by default — resolves installed→target and reports whether an update is available without touching disk; pass `--execute` to install. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses.",
+    description = "Update ONE installed plugin to the newest release (or a pinned `--version`). DRY RUN by default — resolves installed→target and reports whether an update is available without touching disk; pass `--execute` to install. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses.",
 )]
 async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {
     let entry = find_catalog_entry(catalog_resolved(ctx).await, &args.name, false);
@@ -1882,7 +1882,7 @@ pub struct PluginUninstallOutput {
     id = "cc066324-da54-7e17-a089-c2c9d919cc0e",
     domain = "plugin",
     verb = "delete",
-    description = "[MUTATES STATE] Remove a plugin: delete its executable from the install dir and unregister its tools from the live registry. Idempotent — reports what it actually removed."
+    description = "Remove a plugin: delete its executable from the install dir and unregister its tools from the live registry. Idempotent — reports what it actually removed."
 )]
 fn plugin_uninstall(args: PluginUninstallArgs, ctx: &ToolCtx) -> Result<PluginUninstallOutput> {
     let PluginUninstallArgs {

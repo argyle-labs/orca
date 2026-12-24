@@ -293,7 +293,7 @@ fn schedule_owner_list(
     id = "60601db1-933a-7842-b736-2061454206fb",
     domain = "schedule",
     verb = "create",
-    description = "[MUTATES STATE] Invoke a scheduled job immediately, out-of-band from the loop. Useful for testing schedule wiring without waiting for the next firing. `action=run` (the default and only action) runs the row's job now."
+    description = "Invoke a scheduled job immediately, out-of-band from the loop. Useful for testing schedule wiring without waiting for the next firing. `action=run` (the default and only action) runs the row's job now."
 )]
 async fn schedule_run(
     args: ScheduleRunArgs,

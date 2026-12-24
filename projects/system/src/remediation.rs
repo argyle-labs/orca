@@ -144,7 +144,7 @@ pub struct RemediationSetOutput {
     id = "09eaeab6-0466-7df1-bf16-bf7a80790e72",
     domain = "system",
     verb = "remediation.set",
-    description = "[MUTATES STATE] Set this host's self-heal remediation policy. Governs whether orca's self-healing controllers act automatically, propose the action for approval, or stay silent."
+    description = "Set this host's self-heal remediation policy. Governs whether orca's self-healing controllers act automatically, propose the action for approval, or stay silent."
 )]
 fn remediation_set(
     args: RemediationSetArgs,

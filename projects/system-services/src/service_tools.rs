@@ -403,7 +403,7 @@ pub enum ServiceCreateOutput {
     domain = "service",
     verb = "create",
     tool_callable = true,
-    description = "[MUTATES STATE] Create a service artifact. `action=deploy` builds the backend's `WorkloadSpec` and places it on a matching deploy target — the service backend describes *what* to run; the deploy target runs it (composition, not duplication). `action=backup` snapshots a service instance's config/data, delegating to the backend's own backup engine (no duplicate logic here)."
+    description = "Create a service artifact. `action=deploy` builds the backend's `WorkloadSpec` and places it on a matching deploy target — the service backend describes *what* to run; the deploy target runs it (composition, not duplication). `action=backup` snapshots a service instance's config/data, delegating to the backend's own backup engine (no duplicate logic here)."
 )]
 async fn service_create(
     args: ServiceCreateArgs,
@@ -575,7 +575,7 @@ pub struct OkOutput {
     id = "9216d9be-0c8a-7b67-93b0-d440f3cd07d4",
     domain = "service",
     verb = "update",
-    description = "[MUTATES STATE] Update a running service instance. `action=configure` applies a service-specific config payload idempotently; `action=restore` restores the instance from a backup artifact path (`--from`)."
+    description = "Update a running service instance. `action=configure` applies a service-specific config payload idempotently; `action=restore` restores the instance from a backup artifact path (`--from`)."
 )]
 async fn service_update(
     args: ServiceUpdateArgs,

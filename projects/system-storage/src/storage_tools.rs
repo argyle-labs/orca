@@ -548,6 +548,7 @@ pub struct StorageShareUpdateArgs {
     #[arg(long, hide = true)]
     pub options_rendered: Option<String>,
     #[arg(long)]
+    #[schemars(extend("x-orca-secret" = true))]
     pub credential: Option<String>,
     #[arg(long)]
     #[orca(
@@ -1089,7 +1090,7 @@ const fn neutralize_repair_permissions(args: &mut StorageShareRepairPermsArgs) {
     execute_gated = false,
     dry_run_aware = true,
     dry_run_neutralize = neutralize_repair_permissions,
-    description = "[MUTATES STATE] Repair a share's permissions. Without `--apply` it detects mode and ownership drift against sibling shares and changes nothing; with `--apply` it writes the confirmed mode/owner onto the path.",
+    description = "Repair a share's permissions. Without `--apply` it detects mode and ownership drift against sibling shares and changes nothing; with `--apply` it writes the confirmed mode/owner onto the path.",
 )]
 async fn storage_share_repair_permissions(
     args: StorageShareRepairPermsArgs,
@@ -1221,7 +1222,7 @@ async fn detect_permission_drift(
     id = "1dad8edd-ab2c-7486-8b53-b187b71d6765",
     domain = "storage.share",
     verb = "update",
-    description = "[MUTATES STATE] Edit a share row, or drive a coordinated source op. `action` omitted → CRUD PATCH; `drain` / `resume` / `reboot_source` → the coordinated orchestration."
+    description = "Edit a share row, or drive a coordinated source op. `action` omitted → CRUD PATCH; `drain` / `resume` / `reboot_source` → the coordinated orchestration."
 )]
 async fn storage_share_update(
     args: StorageShareUpdateArgs,
@@ -1398,7 +1399,7 @@ async fn current_export(
     role = "admin",
     execute_gated = false,
     dry_run_aware = true,
-    description = "[MUTATES STATE] Create or replace the export at `path` on `provider`. Clients must be IP addresses or CIDRs no wider than /24 (v4) or /64 (v6) unless `allowUnsafe`; options come from an allowlist. `dryRun` returns the before/after without writing."
+    description = "Create or replace the export at `path` on `provider`. Clients must be IP addresses or CIDRs no wider than /24 (v4) or /64 (v6) unless `allowUnsafe`; options come from an allowlist. `dryRun` returns the before/after without writing."
 )]
 async fn storage_export_update(
     args: StorageExportUpdateArgs,
@@ -1449,7 +1450,7 @@ async fn storage_export_update(
     role = "admin",
     execute_gated = false,
     dry_run_aware = true,
-    description = "[MUTATES STATE] Withdraw the export at `path` on `provider`; the data is left untouched. `dryRun` returns the before/after without writing."
+    description = "Withdraw the export at `path` on `provider`; the data is left untouched. `dryRun` returns the before/after without writing."
 )]
 async fn storage_export_delete(
     args: StorageExportDeleteArgs,
@@ -2100,7 +2101,7 @@ async fn mount_unmount_addressed(
     id = "edda9b45-5ac2-7c10-ad86-453cfe384657",
     domain = "storage.mount",
     verb = "update",
-    description = "[MUTATES STATE] Edit a mount placement or drive one of the mount imperatives. `action` omitted → PATCH the `mounts` placement row (CRUD); `apply` / `unmount` / `recover` → the autofs-backed imperatives, byte-for-byte unchanged."
+    description = "Edit a mount placement or drive one of the mount imperatives. `action` omitted → PATCH the `mounts` placement row (CRUD); `apply` / `unmount` / `recover` → the autofs-backed imperatives, byte-for-byte unchanged."
 )]
 async fn storage_mount_update(
     args: StorageMountUpdateArgs,
@@ -2365,7 +2366,7 @@ fn opt_non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String
     id = "093307af-725e-72c1-88b2-eca435e0238a",
     domain = "storage.mount",
     verb = "create",
-    description = "[MUTATES STATE] Author a new mount placement. A placement owns no routes — it references a share, whose canonical route set is the failover truth. Errors if the host already has a placement with the same `name` (`UNIQUE(host, name)`), or — the multi-mount guard — a placement already targeting the same `(host, target)`, unless `--force`."
+    description = "Author a new mount placement. A placement owns no routes — it references a share, whose canonical route set is the failover truth. Errors if the host already has a placement with the same `name` (`UNIQUE(host, name)`), or — the multi-mount guard — a placement already targeting the same `(host, target)`, unless `--force`."
 )]
 fn storage_mount_create(
     args: StorageMountCreateArgs,
@@ -2459,7 +2460,7 @@ pub struct StorageMountDeleteOutput {
     id = "65b3e2b1-4fb9-7c86-b347-2dfa30ae78d9",
     domain = "storage.mount",
     verb = "delete",
-    description = "[MUTATES STATE] Remove a mount placement by `id`. Idempotent — a missing id reports `changed: false`."
+    description = "Remove a mount placement by `id`. Idempotent — a missing id reports `changed: false`."
 )]
 fn storage_mount_delete(
     args: StorageMountDeleteArgs,

@@ -518,7 +518,7 @@ async fn run_completion(
     domain = "action",
     verb = "complete",
     role = "admin",
-    description = "[MUTATES STATE] Mark an action item done: claim it, save the values it asks for, run its check, then retry the blocked call. The item returns to pending, with the failure recorded, when the check or the retry fails."
+    description = "Mark an action item done: claim it, save the values it asks for, run its check, then retry the blocked call. The item returns to pending, with the failure recorded, when the check or the retry fails."
 )]
 async fn action_complete(
     args: ActionCompleteArgs,
@@ -614,7 +614,7 @@ pub struct ActionDismissOutput {
     domain = "action",
     verb = "dismiss",
     role = "admin",
-    description = "[MUTATES STATE] Drop a pending action item, or one stuck in running, without retrying its call."
+    description = "Drop a pending action item, or one stuck in running, without retrying its call."
 )]
 fn action_dismiss(
     args: ActionDismissArgs,

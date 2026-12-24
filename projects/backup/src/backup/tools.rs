@@ -648,7 +648,7 @@ pub struct BackupRunArgs {
     data_mutation = true,
     role = "admin",
     execute_gated = true,
-    description = "[MUTATES STATE] Run backups. `--kind` backs up that kind; `--all` fans out over every registered kind (log-and-skip on failure). All-kinds is opt-in: with neither, the run refuses and lists the kinds so the caller chooses explicitly. Each kind is written to every configured target that accepts it (this host's `backup`/`targets` config, or the built-in `local` fallback); old backups beyond the retention policy are pruned per instance, per target."
+    description = "Run backups. `--kind` backs up that kind; `--all` fans out over every registered kind (log-and-skip on failure). All-kinds is opt-in: with neither, the run refuses and lists the kinds so the caller chooses explicitly. Each kind is written to every configured target that accepts it (this host's `backup`/`targets` config, or the built-in `local` fallback); old backups beyond the retention policy are pruned per instance, per target."
 )]
 async fn backup_run(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRunOutput> {
     let mut args = args;
@@ -881,7 +881,7 @@ pub struct BackupCheckOutput {
     verb = "check",
     data_mutation = true,
     role = "admin",
-    description = "[MUTATES STATE] Check the whole fleet for backup destinations that write the same folder on the same backing (which corrupts backups). Re-publishes this host's resolved destinations, unions every node's, and raises a dismissable notification per collision — non-blocking, \"try to correct.\" Also clears notifications for collisions that no longer exist."
+    description = "Check the whole fleet for backup destinations that write the same folder on the same backing (which corrupts backups). Re-publishes this host's resolved destinations, unions every node's, and raises a dismissable notification per collision — non-blocking, \"try to correct.\" Also clears notifications for collisions that no longer exist."
 )]
 async fn backup_check(_args: BackupCheckArgs, ctx: &ToolCtx) -> anyhow::Result<BackupCheckOutput> {
     let collisions = refresh_and_check_collisions(ctx).await?;
@@ -956,7 +956,7 @@ pub enum BackupRestoreOutput {
     data_mutation = true,
     role = "admin",
     execute_gated = true,
-    description = "[MUTATES STATE] Restore a kind/instance from a dated backup. Destructive: without `--id` or `--approve-all` it lists the available backups and restores nothing."
+    description = "Restore a kind/instance from a dated backup. Destructive: without `--id` or `--approve-all` it lists the available backups and restores nothing."
 )]
 async fn backup_restore(
     args: BackupRestoreArgs,
@@ -1154,7 +1154,7 @@ pub struct BackupSyncOutput {
     role = "admin",
     execute_gated = true,
     local_only = true,
-    description = "[MUTATES STATE] Sync one opted-in kind with the other hosts sharing its targets, on THIS host only. For each instance: pull the targets, restore the newest backup if another host wrote it, back up (a kind reporting nothing changed commits nothing), prune, then push the targets that changed. Restoring overwrites live state, so only kinds advertising `syncable` run, never `host`. A failing instance is reported and the rest still sync."
+    description = "Sync one opted-in kind with the other hosts sharing its targets, on THIS host only. For each instance: pull the targets, restore the newest backup if another host wrote it, back up (a kind reporting nothing changed commits nothing), prune, then push the targets that changed. Restoring overwrites live state, so only kinds advertising `syncable` run, never `host`. A failing instance is reported and the rest still sync."
 )]
 async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<BackupSyncOutput> {
     let p = sync_provider(&args.kind)?;

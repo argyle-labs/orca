@@ -47,7 +47,7 @@ pub struct ProfileOutput {
     id = "ec310f9d-be43-7f5b-b5de-7aeb091bc0b0",
     domain = "system",
     verb = "profile",
-    description = "[MUTATES STATE] Toggle heap profiling for a plugin. Takes effect on the plugin's next spawn."
+    description = "Toggle heap profiling for a plugin. Takes effect on the plugin's next spawn."
 )]
 fn system_profile(args: ProfileArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ProfileOutput> {
     if args.plugin.trim().is_empty() {

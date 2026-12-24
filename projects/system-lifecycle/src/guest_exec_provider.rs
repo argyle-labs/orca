@@ -236,7 +236,7 @@ pub struct GuestExecArgs {
     domain = "guest",
     verb = "exec",
     role = "admin",
-    description = "[MUTATES STATE] Run an allowlisted command inside a guest, returning its captured stdout/stderr/exit code. Routes to the LXC seam or the VM guest-agent backend by the guest's kind. Admin-only and side-effecting — mirrors the `orca admin lxc-exec` privilege boundary."
+    description = "Run an allowlisted command inside a guest, returning its captured stdout/stderr/exit code. Routes to the LXC seam or the VM guest-agent backend by the guest's kind. Admin-only and side-effecting — mirrors the `orca admin lxc-exec` privilege boundary."
 )]
 async fn guest_exec_run(args: GuestExecArgs, ctx: &ToolCtx) -> Result<ExecOutput> {
     let provider = provider_for(&args.id).await;
@@ -432,7 +432,7 @@ fn check_contents_parse(path: &str, contents: &[u8], allow_unparseable: bool) ->
     verb = "write_file",
     role = "admin",
     tool_callable = true,
-    description = "[MUTATES STATE] Write a file into a guest — the confined `pct push` seam for an LXC, the guest-agent `file-write` for a VM. Admin-only and side-effecting — mirrors the `orca admin lxc-push` privilege boundary; the payload never rides argv."
+    description = "Write a file into a guest — the confined `pct push` seam for an LXC, the guest-agent `file-write` for a VM. Admin-only and side-effecting — mirrors the `orca admin lxc-push` privilege boundary; the payload never rides argv."
 )]
 async fn guest_write_file(args: GuestWriteFileArgs, ctx: &ToolCtx) -> Result<()> {
     check_contents_parse(&args.path, args.contents.as_bytes(), args.allow_unparseable)?;

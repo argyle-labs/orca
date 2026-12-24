@@ -52,6 +52,7 @@ enum Availability {
 struct AuthPolicy {
     role: Option<LitStr>,
     second_factor: bool,
+    sensitive: bool,
 }
 
 struct ToolAttr {
@@ -125,6 +126,7 @@ impl ToolAttrBuilder {
             "tool_calls" => push_tool_calls(&mut self.tool_calls, value)?,
             "role" => self.auth.role = Some(parse_role(value)?),
             "second_factor" => self.auth.second_factor = lit_bool(value, "second_factor")?,
+            "sensitive" => self.auth.sensitive = lit_bool(value, "sensitive")?,
             "dev_only" => {
                 if lit_bool(value, "dev_only")? {
                     self.availability = Availability::DevOnly;
@@ -562,6 +564,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
     let dry_run_aware = attr.dry_run.aware;
     let tool_callable = attr.tool_callable;
     let second_factor = attr.auth.second_factor;
+    let sensitive = attr.auth.sensitive;
     let dev_only = attr.availability == Availability::DevOnly;
     let reaches = &attr.reaches;
     let tool_calls = &attr.tool_calls;
@@ -606,6 +609,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
             const DEV_ONLY: bool = #dev_only;
             #role_const
             const REQUIRES_SECOND_FACTOR: bool = #second_factor;
+            const SENSITIVE: bool = #sensitive;
             type Args = #args_ty;
             type Output = #output_ty;
             #neutralize_fn

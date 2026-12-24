@@ -56,6 +56,7 @@ pub struct AuthLoginArgs {
         description = "Required for `provider=\"anthropic\"`. Ignored for OAuth providers."
     )]
     #[arg(help = "Required for `provider=\"anthropic\"`. Ignored for OAuth providers.")]
+    #[schemars(extend("x-orca-secret" = true))]
     pub key: Option<String>,
 }
 
@@ -116,7 +117,7 @@ fn auth_session_detail(
     domain = "auth.session",
     verb = "delete",
     data_mutation = false,
-    description = "[MUTATES STATE] Remove a stored credential. `removed=false` if nothing was stored."
+    description = "Remove a stored credential. `removed=false` if nothing was stored."
 )]
 fn auth_session_delete(
     args: AuthLogoutArgs,
@@ -142,7 +143,7 @@ fn auth_session_delete(
     domain = "auth.session",
     verb = "create",
     data_mutation = false,
-    description = "[MUTATES STATE] Authenticate with a provider. Anthropic: pass `key`. GitHub: device-flow. Atlassian: PKCE."
+    description = "Authenticate with a provider. Anthropic: pass `key`. GitHub: device-flow. Atlassian: PKCE."
 )]
 async fn auth_session_create(
     args: AuthLoginArgs,
@@ -244,6 +245,7 @@ pub struct TokenCreateOutput {
     #[schemars(
         description = "Plaintext bearer token — returned exactly once. Store it now; it is unrecoverable from the DB."
     )]
+    #[schemars(extend("x-orca-secret" = true))]
     pub token: String,
 }
 
@@ -342,7 +344,7 @@ fn check_role_within_caller(requested: &str, caller_role: &str) -> anyhow::Resul
     domain = "auth.token",
     verb = "create",
     data_mutation = false,
-    description = "[MUTATES STATE] Mint a new REST/MCP bearer token on THIS host. Plaintext is returned exactly once and cannot be recovered from the DB. Token only authenticates calls to this host's `:12000` — not to other peers."
+    description = "Mint a new REST/MCP bearer token on THIS host. Plaintext is returned exactly once and cannot be recovered from the DB. Token only authenticates calls to this host's `:12000` — not to other peers."
 )]
 fn auth_token_create(
     args: TokenCreateArgs,
@@ -428,7 +430,7 @@ fn auth_token_list(
     domain = "auth.token",
     verb = "delete",
     data_mutation = false,
-    description = "[MUTATES STATE] Revoke a token by id. Returns `revoked=false` if the id wasn't found."
+    description = "Revoke a token by id. Returns `revoked=false` if the id wasn't found."
 )]
 fn auth_token_delete(
     TokenRevokeArgs { id }: TokenRevokeArgs,
@@ -468,6 +470,7 @@ pub struct LoginArgs {
     #[arg(
         help = "Password. Omit alongside `username` for the browser flow. When supplied directly, prefer stdin to keep credentials out of shell history."
     )]
+    #[schemars(extend("x-orca-secret" = true))]
     pub password: Option<String>,
 }
 
@@ -508,7 +511,7 @@ pub struct LoginOutput {
     role = "any",
     cli = manual,
     execute_gated = false,
-    description = "[MUTATES STATE] Authenticate the operator on THIS host and persist a CLI session at `$ORCA_HOME/session` (mode 0600). Replaces the legacy `first_admin` ambient-identity fallback on CLI + MCP-stdio. Omitting `username`/`password` is reserved for the CLI's browser flow; the daemon body refuses missing creds so an unauth'd REST caller can't trip the side effect.",
+    description = "Authenticate the operator on THIS host and persist a CLI session at `$ORCA_HOME/session` (mode 0600). Replaces the legacy `first_admin` ambient-identity fallback on CLI + MCP-stdio. Omitting `username`/`password` is reserved for the CLI's browser flow; the daemon body refuses missing creds so an unauth'd REST caller can't trip the side effect.",
 )]
 fn auth_login(
     LoginArgs { username, password }: LoginArgs,
@@ -742,7 +745,7 @@ pub struct LogoutOutput {
     verb = "logout",
     execute_gated = false,
     data_mutation = false,
-    description = "[MUTATES STATE] Revoke the on-disk CLI session and remove `$ORCA_HOME/session`. Idempotent — `revoked=false` means there was no active session to clear."
+    description = "Revoke the on-disk CLI session and remove `$ORCA_HOME/session`. Idempotent — `revoked=false` means there was no active session to clear."
 )]
 fn auth_logout(_args: LogoutArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogoutOutput> {
     let session_path = Some(ctx.config.app_dir.join("session"));

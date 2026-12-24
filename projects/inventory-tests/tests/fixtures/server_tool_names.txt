@@ -39,12 +39,8 @@ backup.sync
 config.delete
 config.detail
 config.list
-config.source.apply
 config.source.diff
-config.source.pull
-config.source.push
 config.source.status
-config.source.sync
 config.upsert
 container.create
 container.detail

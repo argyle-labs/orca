@@ -172,7 +172,7 @@ pub struct LxcDevPassthroughArgs {
     domain = "lxc",
     verb = "dev_passthrough",
     role = "admin",
-    description = "[MUTATES STATE] Bind a host device node into an LXC guest's `dev0` slot — mirrors the `orca admin lxc-dev-passthrough` privilege boundary. Admin-only and side-effecting; the device path is checked against a fixed allowlist root-side."
+    description = "Bind a host device node into an LXC guest's `dev0` slot — mirrors the `orca admin lxc-dev-passthrough` privilege boundary. Admin-only and side-effecting; the device path is checked against a fixed allowlist root-side."
 )]
 async fn lxc_dev_passthrough(args: LxcDevPassthroughArgs, _ctx: &ToolCtx) -> Result<()> {
     let op = LxcDevPassthroughOp {
