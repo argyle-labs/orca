@@ -451,7 +451,7 @@ async fn postgres_client(cfg: &DbConfig) -> anyhow::Result<tokio_postgres::Clien
     let (client, connection) = pg
         .ssl_mode(tokio_postgres::config::SslMode::Require)
         .channel_binding(tokio_postgres::config::ChannelBinding::Require)
-        .connect(utils::tls_postgres::MakeRustlsConnect::new(tls))
+        .connect(crate::tls_postgres::MakeRustlsConnect::new(tls))
         .await?;
     tokio::spawn(connection);
     Ok(client)

@@ -4032,11 +4032,14 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "x509-cert",
 ]
 
 [[package]]
@@ -5142,7 +5145,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-postgres",
  "tokio-rustls",
  "tokio-util",
  "toml 1.2.3+spec-1.1.0",

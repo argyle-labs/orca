@@ -72,8 +72,6 @@ pub mod invocation_scope;
 pub mod tls;
 #[cfg(feature = "http")]
 pub mod tls_pin;
-#[cfg(feature = "postgres")]
-pub mod tls_postgres;
 
 pub const TEST_SCOPE: bool = cfg!(feature = "test-scope");
 

@@ -24,9 +24,12 @@ tracing = { workspace = true }
 tokio = { workspace = true }
 tokio-postgres = { workspace = true }
 toml = { workspace = true }
-utils = { workspace = true, features = ["tls", "pki", "postgres"] }
+utils = { workspace = true, features = ["tls", "pki"] }
 rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
+sha2 = { workspace = true }
+tokio-rustls = { workspace = true }
+x509-cert = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]

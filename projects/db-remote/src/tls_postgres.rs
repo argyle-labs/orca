@@ -14,13 +14,13 @@ use x509_cert::der::Decode;
 use x509_cert::der::oid::db::rfc5912;
 
 #[derive(Debug, Clone)]
-pub struct MakeRustlsConnect {
+pub(crate) struct MakeRustlsConnect {
     config: Arc<ClientConfig>,
 }
 
 impl MakeRustlsConnect {
     #[must_use]
-    pub fn new(config: ClientConfig) -> Self {
+    pub(crate) fn new(config: ClientConfig) -> Self {
         Self {
             config: Arc::new(config),
         }
@@ -44,7 +44,7 @@ where
 }
 
 #[derive(Debug)]
-pub struct RustlsConnect {
+pub(crate) struct RustlsConnect {
     config: Arc<ClientConfig>,
     server_name: ServerName<'static>,
 }
@@ -68,7 +68,7 @@ where
 }
 
 #[derive(Debug)]
-pub struct RustlsStream<S>(tokio_rustls::client::TlsStream<S>);
+pub(crate) struct RustlsStream<S>(tokio_rustls::client::TlsStream<S>);
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RustlsStream<S> {
     fn poll_read(
@@ -130,16 +130,16 @@ fn tls_server_end_point(cert_der: &[u8]) -> Option<Vec<u8>> {
     Some(digest)
 }
 
-#[cfg(all(test, feature = "pki"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tls::{TlsVersions, client_config, server_config};
     use rustls::RootCertStore;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use utils::tls::{TlsVersions, client_config, server_config};
 
     #[test]
     fn end_point_hash_follows_the_signature_hash() {
-        let (p256, _) = crate::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        let (p256, _) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
         assert_eq!(
             tls_server_end_point(p256.as_ref()),
             Some(Sha256::digest(p256.as_ref()).to_vec())
@@ -149,8 +149,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_adapter_connects_to_a_server_its_roots_trust() {
-        crate::tls::ensure_crypto_provider();
-        let (cert, key) = crate::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        utils::tls::ensure_crypto_provider();
+        let (cert, key) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
         let key = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der().to_vec()).unwrap();
         let server = server_config(TlsVersions::Tls12And13)
             .unwrap()
@@ -186,9 +186,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_adapter_refuses_an_unknown_server() {
-        crate::tls::ensure_crypto_provider();
-        let (cert, key) = crate::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
-        let (other, _) = crate::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        utils::tls::ensure_crypto_provider();
+        let (cert, key) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        let (other, _) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
         let key = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der().to_vec()).unwrap();
         let server = server_config(TlsVersions::Tls12And13)
             .unwrap()
