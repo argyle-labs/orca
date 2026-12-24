@@ -8,11 +8,6 @@
 //!   * `mesh-bootstrap.orca.local` (`MESH_BOOTSTRAP_SAN`) — pre-pairing
 //!     channel. No client cert: trust is established at the next layer via
 //!     pinned bootstrap pubkey + pairing code.
-//!
-//! The TLS cert resolver and client-cert verifier both read from disk on
-//! every handshake so leaf rotation and `orca mesh accept` (writes a fresh mesh
-//! CA into place) take effect without a daemon restart — `atomic_write_pem`
-//! does a tmp-write + rename so reads only ever see the old or new file.
 
 use anyhow::{Context, Result};
 use rustls::server::WebPkiClientVerifier;
@@ -150,14 +145,9 @@ fn extract_peer_cn(tls: &tokio_rustls::server::TlsStream<tokio::net::TcpStream>)
 // ── TLS acceptor ─────────────────────────────────────────────────────────────
 
 pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
-    // Eagerly materialize the bootstrap cert+key so the on-disk file exists
-    // before the first handshake — the resolver re-reads it per handshake,
-    // but the file has to exist on the first one too.
     utils::pki::load_or_init_bootstrap_cert(pki_dir).context("init bootstrap TLS cert")?;
 
-    let resolver = Arc::new(HotReloadResolver {
-        pki_dir: pki_dir.to_path_buf(),
-    });
+    let resolver = Arc::new(HotReloadResolver::new(pki_dir));
 
     let client_cert_verifier = Arc::new(HotReloadClientVerifier::new(pki_dir)?);
 
@@ -168,43 +158,91 @@ pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
     Ok(TlsAcceptor::from(Arc::new(server_config)))
 }
 
-/// Cert resolver that reads cert+key PEM from disk on every handshake. This
-/// is how seamless leaf-cert rotation works: `atomic_write_pem` does a
-/// tmp-write + rename, so a reader sees either the old or the new file but
-/// never a half-written one. Cost is microseconds per handshake.
 #[derive(Debug)]
 struct HotReloadResolver {
     pki_dir: PathBuf,
+    mesh_server: CachedKey,
+    bootstrap: CachedKey,
+}
+
+type FileStamp = Option<(std::time::SystemTime, u64)>;
+
+type CachedSlot = Option<(Vec<FileStamp>, Arc<rustls::sign::CertifiedKey>)>;
+
+#[derive(Debug, Default)]
+struct CachedKey(StdMutex<CachedSlot>);
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+impl CachedKey {
+    fn slot(&self) -> std::sync::MutexGuard<'_, CachedSlot> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn get_or_load(
+        &self,
+        files: &[PathBuf],
+        load: impl FnOnce() -> Result<Arc<rustls::sign::CertifiedKey>>,
+    ) -> Result<Arc<rustls::sign::CertifiedKey>> {
+        let stamps: Vec<FileStamp> = files.iter().map(|p| file_stamp(p)).collect();
+        let cached = self
+            .slot()
+            .as_ref()
+            .filter(|(seen, _)| *seen == stamps)
+            .map(|(_, key)| Arc::clone(key));
+        if let Some(key) = cached {
+            return Ok(key);
+        }
+        let key = load()?;
+        *self.slot() = Some((stamps, Arc::clone(&key)));
+        Ok(key)
+    }
 }
 
 impl HotReloadResolver {
-    fn load_mesh_server_ck(&self) -> Result<rustls::sign::CertifiedKey> {
-        let cert_pem = std::fs::read_to_string(utils::pki::mesh_server_cert_path(&self.pki_dir))
-            .context("read mesh server cert")?;
-        let key_pem = std::fs::read_to_string(utils::pki::mesh_server_key_path(&self.pki_dir))
-            .context("read mesh server key")?;
-        Self::build_ck(&cert_pem, &key_pem)
-    }
-
-    fn load_bootstrap_ck(&self) -> Result<rustls::sign::CertifiedKey> {
-        let mut cert_pem = std::fs::read_to_string(utils::pki::bootstrap_cert_path(&self.pki_dir))
-            .context("read bootstrap cert")?;
-        let key_pem = std::fs::read_to_string(utils::pki::bootstrap_key_path(&self.pki_dir))
-            .context("read bootstrap key")?;
-        if let Ok(ca_pem) = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&self.pki_dir)) {
-            cert_pem.push('\n');
-            cert_pem.push_str(&ca_pem);
+    fn new(pki_dir: &Path) -> Self {
+        Self {
+            pki_dir: pki_dir.to_path_buf(),
+            mesh_server: CachedKey::default(),
+            bootstrap: CachedKey::default(),
         }
-        Self::build_ck(&cert_pem, &key_pem)
     }
 
-    fn build_ck(cert_pem: &str, key_pem: &str) -> Result<rustls::sign::CertifiedKey> {
-        let (chain, key) = utils::pki::parse_cert_and_key(cert_pem, key_pem)?;
-        let signing = utils::tls::crypto_provider()
-            .key_provider
-            .load_private_key(key)
-            .context("load private key")?;
-        Ok(rustls::sign::CertifiedKey::new(chain, signing))
+    fn load_mesh_server_ck(&self) -> Result<Arc<rustls::sign::CertifiedKey>> {
+        let cert_path = utils::pki::mesh_server_cert_path(&self.pki_dir);
+        let key_path = utils::pki::mesh_server_key_path(&self.pki_dir);
+        self.mesh_server
+            .get_or_load(&[cert_path.clone(), key_path.clone()], || {
+                let cert_pem =
+                    std::fs::read_to_string(&cert_path).context("read mesh server cert")?;
+                let key_pem =
+                    utils::pki::read_key_file(&key_path).context("read mesh server key")?;
+                utils::pki::certified_key(&cert_pem, &key_pem)
+            })
+    }
+
+    fn load_bootstrap_ck(&self) -> Result<Arc<rustls::sign::CertifiedKey>> {
+        let cert_path = utils::pki::bootstrap_cert_path(&self.pki_dir);
+        let key_path = utils::pki::bootstrap_key_path(&self.pki_dir);
+        let ca_path = utils::pki::mesh_ca_cert_path(&self.pki_dir);
+        self.bootstrap.get_or_load(
+            &[cert_path.clone(), key_path.clone(), ca_path.clone()],
+            || {
+                let mut cert_pem =
+                    std::fs::read_to_string(&cert_path).context("read bootstrap cert")?;
+                let key_pem = utils::pki::read_key_file(&key_path).context("read bootstrap key")?;
+                if let Ok(ca_pem) = std::fs::read_to_string(&ca_path) {
+                    cert_pem.push('\n');
+                    cert_pem.push_str(&ca_pem);
+                }
+                utils::pki::certified_key(&cert_pem, &key_pem)
+            },
+        )
     }
 }
 
@@ -217,12 +255,8 @@ impl rustls::server::ResolvesServerCert for HotReloadResolver {
         match sni {
             // Legacy names resolve to the same certs — those certs carry both
             // DNS names, so one cert satisfies a dialer of either vintage.
-            s if utils::mesh_compat::accepts_server_sni(s) => {
-                self.load_mesh_server_ck().ok().map(Arc::new)
-            }
-            s if utils::mesh_compat::accepts_bootstrap_sni(s) => {
-                self.load_bootstrap_ck().ok().map(Arc::new)
-            }
+            s if utils::mesh_compat::accepts_server_sni(s) => self.load_mesh_server_ck().ok(),
+            s if utils::mesh_compat::accepts_bootstrap_sni(s) => self.load_bootstrap_ck().ok(),
             _ => None,
         }
     }
@@ -486,9 +520,7 @@ mod tests {
         // build_acceptor eagerly writes the bootstrap cert to disk.
         let _acceptor = build_acceptor(pki.path()).expect("acceptor");
 
-        let resolver = HotReloadResolver {
-            pki_dir: pki.path().to_path_buf(),
-        };
+        let resolver = HotReloadResolver::new(pki.path());
         let server_ck = resolver.load_mesh_server_ck().expect("server ck");
         assert!(
             !server_ck.cert.is_empty(),
@@ -514,9 +546,7 @@ mod tests {
     fn resolver_missing_files_error() {
         install_provider();
         let pki = tempfile::tempdir().expect("tempdir");
-        let resolver = HotReloadResolver {
-            pki_dir: pki.path().to_path_buf(),
-        };
+        let resolver = HotReloadResolver::new(pki.path());
         assert!(
             resolver.load_mesh_server_ck().is_err(),
             "loading a server cert with no files on disk must error"
@@ -594,12 +624,20 @@ mod tests {
         assert_post_quantum_tls13(server.get_ref().1);
     }
 
-    /// `build_ck` rejects malformed PEM instead of producing a bogus key.
     #[test]
-    fn build_ck_rejects_garbage_pem() {
+    fn resolver_reuses_the_cached_key_until_a_file_changes() {
         install_provider();
-        let err = HotReloadResolver::build_ck("not a cert", "not a key");
-        assert!(err.is_err(), "garbage PEM must not yield a CertifiedKey");
+        let pki = tempfile::tempdir().expect("tempdir");
+        utils::pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
+        let resolver = HotReloadResolver::new(pki.path());
+        let first = resolver.load_mesh_server_ck().expect("server ck");
+        let again = resolver.load_mesh_server_ck().expect("server ck");
+        assert!(Arc::ptr_eq(&first, &again));
+
+        utils::pki::reissue_mesh_server_cert(pki.path(), "test-host").expect("reissue");
+        let rotated = resolver.load_mesh_server_ck().expect("server ck");
+        assert!(!Arc::ptr_eq(&first, &rotated));
+        assert_ne!(first.cert, rotated.cert);
     }
 
     /// With a mesh CA on disk, the client verifier trusts a cert this CA

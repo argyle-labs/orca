@@ -44,6 +44,7 @@ http = ["rt", "scrub_text", "tls", "dep:url", "dep:reqwest", "dep:futures-util",
 # `utils::pki` — X.509 + key generation.
 pki = ["tls", "dep:rcgen", "dep:aws-lc-rs", "dep:pem", "dep:ed25519-dalek", "dep:x509-cert", "dep:rustls-pemfile"]
 tls = ["dep:rustls"]
+postgres = ["tls", "rt", "dep:tokio-postgres", "dep:tokio-rustls", "dep:x509-cert"]
 
 [dependencies]
 # `utils` links NO intra-repo crate — it is the dependency-free leaf. The light
@@ -84,6 +85,7 @@ futures-util = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 rustls-pemfile = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
+tokio-postgres = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 aws-lc-rs = { workspace = true, optional = true }
 pem = { workspace = true, optional = true }

@@ -725,6 +725,8 @@ impl Plugin {
     }
 
     pub fn serve(self) -> anyhow::Result<()> {
+        #[cfg(feature = "http")]
+        utils::tls::ensure_crypto_provider();
         serve(self.into_spec(&tool_registry::INVENTORY_DISPATCHER)?)
     }
 

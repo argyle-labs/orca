@@ -746,7 +746,7 @@ pub(crate) fn ca_push_auth<T: serde::Serialize>(
         },
         &utils::id::new(),
         now + CA_PUSH_TTL_SECS,
-        &serde_json::to_vec(push.payload)?,
+        &utils::secret::to_zeroizing_json(push.payload)?,
     ))
 }
 
@@ -779,7 +779,7 @@ pub(crate) fn verify_ca_push<'a, T: serde::Serialize>(
             sender,
             receiver,
         },
-        &serde_json::to_vec(payload)?,
+        &utils::secret::to_zeroizing_json(payload)?,
         now,
     )
     .with_context(|| {

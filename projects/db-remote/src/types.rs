@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use db::schema_databases::DbTls;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,7 @@ pub struct SchemaDbEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domains_file: Option<String>,
     pub enabled: bool,
+    pub tls: DbTls,
 }
 
 #[derive::orca_struct(args, crate = ::macro_runtime)]
@@ -63,6 +65,12 @@ pub struct AddSchemaArgs {
     pub port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domains_file: Option<String>,
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "TLS for the connection: `verify` (default) checks the server against the public root CAs; `ca_pem` trusts only the CA in the given `file`; `disabled` connects in plaintext. CLI: verify | disabled | file:<path>."
+    )]
+    pub tls: Option<DbTls>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

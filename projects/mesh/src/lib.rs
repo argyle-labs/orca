@@ -3299,12 +3299,12 @@ pub async fn dev_disable(host: &str) -> Result<MeshDevDisableResult> {
 const MESH_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) fn mesh_client_tls(bundle: &utils::pki::NodeBundle) -> Result<ClientConfig> {
-    let (chain, key) = utils::pki::parse_cert_and_key(&bundle.cert_pem, &bundle.key_pem)?;
+    let certified = utils::pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
+        .context("build mesh client TLS config")?;
     let roots = utils::pki::ca_root_store(&bundle.ca_cert_pem)?;
-    utils::tls::client_config(utils::tls::TlsVersions::Tls13)?
+    Ok(utils::tls::client_config(utils::tls::TlsVersions::Tls13)?
         .with_root_certificates(roots)
-        .with_client_auth_cert(chain, key)
-        .context("build mesh client TLS config")
+        .with_client_cert_resolver(utils::pki::single_cert_resolver(certified)))
 }
 
 pub(crate) fn bootstrap_client_tls(

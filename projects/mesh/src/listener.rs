@@ -13,6 +13,7 @@ use tracing::warn;
 use utils::framing::{read_frame, write_frame};
 use utils::jsonrpc::{ErrorObject, Message, Request, Response};
 use utils::pki::PeerRole;
+use zeroize::Zeroizing;
 
 use super::{
     AddressChannel, HostAddressingSnapshot, MESH_DEV_DISABLE_METHOD, MESH_DEV_ENABLE_METHOD,
@@ -45,7 +46,7 @@ const fn valid_ca_holder_nonce(nonce: &str) -> bool {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct CaKeyPayload {
     pub(crate) cert_pem: String,
-    pub(crate) key_pem: String,
+    pub(crate) key_pem: Zeroizing<String>,
     #[serde(default)]
     pub(crate) grant_nonce: String,
 }
@@ -61,11 +62,34 @@ impl std::fmt::Debug for CaKeyPayload {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(from = "PushCaKeyWire")]
 pub(crate) struct PushCaKeyParams {
     #[serde(flatten)]
     pub(crate) payload: CaKeyPayload,
-    #[serde(default)]
     pub(crate) auth: Option<crate::exec::CaPushAuth>,
+}
+
+#[derive(Deserialize)]
+struct PushCaKeyWire {
+    cert_pem: String,
+    key_pem: Zeroizing<String>,
+    #[serde(default)]
+    grant_nonce: String,
+    #[serde(default)]
+    auth: Option<crate::exec::CaPushAuth>,
+}
+
+impl From<PushCaKeyWire> for PushCaKeyParams {
+    fn from(wire: PushCaKeyWire) -> Self {
+        Self {
+            payload: CaKeyPayload {
+                cert_pem: wire.cert_pem,
+                key_pem: wire.key_pem,
+                grant_nonce: wire.grant_nonce,
+            },
+            auth: wire.auth,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,29 +120,111 @@ struct RefreshCertResult {
     ca: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct CaStatePayload {
     pub(crate) current_cert_pem: String,
-    pub(crate) current_key_pem: String,
+    pub(crate) current_key_pem: Zeroizing<String>,
     pub(crate) previous_cert_pem: Option<String>,
-    pub(crate) previous_key_pem: Option<String>,
+    pub(crate) previous_key_pem: Option<Zeroizing<String>>,
     /// Unix timestamp at which the previous slot should be dropped.
     pub(crate) previous_expires_at: Option<i64>,
 }
 
+impl std::fmt::Debug for CaStatePayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaStatePayload")
+            .field("current_cert_pem", &self.current_cert_pem)
+            .field("current_key_pem", &"<redacted>")
+            .field("previous_cert_pem", &self.previous_cert_pem)
+            .field(
+                "previous_key_pem",
+                &self.previous_key_pem.as_ref().map(|_| "<redacted>"),
+            )
+            .field("previous_expires_at", &self.previous_expires_at)
+            .finish()
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(from = "PushCaStateWire")]
 pub(crate) struct PushCaStateParams {
     #[serde(flatten)]
     pub(crate) payload: CaStatePayload,
-    #[serde(default)]
     pub(crate) auth: Option<crate::exec::CaPushAuth>,
+}
+
+#[derive(Deserialize)]
+struct PushCaStateWire {
+    current_cert_pem: String,
+    current_key_pem: Zeroizing<String>,
+    #[serde(default)]
+    previous_cert_pem: Option<String>,
+    #[serde(default)]
+    previous_key_pem: Option<Zeroizing<String>>,
+    #[serde(default)]
+    previous_expires_at: Option<i64>,
+    #[serde(default)]
+    auth: Option<crate::exec::CaPushAuth>,
+}
+
+impl From<PushCaStateWire> for PushCaStateParams {
+    fn from(wire: PushCaStateWire) -> Self {
+        Self {
+            payload: CaStatePayload {
+                current_cert_pem: wire.current_cert_pem,
+                current_key_pem: wire.current_key_pem,
+                previous_cert_pem: wire.previous_cert_pem,
+                previous_key_pem: wire.previous_key_pem,
+                previous_expires_at: wire.previous_expires_at,
+            },
+            auth: wire.auth,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct FrameHead {
+    #[serde(default)]
+    id: Option<Value>,
+    #[serde(default)]
+    method: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CaPushFrame<P> {
+    params: Option<P>,
+}
+
+type CaPushHandler = fn(&str, &[u8]) -> Result<()>;
+
+fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<Response> {
+    let head: FrameHead = serde_json::from_slice(frame).ok()?;
+    let (Some(id), Some(method)) = (head.id, head.method) else {
+        return None;
+    };
+    let handle: CaPushHandler = match method.as_str() {
+        MESH_PUSH_CA_KEY_METHOD => handle_push_ca_key,
+        MESH_PUSH_CA_STATE_METHOD => handle_push_ca_state,
+        _ => return None,
+    };
+    Some(match refuse_inbound(&method, None, peer_cn) {
+        Some(refusal) => Response::err(id, refusal),
+        None => respond(id, &method, handle(peer_cn, frame)),
+    })
 }
 
 pub async fn handle_mesh_connection(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer_cn: String,
 ) -> Result<()> {
-    let frame_bytes = read_frame(&mut tls).await.context("read mesh frame")?;
+    let frame_bytes = Zeroizing::new(read_frame(&mut tls).await.context("read mesh frame")?);
+    if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
+        drop(frame_bytes);
+        let envelope = serde_json::to_vec(&response).context("serialize mesh response")?;
+        return write_frame(&mut tls, &envelope)
+            .await
+            .context("write mesh response");
+    }
     let msg: Message =
         serde_json::from_slice(&frame_bytes).context("parse mesh frame as JSON-RPC")?;
     let request = match msg {
@@ -205,19 +311,25 @@ fn ping_result(peer_cn: &str) -> MeshPingResult {
     }
 }
 
+fn refuse_inbound(method: &str, params: Option<&Value>, peer_cn: &str) -> Option<ErrorObject> {
+    if method != MESH_PEER_LEAVING_METHOD
+        && let Some(refusal) = refuse_departed(peer_cn)
+    {
+        return Some(refusal);
+    }
+    crate::power_state::observe_inbound(peer_cn, method);
+    if inbound_is_work(method, params) {
+        crate::power::keep_awake::touch();
+    }
+    None
+}
+
 async fn dispatch(request: Request, peer_cn: &str) -> Response {
     let method = request.method.clone();
     let id = request.id.clone();
 
-    if method != MESH_PEER_LEAVING_METHOD
-        && let Some(refusal) = refuse_departed(peer_cn)
-    {
+    if let Some(refusal) = refuse_inbound(&method, request.params.as_ref(), peer_cn) {
         return Response::err(id, refusal);
-    }
-
-    crate::power_state::observe_inbound(peer_cn, &method);
-    if inbound_is_work(&method, request.params.as_ref()) {
-        crate::power::keep_awake::touch();
     }
 
     let m = method.as_str();
@@ -234,7 +346,6 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
         MESH_REPLICATE_PUSH_METHOD => respond(id, m, handle_replicate_push(peer_cn, request)),
         MESH_REPLICATE_ROOTS_METHOD => respond(id, m, handle_replicate_roots()),
         MESH_HAS_CA_KEY_METHOD => has_ca_key_response(id, m, &request),
-        MESH_PUSH_CA_KEY_METHOD => respond(id, m, handle_push_ca_key(peer_cn, request)),
         crate::power_state::MESH_POWER_STATE_METHOD => {
             respond(id, m, handle_power_state(peer_cn, request))
         }
@@ -253,7 +364,6 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
                 .map(|removed| serde_json::json!({ "rows_removed": removed })),
         ),
         MESH_REFRESH_CERT_METHOD => respond(id, m, handle_refresh_cert(peer_cn, request)),
-        MESH_PUSH_CA_STATE_METHOD => respond(id, m, handle_push_ca_state(peer_cn, request)),
         other => Response::err(
             id,
             ErrorObject::method_not_found(&format!("mesh method '{other}' not supported")),
@@ -261,10 +371,11 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
     }
 }
 
-fn handle_push_ca_key(peer_cn: &str, request: Request) -> Result<()> {
-    let params: PushCaKeyParams = match request.params {
-        Some(v) => serde_json::from_value(v).context("parse mesh/push-ca-key params")?,
-        None => refuse!("mesh/push-ca-key requires params"),
+fn handle_push_ca_key(peer_cn: &str, frame: &[u8]) -> Result<()> {
+    let parsed: CaPushFrame<PushCaKeyParams> =
+        serde_json::from_slice(frame).context("parse mesh/push-ca-key params")?;
+    let Some(params) = parsed.params else {
+        refuse!("mesh/push-ca-key requires params");
     };
     let pki = pki_dir();
     db::pool::with_pooled_or_open(|conn| {
@@ -912,10 +1023,11 @@ fn handle_replicate_push(peer_cn: &str, request: Request) -> Result<ReplicatePus
     Ok(ReplicatePushResult { merged })
 }
 
-fn handle_push_ca_state(peer_cn: &str, request: Request) -> Result<()> {
-    let params: PushCaStateParams = match request.params {
-        Some(v) => serde_json::from_value(v).context("parse mesh/push-ca-state params")?,
-        None => refuse!("mesh/push-ca-state requires params"),
+fn handle_push_ca_state(peer_cn: &str, frame: &[u8]) -> Result<()> {
+    let parsed: CaPushFrame<PushCaStateParams> =
+        serde_json::from_slice(frame).context("parse mesh/push-ca-state params")?;
+    let Some(params) = parsed.params else {
+        refuse!("mesh/push-ca-state requires params");
     };
     db::pool::with_pooled_or_open(|conn| {
         let pki_d = pki_dir();
@@ -945,7 +1057,7 @@ fn handle_push_ca_state(peer_cn: &str, request: Request) -> Result<()> {
             &params.current_cert_pem,
             &params.current_key_pem,
             params.previous_cert_pem.as_deref(),
-            params.previous_key_pem.as_deref(),
+            params.previous_key_pem.as_deref().map(String::as_str),
         )?;
         pdb::set_ca_previous_expires_at(conn, params.previous_expires_at)?;
         drop_ca_keys_if_demoted(
@@ -972,7 +1084,7 @@ fn check_ca_rotation(
 ) -> Result<()> {
     let (Some(prev_cert), Some(prev_key)) = (
         params.previous_cert_pem.as_deref(),
-        params.previous_key_pem.as_deref(),
+        params.previous_key_pem.as_deref().map(String::as_str),
     ) else {
         refuse!("mesh/push-ca-state refused: a CA state push must be a rotation of the current CA");
     };
@@ -1431,6 +1543,10 @@ mod tests {
         Request::new(Value::Number(1.into()), method, Some(params))
     }
 
+    fn frame(request: &Request) -> Vec<u8> {
+        serde_json::to_vec(request).unwrap()
+    }
+
     #[test]
     fn background_peer_traffic_leaves_the_idle_clock_running() {
         let dir = tempfile::tempdir().unwrap();
@@ -1494,7 +1610,8 @@ mod tests {
 
     #[test]
     fn push_ca_key_without_params_errors() {
-        let err = handle_push_ca_key("peer-a", req_no_params(MESH_PUSH_CA_KEY_METHOD)).unwrap_err();
+        let err = handle_push_ca_key("peer-a", &frame(&req_no_params(MESH_PUSH_CA_KEY_METHOD)))
+            .unwrap_err();
         assert!(err.to_string().contains("requires params"), "got: {err}");
     }
 
@@ -1520,8 +1637,8 @@ mod tests {
 
     #[test]
     fn push_ca_state_without_params_errors() {
-        let err =
-            handle_push_ca_state("peer-a", req_no_params(MESH_PUSH_CA_STATE_METHOD)).unwrap_err();
+        let err = handle_push_ca_state("peer-a", &frame(&req_no_params(MESH_PUSH_CA_STATE_METHOD)))
+            .unwrap_err();
         assert!(err.to_string().contains("requires params"), "got: {err}");
     }
 
@@ -1538,10 +1655,10 @@ mod tests {
         // fails deserialization in the Some(v) parse arm before any DB/PKI access.
         let err = handle_push_ca_key(
             "peer-a",
-            req_with_params(
+            &frame(&req_with_params(
                 MESH_PUSH_CA_KEY_METHOD,
                 serde_json::json!({ "cert_pem": "x" }),
-            ),
+            )),
         )
         .unwrap_err();
         assert!(
@@ -1555,7 +1672,10 @@ mod tests {
         // PushCaStateParams requires current_cert_pem + current_key_pem.
         let err = handle_push_ca_state(
             "peer-a",
-            req_with_params(MESH_PUSH_CA_STATE_METHOD, serde_json::json!({})),
+            &frame(&req_with_params(
+                MESH_PUSH_CA_STATE_METHOD,
+                serde_json::json!({}),
+            )),
         )
         .unwrap_err();
         assert!(
@@ -2979,9 +3099,9 @@ mod tests {
 
     struct CaFixture {
         old_cert: String,
-        old_key: String,
+        old_key: Zeroizing<String>,
         new_cert: String,
-        new_key: String,
+        new_key: Zeroizing<String>,
         dir: tempfile::TempDir,
     }
 
@@ -3005,7 +3125,7 @@ mod tests {
             current_cert_pem: f.new_cert.clone(),
             current_key_pem: f.new_key.clone(),
             previous_cert_pem: Some(f.old_cert.clone()),
-            previous_key_pem: Some(prev_key.to_owned()),
+            previous_key_pem: Some(Zeroizing::new(prev_key.to_owned())),
             previous_expires_at: expires_at,
         }
     }
@@ -3118,7 +3238,7 @@ mod tests {
         let (leaf, leaf_key) = utils::pki::load_or_init_bootstrap_cert(f.dir.path()).unwrap();
         let mut p = rotation(&f, &f.old_key, Some(NOW + 86_400));
         p.current_cert_pem = leaf;
-        p.current_key_pem = leaf_key.to_string();
+        p.current_key_pem = leaf_key;
         let err = check_ca_rotation(&p, &f.old_cert, None, &[], NOW).unwrap_err();
         assert!(format!("{err:#}").contains("not a CA"), "got: {err:#}");
     }
@@ -3176,8 +3296,11 @@ mod tests {
             p.grant_nonce = utils::id::new();
             let params = with_auth(&p, &key_auth(&cn, &p, &f.new_key));
             utils::pki::remove_mesh_ca_keys(&pki).unwrap();
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(
                 format!("{err:#}").contains("promotion grant"),
                 "got: {err:#}"
@@ -3232,7 +3355,7 @@ mod tests {
     fn key_payload(cert: &str, key: &str) -> CaKeyPayload {
         CaKeyPayload {
             cert_pem: cert.to_owned(),
-            key_pem: key.to_owned(),
+            key_pem: Zeroizing::new(key.to_owned()),
             grant_nonce: KEY_GRANT_NONCE.to_owned(),
         }
     }
@@ -3288,8 +3411,11 @@ mod tests {
             let cn = utils::id::new();
             member_peer(&cn);
             let params = serde_json::to_value(key_payload(&f.new_cert, &f.new_key)).unwrap();
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
@@ -3304,8 +3430,11 @@ mod tests {
             let cn = utils::id::new();
             member_peer(&cn);
             let params = serde_json::to_value(state_payload(&f)).unwrap();
-            let err = handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_state(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert_eq!(pinned_ca(&pki), f.old_cert);
         });
@@ -3324,7 +3453,10 @@ mod tests {
             let tampered = key_payload(&flip_one_byte(&f.new_cert), &f.new_key);
             let err = handle_push_ca_key(
                 &cn,
-                req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&tampered, &auth)),
+                &frame(&req_with_params(
+                    MESH_PUSH_CA_KEY_METHOD,
+                    with_auth(&tampered, &auth),
+                )),
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
@@ -3346,7 +3478,10 @@ mod tests {
             tampered.current_cert_pem = flip_one_byte(&p.current_cert_pem);
             let err = handle_push_ca_state(
                 &cn,
-                req_with_params(MESH_PUSH_CA_STATE_METHOD, with_auth(&tampered, &auth)),
+                &frame(&req_with_params(
+                    MESH_PUSH_CA_STATE_METHOD,
+                    with_auth(&tampered, &auth),
+                )),
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
@@ -3365,12 +3500,15 @@ mod tests {
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             handle_push_ca_key(
                 &cn,
-                req_with_params(MESH_PUSH_CA_KEY_METHOD, params.clone()),
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params.clone())),
             )
             .unwrap();
             utils::pki::remove_mesh_ca_keys(&pki).unwrap();
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains("replay"), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
@@ -3387,12 +3525,15 @@ mod tests {
             let params = signed_state_push(&cn, &f);
             handle_push_ca_state(
                 &cn,
-                req_with_params(MESH_PUSH_CA_STATE_METHOD, params.clone()),
+                &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params.clone())),
             )
             .unwrap();
             std::fs::write(utils::pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
-            let err = handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_state(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains("replay"), "got: {err:#}");
         });
     }
@@ -3407,8 +3548,11 @@ mod tests {
             member_peer(&cn);
             pdb::set_secure(&db::open_default().unwrap(), false).unwrap();
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains("insecure"), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
@@ -3424,8 +3568,11 @@ mod tests {
             member_peer(&cn);
             pdb::set_secure(&db::open_default().unwrap(), false).unwrap();
             let params = signed_state_push(&cn, &f);
-            let err = handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_state(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains("insecure"), "got: {err:#}");
             assert_eq!(pinned_ca(&pki), f.old_cert);
         });
@@ -3441,15 +3588,21 @@ mod tests {
             pdb::set_secure(&db::open_default().unwrap(), true).unwrap();
             let cn = utils::id::new();
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(
                 format!("{err:#}").contains("not a verified member"),
                 "got: {err:#}"
             );
             let err = handle_push_ca_state(
                 &cn,
-                req_with_params(MESH_PUSH_CA_STATE_METHOD, signed_state_push(&cn, &f)),
+                &frame(&req_with_params(
+                    MESH_PUSH_CA_STATE_METHOD,
+                    signed_state_push(&cn, &f),
+                )),
             )
             .unwrap_err();
             assert!(
@@ -3801,7 +3954,10 @@ mod tests {
             .unwrap();
             let err = handle_push_ca_key(
                 &cn,
-                req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
+                &frame(&req_with_params(
+                    MESH_PUSH_CA_KEY_METHOD,
+                    with_auth(&p, &auth),
+                )),
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
@@ -3839,7 +3995,10 @@ mod tests {
             .unwrap();
             let err = handle_push_ca_state(
                 &cn,
-                req_with_params(MESH_PUSH_CA_STATE_METHOD, with_auth(&state, &key_proof)),
+                &frame(&req_with_params(
+                    MESH_PUSH_CA_STATE_METHOD,
+                    with_auth(&state, &key_proof),
+                )),
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
@@ -3859,7 +4018,10 @@ mod tests {
             let auth = key_auth_until(&cn, &p, &f.new_key, utils::time::now().unix_seconds() + 60);
             let err = handle_push_ca_key(
                 &cn,
-                req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
+                &frame(&req_with_params(
+                    MESH_PUSH_CA_KEY_METHOD,
+                    with_auth(&p, &auth),
+                )),
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
@@ -3884,7 +4046,10 @@ mod tests {
             );
             let err = handle_push_ca_key(
                 &cn,
-                req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
+                &frame(&req_with_params(
+                    MESH_PUSH_CA_KEY_METHOD,
+                    with_auth(&p, &auth),
+                )),
             )
             .unwrap_err();
             let err = format!("{err:#}");
@@ -3904,8 +4069,11 @@ mod tests {
             member_peer(&cn);
             pdb::mark_peer_departed(&db::open_default().unwrap(), &cn).unwrap();
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(
                 format!("{err:#}").contains("not a verified member"),
                 "got: {err:#}"
@@ -3933,8 +4101,11 @@ mod tests {
             let cn = utils::id::new();
             member_peer(&cn);
             let params = signed_key_push(&utils::id::new(), &f.new_cert, &f.new_key);
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
@@ -3954,7 +4125,11 @@ mod tests {
             member_peer(&cn);
 
             let params = signed_state_push(&cn, &f);
-            handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params)).unwrap();
+            handle_push_ca_state(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
+            )
+            .unwrap();
             assert_eq!(
                 std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki)).unwrap(),
                 f.new_cert
@@ -3977,8 +4152,11 @@ mod tests {
             member_peer(&cn);
 
             let params = signed_state_push(&cn, &attacker);
-            let err = handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_state(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert_eq!(
                 std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki)).unwrap(),
@@ -4001,11 +4179,18 @@ mod tests {
             member_peer(&cn);
 
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
-            handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params)).unwrap();
+            handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap();
             assert!(utils::pki::has_mesh_ca_key(&pki));
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains("already holds"), "got: {err:#}");
         });
     }
@@ -4023,12 +4208,15 @@ mod tests {
             member_peer(&cn);
 
             let params = signed_key_push(&cn, &cert, &key);
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains("already holds"), "got: {err:#}");
             assert_eq!(
                 std::fs::read_to_string(utils::pki::mesh_ca_key_path(&pki)).unwrap(),
-                key
+                *key
             );
         });
     }
@@ -4209,8 +4397,11 @@ mod tests {
             member_peer(&cn);
 
             let params = signed_state_push(&cn, &f);
-            let err = handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_state(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains("unreadable"), "got: {err:#}");
             assert_eq!(
                 std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki)).unwrap(),
@@ -4236,8 +4427,11 @@ mod tests {
             member_peer(&cn);
 
             let params = signed_key_push(&cn, &f.old_cert, &f.old_key);
-            let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
-                .unwrap_err();
+            let err = handle_push_ca_key(
+                &cn,
+                &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
+            )
+            .unwrap_err();
             assert!(format!("{err:#}").contains("retired"), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
