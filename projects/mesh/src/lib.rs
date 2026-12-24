@@ -3479,6 +3479,7 @@ fn peer_error(addr: &str, err: &utils::jsonrpc::ErrorObject) -> anyhow::Error {
         | contract::ErrorKind::Invalid
         | contract::ErrorKind::Forbidden
         | contract::ErrorKind::Conflict
+        | contract::ErrorKind::Unprocessable
         | contract::ErrorKind::Timeout
         | contract::ErrorKind::Unavailable
         | contract::ErrorKind::Internal) => k,

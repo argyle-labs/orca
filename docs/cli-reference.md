@@ -86,6 +86,7 @@ model.
 | `storage` | list, detail, exports | NFS / SMB client mounts (`storage mount` + `storage share` sub-nouns own mount/share CRUD) |
 | `notify` | list, create, update | notification endpoint config |
 | `action` | list, complete, dismiss | pending operator actions: the steps a blocked call needs, retried on `complete` ([plugin rules](plugin-authoring/action-required.md)) |
+| `plan` | apply | apply exactly the plan a `--dry-run` returned, by its `planId`: refused when it expired (10 minutes) or was already applied, when its changes moved since review, when it carries refusals, or when a typed confirmation phrase does not match |
 
 ### Extend
 | Noun | Verbs | What |

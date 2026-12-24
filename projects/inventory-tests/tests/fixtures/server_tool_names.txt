@@ -87,6 +87,7 @@ notify.list
 notify.update
 pki.create
 pki.list
+plan.apply
 plugin.create
 plugin.data.create
 plugin.data.delete

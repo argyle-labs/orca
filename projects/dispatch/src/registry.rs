@@ -439,7 +439,8 @@ pub fn tool_manifest_json() -> String {
 /// Returns `Err` for unknown tool names.
 pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
     if tool_registry::dry_run_requested(&args)? {
-        return dispatch_inner(name, args, ctx).await;
+        let result = dispatch_inner(name, args.clone(), ctx).await?;
+        return Ok(crate::plan_store::record(name, &args, ctx, result));
     }
     let result = dispatch_inner(name, args, ctx).await;
     #[cfg(feature = "in-process")]
@@ -453,6 +454,10 @@ pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
         }
         None => result,
     }
+}
+
+pub(crate) async fn dispatch_unrecorded(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
+    dispatch_inner(name, args, ctx).await
 }
 
 async fn dispatch_inner(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -2334,6 +2339,9 @@ mod tests {
             GATED_SEEN.lock().unwrap().push(args.clone());
             return Some(Ok(json!({})));
         }
+        if name == PLAN_PLUGIN_TOOL {
+            return Some(Ok(planned_widget(args)));
+        }
         if name == AWARE_PLUGIN_TOOL {
             AWARE_SEEN.lock().unwrap().push(args.clone());
             let marked = args["dryRun"] == json!(true) && args["lie"] != json!(true);
@@ -2371,6 +2379,7 @@ mod tests {
         vec![
             json!({ "name": FAKE_PLUGIN_TOOL, "id": FAKE_PLUGIN_TOOL_ID, "execute_gated": false }),
             json!({ "name": GATED_PLUGIN_TOOL, "execute_gated": true }),
+            json!({ "name": PLAN_PLUGIN_TOOL, "role": "admin", "risk": "high" }),
             json!({ "name": AWARE_PLUGIN_TOOL, "execute_gated": false }),
             json!({ "name": ANY_GATED_PLUGIN_TOOL, "execute_gated": true }),
             json!({ "name": ANY_UNGATED_PLUGIN_TOOL, "execute_gated": false }),
@@ -2388,6 +2397,11 @@ mod tests {
     }
 
     fn install_fake_policies() {
+        crate::tool_roles::install_plugin_tools([(
+            PLAN_PLUGIN_TOOL.to_owned(),
+            crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin)
+                .execute_gated(true),
+        )]);
         crate::tool_roles::install_plugin_tools([(
             GATED_PLUGIN_TOOL.to_owned(),
             crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin)
@@ -2423,6 +2437,94 @@ mod tests {
     }
 
     const AWARE_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.aware";
+    const PLAN_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.widget_format";
+
+    static WIDGET_TARGET: std::sync::Mutex<&str> = std::sync::Mutex::new("frigg/nvme1n1");
+    static WIDGET_APPLIED: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
+    fn planned_widget(args: &Value) -> Value {
+        if args["dryRun"] != json!(true) {
+            WIDGET_APPLIED.lock().unwrap().push(args.clone());
+            return json!({ "formatted": true });
+        }
+        let target = *WIDGET_TARGET.lock().unwrap();
+        let plan = contract::plan::ExecutionPlan::generic(PLAN_PLUGIN_TOOL, args.clone().into())
+            .detailed(
+                "would format",
+                vec![contract::plan::PlannedChange::new(target, "format")],
+            );
+        serde_json::to_value(plan).unwrap()
+    }
+
+    fn plan_code(err: &anyhow::Error) -> Option<String> {
+        err.downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.code.clone())
+    }
+
+    #[tokio::test]
+    async fn a_reviewed_plan_applies_once_with_its_typed_phrase() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let _serial = SEEN_TESTS.lock().await;
+        install_fake_plugin();
+        WIDGET_APPLIED.lock().unwrap().clear();
+        *WIDGET_TARGET.lock().unwrap() = "frigg/nvme1n1";
+        let ctx = make_ctx();
+        let plan = dispatch(
+            PLAN_PLUGIN_TOOL,
+            json!({ "disk": "a", "dryRun": true }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan["risk"], "high");
+        assert_eq!(
+            plan["confirmation"],
+            json!({ "kind": "typed", "phrase": "frigg/nvme1n1" })
+        );
+        let id: utils::id::Id = serde_json::from_value(plan["planId"].clone()).unwrap();
+        let wrong = crate::plan_store::apply(&id, Some("frigg"), &ctx)
+            .await
+            .unwrap_err();
+        assert_eq!(plan_code(&wrong).as_deref(), Some("confirmation_mismatch"));
+        assert!(WIDGET_APPLIED.lock().unwrap().is_empty());
+        let applied = crate::plan_store::apply(&id, Some("frigg/nvme1n1"), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(applied.result.0, json!({ "formatted": true }));
+        assert_eq!(
+            WIDGET_APPLIED.lock().unwrap().clone(),
+            vec![json!({ "disk": "a", "execute": true })]
+        );
+        let again = crate::plan_store::apply(&id, Some("frigg/nvme1n1"), &ctx)
+            .await
+            .unwrap_err();
+        assert_eq!(plan_code(&again).as_deref(), Some("plan_expired"));
+    }
+
+    #[tokio::test]
+    async fn a_plan_whose_changes_moved_is_refused_as_stale() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let _serial = SEEN_TESTS.lock().await;
+        install_fake_plugin();
+        WIDGET_APPLIED.lock().unwrap().clear();
+        *WIDGET_TARGET.lock().unwrap() = "frigg/nvme1n1";
+        let ctx = make_ctx();
+        let plan = dispatch(
+            PLAN_PLUGIN_TOOL,
+            json!({ "disk": "a", "dryRun": true }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let id: utils::id::Id = serde_json::from_value(plan["planId"].clone()).unwrap();
+        *WIDGET_TARGET.lock().unwrap() = "frigg/nvme2n1";
+        let stale = crate::plan_store::apply(&id, Some("frigg/nvme1n1"), &ctx)
+            .await
+            .unwrap_err();
+        assert_eq!(plan_code(&stale).as_deref(), Some("plan_stale"));
+        assert!(WIDGET_APPLIED.lock().unwrap().is_empty());
+        *WIDGET_TARGET.lock().unwrap() = "frigg/nvme1n1";
+    }
     const ANY_GATED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.apply";
     const ANY_UNGATED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.explicit_off";
     const ANY_READ_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.list";
