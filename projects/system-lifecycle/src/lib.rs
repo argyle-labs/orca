@@ -1,3 +1,4 @@
+pub mod capability_index;
 pub mod commands;
 pub mod config_tools;
 mod console;

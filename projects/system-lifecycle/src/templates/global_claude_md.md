@@ -43,6 +43,10 @@ dispatch an independent reviewer (`bear` / `ferret` / `viper` / `shrew`)
 before calling it done. The author's "build + clippy clean" is necessary but
 not sufficient.
 
+**orca first for every system.** Before any SSH or direct API call against a
+system, search orca's tools for that domain (`ToolSearch "+orca <domain>"`) and
+use them. When the verb you need is missing, file or build it in orca.
+
 If `orca`'s MCP server is unavailable, fall back to the materialized agents
 directly — they are self-contained Markdown prompts.
 
