@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 
 use rustls::ClientConfig;
 use rustls::pki_types::{InvalidDnsNameError, ServerName};
-use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
 use x509_cert::Certificate;
@@ -115,10 +115,11 @@ fn tls_server_end_point(cert_der: &[u8]) -> Option<Vec<u8>> {
     let digest = match cert.signature_algorithm().oid {
         rfc5912::MD_5_WITH_RSA_ENCRYPTION
         | rfc5912::SHA_1_WITH_RSA_ENCRYPTION
-        | rfc5912::ECDSA_WITH_SHA_224
-        | rfc5912::SHA_224_WITH_RSA_ENCRYPTION
         | rfc5912::SHA_256_WITH_RSA_ENCRYPTION
         | rfc5912::ECDSA_WITH_SHA_256 => Sha256::digest(cert_der).to_vec(),
+        rfc5912::ECDSA_WITH_SHA_224 | rfc5912::SHA_224_WITH_RSA_ENCRYPTION => {
+            Sha224::digest(cert_der).to_vec()
+        }
         rfc5912::SHA_384_WITH_RSA_ENCRYPTION | rfc5912::ECDSA_WITH_SHA_384 => {
             Sha384::digest(cert_der).to_vec()
         }
