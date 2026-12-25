@@ -26,7 +26,13 @@ export HOOK_LOG_DIR="$HOME/orca/ai/claude/logs/sessions"
 mkdir -p "$HOOK_LOG_DIR"
 
 python3 - <<'PYEOF'
-import json, uuid, os
+import json, uuid, os, secrets, time
+
+def uuid7():
+    b = bytearray((time.time_ns() // 1_000_000).to_bytes(6, "big") + secrets.token_bytes(10))
+    b[6] = (b[6] & 0x0F) | 0x70
+    b[8] = (b[8] & 0x3F) | 0x80
+    return str(uuid.UUID(bytes=bytes(b)))
 from datetime import datetime, timezone
 
 session_short  = os.environ["HOOK_SHORT"]
@@ -73,7 +79,7 @@ if not content:
 content = content[:1200]
 
 record = {
-    "id": str(uuid.uuid4()),
+    "id": uuid7(),
     "session": session_short,
     "timestamp": datetime.now(timezone.utc).isoformat(),
     "project": project,
