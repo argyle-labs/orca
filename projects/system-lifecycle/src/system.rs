@@ -435,6 +435,27 @@ fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
     }
 }
 
+const PEER_AUTOMATIC_REMEDIES: &[&str] = &["system.disk_usage"];
+
+fn peer_health(mut report: HealthReport, id: &SystemId) -> HealthReport {
+    for remedy in &mut report.remedies {
+        remedy.actions.retain_mut(|action| match action {
+            contract::Remediation::Automatic { tool, args } => {
+                let allowed = PEER_AUTOMATIC_REMEDIES.contains(&tool.as_str());
+                if allowed && let Some(obj) = args.0.as_object_mut() {
+                    obj.insert(
+                        dispatch::SYSTEM_ID_KEY.to_owned(),
+                        serde_json::Value::String(id.to_string()),
+                    );
+                }
+                allowed && args.0.is_object()
+            }
+            contract::Remediation::Manual(_) => true,
+        });
+    }
+    report
+}
+
 fn unreachable_row(id: &SystemId, host: &str, error: String) -> MeshHealthRow {
     let remedy = if utils::reachability::is_asleep(id.as_str()) {
         contract::Remedy::new("system.asleep", format!("{host} is asleep"))
@@ -552,7 +573,7 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
         Ok(SystemHealthResult::One(h)) => MeshHealthRow {
             host: host.to_owned(),
             id: id.to_string(),
-            health: Some(*h),
+            health: Some(peer_health(*h, id)),
             error: None,
             remedies: Vec::new(),
         },
@@ -1057,6 +1078,42 @@ mod tests {
             contract::Remediation::Automatic { tool, args }
                 if tool == "system.power.wake" && args.0["id"] == id.as_str()
         ));
+    }
+
+    #[test]
+    fn a_peer_report_keeps_only_allowlisted_automatic_remedies_aimed_at_that_peer() {
+        let id: SystemId = "00000000-0000-0000-0000-0000000beef1".parse().unwrap();
+        let mut report = HealthReport {
+            healthy: true,
+            version: String::new(),
+            display_name: "peer".into(),
+            machine_id: id.to_string(),
+            daemon: DaemonRuntimeStatus::default(),
+            checked_at_ms: 0,
+            disk: None,
+            remedies: Vec::new(),
+        };
+        report.remedies.push(
+            contract::Remedy::new("system.disk.full", "full")
+                .action(contract::Remediation::Automatic {
+                    tool: "system.disk_usage".into(),
+                    args: serde_json::json!({ "path": "/" }).into(),
+                })
+                .action(contract::Remediation::Automatic {
+                    tool: "secrets.detail".into(),
+                    args: serde_json::json!({ "name": "x" }).into(),
+                })
+                .action(contract::ManualSteps::new("why").step("Free space", "detail")),
+        );
+        let report = peer_health(report, &id);
+        let actions = &report.remedies[0].actions;
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(
+            &actions[0],
+            contract::Remediation::Automatic { tool, args }
+                if tool == "system.disk_usage" && args.0["systemId"] == id.as_str()
+        ));
+        assert!(matches!(&actions[1], contract::Remediation::Manual(_)));
     }
 
     #[test]

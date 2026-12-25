@@ -841,22 +841,32 @@ async fn probe_named(
 }
 
 fn unregistered_remedy(provider: &str) -> contract::Remedy {
-    contract::Remedy::new(
-        "service.unregistered",
-        format!("no {provider} instance is registered"),
-    )
-    .cause("there is no route to probe, so its health is unknown")
-    .action(
-        contract::ManualSteps::new("only the operator knows where the instance answers")
-            .step(
-                format!("Register a {provider} instance"),
-                "Name it `<provider>/<instance>` and give the URL it answers on.",
-            )
+    let plain = provider
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let steps = contract::ManualSteps::new("only the operator knows where the instance answers")
+        .step(
+            "Register an instance of this provider",
+            "Name it `<provider>/<instance>` and give the URL it answers on.",
+        );
+    let steps = if plain {
+        steps
             .command(format!(
                 "orca service instance create --name {provider}/main --route <url>"
             ))
-            .verify(format!("orca service health --service {provider}")),
+            .verify(format!("orca service health --service {provider}"))
+    } else {
+        steps
+    };
+    contract::Remedy::new(
+        "service.unregistered",
+        "no instance of this provider is registered",
     )
+    .cause(format!(
+        "no `{}` instance is registered, so there is no route to probe",
+        provider.escape_debug()
+    ))
+    .action(steps)
 }
 
 async fn probe_registered_instances(timeout: std::time::Duration) -> ServiceHealthOutput {
