@@ -167,18 +167,22 @@ impl InstallReport {
 pub struct InstallEnv {
     pub home: Option<PathBuf>,
     pub path: Option<std::ffi::OsString>,
+    pub token: Option<utils::secret::Secret<String>>,
+    pub daemon_url: String,
 }
 
 impl InstallEnv {
     #[must_use]
-    pub fn from_process() -> Self {
+    pub fn from_env(env: &contract::config::OrcaEnv) -> Self {
         Self {
-            home: utils::env::var_os("HOME").map(PathBuf::from),
-            path: utils::env::var_os("PATH"),
+            home: env.home.clone(),
+            path: env.path.clone(),
+            token: env.token.clone(),
+            daemon_url: dispatch::cli::local_daemon_url(env),
         }
     }
 
-    fn home_dir(&self) -> Result<PathBuf> {
+    pub(crate) fn home_dir(&self) -> Result<PathBuf> {
         self.home.clone().context("cannot determine home directory")
     }
 
@@ -192,8 +196,8 @@ impl InstallEnv {
 }
 
 #[must_use]
-pub fn cmd_install_report() -> InstallReport {
-    install_report(&InstallEnv::from_process())
+pub fn cmd_install_report(env: &contract::config::OrcaEnv) -> InstallReport {
+    install_report(&InstallEnv::from_env(env))
 }
 
 fn install_report(env: &InstallEnv) -> InstallReport {
@@ -230,13 +234,13 @@ fn install_report(env: &InstallEnv) -> InstallReport {
     step_memory_symlinks(&home, &mut report);
     step_git_hooks(env, &mut report);
     step_global_commit_guard(env, &home, &mut report);
-    step_mcp_registration(&home, &mut report);
+    step_mcp_registration(env, &home, &mut report);
     report
 }
 
 #[must_use]
-pub fn cmd_uninstall_report() -> InstallReport {
-    uninstall_report(&InstallEnv::from_process())
+pub fn cmd_uninstall_report(env: &contract::config::OrcaEnv) -> InstallReport {
+    uninstall_report(&InstallEnv::from_env(env))
 }
 
 fn uninstall_report(env: &InstallEnv) -> InstallReport {
@@ -756,7 +760,7 @@ fn find_git_root(start: &Path) -> Option<PathBuf> {
 /// bridge and skipped whenever an entry of that name already existed, so it
 /// could never repair drift: #538 found the server defined three times with
 /// inconsistent env, two of them shadowing the global entry per-project.
-fn step_mcp_registration(home: &Path, report: &mut InstallReport) {
+fn step_mcp_registration(env: &InstallEnv, home: &Path, report: &mut InstallReport) {
     let path = home.join(".claude.json");
 
     // Absent config is normal (Claude Code not installed yet) — start from an
@@ -779,10 +783,9 @@ fn step_mcp_registration(home: &Path, report: &mut InstallReport) {
     // the env, so a working credential survives a reinstall.
     let token = mcp_client_config::existing_token(&root, APP_MCP_SERVER)
         .or_else(|| mcp_client_config::existing_token(&root, APP_MCP_SERVER_LEGACY))
-        .or_else(|| utils::env::var("ORCA_TOKEN"));
+        .or_else(|| env.token.as_ref().map(|t| t.expose_secret().clone()));
 
-    let desired =
-        mcp_client_config::desired_entry(&dispatch::cli::local_daemon_url(), token.as_deref());
+    let desired = mcp_client_config::desired_entry(&env.daemon_url, token.as_deref());
     let outcome =
         mcp_client_config::reconcile(&mut root, APP_MCP_SERVER, APP_MCP_SERVER_LEGACY, &desired);
 
@@ -793,10 +796,7 @@ fn step_mcp_registration(home: &Path, report: &mut InstallReport) {
 
     match write_json_atomic(&path, &root) {
         Ok(()) => {
-            let mut note = format!(
-                "MCP: {APP_MCP_SERVER} -> {}",
-                dispatch::cli::local_daemon_url()
-            );
+            let mut note = format!("MCP: {APP_MCP_SERVER} -> {}", env.daemon_url);
             if outcome.pruned_global > 0 || outcome.pruned_project > 0 {
                 _ = write!(
                     note,
@@ -922,10 +922,6 @@ fn step_remove_binary(home: &Path, report: &mut InstallReport) {
 // install layout). These deliberately use `$HOME`, not the `$ORCA_HOME`-aware
 // `contract::config` resolver.
 
-pub(crate) fn home_dir() -> Result<PathBuf> {
-    InstallEnv::from_process().home_dir()
-}
-
 pub(crate) fn install_bin_path(home: &Path) -> PathBuf {
     home.join(format!(".local/bin/{APP_NAME}"))
 }
@@ -1037,7 +1033,7 @@ mod tests {
     fn home_dir_reads_home_env() {
         let env = InstallEnv {
             home: Some(PathBuf::from("/tmp/some-home")),
-            path: None,
+            ..InstallEnv::default()
         };
         assert_eq!(env.home_dir().unwrap(), PathBuf::from("/tmp/some-home"));
     }
@@ -1300,7 +1296,12 @@ mod tests {
     fn local_hostname_nonempty() {
         // Real subprocess to `hostname`; always yields a non-empty string
         // (falls back to "unknown" if the command is unavailable).
-        assert!(!local_hostname(&InstallEnv::from_process()).is_empty());
+        assert!(
+            !local_hostname(&InstallEnv::from_env(
+                &contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool).unwrap()
+            ))
+            .is_empty()
+        );
     }
 
     // ── path_to_slug (more shapes) ────────────────────────────────────────
@@ -1749,7 +1750,13 @@ mod tests {
         assert!(init.errors.is_empty());
 
         let mut r1 = InstallReport::new();
-        step_cli_client_cert(&InstallEnv::from_process(), home.path(), &mut r1);
+        step_cli_client_cert(
+            &InstallEnv::from_env(
+                &contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool).unwrap(),
+            ),
+            home.path(),
+            &mut r1,
+        );
         assert!(
             r1.errors.is_empty(),
             "issue should succeed: {:?}",
@@ -1762,7 +1769,13 @@ mod tests {
         assert!(utils::pki::cli_client_key_path(&pki_dir).exists());
 
         let mut r2 = InstallReport::new();
-        step_cli_client_cert(&InstallEnv::from_process(), home.path(), &mut r2);
+        step_cli_client_cert(
+            &InstallEnv::from_env(
+                &contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool).unwrap(),
+            ),
+            home.path(),
+            &mut r2,
+        );
         assert!(r2.skipped.iter().any(|m| m.contains("already present")));
     }
 
@@ -2285,7 +2298,13 @@ mod tests {
     fn cli_client_cert_errors_without_ca() {
         let home = tempfile::tempdir().unwrap();
         let mut report = InstallReport::new();
-        step_cli_client_cert(&InstallEnv::from_process(), home.path(), &mut report);
+        step_cli_client_cert(
+            &InstallEnv::from_env(
+                &contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool).unwrap(),
+            ),
+            home.path(),
+            &mut report,
+        );
         assert!(report.skipped.is_empty(), "nothing exists yet to skip on");
         assert!(report.done.is_empty(), "issue cannot succeed without a CA");
         assert!(
@@ -2430,8 +2449,8 @@ mod tests {
 
     fn empty_path() -> InstallEnv {
         InstallEnv {
-            home: None,
             path: Some(std::ffi::OsString::new()),
+            ..InstallEnv::default()
         }
     }
 
@@ -2447,7 +2466,7 @@ mod tests {
     fn mcp_registration_writes_entry_into_a_clean_home() {
         let home = tempfile::tempdir().unwrap();
         let mut report = InstallReport::new();
-        step_mcp_registration(home.path(), &mut report);
+        step_mcp_registration(&InstallEnv::default(), home.path(), &mut report);
 
         let cfg: contract::JsonAny = serde_json::from_str(
             &std::fs::read_to_string(home.path().join(".claude.json")).unwrap(),
@@ -2469,9 +2488,9 @@ mod tests {
         let path = home.path().join(".claude.json");
 
         let mut first = InstallReport::new();
-        step_mcp_registration(home.path(), &mut first);
+        step_mcp_registration(&InstallEnv::default(), home.path(), &mut first);
         let mut second = InstallReport::new();
-        step_mcp_registration(home.path(), &mut second);
+        step_mcp_registration(&InstallEnv::default(), home.path(), &mut second);
         assert!(
             second.skipped.iter().any(|m| m.contains("already correct")),
             "second pass should skip, got {:?}",
@@ -2481,7 +2500,7 @@ mod tests {
         // A config we cannot parse is someone else's data — leave it exactly.
         std::fs::write(&path, "not json at all").unwrap();
         let mut third = InstallReport::new();
-        step_mcp_registration(home.path(), &mut third);
+        step_mcp_registration(&InstallEnv::default(), home.path(), &mut third);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json at all");
         assert!(third.errors.iter().any(|m| m.contains("not valid JSON")));
     }

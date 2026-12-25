@@ -13,9 +13,33 @@ use std::sync::Arc;
 /// Build a PATH that includes all well-known tool install directories so that
 /// processes spawned by orca (MCP servers and their children) can find CLIs
 /// like `node`, `npx`, etc. even in minimal daemon environments.
-fn augmented_path() -> String {
-    let current = utils::env::var("PATH").unwrap_or_default();
-    let home = utils::env::var("HOME").unwrap_or_default();
+#[derive(Debug, Clone, Default)]
+pub struct Launch {
+    pub home: Option<String>,
+    pub path: Option<std::ffi::OsString>,
+}
+
+impl Launch {
+    #[must_use]
+    pub fn from_env(env: &contract::config::OrcaEnv) -> Self {
+        Self {
+            home: env
+                .home
+                .as_deref()
+                .and_then(std::path::Path::to_str)
+                .map(str::to_owned),
+            path: env.path.clone(),
+        }
+    }
+}
+
+fn augmented_path(launch: &Launch) -> String {
+    let current = launch
+        .path
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_default();
+    let home = launch.home.as_deref().unwrap_or_default();
 
     let mut extra: Vec<String> = vec![
         format!("{home}/.local/bin"),
@@ -47,12 +71,12 @@ fn augmented_path() -> String {
     parts.join(":")
 }
 
-fn resolve_command(command: &str) -> String {
+fn resolve_command(command: &str, launch: &Launch) -> String {
     if command.starts_with('/') {
         return command.to_owned();
     }
     // which works when PATH is rich (interactive shell, dev mode)
-    if let Some(resolved) = utils::path::which(command)
+    if let Some(resolved) = utils::path::which_in(command, launch.path.as_deref())
         && std::path::Path::new(&resolved).exists()
     {
         return resolved;
@@ -64,7 +88,7 @@ fn resolve_command(command: &str) -> String {
         format!("/usr/bin/{command}"),
         format!("/bin/{command}"),
     ];
-    if let Some(home) = utils::env::var("HOME") {
+    if let Some(home) = &launch.home {
         // nvm: read the default alias to find the active version
         let nvm_default = format!("{home}/.nvm/alias/default");
         if let Ok(ver) = std::fs::read_to_string(&nvm_default) {
@@ -190,7 +214,7 @@ pub struct McpTool {
 }
 
 impl McpClient {
-    pub async fn connect(cfg: &McpServerConfig) -> Result<Self> {
+    pub async fn connect(cfg: &McpServerConfig, launch: &Launch) -> Result<Self> {
         if cfg.command.starts_with("http://") || cfg.command.starts_with("https://") {
             // Try each URL in priority order, returning the first that succeeds.
             let all_urls = std::iter::once(cfg.command.as_str())
@@ -210,12 +234,12 @@ impl McpClient {
             }
             Err(last_err)
         } else {
-            Self::connect_stdio(cfg).await
+            Self::connect_stdio(cfg, launch).await
         }
     }
 
-    async fn connect_stdio(cfg: &McpServerConfig) -> Result<Self> {
-        let resolved = resolve_command(&cfg.command);
+    async fn connect_stdio(cfg: &McpServerConfig, launch: &Launch) -> Result<Self> {
+        let resolved = resolve_command(&cfg.command, launch);
         let mut cmd = tokio::process::Command::from(utils::command::new(&resolved));
         cmd.args(&cfg.args)
             .stdin(std::process::Stdio::piped())
@@ -229,7 +253,7 @@ impl McpClient {
 
         // Augment PATH so MCP server subprocesses can find tools (node, npx, etc.)
         // that live in nvm/volta/fnm/homebrew paths stripped by launchd/systemd daemons.
-        cmd.env("PATH", augmented_path());
+        cmd.env("PATH", augmented_path(launch));
 
         // Plugin-exposed environment (the generic `subprocess_env` seam): any
         // loaded plugin can expose env to spawned subprocesses without core
@@ -592,40 +616,34 @@ const DEFAULT_FEDERATION_TIMEOUT: std::time::Duration = std::time::Duration::fro
 pub struct McpPool {
     clients: Mutex<HashMap<String, Arc<McpClient>>>,
     db_path: Option<std::path::PathBuf>,
-    home: String,
+    launch: Launch,
     fed_timeout: std::time::Duration,
-}
-
-impl Default for McpPool {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl McpPool {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(env: &contract::config::OrcaEnv) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
             db_path: None,
-            home: utils::env::var("HOME").unwrap_or_default(),
+            launch: Launch::from_env(env),
             fed_timeout: DEFAULT_FEDERATION_TIMEOUT,
         }
     }
 
     #[must_use]
-    pub fn new_with_db(db_path: std::path::PathBuf) -> Self {
+    pub fn new_with_db(db_path: std::path::PathBuf, env: &contract::config::OrcaEnv) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
             db_path: Some(db_path),
-            home: utils::env::var("HOME").unwrap_or_default(),
+            launch: Launch::from_env(env),
             fed_timeout: DEFAULT_FEDERATION_TIMEOUT,
         }
     }
 
     #[must_use]
     pub fn with_home(mut self, home: &std::path::Path) -> Self {
-        self.home = home.to_string_lossy().into_owned();
+        self.launch.home = Some(home.to_string_lossy().into_owned());
         self
     }
 
@@ -636,7 +654,7 @@ impl McpPool {
     }
 
     pub fn read_configs(&self) -> HashMap<String, McpServerConfig> {
-        let mut configs = Self::claude_configs_in(&self.home);
+        let mut configs = Self::claude_configs_in(self.launch.home.as_deref().unwrap_or_default());
         if let Some(db_path) = &self.db_path
             && let Ok(conn) = db::open(db_path)
         {
@@ -721,7 +739,7 @@ impl McpPool {
         let cfg = configs
             .get(server_name)
             .ok_or_else(|| anyhow::anyhow!("unknown MCP server: {server_name}"))?;
-        let client = Arc::new(McpClient::connect(cfg).await?);
+        let client = Arc::new(McpClient::connect(cfg, &self.launch).await?);
         clients.insert(server_name.to_owned(), Arc::clone(&client));
         drop(clients);
         Ok(client)
@@ -849,14 +867,20 @@ mod tests {
     #[test]
     fn resolve_command_absolute_path_returned_unchanged() {
         // Absolute paths bypass all resolution logic.
-        assert_eq!(resolve_command("/usr/bin/env"), "/usr/bin/env");
-        assert_eq!(resolve_command("/bin/bash"), "/bin/bash");
+        assert_eq!(
+            resolve_command("/usr/bin/env", &Launch::default()),
+            "/usr/bin/env"
+        );
+        assert_eq!(
+            resolve_command("/bin/bash", &Launch::default()),
+            "/bin/bash"
+        );
     }
 
     #[test]
     fn resolve_command_known_binary_returns_nonempty() {
         // "bash" exists on every CI/dev machine — we just need it to resolve to something.
-        let resolved = resolve_command("bash");
+        let resolved = resolve_command("bash", &Launch::default());
         assert!(
             !resolved.is_empty(),
             "resolve_command('bash') should return non-empty"
@@ -871,7 +895,7 @@ mod tests {
     #[test]
     fn resolve_command_unknown_returns_input_unchanged() {
         // A completely made-up command falls through all probes and returns as-is.
-        let result = resolve_command("zzz_no_such_binary_xyz_999");
+        let result = resolve_command("zzz_no_such_binary_xyz_999", &Launch::default());
         assert_eq!(result, "zzz_no_such_binary_xyz_999");
     }
 
@@ -879,7 +903,7 @@ mod tests {
 
     #[test]
     fn augmented_path_contains_homebrew_bin() {
-        let path = augmented_path();
+        let path = augmented_path(&Launch::default());
         // On macOS the output should include at least one of the standard dirs
         assert!(
             path.contains("/opt/homebrew/bin")
@@ -891,7 +915,7 @@ mod tests {
 
     #[test]
     fn augmented_path_has_no_empty_segments() {
-        let path = augmented_path();
+        let path = augmented_path(&Launch::default());
         for segment in path.split(':') {
             assert!(!segment.is_empty(), "empty segment in PATH: {path}");
         }
@@ -900,7 +924,7 @@ mod tests {
     #[test]
     fn augmented_path_does_not_add_duplicate_extra_dirs() {
         // The extras we inject should not appear twice.
-        let path = augmented_path();
+        let path = augmented_path(&Launch::default());
         let mut seen = std::collections::HashSet::new();
         for candidate in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
             if path.contains(candidate) {
@@ -1039,21 +1063,19 @@ mod tests {
 
     #[tokio::test]
     async fn pool_new_is_empty_and_evict_is_noop() {
-        let pool = McpPool::new();
+        let pool = McpPool::new(&contract::config::OrcaEnv::default());
         // Evicting from an empty pool must not panic.
         pool.evict("does-not-exist").await;
-
-        let default_pool = McpPool::default();
-        default_pool.evict("nope").await;
     }
 
     #[tokio::test]
     async fn pool_get_or_connect_unknown_server_errors() {
         // A pool with an isolated (non-existent) db path won't see any DB servers,
         // so a nonsense server name must resolve to an error, not a hang.
-        let pool = McpPool::new_with_db(std::path::PathBuf::from(
-            "/nonexistent/orca-test-db-xyz/orca.db",
-        ));
+        let pool = McpPool::new_with_db(
+            std::path::PathBuf::from("/nonexistent/orca-test-db-xyz/orca.db"),
+            &contract::config::OrcaEnv::default(),
+        );
         let Err(err) = pool
             .get_or_connect("zzz-server-that-cannot-exist-999")
             .await
@@ -1142,7 +1164,9 @@ for line in sys.stdin:
         };
 
         // connect() → connect_stdio() → handshake() (initialize + notify + tools/list).
-        let client = McpClient::connect(&cfg).await.expect("connect to fake MCP");
+        let client = McpClient::connect(&cfg, &Launch::default())
+            .await
+            .expect("connect to fake MCP");
 
         // handshake must have parsed both advertised tools.
         assert_eq!(client.tools.len(), 2, "expected two tools");
@@ -1204,7 +1228,9 @@ for line in sys.stdin:
             token: None,
             fallback_urls: vec![],
         };
-        let client = McpClient::connect(&cfg).await.expect("connect");
+        let client = McpClient::connect(&cfg, &Launch::default())
+            .await
+            .expect("connect");
 
         // handshake already consumed ids 0 (initialize) and 1 (tools/list); the
         // exact starting value is an implementation detail, so assert monotonicity.
@@ -1231,7 +1257,9 @@ for line in sys.stdin:
             token: None,
             fallback_urls: vec![],
         };
-        let client = McpClient::connect(&cfg).await.expect("connect stdio");
+        let client = McpClient::connect(&cfg, &Launch::default())
+            .await
+            .expect("connect stdio");
         assert!(!client.tools.is_empty());
         drop(client);
         drop(std::fs::remove_file(&script));
@@ -1310,7 +1338,7 @@ for line in sys.stdin:
     # Any other request: read but never respond.
 "#;
         let script = write_script(&body);
-        let client = McpClient::connect(&cfg_for(&script))
+        let client = McpClient::connect(&cfg_for(&script), &Launch::default())
             .await
             .expect("connect");
         // Private helper: 1s timeout keeps the test fast.
@@ -1350,7 +1378,7 @@ for line in sys.stdin:
     break
 "#;
         let script = write_script(&body);
-        let client = McpClient::connect(&cfg_for(&script))
+        let client = McpClient::connect(&cfg_for(&script), &Launch::default())
             .await
             .expect("connect");
         let err = client
@@ -1394,7 +1422,7 @@ for line in sys.stdin:
         send({"jsonrpc":"2.0","id":mid,"result":{}})
 "#;
         let script = write_script(&body);
-        let client = McpClient::connect(&cfg_for(&script))
+        let client = McpClient::connect(&cfg_for(&script), &Launch::default())
             .await
             .expect("connect");
         let result = client
@@ -1441,7 +1469,7 @@ for line in sys.stdin:
         send({"jsonrpc":"2.0","id":mid,"result":{}})
 "#;
         let script = write_script(body);
-        let client = McpClient::connect(&cfg_for(&script))
+        let client = McpClient::connect(&cfg_for(&script), &Launch::default())
             .await
             .expect("connect");
         assert_eq!(client.tools.len(), 2, "both entries should map");
@@ -1493,7 +1521,7 @@ for line in sys.stdin:
         send({"jsonrpc":"2.0","id":mid,"result":{}})
 "#;
         let script = write_script(body);
-        let client = McpClient::connect(&cfg_for(&script))
+        let client = McpClient::connect(&cfg_for(&script), &Launch::default())
             .await
             .expect("connect");
         assert!(client.tools.is_empty(), "no tools key → empty tool set");
@@ -1534,12 +1562,12 @@ for line in sys.stdin:
 "#,
         );
         let client = Arc::new(
-            McpClient::connect(&cfg_for(&script))
+            McpClient::connect(&cfg_for(&script), &Launch::default())
                 .await
                 .expect("connect"),
         );
 
-        let pool = McpPool::new();
+        let pool = McpPool::new(&contract::config::OrcaEnv::default());
         pool.clients
             .lock()
             .await
@@ -1647,16 +1675,17 @@ for line in sys.stdin:
     async fn find_ctx7_and_all_tools_over_seeded_pool() {
         let script = write_fake_server();
         let client = Arc::new(
-            McpClient::connect(&cfg_for(&script))
+            McpClient::connect(&cfg_for(&script), &Launch::default())
                 .await
                 .expect("connect"),
         );
         // Isolated (nonexistent) db path so read_configs finds no DB/plugin rows;
         // the only configs come from whatever HOME's ~/.claude.json holds, which
         // find_ctx7_server/all_tools skip because they iterate read_configs keys.
-        let pool = McpPool::new_with_db(std::path::PathBuf::from(
-            "/nonexistent/orca-ctx7-test/orca.db",
-        ));
+        let pool = McpPool::new_with_db(
+            std::path::PathBuf::from("/nonexistent/orca-ctx7-test/orca.db"),
+            &contract::config::OrcaEnv::default(),
+        );
         pool.clients
             .lock()
             .await
@@ -1726,7 +1755,7 @@ for line in sys.stdin:
             )
             .unwrap();
         }
-        let configs = McpPool::new_with_db(db_path)
+        let configs = McpPool::new_with_db(db_path, &contract::config::OrcaEnv::default())
             .with_home(&home)
             .read_configs();
 
@@ -1765,7 +1794,7 @@ for line in sys.stdin:
         let db_path = db_dir.join("orca.db");
 
         register_fake_server(&db_path, "fakedb", &script);
-        let pool = McpPool::new_with_db(db_path.clone())
+        let pool = McpPool::new_with_db(db_path.clone(), &contract::config::OrcaEnv::default())
             .with_home(&home)
             .with_fed_timeout(std::time::Duration::from_secs(30));
         let tools = pool.all_tools().await;
@@ -1823,7 +1852,7 @@ for line in sys.stdin:
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
         register_fake_server(&db_path, "fedsrv", &script);
-        let pool = McpPool::new_with_db(db_path.clone())
+        let pool = McpPool::new_with_db(db_path.clone(), &contract::config::OrcaEnv::default())
             .with_home(&home)
             .with_fed_timeout(std::time::Duration::from_secs(30));
         let all = pool.all_tools_filtered(&[]).await;
@@ -1925,7 +1954,7 @@ for line in sys.stdin:
             )
             .unwrap();
         }
-        let pool = McpPool::new_with_db(db_path.clone())
+        let pool = McpPool::new_with_db(db_path.clone(), &contract::config::OrcaEnv::default())
             .with_home(&home)
             .with_fed_timeout(std::time::Duration::from_secs(30));
         let all = pool.all_tools_filtered(&[]).await;
@@ -1969,7 +1998,8 @@ for line in sys.stdin:
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
         register_fake_server(&db_path, "skipme", &script);
-        let pool = McpPool::new_with_db(db_path.clone()).with_home(&home);
+        let pool = McpPool::new_with_db(db_path.clone(), &contract::config::OrcaEnv::default())
+            .with_home(&home);
         let all = pool.all_tools_filtered(&["skipme"]).await;
         assert!(
             !all.iter().any(|t| t["server"] == "skipme"),
@@ -2183,7 +2213,9 @@ for line in sys.stdin:
             fallback_urls: vec![],
         };
 
-        let client = McpClient::connect(&cfg).await.expect("connect over SSE");
+        let client = McpClient::connect(&cfg, &Launch::default())
+            .await
+            .expect("connect over SSE");
 
         // handshake parsed both advertised tools.
         assert_eq!(client.tools.len(), 2, "expected two tools");
@@ -2229,7 +2261,7 @@ for line in sys.stdin:
             token: None,
             fallback_urls: vec![],
         };
-        let Err(err) = McpClient::connect(&cfg).await else {
+        let Err(err) = McpClient::connect(&cfg, &Launch::default()).await else {
             panic!("unhealthy server must fail connect")
         };
         assert!(
@@ -2255,7 +2287,7 @@ for line in sys.stdin:
             token: None,
             fallback_urls: vec![good.clone()],
         };
-        let client = McpClient::connect(&cfg)
+        let client = McpClient::connect(&cfg, &Launch::default())
             .await
             .expect("fallback URL should connect");
         assert_eq!(client.tools.len(), 2, "handshake ran against the fallback");
@@ -2276,7 +2308,7 @@ for line in sys.stdin:
             token: None,
             fallback_urls: vec!["http://127.0.0.1:2".to_owned()],
         };
-        let Err(err) = McpClient::connect(&cfg).await else {
+        let Err(err) = McpClient::connect(&cfg, &Launch::default()).await else {
             panic!("all URLs unreachable must error")
         };
         // Both candidates refuse; connect surfaces the final connection error.

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use environment::OrcaEnv;
 use serde::Deserialize;
 
 use crate::args::ScopeRequest;
@@ -77,7 +78,7 @@ impl CrateSelection {
 }
 
 impl Workspace {
-    pub(crate) fn load(root: &Path) -> Result<Self, RatchetError> {
+    pub(crate) fn load(root: &Path, env: &OrcaEnv) -> Result<Self, RatchetError> {
         let stdout = run(command("cargo")
             .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
             .current_dir(root))?;
@@ -120,7 +121,7 @@ impl Workspace {
         if !uninherited.is_empty() {
             return Err(RatchetError::LintsNotInherited(uninherited.join(", ")));
         }
-        if let Some(flag) = allowing_rustflag(&workspace.root) {
+        if let Some(flag) = allowing_rustflag(&workspace.root, env) {
             return Err(RatchetError::RustflagsAllow(flag));
         }
         Ok(workspace)
@@ -275,22 +276,19 @@ fn inherits_workspace_lints(manifest: &str) -> bool {
     false
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "cargo's own rustflags environment is outside orca's config"
-)]
-fn allowing_rustflag(root: &Path) -> Option<String> {
-    let mut flags: Vec<String> = ["RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"]
-        .iter()
-        .filter_map(|var| std::env::var(var).ok())
+fn allowing_rustflag(root: &Path, env: &OrcaEnv) -> Option<String> {
+    let mut flags: Vec<String> = [&env.rustflags, &env.cargo_build_rustflags]
+        .into_iter()
+        .flatten()
         .flat_map(|v| v.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
         .collect();
-    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+    if let Some(encoded) = &env.cargo_encoded_rustflags {
         flags.extend(encoded.split('\u{1f}').map(str::to_owned));
     }
-    let cargo_home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+    let cargo_home = env
+        .cargo_home
+        .clone()
+        .or_else(|| env.home.as_ref().map(|h| h.join(".cargo")));
     let config_dirs = root
         .ancestors()
         .map(|dir| dir.join(".cargo"))

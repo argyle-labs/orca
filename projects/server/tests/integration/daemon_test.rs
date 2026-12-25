@@ -11,8 +11,13 @@ mod daemon_signal_tests {
     /// nextest remaps this var when running from an archive extracted elsewhere;
     /// the compile-time path is only valid where the binary was built.
     fn orca_bin() -> std::ffi::OsString {
-        utils::env::var_os("NEXTEST_BIN_EXE_orca")
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_orca").into())
+        contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)
+            .expect("test environment")
+            .nextest_bin_exe_orca
+            .map_or_else(
+                || env!("CARGO_BIN_EXE_orca").into(),
+                std::ffi::OsString::from,
+            )
     }
 
     use std::path::Path;

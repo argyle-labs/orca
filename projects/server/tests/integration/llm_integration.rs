@@ -48,17 +48,23 @@ struct LmStudio {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+fn test_env() -> contract::config::OrcaEnv {
+    contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool).unwrap_or_default()
+}
+
 fn lmstudio_url() -> String {
-    utils::env::var("LMSTUDIO_URL").unwrap_or_else(|| "http://localhost:1234".into())
+    test_env().lmstudio_url
 }
 
 fn ollama_url() -> String {
-    utils::env::var("OLLAMA_URL").unwrap_or_else(|| "http://localhost:11434".into())
+    test_env().ollama_url
 }
 
 fn test_config() -> Config {
     Config {
-        anthropic_api_key: utils::env::var("ANTHROPIC_API_KEY"),
+        anthropic_api_key: test_env()
+            .anthropic_api_key
+            .map(|k| k.expose_secret().clone()),
         lmstudio_url: lmstudio_url(),
         ollama_url: ollama_url(),
         default_model: Model::LMStudio {

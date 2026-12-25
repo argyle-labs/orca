@@ -7,8 +7,13 @@ mod openapi_emit_tests {
     use utils::json::OpenApiDoc;
 
     fn orca_bin() -> std::ffi::OsString {
-        utils::env::var_os("NEXTEST_BIN_EXE_orca")
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_orca").into())
+        contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)
+            .expect("test environment")
+            .nextest_bin_exe_orca
+            .map_or_else(
+                || env!("CARGO_BIN_EXE_orca").into(),
+                std::ffi::OsString::from,
+            )
     }
 
     fn emit(home: &Path, manifests: &[&Path]) -> Output {

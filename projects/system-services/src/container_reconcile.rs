@@ -387,11 +387,8 @@ mod tests {
             db.starts_with(std::env::temp_dir()),
             "reconcile tests must write to the sandbox, got {db:?}"
         );
-        if let Some(home) = utils::env::var_os("HOME") {
-            assert!(
-                !db.starts_with(std::path::PathBuf::from(home).join(".orca")),
-                "never the live state dir: {db:?}"
-            );
+        if let Some(live) = contract::config::paths::home_state_dir() {
+            assert!(!db.starts_with(live), "never the live state dir: {db:?}");
         }
     }
 }

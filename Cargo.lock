@@ -4314,6 +4314,7 @@ dependencies = [
 name = "orca-lint-ratchet"
 version = "0.2.1-rc.21"
 dependencies = [
+ "orca-env",
  "orca-workspace-hack",
  "serde",
  "serde_json",
@@ -4637,6 +4638,7 @@ dependencies = [
  "openapiv3",
  "orca-derive-support",
  "orca-dispatch",
+ "orca-env",
  "orca-openapi",
  "orca-plugin-proto",
  "orca-utils",

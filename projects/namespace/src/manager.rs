@@ -170,17 +170,24 @@ impl std::fmt::Debug for Credential<'_> {
 #[derive(Debug)]
 pub struct NamespaceManager {
     namespaces_root: PathBuf,
+    profile_override: Option<String>,
 }
 
 impl NamespaceManager {
     #[must_use]
     pub const fn new(namespaces_root: PathBuf) -> Self {
-        Self { namespaces_root }
+        Self {
+            namespaces_root,
+            profile_override: None,
+        }
     }
 
     #[must_use]
     pub fn from_config(cfg: &contract::config::Config) -> Self {
-        Self::new(cfg.profiles_dir())
+        Self {
+            profile_override: cfg.env.profile.clone(),
+            ..Self::new(cfg.profiles_dir())
+        }
     }
 
     #[must_use]
@@ -414,8 +421,8 @@ impl NamespaceManager {
         conn: &Connection,
         user_id: &str,
     ) -> Result<Option<Namespace>, NamespaceError> {
-        if let Some(spec) = utils::env::var("ORCA_PROFILE")
-            && let Some(p) = self.resolve_spec(conn, user_id, &spec)?
+        if let Some(spec) = &self.profile_override
+            && let Some(p) = self.resolve_spec(conn, user_id, spec)?
         {
             return Ok(Some(p));
         }

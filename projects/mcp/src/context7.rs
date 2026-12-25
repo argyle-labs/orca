@@ -9,7 +9,7 @@ use serde_json::Value;
 pub async fn proxy_context7(tool: &str, args: &Value, config: &Config) -> Result<String> {
     use crate::client::McpPool;
 
-    let pool = McpPool::new_with_db(config.db_path.clone());
+    let pool = McpPool::new_with_db(config.db_path.clone(), &config.env);
     let server_name = pool.find_ctx7_server().await.ok_or_else(|| {
         anyhow::anyhow!("context7 not found — install the context7 plugin via the SDK plugin flow")
     })?;

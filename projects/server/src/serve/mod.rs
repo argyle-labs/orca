@@ -520,7 +520,10 @@ pub async fn run_daemon(port: u16, config: Arc<contract::config::Config>) -> Res
         adopt_dev_state(&listen, &binary, config.env.dev_parent_pid).await;
         return serve_dev_binary(app, &listen).await;
     }
-    tokio::task::spawn_blocking(system_lifecycle::daemon::migrate_legacy_unit_on_startup);
+    let home = config.env.home.clone();
+    tokio::task::spawn_blocking(move || {
+        system_lifecycle::daemon::migrate_legacy_unit_on_startup(home.as_deref());
+    });
 
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigusr1 = signal(SignalKind::user_defined1())?;
@@ -1002,7 +1005,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     mesh::power_state::spawn_expiry();
     system_lifecycle::maintenance::spawn_periodic();
     rollout::watch::spawn(crate::mcp::build_tool_ctx);
-    system_storage::storage_quota::spawn_periodic();
+    system_storage::storage_quota::spawn_periodic(env.home.clone());
     mesh::power::idle::spawn();
     drop(config_source::watcher::spawn());
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
@@ -1944,7 +1947,10 @@ fn assemble_router(
             .allow_credentials(true)
     };
 
-    let mcp_pool = Arc::new(::mcp::client::McpPool::new_with_db(db_path.to_path_buf()));
+    let mcp_pool = Arc::new(::mcp::client::McpPool::new_with_db(
+        db_path.to_path_buf(),
+        &config.as_ref().map(|c| c.env.clone()).unwrap_or_default(),
+    ));
 
     let (api, spec) = openapi::openapi_router().split_for_parts();
     // Stash the assembled spec so the spec-serving handlers can read it.

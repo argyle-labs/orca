@@ -30,12 +30,13 @@ pub enum HookAction {
     GlobCacheWrite,
 }
 
-pub fn cmd_hook(action: HookAction) -> Result<()> {
+pub fn cmd_hook(action: HookAction, env: &contract::config::OrcaEnv) -> Result<()> {
+    let home = env.home.as_deref();
     match action {
         HookAction::BashGuard => bash_guard(),
-        HookAction::OpnsenseGuard => opnsense_guard(),
-        HookAction::SessionStart => session_start(),
-        HookAction::SessionStop => session_stop(),
+        HookAction::OpnsenseGuard => opnsense_guard(env.router_guard_ip),
+        HookAction::SessionStart => session_start(home),
+        HookAction::SessionStop => session_stop(home),
         HookAction::PiiScan => pii_scan(),
         HookAction::SecretsScan => secrets_scan(),
         HookAction::GlobCacheRead | HookAction::GlobCacheWrite => Ok(()),
@@ -182,17 +183,16 @@ fn prefix(s: &str, max_bytes: usize) -> &str {
     s.get(..s.floor_char_boundary(max_bytes)).unwrap_or(s)
 }
 
-fn log_dir() -> PathBuf {
-    let home = utils::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home)
+fn log_dir(home: Option<&Path>) -> PathBuf {
+    home.unwrap_or_else(|| Path::new(""))
         .join(".orca")
         .join("logs")
         .join("sessions")
 }
 
-fn session_file(session_short: &str, project: &str) -> PathBuf {
+fn session_file(home: Option<&Path>, session_short: &str, project: &str) -> PathBuf {
     let date = utils::time::now().date();
-    log_dir().join(format!("{date}_{session_short}_{project}.jsonl"))
+    log_dir(home).join(format!("{date}_{session_short}_{project}.jsonl"))
 }
 
 fn append_jsonl(path: &Path, record: &impl Serialize) -> Result<()> {
@@ -284,20 +284,14 @@ fn opnsense_patterns_with(ip: Option<&str>) -> Vec<String> {
     pats
 }
 
-/// Active guard patterns, sourcing the optional router IP from
-/// `ORCA_ROUTER_GUARD_IP` so the real address never ships in source.
-fn opnsense_patterns() -> Vec<String> {
-    opnsense_patterns_with(utils::env::var("ORCA_ROUTER_GUARD_IP").as_deref())
-}
-
-fn opnsense_guard() -> Result<()> {
+fn opnsense_guard(router_ip: Option<std::net::IpAddr>) -> Result<()> {
     let input = read_stdin();
     let command = get_command(&input);
     if command.is_empty() {
         return Ok(());
     }
 
-    for pattern in opnsense_patterns() {
+    for pattern in opnsense_patterns_with(router_ip.map(|ip| ip.to_string()).as_deref()) {
         let re = regex::Regex::new(&pattern)?;
         if re.is_match(&command) {
             return Err(block(format!(
@@ -316,7 +310,7 @@ fn opnsense_guard() -> Result<()> {
 
 // ── Session logging ───────────────────────────────────────────────────────────
 
-fn session_start() -> Result<()> {
+fn session_start(home: Option<&Path>) -> Result<()> {
     let input = read_stdin();
     let session_id = input.session_id.as_deref().unwrap_or("");
     let cwd = input.cwd.as_deref().unwrap_or("");
@@ -336,7 +330,7 @@ fn session_start() -> Result<()> {
 
     let record = SessionRecord::new(session_short, project.clone(), "user", None, prompt_trimmed);
 
-    if record_is_first_of_session(&session_file(session_short, &project), &record)? {
+    if record_is_first_of_session(&session_file(home, session_short, &project), &record)? {
         emit_capability_index(
             &mut std::io::stdout().lock(),
             input
@@ -384,7 +378,7 @@ fn emit_capability_index(
     Ok(())
 }
 
-fn session_stop() -> Result<()> {
+fn session_stop(home: Option<&Path>) -> Result<()> {
     let input = read_stdin();
     let session_id = input.session_id.as_deref().unwrap_or("");
     let transcript_path = input.transcript_path.as_deref().unwrap_or("");
@@ -414,7 +408,7 @@ fn session_stop() -> Result<()> {
         prefix(&content, 1200),
     );
 
-    append_jsonl(&session_file(session_short, &project), &record)
+    append_jsonl(&session_file(home, session_short, &project), &record)
 }
 
 fn extract_last_assistant_text(transcript_path: &str) -> String {
@@ -909,9 +903,9 @@ mod tests {
 
     #[test]
     fn session_file_is_under_log_dir_with_expected_shape() {
-        let path = session_file("abc12345", "myproject");
+        let path = session_file(None, "abc12345", "myproject");
         // Lives directly under the sessions log dir.
-        assert_eq!(path.parent().unwrap(), log_dir().as_path());
+        assert_eq!(path.parent().unwrap(), log_dir(None).as_path());
         let name = path.file_name().unwrap().to_str().unwrap();
         // date_session_project.jsonl
         assert!(name.ends_with("_abc12345_myproject.jsonl"));
@@ -919,7 +913,7 @@ mod tests {
 
     #[test]
     fn log_dir_ends_with_sessions_path() {
-        let dir = log_dir();
+        let dir = log_dir(None);
         assert!(dir.ends_with("sessions"));
         assert!(dir.to_str().unwrap().contains(".orca"));
     }
@@ -1228,7 +1222,7 @@ mod tests {
 
     #[test]
     fn session_file_name_starts_with_date_and_has_jsonl_ext() {
-        let path = session_file("deadbeef", "orca");
+        let path = session_file(None, "deadbeef", "orca");
         let name = path.file_name().unwrap().to_str().unwrap();
         // Format: YYYY-MM-DD_session_project.jsonl
         assert!(
@@ -1246,14 +1240,14 @@ mod tests {
 
     #[test]
     fn session_file_distinguishes_sessions_and_projects() {
-        let a = session_file("sess1111", "projA");
-        let b = session_file("sess2222", "projB");
+        let a = session_file(None, "sess1111", "projA");
+        let b = session_file(None, "sess2222", "projB");
         assert_ne!(a, b);
     }
 
     #[test]
     fn log_dir_layout_is_orca_logs_sessions() {
-        let dir = log_dir();
+        let dir = log_dir(None);
         let s = dir.to_str().unwrap();
         assert!(s.contains(".orca"));
         assert!(s.contains("logs"));
@@ -1423,12 +1417,12 @@ mod tests {
     #[test]
     fn cmd_hook_glob_cache_read_is_noop_ok() {
         // The cache is not yet ported, so both glob arms are pure no-ops.
-        assert!(cmd_hook(HookAction::GlobCacheRead).is_ok());
+        assert!(cmd_hook(HookAction::GlobCacheRead, &test_env()).is_ok());
     }
 
     #[test]
     fn cmd_hook_glob_cache_write_is_noop_ok() {
-        assert!(cmd_hook(HookAction::GlobCacheWrite).is_ok());
+        assert!(cmd_hook(HookAction::GlobCacheWrite, &test_env()).is_ok());
     }
 
     // ── read_stdin ────────────────────────────────────────────────────────────
@@ -1473,8 +1467,12 @@ mod tests {
         }};
     }
 
+    fn test_env() -> contract::config::OrcaEnv {
+        contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool).unwrap()
+    }
+
     fn is_hook_child(test: &str) -> bool {
-        utils::env::var(HOOK_CHILD_ENV).as_deref() == Some(test)
+        test_env().hook_test_child.as_deref() == Some(test)
     }
 
     fn is_blocked(result: &Result<()>) -> bool {
@@ -1523,7 +1521,7 @@ mod tests {
     #[test]
     fn opnsense_guard_empty_stdin_is_ok() {
         run_hook!(opnsense_guard_empty_stdin_is_ok, "", |_| {}, || assert!(
-            opnsense_guard().is_ok()
+            opnsense_guard(test_env().router_guard_ip).is_ok()
         ),);
     }
 
@@ -1531,7 +1529,7 @@ mod tests {
     fn session_start_empty_stdin_is_ok() {
         // Empty session_id -> early return before any file is written.
         run_hook!(session_start_empty_stdin_is_ok, "", |_| {}, || assert!(
-            session_start().is_ok()
+            session_start(test_env().home.as_deref()).is_ok()
         ),);
     }
 
@@ -1539,7 +1537,7 @@ mod tests {
     fn session_stop_empty_stdin_is_ok() {
         // Empty session_id/transcript_path -> early return.
         run_hook!(session_stop_empty_stdin_is_ok, "", |_| {}, || assert!(
-            session_stop().is_ok()
+            session_stop(test_env().home.as_deref()).is_ok()
         ),);
     }
 
@@ -1565,7 +1563,7 @@ mod tests {
             cmd_hook_dispatches_bash_guard_empty_stdin,
             "",
             |_| {},
-            || assert!(cmd_hook(HookAction::BashGuard).is_ok()),
+            || assert!(cmd_hook(HookAction::BashGuard, &test_env()).is_ok()),
         );
     }
 
@@ -1575,7 +1573,7 @@ mod tests {
             cmd_hook_dispatches_opnsense_guard_empty_stdin,
             "",
             |_| {},
-            || assert!(cmd_hook(HookAction::OpnsenseGuard).is_ok()),
+            || assert!(cmd_hook(HookAction::OpnsenseGuard, &test_env()).is_ok()),
         );
     }
 
@@ -1585,7 +1583,7 @@ mod tests {
             cmd_hook_dispatches_session_start_empty_stdin,
             "",
             |_| {},
-            || assert!(cmd_hook(HookAction::SessionStart).is_ok()),
+            || assert!(cmd_hook(HookAction::SessionStart, &test_env()).is_ok()),
         );
     }
 
@@ -1595,7 +1593,7 @@ mod tests {
             cmd_hook_dispatches_session_stop_empty_stdin,
             "",
             |_| {},
-            || assert!(cmd_hook(HookAction::SessionStop).is_ok()),
+            || assert!(cmd_hook(HookAction::SessionStop, &test_env()).is_ok()),
         );
     }
 
@@ -1605,7 +1603,7 @@ mod tests {
             cmd_hook_dispatches_pii_scan_empty_stdin,
             "",
             |_| {},
-            || assert!(cmd_hook(HookAction::PiiScan).is_ok()),
+            || assert!(cmd_hook(HookAction::PiiScan, &test_env()).is_ok()),
         );
     }
 
@@ -1615,7 +1613,7 @@ mod tests {
             cmd_hook_dispatches_secrets_scan_empty_stdin,
             "",
             |_| {},
-            || assert!(cmd_hook(HookAction::SecretsScan).is_ok()),
+            || assert!(cmd_hook(HookAction::SecretsScan, &test_env()).is_ok()),
         );
     }
 
@@ -1636,7 +1634,7 @@ mod tests {
                 c.env("HOME", &hp);
             },
             || {
-                session_start().ok();
+                session_start(test_env().home.as_deref()).ok();
             },
         );
         let dir = home.path().join(".orca/logs/sessions");
@@ -1677,7 +1675,7 @@ mod tests {
                 c.env("HOME", &hp);
             },
             || {
-                session_start().ok();
+                session_start(test_env().home.as_deref()).ok();
             },
         );
         let rec = first_session_record(home.path());
@@ -1715,7 +1713,7 @@ mod tests {
                 c.env("HOME", &hp);
             },
             || {
-                session_stop().ok();
+                session_stop(test_env().home.as_deref()).ok();
             },
         );
         let rec = first_session_record(home.path());
@@ -1750,7 +1748,7 @@ mod tests {
                 c.env("HOME", &hp);
             },
             || {
-                session_stop().ok();
+                session_stop(test_env().home.as_deref()).ok();
             },
         );
         let dir = home.path().join(".orca/logs/sessions");
@@ -1836,7 +1834,7 @@ mod tests {
             |c| {
                 c.env_remove("ORCA_ROUTER_GUARD_IP");
             },
-            || assert!(is_blocked(&opnsense_guard())),
+            || assert!(is_blocked(&opnsense_guard(test_env().router_guard_ip))),
         );
     }
 
@@ -1852,7 +1850,7 @@ mod tests {
             |c| {
                 c.env_remove("ORCA_ROUTER_GUARD_IP");
             },
-            || assert!(!is_blocked(&opnsense_guard())),
+            || assert!(!is_blocked(&opnsense_guard(test_env().router_guard_ip))),
         );
     }
 

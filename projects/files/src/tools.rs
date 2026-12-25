@@ -364,13 +364,13 @@ fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsStatOu
     verb = "update",
     description = "[MUTATES STATE] Combine any of: write a file (`path` + `content`), register/update a root (`register_root_*`), add a global ignore pattern (`add_ignore_pattern`)."
 )]
-fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsUpdateOutput> {
+fn fs_update(args: FsUpdateArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsUpdateOutput> {
     let mut out = FsUpdateOutput::default();
 
     match (args.path.as_deref(), args.content.as_deref()) {
         (Some(p), Some(c)) => {
             let p = crate::ops::expand_tilde(p);
-            crate::guard::deny_key_material(std::path::Path::new(&p))?;
+            crate::guard::deny_key_material(std::path::Path::new(&p), &ctx.config)?;
             let written = crate::ops::write_file(&p, c, args.allow_unparseable)?;
             out.applied.push(format!("wrote:{written}"));
         }
@@ -385,7 +385,10 @@ fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsU
             .register_root_path
             .clone()
             .ok_or_else(|| anyhow::anyhow!("register_root_path required"))?;
-        crate::guard::deny_key_material(std::path::Path::new(&crate::ops::expand_tilde(&path)))?;
+        crate::guard::deny_key_material(
+            std::path::Path::new(&crate::ops::expand_tilde(&path)),
+            &ctx.config,
+        )?;
         let row = crate::docs::RootRow {
             name: name.clone(),
             path,
@@ -418,12 +421,12 @@ fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsU
     verb = "delete",
     description = "[MUTATES STATE] Combine any of: delete a file (`path`), unregister a root (`unregister_root`), remove a global ignore pattern (`remove_ignore_pattern`)."
 )]
-fn fs_delete(args: FsDeleteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsDeleteOutput> {
+fn fs_delete(args: FsDeleteArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsDeleteOutput> {
     let mut out = FsDeleteOutput::default();
 
     if let Some(p) = &args.path {
         let resolved = crate::ops::expand_tilde(p);
-        crate::guard::deny_key_material(std::path::Path::new(&resolved))?;
+        crate::guard::deny_key_material(std::path::Path::new(&resolved), &ctx.config)?;
         crate::ops::remove(std::path::Path::new(&resolved))?;
         out.applied.push(format!("file-deleted:{resolved}"));
     }
@@ -455,8 +458,7 @@ fn fs_delete(args: FsDeleteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsD
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::config::{Config, Model};
-    use contract::config::{DevMode, Ports};
+    use contract::config::Config;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -479,22 +481,17 @@ mod tests {
 
     // ── ctx / scratch helpers (mirrors lib.rs test style) ────────────────────
 
+    fn process_home() -> PathBuf {
+        contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)
+            .unwrap()
+            .home
+            .unwrap()
+    }
+
     fn ctx() -> contract::ToolCtx {
-        contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://localhost:1234".into(),
-            ollama_url: "http://localhost:11434".into(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/orca-files-tools-test.db"),
-            ports: Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-            dev_mode: DevMode::Off,
-        }))
+        let mut config = Config::sandboxed();
+        config.env.home = Some(process_home());
+        contract::ToolCtx::new(Arc::new(config))
     }
 
     fn scratch(tag: &str) -> PathBuf {
@@ -613,7 +610,7 @@ mod tests {
     }
 
     fn state_key() -> PathBuf {
-        contract::config::state_dir().unwrap().join(".db_key")
+        ctx().config.app_dir.join(".db_key")
     }
 
     fn assert_forbidden(err: &anyhow::Error) {
@@ -686,7 +683,7 @@ mod tests {
 
     #[test]
     fn fs_update_writes_the_tilde_path_it_checked() {
-        let home = PathBuf::from(utils::env::var_os("HOME").unwrap());
+        let home = process_home();
         let name = format!(
             "orca-files-tilde-{}.txt",
             std::time::SystemTime::now()

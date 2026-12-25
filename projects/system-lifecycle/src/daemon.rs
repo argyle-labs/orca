@@ -110,13 +110,17 @@ fn validate_shell_safe(label: &str, s: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn install(port: u16, service_user: Option<String>) -> Result<()> {
-    let binary = resolve_binary()?;
+pub(crate) fn install(
+    port: u16,
+    service_user: Option<String>,
+    env: &contract::config::OrcaEnv,
+) -> Result<()> {
+    let binary = resolve_binary(env)?;
     match service_user {
         None => {
             // User-mode install — current behavior, runs in the caller's $HOME.
-            ensure_pki_for_home(&home_var()?)?;
-            install_service(&binary, port)
+            ensure_pki_for_home(&home_var(env)?)?;
+            install_service(&binary, port, env)
         }
         Some(user) => {
             // System-mode install — requires root, runs as `user` at boot.
@@ -163,8 +167,12 @@ fn is_root() -> bool {
     rustix::process::geteuid().is_root()
 }
 
-fn home_var() -> Result<String> {
-    utils::env::var("HOME").ok_or_else(|| anyhow::anyhow!("environment variable HOME not found"))
+fn home_var(env: &contract::config::OrcaEnv) -> Result<String> {
+    env.home
+        .as_deref()
+        .and_then(std::path::Path::to_str)
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("environment variable HOME not found"))
 }
 
 fn home_dir_of(user: &str) -> Result<String> {
@@ -193,7 +201,7 @@ fn chown_recursive(path: &std::path::Path, user: &str) -> Result<()> {
     Ok(())
 }
 
-fn resolve_binary() -> Result<String> {
+fn resolve_binary(env: &contract::config::OrcaEnv) -> Result<String> {
     // current_exe is the highest-confidence source: it's literally the
     // running binary's path, regardless of $HOME, PATH, or whether we were
     // invoked as a different user than the install owner. This is the case
@@ -209,10 +217,14 @@ fn resolve_binary() -> Result<String> {
     {
         return Ok(s.binary);
     }
-    if let Some(path) = utils::path::which(APP_NAME) {
+    if let Some(path) = utils::path::which_in(APP_NAME, env.path.as_deref()) {
         return Ok(path);
     }
-    let home = utils::env::var("HOME").unwrap_or_default();
+    let home = env
+        .home
+        .as_deref()
+        .and_then(std::path::Path::to_str)
+        .unwrap_or_default();
     Ok(format!("{home}/.local/bin/{APP_NAME}"))
 }
 
@@ -260,8 +272,8 @@ fn render_plist(binary: &str, port: u16, home: &str, daemon_log: &str) -> String
 }
 
 #[cfg(target_os = "macos")]
-fn install_service(binary: &str, port: u16) -> Result<()> {
-    let home = home_var()?;
+fn install_service(binary: &str, port: u16, env: &contract::config::OrcaEnv) -> Result<()> {
+    let home = home_var(env)?;
     let uid = launchd_uid()?;
     let domain = format!("gui/{uid}");
     let agents_dir = format!("{home}/Library/LaunchAgents");
@@ -307,8 +319,8 @@ fn install_service(binary: &str, port: u16) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn uninstall_service() -> Result<()> {
-    let home = home_var()?;
+pub(crate) fn uninstall_service(env: &contract::config::OrcaEnv) -> Result<()> {
+    let home = home_var(env)?;
     let uid = launchd_uid().unwrap_or(0);
     let domain = format!("gui/{uid}");
     let plist_path = format!("{home}/Library/LaunchAgents/{APP_PLIST_LABEL}.plist");
@@ -726,10 +738,11 @@ fn elevate(call: utils::privileged::PrivilegedCall) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub fn migrate_legacy_unit_on_startup() {
+pub fn migrate_legacy_unit_on_startup(home: Option<&std::path::Path>) {
     let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let home = utils::env::var("HOME")
-        .map(|h| canonical_path(&h))
+    let home = home
+        .and_then(std::path::Path::to_str)
+        .map(canonical_path)
         .unwrap_or_default();
     match migrate_legacy_unit(&cgroup, &home, is_root(), &mut run_command, &mut elevate) {
         Ok(true) => tracing::info!(
@@ -741,7 +754,7 @@ pub fn migrate_legacy_unit_on_startup() {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub const fn migrate_legacy_unit_on_startup() {}
+pub const fn migrate_legacy_unit_on_startup(_home: Option<&std::path::Path>) {}
 
 #[cfg(target_os = "linux")]
 fn remove_owned_units(
@@ -766,8 +779,8 @@ fn remove_owned_units(
 }
 
 #[cfg(target_os = "linux")]
-fn install_service(binary: &str, port: u16) -> Result<()> {
-    let home = canonical_path(&home_var()?);
+fn install_service(binary: &str, port: u16, env: &contract::config::OrcaEnv) -> Result<()> {
+    let home = canonical_path(&home_var(env)?);
     let binary = stable_binary(binary, &home);
     let service_dir = format!("{home}/.config/systemd/user");
     std::fs::create_dir_all(&service_dir)?;
@@ -992,8 +1005,8 @@ fn install_system_service(_binary: &str, _port: u16, _user: &str, _home: &str) -
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn uninstall_service() -> Result<()> {
-    let home = canonical_path(&home_var()?);
+pub(crate) fn uninstall_service(env: &contract::config::OrcaEnv) -> Result<()> {
+    let home = canonical_path(&home_var(env)?);
     remove_owned_units(
         &format!("{home}/.config/systemd/user"),
         true,
@@ -1007,12 +1020,12 @@ pub(crate) fn uninstall_service() -> Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn install_service(_binary: &str, _port: u16) -> Result<()> {
+fn install_service(_binary: &str, _port: u16, _env: &contract::config::OrcaEnv) -> Result<()> {
     anyhow::bail!("daemon install is not supported on this OS")
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn uninstall_service() -> Result<()> {
+pub(crate) fn uninstall_service(_env: &contract::config::OrcaEnv) -> Result<()> {
     anyhow::bail!("daemon uninstall is not supported on this OS")
 }
 
@@ -1570,7 +1583,7 @@ mod tests {
         // should return the ~/.local/bin/orca fallback rather than an error.
         // We cannot guarantee `orca` is on PATH in CI, so we only assert the
         // result is non-empty and is either a real path or the fallback path.
-        let result = resolve_binary();
+        let result = resolve_binary(&contract::config::OrcaEnv::default());
         assert!(
             result.is_ok(),
             "resolve_binary should never error: {result:?}"

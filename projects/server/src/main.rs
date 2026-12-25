@@ -487,7 +487,7 @@ fn names_static_op(rest_args: &[String]) -> bool {
     names_domain || dispatch::cli::alias_target(first).is_some()
 }
 
-async fn names_registered_op(rest_args: &[String]) -> bool {
+async fn names_registered_op(rest_args: &[String], env: &OrcaEnv) -> bool {
     if names_static_op(rest_args) {
         return true;
     }
@@ -496,14 +496,14 @@ async fn names_registered_op(rest_args: &[String]) -> bool {
     };
     !first.starts_with('-')
         && !BUILTIN_COMMANDS.contains(&first.as_str())
-        && dispatch::cli::is_dynamic_domain(first, &dispatch::cli::DaemonEndpoint::from_process())
+        && dispatch::cli::is_dynamic_domain(first, &dispatch::cli::DaemonEndpoint::from_env(env))
             .await
 }
 
 async fn route_registered_op(env: &OrcaEnv, dev_mode: DevMode) -> Option<Result<()>> {
     let argv: Vec<String> = std::env::args().collect();
     let rest_args = argv.get(1..).filter(|rest| !rest.is_empty())?;
-    if !names_registered_op(rest_args).await {
+    if !names_registered_op(rest_args, env).await {
         return None;
     }
     Some(run_registered_op(rest_args.to_vec(), env.clone(), dev_mode).await)
@@ -556,7 +556,7 @@ async fn run() -> Result<()> {
     // where Keychain access (called inside Config::load) can hang and trigger a SIGKILL timeout.
     // Hook implementations are lightweight (regex, stdin, filesystem) and don't need Config.
     if let Some(Command::Hook { action }) = cli.command {
-        return hook_cmd::cmd_hook(action);
+        return hook_cmd::cmd_hook(action, &env);
     }
 
     let config =
@@ -597,7 +597,7 @@ async fn run() -> Result<()> {
             exit_for_requested_restart()
         }
         Some(Command::Dev { action, port }) => cmd_dev_action(action, port, &config).await,
-        Some(Command::Hook { action }) => hook_cmd::cmd_hook(action),
+        Some(Command::Hook { action }) => hook_cmd::cmd_hook(action, &config.env),
         Some(Command::Admin { action }) => cmd_admin(action, &config).await,
         Some(Command::Op(argv)) => dispatch_op(argv, config).await,
         Some(Command::DevServe { binary, port }) => {
@@ -1060,7 +1060,7 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
     use dispatch::cli as op_cli;
     use std::sync::Arc;
 
-    let daemon = op_cli::DaemonEndpoint::from_process();
+    let daemon = op_cli::DaemonEndpoint::from_env(&config.env);
     let plugin_ops = op_cli::fetch_plugin_verb_ops(&daemon).await;
     let plugin_input_schemas: std::collections::HashMap<_, _> = plugin_ops
         .iter()
