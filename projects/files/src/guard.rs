@@ -36,17 +36,11 @@ fn denied_dirs(state: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
 
 /// Refuse `path` when it resolves — through symlinks and `..` — to a denied
 /// directory or anything beneath it.
-pub fn deny_key_material(path: &Path) -> Result<()> {
+pub fn deny_key_material(path: &Path, config: &contract::config::Config) -> Result<()> {
     deny_key_material_in(
         path,
-        &denied_dirs(contract::config::state_dir().ok(), daemon_home()),
+        &denied_dirs(Some(config.app_dir.clone()), config.env.home.clone()),
     )
-}
-
-fn daemon_home() -> Option<PathBuf> {
-    utils::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
 }
 
 fn deny_key_material_in(path: &Path, denied: &[PathBuf]) -> Result<()> {
@@ -183,7 +177,7 @@ mod tests {
         }
 
         fn assert_refused(&self, p: &Path) {
-            let denied = denied_dirs(Some(self.state().to_path_buf()), daemon_home());
+            let denied = denied_dirs(Some(self.state().to_path_buf()), Some(test_home()));
             assert_forbidden(p, deny_key_material_in(p, &denied));
         }
     }
@@ -200,8 +194,25 @@ mod tests {
         }
     }
 
+    fn test_home() -> PathBuf {
+        let home = utils::home::test_sandbox_home()
+            .parent()
+            .unwrap()
+            .join("home");
+        for d in HOME_KEY_DIRS {
+            fs::create_dir_all(home.join(d)).unwrap();
+        }
+        home
+    }
+
+    fn test_config() -> contract::config::Config {
+        let mut config = contract::config::Config::sandboxed();
+        config.env.home = Some(test_home());
+        config
+    }
+
     fn assert_refused(p: &Path) {
-        assert_forbidden(p, deny_key_material(p));
+        assert_forbidden(p, deny_key_material(p, &test_config()));
     }
 
     fn assert_forbidden(p: &Path, outcome: Result<()>) {
@@ -223,7 +234,7 @@ mod tests {
 
     #[test]
     fn the_live_state_dir_is_refused_without_planting_a_key() {
-        let state = contract::config::state_dir().unwrap();
+        let state = test_config().app_dir;
         assert_refused(&state.join(".db_key"));
         assert_refused(&state.join("pki").join("ca.key"));
     }
@@ -232,7 +243,7 @@ mod tests {
     fn system_and_home_key_dirs_are_refused() {
         assert_refused(Path::new("/etc/ssh/ssh_host_ed25519_key"));
         assert_refused(Path::new("/etc/orca/secret-files/mnt_media.secret"));
-        let home = PathBuf::from(utils::env::var_os("HOME").unwrap());
+        let home = test_home();
         assert_refused(&home.join(".ssh").join("id_ed25519"));
     }
 
@@ -299,9 +310,7 @@ mod tests {
             sb.assert_refused(&alias.join("not-yet").join("file"));
             sb.assert_refused(&alias);
         }
-        if let Some(home) = utils::env::var_os("HOME").map(PathBuf::from)
-            && let Some(alias) = data_volume_alias(&home)
-        {
+        if let Some(alias) = data_volume_alias(&test_home()) {
             // Whether or not these dirs exist yet.
             assert_refused(&alias.join(".ssh").join("id_ed25519"));
             assert_refused(&alias.join(".gnupg").join("private-keys-v1.d"));
@@ -335,7 +344,7 @@ mod tests {
     #[test]
     fn macos_volfs_and_case_variants_are_refused() {
         assert_refused(Path::new("/.vol/16777220/2/etc"));
-        let home = PathBuf::from(utils::env::var_os("HOME").unwrap());
+        let home = test_home();
         assert_refused(&home.join(".GNUPG").join("x"));
         assert_refused(&home.join(".Ssh").join("id_ed25519"));
         let sb = key_sandbox("case-state");
@@ -349,8 +358,9 @@ mod tests {
         let s = scratch("ok");
         let f = s.0.join("notes.md");
         fs::write(&f, "hi").unwrap();
-        deny_key_material(&f).unwrap();
-        deny_key_material(&s.0.join("not-yet.md")).unwrap();
-        deny_key_material(&s.0).unwrap();
+        let config = test_config();
+        deny_key_material(&f, &config).unwrap();
+        deny_key_material(&s.0.join("not-yet.md"), &config).unwrap();
+        deny_key_material(&s.0, &config).unwrap();
     }
 }

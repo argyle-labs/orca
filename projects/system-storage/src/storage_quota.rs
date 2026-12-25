@@ -1741,8 +1741,8 @@ impl RunnerPaths {
     }
 
     /// On macOS the runner is the operator's own user, so `$HOME` is its home.
-    fn local() -> Self {
-        let runner_home = crate::ci_runner::runner_home().or_else(home_dir);
+    fn local(home: Option<&Path>) -> Self {
+        let runner_home = crate::ci_runner::runner_home().or_else(|| home.map(Path::to_path_buf));
         Self::derive(files::ops::orca_home().as_deref(), runner_home.as_deref())
     }
 }
@@ -1809,13 +1809,23 @@ fn legacy_runner_cache_layer(dir: &str, cap_gb: u64) -> QuotaConfig {
     }
 }
 
+struct LocalMember<'a> {
+    id: &'a str,
+    classes: &'a [String],
+    home: Option<&'a Path>,
+}
+
 fn layers_for(
     stored: &HashMap<String, String>,
     legacy: Option<&str>,
     runner_cache: Option<(&str, u64)>,
-    local: &str,
-    classes: &[String],
+    here: &LocalMember<'_>,
 ) -> (Vec<(String, QuotaConfig)>, Vec<String>) {
+    let LocalMember {
+        id: local,
+        classes,
+        home,
+    } = *here;
     let mut layers = Vec::new();
     let mut unparseable = Vec::new();
     let mut push = |name: String, parsed: anyhow::Result<QuotaConfig>| match parsed {
@@ -1835,7 +1845,7 @@ fn layers_for(
             Some(raw) => push(token.clone(), parse_stored(&token, raw, local)),
             None if class == CI_RUNNER_CLASS => push(
                 format!("{token} (default)"),
-                Ok(ci_runner_default(&RunnerPaths::local())),
+                Ok(ci_runner_default(&RunnerPaths::local(home))),
             ),
             None => {}
         }
@@ -1891,7 +1901,7 @@ struct Loaded {
     config: QuotaConfig,
 }
 
-fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
+fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
     let local = system::host_identity::machine_id().to_owned();
     let classes = member_classes(files::ops::orca_home().as_deref());
     let (stored, ignored, legacy, runner_dir, runner_cap) =
@@ -1920,8 +1930,16 @@ fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
         .and_then(|c| c.trim().parse().ok())
         .unwrap_or(LEGACY_RUNNER_CACHE_DEFAULT_CAP_GB);
     let runner_cache = runner_dir.as_deref().map(|d| (d, runner_cap));
-    let (layers, unparseable) =
-        layers_for(&stored, legacy.as_deref(), runner_cache, &local, &classes);
+    let (layers, unparseable) = layers_for(
+        &stored,
+        legacy.as_deref(),
+        runner_cache,
+        &LocalMember {
+            id: &local,
+            classes: &classes,
+            home,
+        },
+    );
     let mut ignored = ignored;
     ignored.extend(unparseable);
     let loaded = merge_layers(&layers).map(|config| Loaded {
@@ -1931,8 +1949,8 @@ fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
     Ok((loaded, ignored))
 }
 
-fn home_dir() -> Option<PathBuf> {
-    utils::env::var_os("HOME").and_then(|h| std::fs::canonicalize(h).ok())
+fn canonical_home(home: Option<&Path>) -> Option<PathBuf> {
+    home.and_then(|h| std::fs::canonicalize(h).ok())
 }
 
 #[derive::orca_struct(args)]
@@ -2074,7 +2092,7 @@ async fn storage_quota_list(
     _args: StorageQuotaListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaListOutput> {
-    let out = quota_list().await?;
+    let out = quota_list(ctx.config.env.home.as_deref()).await?;
     if ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin")) {
         Ok(out)
     } else {
@@ -2119,8 +2137,9 @@ fn without_policy(out: StorageQuotaListOutput) -> StorageQuotaListOutput {
     }
 }
 
-async fn quota_list() -> anyhow::Result<StorageQuotaListOutput> {
-    let (loaded, ignored_layers) = load_config()?;
+async fn quota_list(home: Option<&Path>) -> anyhow::Result<StorageQuotaListOutput> {
+    let home = canonical_home(home);
+    let (loaded, ignored_layers) = load_config(home.as_deref())?;
     let Some(Loaded {
         layers,
         config: cfg,
@@ -2147,7 +2166,6 @@ async fn quota_list() -> anyhow::Result<StorageQuotaListOutput> {
         return Ok(hit);
     }
     let generation = LIST_GENERATION.load(Ordering::SeqCst);
-    let home = home_dir();
     let out = tokio::task::spawn_blocking(move || {
         let s = scan(&cfg, home.as_deref(), None, &mut local_volumes());
         report(&cfg, layers, ignored_layers, &s)
@@ -2396,10 +2414,15 @@ async fn enforce_with(
     })
 }
 
-async fn enforce(cfg: QuotaConfig, dry_run: bool) -> anyhow::Result<StorageQuotaEnforceOutput> {
+async fn enforce(
+    cfg: QuotaConfig,
+    home: Option<PathBuf>,
+    dry_run: bool,
+) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let keep = cfg.build_cache_keep_bytes;
     let dangling = cfg.prune_dangling_images.unwrap_or(false);
-    let mut out = enforce_with(cfg, home_dir(), dry_run, EnforceState::local()?).await?;
+    let home = canonical_home(home.as_deref());
+    let mut out = enforce_with(cfg, home, dry_run, EnforceState::local()?).await?;
     if let Some(keep) = keep {
         out.build_cache =
             prune_build_caches(&containers::registered_adapters(), keep, dry_run).await;
@@ -2593,10 +2616,11 @@ async fn storage_quota_enforce(
     _args: StorageQuotaEnforceArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaEnforceOutput> {
-    let loaded = load_config()?.0.ok_or_else(|| {
+    let home = canonical_home(ctx.config.env.home.as_deref());
+    let loaded = load_config(home.as_deref())?.0.ok_or_else(|| {
         anyhow::anyhow!("no storage quota configured; set one with storage.quota.config.upsert")
     })?;
-    enforce(loaded.config, ctx.dry_run()).await
+    enforce(loaded.config, ctx.config.env.home.clone(), ctx.dry_run()).await
 }
 
 #[derive(Debug)]
@@ -2730,8 +2754,12 @@ fn storage_quota_config_upsert(
 ) -> anyhow::Result<StorageQuotaConfigUpsertOutput> {
     let write = ScopeWrite::resolve(args.scope.as_deref())?;
     let here = write.scope == Scope::Member(write.local.clone());
-    validate(&args.config, home_dir().as_deref(), here)
-        .map_err(|e| reveal_refusal_in_dev(e, ctx.config.dev_mode))?;
+    validate(
+        &args.config,
+        canonical_home(ctx.config.env.home.as_deref()).as_deref(),
+        here,
+    )
+    .map_err(|e| reveal_refusal_in_dev(e, ctx.config.dev_mode))?;
     let json = serde_json::to_string(&args.config)?;
     db::pool::with_pooled_or_open(|conn| {
         write.store(conn, CONFIG_NOUN, &json, ctx)?;
@@ -2748,8 +2776,10 @@ fn storage_quota_config_upsert(
     })
 }
 
-pub(crate) fn max_lease_secs() -> anyhow::Result<u64> {
-    let configured = load_config()?.0.and_then(|l| l.config.max_lease_secs);
+pub(crate) fn max_lease_secs(home: Option<&Path>) -> anyhow::Result<u64> {
+    let configured = load_config(canonical_home(home).as_deref())?
+        .0
+        .and_then(|l| l.config.max_lease_secs);
     Ok(configured.unwrap_or(crate::storage_lease::DEFAULT_MAX_LEASE_SECS))
 }
 
@@ -2764,23 +2794,28 @@ fn janitor_roots_of(cfg: &QuotaConfig, bases: &[PathBuf], home: Option<&Path>) -
     roots
 }
 
-pub(crate) fn janitor_roots() -> anyhow::Result<Vec<PathBuf>> {
-    let Some(loaded) = load_config()?.0 else {
+pub(crate) fn janitor_roots(home: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
+    let home = canonical_home(home);
+    let Some(loaded) = load_config(home.as_deref())?.0 else {
         return Ok(Vec::new());
     };
-    let home = home_dir();
     let (bases, _) = resolve_bases(&loaded.config.bases, home.as_deref());
     Ok(janitor_roots_of(&loaded.config, &bases, home.as_deref()))
 }
 
-async fn janitor_tick() -> anyhow::Result<()> {
-    let Some(loaded) = load_config()?.0 else {
+async fn janitor_tick(home: Option<PathBuf>) -> anyhow::Result<()> {
+    let Some(loaded) = load_config(canonical_home(home.as_deref()).as_deref())?.0 else {
         return Ok(());
     };
     if !loaded.config.enabled() {
         return Ok(());
     }
-    let proposal = janitor_pass(loaded.config, enforce, &LAST_PROPOSED_PLAN).await?;
+    let proposal = janitor_pass(
+        loaded.config,
+        |cfg, dry_run| enforce(cfg, home, dry_run),
+        &LAST_PROPOSED_PLAN,
+    )
+    .await?;
     if let Some((out, items)) = proposal {
         propose(&out, &items).await;
     }
@@ -2874,7 +2909,7 @@ async fn propose(out: &StorageQuotaEnforceOutput, items: &[String]) {
     }
 }
 
-pub fn spawn_periodic() {
+pub fn spawn_periodic(home: Option<PathBuf>) {
     use std::sync::OnceLock;
     static SPAWNED: OnceLock<()> = OnceLock::new();
     if SPAWNED.set(()).is_err() {
@@ -2886,7 +2921,7 @@ pub fn spawn_periodic() {
             initial_delay: Duration::from_mins(6),
             interval: TICK_INTERVAL,
         },
-        periodic::boxed(janitor_tick),
+        periodic::boxed(move || janitor_tick(home.clone())),
     ));
 }
 
@@ -4579,7 +4614,17 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("fleet", &fleet), ("member:m", &member)]);
-        let layers = layers_for(&st, None, None, "m", &[]).0;
+        let layers = layers_for(
+            &st,
+            None,
+            None,
+            &LocalMember {
+                id: "m",
+                classes: &[],
+                home: None,
+            },
+        )
+        .0;
         let names: Vec<&str> = layers.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["fleet", "member:m"]);
         let c = merge_layers(&layers).unwrap();
@@ -4612,14 +4657,40 @@ mod tests {
         };
         let st = stored(&[("fleet", &fleet), ("class:x", &class)]);
         let classes = vec!["x".to_owned()];
-        let c = merge_layers(&layers_for(&st, None, None, "m", &classes).0).unwrap();
+        let c = merge_layers(
+            &layers_for(
+                &st,
+                None,
+                None,
+                &LocalMember {
+                    id: "m",
+                    classes: &classes,
+                    home: None,
+                },
+            )
+            .0,
+        )
+        .unwrap();
         assert_eq!(c.bases, vec!["~/a".to_owned(), "~/b".to_owned()]);
         let st = stored(&[
             ("fleet", &fleet),
             ("class:x", &class),
             ("member:m", &member),
         ]);
-        let c = merge_layers(&layers_for(&st, None, None, "m", &classes).0).unwrap();
+        let c = merge_layers(
+            &layers_for(
+                &st,
+                None,
+                None,
+                &LocalMember {
+                    id: "m",
+                    classes: &classes,
+                    home: None,
+                },
+            )
+            .0,
+        )
+        .unwrap();
         assert_eq!(c.bases, vec!["~/a".to_owned()]);
     }
 
@@ -4630,7 +4701,20 @@ mod tests {
             {"class":"sccache","budgetBytes":1,"roots":["~/x/s"],"member":"other"},
             {"class":"cargo-target","budgetBytes":1,"roots":["~/x/c"]}]}"#;
         let st = HashMap::from([("fleet".to_owned(), raw.to_owned())]);
-        let c = merge_layers(&layers_for(&st, None, None, "m", &[]).0).unwrap();
+        let c = merge_layers(
+            &layers_for(
+                &st,
+                None,
+                None,
+                &LocalMember {
+                    id: "m",
+                    classes: &[],
+                    home: None,
+                },
+            )
+            .0,
+        )
+        .unwrap();
         let classes: Vec<PathClass> = c.budgets.iter().map(|b| b.class).collect();
         assert_eq!(classes, vec![PathClass::Tmp, PathClass::CargoTarget]);
         assert!(!serde_json::to_string(&c).unwrap().contains("member"));
@@ -4643,13 +4727,36 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("member:other", &other)]);
-        assert!(layers_for(&st, None, None, "m", &[]).0.is_empty());
+        assert!(
+            layers_for(
+                &st,
+                None,
+                None,
+                &LocalMember {
+                    id: "m",
+                    classes: &[],
+                    home: None
+                }
+            )
+            .0
+            .is_empty()
+        );
     }
 
     #[test]
     fn ci_runner_class_gets_the_default_until_a_class_row_exists() {
         let classes = vec![CI_RUNNER_CLASS.to_owned()];
-        let layers = layers_for(&HashMap::new(), None, None, "m", &classes).0;
+        let layers = layers_for(
+            &HashMap::new(),
+            None,
+            None,
+            &LocalMember {
+                id: "m",
+                classes: &classes,
+                home: Some(Path::new("/home/runner")),
+            },
+        )
+        .0;
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].0, "class:ci-runner (default)");
         let c = merge_layers(&layers).unwrap();
@@ -4665,20 +4772,49 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("class:ci-runner", &custom)]);
-        let layers = layers_for(&st, None, None, "m", &classes).0;
+        let layers = layers_for(
+            &st,
+            None,
+            None,
+            &LocalMember {
+                id: "m",
+                classes: &classes,
+                home: None,
+            },
+        )
+        .0;
         assert_eq!(layers[0].0, "class:ci-runner");
         assert!(!merge_layers(&layers).unwrap().enabled());
         assert!(
-            layers_for(&HashMap::new(), None, None, "m", &[])
-                .0
-                .is_empty()
+            layers_for(
+                &HashMap::new(),
+                None,
+                None,
+                &LocalMember {
+                    id: "m",
+                    classes: &[],
+                    home: None
+                }
+            )
+            .0
+            .is_empty()
         );
     }
 
     #[test]
     fn ci_runner_default_auto_applies_unless_the_member_opts_out() {
         let classes = vec![CI_RUNNER_CLASS.to_owned()];
-        let layers = layers_for(&HashMap::new(), None, None, "m", &classes).0;
+        let layers = layers_for(
+            &HashMap::new(),
+            None,
+            None,
+            &LocalMember {
+                id: "m",
+                classes: &classes,
+                home: None,
+            },
+        )
+        .0;
         assert!(merge_layers(&layers).unwrap().auto_apply());
 
         let member = QuotaConfig {
@@ -4686,7 +4822,17 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("member:m", &member)]);
-        let layers = layers_for(&st, None, None, "m", &classes).0;
+        let layers = layers_for(
+            &st,
+            None,
+            None,
+            &LocalMember {
+                id: "m",
+                classes: &classes,
+                home: None,
+            },
+        )
+        .0;
         assert!(!merge_layers(&layers).unwrap().auto_apply());
     }
 
@@ -4757,14 +4903,34 @@ mod tests {
             ..QuotaConfig::default()
         })
         .unwrap();
-        let layers = layers_for(&HashMap::new(), Some(&legacy), None, "m", &[]).0;
+        let layers = layers_for(
+            &HashMap::new(),
+            Some(&legacy),
+            None,
+            &LocalMember {
+                id: "m",
+                classes: &[],
+                home: None,
+            },
+        )
+        .0;
         assert_eq!(layers[0].0, CONFIG_KEY);
         let member = QuotaConfig {
             floor_pct: Some(44),
             ..QuotaConfig::default()
         };
         let st = stored(&[("member:m", &member)]);
-        let layers = layers_for(&st, Some(&legacy), None, "m", &[]).0;
+        let layers = layers_for(
+            &st,
+            Some(&legacy),
+            None,
+            &LocalMember {
+                id: "m",
+                classes: &[],
+                home: None,
+            },
+        )
+        .0;
         assert_eq!(layers.len(), 1);
         assert_eq!(merge_layers(&layers).unwrap().floor_pct, Some(44));
     }
@@ -4785,7 +4951,17 @@ mod tests {
         let token = Scope::Class(CI_RUNNER_CLASS.to_owned()).token();
         let st = stored(&[(token.as_str(), &class)]);
         let classes = [CI_RUNNER_CLASS.to_owned()];
-        let layers = layers_for(&st, None, Some(("/srv/runner/actcache", 7)), "m", &classes).0;
+        let layers = layers_for(
+            &st,
+            None,
+            Some(("/srv/runner/actcache", 7)),
+            &LocalMember {
+                id: "m",
+                classes: &classes,
+                home: None,
+            },
+        )
+        .0;
         let c = merge_layers(&layers).unwrap();
         assert_eq!(
             c.bases,
@@ -4803,7 +4979,17 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[(token.as_str(), &class), ("member:m", &member)]);
-        let layers = layers_for(&st, None, Some(("/srv/runner/actcache", 7)), "m", &classes).0;
+        let layers = layers_for(
+            &st,
+            None,
+            Some(("/srv/runner/actcache", 7)),
+            &LocalMember {
+                id: "m",
+                classes: &classes,
+                home: None,
+            },
+        )
+        .0;
         assert_eq!(
             merge_layers(&layers).unwrap().bases,
             vec!["/srv/only".to_owned()]
@@ -4816,8 +5002,11 @@ mod tests {
             &HashMap::new(),
             None,
             Some(("/srv/runner/actcache", 7)),
-            "m",
-            &[],
+            &LocalMember {
+                id: "m",
+                classes: &[],
+                home: None,
+            },
         )
         .0;
         assert_eq!(layers[0].0, LEGACY_RUNNER_CACHE_DIR_KEY);
@@ -4831,9 +5020,18 @@ mod tests {
         assert_eq!(b.roots, vec!["/srv/runner/actcache/cache".to_owned()]);
         assert_eq!(b.max_age_secs, None);
         assert!(
-            layers_for(&HashMap::new(), None, None, "m", &[])
-                .0
-                .is_empty()
+            layers_for(
+                &HashMap::new(),
+                None,
+                None,
+                &LocalMember {
+                    id: "m",
+                    classes: &[],
+                    home: None
+                }
+            )
+            .0
+            .is_empty()
         );
     }
 
@@ -4873,7 +5071,16 @@ mod tests {
         };
         let mut st = stored(&[("member:m", &member)]);
         st.insert("fleet".to_owned(), "{not json".to_owned());
-        let (layers, unparseable) = layers_for(&st, None, None, "m", &[]);
+        let (layers, unparseable) = layers_for(
+            &st,
+            None,
+            None,
+            &LocalMember {
+                id: "m",
+                classes: &[],
+                home: None,
+            },
+        );
         assert_eq!(unparseable, vec!["fleet: unparseable".to_owned()]);
         assert_eq!(layers.len(), 1);
         assert_eq!(merge_layers(&layers).unwrap().floor_pct, Some(30));
@@ -5262,7 +5469,7 @@ mod tests {
             )
             .unwrap();
             assert!(out.warning.is_some_and(|w| w.contains("#1249")));
-            let (loaded, ignored) = load_config().unwrap();
+            let (loaded, ignored) = load_config(None).unwrap();
             assert!(loaded.unwrap().layers.contains(&"fleet".to_owned()));
             assert_eq!(ignored, vec![format!("class:x@{local}")]);
         });

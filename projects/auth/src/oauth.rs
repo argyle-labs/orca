@@ -94,8 +94,10 @@ struct DeviceTokenResponse {
     error: Option<String>,
 }
 
-pub async fn cmd_oauth_github() -> Result<()> {
-    let client_id = utils::env::var("GITHUB_OAUTH_CLIENT_ID")
+pub async fn cmd_oauth_github(env: &contract::config::OrcaEnv) -> Result<()> {
+    let client_id = env
+        .github_oauth_client_id
+        .clone()
         .context("GITHUB_OAUTH_CLIENT_ID not set — add to .env.orca.tpl and 1Password")?;
 
     let client = utils::http::shared();
@@ -178,10 +180,15 @@ struct AtlassianTokenResponse {
     refresh_token: Option<String>,
 }
 
-pub async fn cmd_oauth_atlassian() -> Result<()> {
-    let client_id = utils::env::var("ATLASSIAN_OAUTH_CLIENT_ID")
+pub async fn cmd_oauth_atlassian(env: &contract::config::OrcaEnv) -> Result<()> {
+    let client_id = env
+        .atlassian_oauth_client_id
+        .clone()
         .context("ATLASSIAN_OAUTH_CLIENT_ID not set — add to .env.orca.tpl and 1Password")?;
-    let client_secret = utils::env::var("ATLASSIAN_OAUTH_CLIENT_SECRET")
+    let client_secret = env
+        .atlassian_oauth_client_secret
+        .as_ref()
+        .map(|s| s.expose_secret().clone())
         .context("ATLASSIAN_OAUTH_CLIENT_SECRET not set")?;
 
     let listener = TcpListener::bind("127.0.0.1:0").context("failed to bind callback port")?;

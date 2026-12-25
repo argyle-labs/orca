@@ -609,8 +609,8 @@ fn age_ms<T>(cached: &contract::swr::Cached<T>) -> Option<u64> {
 
 /// The `view=summary` body — the lean install/state/config snapshot.
 fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
-    let report = install_status_report()?;
-    let storage = collect_storage(&ctx.config.db_path);
+    let report = install_status_report(&ctx.config.env)?;
+    let storage = collect_storage(&ctx.config.db_path, ctx.config.env.home.as_deref());
 
     // The frontend is now served by whichever web plugin owns the `/` route
     // (Option A — keep the mesh field, repopulate it from the seam). Report the
@@ -834,9 +834,10 @@ fn web_route_table() -> Vec<WebRouteStatus> {
     table
 }
 
-fn collect_storage(db_path: &std::path::Path) -> StorageReport {
+fn collect_storage(db_path: &std::path::Path, home: Option<&std::path::Path>) -> StorageReport {
     let db_size_bytes = file_size_with_sidecars(db_path);
-    let logs_dir_path = utils::env::var("HOME")
+    let logs_dir_path = home
+        .and_then(std::path::Path::to_str)
         .map(|h| format!("{h}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}"))
         .unwrap_or_default();
     let logs_dir_bytes = if logs_dir_path.is_empty() {
@@ -918,7 +919,10 @@ mod tests {
             memory_root: dir.clone(),
             db_path: dir.join("system-test.db"),
             ports: contract::config::Ports::default(),
-            env: contract::config::OrcaEnv::default(),
+            env: contract::config::OrcaEnv {
+                home: Some(dir.join("home")),
+                ..Default::default()
+            },
             dev_mode: contract::config::DevMode::Off,
         }))
     }
@@ -1177,15 +1181,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db = tmp.path().join("orca.db");
         std::fs::write(&db, vec![0u8; 64]).unwrap();
-        let report = collect_storage(&db);
+        let report = collect_storage(&db, Some(tmp.path()));
         assert_eq!(report.db_size_bytes, 64);
         assert_eq!(report.db_path, db.to_string_lossy());
         assert!(report.last_retention_sweep_at.is_none());
-        // logs_dir_path is derived from $HOME; in CI/dev it is set, so the
-        // path is non-empty. We don't assert on size (host-dependent).
-        if utils::env::var("HOME").is_some() {
-            assert!(report.logs_dir_path.ends_with("/logs"));
-        }
+        assert!(report.logs_dir_path.ends_with("/logs"));
     }
 
     #[test]

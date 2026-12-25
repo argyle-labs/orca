@@ -141,7 +141,10 @@ fn the_startup_scan_reloads_an_installed_plugin(home: &Path) -> anyhow::Result<(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_install_surface_end_to_end() -> anyhow::Result<()> {
-    let Some(cdylib) = utils::env::var("JELLYFIN_CDYLIB") else {
+    let Some(cdylib) = contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)
+        .map_err(|report| anyhow::anyhow!("{report}"))?
+        .jellyfin_cdylib
+    else {
         eprintln!("JELLYFIN_CDYLIB unset — skipping plugin.* install-surface proof");
         return Ok(());
     };
@@ -153,6 +156,6 @@ async fn plugin_install_surface_end_to_end() -> anyhow::Result<()> {
     );
     the_catalog_lists_jellyfin_as_not_installed(&ctx).await?;
     a_bogus_file_is_refused_and_not_installed(tmp.path(), &ctx).await?;
-    a_sideload_lands_and_its_tools_are_invocable(&cdylib, &ctx).await?;
+    a_sideload_lands_and_its_tools_are_invocable(&cdylib.to_string_lossy(), &ctx).await?;
     the_startup_scan_reloads_an_installed_plugin(tmp.path())
 }

@@ -183,7 +183,7 @@ pub async fn serve(config: &Config) -> Result<()> {
     // "No provider set" and Claude Code sees zero tools. Mirrors `build_router`.
     ::model::ensure_crypto_provider();
 
-    let pool = ::mcp::client::McpPool::new_with_db(config.db_path.clone());
+    let pool = ::mcp::client::McpPool::new_with_db(config.db_path.clone(), &config.env);
 
     let config_arc = Arc::new(config.clone());
     let tool_ctx = build_local_tool_ctx(config_arc);
@@ -1494,7 +1494,7 @@ mod tests {
     fn jsonrpc_fixtures() -> (ToolCtx, ::mcp::client::McpPool, Config) {
         let cfg = Config::sandboxed();
         let ctx = build_tool_ctx(Arc::new(cfg.clone()));
-        let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone());
+        let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone(), &cfg.env);
         (ctx, pool, cfg)
     }
 
@@ -1508,7 +1508,7 @@ mod tests {
         let cfg = Config::sandboxed();
         let ctx = build_local_tool_ctx(Arc::new(cfg.clone()));
         assert!(!ctx.owner_cli());
-        let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone());
+        let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone(), &cfg.env);
         let mut reg = FederatedTools::default();
         let req = json!({
             "jsonrpc": "2.0", "id": 9, "method": "tools/call",

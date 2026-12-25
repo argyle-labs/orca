@@ -36,6 +36,8 @@ pub(crate) enum RatchetError {
     LintsNotInherited(String),
     #[error("rustflags allow lints ({0}); the counts would be incomplete")]
     RustflagsAllow(String),
+    #[error(transparent)]
+    Environment(#[from] environment::EnvReport),
     #[error("unknown crate `{0}`")]
     UnknownCrate(String),
 }

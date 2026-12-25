@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 use args::{Args, ScopeRequest, Subcommand};
 use baseline::{Baseline, Change, Comparison};
+use environment::{EntryPoint, OrcaEnv};
 use error::RatchetError;
 
 fn main() -> ExitCode {
@@ -28,7 +29,8 @@ fn main() -> ExitCode {
 
 fn run() -> Result<bool, RatchetError> {
     let args = Args::parse(std::env::args().skip(1))?;
-    let workspace = scope::Workspace::load(&args.root)?;
+    let env = OrcaEnv::load(EntryPoint::Tool)?;
+    let workspace = scope::Workspace::load(&args.root, &env)?;
     let selection = workspace.select(&args.scope, &args.baseline)?;
     eprintln!("lint-ratchet: {}", selection.describe());
     let counts = match &args.from_json {

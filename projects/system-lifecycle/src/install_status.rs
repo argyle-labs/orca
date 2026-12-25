@@ -3,10 +3,6 @@
 //! Relocated from `server::commands::install::install_status` (slice A2).
 //! The legacy `serde_json::Value`-returning fn in server stays for now and
 //! will be deleted in A4 when callers are rewired to the typed report.
-//!
-//! The `$HOME` install-layout helpers (`home_dir`, `install_bin_path`,
-//! `is_symlink`) are shared from `crate::install`; `check_mcp_registered`
-//! stays local.
 
 use anyhow::Result;
 use contract::config::{APP_MCP_SERVER, APP_PKI_DIR, APP_STATE_DIR};
@@ -14,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::install::{home_dir, install_bin_path, is_symlink};
+use crate::install::{InstallEnv, install_bin_path, is_symlink};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct BinaryStatus {
@@ -59,8 +55,8 @@ pub struct InstallStatusReport {
 }
 
 /// Build the typed install-status report.
-pub fn install_status_report() -> Result<InstallStatusReport> {
-    let home = home_dir()?;
+pub fn install_status_report(env: &contract::config::OrcaEnv) -> Result<InstallStatusReport> {
+    let home = InstallEnv::from_env(env).home_dir()?;
 
     let binary_path = install_bin_path(&home);
     let claude_md_path = home.join(".claude/CLAUDE.md");
@@ -99,8 +95,6 @@ pub fn install_status_report() -> Result<InstallStatusReport> {
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
-// `home_dir` / `install_bin_path` / `is_symlink` are shared from
-// `crate::install` (imported above) — same real-`$HOME` install layout.
 
 /// Strip ANSI escape sequences so a colorized `claude mcp list` still parses.
 /// The entry name sits at the start of the line, exactly where a color code
@@ -235,7 +229,7 @@ orca: http://127.0.0.1:12000/api/mcp (HTTP) - ✔ Connected\n";
     #[test]
     fn install_status_report_runs() {
         // HOME is set in CI/dev shells; if not, the fn surfaces an anyhow error.
-        if let Ok(r) = install_status_report() {
+        if let Ok(r) = install_status_report(&contract::config::OrcaEnv::default()) {
             assert!(!r.binary.path.as_os_str().is_empty());
         }
     }
