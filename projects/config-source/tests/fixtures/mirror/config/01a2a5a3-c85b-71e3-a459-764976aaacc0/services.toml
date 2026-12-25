@@ -1,0 +1,4 @@
+[[service]]
+name = "media-2"
+kind = "container"
+address = "198.51.100.10"

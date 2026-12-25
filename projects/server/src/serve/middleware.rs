@@ -299,6 +299,7 @@ const AUTH_OPEN_PATHS: &[&str] = &[
     "/api/auth/web/signup",
     "/api/auth/web/signup_status",
     "/api/auth/web/signout",
+    "/api/hooks/config-source",
 ];
 
 /// Tool name inside the `/api/v1/` namespace that the bootstrap window is

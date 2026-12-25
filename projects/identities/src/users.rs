@@ -338,6 +338,21 @@ pub fn list(conn: &Connection) -> Result<Vec<User>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+pub fn find_by_email(conn: &Connection, email: &str) -> Result<Option<User>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, username, role, created_at, password_updated_at, email
+         FROM users WHERE email IS NOT NULL AND lower(email) = lower(?1)",
+    )?;
+    let mut matches = stmt
+        .query_map(params![email.trim()], row_user)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(if matches.len() == 1 {
+        matches.pop()
+    } else {
+        None
+    })
+}
+
 fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
     Ok(User {
         id: r.get(0)?,

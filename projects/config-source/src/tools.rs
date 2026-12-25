@@ -1,119 +1,159 @@
-use std::path::{Path, PathBuf};
-use utils::json::ConfigJson;
-
+use anyhow::Context;
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::authority::Approver;
 use crate::fleet_docs::{self, FleetDocumentCheck};
-use crate::reconcile::{self, DiffPlan, LiveRow, RepoRow, SchemaIndex};
-
-// ── Args / Output ────────────────────────────────────────────────────────────
+use crate::pipeline::{HeldPlan, RunReport};
+use crate::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
+use crate::store::{self, ObjectSource, SourceEvent};
+use crate::sync::{self, Sync, SyncReport};
 
 #[derive::orca_struct(args)]
-#[derive(Debug)]
-pub struct StatusArgs {
-    #[arg(long)]
-    #[orca(description = "Path to the meerkat checkout root (the dir containing `config/`).")]
-    pub repo: Option<String>,
-}
+#[derive(Debug, Clone, Copy)]
+pub struct SourceArgs {}
 
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusOutput {
     #[schemars(
-        description = "Whether the daemon is live enough to reconcile (schema registry present)."
+        description = "Whether the daemon is live enough to validate (config schemas registered)."
     )]
     pub daemon_live: bool,
-    #[schemars(description = "Human-readable liveness verdict.")]
     pub liveness: String,
-    #[schemars(description = "Resolved checkout root, if one was given.")]
-    pub repo_path: Option<String>,
-    #[schemars(description = "Whether `<repo>/config/` exists.")]
-    pub repo_present: bool,
-    #[schemars(description = "Rows parsed out of the checkout (0 when absent).")]
-    pub repo_rows: usize,
-    #[schemars(description = "Rows currently in the live config store.")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The configured config repo; absent until one is set.")]
+    pub repo: Option<ConfigRepo>,
+    pub checkout_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The commit the checkout is at.")]
+    pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The last commit this system applied.")]
+    pub applied_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "A commit waiting for an approver with the authority it needs.")]
+    pub held: Option<HeldPlan>,
     pub live_config_rows: usize,
-    #[schemars(description = "Nouns with a registered schema in the live daemon.")]
     pub schemas_registered: usize,
-    #[schemars(description = "Live plugin-driven unit ops (reflects loaded providers).")]
     pub live_unit_ops: usize,
-}
-
-#[derive::orca_struct(args)]
-#[derive(Debug)]
-pub struct DiffArgs {
-    #[arg(long)]
-    #[orca(description = "Path to the meerkat checkout root (the dir containing `config/`).")]
-    pub repo: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Limit the diff to a single host_owner (`config/<host>/`).")]
-    pub host: Option<String>,
 }
 
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffOutput {
-    #[serde(flatten)]
-    #[schemars(description = "The reconcile plan. Nothing here is executed — read-only.")]
-    pub plan: DiffPlan,
-    #[schemars(description = "host_owners considered (directory names under `config/`).")]
-    pub hosts: Vec<String>,
-    #[schemars(description = "Rows parsed from the checkout.")]
-    pub repo_rows: usize,
-    #[schemars(description = "Rows read from the live config store.")]
-    pub live_config_rows: usize,
     #[schemars(
-        description = "Every fleet-wide document orca knows under `config/_fleet/`, validated against its typed schema."
+        description = "What the checkout's head would do on this system. Nothing was applied."
+    )]
+    pub report: RunReport,
+    #[schemars(
+        description = "Every fleet-wide document under `config/_fleet/`, validated against its typed schema."
     )]
     pub fleet_documents: Vec<FleetDocumentCheck>,
 }
 
-// ── Implemented verbs ────────────────────────────────────────────────────────
+#[derive::snake_aliases]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PullOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    pub head: String,
+}
+
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone)]
+pub struct ApplyArgs {
+    #[arg(long)]
+    #[orca(
+        description = "The commit that was reviewed. Refused unless the checkout is at exactly this commit."
+    )]
+    pub commit: Option<String>,
+}
+
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy)]
+pub struct EventListArgs {
+    #[arg(long)]
+    #[orca(description = "Most events to return, newest first. Default 100, max 1000.")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct EventListOutput {
+    pub events: Vec<SourceEvent>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectListOutput {
+    #[schemars(
+        description = "Every live object the config repo declares, with the file and commit that applied it."
+    )]
+    pub objects: Vec<ObjectSource>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoDetailOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<ConfigRepo>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoUpsertOutput {
+    pub repo: ConfigRepo,
+}
+
+fn liveness_verdict(schemas: usize, unit_ops: usize) -> (bool, String) {
+    if schemas == 0 {
+        (
+            false,
+            format!("daemon appears COLD: 0 config schemas registered ({unit_ops} live unit ops)"),
+        )
+    } else {
+        (
+            true,
+            format!("live: {schemas} config schemas registered, {unit_ops} live unit ops"),
+        )
+    }
+}
 
 #[orca_tool(
     id = "1ca5a4e3-eaee-7542-8bde-8e68558d7c89",
     domain = "config.source",
     verb = "status",
-    description = "Report ConfigSource readiness: daemon liveness, checkout presence, and the repo-vs-live row counts. Read-only; never touches the store."
+    description = "Report the config repo: its setting, the checkout's head, the last applied commit, any commit held for an approver, and daemon liveness. Read-only."
 )]
 fn config_source_status(
-    args: StatusArgs,
+    _args: SourceArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StatusOutput> {
-    let StatusArgs { repo } = args;
     let conn = db::open_default()?;
-    let index = live_schema_index(&conn)?;
-    let live_rows = db::config_store::list(&conn, None, None)?;
+    let repo = repo::load(&conn)?;
+    let schemas = db::config_store::list_schemas(&conn)?.len();
     let unit_ops = dispatch::unit_surface::unit_ops().len();
-
-    let (daemon_live, liveness) = liveness_verdict(&index, unit_ops);
-
-    let repo_path = repo.clone();
-    let (repo_present, repo_rows) = match repo.as_deref() {
-        Some(root) => {
-            let config_dir = Path::new(root).join("config");
-            if config_dir.is_dir() {
-                let rows = walk_checkout(&config_dir, None)?;
-                (true, rows.len())
-            } else {
-                (false, 0)
-            }
-        }
-        None => (false, 0),
-    };
-
+    let (daemon_live, liveness) = liveness_verdict(schemas, unit_ops);
+    let checkout_present = repo.as_ref().is_some_and(repo::checkout_present);
+    let head = repo
+        .as_ref()
+        .filter(|_| checkout_present)
+        .and_then(|r| crate::git::head(r).ok());
     Ok(StatusOutput {
         daemon_live,
         liveness,
-        repo_path,
-        repo_present,
-        repo_rows,
-        live_config_rows: live_rows.len(),
-        schemas_registered: index.len(),
+        repo,
+        checkout_present,
+        head,
+        applied_commit: store::applied_commit(&conn)?,
+        held: store::held(&conn)?,
+        live_config_rows: db::config_store::list(&conn, None, None)?.len(),
+        schemas_registered: schemas,
         live_unit_ops: unit_ops,
     })
 }
@@ -122,167 +162,165 @@ fn config_source_status(
     id = "e7551c05-a8cb-76c7-baef-b1f687372df4",
     domain = "config.source",
     verb = "diff",
-    description = "Dry-run reconcile: parse `config/<host>/*.toml`, validate each row against its live noun schema (Draft 2020-12), and diff against the live config store. Returns `{to_add, to_change, to_delete, schema_invalid}`, plus `fleetDocuments`: every typed fleet-wide document under `config/_fleet/` (e.g. the rollout policy) with its validation errors. Mutates NOTHING — deletes are reported, never executed."
+    description = "Plan the checkout's head without applying it: every object it creates, updates or deletes on this system, the authority each needs, whether the commit carries that authority, and every problem in the commit at once. Also validates every fleet-wide document under `config/_fleet/`. Read-only."
 )]
-fn config_source_diff(args: DiffArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DiffOutput> {
-    let DiffArgs { repo, host } = args;
+fn config_source_diff(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Result<DiffOutput> {
     let conn = db::open_default()?;
-    let index = live_schema_index(&conn)?;
-    let unit_ops = dispatch::unit_surface::unit_ops().len();
-
-    // Assert daemon-liveness BEFORE reconciling. Validating against an empty /
-    // core-only schema set would wrongly reject every plugin-owned row — the #1
-    // documented risk. Fail loud instead.
-    let (daemon_live, liveness) = liveness_verdict(&index, unit_ops);
-    if !daemon_live {
-        anyhow::bail!(
-            "refusing to reconcile: {liveness}. The config-schema registry is empty, \
-             which means domains/plugins have not registered their schemas yet. \
-             Run against a fully-started daemon."
-        );
-    }
-
-    let root = repo
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("--repo <meerkat-checkout> is required"))?;
-    let config_dir = Path::new(root).join("config");
-    anyhow::ensure!(
-        config_dir.is_dir(),
-        "no config/ directory at checkout `{root}`"
-    );
-
-    let repo_rows = walk_checkout(&config_dir, host.as_deref())?;
-    let live = db::config_store::list(&conn, None, host.as_deref())?;
-    let live_rows: Vec<LiveRow> = live
-        .iter()
-        .map(to_live_row)
-        .collect::<anyhow::Result<_>>()?;
-
-    // Hosts = the config/<host>/ dirs we actually parsed rows for.
-    let mut hosts: Vec<String> = repo_rows
-        .iter()
-        .map(|r| r.host_owner.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if let Some(h) = &host
-        && !hosts.contains(h)
-    {
-        hosts.push(h.clone());
-    }
-
-    let mut plan = DiffPlan::default();
-    for host in &hosts {
-        let host_plan = reconcile::compute_diff(host, &repo_rows, &live_rows, &index);
-        plan.to_add.extend(host_plan.to_add);
-        plan.to_change.extend(host_plan.to_change);
-        plan.to_delete.extend(host_plan.to_delete);
-        plan.schema_invalid.extend(host_plan.schema_invalid);
-    }
-
+    let repo = sync::configured(&conn)?;
+    let head = crate::git::head(&repo)?;
+    let report = sync::run_head(
+        &conn,
+        &repo,
+        &head,
+        Sync {
+            actor: &actor(ctx),
+            approver: None,
+            dry_run: true,
+        },
+    )?;
     Ok(DiffOutput {
-        plan,
-        hosts,
-        repo_rows: repo_rows.len(),
-        live_config_rows: live_rows.len(),
-        fleet_documents: fleet_docs::check_checkout(Path::new(root))?,
+        report,
+        fleet_documents: fleet_docs::check_checkout(&repo.checkout)?,
     })
 }
 
-// ── Native support ───────────────────────────────────────────────────────────
-
-/// Build the per-noun schema index from the live daemon's config-schema
-/// registry. This is the in-process, plugin-aware schema surface.
-fn live_schema_index(conn: &db::Conn) -> anyhow::Result<SchemaIndex> {
-    let mut index = SchemaIndex::new();
-    for schema in db::config_store::list_schemas(conn)? {
-        let value: ConfigJson = serde_json::from_str(&schema.schema_json).map_err(|e| {
-            anyhow::anyhow!(
-                "registered schema for noun `{}` is not valid JSON: {e}",
-                schema.noun
-            )
-        })?;
-        index.insert(schema.noun, value);
-    }
-    Ok(index)
+#[orca_tool(
+    id = "6f93966a-da57-743f-8884-2391f3358510",
+    domain = "config.source",
+    verb = "pull",
+    role = "admin",
+    description = "Fast-forward the checkout to the configured branch, cloning it when absent. Applies nothing; the watcher or `config.source.apply` does."
+)]
+fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Result<PullOutput> {
+    let repo = db::pool::Db::process().read(sync::configured)?;
+    let previous = repo::checkout_present(&repo)
+        .then(|| crate::git::head(&repo).ok())
+        .flatten();
+    let head = sync::serialized(|| sync::pull(&repo, &actor(ctx)))?;
+    Ok(PullOutput { previous, head })
 }
 
-/// Liveness verdict. The daemon is "live enough to reconcile" once its
-/// config-schema registry is populated — proof that domains/plugins have
-/// loaded. `unit_ops` is reported alongside as the live plugin-catalog signal.
-fn liveness_verdict(index: &SchemaIndex, unit_ops: usize) -> (bool, String) {
-    if index.is_empty() {
-        (
-            false,
-            format!("daemon appears COLD: 0 config schemas registered ({unit_ops} live unit ops)"),
-        )
-    } else {
-        (
-            true,
-            format!(
-                "live: {} config schemas registered, {unit_ops} live unit ops",
-                index.len()
-            ),
-        )
-    }
-}
-
-fn to_live_row(r: &db::config_store::ConfigRow) -> anyhow::Result<LiveRow> {
-    let json: ConfigJson = serde_json::from_str(&r.json)
-        .map_err(|e| anyhow::anyhow!("live row {}/{} has invalid JSON: {e}", r.noun, r.name))?;
-    Ok(LiveRow {
-        host_owner: r.host_owner.clone(),
-        noun: r.noun.clone(),
-        name: r.name.clone(),
-        json,
-        is_replica: r.is_replica,
-    })
-}
-
-/// Walk `config/<host>/*.toml`, parsing every row. `host_filter` limits the walk
-/// to one host dir. Directories whose name starts with `_` are meta (e.g.
-/// `_fleet`) and skipped — the dir name is the authoritative `host_owner`, and a
-/// meta dir is not a host.
-fn walk_checkout(config_dir: &Path, host_filter: Option<&str>) -> anyhow::Result<Vec<RepoRow>> {
-    let mut rows = Vec::new();
-    for entry in std::fs::read_dir(config_dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let host = entry.file_name().to_string_lossy().into_owned();
-        if host.starts_with('_') {
-            continue;
-        }
-        if let Some(want) = host_filter
-            && host != want
-        {
-            continue;
-        }
-        rows.extend(parse_host_dir(&entry.path(), &host)?);
-    }
-    rows.sort_by(|a, b| {
-        (a.host_owner.as_str(), a.noun.as_str(), a.name.as_str()).cmp(&(
-            b.host_owner.as_str(),
-            b.noun.as_str(),
-            b.name.as_str(),
-        ))
+#[orca_tool(
+    id = "c399f5e8-ae31-7d74-906d-31a84b4d2b11",
+    domain = "config.source",
+    verb = "apply",
+    role = "admin",
+    local_only = true,
+    execute_gated = false,
+    dry_run_aware = true,
+    description = "Validate, plan and apply the checkout's head on this system. Every problem is reported at once and nothing applies while any remain. A change that needs more authority than both the commit and the caller carry is held for an approver; an approver with that authority applies it by calling this again. Pass `commit` to apply exactly the commit that was reviewed. `dryRun` plans without applying."
+)]
+fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Result<RunReport> {
+    let repo = db::pool::Db::process().read(sync::configured)?;
+    let approver = ctx.caller().map(|c| Approver {
+        user_id: c.user_id,
+        username: c.username,
+        role: c.role,
     });
-    Ok(rows)
+    let ApplyArgs { commit } = args;
+    sync::serialized(|| {
+        let head = crate::git::head(&repo)?;
+        if let Some(reviewed) = commit.as_deref()
+            && reviewed != head
+        {
+            anyhow::bail!(
+                "the checkout is at {head}, not the reviewed {reviewed}; review it again"
+            );
+        }
+        db::pool::Db::process().write(|conn| {
+            sync::run_head(
+                conn,
+                &repo,
+                &head,
+                Sync {
+                    actor: &actor(ctx),
+                    approver,
+                    dry_run: ctx.dry_run(),
+                },
+            )
+        })
+    })
 }
 
-fn parse_host_dir(dir: &Path, host: &str) -> anyhow::Result<Vec<RepoRow>> {
-    let mut rows = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path: PathBuf = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
-            continue;
-        }
-        let src = std::fs::read_to_string(&path)?;
-        let parsed = reconcile::parse_host_config(host, &src)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-        rows.extend(parsed);
-    }
-    Ok(rows)
+#[orca_tool(
+    id = "c2415f82-fc4d-78bb-b8cf-6679d3c69c18",
+    domain = "config.source",
+    verb = "sync",
+    role = "admin",
+    description = "Do what the watcher does now: pull, then validate, plan and apply or hold the new head with only the commit's own authority. A head that is already applied or already held is left alone."
+)]
+fn config_source_sync(_args: SourceArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SyncReport> {
+    sync::sync(sync::WATCHER)
+}
+
+#[orca_tool(
+    id = "01a2a5a3-c85b-700f-a136-7e7ed70701c1",
+    domain = "config.source.event",
+    verb = "list",
+    role = "admin",
+    description = "The config repo pipeline's audit trail, newest first: webhook deliveries, pulls, plans, rejections, holds, applies and failures, each with its commit and actor."
+)]
+fn config_source_event_list(
+    args: EventListArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<EventListOutput> {
+    let limit = args.limit.unwrap_or(100).clamp(1, 1000);
+    let events = db::pool::Db::process().read(|conn| store::events(conn, limit))?;
+    Ok(EventListOutput { events })
+}
+
+#[orca_tool(
+    id = "01a2a5a3-c85b-7e7a-8938-48057c5719cf",
+    domain = "config.source.object",
+    verb = "list",
+    role = "admin",
+    description = "Every live object on this system that the config repo declares, with the file that declares it and the commit that applied it."
+)]
+fn config_source_object_list(
+    _args: SourceArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<ObjectListOutput> {
+    let objects = db::pool::Db::process().read(store::objects)?;
+    Ok(ObjectListOutput { objects })
+}
+
+#[orca_tool(
+    id = "01a2a5a3-c85b-71cb-9fb2-15c52e4e27ba",
+    domain = "config.source.repo",
+    verb = "detail",
+    role = "admin",
+    description = "Show the config repo setting: clone URL, branch, checkout path, webhook secret ref, poll interval and signing rules."
+)]
+fn config_source_repo_detail(
+    _args: SourceArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<RepoDetailOutput> {
+    let repo = db::pool::Db::process().read(repo::load)?;
+    Ok(RepoDetailOutput { repo })
+}
+
+#[orca_tool(
+    id = "01a2a5a3-c85b-721c-bf77-17cabe0d9a0b",
+    domain = "config.source.repo",
+    verb = "upsert",
+    role = "super-admin",
+    local_only = true,
+    description = "Set the config repo this system watches and applies. Every problem in the setting is reported at once. The signing rules decide who can authorize elevated and billable changes, so this needs `super-admin`."
+)]
+fn config_source_repo_upsert(
+    args: ConfigRepoUpsertArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<RepoUpsertOutput> {
+    let repo = ConfigRepo::try_from(args)
+        .map_err(|problems| anyhow::anyhow!("invalid config repo: {}", problems.join("; ")))?;
+    db::pool::Db::process()
+        .write(|conn| repo::save(conn, &repo))
+        .context("save the config repo setting")?;
+    crate::watcher::nudge();
+    Ok(RepoUpsertOutput { repo })
+}
+
+fn actor(ctx: &contract::ToolCtx) -> String {
+    ctx.caller()
+        .map_or_else(|| sync::WATCHER.to_owned(), |c| c.username)
 }

@@ -1,0 +1,268 @@
+use anyhow::{Context, Result};
+use contract::config_format::ObjectKey;
+use rusqlite::{Connection, OptionalExtension, params};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::pipeline::HeldPlan;
+
+const STATE_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    applied_commit TEXT,
+    held_json TEXT
+)";
+
+const EVENTS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_events (
+    id TEXT PRIMARY KEY,
+    at_ms INTEGER NOT NULL,
+    commit_sha TEXT NOT NULL,
+    step TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    detail TEXT NOT NULL
+)";
+
+const OBJECTS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_objects (
+    host_owner TEXT NOT NULL,
+    noun TEXT NOT NULL,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    applied_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (host_owner, noun, name)
+)";
+
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: "config_source_state", sql: STATE_SQL }
+}
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: "config_source_events", sql: EVENTS_SQL }
+}
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: "config_source_objects", sql: OBJECTS_SQL }
+}
+
+const EVENTS_KEPT: i64 = 2_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(description = "One step of the config repo pipeline.")]
+pub enum PipelineStep {
+    #[schemars(description = "A push webhook delivery was accepted.")]
+    Webhook,
+    #[schemars(description = "The checkout was fast-forwarded.")]
+    Pull,
+    #[schemars(description = "The commit failed validation; nothing was applied.")]
+    Reject,
+    #[schemars(description = "The commit was planned.")]
+    Plan,
+    #[schemars(
+        description = "The plan needs more authority than the commit carries and waits for an approver."
+    )]
+    Hold,
+    #[schemars(description = "The plan was applied.")]
+    Apply,
+    #[schemars(description = "Applying the plan failed and was rolled back.")]
+    Fail,
+}
+
+impl PipelineStep {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Webhook => "webhook",
+            Self::Pull => "pull",
+            Self::Reject => "reject",
+            Self::Plan => "plan",
+            Self::Hold => "hold",
+            Self::Apply => "apply",
+            Self::Fail => "fail",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [
+            Self::Webhook,
+            Self::Pull,
+            Self::Reject,
+            Self::Plan,
+            Self::Hold,
+            Self::Apply,
+            Self::Fail,
+        ]
+        .into_iter()
+        .find(|step| step.as_str() == s)
+    }
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(description = "One audited step of the config repo pipeline.")]
+pub struct SourceEvent {
+    #[schemars(description = "UUIDv7.")]
+    pub id: String,
+    pub at_ms: i64,
+    pub commit: String,
+    pub step: PipelineStep,
+    #[schemars(
+        description = "Who the step acted for: an orca username, `config.source` for the watcher, or `webhook`."
+    )]
+    pub actor: String,
+    pub detail: String,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Where a live object was declared: the file and the commit that applied it."
+)]
+pub struct ObjectSource {
+    #[serde(flatten)]
+    pub key: ObjectKey,
+    pub path: String,
+    pub commit: String,
+    pub applied_at_ms: i64,
+}
+
+pub fn record(
+    conn: &Connection,
+    commit: &str,
+    step: PipelineStep,
+    actor: &str,
+    detail: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO config_source_events (id, at_ms, commit_sha, step, actor, detail)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            utils::id::new(),
+            utils::time::now_millis_since_epoch(),
+            commit,
+            step.as_str(),
+            actor,
+            detail
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM config_source_events WHERE id NOT IN
+             (SELECT id FROM config_source_events ORDER BY at_ms DESC, id DESC LIMIT ?1)",
+        params![EVENTS_KEPT],
+    )?;
+    Ok(())
+}
+
+pub fn events(conn: &Connection, limit: u32) -> Result<Vec<SourceEvent>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, at_ms, commit_sha, step, actor, detail
+         FROM config_source_events ORDER BY at_ms DESC, id DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![limit], |r| {
+        let step: String = r.get(3)?;
+        Ok(SourceEvent {
+            id: r.get(0)?,
+            at_ms: r.get(1)?,
+            commit: r.get(2)?,
+            step: PipelineStep::parse(&step).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Text,
+                    format!("unknown step {step:?}").into(),
+                )
+            })?,
+            actor: r.get(4)?,
+            detail: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn applied_commit(conn: &Connection) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT applied_commit FROM config_source_state WHERE id = 1",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+pub fn held(conn: &Connection) -> Result<Option<HeldPlan>> {
+    let json = conn
+        .query_row(
+            "SELECT held_json FROM config_source_state WHERE id = 1",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    json.map(|j| serde_json::from_str(&j).context("the held config repo plan is unreadable"))
+        .transpose()
+}
+
+pub fn set_applied(conn: &Connection, commit: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO config_source_state (id, applied_commit, held_json) VALUES (1, ?1, NULL)
+         ON CONFLICT(id) DO UPDATE SET applied_commit = excluded.applied_commit, held_json = NULL",
+        params![commit],
+    )?;
+    Ok(())
+}
+
+pub fn set_held(conn: &Connection, plan: Option<&HeldPlan>) -> Result<()> {
+    let json = plan.map(serde_json::to_string).transpose()?;
+    conn.execute(
+        "INSERT INTO config_source_state (id, applied_commit, held_json) VALUES (1, NULL, ?1)
+         ON CONFLICT(id) DO UPDATE SET held_json = excluded.held_json",
+        params![json],
+    )?;
+    Ok(())
+}
+
+pub fn objects(conn: &Connection) -> Result<Vec<ObjectSource>> {
+    let mut stmt = conn.prepare(
+        "SELECT host_owner, noun, name, path, commit_sha, applied_at_ms
+         FROM config_source_objects ORDER BY host_owner, noun, name",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ObjectSource {
+            key: ObjectKey {
+                host_owner: r.get(0)?,
+                noun: r.get(1)?,
+                name: r.get(2)?,
+            },
+            path: r.get(3)?,
+            commit: r.get(4)?,
+            applied_at_ms: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn set_object(conn: &Connection, key: &ObjectKey, path: &str, commit: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO config_source_objects (host_owner, noun, name, path, commit_sha, applied_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(host_owner, noun, name) DO UPDATE SET
+             path = excluded.path,
+             commit_sha = excluded.commit_sha,
+             applied_at_ms = excluded.applied_at_ms",
+        params![
+            key.host_owner,
+            key.noun,
+            key.name,
+            path,
+            commit,
+            utils::time::now_millis_since_epoch()
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn drop_object(conn: &Connection, key: &ObjectKey) -> Result<()> {
+    conn.execute(
+        "DELETE FROM config_source_objects WHERE host_owner = ?1 AND noun = ?2 AND name = ?3",
+        params![key.host_owner, key.noun, key.name],
+    )?;
+    Ok(())
+}

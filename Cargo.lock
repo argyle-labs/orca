@@ -3886,13 +3886,20 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
+ "orca-identities",
  "orca-macro-runtime",
+ "orca-plugin-abi",
+ "orca-secrets",
  "orca-utils",
  "orca-workspace-hack",
+ "rusqlite",
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]
@@ -5148,6 +5155,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.3",
  "static_assertions",
+ "subtle",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",

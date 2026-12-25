@@ -1,0 +1,12 @@
+[[service]]
+name = "media-1"
+id = "01a2a5a3-c85b-758f-abe7-7dbcdc2e4cdc"
+kind = "container"
+address = "192.0.2.10"
+fqdn = "media-1.example.net"
+
+[[service]]
+name = "node-1-dns"
+kind = "container"
+address = "192.0.2.11"
+api_token = "node-1.dns.token"
