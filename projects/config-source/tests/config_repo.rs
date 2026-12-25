@@ -25,7 +25,7 @@ struct Harness {
 }
 
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = utils::command::new("git")
+    let out = config_source::git::command()
         .args([
             "-c",
             "user.name=user-0",

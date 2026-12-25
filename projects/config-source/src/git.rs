@@ -21,8 +21,27 @@ pub struct CommitMeta {
     pub signature: Signature,
 }
 
-fn git(dir: Option<&Path>, repo: &ConfigRepo, args: &[&str]) -> Result<String> {
+const INHERITED_REPO_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+];
+
+#[must_use]
+pub fn command() -> std::process::Command {
     let mut cmd = utils::command::new("git");
+    for name in INHERITED_REPO_ENV {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
+fn git(dir: Option<&Path>, repo: &ConfigRepo, args: &[&str]) -> Result<String> {
+    let mut cmd = command();
     if let Some(signers) = &repo.allowed_signers {
         cmd.arg("-c")
             .arg(format!("gpg.ssh.allowedSignersFile={}", signers.display()));
