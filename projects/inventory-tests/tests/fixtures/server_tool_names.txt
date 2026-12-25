@@ -103,6 +103,12 @@ plugin.file_fetch
 plugin.list
 plugin.serve_asset
 plugin.update
+rollout.control
+rollout.detail
+rollout.list
+rollout.policy.apply
+rollout.policy.detail
+rollout.policy.retire
 schedule.create
 schedule.detail
 schedule.list

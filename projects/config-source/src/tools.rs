@@ -5,6 +5,7 @@ use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::fleet_docs::{self, FleetDocumentCheck};
 use crate::reconcile::{self, DiffPlan, LiveRow, RepoRow, SchemaIndex};
 
 // ── Args / Output ────────────────────────────────────────────────────────────
@@ -65,6 +66,10 @@ pub struct DiffOutput {
     pub repo_rows: usize,
     #[schemars(description = "Rows read from the live config store.")]
     pub live_config_rows: usize,
+    #[schemars(
+        description = "Every fleet-wide document orca knows under `config/_fleet/`, validated against its typed schema."
+    )]
+    pub fleet_documents: Vec<FleetDocumentCheck>,
 }
 
 #[derive::orca_struct(args)]
@@ -130,7 +135,7 @@ fn config_source_status(
     id = "e7551c05-a8cb-76c7-baef-b1f687372df4",
     domain = "config.source",
     verb = "diff",
-    description = "Dry-run reconcile: parse `config/<host>/*.toml`, validate each row against its live noun schema (Draft 2020-12), and diff against the live config store. Returns `{to_add, to_change, to_delete, schema_invalid}`. Mutates NOTHING — deletes are reported, never executed."
+    description = "Dry-run reconcile: parse `config/<host>/*.toml`, validate each row against its live noun schema (Draft 2020-12), and diff against the live config store. Returns `{to_add, to_change, to_delete, schema_invalid}`, plus `fleetDocuments`: every typed fleet-wide document under `config/_fleet/` (e.g. the rollout policy) with its validation errors. Mutates NOTHING — deletes are reported, never executed."
 )]
 fn config_source_diff(args: DiffArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DiffOutput> {
     let DiffArgs { repo, host } = args;
@@ -193,6 +198,7 @@ fn config_source_diff(args: DiffArgs, _ctx: &contract::ToolCtx) -> anyhow::Resul
         hosts,
         repo_rows: repo_rows.len(),
         live_config_rows: live_rows.len(),
+        fleet_documents: fleet_docs::check_checkout(Path::new(root))?,
     })
 }
 

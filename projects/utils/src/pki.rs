@@ -9,7 +9,7 @@
 //! Plugin cert DNS SAN: `<plugin-id>.plugin.orca.local`
 
 use anyhow::{Context, Result};
-use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
 use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair, Ed25519KeyPair,
     KeyPair as _,
@@ -29,6 +29,7 @@ use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{KeyUsage, SubjectAltName, SubjectKeyIdentifier};
 use x509_cert::name::Name;
 use x509_cert::time::Time;
+use zeroize::{Zeroize as _, Zeroizing};
 
 // ── Algorithm + validity policy ──────────────────────────────────────────────
 //
@@ -65,7 +66,7 @@ fn gen_keypair_browser_tls() -> Result<KeyPair> {
 
 pub struct KeyPair {
     signer: KeyMaterial,
-    pkcs8: zeroize::Zeroizing<Vec<u8>>,
+    pkcs8: Zeroizing<Vec<u8>>,
 }
 
 enum KeyMaterial {
@@ -109,18 +110,21 @@ impl KeyPair {
         };
         Ok(Self {
             signer,
-            pkcs8: zeroize::Zeroizing::new(der.to_vec()),
+            pkcs8: Zeroizing::new(der.to_vec()),
         })
     }
 
     #[must_use]
-    pub fn serialize_der(&self) -> Vec<u8> {
-        self.pkcs8.to_vec()
+    pub fn serialize_der(&self) -> Zeroizing<Vec<u8>> {
+        self.pkcs8.clone()
     }
 
     #[must_use]
-    pub fn serialize_pem(&self) -> String {
-        pem::encode(&pem::Pem::new("PRIVATE KEY", self.serialize_der()))
+    pub fn serialize_pem(&self) -> Zeroizing<String> {
+        let block = pem::Pem::new("PRIVATE KEY", self.pkcs8.to_vec());
+        let encoded = Zeroizing::new(pem::encode(&block));
+        block.into_contents().zeroize();
+        encoded
     }
 
     #[must_use]
@@ -169,18 +173,26 @@ fn key_identifier(bytes: &[u8]) -> Vec<u8> {
     Sha256::digest(bytes).iter().take(20).copied().collect()
 }
 
-fn stamp_key_identity(params: &mut CertificateParams, key: &impl PublicKeyData) {
-    let mut serial = key_identifier(key.der_bytes());
+fn random_serial() -> Result<SerialNumber> {
+    let mut serial = [0_u8; 20];
+    SystemRandom::new()
+        .fill(&mut serial)
+        .map_err(|_| anyhow::anyhow!("generate certificate serial"))?;
     if let Some(first) = serial.first_mut() {
         *first &= 0x7f;
     }
-    params.serial_number = Some(SerialNumber::from_slice(&serial));
+    Ok(SerialNumber::from_slice(&serial))
+}
+
+fn stamp_key_identity(params: &mut CertificateParams, key: &impl PublicKeyData) -> Result<()> {
+    params.serial_number = Some(random_serial()?);
     params.key_identifier_method =
         KeyIdMethod::PreSpecified(key_identifier(&key.subject_public_key_info()));
+    Ok(())
 }
 
 fn self_signed(params: &mut CertificateParams, key: &KeyPair) -> Result<rcgen::Certificate> {
-    stamp_key_identity(params, key);
+    stamp_key_identity(params, key)?;
     params.self_signed(key).context("self-sign certificate")
 }
 
@@ -189,7 +201,7 @@ fn signed_by(
     key: &impl PublicKeyData,
     issuer: &Issuer<'_, KeyPair>,
 ) -> Result<rcgen::Certificate> {
-    stamp_key_identity(params, key);
+    stamp_key_identity(params, key)?;
     params.signed_by(key, issuer).context("sign certificate")
 }
 
@@ -247,12 +259,22 @@ impl std::str::FromStr for Capability {
 }
 
 /// PEM-encoded cert + key bundle for a node (server or plugin).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NodeBundle {
     pub cert_pem: String,
-    pub key_pem: String,
+    pub key_pem: Zeroizing<String>,
     /// CA cert so the recipient can verify the server cert.
     pub ca_cert_pem: String,
+}
+
+impl std::fmt::Debug for NodeBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeBundle")
+            .field("cert_pem", &self.cert_pem)
+            .field("key_pem", &"<redacted>")
+            .field("ca_cert_pem", &self.ca_cert_pem)
+            .finish()
+    }
 }
 
 // ── Mesh-CA file paths ─────────────────────────────────────────────────
@@ -484,6 +506,10 @@ fn unix_secs(time: Time) -> Result<i64> {
 fn ca_issuer(ca_cert_pem: &str, ca_key: KeyPair) -> Result<Issuer<'static, KeyPair>> {
     let der = first_cert_der(ca_cert_pem).context("CA cert PEM")?;
     let ca = parse_cert(der.as_ref())?;
+    anyhow::ensure!(
+        public_key_bytes(&ca) == ca_key.public_key_raw(),
+        "CA key does not match the CA certificate's public key"
+    );
     let tbs = ca.tbs_certificate();
     let mut params = CertificateParams::default();
     params.distinguished_name = distinguished_name(tbs.subject())?;
@@ -573,6 +599,91 @@ impl PublicKeyData for CsrPublicKey {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CsrAlgorithm {
+    Ed25519,
+    EcdsaP256Sha256,
+    EcdsaP384Sha384,
+}
+
+impl CsrAlgorithm {
+    fn from_signature(alg: &x509_cert::spki::AlgorithmIdentifierOwned) -> Result<Self> {
+        use x509_cert::der::oid::db::{rfc5912, rfc8410};
+
+        anyhow::ensure!(
+            alg.parameters.is_none(),
+            "CSR signature algorithm carries parameters"
+        );
+        match alg.oid {
+            rfc8410::ID_ED_25519 => Ok(Self::Ed25519),
+            rfc5912::ECDSA_WITH_SHA_256 => Ok(Self::EcdsaP256Sha256),
+            rfc5912::ECDSA_WITH_SHA_384 => Ok(Self::EcdsaP384Sha384),
+            other => anyhow::bail!("unsupported CSR signature algorithm {other}"),
+        }
+    }
+
+    fn ensure_key_matches(self, spki: &x509_cert::spki::AlgorithmIdentifierOwned) -> Result<()> {
+        use x509_cert::der::oid::ObjectIdentifier;
+        use x509_cert::der::oid::db::{rfc5912, rfc8410};
+
+        let curve = |spki: &x509_cert::spki::AlgorithmIdentifierOwned| -> Option<ObjectIdentifier> {
+            spki.parameters.as_ref()?.decode_as().ok()
+        };
+        let matches = match self {
+            Self::Ed25519 => spki.oid == rfc8410::ID_ED_25519 && spki.parameters.is_none(),
+            Self::EcdsaP256Sha256 => {
+                spki.oid == rfc5912::ID_EC_PUBLIC_KEY && curve(spki) == Some(rfc5912::SECP_256_R_1)
+            }
+            Self::EcdsaP384Sha384 => {
+                spki.oid == rfc5912::ID_EC_PUBLIC_KEY && curve(spki) == Some(rfc5912::SECP_384_R_1)
+            }
+        };
+        anyhow::ensure!(
+            matches,
+            "CSR public key type does not match its signature algorithm"
+        );
+        Ok(())
+    }
+
+    fn rcgen(self) -> &'static SignatureAlgorithm {
+        match self {
+            Self::Ed25519 => &PKCS_ED25519,
+            Self::EcdsaP256Sha256 => &PKCS_ECDSA_P256_SHA256,
+            Self::EcdsaP384Sha384 => &PKCS_ECDSA_P384_SHA384,
+        }
+    }
+
+    fn verify(self, public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
+        use rustls::pki_types::alg_id;
+
+        let (key_alg, sig_alg) = match self {
+            Self::Ed25519 => (alg_id::ED25519, alg_id::ED25519),
+            Self::EcdsaP256Sha256 => (alg_id::ECDSA_P256, alg_id::ECDSA_SHA256),
+            Self::EcdsaP384Sha384 => (alg_id::ECDSA_P384, alg_id::ECDSA_SHA384),
+        };
+        let provider = crate::tls::crypto_provider();
+        let verifier = provider
+            .signature_verification_algorithms
+            .all
+            .iter()
+            .find(|v| v.public_key_alg_id() == key_alg && v.signature_alg_id() == sig_alg)
+            .context("no verifier for the CSR signature algorithm")?;
+        verifier
+            .verify_signature(public_key, message, signature)
+            .map_err(|_| anyhow::anyhow!("CSR signature does not verify"))
+    }
+}
+
+fn csr_info_bytes(csr_der: &[u8]) -> Result<&[u8]> {
+    use x509_cert::der::{Header, Reader as _, SliceReader};
+
+    let mut reader = SliceReader::new(csr_der).context("read CSR")?;
+    Header::decode(&mut reader).context("read CSR header")?;
+    reader
+        .tlv_bytes()
+        .context("read CSR certificationRequestInfo")
+}
+
 fn verified_csr(csr_pem: &str) -> Result<PeerCsr> {
     use x509_cert::request::CertReq;
 
@@ -580,14 +691,20 @@ fn verified_csr(csr_pem: &str) -> Result<PeerCsr> {
         .context("read CSR PEM")?
         .context("no CSR in PEM")?;
     let csr = CertReq::from_der(der.as_ref()).context("parse CSR")?;
-    let oid: Vec<u64> = csr.algorithm.oid.arcs().map(u64::from).collect();
-    let alg = SignatureAlgorithm::from_oid(&oid).context("CSR signature algorithm")?;
+    let alg = CsrAlgorithm::from_signature(&csr.algorithm)?;
+    alg.ensure_key_matches(&csr.info.public_key.algorithm)?;
     let raw = csr.info.public_key.subject_public_key.raw_bytes().to_vec();
-    let message = csr.info.to_der().context("encode CSR info")?;
-    verify_csr_signature(alg, &raw, &message, csr.signature.raw_bytes())?;
+    alg.verify(
+        &raw,
+        csr_info_bytes(der.as_ref())?,
+        csr.signature.raw_bytes(),
+    )?;
     Ok(PeerCsr {
         dns_names: csr_dns_names(&csr.info)?,
-        public_key: CsrPublicKey { raw, alg },
+        public_key: CsrPublicKey {
+            raw,
+            alg: alg.rcgen(),
+        },
     })
 }
 
@@ -596,54 +713,27 @@ fn csr_dns_names(info: &x509_cert::request::CertReqInfo) -> Result<Vec<String>> 
     use x509_cert::request::ExtensionReq;
 
     let mut names = Vec::new();
-    let requests = info
-        .attributes
-        .iter()
-        .filter(|attr| attr.oid == ExtensionReq::OID)
-        .flat_map(|attr| attr.values.iter());
-    for value in requests {
-        let request =
-            ExtensionReq::from_der(&value.to_der()?).context("parse CSR extension request")?;
-        for ext in request
-            .0
-            .iter()
-            .filter(|ext| ext.extn_id == SubjectAltName::OID)
-        {
-            let san = SubjectAltName::from_der(ext.extn_value.as_bytes())
-                .context("parse CSR subjectAltName")?;
-            names.extend(dns_names(&san.0));
+    for attr in info.attributes.iter() {
+        anyhow::ensure!(
+            attr.oid == ExtensionReq::OID,
+            "CSR carries an unsupported attribute {}",
+            attr.oid
+        );
+        for value in attr.values.iter() {
+            let request =
+                ExtensionReq::from_der(&value.to_der()?).context("parse CSR extension request")?;
+            for ext in request
+                .0
+                .iter()
+                .filter(|ext| ext.extn_id == SubjectAltName::OID)
+            {
+                let san = SubjectAltName::from_der(ext.extn_value.as_bytes())
+                    .context("parse CSR subjectAltName")?;
+                names.extend(dns_names(&san.0));
+            }
         }
     }
     Ok(names)
-}
-
-fn verify_csr_signature(
-    alg: &'static SignatureAlgorithm,
-    public_key: &[u8],
-    message: &[u8],
-    signature: &[u8],
-) -> Result<()> {
-    use rustls::pki_types::alg_id;
-
-    let (key_alg, sig_alg) = if *alg == PKCS_ED25519 {
-        (alg_id::ED25519, alg_id::ED25519)
-    } else if *alg == PKCS_ECDSA_P256_SHA256 {
-        (alg_id::ECDSA_P256, alg_id::ECDSA_SHA256)
-    } else if *alg == PKCS_ECDSA_P384_SHA384 {
-        (alg_id::ECDSA_P384, alg_id::ECDSA_SHA384)
-    } else {
-        anyhow::bail!("unsupported CSR signature algorithm");
-    };
-    let provider = crate::tls::crypto_provider();
-    let verifier = provider
-        .signature_verification_algorithms
-        .all
-        .iter()
-        .find(|v| v.public_key_alg_id() == key_alg && v.signature_alg_id() == sig_alg)
-        .context("no verifier for the CSR signature algorithm")?;
-    verifier
-        .verify_signature(public_key, message, signature)
-        .map_err(|_| anyhow::anyhow!("CSR signature does not verify"))
 }
 
 // ── Mesh-CA init + issuance ────────────────────────────────────────────
@@ -753,7 +843,7 @@ pub fn load_mesh_server(pki_dir: &Path) -> Result<NodeBundle> {
     Ok(NodeBundle {
         cert_pem: read_pki_file(mesh_server_cert_path(pki_dir))
             .context("mesh server cert not found — run `orca mesh init`")?,
-        key_pem: read_pki_file(mesh_server_key_path(pki_dir))
+        key_pem: read_key_file(mesh_server_key_path(pki_dir))
             .context("mesh server key not found — run `orca mesh init`")?,
         ca_cert_pem: read_pki_file(mesh_ca_cert_path(pki_dir))
             .context("mesh CA cert not found — run `orca mesh init`")?,
@@ -765,7 +855,7 @@ pub fn load_mesh_client(pki_dir: &Path) -> Result<NodeBundle> {
     Ok(NodeBundle {
         cert_pem: read_pki_file(mesh_client_cert_path(pki_dir))
             .context("mesh client cert not found — run `orca mesh init`")?,
-        key_pem: read_pki_file(mesh_client_key_path(pki_dir))
+        key_pem: read_key_file(mesh_client_key_path(pki_dir))
             .context("mesh client key not found — run `orca mesh init`")?,
         ca_cert_pem: read_pki_file(mesh_ca_cert_path(pki_dir))
             .context("mesh CA cert not found — run `orca mesh init`")?,
@@ -794,7 +884,7 @@ pub enum PeerRole {
 /// Joiner side. Generate a fresh keypair locally, build a CSR for the given
 /// role, and return `(csr_pem, key_pem)`. The private key never leaves this
 /// host; only `csr_pem` is sent to the inviting peer.
-pub fn build_peer_csr(peer_cn: &str, role: PeerRole) -> Result<(String, String)> {
+pub fn build_peer_csr(peer_cn: &str, role: PeerRole) -> Result<(String, Zeroizing<String>)> {
     let key = gen_keypair()?;
     let sans = match role {
         PeerRole::Client => mesh_client_sans(peer_cn),
@@ -840,7 +930,7 @@ pub fn sign_peer_csr(
     );
 
     let ca_cert_pem = read_pki_file(mesh_ca_cert_path(pki_dir)).context("read mesh CA cert")?;
-    let ca_key_pem = read_pki_file(mesh_ca_key_path(pki_dir)).context("read mesh CA key")?;
+    let ca_key_pem = read_key_file(mesh_ca_key_path(pki_dir)).context("read mesh CA key")?;
     let ca_key = KeyPair::from_pem(&ca_key_pem)?;
     let issuer = ca_issuer(&ca_cert_pem, ca_key)?;
 
@@ -1162,7 +1252,7 @@ pub fn reissue_mesh_server_cert(pki_dir: &Path, host_cn: &str) -> Result<()> {
         "reissue: this host does not have the mesh CA private key"
     );
     let ca_cert_pem = read_pki_file(mesh_ca_cert_path(pki_dir))?;
-    let ca_key_pem = read_pki_file(mesh_ca_key_path(pki_dir))?;
+    let ca_key_pem = read_key_file(mesh_ca_key_path(pki_dir))?;
     let ca_key = KeyPair::from_pem(&ca_key_pem)?;
     let issuer = ca_issuer(&ca_cert_pem, ca_key)?;
 
@@ -1180,7 +1270,7 @@ pub fn reissue_mesh_client_cert(pki_dir: &Path, host_cn: &str) -> Result<()> {
         "reissue: this host does not have the mesh CA private key"
     );
     let ca_cert_pem = read_pki_file(mesh_ca_cert_path(pki_dir))?;
-    let ca_key_pem = read_pki_file(mesh_ca_key_path(pki_dir))?;
+    let ca_key_pem = read_key_file(mesh_ca_key_path(pki_dir))?;
     let ca_key = KeyPair::from_pem(&ca_key_pem)?;
     let issuer = ca_issuer(&ca_cert_pem, ca_key)?;
 
@@ -1204,7 +1294,7 @@ pub fn rotate_mesh_ca(pki_dir: &Path) -> Result<()> {
 
     // Slide current → previous (overwrites any older previous slot).
     let cur_cert_pem = read_pki_file(&cur_cert).context("read current CA cert")?;
-    let cur_key_pem = read_pki_file(&cur_key).context("read current CA key")?;
+    let cur_key_pem = read_key_file(&cur_key).context("read current CA key")?;
     record_retired_mesh_ca(pki_dir, &cur_cert_pem)?;
     atomic_write_pem(&prev_cert, &cur_cert_pem)?;
     atomic_write_pem(&prev_key, &cur_key_pem)?;
@@ -1305,10 +1395,33 @@ pub fn ca_root_store_multi<'a, I: IntoIterator<Item = &'a str>>(
     Ok(store)
 }
 
-pub fn build_refresh_csrs(host_cn: &str) -> Result<(String, String, String, String)> {
-    let (csr_client, key_client) = build_peer_csr(host_cn, PeerRole::Client)?;
-    let (csr_server, key_server) = build_peer_csr(host_cn, PeerRole::Server)?;
-    Ok((csr_client, key_client, csr_server, key_server))
+pub struct RefreshCsrPems {
+    pub client_csr: String,
+    pub client_key: Zeroizing<String>,
+    pub server_csr: String,
+    pub server_key: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for RefreshCsrPems {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefreshCsrPems")
+            .field("client_csr", &self.client_csr)
+            .field("client_key", &"<redacted>")
+            .field("server_csr", &self.server_csr)
+            .field("server_key", &"<redacted>")
+            .finish()
+    }
+}
+
+pub fn build_refresh_csrs(host_cn: &str) -> Result<RefreshCsrPems> {
+    let (client_csr, client_key) = build_peer_csr(host_cn, PeerRole::Client)?;
+    let (server_csr, server_key) = build_peer_csr(host_cn, PeerRole::Server)?;
+    Ok(RefreshCsrPems {
+        client_csr,
+        client_key,
+        server_csr,
+        server_key,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1555,7 +1668,7 @@ pub fn rest_server_cert_is_browser_compatible(cert_pem: &str) -> bool {
 pub fn refresh_rest_server_cert(pki_dir: &Path) -> Result<()> {
     let ca_cert_pem = read_pki_file(ca_cert_path(pki_dir))
         .context("CA cert not found; run `orca install` to initialize PKI")?;
-    let ca_key_pem = read_pki_file(ca_key_path(pki_dir))
+    let ca_key_pem = read_key_file(ca_key_path(pki_dir))
         .context("CA key not found; run `orca install` to initialize PKI")?;
     let ca_key = KeyPair::from_pem(&ca_key_pem).context("parse CA key")?;
     let issuer = ca_issuer(&ca_cert_pem, ca_key).context("build CA issuer for refresh")?;
@@ -1630,7 +1743,7 @@ pub fn init(pki_dir: &Path) -> Result<()> {
 pub fn issue(pki_dir: &Path, plugin_id: &str, capability: Capability) -> Result<NodeBundle> {
     let ca_cert_pem = read_pki_file(ca_cert_path(pki_dir))
         .context("CA cert not found — run `orca pki ca-init` first")?;
-    let ca_key_pem = read_pki_file(ca_key_path(pki_dir))
+    let ca_key_pem = read_key_file(ca_key_path(pki_dir))
         .context("CA key not found — run `orca pki ca-init` first")?;
 
     let ca_key = KeyPair::from_pem(&ca_key_pem)?;
@@ -1676,12 +1789,12 @@ pub fn issue_cli_client_cert(pki_dir: &Path, host_cn: &str) -> Result<NodeBundle
     if cli_client_cert_path(pki_dir).exists() && cli_client_key_path(pki_dir).exists() {
         return Ok(NodeBundle {
             cert_pem: read_pki_file(cli_client_cert_path(pki_dir))?,
-            key_pem: read_pki_file(cli_client_key_path(pki_dir))?,
+            key_pem: read_key_file(cli_client_key_path(pki_dir))?,
             ca_cert_pem,
         });
     }
 
-    let ca_key_pem = read_pki_file(ca_key_path(pki_dir))
+    let ca_key_pem = read_key_file(ca_key_path(pki_dir))
         .context("CA key not found — this host cannot sign new CLI client certs")?;
     let ca_key = KeyPair::from_pem(&ca_key_pem)?;
     let issuer = ca_issuer(&ca_cert_pem, ca_key)?;
@@ -1717,7 +1830,7 @@ pub fn issue_cli_client_cert(pki_dir: &Path, host_cn: &str) -> Result<NodeBundle
 #[must_use]
 pub fn load_cli_client(pki_dir: &Path) -> Option<NodeBundle> {
     let cert_pem = read_pki_file(cli_client_cert_path(pki_dir)).ok()?;
-    let key_pem = read_pki_file(cli_client_key_path(pki_dir)).ok()?;
+    let key_pem = read_key_file(cli_client_key_path(pki_dir)).ok()?;
     let ca_cert_pem = read_pki_file(ca_cert_path(pki_dir)).ok()?;
     Some(NodeBundle {
         cert_pem,
@@ -1733,7 +1846,7 @@ pub fn load_server(pki_dir: &Path) -> Result<NodeBundle> {
     Ok(NodeBundle {
         cert_pem: read_pki_file(server_cert_path(pki_dir))
             .context("server cert not found — run `orca pki ca-init`")?,
-        key_pem: read_pki_file(server_key_path(pki_dir))
+        key_pem: read_key_file(server_key_path(pki_dir))
             .context("server key not found — run `orca pki ca-init`")?,
         ca_cert_pem: read_pki_file(ca_cert_path(pki_dir))
             .context("CA cert not found — run `orca pki ca-init`")?,
@@ -1746,7 +1859,7 @@ pub fn load_plugin(pki_dir: &Path, plugin_id: &str) -> Result<NodeBundle> {
         cert_pem: read_pki_file(plugin_cert_path(pki_dir, plugin_id)).with_context(|| {
             format!("plugin cert not found for '{plugin_id}' — run `orca pki issue {plugin_id}`")
         })?,
-        key_pem: read_pki_file(plugin_key_path(pki_dir, plugin_id))
+        key_pem: read_key_file(plugin_key_path(pki_dir, plugin_id))
             .with_context(|| format!("plugin key not found for '{plugin_id}'"))?,
         ca_cert_pem: read_pki_file(ca_cert_path(pki_dir))
             .context("CA cert not found — run `orca pki ca-init`")?,
@@ -1854,7 +1967,7 @@ pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<BootstrapKey> {
 
     let key_path = bootstrap_key_path(pki_dir);
     if key_path.exists() {
-        let pem = read_pki_file(&key_path).context("read bootstrap key")?;
+        let pem = read_key_file(&key_path).context("read bootstrap key")?;
         let signing = SigningKey::from_pkcs8_pem(&pem).context("parse bootstrap key PEM")?;
         return Ok(signing);
     }
@@ -1902,13 +2015,13 @@ pub fn bootstrap_cert_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("bootstrap.cert.pem")
 }
 
-pub fn load_or_init_bootstrap_cert(pki_dir: &Path) -> Result<(String, String)> {
+pub fn load_or_init_bootstrap_cert(pki_dir: &Path) -> Result<(String, Zeroizing<String>)> {
     let cert_path = bootstrap_cert_path(pki_dir);
     let key_path = bootstrap_key_path(pki_dir);
 
     // Ensure the key exists; the cert without the key would be useless.
     load_or_init_bootstrap_key(pki_dir)?;
-    let key_pem = read_pki_file(&key_path).context("read bootstrap key")?;
+    let key_pem = read_key_file(&key_path).context("read bootstrap key")?;
 
     if cert_path.exists() {
         let cert_pem = read_pki_file(&cert_path).context("read bootstrap cert")?;
@@ -1989,7 +2102,7 @@ pub fn verify_bootstrap_attestation(
 }
 
 pub fn sign_with_mesh_ca(pki_dir: &Path, message: &[u8]) -> Result<String> {
-    let key_pem = read_pki_file(mesh_ca_key_path(pki_dir)).context("read mesh CA key")?;
+    let key_pem = read_key_file(mesh_ca_key_path(pki_dir)).context("read mesh CA key")?;
     sign_with_ca_key_pem(&key_pem, message)
 }
 
@@ -2538,6 +2651,10 @@ pub fn read_pki_file(path: impl AsRef<Path>) -> std::io::Result<String> {
         e
     })?;
     std::io::read_to_string(f)
+}
+
+fn read_key_file(path: impl AsRef<Path>) -> std::io::Result<Zeroizing<String>> {
+    read_pki_file(path).map(Zeroizing::new)
 }
 
 #[cfg(test)]
@@ -3327,7 +3444,12 @@ mod tests {
     fn build_refresh_csrs_then_install_refreshed_peer_certs() {
         let dir = tempfile::tempdir().unwrap();
         init_mesh_ca(dir.path(), "host-r").unwrap();
-        let (csr_c, key_c, csr_s, key_s) = build_refresh_csrs("host-r").unwrap();
+        let RefreshCsrPems {
+            client_csr: csr_c,
+            client_key: key_c,
+            server_csr: csr_s,
+            server_key: key_s,
+        } = build_refresh_csrs("host-r").unwrap();
         let (cert_c, _) = sign_peer_csr(dir.path(), &csr_c, "host-r", PeerRole::Client).unwrap();
         let (cert_s, _) = sign_peer_csr(dir.path(), &csr_s, "host-r", PeerRole::Server).unwrap();
         install_refreshed_peer_certs(
@@ -3348,8 +3470,8 @@ mod tests {
 
     struct RefreshFixture {
         dir: tempfile::TempDir,
-        key_c: String,
-        key_s: String,
+        key_c: Zeroizing<String>,
+        key_s: Zeroizing<String>,
         cert_c: String,
         cert_s: String,
     }
@@ -3357,7 +3479,12 @@ mod tests {
     fn refresh_fixture(host: &str) -> RefreshFixture {
         let dir = tempfile::tempdir().unwrap();
         init_mesh_ca(dir.path(), host).unwrap();
-        let (csr_c, key_c, csr_s, key_s) = build_refresh_csrs(host).unwrap();
+        let RefreshCsrPems {
+            client_csr: csr_c,
+            client_key: key_c,
+            server_csr: csr_s,
+            server_key: key_s,
+        } = build_refresh_csrs(host).unwrap();
         let (cert_c, _) = sign_peer_csr(dir.path(), &csr_c, host, PeerRole::Client).unwrap();
         let (cert_s, _) = sign_peer_csr(dir.path(), &csr_s, host, PeerRole::Server).unwrap();
         RefreshFixture {
@@ -3408,7 +3535,7 @@ mod tests {
         let f = refresh_fixture("host-r");
         let rogue = tempfile::tempdir().unwrap();
         init_mesh_ca(rogue.path(), "rogue").unwrap();
-        let (csr_c, _, _, _) = build_refresh_csrs("host-r").unwrap();
+        let csr_c = build_refresh_csrs("host-r").unwrap().client_csr;
         let (rogue_c, _) = sign_peer_csr(rogue.path(), &csr_c, "host-r", PeerRole::Client).unwrap();
         assert_install_refused(
             &f,
@@ -3647,6 +3774,358 @@ mod tests {
         Ok(())
     }
 
+    mod forged {
+        use super::*;
+        use x509_cert::attr::Attribute;
+        use x509_cert::der::asn1::{Any, BitString, ObjectIdentifier, SetOfVec, Utf8StringRef};
+        use x509_cert::der::oid::db::{rfc2985, rfc5912, rfc8410};
+        use x509_cert::request::{CertReq, CertReqInfo, Version};
+        use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
+
+        struct ForgedCsr<'a> {
+            key_alg: ObjectIdentifier,
+            key_params: Option<Any>,
+            public_key: &'a [u8],
+            sig_alg: ObjectIdentifier,
+            attributes: Vec<Attribute>,
+        }
+
+        fn forge(spec: ForgedCsr<'_>, sign: impl FnOnce(&[u8]) -> Vec<u8>) -> Result<String> {
+            let info = CertReqInfo {
+                version: Version::V1,
+                subject: Name::default(),
+                public_key: SubjectPublicKeyInfoOwned {
+                    algorithm: AlgorithmIdentifierOwned {
+                        oid: spec.key_alg,
+                        parameters: spec.key_params,
+                    },
+                    subject_public_key: BitString::new(0, spec.public_key)?,
+                },
+                attributes: SetOfVec::try_from(spec.attributes)?,
+            };
+            let signature = sign(&info.to_der()?);
+            let csr = CertReq {
+                info,
+                algorithm: AlgorithmIdentifierOwned {
+                    oid: spec.sig_alg,
+                    parameters: None,
+                },
+                signature: BitString::new(0, signature)?,
+            };
+            Ok(pem::encode(&pem::Pem::new(
+                "CERTIFICATE REQUEST",
+                csr.to_der()?,
+            )))
+        }
+
+        fn curve(oid: ObjectIdentifier) -> Result<Option<Any>> {
+            Ok(Some(Any::encode_from(&oid)?))
+        }
+
+        fn sign_with(key: &KeyPair) -> impl FnOnce(&[u8]) -> Vec<u8> + '_ {
+            |msg| SigningKey::sign(key, msg).unwrap()
+        }
+
+        fn refusal(csr: &str) -> Result<String> {
+            let dir = tempfile::tempdir()?;
+            init_mesh_ca(dir.path(), "founder")?;
+            let err = sign_peer_csr(dir.path(), csr, "joiner", PeerRole::Client)
+                .err()
+                .context("forged CSR was signed")?;
+            Ok(format!("{err:#}"))
+        }
+
+        fn p256_csr(
+            key: &KeyPair,
+            key_params: Option<Any>,
+            attributes: Vec<Attribute>,
+        ) -> Result<String> {
+            forge(
+                ForgedCsr {
+                    key_alg: rfc5912::ID_EC_PUBLIC_KEY,
+                    key_params,
+                    public_key: key.der_bytes(),
+                    sig_alg: rfc5912::ECDSA_WITH_SHA_256,
+                    attributes,
+                },
+                sign_with(key),
+            )
+        }
+
+        #[test]
+        fn a_well_formed_forged_csr_is_signed() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            init_mesh_ca(dir.path(), "founder")?;
+            let key = KeyPair::generate_p256()?;
+            let csr = p256_csr(&key, curve(rfc5912::SECP_256_R_1)?, Vec::new())?;
+            let (cert, _) = sign_peer_csr(dir.path(), &csr, "joiner", PeerRole::Client)?;
+            assert_eq!(cert_summary(&cert)?.cn, "joiner");
+            Ok(())
+        }
+
+        #[test]
+        fn an_rsa_csr_is_refused() -> Result<()> {
+            use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeySize};
+            use aws_lc_rs::signature::RSA_PKCS1_SHA256;
+
+            let key = RsaKeyPair::generate(KeySize::Rsa2048)
+                .map_err(|_| anyhow::anyhow!("generate RSA key"))?;
+            let csr = forge(
+                ForgedCsr {
+                    key_alg: rfc5912::RSA_ENCRYPTION,
+                    key_params: Some(Any::null()),
+                    public_key: aws_lc_rs::signature::KeyPair::public_key(&key).as_ref(),
+                    sig_alg: rfc5912::SHA_256_WITH_RSA_ENCRYPTION,
+                    attributes: Vec::new(),
+                },
+                |msg| {
+                    let mut sig = vec![0; key.public_modulus_len()];
+                    key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), msg, &mut sig)
+                        .unwrap();
+                    sig
+                },
+            )?;
+            assert!(refusal(&csr)?.contains("unsupported CSR signature algorithm"));
+            Ok(())
+        }
+
+        #[test]
+        fn a_p521_csr_is_refused() -> Result<()> {
+            use aws_lc_rs::signature::ECDSA_P521_SHA512_ASN1_SIGNING;
+
+            let rng = SystemRandom::new();
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P521_SHA512_ASN1_SIGNING, &rng)
+                .map_err(|_| anyhow::anyhow!("generate P-521 key"))?;
+            let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P521_SHA512_ASN1_SIGNING, pkcs8.as_ref())
+                .map_err(|_| anyhow::anyhow!("load P-521 key"))?;
+            let csr = forge(
+                ForgedCsr {
+                    key_alg: rfc5912::ID_EC_PUBLIC_KEY,
+                    key_params: curve(rfc5912::SECP_521_R_1)?,
+                    public_key: key.public_key().as_ref(),
+                    sig_alg: rfc5912::ECDSA_WITH_SHA_512,
+                    attributes: Vec::new(),
+                },
+                |msg| key.sign(&rng, msg).unwrap().as_ref().to_vec(),
+            )?;
+            assert!(refusal(&csr)?.contains("unsupported CSR signature algorithm"));
+            Ok(())
+        }
+
+        #[test]
+        fn an_ed448_csr_is_refused() -> Result<()> {
+            let csr = forge(
+                ForgedCsr {
+                    key_alg: rfc8410::ID_ED_448,
+                    key_params: None,
+                    public_key: &[7; 57],
+                    sig_alg: rfc8410::ID_ED_448,
+                    attributes: Vec::new(),
+                },
+                |_| vec![7; 114],
+            )?;
+            assert!(refusal(&csr)?.contains("unsupported CSR signature algorithm"));
+            Ok(())
+        }
+
+        #[test]
+        fn a_p256_signature_over_a_key_labelled_p384_is_refused() -> Result<()> {
+            let key = KeyPair::generate_p256()?;
+            let csr = p256_csr(&key, curve(rfc5912::SECP_384_R_1)?, Vec::new())?;
+            assert!(refusal(&csr)?.contains("does not match its signature algorithm"));
+            Ok(())
+        }
+
+        #[test]
+        fn an_ed25519_signature_over_an_ec_key_is_refused() -> Result<()> {
+            let key = KeyPair::generate_ed25519()?;
+            let csr = forge(
+                ForgedCsr {
+                    key_alg: rfc5912::ID_EC_PUBLIC_KEY,
+                    key_params: curve(rfc5912::SECP_256_R_1)?,
+                    public_key: key.der_bytes(),
+                    sig_alg: rfc8410::ID_ED_25519,
+                    attributes: Vec::new(),
+                },
+                sign_with(&key),
+            )?;
+            assert!(refusal(&csr)?.contains("does not match its signature algorithm"));
+            Ok(())
+        }
+
+        #[test]
+        fn an_ed25519_key_with_parameters_is_refused() -> Result<()> {
+            let key = KeyPair::generate_ed25519()?;
+            let csr = forge(
+                ForgedCsr {
+                    key_alg: rfc8410::ID_ED_25519,
+                    key_params: Some(Any::null()),
+                    public_key: key.der_bytes(),
+                    sig_alg: rfc8410::ID_ED_25519,
+                    attributes: Vec::new(),
+                },
+                sign_with(&key),
+            )?;
+            assert!(refusal(&csr)?.contains("does not match its signature algorithm"));
+            Ok(())
+        }
+
+        #[test]
+        fn an_unknown_csr_attribute_is_refused() -> Result<()> {
+            let key = KeyPair::generate_p256()?;
+            let password = Attribute {
+                oid: rfc2985::PKCS_9_AT_CHALLENGE_PASSWORD,
+                values: SetOfVec::try_from(vec![Any::encode_from(&Utf8StringRef::new(
+                    "hunter2",
+                )?)?])?,
+            };
+            let csr = p256_csr(&key, curve(rfc5912::SECP_256_R_1)?, vec![password])?;
+            assert!(refusal(&csr)?.contains("unsupported attribute"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_ca_request_is_issued_as_a_leaf() -> Result<()> {
+        use x509_cert::ext::pkix::BasicConstraints as Bc;
+
+        let dir = tempfile::tempdir()?;
+        init_mesh_ca(dir.path(), "founder")?;
+        let key = gen_keypair()?;
+        let mut params = CertificateParams::new(mesh_client_sans("joiner"))?;
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let csr = params.serialize_request(&key)?.pem()?;
+        let (cert_pem, _) = sign_peer_csr(dir.path(), &csr, "joiner", PeerRole::Client)?;
+        let cert = parse_cert(first_cert_der(&cert_pem)?.as_ref())?;
+        let tbs = cert.tbs_certificate();
+        assert!(
+            !tbs.get_extension::<Bc>()?
+                .is_some_and(|(_, constraints)| constraints.ca)
+        );
+        assert!(
+            !tbs.get_extension::<KeyUsage>()?
+                .is_some_and(|(_, ku)| ku.key_cert_sign() || ku.crl_sign())
+        );
+        assert!(
+            ensure_valid_ca_cert(&cert_pem, time::OffsetDateTime::now_utc().unix_timestamp())
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn issued_issuer_dn_is_byte_identical_to_the_ca_subject() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        init_mesh_ca(dir.path(), "founder")?;
+        init(dir.path())?;
+        refresh_rest_server_cert(dir.path())?;
+        let (csr, _) = build_peer_csr("joiner", PeerRole::Client)?;
+        let (peer_pem, mesh_ca_pem) = sign_peer_csr(dir.path(), &csr, "joiner", PeerRole::Client)?;
+        let rest_pem = read_pki_file(server_cert_path(dir.path()))?;
+        let rest_ca_pem = read_pki_file(ca_cert_path(dir.path()))?;
+        for (leaf, ca) in [(peer_pem, mesh_ca_pem), (rest_pem, rest_ca_pem)] {
+            let leaf = parse_cert(first_cert_der(&leaf)?.as_ref())?;
+            let ca = parse_cert(first_cert_der(&ca)?.as_ref())?;
+            assert_eq!(
+                leaf.tbs_certificate().issuer().to_der()?,
+                ca.tbs_certificate().subject().to_der()?
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ca_issuer_refuses_a_key_that_is_not_the_ca_key() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        init_mesh_ca(dir.path(), "founder")?;
+        let ca_cert = read_pki_file(mesh_ca_cert_path(dir.path()))?;
+        let err = ca_issuer(&ca_cert, gen_keypair()?)
+            .err()
+            .context("a foreign key became the CA issuer")?;
+        assert!(format!("{err:#}").contains("CA key does not match"));
+        Ok(())
+    }
+
+    #[test]
+    fn serials_are_random_positive_and_at_most_20_bytes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        init_mesh_ca(dir.path(), "founder")?;
+        let (csr, _) = build_peer_csr("joiner", PeerRole::Client)?;
+        let serials = (0..2)
+            .map(|_| {
+                let (pem, _) = sign_peer_csr(dir.path(), &csr, "joiner", PeerRole::Client)?;
+                let cert = parse_cert(first_cert_der(&pem)?.as_ref())?;
+                Ok(cert.tbs_certificate().serial_number().as_bytes().to_vec())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        assert_ne!(
+            serials[0], serials[1],
+            "re-issuing one key repeated a serial"
+        );
+        for serial in &serials {
+            assert!(serial.len() <= 20);
+            assert!(serial[0] & 0x80 == 0, "serial must be positive");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verify_refreshed_refuses_an_expired_leaf() -> Result<()> {
+        let f = refresh_fixture("host-r");
+        let ca_cert = read_pki_file(mesh_ca_cert_path(f.dir.path()))?;
+        let ca_key = KeyPair::from_pem(&read_pki_file(mesh_ca_key_path(f.dir.path()))?)?;
+        let issuer = ca_issuer(&ca_cert, ca_key)?;
+        let key = KeyPair::from_pem(&f.key_c)?;
+        let mut params = CertificateParams::new(mesh_client_sans("host-r"))?;
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "host-r");
+        dn.push(DnType::OrganizationName, "orca");
+        dn.push(DnType::OrganizationalUnitName, "mesh-client");
+        params.distinguished_name = dn;
+        let now = time::OffsetDateTime::now_utc();
+        params.not_before = now - time::Duration::days(10);
+        params.not_after = now - time::Duration::days(1);
+        let expired = signed_by(&mut params, &key, &issuer)?.pem();
+        let err = verify_refreshed_peer_certs(
+            f.dir.path(),
+            "host-r",
+            &pems(&expired, &f.key_c, &f.cert_s, &f.key_s),
+        )
+        .err()
+        .context("an expired leaf verified")?;
+        assert!(
+            format!("{err:#}").contains("does not verify"),
+            "got: {err:#}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verify_refreshed_refuses_a_leaf_from_another_issuer() -> Result<()> {
+        let f = refresh_fixture("host-r");
+        let rogue = tempfile::tempdir()?;
+        init_mesh_ca(rogue.path(), "rogue")?;
+        let key = KeyPair::from_pem(&f.key_s)?;
+        let csr = CertificateParams::new(mesh_server_sans("host-r"))?
+            .serialize_request(&key)?
+            .pem()?;
+        let (rogue_s, _) = sign_peer_csr(rogue.path(), &csr, "host-r", PeerRole::Server)?;
+        let err = verify_refreshed_peer_certs(
+            f.dir.path(),
+            "host-r",
+            &pems(&f.cert_c, &f.key_c, &rogue_s, &f.key_s),
+        )
+        .err()
+        .context("a foreign-issuer leaf verified")?;
+        assert!(
+            format!("{err:#}").contains("server cert does not verify against the mesh CA"),
+            "got: {err:#}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn peer_common_name_errors_on_garbage() {
         assert!(peer_common_name(&[0u8; 4]).is_err());
@@ -3773,19 +4252,19 @@ mod tests {
         cert: rustls::pki_types::CertificateDer<'static>,
         signing_key: &KeyPair,
     ) -> std::result::Result<(), rustls::Error> {
-        let provider = std::sync::Arc::new(crate::tls::crypto_provider());
         let key_der =
-            rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der()).unwrap();
-        let signer = provider.key_provider.load_private_key(key_der).unwrap();
+            rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der().to_vec())
+                .unwrap();
+        let signer = crate::tls::crypto_provider()
+            .key_provider
+            .load_private_key(key_der)
+            .unwrap();
         let ck = rustls::sign::CertifiedKey::new(vec![cert], signer);
-        let server_cfg =
-            rustls::ServerConfig::builder_with_provider(std::sync::Arc::clone(&provider))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .unwrap()
-                .with_no_client_auth()
-                .with_cert_resolver(std::sync::Arc::new(FixedCert(std::sync::Arc::new(ck))));
-        let client_cfg = rustls::ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
+        let server_cfg = crate::tls::server_config(crate::tls::TlsVersions::Tls13)
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(std::sync::Arc::new(FixedCert(std::sync::Arc::new(ck))));
+        let client_cfg = crate::tls::client_config(crate::tls::TlsVersions::Tls13)
             .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(verifier)

@@ -266,7 +266,8 @@ async fn system_serve_release(
 
 async fn channel_latest_version(channel: Option<&str>, token: &str) -> Result<String> {
     let ch_name = channel.unwrap_or("stable");
-    let channel = Channel::parse(ch_name);
+    let channel = Channel::parse(ch_name)
+        .with_context(|| format!("unknown update channel `{ch_name}` (want stable or beta)"))?;
     let info = check_for_update(channel, token).await?.with_context(|| {
         format!("channel `{ch_name}` has no release newer than this peer to serve")
     })?;
@@ -340,9 +341,16 @@ pub struct SystemUpdateArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     #[orca(
-        description = "Apply a specific version (semver, leading `v` optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. Updates only apply on this explicit operator action; the daemon never self-applies."
+        description = "Apply a specific version (semver, leading `v` optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy."
     )]
     pub version: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(skip)]
+    #[orca(
+        description = "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded binary must match one of them, on the direct and the delegated fetch alike, and `version` is required."
+    )]
+    pub expected_digests: Vec<system::update::AssetDigest>,
 
     #[serde(default)]
     #[arg(long)]
@@ -575,6 +583,7 @@ fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
         ),
         ("release_source", args.release_source.is_some()),
         ("plugin_signatures", args.plugin_signatures.is_some()),
+        ("expected_digests", !args.expected_digests.is_empty()),
     ]
     .into_iter()
     .find_map(|(name, present)| present.then_some(name))
@@ -890,7 +899,8 @@ fn apply_channel(raw: &str, log: &mut UpdateLog) -> Result<()> {
         return Ok(());
     }
     let prior = read_channel_marker().unwrap_or(Channel::Stable);
-    let ch = Channel::parse(raw);
+    let ch = Channel::parse(raw)
+        .with_context(|| format!("unknown update channel `{raw}` (want stable or beta)"))?;
     write_channel_marker(&ch).context("write channel marker")?;
     if ch != prior {
         log.notes.push(format!("channel set to {}", ch.as_marker()));
@@ -1075,7 +1085,22 @@ async fn apply_binary_update(
         return apply_from_dev_source(&src, log).await;
     }
     if let Some(ver) = non_blank(args.version.as_deref()) {
-        return apply_one_shot_version(ver, ch_marker, token, ctx, log).await;
+        return apply_one_shot_version(
+            OneShot {
+                version: ver,
+                pinned: &args.expected_digests,
+            },
+            ch_marker,
+            token,
+            ctx,
+            log,
+        )
+        .await;
+    }
+    if !args.expected_digests.is_empty() {
+        log.errors
+            .push("expected digests need an explicit version to pin".to_owned());
+        return None;
     }
     apply_channel_latest(ch_marker, token, ctx, log).await
 }
@@ -1103,22 +1128,33 @@ async fn apply_from_dev_source(src: &str, log: &mut UpdateLog) -> Option<String>
     }
 }
 
+#[derive(Clone, Copy)]
+struct OneShot<'a> {
+    version: &'a str,
+    pinned: &'a [system::update::AssetDigest],
+}
+
 async fn apply_one_shot_version(
-    ver: &str,
+    shot: OneShot<'_>,
     ch_marker: Channel,
     token: &str,
     ctx: &contract::ToolCtx,
     log: &mut UpdateLog,
 ) -> Option<String> {
-    let normalised = normalise_version(ver);
-    match apply_specific_version(&ch_marker, &normalised, token, &ctx.config.env).await {
+    let normalised = normalise_version(shot.version);
+    match apply_specific_version(&ch_marker, &normalised, token, &ctx.config.env, shot.pinned).await
+    {
         Ok(v) => {
             log.notes.push(format!("applied v{v}"));
             Some(v)
         }
         Err(e) if can_delegate(token) => {
             let failed = format!("apply {normalised} failed ({e})");
-            delegate_after_failure(Some(&normalised), ch_marker, ctx, &failed, log).await
+            let delegated = Delegated {
+                version: Some(&normalised),
+                pinned: shot.pinned,
+            };
+            delegate_after_failure(delegated, ch_marker, ctx, &failed, log).await
         }
         Err(e) => {
             log.errors.push(format!("apply {normalised} failed: {e}"));
@@ -1141,7 +1177,7 @@ async fn apply_channel_latest(
             }
             Err(e) if can_delegate(token) => {
                 let failed = format!("apply failed ({e})");
-                delegate_after_failure(None, ch_marker, ctx, &failed, log).await
+                delegate_after_failure(Delegated::LATEST, ch_marker, ctx, &failed, log).await
             }
             Err(e) => {
                 log.errors.push(format!("apply failed: {e}"));
@@ -1154,7 +1190,7 @@ async fn apply_channel_latest(
             None
         }
         Err(e) if can_delegate(token) => {
-            match delegate_fetch_and_apply(None, &ch_marker, ctx).await {
+            match delegate_fetch_and_apply(Delegated::LATEST, &ch_marker, ctx).await {
                 Ok(Some(v)) => {
                     log.notes
                         .push(format!("applied v{v} (via delegate-on-miss)"));
@@ -1179,14 +1215,27 @@ async fn apply_channel_latest(
     }
 }
 
+#[derive(Clone, Copy)]
+struct Delegated<'a> {
+    version: Option<&'a str>,
+    pinned: &'a [system::update::AssetDigest],
+}
+
+impl Delegated<'_> {
+    const LATEST: Self = Self {
+        version: None,
+        pinned: &[],
+    };
+}
+
 async fn delegate_after_failure(
-    version: Option<&str>,
+    request: Delegated<'_>,
     ch_marker: Channel,
     ctx: &contract::ToolCtx,
     failed: &str,
     log: &mut UpdateLog,
 ) -> Option<String> {
-    match delegate_fetch_and_apply(version, &ch_marker, ctx).await {
+    match delegate_fetch_and_apply(request, &ch_marker, ctx).await {
         Ok(Some(v)) => {
             log.notes
                 .push(format!("applied v{v} (via delegate after direct fail)"));
@@ -1305,11 +1354,13 @@ pub(crate) fn fetch_capability(env: &contract::config::OrcaEnv) -> (bool, Option
 /// (asking the holder to resolve the channel's newest tag itself) is a
 /// follow-up — see [[project-github-token-auto-provision]].
 async fn delegate_fetch_and_apply(
-    version: Option<&str>,
+    request: Delegated<'_>,
     channel: &Channel,
     ctx: &contract::ToolCtx,
 ) -> Result<Option<String>> {
-    let pinned = version
+    let digests = request.pinned;
+    let pinned = request
+        .version
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(normalise_version);
@@ -1360,6 +1411,19 @@ async fn delegate_fetch_and_apply(
             errs.push(format!("{}: sha256 verify: {e}", peer.peer_hostname));
             continue;
         }
+        if let Some(want) = pinned.as_deref()
+            && normalise_version(&out.version) != want
+        {
+            errs.push(format!(
+                "{}: served {} when {want} was pinned",
+                peer.peer_hostname, out.version
+            ));
+            continue;
+        }
+        if let Err(e) = system::update::require_pinned(&bytes, digests) {
+            errs.push(format!("{}: {e}", peer.peer_hostname));
+            continue;
+        }
         if let Err(e) = apply_binary(&bytes, &out.version, &ctx.config.env) {
             errs.push(format!("{}: apply_binary: {e}", peer.peer_hostname));
             continue;
@@ -1387,11 +1451,12 @@ async fn apply_specific_version(
     pinned_v_tag: &str, // "v0.0.6-rc.4"
     token: &str,
     env: &contract::config::OrcaEnv,
+    digests: &[system::update::AssetDigest],
 ) -> Result<String> {
     let info = find_release_by_tag(channel, pinned_v_tag, token)
         .await?
         .with_context(|| format!("no release found for {pinned_v_tag}"))?;
-    apply_update(&info, token, env).await?;
+    system::update::apply_update_pinned(&info, token, env, digests).await?;
     Ok(info.version)
 }
 
@@ -2710,7 +2775,15 @@ mod tests {
         let ctx = serve_ctx();
         let dbp = scratch_db_path("empty");
         let err = db::with_db_path(dbp, async {
-            delegate_fetch_and_apply(Some("0.0.9"), &Channel::Stable, &ctx).await
+            delegate_fetch_and_apply(
+                Delegated {
+                    version: Some("0.0.9"),
+                    pinned: &[],
+                },
+                &Channel::Stable,
+                &ctx,
+            )
+            .await
         })
         .await
         .expect_err("empty peer set must bail before any network call");
@@ -2929,7 +3002,15 @@ mod tests {
                 )
                 .expect("insert peer");
             }
-            delegate_fetch_and_apply(Some("0.0.9"), &Channel::Stable, &ctx).await
+            delegate_fetch_and_apply(
+                Delegated {
+                    version: Some("0.0.9"),
+                    pinned: &[],
+                },
+                &Channel::Stable,
+                &ctx,
+            )
+            .await
         })
         .await
         .expect_err("no RemoteExec transport must bail even with a paired member");

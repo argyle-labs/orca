@@ -179,7 +179,7 @@ pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) ->
     let tls = if dev {
         None
     } else {
-        Some(load_rest_tls(&pki_dir).await?)
+        Some(load_rest_tls(&pki_dir)?)
     };
     let scheme = if dev { "http" } else { "https" };
     info!("[orca] binding {addr} ({scheme})...");
@@ -296,7 +296,7 @@ async fn adopt_dev_state(listen: &DaemonListen, binary: &str, dev_parent_pid: Op
 
 async fn serve_dev_binary(app: Router, listen: &DaemonListen) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
-    let tls = load_rest_tls(&listen.pki_dir).await?;
+    let tls = load_rest_tls(&listen.pki_dir)?;
     info!(
         "[orca] dev binary listening on http://localhost:{} + https://localhost:{}",
         listen.port, listen.https_port
@@ -404,7 +404,7 @@ async fn serve_until_parked(
     sigusr1: &mut tokio::signal::unix::Signal,
     sigterm: &mut tokio::signal::unix::Signal,
 ) -> Result<ServeOutcome> {
-    let tls = load_rest_tls(&listen.pki_dir).await?;
+    let tls = load_rest_tls(&listen.pki_dir)?;
     info!(
         "[orca] daemon listening on http://localhost:{} + https://localhost:{}",
         listen.port, listen.https_port
@@ -564,7 +564,7 @@ pub async fn run_daemon(port: u16, config: Arc<contract::config::Config>) -> Res
 /// Cert SAN is `core.orca.local` (no public domain baked in) — clients
 /// either pin the core CA out-of-band, or a fronting proxy like Caddy
 /// terminates a public cert and dials this listener over the local CA.
-async fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
+fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
     // Auto-init on first boot: previously this returned a hard error if the
     // user hadn't run `orca install` yet, which also broke the daemon test
     // harness (fresh HOME, no PKI). Init is idempotent and cheap.
@@ -592,9 +592,13 @@ async fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
         }
     }
     let bundle = utils::pki::load_server(pki_dir).context("load REST TLS bundle")?;
-    RustlsConfig::from_pem(bundle.cert_pem.into_bytes(), bundle.key_pem.into_bytes())
-        .await
-        .context("build rustls config from core server cert + key")
+    let (chain, key) = utils::pki::parse_cert_and_key(&bundle.cert_pem, &bundle.key_pem)?;
+    let mut config = utils::tls::server_config(utils::tls::TlsVersions::Tls13)?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .context("build rustls config from core server cert + key")?;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(RustlsConfig::from_config(Arc::new(config)))
 }
 
 #[derive(serde::Serialize)]
@@ -1001,6 +1005,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     mesh::power_state::spawn_expiry();
     system_lifecycle::maintenance::spawn_periodic();
+    rollout::watch::spawn(crate::mcp::build_tool_ctx);
     system_storage::storage_quota::spawn_periodic();
     mesh::power::idle::spawn();
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
@@ -3344,9 +3349,8 @@ mod tests {
     // build a usable RustlsConfig; a second call takes the "certs already exist"
     // branch and must still succeed. Asserts the on-disk side effect (cert files
     // materialized), not merely that the call returned Ok.
-    #[tokio::test]
-    async fn load_rest_tls_auto_inits_pki_then_reuses_existing_certs() {
-        ::model::ensure_crypto_provider();
+    #[test]
+    fn load_rest_tls_auto_inits_pki_then_reuses_existing_certs() {
         let dir = std::env::temp_dir().join(format!(
             "orca-tls-{}-{:?}",
             std::process::id(),
@@ -3361,7 +3365,7 @@ mod tests {
             !utils::pki::ca_cert_path(&dir).exists(),
             "precondition: CA cert must be absent on a fresh dir"
         );
-        let first = load_rest_tls(&dir).await;
+        let first = load_rest_tls(&dir);
         assert!(
             first.is_ok(),
             "auto-init path must yield a TLS config: {:?}",
@@ -3377,12 +3381,24 @@ mod tests {
             "auto-init must create the server cert"
         );
         // Second call: certs now exist → the else (reuse/refresh-check) branch.
-        let second = load_rest_tls(&dir).await;
-        assert!(
-            second.is_ok(),
-            "reuse path (certs present) must still succeed: {:?}",
-            second.err()
+        let second = load_rest_tls(&dir).expect("reuse path (certs present) must still succeed");
+        let config = second.get_inner();
+        assert_eq!(
+            config.alpn_protocols,
+            [b"h2".to_vec(), b"http/1.1".to_vec()]
         );
+        let served: Vec<_> = config
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|g| g.name())
+            .collect();
+        let orca: Vec<_> = utils::tls::crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|g| g.name())
+            .collect();
+        assert_eq!(served, orca);
         std::fs::remove_dir_all(&dir).ok();
     }
 

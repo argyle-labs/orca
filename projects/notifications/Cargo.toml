@@ -14,7 +14,7 @@ path = "src/lib.rs"
 # TOML parser. Gates `RoutingConfig::from_toml`.
 default = ["config", "store"]
 config = ["dep:toml"]
-store = ["utils/tls", "dep:db", "dep:rusqlite", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
+store = ["utils/tls", "dep:db", "dep:rusqlite", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
 
 [dependencies]
 macro-runtime = { workspace = true }
@@ -36,7 +36,6 @@ anyhow = { workspace = true }
 mail-send = { workspace = true, optional = true }
 smtp-proto = { workspace = true, optional = true }
 gethostname = { workspace = true, optional = true }
-rustls = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 tracing = { workspace = true }

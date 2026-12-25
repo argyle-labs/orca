@@ -15,8 +15,6 @@
 //! does a tmp-write + rename so reads only ever see the old or new file.
 
 use anyhow::{Context, Result};
-use rustls::ServerConfig;
-use rustls::crypto::CryptoProvider;
 use rustls::server::WebPkiClientVerifier;
 use rustls_pemfile::certs;
 use std::path::{Path, PathBuf};
@@ -163,7 +161,7 @@ pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
 
     let client_cert_verifier = Arc::new(HotReloadClientVerifier::new(pki_dir)?);
 
-    let server_config = ServerConfig::builder()
+    let server_config = utils::tls::server_config(utils::tls::TlsVersions::Tls13)?
         .with_client_cert_verifier(client_cert_verifier)
         .with_cert_resolver(resolver);
 
@@ -202,8 +200,7 @@ impl HotReloadResolver {
 
     fn build_ck(cert_pem: &str, key_pem: &str) -> Result<rustls::sign::CertifiedKey> {
         let (chain, key) = utils::pki::parse_cert_and_key(cert_pem, key_pem)?;
-        let signing = CryptoProvider::get_default()
-            .context("no rustls CryptoProvider installed")?
+        let signing = utils::tls::crypto_provider()
             .key_provider
             .load_private_key(key)
             .context("load private key")?;
@@ -299,10 +296,13 @@ impl HotReloadClientVerifier {
         if roots.is_empty() {
             return Ok(WebPkiClientVerifier::no_client_auth());
         }
-        let v = WebPkiClientVerifier::builder(Arc::new(roots))
-            .allow_unauthenticated()
-            .build()
-            .context("build mesh client cert verifier")?;
+        let v = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(utils::tls::crypto_provider()),
+        )
+        .allow_unauthenticated()
+        .build()
+        .context("build mesh client cert verifier")?;
         Ok(v)
     }
 
@@ -377,9 +377,9 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
         // returns post-pair, and the actual client-cert / signature checks
         // still flow through `current()` in `verify_client_cert` and
         // `verify_tls1{2,3}_signature`.
-        CryptoProvider::get_default()
-            .map(|p| p.signature_verification_algorithms.supported_schemes())
-            .unwrap_or_default()
+        utils::tls::crypto_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 
     fn offer_client_auth(&self) -> bool {
@@ -521,6 +521,77 @@ mod tests {
             resolver.load_mesh_server_ck().is_err(),
             "loading a server cert with no files on disk must error"
         );
+    }
+
+    async fn handshake(
+        acceptor: TlsAcceptor,
+        client: rustls::ClientConfig,
+        sni: &'static str,
+    ) -> (
+        tokio_rustls::client::TlsStream<tokio::io::DuplexStream>,
+        tokio_rustls::server::TlsStream<tokio::io::DuplexStream>,
+    ) {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let server = tokio::spawn(async move { acceptor.accept(server_io).await });
+        let sni = rustls::pki_types::ServerName::try_from(sni).expect("sni");
+        let client = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(sni, client_io)
+            .await
+            .expect("client handshake");
+        let server = server.await.expect("join").expect("server handshake");
+        (client, server)
+    }
+
+    fn assert_post_quantum_tls13(conn: &rustls::CommonState) {
+        assert_eq!(
+            conn.negotiated_key_exchange_group()
+                .map(rustls::crypto::SupportedKxGroup::name),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        assert_eq!(
+            conn.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+    }
+
+    #[tokio::test]
+    async fn mesh_client_and_listener_negotiate_x25519mlkem768_over_tls13() {
+        let pki = tempfile::tempdir().expect("tempdir");
+        utils::pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
+        let acceptor = build_acceptor(pki.path()).expect("acceptor");
+        let bundle = utils::pki::load_mesh_client(pki.path()).expect("client bundle");
+        let client_cfg = crate::mesh_client_tls(&bundle).expect("client config");
+
+        let (client, server) = handshake(acceptor, client_cfg, utils::pki::MESH_SERVER_SAN).await;
+
+        assert_post_quantum_tls13(client.get_ref().1);
+        assert_post_quantum_tls13(server.get_ref().1);
+        let presented = server.get_ref().1.peer_certificates().expect("client cert");
+        assert_eq!(
+            utils::pki::peer_common_name(presented[0].as_ref()).expect("cn"),
+            "test-host"
+        );
+    }
+
+    #[tokio::test]
+    async fn bootstrap_client_and_listener_negotiate_x25519mlkem768_over_tls13() {
+        let pki = tempfile::tempdir().expect("tempdir");
+        let acceptor = build_acceptor(pki.path()).expect("acceptor");
+        let (cert_pem, _) =
+            utils::pki::load_or_init_bootstrap_cert(pki.path()).expect("bootstrap cert");
+        let leaf = certs(&mut cert_pem.as_bytes())
+            .next()
+            .expect("one cert")
+            .expect("der");
+        let fp = utils::pki::spki_fingerprint_der(leaf.as_ref()).expect("fingerprint");
+        let verifier = utils::pki::pinned_bootstrap_verifier(fp);
+        let client_cfg = crate::bootstrap_client_tls(verifier).expect("client config");
+
+        let (client, server) =
+            handshake(acceptor, client_cfg, utils::pki::MESH_BOOTSTRAP_SAN).await;
+
+        assert_post_quantum_tls13(client.get_ref().1);
+        assert_post_quantum_tls13(server.get_ref().1);
     }
 
     /// `build_ck` rejects malformed PEM instead of producing a bogus key.
