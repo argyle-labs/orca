@@ -1043,9 +1043,11 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
 }
 
 async fn config_source_webhook_handler(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> (StatusCode, String) {
+    use config_source::watcher::{WebhookDelivery, WebhookVerdict};
     let header = |name: &str| {
         headers
             .get(name)
@@ -1054,31 +1056,29 @@ async fn config_source_webhook_handler(
     };
     let signature = header("x-gitea-signature").or_else(|| header("x-hub-signature-256"));
     let event = header("x-gitea-event").or_else(|| header("x-github-event"));
+    let delivery = header("x-gitea-delivery").or_else(|| header("x-github-delivery"));
     let verdict = tokio::task::spawn_blocking(move || {
-        db::pool::Db::process().write(|conn| {
-            config_source::watcher::receive(
-                conn,
-                config_source::watcher::WebhookDelivery {
-                    signature: signature.as_deref(),
-                    event: event.as_deref(),
-                    body: &body,
-                },
-            )
-        })
+        config_source::watcher::receive(
+            Some(peer.ip()),
+            WebhookDelivery {
+                signature: signature.as_deref(),
+                event: event.as_deref(),
+                delivery: delivery.as_deref(),
+                body: &body,
+            },
+        )
     })
     .await;
     match verdict {
-        Ok(Ok(config_source::watcher::WebhookVerdict::Accepted)) => {
-            (StatusCode::ACCEPTED, "accepted".to_owned())
-        }
-        Ok(Ok(config_source::watcher::WebhookVerdict::Ignored(why))) => (StatusCode::OK, why),
-        Ok(Ok(config_source::watcher::WebhookVerdict::Refused(why))) => {
-            tracing::warn!("[config.source] webhook refused: {why}");
+        Ok(Ok(WebhookVerdict::Accepted(_))) => (StatusCode::ACCEPTED, "accepted".to_owned()),
+        Ok(Ok(WebhookVerdict::Ignored(why))) => (StatusCode::OK, why),
+        Ok(Ok(WebhookVerdict::Refused(why))) => {
+            tracing::warn!("[config.source] webhook from {} refused: {why}", peer.ip());
             (StatusCode::UNAUTHORIZED, "refused".to_owned())
         }
         Ok(Err(e)) => {
             tracing::warn!("[config.source] webhook failed: {e:#}");
-            (StatusCode::BAD_REQUEST, "unreadable delivery".to_owned())
+            (StatusCode::INTERNAL_SERVER_ERROR, "failed".to_owned())
         }
         Err(e) => {
             tracing::warn!("[config.source] webhook task failed: {e}");

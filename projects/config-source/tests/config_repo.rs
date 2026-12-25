@@ -1,31 +1,48 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use config_source::authority::{Approver, DeclaredNoun, RequiredAuthority};
+use config_source::authority::{Approver, RequiredAuthority, SignatureState};
+use config_source::git::{Git, RepoCredential};
 use config_source::pipeline::{ChangeAction, RunOutcome, RunReport};
 use config_source::repo::ConfigRepo;
 use config_source::store::{self, PipelineStep};
 use config_source::sync::{self, Sync};
-use config_source::watcher::{self, WebhookDelivery, WebhookVerdict};
+use config_source::watcher::{self, Throttle, WebhookDelivery, WebhookVerdict};
+use contract::config::{EntryPoint, OrcaEnv};
 use rusqlite::Connection;
 
 const LOCAL: &str = "01a2a5a3-c85b-72a6-b130-4f590c4463d9";
 const HOST_DIR: &str = "config/01a2a5a3-c85b-72a6-b130-4f590c4463d9";
 const SERVICES: &str = "config/01a2a5a3-c85b-72a6-b130-4f590c4463d9/services.toml";
-const ELEVATED_EMAIL: &str = "user-1@example.net";
+const SIGNER: &str = "user-1@example.net";
+const SUPER_ADMIN_ID: &str = "01a2a5a3-c85b-7b53-a8ab-0fecae61e105";
 
-inventory::submit! {
-    DeclaredNoun { noun: "cloud_instance", authority: RequiredAuthority::Billable }
-}
+const SERVICE_SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "name": { "type": "string" },
+        "kind": { "enum": ["container", "vm"] },
+        "address": { "type": "string" },
+        "api_token": { "type": "string", "x-orca-secret-ref": true }
+    },
+    "required": ["name", "kind"]
+}"#;
 
 struct Harness {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     work: PathBuf,
     repo: ConfigRepo,
+    env: Vec<(OsString, OsString)>,
     conn: Connection,
 }
 
-fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = config_source::git::command()
+fn child_env() -> Vec<(OsString, OsString)> {
+    sync::child_env(&OrcaEnv::load(EntryPoint::Tool).unwrap_or_default())
+}
+
+fn git_in(env: &[(OsString, OsString)], dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let out = config_source::git::hermetic_command(env)
         .args([
             "-c",
             "user.name=user-0",
@@ -37,6 +54,8 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
             "core.hooksPath=/dev/null",
             "-c",
             "init.defaultBranch=main",
+            "-c",
+            "protocol.file.allow=always",
         ])
         .arg("-C")
         .arg(dir)
@@ -64,16 +83,6 @@ fn copy_tree(from: &Path, to: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-const SERVICE_SCHEMA: &str = r#"{
-    "type": "object",
-    "properties": {
-        "name": { "type": "string" },
-        "kind": { "enum": ["container", "vm"] },
-        "address": { "type": "string" }
-    },
-    "required": ["name", "kind"]
-}"#;
-
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mirror")
 }
@@ -81,41 +90,69 @@ fn fixture() -> PathBuf {
 impl Harness {
     fn new() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
+        let env = child_env();
         let origin = dir.path().join("origin.git");
         let work = dir.path().join("work");
+        let trust = dir.path().join("trust");
         std::fs::create_dir_all(&origin)?;
-        git(&origin, &["init", "--bare", "--quiet"])?;
+        std::fs::create_dir_all(&trust)?;
+        std::fs::write(trust.join("allowed_signers"), "")?;
+        git_in(&env, &origin, &["init", "--bare", "--quiet"])?;
         copy_tree(&fixture(), &work)?;
-        git(&work, &["init", "--quiet"])?;
-        git(&work, &["add", "-A"])?;
-        git(
+        git_in(&env, &work, &["init", "--quiet"])?;
+        git_in(&env, &work, &["add", "-A"])?;
+        git_in(
+            &env,
             &work,
             &["commit", "--quiet", "-m", "seed from the anonymized mirror"],
         )?;
-        git(
-            &work,
-            &["remote", "add", "origin", &origin.display().to_string()],
-        )?;
-        git(&work, &["push", "--quiet", "origin", "main"])?;
+        let url = format!("file://{}", origin.display());
+        git_in(&env, &work, &["remote", "add", "origin", &url])?;
+        git_in(&env, &work, &["push", "--quiet", "origin", "main"])?;
         let repo = ConfigRepo {
-            url: format!("file://{}", origin.display()),
+            url,
             branch: "main".to_owned(),
             checkout: dir.path().join("checkout"),
+            credential: None,
+            credential_username: "git".to_owned(),
             webhook_secret: None,
             poll_interval_secs: 300,
-            allowed_signers: None,
-            require_signed: true,
+            allowed_signers: trust.join("allowed_signers"),
+            revocation_file: None,
+            require_signed: false,
         };
         let conn = db::testing::test_conn()?;
         db::settings::set(&conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, LOCAL)?;
-        db::config_store::register_schema(&conn, "service", SERVICE_SCHEMA, &[])?;
-        db::config_store::register_schema(&conn, "cloud_instance", r#"{"type":"object"}"#, &[])?;
+        db::config_store::register_schema(
+            &conn,
+            "service",
+            SERVICE_SCHEMA,
+            &[],
+            RequiredAuthority::Admin,
+        )?;
+        db::config_store::register_schema(
+            &conn,
+            "cloud_instance",
+            r#"{"type":"object"}"#,
+            &[],
+            RequiredAuthority::Billable,
+        )?;
+        secrets::upsert(&conn, "node-1.dns.token", "inline", "", None)?;
         Ok(Self {
-            _dir: dir,
+            dir,
             work,
             repo,
+            env,
             conn,
         })
+    }
+
+    fn git(&self) -> Git<'_> {
+        Git::new(&self.repo, self.env.clone(), None)
+    }
+
+    fn sh(&self, args: &[&str]) -> anyhow::Result<String> {
+        git_in(&self.env, &self.work, args)
     }
 
     fn write(&self, rel: &str, content: &str) -> anyhow::Result<()> {
@@ -127,69 +164,125 @@ impl Harness {
         Ok(())
     }
 
-    fn merge(&self, branch: &str, author: &str, message: &str) -> anyhow::Result<()> {
-        git(&self.work, &["checkout", "--quiet", "-b", branch])?;
-        git(&self.work, &["add", "-A"])?;
-        git(&self.work, &["commit", "--quiet", "-m", message])?;
-        git(&self.work, &["checkout", "--quiet", "main"])?;
-        let by = format!("user.email={author}");
-        git(
-            &self.work,
-            &[
-                "-c", &by, "merge", "--quiet", "--no-ff", "-m", message, branch,
-            ],
-        )?;
-        git(&self.work, &["push", "--quiet", "origin", "main"])?;
+    fn commit(&self, message: &str, signing: &[&str]) -> anyhow::Result<()> {
+        self.sh(&["add", "-A"])?;
+        let mut args: Vec<&str> = signing.to_vec();
+        args.extend(["commit", "--quiet", "-m", message]);
+        self.sh(&args)?;
+        self.sh(&["push", "--quiet", "origin", "main"])?;
         Ok(())
     }
 
-    fn sync(&self, approver: Option<Approver>, dry_run: bool) -> anyhow::Result<RunReport> {
-        let head = config_source::git::pull(&self.repo)?;
+    fn merge(&self, branch: &str, author: &str, message: &str) -> anyhow::Result<()> {
+        self.sh(&["checkout", "--quiet", "-b", branch])?;
+        self.sh(&["add", "-A"])?;
+        self.sh(&["commit", "--quiet", "-m", message])?;
+        self.sh(&["checkout", "--quiet", "main"])?;
+        let by = format!("user.email={author}");
+        self.sh(&[
+            "-c", &by, "merge", "--quiet", "--no-ff", "-m", message, branch,
+        ])?;
+        self.sh(&["push", "--quiet", "origin", "main"])?;
+        Ok(())
+    }
+
+    fn signing_key(&self) -> anyhow::Result<Vec<String>> {
+        let key = self.dir.path().join("trust/signing");
+        if !key.exists() {
+            let out = utils::command::new("ssh-keygen")
+                .env_clear()
+                .envs(self.env.iter().map(|(k, v)| (k, v)))
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", SIGNER, "-f"])
+                .arg(&key)
+                .output()?;
+            anyhow::ensure!(out.status.success(), "ssh-keygen failed");
+            let public = std::fs::read_to_string(key.with_extension("pub"))?;
+            std::fs::write(
+                &self.repo.allowed_signers,
+                format!("{SIGNER} namespaces=\"git\" {public}"),
+            )?;
+        }
+        Ok(vec![
+            "-c".to_owned(),
+            "gpg.format=ssh".to_owned(),
+            "-c".to_owned(),
+            format!("user.signingkey={}", key.display()),
+            "-c".to_owned(),
+            "commit.gpgsign=true".to_owned(),
+        ])
+    }
+
+    fn signed_commit(&self, message: &str) -> anyhow::Result<()> {
+        let signing = self.signing_key()?;
+        let signing: Vec<&str> = signing.iter().map(String::as_str).collect();
+        self.commit(message, &signing)
+    }
+
+    fn run(
+        &self,
+        approver: Option<Approver>,
+        reviewed: Option<&str>,
+        dry_run: bool,
+    ) -> anyhow::Result<RunReport> {
+        let git = self.git();
+        let head = git.pull()?;
         sync::run_head(
             &self.conn,
+            &git,
             &self.repo,
             &head,
             Sync {
                 actor: "test",
                 approver,
+                reviewed,
                 dry_run,
             },
         )
     }
 
+    fn sync(&self) -> anyhow::Result<RunReport> {
+        self.run(None, None, false)
+    }
+
     fn live(&self, name: &str) -> anyhow::Result<Option<db::config_store::ConfigRow>> {
         db::config_store::get_owned(&self.conn, LOCAL, "service", name)
+    }
+
+    fn bind_super_admin(&self) -> anyhow::Result<()> {
+        identities::users::insert(
+            &self.conn,
+            &identities::users::NewUser {
+                id: SUPER_ADMIN_ID,
+                username: "user-1",
+                password_hash: "!",
+                role: "super-admin",
+                now: "2026-12-23T00:00:00Z",
+            },
+        )?;
+        config_source::signers::bind(&self.conn, SIGNER, SUPER_ADMIN_ID, "test")?;
+        Ok(())
+    }
+
+    fn drop_dns(&self) -> anyhow::Result<()> {
+        self.write(
+            SERVICES,
+            "[[service]]\nname = \"media-1\"\nkind = \"container\"\naddress = \"192.0.2.10\"\n",
+        )
     }
 }
 
 fn super_admin() -> Approver {
     Approver {
-        user_id: "01a2a5a3-c85b-7b53-a8ab-0fecae61e105".to_owned(),
+        user_id: SUPER_ADMIN_ID.to_owned(),
         username: "user-1".to_owned(),
         role: "super-admin".to_owned(),
     }
 }
 
-fn add_user(conn: &Connection, role: &str, email: &str) -> anyhow::Result<()> {
-    let id = utils::id::new();
-    identities::users::insert(
-        conn,
-        &identities::users::NewUser {
-            id: &id,
-            username: "user-1",
-            password_hash: "!",
-            role,
-            now: "2026-12-23T00:00:00Z",
-        },
-    )?;
-    identities::users::set_email(conn, &id, Some(email), "2026-12-23T00:00:00Z")?;
-    Ok(())
-}
-
 #[test]
 fn a_merge_is_planned_and_applied_with_its_source_recorded() {
     let h = Harness::new().unwrap();
-    let first = h.sync(None, false).unwrap();
+    let first = h.sync().unwrap();
     assert_eq!(first.outcome, RunOutcome::Applied, "{first:?}");
     assert_eq!(first.plan.changes.len(), 2);
     assert_eq!(first.plan.other_systems, 1);
@@ -199,19 +292,16 @@ fn a_merge_is_planned_and_applied_with_its_source_recorded() {
         format!("config.source@{}", first.plan.commit)
     );
 
-    h.write(
-        SERVICES,
-        &std::fs::read_to_string(h.work.join(SERVICES))
-            .unwrap()
-            .replace("192.0.2.10", "192.0.2.20"),
-    )
-    .unwrap();
+    let services = std::fs::read_to_string(h.work.join(SERVICES)).unwrap();
+    h.write(SERVICES, &services.replace("192.0.2.10", "192.0.2.20"))
+        .unwrap();
     h.merge("move-media-1", "user-0@example.net", "move media-1")
         .unwrap();
-    let second = h.sync(None, false).unwrap();
+    let second = h.sync().unwrap();
     assert_eq!(second.outcome, RunOutcome::Applied, "{second:?}");
     assert_eq!(second.plan.changes.len(), 1);
     assert_eq!(second.plan.changes[0].action, ChangeAction::Update);
+    assert_eq!(second.plan.changes[0].introduced_by, second.plan.commit);
     assert!(
         h.live("media-1")
             .unwrap()
@@ -238,17 +328,26 @@ fn a_merge_is_planned_and_applied_with_its_source_recorded() {
             PipelineStep::Plan
         ]
     );
+    assert!(
+        store::events(&h.conn, 100)
+            .unwrap()
+            .iter()
+            .all(|e| e.actor == "test")
+    );
     assert_eq!(
         store::applied_commit(&h.conn).unwrap(),
         Some(second.plan.commit)
     );
-    assert_eq!(h.sync(None, true).unwrap().outcome, RunOutcome::UpToDate);
+    assert_eq!(
+        h.run(None, None, true).unwrap().outcome,
+        RunOutcome::UpToDate
+    );
 }
 
 #[test]
-fn an_invalid_merge_reports_every_problem_and_applies_nothing() {
+fn an_invalid_merge_reports_every_problem_by_path_and_applies_nothing() {
     let h = Harness::new().unwrap();
-    h.sync(None, false).unwrap();
+    h.sync().unwrap();
     h.write(
         &format!("{HOST_DIR}/broken.toml"),
         r#"
@@ -267,12 +366,15 @@ kind = "vm"
 [[service]]
 name = "media-1"
 kind = "vm"
+
+[[mystery]]
+name = "unknown-noun"
 "#,
     )
     .unwrap();
     h.merge("broken", "user-0@example.net", "broken change")
         .unwrap();
-    let report = h.sync(None, false).unwrap();
+    let report = h.sync().unwrap();
     assert_eq!(report.outcome, RunOutcome::Rejected);
     let messages: Vec<&str> = report
         .plan
@@ -280,30 +382,31 @@ kind = "vm"
         .iter()
         .map(|p| p.message.as_str())
         .collect();
-    assert_eq!(messages.len(), 4, "{messages:?}");
+    assert_eq!(messages.len(), 5, "{messages:?}");
     assert!(
-        messages.iter().any(|m| m.contains("spaceship")),
+        messages.iter().any(|m| m.contains("`/kind`")),
         "{messages:?}"
     );
     assert!(
-        messages.iter().any(|m| m.contains("not a UUIDv7")),
-        "{messages:?}"
+        messages.iter().all(|m| !m.contains("spaceship")),
+        "a problem names the path, never the value: {messages:?}"
     );
+    assert!(messages.iter().any(|m| m.contains("not a UUIDv7")));
     assert!(
         messages
             .iter()
-            .any(|m| m.contains("missing a string `name`")),
-        "{messages:?}"
+            .any(|m| m.contains("missing a string `name`"))
+    );
+    assert!(messages.iter().any(|m| m.contains("declared twice")));
+    assert!(messages.iter().any(|m| m.contains("no registered schema")));
+    assert!(h.live("bad-kind").unwrap().is_none());
+    assert_eq!(
+        store::refused_commit(&h.conn).unwrap(),
+        Some(report.plan.commit.clone())
     );
     assert!(
-        messages.iter().any(|m| m.contains("declared twice")),
-        "{messages:?}"
-    );
-    assert!(h.live("bad-kind").unwrap().is_none());
-    assert!(h.live("old-id").unwrap().is_none());
-    assert_ne!(
-        store::applied_commit(&h.conn).unwrap(),
-        Some(report.plan.commit)
+        sync::settled(&h.conn, &report.plan.commit).unwrap(),
+        "a rejected head is not re-planned"
     );
     assert_eq!(
         store::events(&h.conn, 1).unwrap()[0].step,
@@ -312,30 +415,38 @@ kind = "vm"
 }
 
 #[test]
-fn an_unauthorized_elevated_merge_is_held_until_an_approver_applies_it() {
+fn an_unauthorized_delete_is_held_until_its_exact_commit_is_approved() {
     let h = Harness::new().unwrap();
-    h.sync(None, false).unwrap();
-    h.write(
-        SERVICES,
-        "[[service]]\nname = \"media-1\"\nkind = \"container\"\naddress = \"192.0.2.10\"\n",
-    )
-    .unwrap();
+    h.bind_super_admin().unwrap();
+    h.sync().unwrap();
+    h.drop_dns().unwrap();
     h.merge("drop-dns", "user-0@example.net", "remove node-1-dns")
         .unwrap();
-    let held = h.sync(None, false).unwrap();
+    let held = h.sync().unwrap();
     assert_eq!(held.outcome, RunOutcome::Held, "{held:?}");
     assert_eq!(held.plan.needs, Some(RequiredAuthority::Elevated));
     assert!(
         h.live("node-1-dns").unwrap().is_some(),
         "a held delete must not run"
     );
-    let waiting = store::held(&h.conn).unwrap().expect("held plan");
-    assert_eq!(waiting.plan.commit, held.plan.commit);
 
-    let approved = h.sync(Some(super_admin()), false).unwrap();
+    let no_commit = h.run(Some(super_admin()), None, false);
+    assert!(no_commit.is_err(), "lifting a hold needs the held commit");
+    let wrong = h.run(
+        Some(super_admin()),
+        Some("0000000000000000000000000000000000000000"),
+        false,
+    );
+    assert!(wrong.is_err());
+    assert!(h.live("node-1-dns").unwrap().is_some());
+
+    let approved = h
+        .run(Some(super_admin()), Some(&held.plan.commit), false)
+        .unwrap();
     assert_eq!(approved.outcome, RunOutcome::Applied);
     assert!(h.live("node-1-dns").unwrap().is_none());
     assert!(store::held(&h.conn).unwrap().is_none());
+    assert!(store::approved(&h.conn, &approved.plan.changes[0].introduced_by).unwrap());
     assert!(
         store::events(&h.conn, 1).unwrap()[0]
             .detail
@@ -344,77 +455,393 @@ fn an_unauthorized_elevated_merge_is_held_until_an_approver_applies_it() {
 }
 
 #[test]
-fn a_billable_change_applies_only_from_an_elevated_commit_identity() {
-    let mut h = Harness::new().unwrap();
-    add_user(&h.conn, "super-admin", ELEVATED_EMAIL).unwrap();
-    h.sync(None, false).unwrap();
+fn a_held_change_stays_held_under_a_later_signed_commit() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.sync().unwrap();
+    h.drop_dns().unwrap();
+    h.commit("unsigned delete", &[]).unwrap();
+    let unsigned = h.git().pull().unwrap();
+    assert_eq!(h.sync().unwrap().outcome, RunOutcome::Held);
+
+    h.write(
+        &format!("{HOST_DIR}/notes.toml"),
+        "[[service]]\nname = \"media-9\"\nkind = \"vm\"\n",
+    )
+    .unwrap();
+    h.signed_commit("signed, unrelated").unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    let delete = report
+        .plan
+        .changes
+        .iter()
+        .find(|c| c.action == ChangeAction::Delete)
+        .unwrap();
+    assert_eq!(delete.introduced_by, unsigned);
+    assert!(!delete.authorized);
+    let create = report
+        .plan
+        .changes
+        .iter()
+        .find(|c| c.action == ChangeAction::Create)
+        .unwrap();
+    assert!(
+        create.authorized,
+        "the signed commit authorizes its own change"
+    );
+    assert!(h.live("node-1-dns").unwrap().is_some());
+}
+
+#[test]
+fn authority_comes_from_the_signer_binding_not_the_email() {
+    let h = Harness::new().unwrap();
+    h.sync().unwrap();
     h.write(
         &format!("{HOST_DIR}/cloud.toml"),
         "[[cloud_instance]]\nname = \"node-9\"\nsize = \"small\"\n",
     )
     .unwrap();
-    h.merge("cloud", ELEVATED_EMAIL, "add node-9").unwrap();
-    let signed_only = h.sync(None, false).unwrap();
-    assert_eq!(
-        signed_only.outcome,
-        RunOutcome::Held,
-        "unsigned commits do not carry authority"
-    );
-    assert_eq!(signed_only.plan.needs, Some(RequiredAuthority::Billable));
-    assert!(signed_only.identity.user.is_none());
+    h.signed_commit("add node-9").unwrap();
+    let unbound = h.sync().unwrap();
+    assert_eq!(unbound.outcome, RunOutcome::Held);
+    let identity = &unbound.identities[0];
+    assert_eq!(identity.signature, SignatureState::Verified);
+    assert_eq!(identity.signer.as_deref(), Some(SIGNER));
+    assert!(identity.user.is_none(), "an unbound signer maps to no one");
 
-    h.repo.require_signed = false;
-    let trusted = h.sync(None, false).unwrap();
-    assert_eq!(trusted.outcome, RunOutcome::Applied, "{trusted:?}");
-    assert_eq!(trusted.identity.authorizes, RequiredAuthority::Billable);
-    assert_eq!(trusted.identity.user.unwrap().role, "super-admin");
+    h.bind_super_admin().unwrap();
+    let bound = h.sync().unwrap();
+    assert_eq!(bound.outcome, RunOutcome::Applied, "{bound:?}");
+    assert_eq!(
+        bound.identities[0].authorizes,
+        Some(RequiredAuthority::Billable)
+    );
+    assert_eq!(
+        bound.identities[0].user.as_ref().unwrap().user_id,
+        SUPER_ADMIN_ID
+    );
 }
 
 #[test]
-fn secret_values_are_never_accepted_from_git() {
+fn an_unsigned_commit_never_authorizes_above_admin() {
+    let mut h = Harness::new().unwrap();
+    h.write(
+        &format!("{HOST_DIR}/cloud.toml"),
+        "[[cloud_instance]]\nname = \"node-9\"\n",
+    )
+    .unwrap();
+    h.commit("unsigned billable", &[]).unwrap();
+    let allowed = h.sync().unwrap();
+    assert_eq!(allowed.outcome, RunOutcome::Held);
+    assert_eq!(
+        allowed.identities[0].authorizes,
+        Some(RequiredAuthority::Admin)
+    );
+    assert!(
+        allowed
+            .plan
+            .changes
+            .iter()
+            .filter(|c| c.authority == RequiredAuthority::Admin)
+            .all(|c| c.authorized)
+    );
+
+    h.repo.require_signed = true;
+    let strict = h.sync().unwrap();
+    assert_eq!(strict.identities[0].authorizes, None);
+    assert!(strict.plan.changes.iter().all(|c| !c.authorized));
+}
+
+#[test]
+fn a_revoked_key_verifies_nothing() {
+    let mut h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.write(
+        &format!("{HOST_DIR}/cloud.toml"),
+        "[[cloud_instance]]\nname = \"node-9\"\n",
+    )
+    .unwrap();
+    h.signed_commit("add node-9").unwrap();
+    let revoked = h.dir.path().join("trust/revoked");
+    std::fs::copy(h.dir.path().join("trust/signing.pub"), &revoked).unwrap();
+    h.repo.revocation_file = Some(revoked);
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held);
+    assert_ne!(report.identities[0].signature, SignatureState::Verified);
+}
+
+#[test]
+fn a_symlink_or_oversized_file_is_a_problem_not_a_read() {
     let h = Harness::new().unwrap();
+    let blob = {
+        let path = h.dir.path().join("target.txt");
+        std::fs::write(&path, "/etc/hosts").unwrap();
+        h.sh(&["hash-object", "-w", path.to_str().unwrap()])
+            .unwrap()
+    };
+    let big = "#".repeat(usize::try_from(config_source::git::MAX_FILE_BYTES).unwrap() + 1);
+    h.write(&format!("{HOST_DIR}/big.toml"), &big).unwrap();
+    h.sh(&["add", "-A"]).unwrap();
+    h.sh(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{blob},{HOST_DIR}/link.toml"),
+    ])
+    .unwrap();
+    h.sh(&["commit", "--quiet", "-m", "hostile files"]).unwrap();
+    h.sh(&["push", "--quiet", "origin", "main"]).unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Rejected);
+    let messages: Vec<&str> = report
+        .plan
+        .problems
+        .iter()
+        .map(|p| p.message.as_str())
+        .collect();
+    assert!(
+        messages.iter().any(|m| m.contains("not a regular file")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("byte limit")),
+        "{messages:?}"
+    );
+    assert!(
+        !h.repo
+            .checkout
+            .join(HOST_DIR)
+            .join("link.toml")
+            .is_symlink(),
+        "the checkout never materializes a symlink"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_file_name_is_reported() {
+    use std::os::unix::ffi::OsStrExt;
+    let h = Harness::new().unwrap();
+    let blob = h
+        .sh(&["hash-object", "-w", h.work.join(SERVICES).to_str().unwrap()])
+        .unwrap();
+    let mut cacheinfo = format!("100644,{blob},{HOST_DIR}/").into_bytes();
+    cacheinfo.extend([0xff, 0xfe]);
+    cacheinfo.extend(b".toml");
+    let out = config_source::git::hermetic_command(&h.env)
+        .arg("-C")
+        .arg(&h.work)
+        .args(["update-index", "--add", "--cacheinfo"])
+        .arg(std::ffi::OsStr::from_bytes(&cacheinfo))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    h.sh(&["commit", "--quiet", "-m", "odd name"]).unwrap();
+    let head = h.sh(&["rev-parse", "HEAD"]).unwrap();
+    let mut local = h.repo.clone();
+    local.checkout.clone_from(&h.work);
+    let tree = Git::new(&local, h.env.clone(), None)
+        .tree(&head, "config")
+        .unwrap();
+    assert!(
+        tree.problems
+            .iter()
+            .any(|p| p.message.contains("not UTF-8")),
+        "{:?}",
+        tree.problems
+    );
+    assert!(tree.files.iter().any(|f| f.path == Path::new(SERVICES)));
+}
+
+#[test]
+fn the_plan_reads_the_commit_not_the_working_tree() {
+    let h = Harness::new().unwrap();
+    h.git().pull().unwrap();
+    std::fs::write(
+        h.repo.checkout.join(SERVICES),
+        "[[service]]\nname = \"planted\"\nkind = \"vm\"\n",
+    )
+    .unwrap();
+    let report = h.run(None, None, true).unwrap();
+    assert!(report.plan.changes.iter().all(|c| c.key.name != "planted"));
+    assert_eq!(report.plan.changes.len(), 2);
+}
+
+#[test]
+fn a_preexisting_object_is_adopted_explicitly() {
+    let h = Harness::new().unwrap();
+    db::config_store::set(
+        &h.conn,
+        LOCAL,
+        db::config_store::RowKey {
+            host_owner: LOCAL,
+            noun: "service",
+            name: "media-1",
+        },
+        r#"{"name":"media-1","kind":"container"}"#,
+        "operator",
+    )
+    .unwrap();
+    let report = h.sync().unwrap();
+    let adopt = report
+        .plan
+        .changes
+        .iter()
+        .find(|c| c.key.name == "media-1")
+        .unwrap();
+    assert_eq!(adopt.action, ChangeAction::Adopt);
+    assert_eq!(adopt.authority, RequiredAuthority::Elevated);
+    assert_eq!(report.outcome, RunOutcome::Held);
+    assert_eq!(h.live("media-1").unwrap().unwrap().updated_by, "operator");
+}
+
+#[test]
+fn a_secret_ref_field_must_name_an_existing_secret() {
+    let h = Harness::new().unwrap();
+    let services = std::fs::read_to_string(h.work.join(SERVICES)).unwrap();
+    h.write(
+        SERVICES,
+        &services.replace("node-1.dns.token", "node-1.missing.token"),
+    )
+    .unwrap();
     h.write(
         &format!("{HOST_DIR}/leaky.toml"),
         "[[service]]\nname = \"leaky\"\nkind = \"vm\"\npassword = \"hunter2-plaintext\"\nwebhook = \"https://hooks.slack.com/services/T000/B000/XXXX\"\n",
     )
     .unwrap();
-    h.merge("leak", "user-0@example.net", "leak a secret")
-        .unwrap();
-    let report = h.sync(None, false).unwrap();
+    h.commit("leak a secret", &[]).unwrap();
+    let report = h.sync().unwrap();
     assert_eq!(report.outcome, RunOutcome::Rejected);
-    let secret_problems = report
+    let messages: Vec<&str> = report
         .plan
         .problems
         .iter()
-        .filter(|p| p.message.contains("secret value"))
-        .count();
-    assert_eq!(secret_problems, 2, "{:?}", report.plan.problems);
-    assert!(h.live("leaky").unwrap().is_none());
+        .map(|p| p.message.as_str())
+        .collect();
     assert!(
-        h.live("node-1-dns").unwrap().is_none(),
-        "nothing in a rejected commit applies"
+        messages
+            .iter()
+            .any(|m| m.contains("`api_token` must name an existing secret")),
+        "{messages:?}"
     );
-}
-
-const fn delivery<'a>(signature: &'a str, body: &'a [u8]) -> WebhookDelivery<'a> {
-    WebhookDelivery {
-        signature: Some(signature),
-        event: Some("push"),
-        body,
-    }
-}
-
-fn sign(key: &str, body: &[u8]) -> String {
-    utils::hash::hex_encode(&utils::hash::hmac_sha256(key.as_bytes(), body))
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m.contains("secret value"))
+            .count(),
+        2,
+        "{messages:?}"
+    );
+    assert!(messages.iter().all(|m| !m.contains("hunter2")));
+    assert!(h.live("leaky").unwrap().is_none());
 }
 
 #[test]
-fn the_push_webhook_verifies_its_signature_before_nudging_the_watcher() {
+fn pull_refuses_a_checkout_whose_origin_moved() {
+    let h = Harness::new().unwrap();
+    h.git().pull().unwrap();
+    git_in(
+        &h.env,
+        &h.repo.checkout,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "file:///nonexistent/elsewhere.git",
+        ],
+    )
+    .unwrap();
+    let err = h.git().pull().unwrap_err().to_string();
+    assert!(
+        err.contains("origin is not the configured config repo"),
+        "{err}"
+    );
+}
+
+#[test]
+fn pull_runs_no_repository_hooks_and_ignores_global_config() {
+    let h = Harness::new().unwrap();
+    h.git().pull().unwrap();
+    let marker = h.dir.path().join("hook-ran");
+    let hook = h.repo.checkout.join(".git/hooks/post-merge");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+    let chmod = utils::command::new("chmod")
+        .arg("+x")
+        .arg(&hook)
+        .status()
+        .unwrap();
+    assert!(chmod.success());
+    h.write(
+        &format!("{HOST_DIR}/more.toml"),
+        "[[service]]\nname = \"media-3\"\nkind = \"vm\"\n",
+    )
+    .unwrap();
+    h.commit("more", &[]).unwrap();
+    h.git().pull().unwrap();
+    assert!(!marker.exists(), "a hook in the checkout must never run");
+    let global = config_source::git::hermetic_command(&h.env)
+        .args(["config", "--global", "--list"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&global.stdout).trim().is_empty());
+}
+
+#[test]
+fn the_token_reaches_git_only_through_the_credential_helper() {
     let mut h = Harness::new().unwrap();
-    let body = br#"{"ref":"refs/heads/main","after":"0000000000000000000000000000000000000001"}"#;
+    let mut repo = h.repo.clone();
+    repo.url = "https://git.example.net/ops/fleet.git".to_owned();
+    std::fs::create_dir_all(&repo.checkout).unwrap();
+    git_in(&h.env, &repo.checkout, &["init", "--quiet"]).unwrap();
+    let git = Git::new(
+        &repo,
+        std::mem::take(&mut h.env),
+        Some(RepoCredential {
+            username: "git".to_owned(),
+            token: utils::secret::Secret::new("doc-token-1".to_owned()),
+        }),
+    );
+    assert!(!format!("{git:?}").contains("doc-token-1"));
+    let filled = git
+        .credential_fill("protocol=https\nhost=git.example.net\n")
+        .unwrap();
+    assert!(filled.contains("password=doc-token-1"), "{filled}");
+    assert!(filled.contains("username=git"));
+}
+
+#[test]
+fn the_push_webhook_checks_signature_repository_and_delivery() {
+    let mut h = Harness::new().unwrap();
+    let body = format!(
+        r#"{{"ref":"refs/heads/main","after":"0000000000000000000000000000000000000001","repository":{{"clone_url":"{}","ssh_url":""}}}}"#,
+        h.repo.url
+    );
+    let body = body.as_bytes();
     config_source::repo::save(&h.conn, &h.repo).unwrap();
+    let d = |signature: &str, body: &[u8]| {
+        let signature = signature.to_owned();
+        let body = body.to_vec();
+        (signature, body)
+    };
+    let check = |h: &Harness, (signature, body): (String, Vec<u8>), id: &str| {
+        watcher::check(
+            &h.conn,
+            WebhookDelivery {
+                signature: Some(&signature),
+                event: Some("push"),
+                delivery: Some(id),
+                body: &body,
+            },
+        )
+        .unwrap()
+    };
     assert!(matches!(
-        watcher::receive(&h.conn, delivery("x", body)).unwrap(),
+        check(&h, d("x", body), "d-1"),
         WebhookVerdict::Refused(_)
     ));
 
@@ -422,33 +849,96 @@ fn the_push_webhook_verifies_its_signature_before_nudging_the_watcher() {
     secrets::write_inline_value(&h.conn, "config-repo.webhook", "doc-key-1").unwrap();
     h.repo.webhook_secret = Some(utils::secret::SecretRef::parse("config-repo.webhook").unwrap());
     config_source::repo::save(&h.conn, &h.repo).unwrap();
+    let sign = |body: &[u8]| utils::hash::hex_encode(&utils::hash::hmac_sha256(b"doc-key-1", body));
 
     assert!(matches!(
-        watcher::receive(&h.conn, delivery(&sign("wrong-key", body), body)).unwrap(),
+        check(
+            &h,
+            (
+                utils::hash::hex_encode(&utils::hash::hmac_sha256(b"wrong", body)),
+                body.to_vec()
+            ),
+            "d-1"
+        ),
         WebhookVerdict::Refused(_)
     ));
-    let other =
-        br#"{"ref":"refs/heads/feature","after":"0000000000000000000000000000000000000002"}"#;
+    let elsewhere = br#"{"ref":"refs/heads/main","after":"1","repository":{"clone_url":"https://git.example.net/other/repo.git","ssh_url":""}}"#;
     assert!(matches!(
-        watcher::receive(&h.conn, delivery(&sign("doc-key-1", other), other)).unwrap(),
+        check(&h, (sign(elsewhere), elsewhere.to_vec()), "d-2"),
+        WebhookVerdict::Refused(_)
+    ));
+    let other_branch = body_for(&h.repo.url, "refs/heads/feature");
+    assert!(matches!(
+        check(&h, (sign(&other_branch), other_branch.clone()), "d-3"),
         WebhookVerdict::Ignored(_)
     ));
-    let gitea = sign("doc-key-1", body);
-    assert_eq!(
-        watcher::receive(&h.conn, delivery(&gitea, body)).unwrap(),
-        WebhookVerdict::Accepted
-    );
-    let github = format!("sha256={gitea}");
-    assert_eq!(
-        watcher::receive(&h.conn, delivery(&github, body)).unwrap(),
-        WebhookVerdict::Accepted
+    let WebhookVerdict::Accepted(push) =
+        check(&h, (format!("sha256={}", sign(body)), body.to_vec()), "d-4")
+    else {
+        panic!("a signed push for the configured repo and branch is accepted");
+    };
+    assert!(watcher::record_delivery(&h.conn, &push).unwrap());
+    assert!(
+        !watcher::record_delivery(&h.conn, &push).unwrap(),
+        "a repeated delivery is dropped"
     );
     let events = store::events(&h.conn, 10).unwrap();
-    assert_eq!(events.len(), 2);
-    assert!(
-        events
-            .iter()
-            .all(|e| e.step == PipelineStep::Webhook && e.actor == "webhook")
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].step, PipelineStep::Webhook);
+}
+
+fn body_for(url: &str, reference: &str) -> Vec<u8> {
+    format!(
+        r#"{{"ref":"{reference}","after":"2","repository":{{"clone_url":"{url}","ssh_url":""}}}}"#
+    )
+    .into_bytes()
+}
+
+#[test]
+fn the_webhook_throttles_each_address() {
+    let mut throttle = Throttle::default();
+    let peer: std::net::IpAddr = "192.0.2.50".parse().unwrap();
+    let other: std::net::IpAddr = "192.0.2.51".parse().unwrap();
+    let now = Instant::now();
+    for _ in 0..watcher::DELIVERIES_PER_WINDOW {
+        assert!(throttle.allow(peer, now));
+    }
+    assert!(!throttle.allow(peer, now));
+    assert!(throttle.allow(other, now));
+    assert!(throttle.allow(
+        peer,
+        now + watcher::THROTTLE_WINDOW + Duration::from_secs(1)
+    ));
+}
+
+#[test]
+fn old_routine_events_are_pruned_but_applies_holds_and_failures_stay() {
+    let h = Harness::new().unwrap();
+    let old = utils::time::now_millis_since_epoch() - 100 * 24 * 60 * 60 * 1000;
+    for step in ["plan", "apply", "hold", "fail", "webhook"] {
+        h.conn
+            .execute(
+                "INSERT INTO config_source_events (id, at_ms, commit_sha, step, actor, detail)
+                 VALUES (?1, ?2, 'c', ?3, 'test', '')",
+                rusqlite::params![utils::id::new(), old, step],
+            )
+            .unwrap();
+    }
+    store::record(&h.conn, "c", PipelineStep::Plan, "test", "now").unwrap();
+    let mut kept: Vec<PipelineStep> = store::events(&h.conn, 100)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.step)
+        .collect();
+    kept.sort_by_key(|s| format!("{s:?}"));
+    assert_eq!(
+        kept,
+        vec![
+            PipelineStep::Apply,
+            PipelineStep::Fail,
+            PipelineStep::Hold,
+            PipelineStep::Plan
+        ]
     );
 }
 
@@ -457,12 +947,7 @@ fn the_native_format_writes_what_it_reads() {
     use contract::config_format::ConfigFileFormat;
     let format = config_source::native_toml::NativeToml;
     let path = Path::new(SERVICES);
-    let source = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/mirror")
-            .join(SERVICES),
-    )
-    .unwrap();
+    let source = std::fs::read_to_string(fixture().join(SERVICES)).unwrap();
     let read = format.read(path, &source);
     assert!(read.problems.is_empty(), "{:?}", read.problems);
     let written = format.write(path, &read.objects).unwrap();
@@ -470,4 +955,11 @@ fn the_native_format_writes_what_it_reads() {
     assert!(format.claims(path));
     assert!(!format.claims(Path::new("config/_fleet/rollout.toml")));
     assert!(!format.claims(Path::new("README.md")));
+}
+
+#[test]
+fn status_and_diff_need_admin() {
+    for verb in ["config.source.status", "config.source.diff"] {
+        assert_eq!(dispatch::required_role(verb), Some("admin"), "{verb}");
+    }
 }
