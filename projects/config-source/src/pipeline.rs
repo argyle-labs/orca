@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use utils::json::ConfigJson;
 
 use crate::authority::{self, Approver, CommitIdentity, RequiredAuthority};
-use crate::git::{Git, Tree};
+use crate::git::{CommitMeta, Git, Tree};
 use crate::store::{self, PipelineStep};
 
 pub const CONFIG_DIR: &str = "config";
@@ -418,6 +418,7 @@ type BodyHashes = BTreeMap<ObjectKey, String>;
 struct Snapshots<'g, 'r> {
     git: &'g Git<'r>,
     wanted: BTreeSet<ObjectKey>,
+    by_commit: BTreeMap<String, String>,
     by_tree: BTreeMap<String, CommitConfig>,
     bytes: u64,
 }
@@ -435,8 +436,17 @@ impl CommitConfig {
 }
 
 impl Snapshots<'_, '_> {
+    fn tree_oid(&mut self, commit: &str) -> Result<String> {
+        if let Some(oid) = self.by_commit.get(commit) {
+            return Ok(oid.clone());
+        }
+        let oid = self.git.subtree(commit, CONFIG_DIR)?.unwrap_or_default();
+        self.by_commit.insert(commit.to_owned(), oid.clone());
+        Ok(oid)
+    }
+
     fn at(&mut self, commit: &str) -> Result<&CommitConfig> {
-        let tree_oid = self.git.subtree(commit, CONFIG_DIR)?.unwrap_or_default();
+        let tree_oid = self.tree_oid(commit)?;
         if !self.by_tree.contains_key(&tree_oid) {
             let snapshot = self.read(commit, &tree_oid)?;
             self.by_tree.insert(tree_oid.clone(), snapshot);
@@ -473,10 +483,12 @@ fn body_hash(body: &ConfigJson) -> String {
     utils::hash::sha256_hex(body.to_string().as_bytes())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ChangeBlame {
     By(String),
     AlreadyApplied,
     TooLarge,
+    Unattributable,
 }
 
 fn introducer(
@@ -488,14 +500,12 @@ fn introducer(
 ) -> Result<ChangeBlame> {
     let mut found: Option<&str> = None;
     for commit in chain {
-        let snapshot = snapshots.at(commit)?;
-        if matches!(snapshot, CommitConfig::OverLimit) {
-            return Ok(ChangeBlame::TooLarge);
+        match snapshots.at(commit)? {
+            CommitConfig::OverLimit => return Ok(ChangeBlame::TooLarge),
+            CommitConfig::Unreadable => return Ok(ChangeBlame::Unattributable),
+            snapshot if !snapshot.holds(key, target) => break,
+            CommitConfig::Declared(_) => found = Some(commit),
         }
-        if !snapshot.holds(key, target) {
-            break;
-        }
-        found = Some(commit);
     }
     let Some(found) = found else {
         return Ok(ChangeBlame::By(chain.first().cloned().unwrap_or_default()));
@@ -511,11 +521,21 @@ fn introducer(
     };
     Ok(match snapshots.at(parent)? {
         CommitConfig::OverLimit => ChangeBlame::TooLarge,
-        before @ CommitConfig::Declared(_) if before.holds(key, target) => {
-            ChangeBlame::AlreadyApplied
-        }
-        CommitConfig::Declared(_) | CommitConfig::Unreadable => ChangeBlame::By(found.to_owned()),
+        CommitConfig::Unreadable => ChangeBlame::Unattributable,
+        before if before.holds(key, target) => ChangeBlame::AlreadyApplied,
+        CommitConfig::Declared(_) => ChangeBlame::By(found.to_owned()),
     })
+}
+
+const PAST_UNREADABLE: &str = "a commit since the last applied commit has config that does not read, so a change it touches cannot be attributed past it";
+
+#[derive(Debug)]
+enum RangeBlame {
+    Unattributable(String),
+    Walked {
+        base: String,
+        blame: BTreeMap<ObjectKey, ChangeBlame>,
+    },
 }
 
 fn unattribute(plan: &mut SourcePlan, why: String) {
@@ -526,13 +546,15 @@ fn unattribute(plan: &mut SourcePlan, why: String) {
     plan.unattributable = Some(why);
 }
 
-fn attribute(git: &Git<'_>, base: Option<&str>, plan: &mut SourcePlan) -> Result<()> {
+fn attribution(git: &Git<'_>, base: Option<&str>, plan: &SourcePlan) -> Result<RangeBlame> {
+    let Some(base) = base else {
+        return Ok(RangeBlame::Unattributable(
+            "this system has applied no commit from this repository yet".to_owned(),
+        ));
+    };
     let chain = match git.range(base, &plan.commit)? {
         crate::git::Range::Attributable(chain) => chain,
-        crate::git::Range::Unattributable(why) => {
-            unattribute(plan, why);
-            return Ok(());
-        }
+        crate::git::Range::Unattributable(why) => return Ok(RangeBlame::Unattributable(why)),
     };
     let head: BodyHashes = plan
         .desired
@@ -542,43 +564,61 @@ fn attribute(git: &Git<'_>, base: Option<&str>, plan: &mut SourcePlan) -> Result
     let mut snapshots = Snapshots {
         git,
         wanted: plan.changes.iter().map(|c| c.key.clone()).collect(),
+        by_commit: BTreeMap::new(),
         by_tree: BTreeMap::new(),
         bytes: 0,
     };
-    let base = base.filter(|b| *b != plan.commit);
-    for i in 0..plan.changes.len() {
-        let Some(change) = plan.changes.get(i) else {
-            continue;
-        };
+    let walk_base = (base != plan.commit).then_some(base);
+    let mut blame = BTreeMap::new();
+    for change in &plan.changes {
         let target = head.get(&change.key);
-        let found = introducer(&mut snapshots, &chain, base, &change.key, target)?;
-        let (by, attributed) = match found {
-            ChangeBlame::By(commit) => (commit, true),
-            ChangeBlame::AlreadyApplied => (base.unwrap_or(&plan.commit).to_owned(), true),
-            ChangeBlame::TooLarge => {
-                unattribute(
-                    plan,
-                    format!(
-                        "the commits since the last applied commit hold more than {} bytes of config",
-                        crate::git::MAX_RANGE_BYTES
-                    ),
-                );
-                return Ok(());
-            }
-        };
-        if let Some(change) = plan.changes.get_mut(i) {
-            change.introduced_by = by;
-            change.attributed = attributed;
+        let found = introducer(&mut snapshots, &chain, walk_base, &change.key, target)?;
+        if found == ChangeBlame::TooLarge {
+            return Ok(RangeBlame::Unattributable(format!(
+                "the commits since the last applied commit hold more than {} bytes of config",
+                crate::git::MAX_RANGE_BYTES
+            )));
         }
+        blame.insert(change.key.clone(), found);
     }
-    Ok(())
+    Ok(RangeBlame::Walked {
+        base: base.to_owned(),
+        blame,
+    })
+}
+
+fn attribute(plan: &mut SourcePlan, attribution: &RangeBlame) -> bool {
+    let (base, blame) = match attribution {
+        RangeBlame::Unattributable(why) => {
+            unattribute(plan, why.clone());
+            return true;
+        }
+        RangeBlame::Walked { base, blame } => (base, blame),
+    };
+    let mut past_unreadable = false;
+    for change in &mut plan.changes {
+        let Some(found) = blame.get(&change.key) else {
+            return false;
+        };
+        let (by, attributed) = match found {
+            ChangeBlame::By(commit) => (commit.clone(), true),
+            ChangeBlame::AlreadyApplied => (base.clone(), true),
+            ChangeBlame::Unattributable | ChangeBlame::TooLarge => (plan.commit.clone(), false),
+        };
+        past_unreadable |= !attributed;
+        change.introduced_by = by;
+        change.attributed = attributed;
+    }
+    if past_unreadable {
+        plan.unattributable = Some(PAST_UNREADABLE.to_owned());
+    }
+    true
 }
 
 #[derive(Debug, Clone)]
 pub struct RunRequest<'a> {
     pub local: &'a str,
     pub head: &'a str,
-    pub applied: Option<&'a str>,
     pub approver: Option<Approver>,
     pub reviewed: Option<&'a str>,
     pub actor: &'a str,
@@ -640,35 +680,36 @@ pub fn summary(plan: &SourcePlan) -> String {
     )
 }
 
-fn identities(
-    conn: &Connection,
-    git: &Git<'_>,
-    plan: &SourcePlan,
-    require_signed: bool,
-) -> Result<Vec<CommitIdentity>> {
-    let commits: BTreeSet<&str> = plan
-        .changes
+fn introducers(plan: &SourcePlan) -> BTreeSet<&str> {
+    plan.changes
         .iter()
         .filter(|c| c.attributed)
         .map(|c| c.introduced_by.as_str())
-        .collect();
-    commits
-        .into_iter()
-        .map(|c| authority::identify(conn, &git.commit(c)?, require_signed))
         .collect()
+}
+
+fn identities(
+    conn: &Connection,
+    commits: &BTreeMap<String, CommitMeta>,
+    plan: &SourcePlan,
+    require_signed: bool,
+) -> Result<Option<Vec<CommitIdentity>>> {
+    let mut found = Vec::new();
+    for commit in introducers(plan) {
+        let Some(meta) = commits.get(commit) else {
+            return Ok(None);
+        };
+        found.push(authority::identify(conn, meta, require_signed)?);
+    }
+    Ok(Some(found))
 }
 
 fn authorize(
     conn: &Connection,
     plan: &mut SourcePlan,
     identities: &[CommitIdentity],
-    applied: Option<&str>,
 ) -> Result<()> {
     for change in &mut plan.changes {
-        if change.attributed && applied == Some(change.introduced_by.as_str()) {
-            change.authorized = true;
-            continue;
-        }
         let carried = identities
             .iter()
             .find(|i| change.attributed && i.commit == change.introduced_by)
@@ -700,9 +741,9 @@ fn approve_held(conn: &Connection, plan: &mut SourcePlan, req: &RunRequest<'_>) 
     let (Some(approver), Some(needs)) = (req.approver.as_ref(), plan.needs) else {
         return Ok(false);
     };
-    let Some(level) = authority::authority_of_role(&approver.role).filter(|a| *a >= needs) else {
+    if authority::authority_of_role(&approver.role).is_none_or(|a| a < needs) {
         return Ok(false);
-    };
+    }
     let held = store::held(conn)?.filter(|h| h.plan.commit == plan.commit);
     let Some(held) = held else {
         return Ok(false);
@@ -717,20 +758,94 @@ fn approve_held(conn: &Connection, plan: &mut SourcePlan, req: &RunRequest<'_>) 
         "the plan for {} is no longer the one that was held; review it again",
         held.plan.commit
     );
+    let mut grants: BTreeMap<String, RequiredAuthority> = BTreeMap::new();
     for change in plan.changes.iter_mut().filter(|c| !c.authorized) {
-        plan.approvals.push((change.introduced_by.clone(), level));
+        let needs = change.needs();
+        grants
+            .entry(change.introduced_by.clone())
+            .and_modify(|level| *level = (*level).max(needs))
+            .or_insert(needs);
         change.authorized = true;
     }
-    plan.approvals.sort();
-    plan.approvals.dedup();
+    plan.approvals = grants.into_iter().collect();
     plan.needs = None;
     Ok(true)
 }
 
-pub fn run(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result<RunReport> {
+pub const PLAN_ATTEMPTS: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanMoved;
+
+impl std::fmt::Display for PlanMoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the applied commit or the live configuration moved while the commit was planned; plan again")
+    }
+}
+
+impl std::error::Error for PlanMoved {}
+
+#[must_use]
+pub fn transient(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        cause.is::<PlanMoved>()
+            || cause.is::<std::io::Error>()
+            || matches!(
+                cause.downcast_ref::<rusqlite::Error>(),
+                Some(rusqlite::Error::SqliteFailure(failure, _))
+                    if matches!(
+                        failure.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    )
+            )
+    })
+}
+
+#[derive(Debug)]
+pub struct PreparedRun {
+    applied: Option<String>,
+    tree: Tree,
+    attribution: Option<RangeBlame>,
+    commits: BTreeMap<String, CommitMeta>,
+}
+
+pub fn prepare(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result<PreparedRun> {
+    let applied = store::applied_commit(conn)?;
     let tree = git.tree(req.head, CONFIG_DIR)?;
     let registry = NounRegistry::load(conn)?;
     let mut plan = plan(conn, req.local, req.head, &tree, &registry)?;
+    if !plan.problems.is_empty() {
+        return Ok(PreparedRun {
+            applied,
+            tree,
+            attribution: None,
+            commits: BTreeMap::new(),
+        });
+    }
+    let attribution = attribution(git, applied.as_deref(), &plan)?;
+    attribute(&mut plan, &attribution);
+    let commits = introducers(&plan)
+        .into_iter()
+        .map(|c| Ok((c.to_owned(), git.commit(c)?)))
+        .collect::<Result<_>>()?;
+    Ok(PreparedRun {
+        applied,
+        tree,
+        attribution: Some(attribution),
+        commits,
+    })
+}
+
+pub fn finish(
+    conn: &Connection,
+    prepared: &PreparedRun,
+    req: &RunRequest<'_>,
+) -> Result<Option<RunReport>> {
+    if store::applied_commit(conn)? != prepared.applied {
+        return Ok(None);
+    }
+    let registry = NounRegistry::load(conn)?;
+    let mut plan = plan(conn, req.local, req.head, &prepared.tree, &registry)?;
     let audit = |step, detail: &str| {
         if req.dry_run {
             Ok(())
@@ -738,17 +853,25 @@ pub fn run(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result<Run
             store::record(conn, req.head, step, req.actor, detail)
         }
     };
-    audit(PipelineStep::Plan, &summary(&plan))?;
     if !plan.problems.is_empty() {
+        audit(PipelineStep::Plan, &summary(&plan))?;
         if !req.dry_run {
             store::set_refused(conn, req.head)?;
         }
         audit(PipelineStep::Reject, &summary(&plan))?;
-        return Ok(report(RunOutcome::Rejected, plan, Vec::new(), None));
+        return Ok(Some(report(RunOutcome::Rejected, plan, Vec::new(), None)));
     }
-    attribute(git, req.applied, &mut plan)?;
-    let identities = identities(conn, git, &plan, req.require_signed)?;
-    authorize(conn, &mut plan, &identities, req.applied)?;
+    let Some(attribution) = prepared.attribution.as_ref() else {
+        return Ok(None);
+    };
+    if !attribute(&mut plan, attribution) {
+        return Ok(None);
+    }
+    let Some(identities) = identities(conn, &prepared.commits, &plan, req.require_signed)? else {
+        return Ok(None);
+    };
+    audit(PipelineStep::Plan, &summary(&plan))?;
+    authorize(conn, &mut plan, &identities)?;
     let lifted = approve_held(conn, &mut plan, req)?;
     let approver = lifted.then(|| req.approver.clone()).flatten();
     let outcome = if plan.needs.is_some() {
@@ -764,7 +887,17 @@ pub fn run(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result<Run
     } else {
         apply_or_fail(conn, &plan, req, approver.as_ref())?
     };
-    Ok(report(outcome, plan, identities, approver))
+    Ok(Some(report(outcome, plan, identities, approver)))
+}
+
+pub fn run(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result<RunReport> {
+    for _ in 0..PLAN_ATTEMPTS {
+        let prepared = prepare(conn, git, req)?;
+        if let Some(report) = finish(conn, &prepared, req)? {
+            return Ok(report);
+        }
+    }
+    Err(PlanMoved.into())
 }
 
 const fn report(
@@ -838,6 +971,7 @@ fn apply_or_fail(
                 RunOutcome::Applied
             })
         }
+        Err(e) if transient(&e) => Err(e),
         Err(e) => {
             store::set_refused(conn, &plan.commit)?;
             store::record(
@@ -869,11 +1003,12 @@ fn unchanged_since_plan(tx: &Connection, change: &ObjectChange) -> Result<()> {
     )?
     .filter(|r| !r.is_replica)
     .map(|r| utils::hash::sha256_hex(r.json.as_bytes()));
-    anyhow::ensure!(
-        now == change.live_before,
-        "{} changed after it was planned; plan again",
-        change.key
-    );
+    if now != change.live_before {
+        return Err(anyhow::Error::new(PlanMoved).context(format!(
+            "{} changed after it was planned; plan again",
+            change.key
+        )));
+    }
     Ok(())
 }
 
@@ -919,7 +1054,13 @@ fn apply(
         .filter(|c| c.action == ChangeAction::Delete)
     {
         db::config_store::delete_unannounced(&tx, local, row_key(&c.key), &updated_by)?;
-        store::drop_object(&tx, &c.key)?;
+    }
+    let declared: BTreeSet<&ObjectKey> = plan.desired.iter().map(|o| &o.key).collect();
+    for key in sources
+        .keys()
+        .filter(|k| k.host_owner == local && !declared.contains(k))
+    {
+        store::drop_object(&tx, key)?;
     }
     store::set_applied(&tx, &plan.commit)?;
     tx.commit()?;

@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use contract::config_format::FormatProblem;
@@ -78,6 +79,7 @@ pub struct Git<'a> {
     repo: &'a ConfigRepo,
     env: Vec<(OsString, OsString)>,
     credential: Option<RepoCredential>,
+    spawned: AtomicUsize,
 }
 
 struct TreeEntry {
@@ -87,6 +89,10 @@ struct TreeEntry {
 
 fn has_control(s: &str) -> bool {
     s.chars().any(char::is_control)
+}
+
+fn shell_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 impl<'a> Git<'a> {
@@ -100,7 +106,13 @@ impl<'a> Git<'a> {
             repo,
             env,
             credential,
+            spawned: AtomicUsize::new(0),
         }
+    }
+
+    #[must_use]
+    pub fn spawned(&self) -> usize {
+        self.spawned.load(Ordering::Relaxed)
     }
 
     fn settings(&self) -> Vec<(String, String)> {
@@ -149,11 +161,17 @@ impl<'a> Git<'a> {
     fn ssh_command(&self) -> String {
         self.repo.known_hosts.as_ref().map_or_else(
             || format!("{SSH_BASE} -o UserKnownHostsFile=/dev/null"),
-            |hosts| format!("{SSH_BASE} -o UserKnownHostsFile={}", hosts.display()),
+            |hosts| {
+                format!(
+                    "{SSH_BASE} -o UserKnownHostsFile={}",
+                    shell_quoted(&hosts.display().to_string())
+                )
+            },
         )
     }
 
     fn command(&self) -> Command {
+        self.spawned.fetch_add(1, Ordering::Relaxed);
         let mut cmd = hermetic_command(&self.env);
         cmd.env("GIT_SSH_COMMAND", self.ssh_command());
         let settings = self.settings();
@@ -300,10 +318,7 @@ impl<'a> Git<'a> {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
     }
 
-    pub fn range(&self, base: Option<&str>, head: &str) -> Result<Range> {
-        let Some(base) = base else {
-            return Ok(Range::Attributable(vec![head.to_owned()]));
-        };
+    pub fn range(&self, base: &str, head: &str) -> Result<Range> {
         if base == head {
             return Ok(Range::Attributable(vec![head.to_owned()]));
         }
@@ -401,6 +416,19 @@ impl<'a> Git<'a> {
             subject: subject.replace(char::is_control, "?"),
             signature,
         })
+    }
+
+    pub fn last_change(&self, commit: &str, path: &str) -> Result<Option<String>> {
+        let sha = self.run(&[
+            "log",
+            "-1",
+            "--first-parent",
+            "--format=%H",
+            commit,
+            "--",
+            path,
+        ])?;
+        Ok((!sha.is_empty()).then_some(sha))
     }
 
     pub fn subtree(&self, commit: &str, prefix: &str) -> Result<Option<String>> {
@@ -618,6 +646,29 @@ mod tests {
         assert!(git.ssh_command().contains("StrictHostKeyChecking=yes"));
         assert!(git.ssh_command().contains("-F /dev/null"));
         assert!(git.ssh_command().contains("GlobalKnownHostsFile=/dev/null"));
+    }
+
+    #[test]
+    fn a_known_hosts_path_reaches_ssh_as_one_word_and_runs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("injected");
+        let mut r = repo("ssh://git@git.example.net/ops/fleet.git", dir.path());
+        let hostile = format!("/etc/x;touch {} #'", marker.display());
+        r.known_hosts = Some(PathBuf::from(&hostile));
+        let git = Git::new(&r, Vec::new(), None);
+        let echo = git.ssh_command().replacen("ssh ", "printf '%s\\n' ", 1);
+        let out = utils::command::new("/bin/sh")
+            .arg("-c")
+            .arg(&echo)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let words = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            words.lines().last(),
+            Some(format!("UserKnownHostsFile={hostile}").as_str())
+        );
+        assert!(!marker.exists(), "the path must never run as a command");
     }
 
     #[test]

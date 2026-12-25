@@ -202,6 +202,9 @@ pub fn approve(
     approver: &crate::authority::Approver,
     level: RequiredAuthority,
 ) -> Result<()> {
+    if approved_level(conn, commit)?.is_some_and(|existing| existing >= level) {
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO config_source_grants (commit_sha, user_id, username, authority, approved_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -408,5 +411,26 @@ mod tests {
             .unwrap();
         assert_eq!(legacy, 0);
         assert_eq!(approved_level(&conn, "c-1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_grant_is_never_downgraded() {
+        let conn = db::testing::test_conn().unwrap();
+        let approver = crate::authority::Approver {
+            user_id: "u".to_owned(),
+            username: "user-1".to_owned(),
+            role: "super-admin".to_owned(),
+        };
+        approve(&conn, "c-1", &approver, RequiredAuthority::Elevated).unwrap();
+        approve(&conn, "c-1", &approver, RequiredAuthority::Admin).unwrap();
+        assert_eq!(
+            approved_level(&conn, "c-1").unwrap(),
+            Some(RequiredAuthority::Elevated)
+        );
+        approve(&conn, "c-1", &approver, RequiredAuthority::Billable).unwrap();
+        assert_eq!(
+            approved_level(&conn, "c-1").unwrap(),
+            Some(RequiredAuthority::Billable)
+        );
     }
 }
