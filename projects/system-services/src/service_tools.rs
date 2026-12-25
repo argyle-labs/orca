@@ -1410,7 +1410,7 @@ mod tests {
     // ── async tool handlers (no backend loaded in a unit-test process) ─────────
 
     fn test_ctx() -> contract::ToolCtx {
-        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
+        contract::ToolCtx::new(Arc::new(contract::config::Config::isolated()))
     }
 
     fn rt() -> tokio::runtime::Runtime {

@@ -6,7 +6,7 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use crate::verb_meta::{mutation_schema, schema_value};
+use crate::verb_meta::mutation_schema;
 use contract::vpn::{self, PortForwardArgs, SessionArgs};
 
 pub const SESSION_TOOL: &str = "vpn.session";

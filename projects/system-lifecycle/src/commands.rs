@@ -2683,7 +2683,7 @@ mod tests {
     // ── system_serve_release fast path (on-disk self-serve, no network) ──────
 
     fn serve_ctx() -> contract::ToolCtx {
-        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
+        contract::ToolCtx::new(Arc::new(contract::config::Config::isolated()))
     }
 
     #[tokio::test]

@@ -3339,7 +3339,7 @@ mod tests {
         assert!(format!("{err}").contains("mesh CA private key"));
     }
 
-    fn founder_ca_and_cert_only_dst() -> (tempfile::TempDir, String, String) {
+    fn founder_ca_and_cert_only_dst() -> (tempfile::TempDir, String, Zeroizing<String>) {
         let src = tempfile::tempdir().unwrap();
         init_mesh_ca(src.path(), "founder").unwrap();
         let (cert_pem, key_pem) = export_mesh_ca_keypair(src.path()).unwrap();

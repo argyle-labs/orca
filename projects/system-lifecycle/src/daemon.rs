@@ -877,7 +877,7 @@ fn install_openrc(binary: &str, port: u16, user: &str, home: &str) -> Result<()>
     use std::os::unix::fs::PermissionsExt;
 
     let path = format!("/etc/init.d/{APP_NAME}");
-    let daemon_log = owned_daemon_log(user, &home)?;
+    let daemon_log = owned_daemon_log(user, home)?;
     // OpenRC init script. supervise-daemon handles restart-on-crash without
     // requiring start-stop-daemon/pidfile bookkeeping. `command_user` drops
     // privs to the orca user. output_log/error_log keep daemon stdout+stderr

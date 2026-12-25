@@ -513,7 +513,7 @@ mod tests {
         assert!(err.to_string().contains("schema"), "{err}");
     }
 
-    fn hello_with_tool(tool: Value) -> serde_json::Error {
+    fn hello_with_tool(tool: &Value) -> serde_json::Error {
         let mut hello = serde_json::to_value(Frame::Hello {
             protocol: PROTOCOL_VERSION.into(),
             plugin: "p".into(),
@@ -533,7 +533,7 @@ mod tests {
     fn hello_with_an_unknown_tool_role_is_refused() {
         let mut tool = serde_json::to_value(tool_def()).unwrap();
         tool["role"] = json!("user");
-        let err = hello_with_tool(tool);
+        let err = hello_with_tool(&tool);
         assert!(err.to_string().contains("unknown variant `user`"), "{err}");
     }
 
@@ -542,7 +542,7 @@ mod tests {
         for field in ["flags", "risk"] {
             let mut tool = serde_json::to_value(tool_def()).unwrap();
             tool.as_object_mut().unwrap().remove(field);
-            let err = hello_with_tool(tool);
+            let err = hello_with_tool(&tool);
             assert!(err.to_string().contains(field), "{field}: {err}");
         }
     }

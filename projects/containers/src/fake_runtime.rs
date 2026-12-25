@@ -32,11 +32,14 @@ impl ScriptedRecoverer {
 impl WedgeRecoverer for ScriptedRecoverer {
     async fn attempt_unwedge(&self, _c: &Container) -> Result<(), AdapterError> {
         *self.calls.lock().expect("mutex poisoned") += 1;
-        match &self.refusal {
-            Some(message) => Err(AdapterError::Refused(message.clone())),
-            None => Ok(()),
-        }
+        self.refusal.as_ref().map_or(Ok(()), |message| {
+            Err(AdapterError::Refused(message.clone()))
+        })
     }
+}
+
+fn as_recoverer(recoverer: &ScriptedRecoverer) -> &dyn WedgeRecoverer {
+    recoverer
 }
 
 pub(crate) struct FakeRuntime {
@@ -182,8 +185,6 @@ impl RuntimeAdapter for FakeRuntime {
         }
     }
     fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
-        self.recoverer
-            .as_ref()
-            .map(|recoverer| recoverer as &dyn WedgeRecoverer)
+        self.recoverer.as_ref().map(as_recoverer)
     }
 }

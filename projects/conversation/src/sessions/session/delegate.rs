@@ -231,7 +231,6 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::sessions::session::{seed_agent_file, session_output, test_session};
     use contract::config::Config;
     use std::sync::Mutex;

@@ -495,7 +495,7 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
 }
 
 #[cfg(target_os = "linux")]
-fn drm_card_devices(vendor: &str) -> Vec<(String, std::path::PathBuf)> {
+fn drm_card_devices(vendor: &str) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
         return Vec::new();
     };
@@ -518,7 +518,7 @@ fn drm_card_devices(vendor: &str) -> Vec<(String, std::path::PathBuf)> {
 }
 
 #[cfg(target_os = "linux")]
-fn drm_card_display_name(dev: &std::path::Path, vendor_label: &str, card: &str) -> String {
+fn drm_card_display_name(dev: &Path, vendor_label: &str, card: &str) -> String {
     let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
     if card_name.trim().is_empty() {
         format!("{vendor_label} GPU ({card})")
@@ -535,7 +535,7 @@ const fn collect_amd_gpus() -> Vec<GpuInfo> {
 
 #[cfg(target_os = "linux")]
 fn collect_amd_gpus() -> Vec<GpuInfo> {
-    let read_mib = |dev: &std::path::Path, file: &str| -> Option<u64> {
+    let read_mib = |dev: &Path, file: &str| -> Option<u64> {
         std::fs::read_to_string(dev.join(file))
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
