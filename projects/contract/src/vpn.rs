@@ -9,9 +9,9 @@
 //! named provider. A subprocess plugin registers through [`register_from_def`]
 //! for `domain = "vpn"`.
 
-use crate::op_wire::{decode_args, encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
+use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 use schemars::JsonSchema;

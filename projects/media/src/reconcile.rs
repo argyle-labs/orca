@@ -283,6 +283,7 @@ pub(crate) async fn request_gaps(
             identity: gap.clone(),
             quality: quality.clone(),
             search_now: true,
+            dry_run: false,
         };
         let (status, error) = match requester.add(&req).await {
             Ok(status) => (Some(status), None),

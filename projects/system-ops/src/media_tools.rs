@@ -6,7 +6,7 @@ use plugin_toolkit::media::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-fn parse_media_type(s: &str) -> anyhow::Result<MediaType> {
+pub(crate) fn parse_media_type(s: &str) -> anyhow::Result<MediaType> {
     match s {
         "movies" => Ok(MediaType::Movies),
         "tv" => Ok(MediaType::Tv),
@@ -19,6 +19,16 @@ fn parse_media_type(s: &str) -> anyhow::Result<MediaType> {
             "unknown media type `{other}` (expected one of: movies, tv, music, podcasts, audiobooks, ebooks, comics)"
         )),
     }
+}
+
+pub(crate) fn parse_external_id(raw: &str) -> anyhow::Result<media::ExternalId> {
+    let (source, id) = raw.split_once(':').ok_or_else(|| {
+        anyhow::anyhow!("`--id` must be `<source>:<id>` (e.g. `tvdb:121361`), got `{raw}`")
+    })?;
+    Ok(media::identity::canonicalize(&media::ExternalId {
+        source: source.to_owned(),
+        id: id.to_owned(),
+    }))
 }
 
 // ── list ─────────────────────────────────────────────────────────────────────
@@ -501,15 +511,7 @@ async fn media_unit_rescan(
     let external_ids = args
         .id
         .iter()
-        .map(|raw| {
-            let (source, id) = raw.split_once(':').ok_or_else(|| {
-                anyhow::anyhow!("`--id` must be `<source>:<id>` (e.g. `tvdb:121361`), got `{raw}`")
-            })?;
-            Ok(media::identity::canonicalize(&media::ExternalId {
-                source: source.to_owned(),
-                id: id.to_owned(),
-            }))
-        })
+        .map(|raw| parse_external_id(raw))
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     let change = match args.change.as_deref() {

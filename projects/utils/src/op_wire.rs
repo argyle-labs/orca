@@ -1,6 +1,6 @@
+use crate::json::JsonRpcValue;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use utils::json::JsonRpcValue;
 
 pub type OpReply = Result<JsonRpcValue, JsonRpcValue>;
 

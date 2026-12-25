@@ -8,6 +8,7 @@ pub mod dns_diagnostics;
 pub mod history_tools;
 pub mod logs_tools;
 pub mod logs_tui;
+pub mod media_seam_tools;
 pub mod media_tools;
 pub mod notify_bridge;
 pub mod notify_ingest;
