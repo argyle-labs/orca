@@ -1,3 +1,4 @@
+pub mod credential;
 pub mod lock;
 pub mod rotate;
 pub mod store;
@@ -139,6 +140,12 @@ pub struct AccountCreateArgs {
     #[arg(long = "tag", action = clap::ArgAction::Append)]
     #[serde(default)]
     pub tags: Vec<String>,
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The orca user this credential belongs to. Only that user may reveal or rotate it through `account.credential.*`."
+    )]
+    pub owner_user_id: Option<Id>,
 }
 
 #[derive::snake_aliases]
@@ -155,6 +162,10 @@ pub struct AccountUpdateArgs {
     #[arg(long = "tag", action = clap::ArgAction::Append)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Hand the credential to this orca user.")]
+    pub owner_user_id: Option<Id>,
 }
 
 #[derive::snake_aliases]
@@ -271,6 +282,7 @@ async fn create(args: AccountCreateArgs) -> Result<Account> {
         tags: args.tags,
         created_at: now,
         updated_at: now,
+        owner_user_id: args.owner_user_id.map(String::from),
     };
     db::pool::Db::process().tx(|c| {
         secrets::ensure_write_allowed(c, &account.secret_ref)?;
@@ -368,6 +380,9 @@ async fn update(args: AccountUpdateArgs) -> Result<Account> {
     }
     if let Some(tags) = args.tags {
         account.tags = tags;
+    }
+    if let Some(owner) = args.owner_user_id {
+        account.owner_user_id = Some(owner.into());
     }
     account.updated_at = now();
     db::pool::Db::process()

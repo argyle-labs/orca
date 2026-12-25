@@ -276,6 +276,7 @@ fn account(unit: &Id, name: &str, provider: &str, secret: &str) -> Account {
         tags: Vec::new(),
         created_at: 0,
         updated_at: 0,
+        owner_user_id: None,
     }
 }
 

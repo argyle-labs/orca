@@ -260,6 +260,7 @@ system-lifecycle = { path = "projects/system-lifecycle", version = "=0.2.1-rc.21
 backup = { path = "projects/backup", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-backup" }
 system-services = { path = "projects/system-services", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-services" }
 system-ops = { path = "projects/system-ops", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-ops" }
+views = { path = "projects/views", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-views" }
 system-storage = { path = "projects/system-storage", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-storage" }
 system-plugins = { path = "projects/system-plugins", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-plugins" }
 mesh = { path = "projects/mesh", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-mesh" }
@@ -314,6 +315,7 @@ members = [
     "projects/system-plugins",
     "projects/system-storage",
     "projects/system-ops",
+    "projects/views",
     "projects/system-services",
     "projects/backup",
     "projects/system-lifecycle",

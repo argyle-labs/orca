@@ -127,9 +127,17 @@ const ALLOWED_DATA_MUTATIONS: &[&str] = &[
 
 /// A verb that applies changes must be restricted in WHO may call it — its
 /// default execute and its dry run alike.
+const OWNER_GATED: &[(&str, &str)] = &[(
+    "account.credential.rotate",
+    "core lets only the account's owner rotate it, whatever their role",
+)];
+
 #[test]
 fn every_gated_verb_is_at_least_admin() {
     for name in dispatch::execute_gated_names() {
+        if OWNER_GATED.iter().any(|(owned, _)| *owned == name) {
+            continue;
+        }
         let role = dispatch::required_role(name).unwrap_or("any");
         assert!(
             dispatch::tool_roles::role_rank(role) >= dispatch::tool_roles::role_rank("admin"),
