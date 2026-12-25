@@ -46,6 +46,9 @@ config.source.object.list
 config.source.pull
 config.source.repo.detail
 config.source.repo.upsert
+config.source.signer.delete
+config.source.signer.list
+config.source.signer.upsert
 config.source.status
 config.source.sync
 config.upsert

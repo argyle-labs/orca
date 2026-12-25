@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -10,16 +10,26 @@ use utils::secret::SecretRef;
 pub const SETTING: &str = "config_source.repo";
 pub const DEFAULT_BRANCH: &str = "main";
 pub const DEFAULT_POLL_SECS: u64 = 300;
+pub const DEFAULT_CREDENTIAL_USERNAME: &str = "git";
 const POLL_RANGE: std::ops::RangeInclusive<u64> = 30..=86_400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scheme {
+    Https,
+    Ssh,
+    File,
+}
 
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
-    description = "The git repository that declares this fleet's configuration. orca watches it, validates and plans every new commit, and applies it or holds it for an elevated approver."
+    description = "The git repository that declares this fleet's configuration. orca watches it, validates and plans every new commit, and applies it or holds it for an approver."
 )]
 pub struct ConfigRepo {
-    #[schemars(description = "Clone URL: `https://`, `ssh://`, `git@host:path` or `file://`.")]
+    #[schemars(
+        description = "Clone URL: `https://`, `ssh://`, `git@host:path` or `file://`. It never carries a password or token."
+    )]
     pub url: String,
     #[schemars(description = "The branch orca applies.")]
     pub branch: String,
@@ -29,18 +39,29 @@ pub struct ConfigRepo {
     pub checkout: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
+        description = "Secret holding an `https://` access token. git receives it through a credential helper, never in a URL or argument."
+    )]
+    pub credential: Option<SecretRef>,
+    #[schemars(description = "Username sent with `credential`.")]
+    pub credential_username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
         description = "Secret holding the push webhook's HMAC key. Without it the webhook refuses every delivery and orca relies on polling."
     )]
     pub webhook_secret: Option<SecretRef>,
     #[schemars(description = "Seconds between polls, 30 to 86400.")]
     pub poll_interval_secs: u64,
+    #[schemars(
+        description = "Absolute path, outside the checkout, of the git `allowedSignersFile` that verifies SSH-signed commits. Each verified principal maps to an orca user through `config.source.signer`."
+    )]
+    pub allowed_signers: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Absolute path of the git `allowedSignersFile` that verifies SSH-signed commits. Each principal is the email of an orca user."
+        description = "Absolute path, outside the checkout, of the git `gpg.ssh.revocationFile` listing retired signing keys."
     )]
-    pub allowed_signers: Option<PathBuf>,
+    pub revocation_file: Option<PathBuf>,
     #[schemars(
-        description = "Elevated and billable changes need a commit whose signature verifies to an orca user with that authority. When false, an unsigned commit's author email is trusted instead."
+        description = "When true, every change needs a commit signed by a bound signer. When false, an unsigned commit authorizes `admin` changes only; elevated and billable changes always need a signed commit or an approver."
     )]
     pub require_signed: bool,
 }
@@ -50,6 +71,17 @@ impl ConfigRepo {
     pub const fn poll_interval(&self) -> Duration {
         Duration::from_secs(self.poll_interval_secs)
     }
+
+    #[must_use]
+    pub fn scheme(&self) -> Scheme {
+        if self.url.starts_with("https://") {
+            Scheme::Https
+        } else if self.url.starts_with("file://") {
+            Scheme::File
+        } else {
+            Scheme::Ssh
+        }
+    }
 }
 
 #[derive::orca_struct(args)]
@@ -57,7 +89,9 @@ impl ConfigRepo {
 #[serde(rename_all = "camelCase")]
 pub struct ConfigRepoUpsertArgs {
     #[arg(long)]
-    #[orca(description = "Clone URL: `https://`, `ssh://`, `git@host:path` or `file://`.")]
+    #[orca(
+        description = "Clone URL: `https://`, `ssh://`, `git@host:path` or `file://`, without a password or token."
+    )]
     pub url: String,
     #[arg(long)]
     #[orca(description = "The branch orca applies. Default `main`.")]
@@ -66,33 +100,65 @@ pub struct ConfigRepoUpsertArgs {
     #[orca(description = "Absolute path of orca's working checkout.")]
     pub checkout: String,
     #[arg(long)]
+    #[orca(description = "Name of the secret holding an `https://` access token.")]
+    pub credential: Option<String>,
+    #[arg(long)]
+    #[orca(description = "Username sent with the access token. Default `git`.")]
+    pub credential_username: Option<String>,
+    #[arg(long)]
     #[orca(description = "Name of the secret holding the push webhook's HMAC key.")]
     pub webhook_secret: Option<String>,
     #[arg(long)]
     #[orca(description = "Seconds between polls, 30 to 86400. Default 300.")]
     pub poll_interval_secs: Option<u64>,
     #[arg(long)]
-    #[orca(description = "Absolute path of the git `allowedSignersFile` for SSH-signed commits.")]
-    pub allowed_signers: Option<String>,
+    #[orca(
+        description = "Absolute path, outside the checkout, of the git `allowedSignersFile` for SSH-signed commits."
+    )]
+    pub allowed_signers: String,
     #[arg(long)]
     #[orca(
-        description = "Trust an unsigned commit's author email for elevated changes. Default false."
+        description = "Absolute path, outside the checkout, of the git `gpg.ssh.revocationFile`."
+    )]
+    pub revocation_file: Option<String>,
+    #[arg(long)]
+    #[orca(
+        description = "Let an unsigned commit authorize `admin` changes. Elevated and billable changes always need a signed commit or an approver. Default false."
     )]
     pub allow_unsigned: Option<bool>,
 }
 
-fn url_problem(url: &str) -> Option<String> {
-    let scp_like = url
-        .split_once(':')
-        .is_some_and(|(host, path)| host.contains('@') && !host.contains('/') && !path.is_empty());
-    let schemed = ["https://", "ssh://", "file://"].iter().any(|scheme| {
-        url.strip_prefix(scheme)
-            .is_some_and(|rest| !rest.is_empty())
-    });
+fn url_problems(url: &str) -> Vec<String> {
     let clean = !url.chars().any(|c| c.is_whitespace() || c.is_control());
-    (!(clean && (scp_like || schemed))).then(|| {
-        format!("url `{url}` is not an https://, ssh://, git@host:path or file:// clone URL")
-    })
+    let scp_like = !url.contains("://")
+        && url.split_once(':').is_some_and(|(host, path)| {
+            host.contains('@') && !host.contains('/') && !path.is_empty()
+        });
+    let schemed = ["https://", "ssh://", "file://"]
+        .iter()
+        .find_map(|scheme| url.strip_prefix(scheme).map(|rest| (*scheme, rest)))
+        .filter(|(_, rest)| !rest.is_empty());
+    let mut problems = Vec::new();
+    if !(clean && (scp_like || schemed.is_some())) {
+        problems
+            .push("url is not an https://, ssh://, git@host:path or file:// clone URL".to_owned());
+    }
+    let userinfo = schemed.and_then(|(scheme, rest)| {
+        let authority = rest.split('/').next().unwrap_or_default();
+        authority
+            .rsplit_once('@')
+            .map(|(info, _)| (scheme, info.to_owned()))
+    });
+    match userinfo {
+        Some(("https://", _)) => problems.push(
+            "url must not carry credentials; name a secret in `credential` instead".to_owned(),
+        ),
+        Some((_, info)) if info.contains(':') => {
+            problems.push("url must not carry a password".to_owned());
+        }
+        _ => {}
+    }
+    problems
 }
 
 fn branch_problem(branch: &str) -> Option<String> {
@@ -109,7 +175,7 @@ fn branch_problem(branch: &str) -> Option<String> {
 
 fn absolute(field: &str, path: &str, problems: &mut Vec<String>) -> PathBuf {
     let p = PathBuf::from(path);
-    if !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir) {
+    if !p.is_absolute() || p.components().any(|c| c == Component::ParentDir) {
         problems.push(format!(
             "{field} `{path}` must be an absolute path without `..`"
         ));
@@ -117,23 +183,42 @@ fn absolute(field: &str, path: &str, problems: &mut Vec<String>) -> PathBuf {
     p
 }
 
+fn outside(field: &str, path: &Path, checkout: &Path, problems: &mut Vec<String>) {
+    if path.starts_with(checkout) {
+        problems.push(format!(
+            "{field} must live outside the checkout, where a commit cannot change it"
+        ));
+    }
+}
+
+fn secret(field: &str, name: Option<String>, problems: &mut Vec<String>) -> Option<SecretRef> {
+    name.and_then(|n| {
+        SecretRef::parse(n)
+            .map_err(|e| problems.push(format!("{field}: {e}")))
+            .ok()
+    })
+}
+
 impl TryFrom<ConfigRepoUpsertArgs> for ConfigRepo {
     type Error = Vec<String>;
 
     fn try_from(args: ConfigRepoUpsertArgs) -> std::result::Result<Self, Vec<String>> {
-        let mut problems = Vec::new();
+        let mut problems = url_problems(&args.url);
         let branch = args.branch.unwrap_or_else(|| DEFAULT_BRANCH.to_owned());
-        problems.extend(url_problem(&args.url));
         problems.extend(branch_problem(&branch));
         let checkout = absolute("checkout", &args.checkout, &mut problems);
-        let allowed_signers = args
-            .allowed_signers
-            .map(|p| absolute("allowedSigners", &p, &mut problems));
-        let webhook_secret = args.webhook_secret.and_then(|name| {
-            SecretRef::parse(name)
-                .map_err(|e| problems.push(format!("webhookSecret: {e}")))
-                .ok()
+        let allowed_signers = absolute("allowedSigners", &args.allowed_signers, &mut problems);
+        outside("allowedSigners", &allowed_signers, &checkout, &mut problems);
+        let revocation_file = args.revocation_file.map(|p| {
+            let p = absolute("revocationFile", &p, &mut problems);
+            outside("revocationFile", &p, &checkout, &mut problems);
+            p
         });
+        let credential = secret("credential", args.credential, &mut problems);
+        if credential.is_some() && !args.url.starts_with("https://") {
+            problems.push("credential is only sent to an https:// url".to_owned());
+        }
+        let webhook_secret = secret("webhookSecret", args.webhook_secret, &mut problems);
         let poll_interval_secs = args.poll_interval_secs.unwrap_or(DEFAULT_POLL_SECS);
         if !POLL_RANGE.contains(&poll_interval_secs) {
             problems.push(format!(
@@ -149,9 +234,14 @@ impl TryFrom<ConfigRepoUpsertArgs> for ConfigRepo {
             url: args.url,
             branch,
             checkout,
+            credential,
+            credential_username: args
+                .credential_username
+                .unwrap_or_else(|| DEFAULT_CREDENTIAL_USERNAME.to_owned()),
             webhook_secret,
             poll_interval_secs,
             allowed_signers,
+            revocation_file,
             require_signed: !args.allow_unsigned.unwrap_or(false),
         })
     }
@@ -172,7 +262,7 @@ pub fn save(conn: &Connection, repo: &ConfigRepo) -> Result<()> {
 
 #[must_use]
 pub fn checkout_present(repo: &ConfigRepo) -> bool {
-    Path::new(&repo.checkout).join(".git").exists()
+    repo.checkout.join(".git").exists()
 }
 
 #[cfg(test)]
@@ -184,9 +274,12 @@ mod tests {
             url: url.to_owned(),
             branch: None,
             checkout: checkout.to_owned(),
+            credential: None,
+            credential_username: None,
             webhook_secret: None,
             poll_interval_secs: None,
-            allowed_signers: None,
+            allowed_signers: "/etc/orca/allowed_signers".to_owned(),
+            revocation_file: None,
             allow_unsigned: None,
         }
     }
@@ -197,6 +290,7 @@ mod tests {
             ConfigRepo::try_from(args("git@git.example.net:ops/fleet.git", "/srv/fleet")).unwrap();
         assert_eq!(repo.branch, DEFAULT_BRANCH);
         assert_eq!(repo.poll_interval_secs, DEFAULT_POLL_SECS);
+        assert_eq!(repo.scheme(), Scheme::Ssh);
         assert!(repo.require_signed);
     }
 
@@ -206,23 +300,50 @@ mod tests {
         a.branch = Some("bad..branch".to_owned());
         a.poll_interval_secs = Some(5);
         a.webhook_secret = Some("not a ref".to_owned());
-        a.allowed_signers = Some("signers".to_owned());
+        a.allowed_signers = "signers".to_owned();
         let problems = ConfigRepo::try_from(a).unwrap_err();
         assert_eq!(problems.len(), 6, "{problems:?}");
     }
 
     #[test]
-    fn clone_urls_of_every_supported_form_pass() {
+    fn clone_urls_never_carry_credentials() {
         for url in [
             "https://git.example.net/ops/fleet.git",
             "ssh://git@git.example.net/ops/fleet.git",
             "git@git.example.net:ops/fleet.git",
             "file:///tmp/fleet.git",
         ] {
-            assert_eq!(url_problem(url), None, "{url}");
+            assert!(url_problems(url).is_empty(), "{url}");
         }
-        assert!(url_problem("https://").is_some());
-        assert!(url_problem("/tmp/fleet").is_some());
+        assert!(!url_problems("https://").is_empty());
+        assert!(!url_problems("/tmp/fleet").is_empty());
+        for leaky in [
+            "https://user-1:doc-token@git.example.net/ops/fleet.git",
+            "https://doc-token@git.example.net/ops/fleet.git",
+            "ssh://git:doc-pass@git.example.net/ops/fleet.git",
+        ] {
+            let problems = url_problems(leaky);
+            assert_eq!(problems.len(), 1, "{leaky}: {problems:?}");
+            assert!(
+                !problems[0].contains("doc-"),
+                "a problem must not echo the secret"
+            );
+        }
+        let mut a = args("ssh://git@git.example.net/ops/fleet.git", "/srv/fleet");
+        a.credential = Some("config-repo.token".to_owned());
+        assert!(
+            ConfigRepo::try_from(a).is_err(),
+            "a token only goes to https"
+        );
+    }
+
+    #[test]
+    fn the_trust_anchor_lives_outside_the_checkout() {
+        let mut a = args("file:///tmp/fleet.git", "/srv/fleet");
+        a.allowed_signers = "/srv/fleet/allowed_signers".to_owned();
+        a.revocation_file = Some("/srv/fleet/revoked".to_owned());
+        let problems = ConfigRepo::try_from(a).unwrap_err();
+        assert_eq!(problems.len(), 2, "{problems:?}");
     }
 
     #[test]

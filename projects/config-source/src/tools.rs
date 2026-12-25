@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::authority::Approver;
 use crate::fleet_docs::{self, FleetDocumentCheck};
+use crate::git::Git;
 use crate::pipeline::{HeldPlan, RunReport};
 use crate::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
+use crate::signers::{self, SignerBinding};
 use crate::store::{self, ObjectSource, SourceEvent};
 use crate::sync::{self, Sync, SyncReport};
 
@@ -99,6 +101,42 @@ pub struct ObjectListOutput {
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct SignerListOutput {
+    pub signers: Vec<SignerBinding>,
+}
+
+#[derive(Debug, Clone, clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignerUpsertArgs {
+    #[arg(
+        long,
+        help = "The principal git reports for a verified signature, as listed in the allowed-signers file."
+    )]
+    #[schemars(
+        description = "The principal git reports for a verified signature, as listed in the allowed-signers file."
+    )]
+    pub principal: String,
+    #[arg(long, help = "Id of the orca user, a UUIDv7.")]
+    #[schemars(description = "Id of the orca user, a UUIDv7.")]
+    pub user_id: utils::id::Id,
+}
+
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone)]
+pub struct SignerDeleteArgs {
+    #[arg(long)]
+    #[orca(description = "The principal to unbind.")]
+    pub principal: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub struct SignerDeleteOutput {
+    pub removed: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct RepoDetailOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<ConfigRepo>,
@@ -128,11 +166,12 @@ fn liveness_verdict(schemas: usize, unit_ops: usize) -> (bool, String) {
     id = "1ca5a4e3-eaee-7542-8bde-8e68558d7c89",
     domain = "config.source",
     verb = "status",
+    role = "admin",
     description = "Report the config repo: its setting, the checkout's head, the last applied commit, any commit held for an approver, and daemon liveness. Read-only."
 )]
 fn config_source_status(
     _args: SourceArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StatusOutput> {
     let conn = db::open_default()?;
     let repo = repo::load(&conn)?;
@@ -140,10 +179,11 @@ fn config_source_status(
     let unit_ops = dispatch::unit_surface::unit_ops().len();
     let (daemon_live, liveness) = liveness_verdict(schemas, unit_ops);
     let checkout_present = repo.as_ref().is_some_and(repo::checkout_present);
-    let head = repo
-        .as_ref()
-        .filter(|_| checkout_present)
-        .and_then(|r| crate::git::head(r).ok());
+    let head = repo.as_ref().filter(|_| checkout_present).and_then(|r| {
+        Git::new(r, sync::child_env(&ctx.config.env), None)
+            .head()
+            .ok()
+    });
     Ok(StatusOutput {
         daemon_live,
         liveness,
@@ -162,25 +202,33 @@ fn config_source_status(
     id = "e7551c05-a8cb-76c7-baef-b1f687372df4",
     domain = "config.source",
     verb = "diff",
-    description = "Plan the checkout's head without applying it: every object it creates, updates or deletes on this system, the authority each needs, whether the commit carries that authority, and every problem in the commit at once. Also validates every fleet-wide document under `config/_fleet/`. Read-only."
+    role = "admin",
+    description = "Plan the checkout's head without applying it: every object it creates, updates, adopts or deletes on this system, the authority each needs, the commit that introduced it and whether that commit carries the authority, and every problem in the commit at once. Also validates every fleet-wide document under `config/_fleet/`. Read-only."
 )]
 fn config_source_diff(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Result<DiffOutput> {
-    let conn = db::open_default()?;
-    let repo = sync::configured(&conn)?;
-    let head = crate::git::head(&repo)?;
-    let report = sync::run_head(
-        &conn,
-        &repo,
-        &head,
-        Sync {
-            actor: &actor(ctx),
-            approver: None,
-            dry_run: true,
-        },
-    )?;
-    Ok(DiffOutput {
-        report,
-        fleet_documents: fleet_docs::check_checkout(&repo.checkout)?,
+    let repo = db::pool::Db::process().read(sync::configured)?;
+    let git = Git::new(&repo, sync::child_env(&ctx.config.env), None);
+    sync::serialized(|| {
+        let head = git.head()?;
+        let tree = git.tree(&head, crate::pipeline::CONFIG_DIR)?;
+        let report = db::pool::Db::process().read(|conn| {
+            sync::run_head(
+                conn,
+                &git,
+                &repo,
+                &head,
+                Sync {
+                    actor: &actor(ctx),
+                    approver: None,
+                    reviewed: None,
+                    dry_run: true,
+                },
+            )
+        })?;
+        Ok(DiffOutput {
+            report,
+            fleet_documents: fleet_docs::check_tree(&tree),
+        })
     })
 }
 
@@ -193,10 +241,11 @@ fn config_source_diff(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
 )]
 fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Result<PullOutput> {
     let repo = db::pool::Db::process().read(sync::configured)?;
+    let git = sync::open_git(&repo, &ctx.config.env)?;
     let previous = repo::checkout_present(&repo)
-        .then(|| crate::git::head(&repo).ok())
+        .then(|| git.head().ok())
         .flatten();
-    let head = sync::serialized(|| sync::pull(&repo, &actor(ctx)))?;
+    let head = sync::serialized(|| sync::pull(&git, &repo, &actor(ctx)))?;
     Ok(PullOutput { previous, head })
 }
 
@@ -208,10 +257,11 @@ fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
     local_only = true,
     execute_gated = false,
     dry_run_aware = true,
-    description = "Validate, plan and apply the checkout's head on this system. Every problem is reported at once and nothing applies while any remain. A change that needs more authority than both the commit and the caller carry is held for an approver; an approver with that authority applies it by calling this again. Pass `commit` to apply exactly the commit that was reviewed. `dryRun` plans without applying."
+    description = "Validate, plan and apply the checkout's head on this system. Every problem is reported at once and nothing applies while any remain. A change whose introducing commit lacks the authority it needs is held. An approver with that authority lifts the hold by calling this with `commit` set to the held commit; the approval covers exactly the commits that introduced the held changes. `dryRun` plans without applying."
 )]
 fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Result<RunReport> {
     let repo = db::pool::Db::process().read(sync::configured)?;
+    let git = Git::new(&repo, sync::child_env(&ctx.config.env), None);
     let approver = ctx.caller().map(|c| Approver {
         user_id: c.user_id,
         username: c.username,
@@ -219,7 +269,7 @@ fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
     });
     let ApplyArgs { commit } = args;
     sync::serialized(|| {
-        let head = crate::git::head(&repo)?;
+        let head = git.head()?;
         if let Some(reviewed) = commit.as_deref()
             && reviewed != head
         {
@@ -230,11 +280,13 @@ fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
         db::pool::Db::process().write(|conn| {
             sync::run_head(
                 conn,
+                &git,
                 &repo,
                 &head,
                 Sync {
                     actor: &actor(ctx),
                     approver,
+                    reviewed: commit.as_deref(),
                     dry_run: ctx.dry_run(),
                 },
             )
@@ -247,10 +299,58 @@ fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
     domain = "config.source",
     verb = "sync",
     role = "admin",
-    description = "Do what the watcher does now: pull, then validate, plan and apply or hold the new head with only the commit's own authority. A head that is already applied or already held is left alone."
+    description = "Do what the watcher does now: pull, then validate, plan and apply or hold the new head with only the authority of the commits that introduced each change. A head that is already applied, held or rejected is left alone."
 )]
-fn config_source_sync(_args: SourceArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SyncReport> {
-    sync::sync(sync::WATCHER)
+fn config_source_sync(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Result<SyncReport> {
+    sync::sync(&actor(ctx), &ctx.config.env)
+}
+
+#[orca_tool(
+    id = "01a2ae24-e7ab-7ba8-892d-7d6780c1b126",
+    domain = "config.source.signer",
+    verb = "list",
+    role = "admin",
+    description = "Every signing principal bound to an orca user. A verified commit carries the bound user's authority; an unbound signer carries none."
+)]
+fn config_source_signer_list(
+    _args: SourceArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<SignerListOutput> {
+    let signers = db::pool::Db::process().read(signers::list)?;
+    Ok(SignerListOutput { signers })
+}
+
+#[orca_tool(
+    id = "01a2ae24-e7ac-7f32-b22f-f7d3fd91aad0",
+    domain = "config.source.signer",
+    verb = "upsert",
+    role = "super-admin",
+    local_only = true,
+    description = "Bind a signing principal from the allowed-signers file to an orca user, so commits it signs carry that user's authority. Kept on this system only; it never replicates."
+)]
+fn config_source_signer_upsert(
+    args: SignerUpsertArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<SignerBinding> {
+    let SignerUpsertArgs { principal, user_id } = args;
+    db::pool::Db::process().write(|conn| signers::bind(conn, &principal, &user_id, &actor(ctx)))
+}
+
+#[orca_tool(
+    id = "01a2ae24-e7ac-71dc-9b86-deeba2571f82",
+    domain = "config.source.signer",
+    verb = "delete",
+    role = "super-admin",
+    local_only = true,
+    description = "Remove a signing principal's binding; commits it signs then carry no authority."
+)]
+fn config_source_signer_delete(
+    args: SignerDeleteArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<SignerDeleteOutput> {
+    let SignerDeleteArgs { principal } = args;
+    let removed = db::pool::Db::process().write(|conn| signers::unbind(conn, &principal))?;
+    Ok(SignerDeleteOutput { removed })
 }
 
 #[orca_tool(
