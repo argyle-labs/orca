@@ -663,7 +663,7 @@ impl DirStage {
             .create(&root.dir)
             .with_context(|| format!("create {}", root.dir.display()))?;
         let base = root.check_dirs()?;
-        let dir = base.join(format!("run-{}", uuid::Uuid::new_v4().simple()));
+        let dir = base.join(format!("run-{}", uuid::Uuid::now_v7().simple()));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)

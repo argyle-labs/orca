@@ -432,7 +432,7 @@ fn handshake_failure(stage: &str, e: &anyhow::Error) -> anyhow::Error {
     if let Some(oe) = refusal {
         return contract::OrcaError::new(oe.kind, oe.message.clone()).into();
     }
-    let reference = uuid::Uuid::new_v4();
+    let reference = uuid::Uuid::now_v7();
     tracing::warn!(
         correlation_id = %reference,
         "{}",

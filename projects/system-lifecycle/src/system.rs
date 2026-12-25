@@ -1020,13 +1020,13 @@ mod tests {
 
     #[test]
     fn cached_row_for_is_none_when_the_peer_is_not_known_down() {
-        let id: SystemId = "00000000-0000-0000-0000-00000000c0de".parse().unwrap();
+        let id: SystemId = "00000000-0000-7000-8000-00000000c0de".parse().unwrap();
         assert!(cached_row_for(&id, "nowhere").is_none());
     }
 
     #[test]
     fn cached_row_for_reports_a_cached_skip_without_a_live_dial() {
-        let id: SystemId = "00000000-0000-0000-0000-00000000dead".parse().unwrap();
+        let id: SystemId = "00000000-0000-7000-8000-00000000dead".parse().unwrap();
         mesh::route_health::record_failure(&id.to_string(), "10.0.0.1");
         let row = cached_row_for(&id, "dead-host").expect("expected a cached-skip row");
         assert_eq!(row.host, "dead-host");
@@ -1039,7 +1039,7 @@ mod tests {
     #[tokio::test]
     async fn the_local_health_row_carries_the_machine_id() {
         let ctx = empty_ctx();
-        let id = "0b8c7f2e-1111-4222-8333-444455556666";
+        let id = "0b8c7f2e-1111-7222-8333-444455556666";
         std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
         let SystemHealthResult::Mesh(m) = db::with_db_path(
             ctx.config.db_path.clone(),
@@ -1065,7 +1065,7 @@ mod tests {
 
     #[test]
     fn an_unreachable_row_offers_a_wake_only_when_the_system_is_asleep() {
-        let id: SystemId = "00000000-0000-0000-0000-0000000051ee".parse().unwrap();
+        let id: SystemId = "00000000-0000-7000-8000-0000000051ee".parse().unwrap();
         let awake = unreachable_row(&id, "nap", "timed out".into());
         assert_eq!(awake.remedies[0].id, "system.unreachable");
         assert_eq!(awake.remedies[0].cause.as_deref(), Some("timed out"));
@@ -1082,7 +1082,7 @@ mod tests {
 
     #[test]
     fn a_peer_report_keeps_only_allowlisted_automatic_remedies_aimed_at_that_peer() {
-        let id: SystemId = "00000000-0000-0000-0000-0000000beef1".parse().unwrap();
+        let id: SystemId = "00000000-0000-7000-8000-0000000beef1".parse().unwrap();
         let mut report = HealthReport {
             healthy: true,
             version: String::new(),

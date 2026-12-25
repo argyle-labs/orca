@@ -1385,7 +1385,7 @@ mod fd_remove {
         // Renaming under the locks means a cargo that starts afterwards
         // recreates the unit under its own name instead of building into the
         // tree being deleted.
-        let tomb = CString::new(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()))
+        let tomb = CString::new(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::now_v7()))
             .map_err(|_| refuse("tombstone name is not a path"))?;
         renameat(&rfd, name, &rfd, tomb.as_c_str()).map_err(io)?;
         drop(no_new_leases);
@@ -3621,7 +3621,7 @@ mod tests {
         let (_d, base) = tmp_base();
         let root = base.join("tmpdir");
         opted_in(&root);
-        let tomb = root.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
+        let tomb = root.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::now_v7()));
         write(&tomb.join("file"), 1024);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
         let (state_dir, leases) = own_store();
@@ -3791,7 +3791,7 @@ mod tests {
             &uploads.join("stale"),
             now_unix().unwrap() - STALE_UPLOAD_SECS - 60,
         );
-        let tomb = uploads.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
+        let tomb = uploads.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::now_v7()));
         write(&tomb.join("0"), 1024);
         opted_in(&blobs);
         let c = QuotaConfig {
@@ -4119,7 +4119,7 @@ mod tests {
         let (_d, base) = tmp_base();
         let root = base.join("tmpdir");
         opted_in(&root);
-        let tomb = root.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
+        let tomb = root.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::now_v7()));
         write(&tomb.join("sub/file"), 1024);
         write(&root.join("keep/file"), 10);
         let c = cfg(
@@ -4155,7 +4155,7 @@ mod tests {
         );
         let s = scan_with_no_leases(&c, None, true);
         let elsewhere = base.join("elsewhere");
-        let tomb = elsewhere.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
+        let tomb = elsewhere.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::now_v7()));
         write(&tomb.join("file"), 1024);
         std::fs::rename(&root, base.join("moved")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
@@ -4194,7 +4194,7 @@ mod tests {
         let (_d, base) = tmp_base();
         let root = base.join("tmpdir");
         opted_in(&root);
-        let tomb = root.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
+        let tomb = root.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::now_v7()));
         write(&tomb.join(".cargo-lock"), 0);
         write(&tomb.join("file"), 10);
         let c = cfg(
