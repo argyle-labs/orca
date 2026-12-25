@@ -45,7 +45,6 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 clap = { workspace = true }
 if-addrs = { workspace = true }
-sha2 = { workspace = true }
 zeroize = { workspace = true, features = ["serde"] }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

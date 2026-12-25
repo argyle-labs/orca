@@ -20,7 +20,11 @@ pub fn is_valid(s: &str) -> bool {
 
 #[must_use]
 pub fn is_uuidv7(s: &str) -> bool {
-    uuid::Uuid::parse_str(s).is_ok_and(|u| u.get_version_num() == 7)
+    uuid::Uuid::parse_str(s).is_ok_and(|u| is_v7(&u))
+}
+
+fn is_v7(u: &uuid::Uuid) -> bool {
+    u.get_version_num() == 7 && u.get_variant() == uuid::Variant::RFC4122
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
@@ -39,14 +43,12 @@ impl Id {
     }
 }
 
-/// A value that is not a UUID where one was required. Carries the rejected
-/// input so callers can build a domain-specific message around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidId(pub String);
 
 impl std::fmt::Display for InvalidId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "expected an id (UUID), got `{}`", self.0)
+        write!(f, "expected an id (UUIDv7), got `{}`", self.0)
     }
 }
 
@@ -57,9 +59,7 @@ impl std::str::FromStr for Id {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let trimmed = s.trim();
-        let parsed = uuid::Uuid::try_parse(trimmed)
-            .ok()
-            .filter(|u| !u.is_nil() && !u.is_max());
+        let parsed = uuid::Uuid::try_parse(trimmed).ok().filter(is_v7);
         match (parsed, trimmed.len()) {
             (Some(u), 36) => Ok(Self(u.hyphenated().to_string())),
             (Some(_), 32) if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) => {
@@ -184,8 +184,7 @@ mod tests {
             format!("  {minted}\n").parse::<Id>().unwrap().as_str(),
             minted
         );
-        // A bare 32-hex id stays bare so it still matches its stored row.
-        let bare = "dd7a73cda6222ddfaae8fbff692f27f6";
+        let bare = minted.replace('-', "");
         assert_eq!(bare.parse::<Id>().unwrap().as_str(), bare);
     }
 
@@ -203,7 +202,7 @@ mod tests {
         for bad in [
             "{019f9f7b-1176-7e40-9e30-4987d8d12dcb}",
             "urn:uuid:019f9f7b-1176-7e40-9e30-4987d8d12dcb",
-            "DD7A73CDA6222DDFAAE8FBFF692F27F6",
+            "019F9F7B11767E409E304987D8D12DCB",
         ] {
             assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_owned()));
         }
@@ -217,6 +216,20 @@ mod tests {
             "ffffffff-ffff-ffff-ffff-ffffffffffff",
             "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
             "ffffffffffffffffffffffffffffffff",
+        ] {
+            assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_owned()));
+        }
+    }
+
+    #[test]
+    fn id_rejects_every_non_v7_uuid() {
+        for bad in [
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            "fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac",
+            "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+            "1ef21d2f-1207-6660-8c4f-419efbd44d48",
+            "0e4f2ab9-1c3d-8a5b-9f00-112233445566",
+            "dd7a73cda6222ddfaae8fbff692f27f6",
         ] {
             assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_owned()));
         }

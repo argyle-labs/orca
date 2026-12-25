@@ -357,7 +357,7 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
     let Some(sel) = raw
         .as_str()
         .map(str::trim)
-        .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+        .filter(|s| utils::id::is_uuidv7(s))
     else {
         anyhow::bail!("{SYSTEM_ID_KEY}: must be a system UUID; omit it to run here, got {raw}");
     };

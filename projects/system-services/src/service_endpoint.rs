@@ -224,7 +224,7 @@ fn owner_of(conn: &Connection, origin_system_id: &str) -> Owner {
 
 fn reference(ctx: &contract::ToolCtx) -> String {
     ctx.correlation_id()
-        .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned)
+        .map_or_else(|| uuid::Uuid::now_v7().to_string(), str::to_owned)
 }
 
 fn audit_origin_failure(reference: &str, verb: &str, origin: &str, err: &anyhow::Error) {
