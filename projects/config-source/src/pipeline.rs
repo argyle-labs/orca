@@ -418,24 +418,24 @@ type BodyHashes = BTreeMap<ObjectKey, String>;
 struct Snapshots<'g, 'r> {
     git: &'g Git<'r>,
     wanted: BTreeSet<ObjectKey>,
-    by_tree: BTreeMap<String, Snapshot>,
+    by_tree: BTreeMap<String, CommitConfig>,
     bytes: u64,
 }
 
-enum Snapshot {
+enum CommitConfig {
     Declared(BodyHashes),
     Unreadable,
     OverLimit,
 }
 
-impl Snapshot {
+impl CommitConfig {
     fn holds(&self, key: &ObjectKey, target: Option<&String>) -> bool {
         matches!(self, Self::Declared(hashes) if hashes.get(key) == target)
     }
 }
 
 impl Snapshots<'_, '_> {
-    fn at(&mut self, commit: &str) -> Result<&Snapshot> {
+    fn at(&mut self, commit: &str) -> Result<&CommitConfig> {
         let tree_oid = self.git.subtree(commit, CONFIG_DIR)?.unwrap_or_default();
         if !self.by_tree.contains_key(&tree_oid) {
             let snapshot = self.read(commit, &tree_oid)?;
@@ -446,20 +446,20 @@ impl Snapshots<'_, '_> {
             .with_context(|| format!("snapshot of {commit} vanished"))
     }
 
-    fn read(&mut self, commit: &str, tree_oid: &str) -> Result<Snapshot> {
+    fn read(&mut self, commit: &str, tree_oid: &str) -> Result<CommitConfig> {
         if tree_oid.is_empty() {
-            return Ok(Snapshot::Declared(BodyHashes::new()));
+            return Ok(CommitConfig::Declared(BodyHashes::new()));
         }
         let tree = self.git.tree(commit, CONFIG_DIR)?;
         self.bytes = self.bytes.saturating_add(tree.bytes);
         if self.bytes > crate::git::MAX_RANGE_BYTES {
-            return Ok(Snapshot::OverLimit);
+            return Ok(CommitConfig::OverLimit);
         }
         let read = declared(&tree);
         if !read.problems.is_empty() {
-            return Ok(Snapshot::Unreadable);
+            return Ok(CommitConfig::Unreadable);
         }
-        Ok(Snapshot::Declared(
+        Ok(CommitConfig::Declared(
             read.objects
                 .into_iter()
                 .filter(|o| self.wanted.contains(&o.key))
@@ -489,7 +489,7 @@ fn introducer(
     let mut found: Option<&str> = None;
     for commit in chain {
         let snapshot = snapshots.at(commit)?;
-        if matches!(snapshot, Snapshot::OverLimit) {
+        if matches!(snapshot, CommitConfig::OverLimit) {
             return Ok(ChangeBlame::TooLarge);
         }
         if !snapshot.holds(key, target) {
@@ -510,9 +510,11 @@ fn introducer(
         return Ok(ChangeBlame::By(found.to_owned()));
     };
     Ok(match snapshots.at(parent)? {
-        Snapshot::OverLimit => ChangeBlame::TooLarge,
-        before @ Snapshot::Declared(_) if before.holds(key, target) => ChangeBlame::AlreadyApplied,
-        Snapshot::Declared(_) | Snapshot::Unreadable => ChangeBlame::By(found.to_owned()),
+        CommitConfig::OverLimit => ChangeBlame::TooLarge,
+        before @ CommitConfig::Declared(_) if before.holds(key, target) => {
+            ChangeBlame::AlreadyApplied
+        }
+        CommitConfig::Declared(_) | CommitConfig::Unreadable => ChangeBlame::By(found.to_owned()),
     })
 }
 
