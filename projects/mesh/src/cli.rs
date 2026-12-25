@@ -631,22 +631,11 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
             },
             now,
         )
-        .and_then(|auth| {
-            Ok(serde_json::to_value(crate::listener::PushCaKeyParams {
-                payload: payload.clone(),
-                auth: Some(auth),
-            })?)
+        .map(|auth| crate::listener::PushCaKeyParams {
+            payload: payload.clone(),
+            auth: Some(auth),
         });
-        async move {
-            call_peer(
-                &peer.peer_id,
-                &peer.peer_addr,
-                peer.peer_port,
-                "mesh/push-ca-key",
-                params?,
-            )
-            .await
-        }
+        async move { push_ca_frame(peer, "mesh/push-ca-key", &params?).await }
     })
     .await?;
     writeln!(
@@ -797,10 +786,10 @@ async fn replicate_ca_state(
     recipients: Vec<pdb::PeerRow>,
     expires_at: i64,
 ) -> Result<()> {
-    let prev_key = std::fs::read_to_string(utils::pki::mesh_ca_previous_key_path(pki_d))?;
+    let prev_key = utils::pki::read_key_file(utils::pki::mesh_ca_previous_key_path(pki_d))?;
     let payload = crate::listener::CaStatePayload {
         current_cert_pem: std::fs::read_to_string(utils::pki::mesh_ca_cert_path(pki_d))?,
-        current_key_pem: std::fs::read_to_string(utils::pki::mesh_ca_key_path(pki_d))?,
+        current_key_pem: utils::pki::read_key_file(utils::pki::mesh_ca_key_path(pki_d))?,
         previous_cert_pem: Some(std::fs::read_to_string(
             utils::pki::mesh_ca_previous_cert_path(pki_d),
         )?),
@@ -865,22 +854,11 @@ async fn push_ca_state(
             },
             now,
         )
-        .and_then(|auth| {
-            Ok(serde_json::to_value(crate::listener::PushCaStateParams {
-                payload: payload.clone(),
-                auth: Some(auth),
-            })?)
+        .map(|auth| crate::listener::PushCaStateParams {
+            payload: payload.clone(),
+            auth: Some(auth),
         });
-        async move {
-            call_peer(
-                &peer.peer_id,
-                &peer.peer_addr,
-                peer.peer_port,
-                "mesh/push-ca-state",
-                params?,
-            )
-            .await
-        }
+        async move { push_ca_frame(peer, "mesh/push-ca-state", &params?).await }
     })
     .await?;
     Ok(())
@@ -1021,18 +999,49 @@ async fn call_mesh_method(
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    let request = serde_json::to_vec(&Request::new(1, method, Some(params)))?;
+    call_mesh_frame(host, port, &request).await
+}
+
+async fn call_mesh_frame(host: &str, port: u16, request: &[u8]) -> Result<serde_json::Value> {
     let pki_d = pki_dir();
     let bundle = utils::pki::load_mesh_client(&pki_d)
         .context("load mesh client bundle (this host is not a mesh member)")?;
-    dial_mesh_mtls(host, port, crate::mesh_client_tls(&bundle)?, method, params).await
+    dial_mesh_mtls(host, port, crate::mesh_client_tls(&bundle)?, request).await
+}
+
+#[derive(serde::Serialize)]
+struct CaPushRequest<'a, P> {
+    jsonrpc: &'static str,
+    id: u64,
+    method: &'a str,
+    params: &'a P,
+}
+
+async fn push_ca_frame<P: serde::Serialize + Sync>(
+    peer: &pdb::PeerRow,
+    method: &str,
+    params: &P,
+) -> Result<serde_json::Value> {
+    let request = utils::secret::to_zeroizing_json(&CaPushRequest {
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params,
+    })?;
+    crate::DIAL_PEER
+        .scope(
+            peer.peer_id.clone(),
+            call_mesh_frame(&peer.peer_addr, peer.peer_port, &request),
+        )
+        .await
 }
 
 async fn dial_mesh_mtls(
     host: &str,
     port: u16,
     client_config: ClientConfig,
-    method: &str,
-    params: serde_json::Value,
+    request: &[u8],
 ) -> Result<serde_json::Value> {
     let connector = TlsConnector::from(Arc::new(client_config));
     let target = format!("{host}:{port}");
@@ -1043,11 +1052,7 @@ async fn dial_mesh_mtls(
         let sni = ServerName::try_from(utils::pki::MESH_SERVER_SAN)?.to_owned();
         let mut tls = connector.connect(sni, tcp).await.context("TLS handshake")?;
         crate::verify_dialled_peer(host, &tls).await?;
-        write_frame(
-            &mut tls,
-            &serde_json::to_vec(&Request::new(1, method, Some(params)))?,
-        )
-        .await?;
+        write_frame(&mut tls, request).await?;
         let raw = tokio::time::timeout(Duration::from_secs(15), read_frame(&mut tls))
             .await
             .context("response timed out")??;

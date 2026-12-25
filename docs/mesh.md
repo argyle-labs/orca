@@ -327,7 +327,14 @@ fingerprints and pairing-code hashes.
   but only sent an X25519 key share is sent a HelloRetryRequest and ends up
   on X25519MLKEM768, while a client that lists X25519 first gets X25519.
 * Keys are generated and used through aws-lc-rs (`utils::pki::KeyPair`).
-  Serialized private keys are returned as `Zeroizing` buffers.
+  Serialized private keys are returned as `Zeroizing` buffers, PEM-encoded
+  into one exactly-sized allocation; parsed `PrivateKeyDer`s are zeroized on
+  drop.
+* `mesh/push-ca-key` and `mesh/push-ca-state` carry CA private keys. Both
+  sides keep them in `Zeroizing` buffers: the sender serializes the request
+  into one exactly-sized zeroized buffer, and the receiver parses those two
+  methods straight from the zeroized frame bytes instead of through a JSON
+  value tree.
 * A peer CSR is signed only if:
   * its signature verifies over the certificationRequestInfo bytes exactly
     as received;
@@ -389,8 +396,10 @@ on disk; if any has less than **7 days** remaining, it's reissued:
 * **Non-secure peers**: dial any member with the CA key,
   call `mesh/refresh-cert` with fresh CSRs, install the returned certs.
 
-The TLS resolver reads cert+key from disk on every handshake, so rotation
-is seamless — `atomic_write_pem` does a tmp-write + `rename(2)`, which
+The TLS resolver caches the loaded cert+key and reloads it when a file's
+mtime or size changes, so rotation is seamless and an unauthenticated
+ClientHello costs a `stat`, not a key parse — `atomic_write_pem` does a
+tmp-write + `rename(2)`, which
 means readers see either the old file or the new file but never a
 half-written one. In-flight connections finish on whatever cert they
 started with; new connections pick up the fresh cert immediately. **Zero

@@ -594,14 +594,20 @@ fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
             info!("[pki] REST server cert refreshed — Ed25519 → ECDSA P-256 (browser TLS)");
         }
     }
+    Ok(RustlsConfig::from_config(Arc::new(rest_server_config(
+        pki_dir,
+    )?)))
+}
+
+fn rest_server_config(pki_dir: &std::path::Path) -> Result<rustls::ServerConfig> {
     let bundle = utils::pki::load_server(pki_dir).context("load REST TLS bundle")?;
-    let (chain, key) = utils::pki::parse_cert_and_key(&bundle.cert_pem, &bundle.key_pem)?;
+    let certified = utils::pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
+        .context("build rustls config from core server cert + key")?;
     let mut config = utils::tls::server_config(utils::tls::TlsVersions::Tls13)?
         .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .context("build rustls config from core server cert + key")?;
+        .with_cert_resolver(utils::pki::single_cert_resolver(certified));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(RustlsConfig::from_config(Arc::new(config)))
+    Ok(config)
 }
 
 #[derive(serde::Serialize)]
@@ -3406,6 +3412,40 @@ mod tests {
             .collect();
         assert_eq!(served, orca);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_rest_listener_refuses_a_tls12_only_client() {
+        let dir = tempfile::tempdir().unwrap();
+        utils::pki::init(dir.path()).unwrap();
+        let server_cfg = rest_server_config(dir.path()).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        for der in
+            utils::pki::parse_cert_chain(&utils::pki::load_server(dir.path()).unwrap().ca_cert_pem)
+                .unwrap()
+        {
+            roots.add(der).unwrap();
+        }
+        let client_cfg =
+            rustls::ClientConfig::builder_with_provider(Arc::new(utils::tls::crypto_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        let mut client = rustls::ClientConnection::new(
+            Arc::new(client_cfg),
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+        )
+        .unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(server_cfg)).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+        server.read_tls(&mut hello.as_slice()).unwrap();
+        let refused = server.process_new_packets().unwrap_err();
+        assert!(
+            matches!(refused, rustls::Error::PeerIncompatible(_)),
+            "{refused:?}"
+        );
     }
 
     // ── drain_with_timeout ──────────────────────────────────────────────────────

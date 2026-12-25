@@ -420,6 +420,7 @@ fn prompt(text: &str) -> Result<()> {
 }
 
 fn main() -> Result<std::process::ExitCode> {
+    utils::tls::ensure_crypto_provider();
     utils::capabilities::clear_inherited_ambient();
     match run() {
         Ok(()) => Ok(std::process::ExitCode::SUCCESS),

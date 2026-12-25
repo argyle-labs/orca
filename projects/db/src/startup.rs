@@ -135,6 +135,8 @@ fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &st
         container: Option<String>,
         #[serde(alias = "domainsFile")]
         domains_file: Option<String>,
+        #[serde(default)]
+        tls: crate::schema_databases::DbTls,
     }
 
     let Ok(raw) = std::fs::read_to_string(toml_path) else {
@@ -162,8 +164,8 @@ fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &st
         };
         conn.execute(
             "INSERT OR IGNORE INTO schema_databases
-                (name, host, port, user, password, database, container, domains_file, enabled)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
+                (name, host, port, user, password, database, container, domains_file, enabled, tls)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)",
             rusqlite::params![
                 d.name,
                 host,
@@ -173,6 +175,7 @@ fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &st
                 d.database,
                 d.container,
                 d.domains_file,
+                serde_json::to_string(&d.tls).ok(),
             ],
         )
         .ok();

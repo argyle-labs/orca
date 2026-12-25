@@ -915,6 +915,7 @@ mod tests {
         .expect("register deploy target from def");
     }
 
+    #[cfg(feature = "in-process")]
     #[test]
     fn deploy_backend_def_registers_and_answers_through_dispatch() {
         use crate::deploy_target::{TargetId, target_by_triple as lookup_target};
