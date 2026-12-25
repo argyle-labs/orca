@@ -105,10 +105,6 @@ jobs:
     if: ${{ needs.gate.outputs.hit != 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     needs: gate
     runs-on: ci-large
-    outputs:
-      hashes: ${{ steps.build.outputs.hashes }}
-      tested: ${{ steps.build.outputs.tested }}
-      test-job: ${{ steps.build.outputs.test-job }}
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
       credentials:
@@ -149,8 +145,7 @@ jobs:
           force: ${{ needs.gate.outputs.force }}
           drop-cargo-config: 'false'
           version-env: ORCA_RELEASE_VERSION
-          doctests: 'true'
-          run-tests: 'true'
+          doctests: 'false'
           coverage: 'false'
           size-check: 'false'
           build-jobs: ${{ steps.jobs.outputs.jobs }}
@@ -230,6 +225,27 @@ jobs:
         with:
           name: lint-baseline-patch
           path: lint-baseline.patch
+
+  nextest:
+    name: test (nextest)
+    needs: [gate, build]
+    if: ${{ needs.build.result == 'success' }}
+    runs-on: ci-large
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    steps:
+      - name: Test
+        uses: argyle-labs/.github/.github/actions/job-rust-test@main
+        with:
+          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
+          force: ${{ needs.gate.outputs.force }}
+          drop-cargo-config: 'false'
+          sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   package:
     needs: gate
@@ -384,7 +400,7 @@ jobs:
           force: ${{ needs.gate.outputs.force }}
           drop-cargo-config: 'false'
           version-env: ORCA_RELEASE_VERSION
-          doctests: 'true'
+          doctests: 'false'
           coverage: 'true'
           size-check: 'false'
           build-jobs: '2'
@@ -793,7 +809,7 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   test:
-    needs: [gate, build, package, lint-quick, lint-fmt, lint-deny]
+    needs: [gate, build, nextest, package, lint-quick, lint-fmt, lint-deny]
     if: ${{ always() && needs.gate.outputs.hit != 'true' && contains('pull_request push', github.event_name) }}
     runs-on: ubuntu-latest
     steps:
@@ -801,29 +817,13 @@ jobs:
         id: all
         env:
           NEEDS: ${{ toJSON(needs) }}
-          TESTED: ${{ needs.build.outputs.tested }}
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS"
           ok() { jq -e "$1" <<< "$NEEDS" >/dev/null; }
-          gated='[.build, ."lint-quick", ."lint-fmt", ."lint-deny"] | all(.result == "success")'
-          if ok "$gated" && [ -n "$TESTED" ] && [ "$TESTED" != '[]' ]; then
-            echo "tests=true" >> "$GITHUB_OUTPUT"
-          fi
           if ok 'del(.gate) | length > 0 and all(.[]; .result == "success")'; then
             echo "tree=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Record test pass
-        if: ${{ steps.all.outputs.tests == 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
-        with:
-          mode: record-batch
-          job: ${{ needs.build.outputs.test-job }}
-          hashes: ${{ needs.build.outputs.hashes }}
-          crates: ${{ needs.build.outputs.tested }}
-          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
-          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
-          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Record tree pass
         if: ${{ steps.all.outputs.tree == 'true' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
