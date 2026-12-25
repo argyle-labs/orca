@@ -39,8 +39,8 @@ struct HasCaKeyResult {
     proof: Option<String>,
 }
 
-const fn valid_ca_holder_nonce(nonce: &str) -> bool {
-    nonce.len() <= 64 && uuid::Uuid::try_parse(nonce).is_ok()
+fn valid_ca_holder_nonce(nonce: &str) -> bool {
+    nonce.len() <= 64 && utils::id::is_uuidv7(nonce)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -857,7 +857,7 @@ fn relayed_tool_error(tool: &str, e: anyhow::Error) -> anyhow::Error {
     {
         return e;
     }
-    let reference = uuid::Uuid::new_v4().to_string();
+    let reference = uuid::Uuid::now_v7().to_string();
     warn!(
         correlation_id = %reference,
         tool,

@@ -124,8 +124,7 @@ pub fn reason(subject: &str, detail: &str) -> String {
 }
 
 fn render(detailed: bool, subject: &str, detail: &str) -> String {
-    // Random rather than time-ordered, so the id leaks nothing of the server clock.
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = uuid::Uuid::now_v7().to_string();
     tracing::warn!(target: "audit", correlation_id = %id, subject, detail, "authorization refused");
     if detailed {
         format!("permission denied: {detail} (ref {id})")
@@ -137,7 +136,7 @@ fn render(detailed: bool, subject: &str, detail: &str) -> String {
 /// Caller-facing text for a server fault on an unauthenticated path: a fixed
 /// message and a correlation id, with `detail` sent only to the audit target.
 pub fn internal_error(subject: &str, detail: &str) -> String {
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = uuid::Uuid::now_v7().to_string();
     tracing::error!(target: "audit", correlation_id = %id, subject, detail, "internal error");
     format!("internal error (ref {id})")
 }
@@ -246,7 +245,7 @@ mod tests {
         let id = msg.rsplit("(ref ").next().unwrap().trim_end_matches(')');
         assert_eq!(
             uuid::Uuid::parse_str(id).map(|u| u.get_version_num()).ok(),
-            Some(4),
+            Some(7),
             "{msg}"
         );
         assert_eq!(

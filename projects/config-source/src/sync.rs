@@ -133,6 +133,14 @@ pub fn settled(conn: &Connection, head: &str) -> Result<bool> {
         || store::refused_commit(conn)?.as_deref() == Some(head))
 }
 
+pub fn settle_failure(conn: &Connection, head: &str, actor: &str, e: &anyhow::Error) -> Result<()> {
+    if store::refused_commit(conn)?.as_deref() != Some(head) {
+        store::set_refused(conn, head)?;
+        store::record(conn, head, PipelineStep::Fail, actor, &format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
 pub fn sync(actor: &str, env: &OrcaEnv) -> Result<SyncReport> {
     serialized(|| {
         let repo = db::pool::Db::process().read(configured)?;
@@ -154,6 +162,10 @@ pub fn sync(actor: &str, env: &OrcaEnv) -> Result<SyncReport> {
                             dry_run: false,
                         },
                     )
+                    .or_else(|e| {
+                        settle_failure(conn, &head, actor, &e)?;
+                        Err(e)
+                    })
                 })
                 .transpose()?;
             Ok(SyncReport {

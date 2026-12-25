@@ -37,8 +37,8 @@ pub enum AcquisitionError {
     InvalidUrl(String),
     #[error("{0:?} requires a secret")]
     MissingSecret(Protocol),
-    #[error("id is nil")]
-    NilId,
+    #[error("id is not a UUIDv7")]
+    NotV7Id,
     #[error("url {0:?} must not embed credentials")]
     CredentialsInUrl(String),
     #[error("plain http only allowed to a private or loopback ip literal: {0:?}")]
@@ -78,7 +78,7 @@ pub struct DownloadClient {
 impl DownloadClient {
     #[cfg(feature = "validate-url")]
     pub fn validate(&self) -> Result<(), AcquisitionError> {
-        non_nil(self.id)?;
+        uuidv7(self.id)?;
         non_empty("name", &self.name)?;
         non_empty("provider", &self.provider)?;
         check_url(&self.connection.url)?;
@@ -128,7 +128,7 @@ pub struct Indexer {
 impl Indexer {
     #[cfg(feature = "validate-url")]
     pub fn validate(&self) -> Result<(), AcquisitionError> {
-        non_nil(self.id)?;
+        uuidv7(self.id)?;
         non_empty("name", &self.name)?;
         non_empty("provider", &self.provider)?;
         check_url(&self.url)?;
@@ -225,9 +225,9 @@ fn non_empty(field: &'static str, value: &str) -> Result<(), AcquisitionError> {
 }
 
 #[cfg(feature = "validate-url")]
-const fn non_nil(id: Uuid) -> Result<(), AcquisitionError> {
-    if id.is_nil() {
-        return Err(AcquisitionError::NilId);
+const fn uuidv7(id: Uuid) -> Result<(), AcquisitionError> {
+    if id.get_version_num() != 7 {
+        return Err(AcquisitionError::NotV7Id);
     }
     Ok(())
 }
@@ -263,7 +263,7 @@ mod tests {
         assert!(serde_json::from_value::<ClientConnection>(conn("a.b")).is_ok());
         assert!(serde_json::from_value::<ClientConnection>(conn("github_token")).is_err());
         let mut idx = serde_json::json!({
-            "id": Uuid::nil(), "name": "n", "protocol": "torznab", "provider": "p", "url": "http://i",
+            "id": Uuid::now_v7(), "name": "n", "protocol": "torznab", "provider": "p", "url": "http://i",
             "api_key": "secret:x"
         });
         let err = serde_json::from_value::<Indexer>(idx.clone())
@@ -345,8 +345,8 @@ mod tests {
         c.connection.url = "http://[fd00::5]:8080".into();
         assert_eq!(c.validate(), Ok(()));
         c.connection.url = "http://10.0.0.5".into();
-        c.id = Uuid::nil();
-        assert_eq!(c.validate(), Err(AcquisitionError::NilId));
+        c.id = Uuid::parse_str("f47ac10b-58cc-4372-a567-0e02b2c3d479").unwrap();
+        assert_eq!(c.validate(), Err(AcquisitionError::NotV7Id));
         c.id = Uuid::now_v7();
         c.provider = String::new();
         assert_eq!(c.validate(), Err(AcquisitionError::Empty("provider")));

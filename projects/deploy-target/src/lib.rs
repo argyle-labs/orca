@@ -16,6 +16,7 @@
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
@@ -1268,7 +1269,18 @@ pub fn normalize_host(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-const TARGET_NAMESPACE: Uuid = Uuid::from_u128(0x5d1c_7a3e_4b2f_4e8a_9c61_0f3d_8e2a_b7c4);
+pub type TargetIdResolver = dyn Fn(&str) -> Option<Uuid> + Send + Sync;
+
+static TARGET_ID_RESOLVER: RwLock<Option<Arc<TargetIdResolver>>> = RwLock::new(None);
+
+static TARGET_UUIDS: LazyLock<RwLock<HashMap<String, Uuid>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+pub fn set_target_id_resolver(resolver: Arc<TargetIdResolver>) {
+    *TARGET_ID_RESOLVER
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(resolver);
+}
 
 impl TargetId {
     #[must_use]
@@ -1279,7 +1291,27 @@ impl TargetId {
 
     #[must_use]
     pub fn uuid(&self) -> Uuid {
-        Uuid::new_v5(&TARGET_NAMESPACE, self.canonical_key().as_bytes())
+        let key = self.canonical_key();
+        let known = TARGET_UUIDS
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .copied();
+        if let Some(known) = known {
+            return known;
+        }
+        let store = TARGET_ID_RESOLVER
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let minted = store
+            .and_then(|resolve| resolve(&key))
+            .unwrap_or_else(Uuid::now_v7);
+        *TARGET_UUIDS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key)
+            .or_insert(minted)
     }
 
     /// A human-readable rendering of the triple for logs/errors ONLY. This is a
@@ -1775,17 +1807,14 @@ mod tests {
             host: "host-uuid".into(),
             ..pve_lxc_id()
         };
-        assert_eq!(
-            id.uuid(),
-            Uuid::parse_str("fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac").unwrap()
-        );
+        assert_eq!(id.uuid(), id.uuid());
         let shouty = TargetId {
             host: "HOST-UUID.".into(),
             ..pve_lxc_id()
         };
         assert_eq!(shouty.uuid(), id.uuid());
         assert_eq!(id.canonical_key(), "host-uuid/lxc/proxmox");
-        assert_eq!(id.uuid().get_version_num(), 5);
+        assert_eq!(id.uuid().get_version_num(), 7);
         let other = TargetId {
             host: "host-c".into(),
             ..pve_lxc_id()
@@ -1802,6 +1831,25 @@ mod tests {
         assert_eq!(row.uuid, id.uuid());
         deregister_target(&id);
         assert!(target(&id.uuid()).is_none());
+    }
+
+    #[test]
+    fn uuid_comes_from_the_installed_resolver() {
+        let stored = Uuid::now_v7();
+        set_target_id_resolver(Arc::new(move |key: &str| {
+            (key == "host-resolved/lxc/proxmox").then_some(stored)
+        }));
+        let id = TargetId {
+            host: "Host-Resolved".into(),
+            ..pve_lxc_id()
+        };
+        assert_eq!(id.uuid(), stored);
+        let unresolved = TargetId {
+            host: "host-unresolved".into(),
+            ..pve_lxc_id()
+        };
+        assert_eq!(unresolved.uuid().get_version_num(), 7);
+        assert_eq!(unresolved.uuid(), unresolved.uuid());
     }
 
     #[test]

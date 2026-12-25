@@ -9,9 +9,11 @@ fn parses(args: &[&str]) -> bool {
 #[test]
 fn every_rollout_verb_parses_on_the_cli() {
     assert!(parses(&["orca", "rollout", "policy", "detail"]));
-    assert!(parses(&[
-        "orca", "rollout", "policy", "apply", "--repo", "/meerkat"
-    ]));
+    assert!(parses(&["orca", "rollout", "policy", "apply"]));
+    assert!(
+        !parses(&["orca", "rollout", "policy", "apply", "--repo", "/srv/fleet"]),
+        "the policy is read from the config repo's commit, never a working tree"
+    );
     assert!(parses(&["orca", "rollout", "list", "--scope", "history"]));
     assert!(parses(&["orca", "rollout", "detail", PLAN]));
     assert!(parses(&[

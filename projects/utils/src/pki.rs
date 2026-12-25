@@ -2389,7 +2389,7 @@ impl BoundEnvelope {
             "bound envelope is for another receiver"
         );
         anyhow::ensure!(
-            uuid::Uuid::try_parse(&self.nonce).is_ok(),
+            crate::id::is_uuidv7(&self.nonce),
             "bound envelope nonce is invalid"
         );
         anyhow::ensure!(

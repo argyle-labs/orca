@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use config_source::authority::{Approver, RequiredAuthority, SignatureState};
-use config_source::git::{Git, RepoCredential};
+use config_source::git::Git;
 use config_source::pipeline::{ChangeAction, RunOutcome, RunReport};
 use config_source::repo::ConfigRepo;
 use config_source::store::{self, PipelineStep};
@@ -119,6 +119,7 @@ impl Harness {
             poll_interval_secs: 300,
             allowed_signers: trust.join("allowed_signers"),
             revocation_file: None,
+            known_hosts: None,
             require_signed: false,
         };
         let conn = db::testing::test_conn()?;
@@ -446,7 +447,10 @@ fn an_unauthorized_delete_is_held_until_its_exact_commit_is_approved() {
     assert_eq!(approved.outcome, RunOutcome::Applied);
     assert!(h.live("node-1-dns").unwrap().is_none());
     assert!(store::held(&h.conn).unwrap().is_none());
-    assert!(store::approved(&h.conn, &approved.plan.changes[0].introduced_by).unwrap());
+    assert_eq!(
+        store::approved_level(&h.conn, &approved.plan.changes[0].introduced_by).unwrap(),
+        Some(RequiredAuthority::Billable)
+    );
     assert!(
         store::events(&h.conn, 1).unwrap()[0]
             .detail
@@ -659,17 +663,20 @@ fn a_non_utf8_file_name_is_reported() {
 }
 
 #[test]
-fn the_plan_reads_the_commit_not_the_working_tree() {
+fn the_plan_reads_the_commit_and_the_checkout_has_no_working_tree() {
     let h = Harness::new().unwrap();
     h.git().pull().unwrap();
-    std::fs::write(
-        h.repo.checkout.join(SERVICES),
-        "[[service]]\nname = \"planted\"\nkind = \"vm\"\n",
-    )
-    .unwrap();
+    assert!(
+        h.repo.checkout.join("HEAD").is_file(),
+        "the checkout is bare"
+    );
+    assert!(
+        !h.repo.checkout.join(SERVICES).exists(),
+        "no working tree is written"
+    );
     let report = h.run(None, None, true).unwrap();
-    assert!(report.plan.changes.iter().all(|c| c.key.name != "planted"));
     assert_eq!(report.plan.changes.len(), 2);
+    assert!(report.plan.changes.iter().all(|c| c.path == SERVICES));
 }
 
 #[test]
@@ -768,7 +775,7 @@ fn pull_runs_no_repository_hooks_and_ignores_global_config() {
     let h = Harness::new().unwrap();
     h.git().pull().unwrap();
     let marker = h.dir.path().join("hook-ran");
-    let hook = h.repo.checkout.join(".git/hooks/post-merge");
+    let hook = h.repo.checkout.join("hooks/reference-transaction");
     std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
     let chmod = utils::command::new("chmod")
         .arg("+x")
@@ -789,29 +796,6 @@ fn pull_runs_no_repository_hooks_and_ignores_global_config() {
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&global.stdout).trim().is_empty());
-}
-
-#[test]
-fn the_token_reaches_git_only_through_the_credential_helper() {
-    let mut h = Harness::new().unwrap();
-    let mut repo = h.repo.clone();
-    repo.url = "https://git.example.net/ops/fleet.git".to_owned();
-    std::fs::create_dir_all(&repo.checkout).unwrap();
-    git_in(&h.env, &repo.checkout, &["init", "--quiet"]).unwrap();
-    let git = Git::new(
-        &repo,
-        std::mem::take(&mut h.env),
-        Some(RepoCredential {
-            username: "git".to_owned(),
-            token: utils::secret::Secret::new("doc-token-1".to_owned()),
-        }),
-    );
-    assert!(!format!("{git:?}").contains("doc-token-1"));
-    let filled = git
-        .credential_fill("protocol=https\nhost=git.example.net\n")
-        .unwrap();
-    assert!(filled.contains("password=doc-token-1"), "{filled}");
-    assert!(filled.contains("username=git"));
 }
 
 #[test]
@@ -962,4 +946,272 @@ fn status_and_diff_need_admin() {
     for verb in ["config.source.status", "config.source.diff"] {
         assert_eq!(dispatch::required_role(verb), Some("admin"), "{verb}");
     }
+}
+
+#[test]
+fn a_control_character_in_the_author_never_forges_a_signature() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.sync().unwrap();
+    h.drop_dns().unwrap();
+    h.sh(&["add", "-A"]).unwrap();
+    let forged = format!("user.email=evil\u{1f}G\u{1f}{SIGNER}");
+    h.sh(&["-c", &forged, "commit", "--quiet", "-m", "forged"])
+        .unwrap();
+    h.sh(&["push", "--quiet", "origin", "main"]).unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    let identity = &report.identities[0];
+    assert_ne!(identity.signature, SignatureState::Verified);
+    assert!(identity.user.is_none());
+    assert!(!identity.author_email.contains('\u{1f}'));
+}
+
+#[test]
+fn a_merge_whose_first_parent_skips_the_applied_commit_is_not_attributable() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    let applied = h.sync().unwrap().plan.commit;
+    h.sh(&["checkout", "--quiet", "--orphan", "side"]).unwrap();
+    h.drop_dns().unwrap();
+    h.sh(&["add", "-A"]).unwrap();
+    let signing = h.signing_key().unwrap();
+    let mut args: Vec<&str> = signing.iter().map(String::as_str).collect();
+    args.extend(["commit", "--quiet", "-m", "signed, unrelated line"]);
+    h.sh(&args).unwrap();
+    h.sh(&[
+        "merge",
+        "--quiet",
+        "--allow-unrelated-histories",
+        "-s",
+        "ours",
+        "-m",
+        "unsigned merge",
+        &applied,
+    ])
+    .unwrap();
+    h.sh(&["push", "--quiet", "origin", "side:main"]).unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    assert!(report.plan.unattributable.is_some());
+    assert_eq!(report.plan.needs, Some(RequiredAuthority::Billable));
+    assert!(h.live("node-1-dns").unwrap().is_some());
+}
+
+#[test]
+fn a_delete_is_never_blamed_on_a_signed_commit_whose_config_did_not_read() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.sync().unwrap();
+    h.write(SERVICES, "[[service]\nname = \"broken\n").unwrap();
+    h.signed_commit("signed, but the services file does not parse")
+        .unwrap();
+    h.drop_dns().unwrap();
+    h.commit("unsigned delete", &[]).unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    let head = h.sh(&["rev-parse", "HEAD"]).unwrap();
+    let delete = report
+        .plan
+        .changes
+        .iter()
+        .find(|c| c.action == ChangeAction::Delete)
+        .unwrap();
+    assert_eq!(delete.introduced_by, head);
+    assert!(!delete.authorized);
+    assert!(h.live("node-1-dns").unwrap().is_some());
+}
+
+#[test]
+fn a_rewritten_history_is_held_for_a_billable_approver() {
+    let h = Harness::new().unwrap();
+    h.sync().unwrap();
+    h.sh(&["checkout", "--quiet", "--orphan", "rewrite"])
+        .unwrap();
+    h.drop_dns().unwrap();
+    h.sh(&["add", "-A"]).unwrap();
+    h.sh(&["commit", "--quiet", "-m", "rewritten"]).unwrap();
+    h.sh(&["push", "--quiet", "--force", "origin", "rewrite:main"])
+        .unwrap();
+    std::fs::remove_dir_all(&h.repo.checkout).unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    assert!(
+        report
+            .plan
+            .unattributable
+            .as_deref()
+            .unwrap()
+            .contains("not an ancestor")
+    );
+    assert_eq!(report.plan.needs, Some(RequiredAuthority::Billable));
+    assert!(sync::settled(&h.conn, &report.plan.commit).unwrap());
+}
+
+#[test]
+fn moving_the_repo_forgets_everything_it_applied() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.sync().unwrap();
+    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    store::approve(&h.conn, "c1", &super_admin(), RequiredAuthority::Billable).unwrap();
+    let mut moved = h.repo.clone();
+    moved.branch = "other".to_owned();
+    config_source::repo::replace(&h.conn, &moved, "test").unwrap();
+    assert_eq!(store::applied_commit(&h.conn).unwrap(), None);
+    assert!(store::objects(&h.conn).unwrap().is_empty());
+    assert_eq!(store::approved_level(&h.conn, "c1").unwrap(), None);
+    assert_eq!(
+        store::events(&h.conn, 1).unwrap()[0].step,
+        PipelineStep::Reset
+    );
+}
+
+#[test]
+fn too_many_commits_since_the_applied_one_are_held_and_settled() {
+    let h = Harness::new().unwrap();
+    h.sync().unwrap();
+    let tree = h.sh(&["log", "-1", "--format=%T"]).unwrap();
+    let mut parent = h.sh(&["rev-parse", "HEAD"]).unwrap();
+    for i in 0..=config_source::git::MAX_RANGE_COMMITS {
+        let message = format!("filler {i}");
+        parent = h
+            .sh(&["commit-tree", &tree, "-p", &parent, "-m", &message])
+            .unwrap();
+    }
+    h.sh(&["update-ref", "refs/heads/main", &parent]).unwrap();
+    h.sh(&["checkout", "--quiet", "-f", "main"]).unwrap();
+    h.drop_dns().unwrap();
+    h.commit("delete after many", &[]).unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    assert!(
+        report
+            .plan
+            .unattributable
+            .as_deref()
+            .unwrap()
+            .contains("more than")
+    );
+    assert!(sync::settled(&h.conn, &report.plan.commit).unwrap());
+}
+
+#[test]
+fn a_failed_head_is_settled_and_not_retried() {
+    let h = Harness::new().unwrap();
+    let e = anyhow::anyhow!("boom");
+    sync::settle_failure(&h.conn, "c-failed", "test", &e).unwrap();
+    sync::settle_failure(&h.conn, "c-failed", "test", &e).unwrap();
+    assert!(sync::settled(&h.conn, "c-failed").unwrap());
+    let fails = store::events(&h.conn, 10)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.step == PipelineStep::Fail)
+        .count();
+    assert_eq!(fails, 1);
+}
+
+#[test]
+fn an_approval_must_cover_the_held_plan_and_carries_its_level() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.sync().unwrap();
+    h.write(
+        &format!("{HOST_DIR}/cloud.toml"),
+        "[[cloud_instance]]\nname = \"node-9\"\n",
+    )
+    .unwrap();
+    h.drop_dns().unwrap();
+    h.commit("billable and delete", &[]).unwrap();
+    let held = h.sync().unwrap();
+    assert_eq!(held.outcome, RunOutcome::Held);
+    let introducer = held.plan.changes[0].introduced_by.clone();
+    store::approve(
+        &h.conn,
+        &introducer,
+        &super_admin(),
+        RequiredAuthority::Elevated,
+    )
+    .unwrap();
+    let partial = h.run(None, None, true).unwrap();
+    let cloud = partial
+        .plan
+        .changes
+        .iter()
+        .find(|c| c.key.noun == "cloud_instance")
+        .unwrap();
+    assert!(
+        !cloud.authorized,
+        "an elevated approval does not cover a billable change"
+    );
+
+    db::config_store::delete(
+        &h.conn,
+        LOCAL,
+        db::config_store::RowKey {
+            host_owner: LOCAL,
+            noun: "service",
+            name: "node-1-dns",
+        },
+        "operator",
+    )
+    .unwrap();
+    let err = h
+        .run(Some(super_admin()), Some(&held.plan.commit), false)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no longer the one that was held"), "{err}");
+}
+
+#[test]
+fn signer_bindings_are_audited_and_validated() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    config_source::signers::bind(&h.conn, SIGNER, SUPER_ADMIN_ID, "test").unwrap();
+    assert!(config_source::signers::unbind(&h.conn, "bad principal", "test").is_err());
+    assert!(config_source::signers::unbind(&h.conn, SIGNER, "test").unwrap());
+    let details: Vec<String> = store::events(&h.conn, 10)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.step == PipelineStep::Signer)
+        .map(|e| e.detail)
+        .collect();
+    assert_eq!(details.len(), 3, "{details:?}");
+    assert!(
+        details
+            .iter()
+            .any(|d| d.contains(&format!("(none) -> {SUPER_ADMIN_ID}")))
+    );
+    assert!(
+        details
+            .iter()
+            .any(|d| d.contains(&format!("{SUPER_ADMIN_ID} -> {SUPER_ADMIN_ID}")))
+    );
+    assert!(details.iter().any(|d| d.starts_with("unbound")));
+}
+
+#[test]
+fn the_throttle_buckets_ipv6_and_caps_the_whole_webhook() {
+    let mut throttle = Throttle::default();
+    let now = Instant::now();
+    for i in 0..watcher::DELIVERIES_PER_WINDOW {
+        let peer: std::net::IpAddr = format!("2001:db8:0:1::{i:x}").parse().unwrap();
+        assert!(throttle.allow(peer, now));
+    }
+    let rotated: std::net::IpAddr = "2001:db8:0:1::ffff".parse().unwrap();
+    assert!(!throttle.allow(rotated, now), "one /64 shares a budget");
+    let mut global = Throttle::default();
+    let mut allowed = 0;
+    for i in 0..(watcher::GLOBAL_DELIVERIES_PER_WINDOW + 10) {
+        let peer: std::net::IpAddr = format!("198.51.100.{}", i % 250).parse().unwrap();
+        let peer = if i >= 250 {
+            format!("203.0.113.{}", i % 250).parse().unwrap()
+        } else {
+            peer
+        };
+        if global.allow(peer, now) {
+            allowed += 1;
+        }
+    }
+    assert_eq!(allowed, watcher::GLOBAL_DELIVERIES_PER_WINDOW);
 }
