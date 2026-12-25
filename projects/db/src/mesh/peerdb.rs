@@ -941,7 +941,7 @@ fn record_nonce_in(conn: &Connection, record: MeshNonce<'_>, now: i64) -> Result
         nonce,
         expires_at,
     } = record;
-    anyhow::ensure!(utils::id::is_valid(nonce), "mesh nonce is not a UUID");
+    anyhow::ensure!(utils::id::is_uuidv7(nonce), "mesh nonce is not a UUIDv7");
     anyhow::ensure!(
         expires_at > now - MESH_NONCE_PRUNE_MARGIN_SECS
             && expires_at - now <= MESH_NONCE_HORIZON_SECS,

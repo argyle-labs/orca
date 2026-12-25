@@ -72,12 +72,12 @@ path `update = "protected"`.
 
 ## Validating and applying
 
-`orca config source diff --repo <checkout>` validates every fleet document,
+`orca config source diff` validates every fleet document committed at the config repo's head,
 including this one, alongside the per-host rows. Every problem, type errors
 included, is listed at once.
 
-`orca rollout policy apply --repo <checkout>` applies the document on the
-controller it names, and is refused anywhere else. It needs an admin, and
+`orca rollout policy apply` applies the document committed at the config repo's
+head (read from the commit, never a working tree) on the controller it names, and is refused anywhere else. It needs an admin, and
 automatic rolls act with the applying operator's authority.
 
 - `--dry-run` validates and returns the revision and what would change.
@@ -228,14 +228,14 @@ the mesh has no fleet-wide lease yet.
    `[ci]` secrets). Releases published after that are signed; earlier ones are
    held as `unsigned`.
 2. Find the system ids: `orca system list`.
-3. Write `config/_fleet/rollout.toml` in meerkat:
+3. Commit `config/_fleet/rollout.toml` to the config repo:
    - name the controller;
    - mark the gateway, DNS and the mesh anchor `update = "protected"`;
    - keep `defaults.update = "manual"` until the rings are as wanted.
-4. Check it: `orca config source diff --repo <meerkat>` lists any problem under
+4. Check it: `orca config source diff` lists any problem under
    `fleetDocuments`.
 5. On the controller, as an admin, run
-   `orca rollout policy apply --repo <meerkat> --dry-run`. Review the changes,
+   `orca rollout policy apply --dry-run`. Review the changes,
    then apply with `--revision <sha256>` from the dry run.
 6. Confirm with `orca rollout policy detail`.
 7. Within ten minutes `orca rollout list` shows the release feeds and any plan.

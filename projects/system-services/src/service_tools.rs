@@ -1073,7 +1073,7 @@ mod tests {
 
     #[test]
     fn unknown_or_malformed_target_id_is_rejected() {
-        let unknown = "0b6f2c1e-3d4a-4f5b-8c9d-0e1f2a3b4c5d".to_owned();
+        let unknown = "0b6f2c1e-3d4a-7f5b-8c9d-0e1f2a3b4c5d".to_owned();
         assert!(
             select_deploy_target(
                 two_docker_targets(),

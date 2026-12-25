@@ -188,6 +188,10 @@ gate() {
   ./scripts/check-no-test-scope.sh
   echo "==> duplicate crate ratchet"
   ./scripts/check-dup-crates.sh
+  echo "==> duplicate code"
+  node --experimental-strip-types --no-warnings lint/duplication.ts
+  echo "==> shared types"
+  node --experimental-strip-types --no-warnings lint/shared-types.ts
 
   if [ -f .config/hakari.toml ]; then
     echo "==> workspace-hack (hakari)"

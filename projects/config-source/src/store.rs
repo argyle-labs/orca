@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::authority::RequiredAuthority;
 use crate::pipeline::HeldPlan;
 
 const STATE_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_state (
@@ -13,10 +14,12 @@ const STATE_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_state (
     refused_commit TEXT
 )";
 
-const APPROVALS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_approvals (
+const APPROVALS_SQL: &str = "DROP TABLE IF EXISTS config_source_approvals;
+CREATE TABLE IF NOT EXISTS config_source_grants (
     commit_sha TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     username TEXT NOT NULL,
+    authority TEXT NOT NULL,
     approved_at_ms INTEGER NOT NULL
 )";
 
@@ -54,7 +57,7 @@ inventory::submit! {
     macro_runtime::SchemaFragment { name: "config_source_objects", sql: OBJECTS_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_approvals", sql: APPROVALS_SQL }
+    macro_runtime::SchemaFragment { name: "config_source_grants", sql: APPROVALS_SQL }
 }
 inventory::submit! {
     macro_runtime::SchemaFragment { name: "config_source_deliveries", sql: DELIVERIES_SQL }
@@ -83,6 +86,12 @@ pub enum PipelineStep {
     Apply,
     #[schemars(description = "Applying the plan failed and was rolled back.")]
     Fail,
+    #[schemars(description = "A signing principal was bound to or unbound from an orca user.")]
+    Signer,
+    #[schemars(
+        description = "The config repo setting moved to another url or branch; applied state, holds, approvals and provenance were cleared."
+    )]
+    Reset,
 }
 
 impl PipelineStep {
@@ -95,6 +104,8 @@ impl PipelineStep {
             Self::Hold => "hold",
             Self::Apply => "apply",
             Self::Fail => "fail",
+            Self::Signer => "signer",
+            Self::Reset => "reset",
         }
     }
 
@@ -107,6 +118,8 @@ impl PipelineStep {
             Self::Hold,
             Self::Apply,
             Self::Fail,
+            Self::Signer,
+            Self::Reset,
         ]
         .into_iter()
         .find(|step| step.as_str() == s)
@@ -165,7 +178,7 @@ pub fn record(
     )?;
     conn.execute(
         "DELETE FROM config_source_events
-         WHERE at_ms < ?1 AND step NOT IN ('apply', 'hold', 'fail')",
+         WHERE at_ms < ?1 AND step NOT IN ('apply', 'hold', 'fail', 'signer', 'reset')",
         params![utils::time::now_millis_since_epoch() - EVENT_RETENTION_MS],
     )?;
     Ok(())
@@ -187,29 +200,50 @@ pub fn approve(
     conn: &Connection,
     commit: &str,
     approver: &crate::authority::Approver,
+    level: RequiredAuthority,
 ) -> Result<()> {
     conn.execute(
-        "INSERT OR IGNORE INTO config_source_approvals (commit_sha, user_id, username, approved_at_ms)
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO config_source_grants (commit_sha, user_id, username, authority, approved_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(commit_sha) DO UPDATE SET
+             user_id = excluded.user_id,
+             username = excluded.username,
+             authority = excluded.authority,
+             approved_at_ms = excluded.approved_at_ms",
         params![
             commit,
             approver.user_id,
             approver.username,
+            level.as_str(),
             utils::time::now_millis_since_epoch()
         ],
     )?;
     Ok(())
 }
 
-pub fn approved(conn: &Connection, commit: &str) -> Result<bool> {
-    Ok(conn
+pub fn approved_level(conn: &Connection, commit: &str) -> Result<Option<RequiredAuthority>> {
+    let level = conn
         .query_row(
-            "SELECT 1 FROM config_source_approvals WHERE commit_sha = ?1",
+            "SELECT authority FROM config_source_grants WHERE commit_sha = ?1",
             params![commit],
-            |_| Ok(()),
+            |r| r.get::<_, String>(0),
         )
-        .optional()?
-        .is_some())
+        .optional()?;
+    Ok(level.and_then(|l| match l.as_str() {
+        "billable" => Some(RequiredAuthority::Billable),
+        "elevated" => Some(RequiredAuthority::Elevated),
+        "admin" => Some(RequiredAuthority::Admin),
+        _ => None,
+    }))
+}
+
+pub fn forget_repository(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "DELETE FROM config_source_state;
+         DELETE FROM config_source_grants;
+         DELETE FROM config_source_objects;",
+    )?;
+    Ok(())
 }
 
 pub fn refused_commit(conn: &Connection) -> Result<Option<String>> {
@@ -350,4 +384,29 @@ pub fn drop_object(conn: &Connection, key: &ObjectKey) -> Result<()> {
         params![key.host_owner, key.noun, key.name],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approvals_without_a_level_are_dropped_with_their_table() {
+        let conn = db::testing::test_conn().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE config_source_approvals (commit_sha TEXT PRIMARY KEY, user_id TEXT, username TEXT, approved_at_ms INTEGER);
+             INSERT INTO config_source_approvals VALUES ('c-1', 'u', 'user-1', 0);",
+        )
+        .unwrap();
+        conn.execute_batch(APPROVALS_SQL).unwrap();
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'config_source_approvals'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0);
+        assert_eq!(approved_level(&conn, "c-1").unwrap(), None);
+    }
 }
