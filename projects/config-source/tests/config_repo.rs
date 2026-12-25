@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use config_source::authority::{Approver, Authority, DeclaredNoun};
+use config_source::authority::{Approver, DeclaredNoun, RequiredAuthority};
 use config_source::pipeline::{ChangeAction, RunOutcome, RunReport};
 use config_source::repo::ConfigRepo;
 use config_source::store::{self, PipelineStep};
@@ -14,7 +14,7 @@ const SERVICES: &str = "config/01a2a5a3-c85b-72a6-b130-4f590c4463d9/services.tom
 const ELEVATED_EMAIL: &str = "user-1@example.net";
 
 inventory::submit! {
-    DeclaredNoun { noun: "cloud_instance", authority: Authority::Billable }
+    DeclaredNoun { noun: "cloud_instance", authority: RequiredAuthority::Billable }
 }
 
 struct Harness {
@@ -324,7 +324,7 @@ fn an_unauthorized_elevated_merge_is_held_until_an_approver_applies_it() {
         .unwrap();
     let held = h.sync(None, false).unwrap();
     assert_eq!(held.outcome, RunOutcome::Held, "{held:?}");
-    assert_eq!(held.plan.needs, Some(Authority::Elevated));
+    assert_eq!(held.plan.needs, Some(RequiredAuthority::Elevated));
     assert!(
         h.live("node-1-dns").unwrap().is_some(),
         "a held delete must not run"
@@ -360,13 +360,13 @@ fn a_billable_change_applies_only_from_an_elevated_commit_identity() {
         RunOutcome::Held,
         "unsigned commits do not carry authority"
     );
-    assert_eq!(signed_only.plan.needs, Some(Authority::Billable));
+    assert_eq!(signed_only.plan.needs, Some(RequiredAuthority::Billable));
     assert!(signed_only.identity.user.is_none());
 
     h.repo.require_signed = false;
     let trusted = h.sync(None, false).unwrap();
     assert_eq!(trusted.outcome, RunOutcome::Applied, "{trusted:?}");
-    assert_eq!(trusted.identity.authorizes, Authority::Billable);
+    assert_eq!(trusted.identity.authorizes, RequiredAuthority::Billable);
     assert_eq!(trusted.identity.user.unwrap().role, "super-admin");
 }
 

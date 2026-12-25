@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::json::ConfigJson;
 
-use crate::authority::{self, Approver, Authority, CommitIdentity};
+use crate::authority::{self, Approver, CommitIdentity, RequiredAuthority};
 use crate::reconcile::{RepoRow, SchemaIndex, validate_row};
 use crate::store::{self, PipelineStep};
 
@@ -147,7 +147,7 @@ pub struct ObjectChange {
     #[serde(flatten)]
     pub key: ObjectKey,
     pub action: ChangeAction,
-    pub authority: Authority,
+    pub authority: RequiredAuthority,
     #[schemars(
         description = "The file that declares it; for a delete, the file that last declared it."
     )]
@@ -169,7 +169,7 @@ pub struct SourcePlan {
     #[schemars(
         description = "The highest authority any change needs; absent when nothing changes."
     )]
-    pub needs: Option<Authority>,
+    pub needs: Option<RequiredAuthority>,
     #[schemars(description = "Objects declared for other systems; each system applies its own.")]
     pub other_systems: usize,
     #[schemars(
@@ -193,7 +193,7 @@ pub fn schema_index(conn: &Connection) -> Result<SchemaIndex> {
 fn change(key: &ObjectKey, action: ChangeAction, path: &str) -> ObjectChange {
     let noun = authority::noun_authority(&key.noun);
     let authority = if action == ChangeAction::Delete {
-        noun.max(Authority::Elevated)
+        noun.max(RequiredAuthority::Elevated)
     } else {
         noun
     };
@@ -326,11 +326,10 @@ fn summary(plan: &SourcePlan) -> String {
     )
 }
 
-fn granted(req: &RunRequest<'_>) -> Authority {
-    let by_approver = req
-        .approver
-        .as_ref()
-        .map_or(Authority::Admin, |a| authority::authority_of_role(&a.role));
+fn granted(req: &RunRequest<'_>) -> RequiredAuthority {
+    let by_approver = req.approver.as_ref().map_or(RequiredAuthority::Admin, |a| {
+        authority::authority_of_role(&a.role)
+    });
     req.identity.authorizes.max(by_approver)
 }
 
@@ -370,7 +369,7 @@ pub fn run(conn: &Connection, req: RunRequest<'_>) -> Result<RunReport> {
 }
 
 fn held_detail(plan: &SourcePlan) -> String {
-    let needs = plan.needs.unwrap_or(Authority::Admin);
+    let needs = plan.needs.unwrap_or(RequiredAuthority::Admin);
     format!(
         "needs {needs:?} authority (role {}); {}",
         needs.required_role(),

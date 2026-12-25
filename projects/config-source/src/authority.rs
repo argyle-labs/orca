@@ -12,13 +12,13 @@ use crate::git::{CommitMeta, Signature};
 #[schemars(
     description = "The authority a change needs. `admin` changes apply from any commit on the configured branch; `elevated` and `billable` changes need an approver with the `super-admin` role."
 )]
-pub enum Authority {
+pub enum RequiredAuthority {
     Admin,
     Elevated,
     Billable,
 }
 
-impl Authority {
+impl RequiredAuthority {
     #[must_use]
     pub const fn required_role(self) -> &'static str {
         match self {
@@ -31,19 +31,19 @@ impl Authority {
 #[derive(Debug, Clone, Copy)]
 pub struct DeclaredNoun {
     pub noun: &'static str,
-    pub authority: Authority,
+    pub authority: RequiredAuthority,
 }
 
 inventory::collect!(DeclaredNoun);
 
 #[must_use]
-pub fn noun_authority(noun: &str) -> Authority {
+pub fn noun_authority(noun: &str) -> RequiredAuthority {
     inventory::iter::<DeclaredNoun>
         .into_iter()
         .filter(|d| d.noun == noun)
         .map(|d| d.authority)
         .max()
-        .unwrap_or(Authority::Admin)
+        .unwrap_or(RequiredAuthority::Admin)
 }
 
 #[derive::snake_aliases]
@@ -80,7 +80,7 @@ pub struct CommitIdentity {
     )]
     pub user: Option<Approver>,
     #[schemars(description = "The highest authority this commit carries on its own.")]
-    pub authorizes: Authority,
+    pub authorizes: RequiredAuthority,
 }
 
 fn approver(conn: &Connection, email: &str) -> Result<Option<Approver>> {
@@ -94,11 +94,11 @@ fn approver(conn: &Connection, email: &str) -> Result<Option<Approver>> {
 }
 
 #[must_use]
-pub fn authority_of_role(role: &str) -> Authority {
-    if contract::roles::satisfies(role, Authority::Billable.required_role()) {
-        Authority::Billable
+pub fn authority_of_role(role: &str) -> RequiredAuthority {
+    if contract::roles::satisfies(role, RequiredAuthority::Billable.required_role()) {
+        RequiredAuthority::Billable
     } else {
-        Authority::Admin
+        RequiredAuthority::Admin
     }
 }
 
@@ -121,7 +121,7 @@ pub fn identify(
         .flatten();
     let authorizes = user
         .as_ref()
-        .map_or(Authority::Admin, |u| authority_of_role(&u.role));
+        .map_or(RequiredAuthority::Admin, |u| authority_of_role(&u.role));
     Ok(CommitIdentity {
         commit: meta.sha.clone(),
         author_email: meta.author_email.clone(),
