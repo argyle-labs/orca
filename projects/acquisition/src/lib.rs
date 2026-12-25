@@ -3,7 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use thiserror::Error;
-use uuid::Uuid;
+use utils::id::Id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -37,8 +37,6 @@ pub enum AcquisitionError {
     InvalidUrl(String),
     #[error("{0:?} requires a secret")]
     MissingSecret(Protocol),
-    #[error("id is not a UUIDv7")]
-    NotV7Id,
     #[error("url {0:?} must not embed credentials")]
     CredentialsInUrl(String),
     #[error("plain http only allowed to a private or loopback ip literal: {0:?}")]
@@ -62,7 +60,7 @@ const fn verify_tls_default() -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DownloadClient {
-    pub id: Uuid,
+    pub id: Id,
     pub name: String,
     pub protocol: Protocol,
     pub provider: String,
@@ -78,7 +76,6 @@ pub struct DownloadClient {
 impl DownloadClient {
     #[cfg(feature = "validate-url")]
     pub fn validate(&self) -> Result<(), AcquisitionError> {
-        uuidv7(self.id)?;
         non_empty("name", &self.name)?;
         non_empty("provider", &self.provider)?;
         check_url(&self.connection.url)?;
@@ -110,7 +107,7 @@ impl DownloadClient {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Indexer {
-    pub id: Uuid,
+    pub id: Id,
     pub name: String,
     pub protocol: IndexerProtocol,
     pub url: String,
@@ -128,7 +125,6 @@ pub struct Indexer {
 impl Indexer {
     #[cfg(feature = "validate-url")]
     pub fn validate(&self) -> Result<(), AcquisitionError> {
-        uuidv7(self.id)?;
         non_empty("name", &self.name)?;
         non_empty("provider", &self.provider)?;
         check_url(&self.url)?;
@@ -175,7 +171,7 @@ impl fmt::Debug for ResolvedConnection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ResolvedDownloadClient {
-    pub id: Uuid,
+    pub id: Id,
     pub name: String,
     pub protocol: Protocol,
     pub provider: String,
@@ -187,7 +183,7 @@ pub struct ResolvedDownloadClient {
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct ResolvedIndexer {
-    pub id: Uuid,
+    pub id: Id,
     pub name: String,
     pub protocol: IndexerProtocol,
     pub url: String,
@@ -225,14 +221,6 @@ fn non_empty(field: &'static str, value: &str) -> Result<(), AcquisitionError> {
 }
 
 #[cfg(feature = "validate-url")]
-const fn uuidv7(id: Uuid) -> Result<(), AcquisitionError> {
-    if id.get_version_num() != 7 {
-        return Err(AcquisitionError::NotV7Id);
-    }
-    Ok(())
-}
-
-#[cfg(feature = "validate-url")]
 fn check_url(raw: &str) -> Result<(), AcquisitionError> {
     let u = url::Url::parse(raw).map_err(|_| AcquisitionError::InvalidUrl(raw.to_owned()))?;
     if !u.username().is_empty() || u.password().is_some() {
@@ -263,7 +251,7 @@ mod tests {
         assert!(serde_json::from_value::<ClientConnection>(conn("a.b")).is_ok());
         assert!(serde_json::from_value::<ClientConnection>(conn("github_token")).is_err());
         let mut idx = serde_json::json!({
-            "id": Uuid::now_v7(), "name": "n", "protocol": "torznab", "provider": "p", "url": "http://i",
+            "id": utils::id::new(), "name": "n", "protocol": "torznab", "provider": "p", "url": "http://i",
             "api_key": "secret:x"
         });
         let err = serde_json::from_value::<Indexer>(idx.clone())
@@ -271,12 +259,17 @@ mod tests {
             .to_string();
         assert!(err.contains("secret_ref"), "{err}");
         idx["api_key"] = serde_json::json!("a.b");
-        assert!(serde_json::from_value::<Indexer>(idx).is_ok());
+        assert!(serde_json::from_value::<Indexer>(idx.clone()).is_ok());
+        idx["id"] = serde_json::json!("f47ac10b-58cc-4372-a567-0e02b2c3d479");
+        let err = serde_json::from_value::<Indexer>(idx)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("UUIDv7"), "{err}");
     }
 
     fn client(protocol: Protocol, secret: bool) -> DownloadClient {
         DownloadClient {
-            id: Uuid::now_v7(),
+            id: Id::mint(),
             name: "dl".into(),
             protocol,
             provider: "some-plugin".into(),
@@ -294,7 +287,7 @@ mod tests {
 
     fn indexer(protocol: IndexerProtocol, api_key: bool) -> Indexer {
         Indexer {
-            id: Uuid::now_v7(),
+            id: Id::mint(),
             name: "idx".into(),
             protocol,
             url: "https://192.0.2.6/api".into(),
@@ -345,9 +338,6 @@ mod tests {
         c.connection.url = "http://[fd00::5]:8080".into();
         assert_eq!(c.validate(), Ok(()));
         c.connection.url = "http://10.0.0.5".into();
-        c.id = Uuid::parse_str("f47ac10b-58cc-4372-a567-0e02b2c3d479").unwrap();
-        assert_eq!(c.validate(), Err(AcquisitionError::NotV7Id));
-        c.id = Uuid::now_v7();
         c.provider = String::new();
         assert_eq!(c.validate(), Err(AcquisitionError::Empty("provider")));
         c.name = " ".into();

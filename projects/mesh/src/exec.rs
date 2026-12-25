@@ -285,11 +285,12 @@ pub async fn ping(peer_id: &str) -> MeshPingOutput {
 }
 
 pub fn discover() -> Result<Vec<MeshDiscoveryRowDto>> {
-    let rows = db::pool::with_pooled_or_open(pdb::list_discovery)?;
+    let rows = db::pool::with_read_pooled_or_open(pdb::list_discovery)?;
     Ok(rows
         .into_iter()
         .map(|r| MeshDiscoveryRowDto {
             pubkey_fp: r.pubkey_fp,
+            candidate_id: r.candidate_id,
             peer_id: r.peer_id,
             hostname: r.hostname,
             addr: r.addr,
@@ -1697,6 +1698,7 @@ mod tests {
     fn discovery_row_dto_uses_discovery_state_key_and_omits_none_peer_id() {
         let dto = MeshDiscoveryRowDto {
             pubkey_fp: "fp1".into(),
+            candidate_id: utils::id::new(),
             peer_id: None,
             hostname: "host-e".into(),
             addr: "10.0.0.1".into(),

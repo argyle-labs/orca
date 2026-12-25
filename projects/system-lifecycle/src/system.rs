@@ -412,7 +412,7 @@ async fn system_health(
 /// reported rather than probed.
 fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
     let error = format!(
-        "not probed: roster row `{id}` is not a UUID, so it cannot be addressed by id; \
+        "not probed: roster row `{id}` is not a UUIDv7, so it cannot be addressed by id; \
          re-join `{host}` on a UUID identity (docs/fleet-wipe-rejoin-runbook.md)"
     );
     let remedy = contract::Remedy::new("system.unaddressable", format!("{host} has no system id"))
@@ -604,6 +604,8 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
     let disk = probe_orca_disk(&ctx.config.app_dir);
+    let mut remedies = disk_remedies(disk.as_ref(), crate::maintenance::disk_thresholds().0);
+    remedies.extend(legacy_id_remedies(&db::mesh::list_legacy_id_rows(&conn)?));
     Ok(HealthReport {
         healthy: daemon.running,
         version: utils::build_info::version().into(),
@@ -611,9 +613,37 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         machine_id,
         daemon,
         checked_at_ms: utils::time::now_millis_since_epoch(),
-        remedies: disk_remedies(disk.as_ref(), crate::maintenance::disk_thresholds().0),
+        remedies,
         disk,
     })
+}
+
+fn legacy_id_remedies(rows: &[db::mesh::LegacyIdRow]) -> Vec<contract::Remedy> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let listed: Vec<String> = rows
+        .iter()
+        .map(|r| format!("{} ({} in {})", r.id, r.hostname, r.table))
+        .collect();
+    let ids: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let remedy = contract::Remedy::new(
+        "mesh.legacy_id",
+        format!(
+            "{} mesh row(s) carry an id that is not a UUIDv7",
+            rows.len()
+        ),
+    )
+    .cause(format!(
+        "these rows predate UUIDv7 ids and no system can be addressed by them: {}",
+        listed.join(", ")
+    ));
+    vec![ids.into_iter().fold(remedy, |remedy, id| {
+        remedy.action(contract::Remediation::Automatic {
+            tool: "system.mesh.delete".into(),
+            args: serde_json::json!({ "action": "forget", "id": id }).into(),
+        })
+    })]
 }
 
 fn disk_remedies(disk: Option<&DiskHealth>, warn_pct: i64) -> Vec<contract::Remedy> {
@@ -1061,6 +1091,39 @@ mod tests {
         assert!(err.contains("`peer.c56ccc7c2039` is not a UUID"), "{err}");
         assert!(err.contains("re-join `kolvo`"), "{err}");
         assert_eq!(row.remedies[0].id, "system.unaddressable");
+    }
+
+    #[test]
+    fn legacy_id_rows_surface_one_problem_with_a_forget_plan_per_id() {
+        assert!(legacy_id_remedies(&[]).is_empty());
+        let legacy = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+        let row = |table| db::mesh::LegacyIdRow {
+            table,
+            id: legacy.to_owned(),
+            hostname: "old".to_owned(),
+        };
+        let remedies = legacy_id_remedies(&[row("mesh_peers"), row("mesh_discovery")]);
+        assert_eq!(remedies.len(), 1);
+        assert_eq!(remedies[0].id, "mesh.legacy_id");
+        let cause = remedies[0].cause.as_deref().unwrap();
+        assert!(
+            cause.contains("in mesh_peers") && cause.contains("in mesh_discovery"),
+            "{cause}"
+        );
+        assert_eq!(remedies[0].actions.len(), 1);
+        let contract::Remediation::Automatic { tool, args } = &remedies[0].actions[0] else {
+            panic!("forget is automatic");
+        };
+        assert_eq!(tool, "system.mesh.delete");
+        assert_eq!(args.0["action"], "forget");
+        assert_eq!(args.0["id"], legacy);
+        assert!(
+            args.0["id"]
+                .as_str()
+                .unwrap()
+                .parse::<system::system_id::LegacySystemId>()
+                .is_ok()
+        );
     }
 
     #[test]

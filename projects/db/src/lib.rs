@@ -2065,6 +2065,41 @@ mod registry_tests {
     }
 
     #[test]
+    fn candidate_id_migration_backfills_v7_and_drops_minted_candidate_claims() {
+        let conn = test_conn().unwrap();
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        conn.execute_batch(
+            "INSERT INTO mesh_discovery
+                 (pubkey_fp, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+             VALUES ('fp-a', 'a', '192.0.2.1', 1, 'unclaimed', 0, 0, 0),
+                    ('fp-b', 'b', '192.0.2.2', 1, 'unclaimed', 0, 0, 0);
+             INSERT INTO claim_identity (provider, provider_instance, kind, native_id, uuid, minted_at)
+             VALUES ('mesh', 'local', 'candidate', 'fp-a', uuidv7(), 0),
+                    ('orca', 'local', 'deploy-target', 'h/lxc/proxmox', uuidv7(), 0);",
+        )
+        .unwrap();
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        let ids: Vec<String> = conn
+            .prepare("SELECT candidate_id FROM mesh_discovery ORDER BY pubkey_fp")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.iter().all(|id| utils::id::is_uuidv7(id)), "{ids:?}");
+        assert_ne!(ids[0], ids[1]);
+        let kinds: Vec<String> = conn
+            .prepare("SELECT kind FROM claim_identity")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kinds, ["deploy-target"]);
+    }
+
+    #[test]
     fn credential_generation_triggers_survive_every_migration() {
         let conn = test_conn().unwrap();
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();

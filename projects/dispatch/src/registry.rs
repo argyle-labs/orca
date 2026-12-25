@@ -354,13 +354,10 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
         .as_object_mut()
         .and_then(|o| o.remove(SYSTEM_ID_KEY))
         .unwrap_or(Value::Null);
-    let Some(sel) = raw
-        .as_str()
-        .map(str::trim)
-        .filter(|s| utils::id::is_uuidv7(s))
-    else {
-        anyhow::bail!("{SYSTEM_ID_KEY}: must be a system UUID; omit it to run here, got {raw}");
+    let Some(id) = raw.as_str().and_then(|s| s.parse::<utils::id::Id>().ok()) else {
+        anyhow::bail!("{SYSTEM_ID_KEY}: must be a system UUIDv7; omit it to run here, got {raw}");
     };
+    let sel = id.as_str();
     let svc = ctx
         .service::<Arc<dyn contract::RemoteExec>>()
         .map_err(|_| anyhow::anyhow!("unknown system `{sel}`: no mesh transport to resolve it"))?;

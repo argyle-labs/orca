@@ -22,7 +22,7 @@ impl SystemId {
 
 /// Leads every [`InvalidSystemId`] message, followed by the rejected input in
 /// backticks. [`SystemIdHint`] finds the input by it.
-const INVALID_PREFIX: &str = "expected a system id (UUID), got `";
+const INVALID_PREFIX: &str = "expected a system id (UUIDv7), got `";
 
 /// A non-UUID passed where a system id was required.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,6 +299,87 @@ impl schemars::JsonSchema for SystemId {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(transparent)]
+pub struct LegacySystemId(String);
+
+impl LegacySystemId {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidLegacySystemId(String);
+
+impl std::fmt::Display for InvalidLegacySystemId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "expected a system id (any UUID version), got `{}` — `orca system list` shows each system's id",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for InvalidLegacySystemId {}
+
+impl std::str::FromStr for LegacySystemId {
+    type Err = InvalidLegacySystemId;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        let parsed = uuid::Uuid::try_parse(trimmed)
+            .ok()
+            .filter(|u| !u.is_nil() && !u.is_max());
+        match (parsed, trimmed.len()) {
+            (Some(u), 36) => Ok(Self(u.hyphenated().to_string())),
+            (Some(_), 32) if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) => {
+                Ok(Self(trimmed.to_owned()))
+            }
+            _ => Err(InvalidLegacySystemId(s.to_owned())),
+        }
+    }
+}
+
+impl std::ops::Deref for LegacySystemId {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for LegacySystemId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for LegacySystemId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl schemars::JsonSchema for LegacySystemId {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "LegacySystemId".into()
+    }
+
+    fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = utils::id::uuid_schema();
+        schema.insert("x-orca-ref".into(), "system".into());
+        schema
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +426,32 @@ mod tests {
             Some(Hint::One { kind, id }) => (kind, id),
             other => panic!("expected one match for {input}, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn legacy_system_id_accepts_any_uuid_version_and_nothing_else() {
+        for ok in [
+            DEV_12,
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            "fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac",
+            "f47ac10b58cc4372a5670e02b2c3d479",
+        ] {
+            assert_eq!(ok.parse::<LegacySystemId>().unwrap().as_str(), ok);
+        }
+        for bad in [
+            "nope",
+            "",
+            "00000000-0000-0000-0000-000000000000",
+            "{f47ac10b-58cc-4372-a567-0e02b2c3d479}",
+            "F47AC10B58CC4372A5670E02B2C3D479",
+        ] {
+            assert!(bad.parse::<LegacySystemId>().is_err(), "{bad}");
+        }
+        assert!(
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+                .parse::<SystemId>()
+                .is_err()
+        );
     }
 
     #[test]
@@ -411,7 +518,7 @@ mod tests {
         let err = "nope".parse::<SystemId>().unwrap_err();
         assert_eq!(
             err.to_string(),
-            "expected a system id (UUID), got `nope` — `orca system list` shows each system's id"
+            "expected a system id (UUIDv7), got `nope` — `orca system list` shows each system's id"
         );
     }
 

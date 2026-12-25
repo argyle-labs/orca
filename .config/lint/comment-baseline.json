@@ -161,7 +161,7 @@
   "projects/db/src/user_two_factor.rs": 2,
   "projects/db/tests/sqlite_compile_flags.rs": 1,
   "projects/deploy-target/Cargo.toml": 19,
-  "projects/deploy-target/src/lib.rs": 127,
+  "projects/deploy-target/src/lib.rs": 126,
   "projects/dev/Cargo.toml": 3,
   "projects/dev/src/dev_serve.rs": 3,
   "projects/dev/src/lib.rs": 22,

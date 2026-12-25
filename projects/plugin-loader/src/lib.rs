@@ -545,6 +545,26 @@ fn changes_workloads(op: &str) -> bool {
 }
 
 fn register_deploy_target_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+    register_deploy_target_backend_with(def, invoke, |canonical_key| {
+        db::pool::with_pooled_or_open(|conn| deploy_target_uuid(conn, canonical_key))
+    })
+}
+
+fn deploy_target_uuid(conn: &rusqlite::Connection, canonical_key: &str) -> Result<String> {
+    identities::claim_identity::resolve_or_mint(
+        conn,
+        "orca",
+        "local",
+        "deploy-target",
+        canonical_key,
+    )
+}
+
+fn register_deploy_target_backend_with(
+    def: &BackendDef,
+    invoke: BackendInvoke,
+    resolve_uuid: impl FnOnce(&str) -> Result<String>,
+) -> Result<()> {
     use plugin_toolkit::deploy_target::{self, DeployError, InvokeThunk};
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
         let args = sj::from_str(&args_json)
@@ -568,7 +588,19 @@ fn register_deploy_target_backend(def: &BackendDef, invoke: BackendInvoke) -> Re
         provisioning: def.provisioning.clone(),
         data_roots: def.data_roots.clone(),
     };
-    deploy_target::register_from_def(spec, thunk)
+    let canonical_key = spec
+        .target_id()
+        .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))?
+        .canonical_key();
+    let uuid = resolve_uuid(&canonical_key)
+        .and_then(|id| Ok(id.parse::<utils::id::Id>()?))
+        .map_err(|e| {
+            anyhow!(
+                "register deploy-target backend '{}': resolve its id: {e}",
+                def.name
+            )
+        })?;
+    deploy_target::register_from_def(uuid, spec, thunk)
         .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
 }
 
@@ -3703,9 +3735,59 @@ mod loader_tests {
             invoke_prefix: host.to_owned(),
             ..Default::default()
         };
-        register_deploy_target_backend(&def, invoke).expect("deploy-target register");
+        register_deploy_target_backend_with(&def, invoke, resolve_test_target_id)
+            .expect("deploy-target register");
         plugin_toolkit::deploy_target::target_by_triple(&docker_cli_id(host))
             .expect("target is registered")
+    }
+
+    fn resolve_test_target_id(canonical_key: &str) -> Result<String> {
+        static TARGET_IDS: std::sync::LazyLock<std::sync::Mutex<rusqlite::Connection>> =
+            std::sync::LazyLock::new(|| {
+                std::sync::Mutex::new(db::testing::test_conn().expect("test db"))
+            });
+        let conn = TARGET_IDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        deploy_target_uuid(&conn, canonical_key)
+    }
+
+    fn deploy_target_uuid_of(host: &str) -> Option<utils::id::Id> {
+        plugin_toolkit::deploy_target::entries()
+            .into_iter()
+            .find(|(_, t)| t.id().canonical_key() == docker_cli_id(host).canonical_key())
+            .map(|(uuid, _)| uuid)
+    }
+
+    #[test]
+    fn a_target_id_lookup_failure_fails_the_registration() {
+        let host = "loader-deploy-id-down";
+        let def = BackendDef {
+            domain: "deploy_target".to_owned(),
+            name: host.to_owned(),
+            runtime: "docker".to_owned(),
+            kind: "cli".to_owned(),
+            invoke_prefix: host.to_owned(),
+            ..Default::default()
+        };
+        let err =
+            register_deploy_target_backend_with(&def, noop_invoke(), |_| Err(anyhow!("db down")))
+                .expect_err("a failed id lookup must refuse the target");
+        assert!(err.to_string().contains("db down"), "{err}");
+        assert!(plugin_toolkit::deploy_target::target_by_triple(&docker_cli_id(host)).is_none());
+    }
+
+    #[test]
+    fn a_re_registered_target_keeps_its_id() {
+        let host = "loader-deploy-keeps-id";
+        register_docker_cli_target(host, noop_invoke());
+        let first = deploy_target_uuid_of(host).expect("registered");
+        assert!(utils::id::is_uuidv7(first.as_str()));
+        domain_deregister("deploy_target", host);
+        assert!(deploy_target_uuid_of(host).is_none());
+        register_docker_cli_target(&host.to_ascii_uppercase(), noop_invoke());
+        assert_eq!(deploy_target_uuid_of(host), Some(first));
+        domain_deregister("deploy_target", host);
     }
 
     fn docker_cli_id(host: &str) -> plugin_toolkit::deploy_target::TargetId {
@@ -3758,7 +3840,7 @@ mod loader_tests {
             invoke_prefix: host.to_owned(),
             ..Default::default()
         };
-        register_deploy_target_backend(&def, invoke)?;
+        register_deploy_target_backend_with(&def, invoke, resolve_test_target_id)?;
         let target = deploy_target::target_by_triple(&TargetId {
             host: host.to_owned(),
             runtime: Runtime::Docker,
@@ -3811,7 +3893,7 @@ mod loader_tests {
             invoke_prefix: "loader-deploy-badrt".to_owned(),
             ..Default::default()
         };
-        let err = register_deploy_target_backend(&def, noop_invoke())
+        let err = register_deploy_target_backend_with(&def, noop_invoke(), resolve_test_target_id)
             .expect_err("unknown runtime must be rejected");
         assert!(
             err.to_string().contains("loader-deploy-badrt"),

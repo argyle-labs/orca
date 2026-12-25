@@ -20,10 +20,11 @@ pub fn is_valid(s: &str) -> bool {
 
 #[must_use]
 pub fn is_uuidv7(s: &str) -> bool {
-    uuid::Uuid::parse_str(s).is_ok_and(|u| is_v7(&u))
+    s.parse::<Id>().is_ok_and(|id| id.as_str() == s)
 }
 
-fn is_v7(u: &uuid::Uuid) -> bool {
+#[must_use]
+pub fn is_v7(u: &uuid::Uuid) -> bool {
     u.get_version_num() == 7 && u.get_variant() == uuid::Variant::RFC4122
 }
 
@@ -32,6 +33,11 @@ fn is_v7(u: &uuid::Uuid) -> bool {
 pub struct Id(String);
 
 impl Id {
+    #[must_use]
+    pub fn mint() -> Self {
+        Self(new())
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -168,6 +174,16 @@ mod tests {
         // Garbage / short hex is neither.
         assert!(!is_uuidv7("c56ccc7c2039"));
         assert!(!is_uuidv7("not-a-uuid"));
+        let minted = new();
+        for spelling in [
+            format!("{{{minted}}}"),
+            format!("urn:uuid:{minted}"),
+            minted.to_ascii_uppercase(),
+            format!(" {minted}"),
+        ] {
+            assert!(!is_uuidv7(&spelling), "{spelling}");
+        }
+        assert!(is_uuidv7(&minted.replace('-', "")));
     }
 
     #[test]
@@ -233,6 +249,13 @@ mod tests {
         ] {
             assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_owned()));
         }
+    }
+
+    #[test]
+    fn mint_is_a_fresh_v7_id() {
+        let (a, b) = (Id::mint(), Id::mint());
+        assert!(is_uuidv7(a.as_str()));
+        assert_ne!(a, b);
     }
 
     #[test]

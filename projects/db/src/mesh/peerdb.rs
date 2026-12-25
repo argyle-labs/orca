@@ -16,6 +16,7 @@ use utils::time::now_secs_since_epoch as now_secs;
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DiscoveryRow {
     pub pubkey_fp: String,
+    pub candidate_id: String,
     pub peer_id: Option<String>,
     pub hostname: String,
     pub addr: String,
@@ -66,8 +67,8 @@ pub fn upsert_discovery(conn: &Connection, peer: DiscoveredPeer<'_>) -> Result<(
     )?;
     conn.execute(
         "INSERT INTO mesh_discovery
-             (pubkey_fp, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(pubkey_fp) DO UPDATE SET
              peer_id      = COALESCE(excluded.peer_id, mesh_discovery.peer_id),
              hostname     = excluded.hostname,
@@ -78,6 +79,7 @@ pub fn upsert_discovery(conn: &Connection, peer: DiscoveredPeer<'_>) -> Result<(
              last_seen_at = excluded.last_seen_at",
         params![
             pubkey_fp,
+            utils::id::new(),
             peer_id,
             hostname,
             addr,
@@ -101,7 +103,7 @@ pub fn evict_stale_self(conn: &Connection, hostname: &str, pubkey_fp: &str) -> R
 
 pub fn list_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
     let mut stmt = conn.prepare(
-        "SELECT pubkey_fp, peer_id, hostname, addr, port, state, can_invite,
+        "SELECT pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite,
                 first_seen_at, last_seen_at
          FROM mesh_discovery
          ORDER BY last_seen_at DESC",
@@ -109,18 +111,61 @@ pub fn list_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
     let rows = stmt.query_map([], |r| {
         Ok(DiscoveryRow {
             pubkey_fp: r.get(0)?,
-            peer_id: r.get(1)?,
-            hostname: r.get(2)?,
-            addr: r.get(3)?,
-            port: u16::try_from(r.get::<_, i64>(4)?).unwrap_or_default(),
-            state: r.get(5)?,
-            can_invite: r.get::<_, i64>(6)? != 0,
-            first_seen_at: r.get(7)?,
-            last_seen_at: r.get(8)?,
+            candidate_id: r.get(1)?,
+            peer_id: r.get(2)?,
+            hostname: r.get(3)?,
+            addr: r.get(4)?,
+            port: u16::try_from(r.get::<_, i64>(5)?).unwrap_or_default(),
+            state: r.get(6)?,
+            can_invite: r.get::<_, i64>(7)? != 0,
+            first_seen_at: r.get(8)?,
+            last_seen_at: r.get(9)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyIdRow {
+    pub table: &'static str,
+    pub id: String,
+    pub hostname: String,
+}
+
+pub fn list_legacy_id_rows(conn: &Connection) -> Result<Vec<LegacyIdRow>> {
+    let mut legacy = legacy_id_rows_in(
+        conn,
+        "mesh_peers",
+        "SELECT peer_id, peer_hostname FROM mesh_peers ORDER BY peer_id",
+    )?;
+    legacy.extend(legacy_id_rows_in(
+        conn,
+        "mesh_discovery",
+        "SELECT peer_id, hostname FROM mesh_discovery WHERE peer_id IS NOT NULL ORDER BY peer_id",
+    )?);
+    Ok(legacy)
+}
+
+fn legacy_id_rows_in(
+    conn: &Connection,
+    table: &'static str,
+    sql: &str,
+) -> Result<Vec<LegacyIdRow>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut legacy = Vec::new();
+    for row in rows {
+        let (id, hostname) = row?;
+        if utils::id::is_valid(&id) && !utils::id::is_uuidv7(&id) {
+            legacy.push(LegacyIdRow {
+                table,
+                id,
+                hostname,
+            });
+        }
+    }
+    Ok(legacy)
 }
 
 pub fn list_unclaimed_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
@@ -1377,6 +1422,7 @@ mod tests {
             },
         )
         .unwrap();
+        let first_candidate_id = list_discovery(&c).unwrap()[0].candidate_id.clone();
         upsert_discovery(
             &c,
             DiscoveredPeer {
@@ -1392,9 +1438,50 @@ mod tests {
         .unwrap();
         let rows = list_discovery(&c).unwrap();
         assert_eq!(rows.len(), 1);
+        assert!(utils::id::is_uuidv7(&rows[0].candidate_id));
+        assert_eq!(rows[0].candidate_id, first_candidate_id);
         assert_eq!(rows[0].addr, "192.0.2.6");
         assert_eq!(rows[0].state, "mesh:abc");
         assert!(rows[0].can_invite);
+    }
+
+    #[test]
+    fn legacy_id_rows_list_every_non_v7_uuid_in_peers_and_discovery() {
+        let (_d, c) = test_conn();
+        let v4 = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+        let v5 = "fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac";
+        let v7 = utils::id::new();
+        c.execute(
+            "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
+             VALUES (?1, 'old', '', 0, 0), (?2, 'new', '', 0, 0), ('not-a-uuid', 'named', '', 0, 0)",
+            params![v4, v7],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO mesh_discovery
+                 (pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+             VALUES ('fp-old', ?1, ?2, 'old-disc', '192.0.2.9', 1, 'unclaimed', 0, 0, 0)",
+            params![utils::id::new(), v5],
+        )
+        .unwrap();
+        assert_eq!(
+            list_legacy_id_rows(&c).unwrap(),
+            [
+                LegacyIdRow {
+                    table: "mesh_peers",
+                    id: v4.to_owned(),
+                    hostname: "old".to_owned(),
+                },
+                LegacyIdRow {
+                    table: "mesh_discovery",
+                    id: v5.to_owned(),
+                    hostname: "old-disc".to_owned(),
+                },
+            ]
+        );
+        forget_peer(&c, v4).unwrap();
+        forget_peer(&c, v5).unwrap();
+        assert!(list_legacy_id_rows(&c).unwrap().is_empty());
     }
 
     fn active_ids(c: &Connection) -> std::collections::HashSet<String> {

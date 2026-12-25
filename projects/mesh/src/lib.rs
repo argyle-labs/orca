@@ -361,15 +361,12 @@ pub struct MeshSnapshotOutput {
 const DISCOVERY_TTL_SECS: i64 = 900;
 
 fn find_discovered<'a>(
-    conn: &rusqlite::Connection,
     rows: &'a [::db::mesh::DiscoveryRow],
     id: &str,
     pinned_fp: impl Fn(&str) -> Result<Option<String>>,
 ) -> Result<&'a ::db::mesh::DiscoveryRow> {
-    for row in rows {
-        if candidate_id(conn, &row.pubkey_fp)? == id {
-            return Ok(row);
-        }
+    if let Some(row) = rows.iter().find(|r| r.candidate_id == id) {
+        return Ok(row);
     }
     let claimants: Vec<&::db::mesh::DiscoveryRow> = rows
         .iter()
@@ -406,7 +403,6 @@ struct TargetRequest<'a> {
 }
 
 fn resolve_target(
-    conn: &rusqlite::Connection,
     request: TargetRequest<'_>,
     rows: &[::db::mesh::DiscoveryRow],
     now_secs: i64,
@@ -428,7 +424,7 @@ fn resolve_target(
             pubkey_fp: None,
         });
     };
-    let row = find_discovered(conn, rows, id, pinned_fp)?;
+    let row = find_discovered(rows, id, pinned_fp)?;
     let age = now_secs - row.last_seen_at;
     if age > DISCOVERY_TTL_SECS {
         anyhow::bail!("discovered candidate {id} was last seen {age}s ago; rediscover it first");
@@ -455,24 +451,22 @@ fn candidate_target(
     id: Option<system::system_id::SystemId>,
     port: Option<u16>,
 ) -> Result<CandidateTarget> {
-    ::db::pool::with_pooled_or_open(|conn| {
-        let Some(id) = id else {
-            return resolve_target(
-                conn,
-                TargetRequest {
-                    action,
-                    addr,
-                    id: None,
-                    port,
-                },
-                &[],
-                0,
-                |_| Ok(None),
-            );
-        };
+    let Some(id) = id else {
+        return resolve_target(
+            TargetRequest {
+                action,
+                addr,
+                id: None,
+                port,
+            },
+            &[],
+            0,
+            |_| Ok(None),
+        );
+    };
+    ::db::pool::with_read_pooled_or_open(|conn| {
         let rows = ::db::mesh::list_discovery(conn)?;
         resolve_target(
-            conn,
             TargetRequest {
                 action,
                 addr,
@@ -484,10 +478,6 @@ fn candidate_target(
             |peer_id| ::db::mesh::peerdb::pinned_pubkey_fp(conn, peer_id),
         )
     })
-}
-
-fn candidate_id(conn: &rusqlite::Connection, pubkey_fp: &str) -> Result<String> {
-    identities::claim_identity::resolve_or_mint(conn, "mesh", "local", "candidate", pubkey_fp)
 }
 
 struct SnapshotParts {
@@ -527,28 +517,23 @@ fn live_offer(o: &MeshPendingOfferDto, now_secs: i64) -> Option<MeshInboundOffer
 }
 
 fn classify_discovered(
-    conn: &rusqlite::Connection,
     d: &MeshDiscoveryRowDto,
     active_peer_ids: &std::collections::HashSet<String>,
     own_hostname: &str,
     parts: &mut SnapshotParts,
-) -> Result<()> {
+) {
     let peer_id = d.peer_id.clone().filter(|p| !p.is_empty());
     if peer_id
         .as_deref()
         .is_some_and(|pid| active_peer_ids.contains(pid))
     {
-        return Ok(());
+        return;
     }
     let is_self_echo = !own_hostname.is_empty() && d.hostname.to_lowercase() == own_hostname;
     if d.discovery_state == "unclaimed" && !is_self_echo {
-        let id = match peer_id.clone() {
-            Some(pid) => pid,
-            None => candidate_id(conn, &d.pubkey_fp)?,
-        };
         parts.candidates.push(MeshCandidate {
             pubkey_fp: d.pubkey_fp.clone(),
-            id,
+            id: peer_id.clone().unwrap_or_else(|| d.candidate_id.clone()),
             peer_id,
             hostname: d.hostname.clone(),
             addr: d.addr.clone(),
@@ -570,14 +555,9 @@ fn classify_discovered(
             last_seen_at: Some(d.last_seen_at),
         });
     }
-    Ok(())
 }
 
-fn classify_snapshot(
-    conn: &rusqlite::Connection,
-    members: Vec<MeshMember>,
-    now_secs: i64,
-) -> Result<SnapshotParts> {
+fn classify_snapshot(members: Vec<MeshMember>, now_secs: i64) -> SnapshotParts {
     let own_hostname = members
         .iter()
         .find_map(|m| match m {
@@ -605,12 +585,12 @@ fn classify_snapshot(
             MeshMember::Joined(p) => parts.stale.extend(departed_row(p)),
             MeshMember::Handshaking(o) => parts.inbound_offers.extend(live_offer(o, now_secs)),
             MeshMember::Discovered(d) => {
-                classify_discovered(conn, d, &active_peer_ids, &own_hostname, &mut parts)?;
+                classify_discovered(d, &active_peer_ids, &own_hostname, &mut parts);
             }
         }
     }
     parts.members = members;
-    Ok(parts)
+    parts
 }
 
 #[must_use]
@@ -1157,6 +1137,8 @@ pub struct MeshPingOutput {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshDiscoveryRowDto {
     pub pubkey_fp: String,
+    #[serde(skip)]
+    pub candidate_id: String,
     #[serde(
         rename = "id",
         alias = "peer_id",
@@ -1283,8 +1265,10 @@ pub struct MeshDeleteArgs {
     // Aliases: pre-rename daemons send `peer_id` over the mesh.
     #[arg(long)]
     #[serde(alias = "peerId", alias = "peer_id")]
-    #[orca(description = "(kick/forget) System to remove.")]
-    pub id: Option<system::system_id::SystemId>,
+    #[orca(
+        description = "(kick/forget) System to remove. Accepts an id of any UUID version so rows from before UUIDv7 can still be removed."
+    )]
+    pub id: Option<system::system_id::LegacySystemId>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1987,7 +1971,7 @@ pub async fn collect_mesh_snapshot(ctx: &contract::ToolCtx) -> Result<MeshSnapsh
         candidates,
         stale,
         inbound_offers,
-    } = ::db::pool::with_pooled_or_open(|conn| classify_snapshot(conn, members, now_secs))?;
+    } = classify_snapshot(members, now_secs);
 
     let clusters = match ctx.service::<Arc<dyn contract::ClusterRoster>>() {
         Ok(svc) => svc.list_clusters().await?,
@@ -2015,7 +1999,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
         candidates,
         stale,
         inbound_offers,
-    } = ::db::pool::with_pooled_or_open(|conn| classify_snapshot(conn, members_raw, now_secs))?;
+    } = classify_snapshot(members_raw, now_secs);
 
     // Project joined rows into MeshInstance. Local row first, then active
     // remote peers in stable order. Departed / non-active rows go to `stale`.
@@ -2150,9 +2134,9 @@ fn cancel_offer_target(
         })?;
         return Ok((addr, None));
     };
-    let (found, fp) = ::db::pool::with_pooled_or_open(|conn| {
+    let (found, fp) = ::db::pool::with_read_pooled_or_open(|conn| {
         let rows = ::db::mesh::list_discovery(conn)?;
-        let row = find_discovered(conn, &rows, id.as_str(), |_| Ok(None))?;
+        let row = find_discovered(&rows, id.as_str(), |_| Ok(None))?;
         Ok((row.addr.clone(), row.pubkey_fp.clone()))
     })?;
     if let Some(a) = addr.as_deref()
@@ -3861,6 +3845,7 @@ mod mesh_tests {
                 }),
                 MeshMember::Discovered(MeshDiscoveryRowDto {
                     pubkey_fp: "fp".into(),
+                    candidate_id: utils::id::new(),
                     peer_id: Some("p".into()),
                     hostname: "h".into(),
                     addr: "10.0.0.3".into(),
@@ -4013,6 +3998,19 @@ mod mesh_snapshot_tests {
         assert_eq!(back.addr, "10.0.0.9");
     }
 
+    fn candidate_id(pubkey_fp: &str) -> String {
+        thread_local! {
+            static IDS: std::cell::RefCell<std::collections::HashMap<String, String>> =
+                std::cell::RefCell::default();
+        }
+        IDS.with(|ids| {
+            ids.borrow_mut()
+                .entry(pubkey_fp.to_owned())
+                .or_insert_with(utils::id::new)
+                .clone()
+        })
+    }
+
     fn discovered(
         pubkey_fp: &str,
         peer_id: Option<&str>,
@@ -4021,6 +4019,7 @@ mod mesh_snapshot_tests {
     ) -> MeshMember {
         MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: pubkey_fp.into(),
+            candidate_id: candidate_id(pubkey_fp),
             peer_id: peer_id.map(Into::into),
             hostname: hostname.into(),
             addr: "10.0.0.2".into(),
@@ -4033,44 +4032,28 @@ mod mesh_snapshot_tests {
     }
 
     #[test]
-    fn candidate_id_is_a_stable_uuid_and_empty_peer_id_is_refused() {
-        let conn = ::db::testing::test_conn().unwrap();
-        assert_eq!(
-            candidate_id(&conn, "fp").unwrap(),
-            candidate_id(&conn, "fp").unwrap()
-        );
-        assert_ne!(
-            candidate_id(&conn, "fp").unwrap(),
-            candidate_id(&conn, "fp2").unwrap()
-        );
-        assert!(
-            candidate_id(&conn, "fp")
-                .unwrap()
-                .parse::<uuid::Uuid>()
-                .is_ok()
-        );
+    fn candidate_id_comes_from_the_row_and_empty_peer_id_is_refused() {
         let SnapshotParts {
             candidates, stale, ..
         } = classify_snapshot(
-            &conn,
             vec![
                 discovered("fp", Some(""), "h", "unclaimed"),
                 discovered("fp2", None, "h2", "unclaimed"),
                 discovered("fp3", Some(""), "h3", "seen"),
             ],
             0,
-        )
-        .unwrap();
+        );
         assert_eq!(candidates.len(), 2);
-        assert_eq!(candidates[0].id, candidate_id(&conn, "fp").unwrap());
+        assert_eq!(candidates[0].id, candidate_id("fp"));
         assert!(candidates[0].peer_id.is_none());
-        assert_eq!(candidates[1].id, candidate_id(&conn, "fp2").unwrap());
+        assert_eq!(candidates[1].id, candidate_id("fp2"));
         assert!(stale.is_empty());
     }
 
     fn disc_row(fp: &str, peer_id: Option<&str>, addr: &str) -> ::db::mesh::DiscoveryRow {
         ::db::mesh::DiscoveryRow {
             pubkey_fp: fp.into(),
+            candidate_id: candidate_id(fp),
             peer_id: peer_id.map(Into::into),
             hostname: "h".into(),
             addr: addr.into(),
@@ -4083,14 +4066,12 @@ mod mesh_snapshot_tests {
     }
 
     fn resolve(
-        conn: &rusqlite::Connection,
         addr: Option<&str>,
         id: &str,
         port: Option<u16>,
         rows: &[::db::mesh::DiscoveryRow],
     ) -> Result<CandidateTarget> {
         resolve_target(
-            conn,
             TargetRequest {
                 action: "join",
                 addr: addr.map(Into::into),
@@ -4104,19 +4085,47 @@ mod mesh_snapshot_tests {
     }
 
     #[test]
-    fn candidate_id_parses_as_a_system_id() {
+    fn an_ingested_candidate_id_is_a_system_id_that_resolves_read_only() {
         let conn = ::db::testing::test_conn().unwrap();
-        assert!(
-            candidate_id(&conn, "fp")
-                .unwrap()
-                .parse::<system::system_id::SystemId>()
-                .is_ok()
+        ::db::mesh::upsert_discovery(
+            &conn,
+            ::db::mesh::DiscoveredPeer {
+                pubkey_fp: "fp-ingest",
+                peer_id: None,
+                hostname: "h-ingest",
+                addr: "10.0.0.7",
+                port: 7777,
+                state: "unclaimed",
+                can_invite: false,
+            },
+        )
+        .unwrap();
+        let rows = ::db::mesh::list_discovery(&conn).unwrap();
+        let id = rows[0].candidate_id.clone();
+        assert!(id.parse::<system::system_id::SystemId>().is_ok());
+        assert_eq!(
+            find_discovered(&rows, &id, |_| Ok(None)).unwrap().addr,
+            "10.0.0.7"
         );
+        let unknown = utils::id::new();
+        assert_eq!(
+            find_discovered(&rows, &unknown, |_| Ok(None))
+                .unwrap_err()
+                .to_string(),
+            format!("no discovered candidate with id {unknown}")
+        );
+        assert_eq!(
+            ::db::mesh::list_discovery(&conn).unwrap()[0].candidate_id,
+            id
+        );
+        let claims: i64 = conn
+            .query_row("SELECT COUNT(*) FROM claim_identity", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(claims, 0);
     }
 
     #[test]
     fn a_discovered_candidate_resolves_by_its_derived_or_announced_id() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![
             disc_row("fp", None, "10.0.0.2"),
             disc_row("fp2", Some(""), "10.0.0.3"),
@@ -4124,65 +4133,59 @@ mod mesh_snapshot_tests {
         ];
         let none = |_: &str| Ok(None);
         assert_eq!(
-            find_discovered(&conn, &rows, &candidate_id(&conn, "fp").unwrap(), none)
+            find_discovered(&rows, &candidate_id("fp"), none)
                 .unwrap()
                 .addr,
             "10.0.0.2"
         );
         assert_eq!(
-            find_discovered(&conn, &rows, &candidate_id(&conn, "fp2").unwrap(), none)
+            find_discovered(&rows, &candidate_id("fp2"), none)
                 .unwrap()
                 .addr,
             "10.0.0.3"
         );
         assert_eq!(
-            find_discovered(&conn, &rows, "sys-3", none).unwrap().addr,
+            find_discovered(&rows, "sys-3", none).unwrap().addr,
             "10.0.0.4"
         );
-        assert!(find_discovered(&conn, &rows, "", none).is_err());
-        assert!(find_discovered(&conn, &rows, "nope", none).is_err());
+        assert!(find_discovered(&rows, "", none).is_err());
+        assert!(find_discovered(&rows, "nope", none).is_err());
     }
 
     #[test]
     fn a_known_member_with_a_different_pinned_fp_is_refused() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![disc_row("fp3", Some("sys-3"), "10.0.0.4")];
-        let err = find_discovered(&conn, &rows, "sys-3", |_| Ok(Some("other".into()))).unwrap_err();
+        let err = find_discovered(&rows, "sys-3", |_| Ok(Some("other".into()))).unwrap_err();
         assert_eq!(
             err.to_string(),
             "discovered candidate sys-3 does not present its trusted pubkey"
         );
-        assert!(find_discovered(&conn, &rows, "sys-3", |_| Ok(Some("fp3".into()))).is_ok());
+        assert!(find_discovered(&rows, "sys-3", |_| Ok(Some("fp3".into()))).is_ok());
     }
 
     #[test]
     fn a_pinned_fp_lookup_error_refuses_the_candidate() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![disc_row("fp3", Some("sys-3"), "10.0.0.4")];
-        let err = find_discovered(&conn, &rows, "sys-3", |_| anyhow::bail!("db down")).unwrap_err();
+        let err = find_discovered(&rows, "sys-3", |_| anyhow::bail!("db down")).unwrap_err();
         assert_eq!(err.to_string(), "db down");
     }
 
     #[test]
     fn candidate_target_accepts_a_matching_explicit_addr() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![disc_row("fp", None, "10.0.0.2")];
-        let id = candidate_id(&conn, "fp").unwrap();
-        let t = resolve(&conn, Some("10.0.0.2"), &id, None, &rows).unwrap();
+        let id = candidate_id("fp");
+        let t = resolve(Some("10.0.0.2"), &id, None, &rows).unwrap();
         assert_eq!(t.addr, "10.0.0.2");
         assert_eq!(t.pubkey_fp.as_deref(), Some("fp"));
-        let t = resolve(&conn, Some("10.0.0.2:7777"), &id, None, &rows).unwrap();
+        let t = resolve(Some("10.0.0.2:7777"), &id, None, &rows).unwrap();
         assert_eq!(t.addr, "10.0.0.2");
     }
 
     #[test]
     fn candidate_target_refuses_a_mismatched_addr() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![disc_row("fp", None, "10.0.0.2")];
-        let id = candidate_id(&conn, "fp").unwrap();
-        let err = resolve(&conn, Some("10.0.0.9"), &id, None, &rows)
-            .err()
-            .unwrap();
+        let id = candidate_id("fp");
+        let err = resolve(Some("10.0.0.9"), &id, None, &rows).err().unwrap();
         assert_eq!(
             err.to_string(),
             format!("addr 10.0.0.9 does not match discovered candidate {id} at 10.0.0.2")
@@ -4191,35 +4194,29 @@ mod mesh_snapshot_tests {
 
     #[test]
     fn candidate_target_falls_back_to_the_discovered_port() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![disc_row("fp", None, "10.0.0.2")];
-        let id = candidate_id(&conn, "fp").unwrap();
+        let id = candidate_id("fp");
+        assert_eq!(resolve(None, &id, None, &rows).unwrap().port, Some(7777));
         assert_eq!(
-            resolve(&conn, None, &id, None, &rows).unwrap().port,
-            Some(7777)
-        );
-        assert_eq!(
-            resolve(&conn, None, &id, Some(9000), &rows).unwrap().port,
+            resolve(None, &id, Some(9000), &rows).unwrap().port,
             Some(9000)
         );
     }
 
     #[test]
     fn candidate_target_refuses_an_unknown_id() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![disc_row("fp", None, "10.0.0.2")];
-        let err = resolve(&conn, None, "nope", None, &rows).err().unwrap();
+        let err = resolve(None, "nope", None, &rows).err().unwrap();
         assert_eq!(err.to_string(), "no discovered candidate with id nope");
     }
 
     #[test]
     fn candidate_target_refuses_a_duplicate_peer_id() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![
             disc_row("fp", Some("sys-1"), "10.0.0.2"),
             disc_row("fp2", Some("sys-1"), "10.0.0.3"),
         ];
-        let err = resolve(&conn, None, "sys-1", None, &rows).err().unwrap();
+        let err = resolve(None, "sys-1", None, &rows).err().unwrap();
         assert_eq!(
             err.to_string(),
             "id sys-1 is claimed by 2 discovered candidates; refusing to pick one"
@@ -4228,38 +4225,21 @@ mod mesh_snapshot_tests {
 
     #[test]
     fn candidate_target_resolves_rows_sharing_an_addr_by_fp() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![
             disc_row("fp", None, "10.0.0.2"),
             disc_row("fp2", None, "10.0.0.2"),
         ];
-        let t = resolve(
-            &conn,
-            None,
-            &candidate_id(&conn, "fp2").unwrap(),
-            None,
-            &rows,
-        )
-        .unwrap();
+        let t = resolve(None, &candidate_id("fp2"), None, &rows).unwrap();
         assert_eq!(t.pubkey_fp.as_deref(), Some("fp2"));
-        let t = resolve(
-            &conn,
-            None,
-            &candidate_id(&conn, "fp").unwrap(),
-            None,
-            &rows,
-        )
-        .unwrap();
+        let t = resolve(None, &candidate_id("fp"), None, &rows).unwrap();
         assert_eq!(t.pubkey_fp.as_deref(), Some("fp"));
     }
 
     #[test]
     fn candidate_target_refuses_a_stale_row() {
-        let conn = ::db::testing::test_conn().unwrap();
         let rows = vec![disc_row("fp", None, "10.0.0.2")];
-        let id = candidate_id(&conn, "fp").unwrap();
+        let id = candidate_id("fp");
         let err = resolve_target(
-            &conn,
             TargetRequest {
                 action: "join",
                 addr: None,
@@ -4281,7 +4261,6 @@ mod mesh_snapshot_tests {
         );
         assert!(
             resolve_target(
-                &conn,
                 TargetRequest {
                     action: "join",
                     addr: None,
@@ -4314,19 +4293,17 @@ mod mesh_snapshot_tests {
 
     #[test]
     fn inbound_offers_keep_non_expired_drop_expired() {
-        let conn = ::db::testing::test_conn().unwrap();
         let members = vec![handshaking("fresh", 1000), handshaking("stale", 50)];
         let SnapshotParts {
             inbound_offers: offers,
             ..
-        } = classify_snapshot(&conn, members, 500).unwrap();
+        } = classify_snapshot(members, 500);
         assert_eq!(offers.len(), 1);
         assert_eq!(offers[0].offer_id, "fresh");
     }
 
     #[test]
     fn candidates_drop_self_echo() {
-        let conn = ::db::testing::test_conn().unwrap();
         let members = vec![
             joined("self", "myhost", "active", true),
             discovered("fp1", Some("x"), "MyHost", "unclaimed"),
@@ -4334,7 +4311,7 @@ mod mesh_snapshot_tests {
         ];
         let SnapshotParts {
             candidates, stale, ..
-        } = classify_snapshot(&conn, members, 0).unwrap();
+        } = classify_snapshot(members, 0);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].hostname, "other");
         // self-echo lands in stale with the dedicated reason.
@@ -4343,20 +4320,18 @@ mod mesh_snapshot_tests {
 
     #[test]
     fn candidates_drop_already_joined() {
-        let conn = ::db::testing::test_conn().unwrap();
         let members = vec![
             joined("a", "ha", "active", false),
             discovered("fp", Some("a"), "ha", "unclaimed"),
         ];
-        let SnapshotParts { candidates, .. } = classify_snapshot(&conn, members, 0).unwrap();
+        let SnapshotParts { candidates, .. } = classify_snapshot(members, 0);
         assert!(candidates.is_empty());
     }
 
     #[test]
     fn stale_includes_inactive_joined_as_departed() {
-        let conn = ::db::testing::test_conn().unwrap();
         let members = vec![joined("gone", "gone", "departed", false)];
-        let SnapshotParts { stale, .. } = classify_snapshot(&conn, members, 0).unwrap();
+        let SnapshotParts { stale, .. } = classify_snapshot(members, 0);
         assert_eq!(stale.len(), 1);
         assert_eq!(stale[0].reason, "departed");
         assert_eq!(stale[0].peer_id, "gone");
@@ -4364,12 +4339,11 @@ mod mesh_snapshot_tests {
 
     #[test]
     fn stale_includes_orphan_discovered_with_peer_id() {
-        let conn = ::db::testing::test_conn().unwrap();
         // Non-unclaimed discovery row with a peer_id but no matching joined.
         let members = vec![discovered("fp", Some("orph"), "host", "mesh:other")];
         let SnapshotParts {
             candidates, stale, ..
-        } = classify_snapshot(&conn, members, 0).unwrap();
+        } = classify_snapshot(members, 0);
         assert!(candidates.is_empty());
         assert_eq!(stale.len(), 1);
         assert_eq!(stale[0].reason, "orphan");
@@ -4819,6 +4793,7 @@ mod added_coverage {
         });
         let d = MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fpd".into(),
+            candidate_id: utils::id::new(),
             peer_id: None,
             hostname: "h".into(),
             addr: "10.0.0.4".into(),
@@ -4838,11 +4813,11 @@ mod added_coverage {
 
     #[test]
     fn classify_no_local_row_treats_unclaimed_as_candidate() {
-        let conn = ::db::testing::test_conn().unwrap();
         // With no local joined row, own_hostname is empty so nothing is a
         // self-echo — an unclaimed discovery becomes a candidate.
         let members = vec![MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
+            candidate_id: utils::id::new(),
             peer_id: Some("x".into()),
             hostname: "anyhost".into(),
             addr: "10.0.0.2".into(),
@@ -4854,7 +4829,7 @@ mod added_coverage {
         })];
         let SnapshotParts {
             candidates, stale, ..
-        } = classify_snapshot(&conn, members, 0).unwrap();
+        } = classify_snapshot(members, 0);
         assert_eq!(candidates.len(), 1);
         assert!(!candidates[0].can_invite);
         assert!(stale.is_empty());
@@ -4862,11 +4837,11 @@ mod added_coverage {
 
     #[test]
     fn classify_non_unclaimed_discovery_without_peer_id_is_skipped() {
-        let conn = ::db::testing::test_conn().unwrap();
         // Claimed (mesh:*) discovery row with NO peer_id is neither a candidate
         // nor a stale row — it silently drops.
         let members = vec![MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
+            candidate_id: utils::id::new(),
             peer_id: None,
             hostname: "host".into(),
             addr: "10.0.0.2".into(),
@@ -4878,18 +4853,17 @@ mod added_coverage {
         })];
         let SnapshotParts {
             candidates, stale, ..
-        } = classify_snapshot(&conn, members, 0).unwrap();
+        } = classify_snapshot(members, 0);
         assert!(candidates.is_empty());
         assert!(stale.is_empty());
     }
 
     #[test]
     fn classify_departed_uses_peer_id_when_hostname_empty() {
-        let conn = ::db::testing::test_conn().unwrap();
         let members = vec![MeshMember::Joined(Box::new(peer(
             "pid", "", "departed", false,
         )))];
-        let SnapshotParts { stale, .. } = classify_snapshot(&conn, members, 0).unwrap();
+        let SnapshotParts { stale, .. } = classify_snapshot(members, 0);
         assert_eq!(stale.len(), 1);
         // Empty hostname falls back to the peer_id for the display label.
         assert_eq!(stale[0].hostname, "pid");
@@ -4897,12 +4871,11 @@ mod added_coverage {
 
     #[test]
     fn classify_local_departed_row_is_not_stale() {
-        let conn = ::db::testing::test_conn().unwrap();
         // The local row is never classified as departed even when inactive.
         let members = vec![MeshMember::Joined(Box::new(peer(
             "me", "myhost", "departed", true,
         )))];
-        let SnapshotParts { stale, .. } = classify_snapshot(&conn, members, 0).unwrap();
+        let SnapshotParts { stale, .. } = classify_snapshot(members, 0);
         assert!(stale.is_empty());
     }
 
@@ -4910,7 +4883,6 @@ mod added_coverage {
 
     #[test]
     fn instance_last_checked_shares_the_last_seen_unit() {
-        let conn = ::db::testing::test_conn().unwrap();
         let now = utils::time::now().unix_seconds();
         let mut p = peer("p", "h", "active", false);
         p.last_seen_at = now;
@@ -4924,7 +4896,7 @@ mod added_coverage {
         let mut q = peer("q", "h2", "departed", false);
         q.last_seen_at = now;
         let SnapshotParts { stale, .. } =
-            classify_snapshot(&conn, vec![MeshMember::Joined(Box::new(q))], now).unwrap();
+            classify_snapshot(vec![MeshMember::Joined(Box::new(q))], now);
         assert!(!stale.is_empty());
         for s in &stale {
             let t = s.last_seen_at.expect("stale row carries last_seen_at");
@@ -5055,6 +5027,7 @@ mod added_coverage {
         assert!(j.contains("\"state\":\"joined\""), "got: {j}");
         let d = serde_json::to_string(&MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
+            candidate_id: utils::id::new(),
             peer_id: None,
             hostname: "h".into(),
             addr: "10.0.0.2".into(),
@@ -5154,16 +5127,26 @@ mod added_coverage {
                 serde_json::from_value(serde_json::json!({ "action": "forget", key: id })).unwrap();
             assert_eq!(d.id.as_deref(), Some(id), "delete via {key}");
         }
+        let legacy = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+        let d: MeshDeleteArgs =
+            serde_json::from_value(serde_json::json!({ "action": "forget", "id": legacy }))
+                .unwrap();
+        assert_eq!(d.id.as_deref(), Some(legacy));
+        assert!(
+            serde_json::from_value::<MeshUpdateArgs>(
+                serde_json::json!({ "action": "unpin", "id": legacy })
+            )
+            .is_err()
+        );
     }
 
     // ── serde: skip_serializing_if on rollup rows ────────────────────────────
 
     #[test]
     fn mesh_candidate_omits_none_peer_id() {
-        let conn = ::db::testing::test_conn().unwrap();
         let c = MeshCandidate {
             pubkey_fp: "fp".into(),
-            id: candidate_id(&conn, "fp").unwrap(),
+            id: utils::id::new(),
             peer_id: None,
             hostname: "h".into(),
             addr: "1.2.3.4".into(),
@@ -5241,6 +5224,7 @@ mod added_coverage {
     fn discovery_list_output_is_transparent_array() {
         let out = MeshDiscoveryListOutput(vec![MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
+            candidate_id: utils::id::new(),
             peer_id: None,
             hostname: "h".into(),
             addr: "1.2.3.4".into(),
@@ -5756,6 +5740,7 @@ mod handler_dispatch_tests {
     fn member_sort_key_discovered_prefers_peer_id_then_falls_back_to_fp() {
         let with_id = MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp-x".into(),
+            candidate_id: utils::id::new(),
             peer_id: Some("disc-id".into()),
             hostname: "hd".into(),
             addr: "10.0.0.3".into(),
@@ -5769,6 +5754,7 @@ mod handler_dispatch_tests {
 
         let no_id = MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp-y".into(),
+            candidate_id: utils::id::new(),
             peer_id: None,
             hostname: "hd".into(),
             addr: "10.0.0.4".into(),
@@ -6677,6 +6663,7 @@ mod rc14_roster_compat_tests {
         let joined = with_trust_wire(vec![joined], legacy).remove(0);
         let discovered = |id: Option<&str>| MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
+            candidate_id: utils::id::new(),
             peer_id: id.map(str::to_owned),
             hostname: "corvo".into(),
             addr: "10.0.0.15".into(),
