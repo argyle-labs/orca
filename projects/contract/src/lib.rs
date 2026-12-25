@@ -90,7 +90,6 @@ mod error;
 pub use error::{ErrorKind, OrcaError, OrcaResult};
 
 pub mod json_any;
-pub mod op_wire;
 
 /// Shared pagination primitive for every `*.list` verb (PageParams + Page<T>).
 pub mod paging;

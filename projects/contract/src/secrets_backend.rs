@@ -11,10 +11,10 @@
 //! non-inline secret by dispatching to the provider whose `name()` matches the
 //! secret's backend kind, the same way the `host_facts` domain works.
 
-use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
+use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 

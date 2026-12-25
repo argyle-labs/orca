@@ -1,4 +1,4 @@
-use crate::{MediaError, MediaIdentity, MediaMutation, MediaType};
+use crate::{MediaError, MediaIdentity, MediaMutation, MediaType, MediaUnit, NumberRange};
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -7,7 +7,9 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 // ── Shared request/response types (identical across every adapter) ────────────
 
+#[derive::snake_aliases]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Quality / format policy for a request. Generic across media types: the tokens mean resolution for video (`2160p`), container/codec for audio (`m4b`, `flac`), or format for books/comics (`epub`, `cbz`). The adapter maps these onto its backend's native quality profile — orca never learns a backend's profile ids."
 )]
@@ -32,7 +34,7 @@ pub struct QualityPolicy {
     description = "A specific release/candidate a requester found or acted on. The unit of blocklisting (#501) and the \"what's acting\" pointer inside a status."
 )]
 pub struct ReleaseRef {
-    #[schemars(description = "Requester-local release id (nzb id, torrent guid, download id).")]
+    #[schemars(description = "Requester-local release id.")]
     pub id: String,
     #[serde(default)]
     #[schemars(
@@ -40,16 +42,14 @@ pub struct ReleaseRef {
     )]
     pub title: Option<String>,
     #[serde(default)]
-    #[schemars(
-        description = "Indexer/source the release came from (`nzbgeek`, `mam`), when known."
-    )]
+    #[schemars(description = "Indexer/source the release came from, when known.")]
     pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
-    description = "Edition/state-normalized request state. This enum is the seam's defense against LazyLibrarian's sibling-edition trap (#497): the adapter aggregates every edition/row it holds for one identity down to a SINGLE state here, so a caller never sees a false `Skipped` because status landed on a sibling row."
+    description = "Edition/state-normalized request state. This enum is the seam's defense against the sibling-edition trap (#497): the adapter aggregates every edition/row it holds for one identity down to a SINGLE state here, so a caller never sees a false `Skipped` because status landed on a sibling row."
 )]
 pub enum RequestState {
     #[schemars(description = "Monitored, not yet searched.")]
@@ -90,7 +90,9 @@ impl RequestState {
     }
 }
 
+#[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Normalized status of one request, aggregated across ALL editions/rows the backend holds for the identity. This is the canonical read the generic completeness reconcile (#496) and verified-status read (#497) consume."
 )]
@@ -108,9 +110,11 @@ pub struct RequestStatus {
     pub detail: Option<String>,
 }
 
+#[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 #[schemars(
-    description = "Args for [`Requester::add`] — add/monitor an item by identity under a policy."
+    description = "Args for [`Requester::add`] / [`crate::MediaBackend::want`] — add/monitor an item by identity under a policy."
 )]
 pub struct AddRequest {
     pub identity: MediaIdentity,
@@ -119,9 +123,14 @@ pub struct AddRequest {
     #[serde(default)]
     #[schemars(description = "Kick a search immediately vs monitor-only.")]
     pub search_now: bool,
+    #[serde(default)]
+    #[schemars(description = "Report what would change without changing it.")]
+    pub dry_run: bool,
 }
 
+#[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 #[schemars(
     description = "One search candidate. The rate-limit-aware search driver (#500) and strict matcher (#499) rank/filter over these before the brain decides to grab."
 )]
@@ -155,9 +164,7 @@ pub struct SearchHit {
 pub enum Scope {
     #[schemars(description = "The whole library for this media type on this backend.")]
     All,
-    #[schemars(
-        description = "A specific backend library/section id (`plex` section, calibre virtual lib)."
-    )]
+    #[schemars(description = "A specific backend-local library/section id.")]
     Library(String),
     #[schemars(description = "A single item by identity.")]
     Item(MediaIdentity),
@@ -173,11 +180,11 @@ pub enum Scope {
     description = "A grouping the server organizes: a collection, a series, or an ordered readlist. One uniform shape; `kind` distinguishes them."
 )]
 pub enum CollectionKind {
-    #[schemars(description = "An arbitrary curated set (Plex collection, Komga collection).")]
+    #[schemars(description = "An arbitrary curated set.")]
     Collection,
     #[schemars(description = "A series/sequence (ordered by identity's `series.sequence`).")]
     Series,
-    #[schemars(description = "An explicitly ordered reading order (Komga readlist, Calibre).")]
+    #[schemars(description = "An explicitly ordered reading/viewing order.")]
     Readlist,
 }
 
@@ -226,7 +233,9 @@ pub struct LibraryEntry {
     pub editions: Vec<String>,
 }
 
+#[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 #[schemars(description = "The library-state read for a scope: what the server currently holds.")]
 pub struct LibraryState {
     pub item_count: u64,
@@ -234,11 +243,244 @@ pub struct LibraryState {
     pub items: Vec<LibraryEntry>,
 }
 
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(description = "Args for [`crate::MediaBackend::scan`].")]
+pub struct MediaScanRequest {
+    pub scope: Scope,
+    #[serde(default)]
+    #[schemars(description = "Report what would be scanned without scanning.")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Args for [`crate::MediaBackend::collection_get`]. No `id` lists every collection, optionally narrowed to one `kind`."
+)]
+pub struct CollectionQuery {
+    #[serde(default)]
+    #[schemars(description = "Backend-local collection id; omit to list.")]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub kind: Option<CollectionKind>,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Args for [`crate::MediaBackend::collection_set`]. An empty `collection.id` creates."
+)]
+pub struct CollectionSet {
+    pub collection: Collection,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(description = "Args for [`crate::MediaBackend::metadata_set`].")]
+pub struct MetadataSet {
+    pub metadata: Metadata,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Args for [`crate::MediaBackend::skip`] — stop wanting an identity without removing what is already held."
+)]
+pub struct SkipRequest {
+    pub identity: MediaIdentity,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(description = "Args for [`crate::MediaBackend::wanted_search`].")]
+pub struct WantedSearchRequest {
+    #[serde(default)]
+    #[schemars(description = "Identities to search for. Empty = everything currently wanted.")]
+    pub identities: Vec<MediaIdentity>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(description = "Args for [`crate::MediaBackend::import_trigger`].")]
+pub struct ImportRequest {
+    #[serde(default)]
+    #[schemars(description = "Import only this identity's completed downloads; omit for all.")]
+    pub identity: Option<MediaIdentity>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Args for [`crate::MediaBackend::blocklist`] — never grab `release` again for `identity`, then re-search."
+)]
+pub struct BlocklistRequest {
+    pub identity: MediaIdentity,
+    pub release: ReleaseRef,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "Args for [`crate::MediaBackend::series_audit`].")]
+pub struct SeriesAuditRequest {
+    #[serde(default)]
+    #[schemars(description = "Audit only this series (case-insensitive name); omit for all.")]
+    pub series: Option<String>,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(description = "Sequence completeness of one series as one backend holds it.")]
+pub struct SeriesGapReport {
+    pub series: String,
+    #[schemars(description = "Entries held, numbered or not.")]
+    pub entries: usize,
+    #[schemars(description = "Missing sequence numbers, as inclusive ranges.")]
+    pub missing: Vec<NumberRange>,
+    pub missing_count: usize,
+    #[serde(default)]
+    #[schemars(description = "Titles of held entries with no parseable sequence number.")]
+    pub unnumbered: Vec<String>,
+    pub complete: bool,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Args for [`crate::MediaBackend::dedupe`] — collapse duplicate copies of one identity within `scope`."
+)]
+pub struct DedupeRequest {
+    pub scope: Scope,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive::snake_aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Args for [`crate::MediaBackend::renumber`] — rewrite a series' sequence numbers to the canonical order."
+)]
+pub struct RenumberRequest {
+    pub series: String,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "One change a maintenance verb made, or would make under dry-run.")]
+pub struct MaintenanceChange {
+    #[serde(default)]
+    pub identity: Option<MediaIdentity>,
+    #[schemars(description = "Backend-chosen action word (`merge`, `delete`, `renumber`, …).")]
+    pub action: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "Outcome of a maintenance verb (dedupe/renumber).")]
+pub struct MaintenanceReport {
+    #[schemars(description = "False under dry-run: `changes` is the plan, not the result.")]
+    pub applied: bool,
+    #[serde(default)]
+    pub changes: Vec<MaintenanceChange>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "Args for [`crate::MediaBackend::parity`].")]
+pub struct ParityRequest {
+    #[serde(default)]
+    #[schemars(
+        description = "Format/quality tokens every identity should be available in (`epub`, `m4b`, `1080p`). Empty = the backend's own notion of the full set."
+    )]
+    pub formats: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "Cross-format availability of one identity.")]
+pub struct ParityEntry {
+    pub identity: MediaIdentity,
+    #[schemars(description = "Format/quality tokens held.")]
+    pub held: Vec<String>,
+    #[schemars(description = "Requested tokens not held.")]
+    pub missing: Vec<String>,
+}
+
+#[must_use]
+pub fn series_audit_from_units(
+    units: &[MediaUnit],
+    req: &SeriesAuditRequest,
+) -> Vec<SeriesGapReport> {
+    let mut by_series: BTreeMap<String, Vec<(&MediaUnit, &crate::SeriesRef)>> = BTreeMap::new();
+    for u in units {
+        if let Some(s) = &u.identity.series
+            && req
+                .series
+                .as_deref()
+                .is_none_or(|want| want.eq_ignore_ascii_case(&s.name))
+        {
+            by_series
+                .entry(s.name.to_lowercase())
+                .or_default()
+                .push((u, s));
+        }
+    }
+    by_series
+        .into_values()
+        .filter_map(|members| {
+            let series = members.first()?.1.name.clone();
+            let mut numbers = Vec::new();
+            let mut unnumbered = Vec::new();
+            for (u, s) in &members {
+                match s.sequence.as_deref().and_then(crate::parse_number) {
+                    Some(n) => numbers.push(n),
+                    None => unnumbered.push(u.identity.title.clone()),
+                }
+            }
+            let gaps = crate::sequence_gaps(
+                &numbers,
+                crate::SeriesSize {
+                    entries: members.len(),
+                    expected: None,
+                },
+                &crate::GapPolicy::default(),
+            );
+            Some(SeriesGapReport {
+                series,
+                entries: members.len(),
+                complete: gaps.missing_count == 0,
+                missing: gaps.missing,
+                missing_count: gaps.missing_count,
+                unnumbered,
+            })
+        })
+        .collect()
+}
+
 // ── Seam 1: Requester (WHAT to get) ──────────────────────────────────────────
 
 #[orca_async]
 pub trait Requester: Send + Sync {
-    /// App identity (`lazylibrarian`). Registry key is `(name, media_type)`.
     fn name(&self) -> &str;
     /// The media type this registration requests.
     fn media_type(&self) -> MediaType;
@@ -269,8 +511,6 @@ pub trait Requester: Send + Sync {
         release: &ReleaseRef,
     ) -> Result<RequestStatus, MediaError>;
 
-    /// Trigger import/post-process of any completed-but-unimported downloads
-    /// for this identity (Mylar forceProcess, LL library-scan, arr manual import).
     async fn import_trigger(&self, identity: &MediaIdentity) -> Result<MediaMutation, MediaError>;
 }
 
@@ -278,7 +518,6 @@ pub trait Requester: Send + Sync {
 
 #[orca_async]
 pub trait LibraryServer: Send + Sync {
-    /// App identity (`calibre`). Registry key is `(name, media_type)`.
     fn name(&self) -> &str;
     /// The media type this registration serves.
     fn media_type(&self) -> MediaType;
@@ -339,7 +578,6 @@ pub fn register_server(s: Arc<dyn LibraryServer>) {
     }
 }
 
-/// Every registered requester for a media type (`lazylibrarian` for ebooks).
 pub fn requesters_for(media_type: MediaType) -> Vec<Arc<dyn Requester>> {
     REQUESTERS
         .read()
@@ -403,29 +641,43 @@ pub fn deregister(name: &str) -> usize {
 
 // ── Conformance checklist ─────────────────────────────────────────────────────
 
-/// The checklist every adapter PR (#498, #504–#509, …) must satisfy. Kept in
-/// source so it travels with the seam and can be linked from each adapter PR.
-///
-/// A requester adapter conforms iff:
-/// 1. It implements [`Requester`] and NOTHING else — no bespoke public verb.
-/// 2. `status` aggregates across EVERY edition/row for the identity and returns
-///    one edition-normalized [`RequestState`] (the LL sibling-row trap, #497).
-/// 3. `search` returns candidates only; it never auto-grabs — the brain decides.
-/// 4. `blocklist` both records the bad release AND re-searches (anti-retry, #501).
-/// 5. Identity is passed as [`MediaIdentity`] (external ids); the adapter maps to
-///    its backend's native id internally. No backend id crosses the seam inbound.
-/// 6. Quality/format intent is [`QualityPolicy`] tokens; the adapter maps to its
-///    native quality profile. Backends never leak profile ids.
-///
-/// A library-server adapter conforms iff:
-/// 1. It implements [`LibraryServer`] and nothing else.
-/// 2. `scan(Scope::Path)` does a TARGETED scan (post-import tail, #502), not a
-///    full-library rescan — delta over full-rescan (standing perf directive).
-/// 3. Collections/series/readlists are identity-keyed (`Collection::items` are
-///    [`MediaIdentity`]), so membership survives a re-match/re-scan.
-/// 4. `metadata_*` speak the generic k/v [`Metadata`]; the adapter maps keys.
-/// 5. Rotating-auth backends (ABS JWT) refresh internally; auth never leaks.
-pub const CONFORMANCE: &str = "see media::seam::CONFORMANCE doc comment";
+pub const CONFORMANCE: &str = "\
+The checklist every adapter PR (#498, #504–#509, …) must satisfy. Kept in
+source so it travels with the seam and can be linked from each adapter PR.
+
+Adapters implement [`crate::MediaBackend`] and register it with
+`Plugin::media`; every verb below is a default-`Unsupported` method the
+adapter overrides and advertises as a [`crate::MediaCapability`]. Core
+exposes each verb generically, so an adapter needs no bespoke tool for
+anything the seam covers. [`Requester`] / [`LibraryServer`] describe the same
+verb sets for in-process registration.
+
+Every adapter conforms iff:
+1. It exposes seam-covered functionality ONLY through the trait — no bespoke
+   public verb duplicating one.
+2. Identity is passed as [`MediaIdentity`] (external ids); the adapter maps to
+   its backend's native id internally. No backend id crosses the seam inbound.
+3. Every mutating verb honours its request's `dry_run`: report, change nothing.
+4. Rotating-auth backends refresh internally; auth never leaks.
+
+An acquirer (`downloaded_by`) additionally conforms iff:
+1. Status (`want` / `skip` / `blocklist` / `wanted_list`) aggregates across
+   EVERY edition/row for the identity into one [`RequestState`] (#497).
+2. Searching never auto-grabs on the brain's behalf beyond the backend's own
+   wanted-search semantics.
+3. `blocklist` both records the bad release AND re-searches (anti-retry, #501).
+4. Quality/format intent is [`QualityPolicy`] tokens; the adapter maps to its
+   native quality profile. Backends never leak profile ids.
+
+A library server (`served_by`) additionally conforms iff:
+1. `scan(Scope::Path)` does a TARGETED scan (post-import tail, #502), not a
+   full-library rescan.
+2. Collections/series/reading lists are identity-keyed (`Collection::items`
+   are [`MediaIdentity`]), so membership survives a re-match/re-scan.
+3. `metadata_*` speak the generic k/v [`Metadata`]; the adapter maps keys.
+4. A backend advertising `units` gets `series_audit` for free; override it
+   only when the backend knows series sizes or numbering the units do not carry.
+";
 
 #[cfg(test)]
 mod tests {
