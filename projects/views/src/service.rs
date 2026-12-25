@@ -1,23 +1,23 @@
 use derive_tool::orca_tool;
 
-use crate::args::{EmptyArgs, ServiceIdArgs};
+use crate::args::{NoViewArgs, ServiceIdArgs};
 use crate::build::{
-    Finding, TOP_ATTENTION, addr, attention, fact, headline, id_of, link, of_ref, reference,
+    TOP_ATTENTION, Trouble, addr, attention, fact, headline, id_of, link, of_ref, reference,
     status, target, txt, word, worst,
 };
 use crate::model::{
     Attention, DestinationKind, HealthLevel, Ref, RefKind, SeamKind, ServiceCollection,
-    ServiceItem, ServiceList, ServiceRow, ServiceSection, ServiceSectionLink, ServiceView, Text,
-    Tone,
+    ServiceItem, ServiceList, ServiceRow, ServiceSection, ServiceSectionLink, ServiceView, Tone,
+    Wording,
 };
 use crate::source::{ServiceInstance, ServiceInstances, SourceRoute, fetch};
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
-struct Page {
+struct Paging {
     limit: u32,
 }
 
-const PAGE: Page = Page { limit: 500 };
+const PAGE: Paging = Paging { limit: 500 };
 
 const fn health_of(s: &ServiceInstance) -> HealthLevel {
     if s.enabled {
@@ -27,7 +27,7 @@ const fn health_of(s: &ServiceInstance) -> HealthLevel {
     }
 }
 
-fn where_it_runs(s: &ServiceInstance) -> Text {
+fn where_it_runs(s: &ServiceInstance) -> Wording {
     let runtime = if s.runtime.is_empty() {
         "service"
     } else {
@@ -47,7 +47,7 @@ fn where_it_runs(s: &ServiceInstance) -> Text {
     }
 }
 
-fn route_text(r: &SourceRoute) -> Text {
+fn route_text(r: &SourceRoute) -> Wording {
     let mut value = r.value.clone();
     if let Some(port) = r.port {
         value = format!("{value}:{port}");
@@ -62,7 +62,7 @@ fn disabled(s: &ServiceInstance, r: &Ref) -> Option<Attention> {
     (!s.enabled).then(|| {
         attention(
             &format!("service:{}:disabled", s.id),
-            Finding {
+            Trouble {
                 health: HealthLevel::Warn,
                 title: vec![of_ref(r), word(" is disabled")],
                 cause: txt(
@@ -197,7 +197,7 @@ pub(crate) fn view(s: &ServiceInstance) -> ServiceView {
     description = "Every service instance orca manages, where it runs and its first route."
 )]
 async fn service_overview_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ServiceList> {
     let instances: ServiceInstances = fetch("service.instance.list", &PAGE, ctx).await?;

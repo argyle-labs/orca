@@ -2,9 +2,9 @@ use chrono::DateTime;
 use derive_tool::orca_tool;
 
 use crate::actions::{PlanAction, plan};
-use crate::args::{EmptyArgs, MountIdArgs, PluginIdArgs, ScopeArgs};
+use crate::args::{MountIdArgs, NoViewArgs, PluginIdArgs, ScopeArgs};
 use crate::build::{
-    Finding, RowParts, addr, attention, breakdown, fact, facts, headline, id_of, link, of_ref,
+    RowParts, Trouble, addr, attention, breakdown, fact, facts, headline, id_of, link, of_ref,
     page, reference, remediation, row, rows, slice, status, target, tile, txt, word, worst,
 };
 use crate::model::{
@@ -12,20 +12,20 @@ use crate::model::{
     HealthLevel, MountDetail, MountList, MountProtocol, MountSource, MountSummary, Progress,
     ProtocolView, RefKind, ReplicationEndpoint, ReplicationFolderView, ReplicationList,
     ReplicationPair, ScopeOption, SeamPage, Series, SeriesPoint, StorageOverview, StorageSystemRow,
-    Text, Tone,
+    Tone, Wording,
 };
 use crate::source::{
-    Accounts, Artifact, Backup, Backups, ConfigStatus, History, HistoryQuery, Instances,
-    MediaProviders, Mount, NoArgs, Notifications, Plugins, ReplicationRow, Replications,
+    Accounts, Backup, Backups, ConfigStatus, History, HistoryQuery, Instances, MediaProviders,
+    MountRow, Nothing, Notifications, Plugins, ReplicationRow, Replications, RolloutArtifact,
     RolloutQuery, Rollouts, Roster, Secrets, Shares, fetch,
 };
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
-struct Page {
+struct Paging {
     limit: u32,
 }
 
-const PAGE: Page = Page { limit: 500 };
+const PAGE: Paging = Paging { limit: 500 };
 
 fn bytes(n: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -78,7 +78,7 @@ fn backup_findings(b: &Backups, ctx: &contract::ToolCtx) -> Vec<crate::model::At
     for (i, e) in b.system_errors.iter().enumerate() {
         found.push(attention(
             &format!("backup:error:{i}"),
-            Finding {
+            Trouble {
                 health: HealthLevel::Warn,
                 title: txt("A system did not answer for its backups"),
                 cause: txt(e),
@@ -96,7 +96,7 @@ fn backup_findings(b: &Backups, ctx: &contract::ToolCtx) -> Vec<crate::model::At
     if let Some(first) = b.backups.iter().find(|r| r.checksum.is_none()) {
         found.push(attention(
             "backup:unverified",
-            Finding {
+            Trouble {
                 health: HealthLevel::Warn,
                 title: txt(&match unverified {
                     1 => "1 backup has no checksum".to_owned(),
@@ -267,7 +267,7 @@ pub(crate) fn notifications(n: &Notifications) -> SeamPage {
         .map(|x| {
             attention(
                 &format!("notify:{}", x.key),
-                Finding {
+                Trouble {
                     health: if x.severity == "critical" {
                         HealthLevel::Critical
                     } else {
@@ -393,7 +393,7 @@ pub(crate) fn plugins(p: &Plugins) -> SeamPage {
             );
             attention(
                 &format!("plugin:{}", x.name),
-                Finding {
+                Trouble {
                     health: HealthLevel::Warn,
                     title: txt(&format!("{} did not load", x.name)),
                     cause: txt("A plugin that fails to load serves none of its tools until it loads again."),
@@ -485,7 +485,7 @@ fn change_findings(s: &ConfigStatus) -> Vec<crate::model::Attention> {
     if let Some(held) = &s.held {
         attention_items.push(attention(
             "config:held",
-            Finding {
+            Trouble {
                 health: HealthLevel::Warn,
                 title: txt(&format!(
                     "Commit {} is held for approval",
@@ -508,7 +508,7 @@ fn change_findings(s: &ConfigStatus) -> Vec<crate::model::Attention> {
     if !s.daemon_live {
         attention_items.push(attention(
             "config:liveness",
-            Finding {
+            Trouble {
                 health: HealthLevel::Warn,
                 title: txt("The config source loop is not running"),
                 cause: txt(if s.liveness.is_empty() {
@@ -579,14 +579,14 @@ pub(crate) fn changes(s: &ConfigStatus) -> SeamPage {
     out
 }
 
-fn artifact_name(a: &Artifact) -> String {
+fn artifact_name(a: &RolloutArtifact) -> String {
     match a {
-        Artifact::Orca => "orca".to_owned(),
-        Artifact::Plugin { name } => name.clone(),
+        RolloutArtifact::Orca => "orca".to_owned(),
+        RolloutArtifact::Plugin { name } => name.clone(),
     }
 }
 
-fn rollout_row(p: &crate::source::RolloutPlan) -> crate::model::Row {
+fn rollout_row(p: &crate::source::RolloutRow) -> crate::model::Row {
     let tone = match p.state.as_str() {
         "completed" => Tone::Success,
         "halted" => Tone::Error,
@@ -621,7 +621,7 @@ fn rollout_row(p: &crate::source::RolloutPlan) -> crate::model::Row {
     )
 }
 
-fn release_row(w: &crate::source::ReleaseWatch) -> crate::model::Row {
+fn release_row(w: &crate::source::WatchedRelease) -> crate::model::Row {
     row(
         &format!("release:{}:{}", artifact_name(&w.artifact), w.channel),
         txt(&format!("{} · {}", artifact_name(&w.artifact), w.channel)),
@@ -645,7 +645,7 @@ pub(crate) fn rollouts(r: &Rollouts) -> SeamPage {
         .map(|p| {
             attention(
                 &format!("rollout:{}", p.id),
-                Finding {
+                Trouble {
                     health: HealthLevel::Critical,
                     title: txt(&format!(
                         "{} {} is halted",
@@ -712,7 +712,7 @@ fn scopes(roster: &Roster, current: Option<uuid::Uuid>) -> Vec<ScopeOption> {
     out
 }
 
-fn titled(word_text: &str, roster: &Roster, scope: Option<uuid::Uuid>) -> Text {
+fn titled(word_text: &str, roster: &Roster, scope: Option<uuid::Uuid>) -> Wording {
     roster
         .members
         .iter()
@@ -765,7 +765,7 @@ fn protocol_of(fstype: Option<&str>) -> ProtocolView {
 }
 
 #[must_use]
-pub(crate) fn mount_summary(m: &Mount, roster: &Roster, shares: &Shares) -> MountSummary {
+pub(crate) fn mount_summary(m: &MountRow, roster: &Roster, shares: &Shares) -> MountSummary {
     let (s, health) = mount_health(&m.health);
     let share = shares.shares.iter().find(|x| x.id == m.share.id);
     let share_ref = reference(
@@ -809,7 +809,7 @@ pub(crate) fn mount_summary(m: &Mount, roster: &Roster, shares: &Shares) -> Moun
         remediation: (health != HealthLevel::Ok).then(|| {
             remediation(
                 &format!("{}:health", m.id),
-                Finding {
+                Trouble {
                     health,
                     title: vec![
                         of_ref(&share_ref),
@@ -859,7 +859,7 @@ fn mount_attention(mounts: &[MountSummary]) -> Vec<crate::model::Attention> {
             );
             attention(
                 &format!("mount:{}", m.id),
-                Finding {
+                Trouble {
                     health: m.overall,
                     title: vec![
                         of_ref(&m.share),
@@ -877,7 +877,7 @@ fn mount_attention(mounts: &[MountSummary]) -> Vec<crate::model::Attention> {
 
 #[must_use]
 pub(crate) fn mount_list(
-    mounts: &[Mount],
+    mounts: &[MountRow],
     roster: &Roster,
     shares: &Shares,
     scope: Option<uuid::Uuid>,
@@ -903,7 +903,7 @@ pub(crate) fn mount_list(
 }
 
 #[must_use]
-pub(crate) fn mount_detail(m: &Mount, roster: &Roster, shares: &Shares) -> MountDetail {
+pub(crate) fn mount_detail(m: &MountRow, roster: &Roster, shares: &Shares) -> MountDetail {
     let s = mount_summary(m, roster, shares);
     MountDetail {
         rank_note: txt("orca mounts the first live source and fails over down the list."),
@@ -960,7 +960,7 @@ fn disk_attention(member: &crate::source::Member) -> Option<crate::model::Attent
     let system = reference(RefKind::System, &member.id, &member.label);
     Some(attention(
         &format!("disk:{}", member.id),
-        Finding {
+        Trouble {
             health: HealthLevel::Warn,
             title: vec![
                 word("The disk of "),
@@ -1016,7 +1016,7 @@ fn usage_history(roster: &Roster, history: Option<&History>) -> Vec<Series> {
 
 #[must_use]
 pub(crate) fn storage_overview(
-    mounts: &[Mount],
+    mounts: &[MountRow],
     roster: &Roster,
     shares: &Shares,
     scope: Option<uuid::Uuid>,
@@ -1101,8 +1101,10 @@ pub(crate) fn storage_overview(
     }
 }
 
-async fn storage_inputs(ctx: &contract::ToolCtx) -> anyhow::Result<(Vec<Mount>, Roster, Shares)> {
-    let mounts: Vec<Mount> = fetch("storage.mount.list", &NoArgs {}, ctx).await?;
+async fn storage_inputs(
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<(Vec<MountRow>, Roster, Shares)> {
+    let mounts: Vec<MountRow> = fetch("storage.mount.list", &Nothing {}, ctx).await?;
     let roster: Roster = fetch("system.list", &Instances { instances: true }, ctx).await?;
     let shares: Shares = fetch("storage.share.list", &PAGE, ctx).await?;
     Ok((mounts, roster, shares))
@@ -1110,7 +1112,7 @@ async fn storage_inputs(ctx: &contract::ToolCtx) -> anyhow::Result<(Vec<Mount>, 
 
 #[orca_tool(id = "019b5810-4055-7bf2-94db-5ee457bb93c5", domain = "backup", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["backup.list"], description = "Every recorded backup across the fleet, with its checksum state and any system that did not answer.")]
 async fn backup_overview_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
     Ok(backups(&fetch("backup.list", &PAGE, ctx).await?, ctx))
@@ -1118,7 +1120,7 @@ async fn backup_overview_verb(
 
 #[orca_tool(id = "019b57ab-72a5-7d0d-8b71-28135eda9052", domain = "account", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["account.list"], description = "Every account orca manages, its kind, provider and roles.")]
 async fn account_overview_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
     Ok(accounts(&fetch("account.list", &PAGE, ctx).await?))
@@ -1126,7 +1128,7 @@ async fn account_overview_verb(
 
 #[orca_tool(id = "019b5804-8c4a-7f50-9d94-83345fa5806f", domain = "library", verb = "overview", role = "read", execute_gated = false, data_mutation = false, tool_calls = ["media.list"], description = "Every media library the registered apps serve.")]
 async fn library_overview_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
     Ok(libraries(&fetch("media.list", &PAGE, ctx).await?))
@@ -1134,7 +1136,7 @@ async fn library_overview_verb(
 
 #[orca_tool(id = "019b5805-13d3-7a4c-8df5-32f450c6bace", domain = "notify", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["notify.list"], description = "What orca has raised, with active errors as attention.")]
 async fn notify_overview_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
     Ok(notifications(&fetch("notify.list", &PAGE, ctx).await?))
@@ -1142,7 +1144,7 @@ async fn notify_overview_verb(
 
 #[orca_tool(id = "019b579b-9535-75b7-a5a8-8a4550798bf0", domain = "secret", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["secrets.list"], description = "Secret references and the backend that keeps each; values never leave the store.")]
 async fn secret_overview_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
     Ok(secrets(&fetch("secrets.list", &PAGE, ctx).await?))
@@ -1150,7 +1152,7 @@ async fn secret_overview_verb(
 
 #[orca_tool(id = "019b5794-f21a-7daa-8e7d-6fec5c4e99f7", domain = "plugin", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["plugin.list"], description = "Installed and available plugins, with any that failed to load as attention.")]
 async fn plugin_overview_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
     Ok(plugins(&fetch("plugin.list", &PAGE, ctx).await?))
@@ -1165,17 +1167,17 @@ async fn plugin_view_verb(args: PluginIdArgs, ctx: &contract::ToolCtx) -> anyhow
 
 #[orca_tool(id = "019b57a9-c6a2-703f-a2f7-de175bd4a362", domain = "change", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["config.source.status"], description = "The config repo this system follows, what it applied, and any plan held for approval.")]
 async fn change_overview_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
     Ok(changes(
-        &fetch("config.source.status", &NoArgs {}, ctx).await?,
+        &fetch("config.source.status", &Nothing {}, ctx).await?,
     ))
 }
 
 #[orca_tool(id = "019b57ff-5a26-7f37-bf27-b3fe56b0aac2", domain = "rollout", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["rollout.list"], description = "Every rollout plan and watched release, with halted rollouts as attention.")]
 async fn rollout_overview_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
     Ok(rollouts(
@@ -1246,7 +1248,7 @@ fn unknown_sync(r: &ReplicationRow, engine: &str) -> crate::model::RemediationVi
     let name = reference(RefKind::Replication, &r.id, &r.name);
     remediation(
         &format!("{}:unknown", r.id),
-        Finding {
+        Trouble {
             health: HealthLevel::Unknown,
             title: vec![
                 word("orca cannot see whether "),
@@ -1382,7 +1384,7 @@ struct ReplicationPage {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::{Backups, Mount, Roster, Shares};
+    use crate::source::{Backups, MountRow, Roster, Shares};
 
     #[test]
     fn a_backup_without_a_checksum_is_flagged() {
@@ -1395,7 +1397,7 @@ mod tests {
 
     #[test]
     fn a_stale_mount_needs_attention_and_scopes_to_its_host() {
-        let mounts: Vec<Mount> = serde_json::from_str(r#"[{"id":"m1","name":"media","share":{"id":"s1"},"host":{"id":"0193a6f0-0000-7000-8000-000000000001"},"target":"/mnt/media","health":"stale","routes":[{"kind":"lan_v4","value":"192.0.2.20","path":"/mnt/user/media","enabled":true}],"enabled":true}]"#).unwrap();
+        let mounts: Vec<MountRow> = serde_json::from_str(r#"[{"id":"m1","name":"media","share":{"id":"s1"},"host":{"id":"0193a6f0-0000-7000-8000-000000000001"},"target":"/mnt/media","health":"stale","routes":[{"kind":"lan_v4","value":"192.0.2.20","path":"/mnt/user/media","enabled":true}],"enabled":true}]"#).unwrap();
         let roster: Roster = serde_json::from_str(
             r#"{"members":[{"id":"0193a6f0-0000-7000-8000-000000000001","label":"frigg"}]}"#,
         )

@@ -5,12 +5,12 @@ use serde::Deserialize;
 use crate::args::LogArgs;
 use crate::build::{id_of, of_ref, reference, txt, word};
 use crate::model::{LogEntry, LogLevel, LogView, RefKind};
-use crate::source::{Instances, LogQuery, LogTail, Roster, fetch, not_built};
+use crate::source::{Instances, LogQuery, Roster, TailLines, fetch, not_built};
 
 const TAIL: usize = 200;
 
 #[derive(Debug, Deserialize)]
-struct Record {
+struct LogJson {
     #[serde(default)]
     timestamp: Option<String>,
     #[serde(default)]
@@ -28,13 +28,13 @@ fn level_of(raw: Option<&str>) -> LogLevel {
 }
 
 #[must_use]
-pub(crate) fn entries(system: &str, lines: Vec<crate::source::LogLine>) -> Vec<LogEntry> {
+pub(crate) fn entries(system: &str, lines: Vec<crate::source::TailLine>) -> Vec<LogEntry> {
     let mut at = 0_i64;
     lines
         .into_iter()
         .enumerate()
         .map(|(i, line)| {
-            let record = serde_json::from_str::<Record>(&line.message).ok();
+            let record = serde_json::from_str::<LogJson>(&line.message).ok();
             if let Some(ms) = record
                 .as_ref()
                 .and_then(|r| r.timestamp.as_deref())
@@ -81,7 +81,7 @@ async fn log_view_verb(args: LogArgs, ctx: &contract::ToolCtx) -> anyhow::Result
             "logs are served for systems; services, workloads and mounts get theirs with their seams.",
         );
     };
-    let tail: LogTail = fetch(
+    let tail: TailLines = fetch(
         "system.logs",
         &LogQuery {
             tail: TAIL,
@@ -101,16 +101,16 @@ async fn log_view_verb(args: LogArgs, ctx: &contract::ToolCtx) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use crate::model::LogLevel;
-    use crate::source::LogLine;
+    use crate::source::TailLine;
 
     #[test]
     fn a_json_line_keeps_its_time_message_and_level() {
         let lines = vec![
-            LogLine {
+            TailLine {
                 level: Some("warn".to_owned()),
                 message: r#"{"timestamp":"2026-12-25T17:45:13Z","message":"authorization refused","detail":"requires admin"}"#.to_owned(),
             },
-            LogLine {
+            TailLine {
                 level: None,
                 message: "plain line".to_owned(),
             },

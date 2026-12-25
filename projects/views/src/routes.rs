@@ -3,25 +3,25 @@ use std::collections::BTreeMap;
 use derive_tool::orca_tool;
 use uuid::Uuid;
 
-use crate::args::{EmptyArgs, EntityArgs};
+use crate::args::{EntityArgs, NoViewArgs};
 use crate::build::{
-    Finding, TOP_ATTENTION, attention, headline, id_of, link, of_ref, reference, status, target,
+    TOP_ATTENTION, Trouble, attention, headline, id_of, link, of_ref, reference, status, target,
     tile, txt, word, worst,
 };
 use crate::home::primary;
 use crate::model::{
     Attention, ContextColumn, DestinationKind, EntityRoutes, HealthLevel, ProviderHealth,
-    Realization, RealizationContext, Ref, RefKind, RouteIndex, RouteIndexRow, RouteInput,
-    RouteKindOption, RouteRow, Tone,
+    Realization, RealizationContext, Ref, RefKind, RouteFields, RouteIndex, RouteIndexRow,
+    RouteInput, RouteKindOption, RouteRow, Tone,
 };
 use crate::source::{Instances, Roster, ServiceInstance, ServiceInstances, SourceRoute, fetch};
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
-struct Page {
+struct Paging {
     limit: u32,
 }
 
-const PAGE: Page = Page { limit: 500 };
+const PAGE: Paging = Paging { limit: 500 };
 
 const KINDS: [(&str, &str); 7] = [
     ("fqdn", "Name"),
@@ -107,15 +107,17 @@ fn row_of(
 ) -> RouteRow {
     let key = format!("{}:route:{i}", s.id);
     RouteRow {
-        kind: r.kind.clone(),
-        scheme: r.scheme.clone(),
-        value: r.value.clone(),
-        port: r.port.map(i64::from),
-        path: r.path.clone(),
-        enabled: r.enabled.unwrap_or(true),
-        register: false,
-        source: None,
-        last_seen_at: None,
+        route: RouteFields {
+            kind: r.kind.clone(),
+            scheme: r.scheme.clone(),
+            value: r.value.clone(),
+            port: r.port.map(i64::from),
+            path: r.path.clone(),
+            enabled: r.enabled.unwrap_or(true),
+            register: false,
+            source: None,
+            last_seen_at: None,
+        },
         id: id_of(&key),
         kind_label: kind_label(&r.kind),
         realizations: realizations(&key, r, caps),
@@ -124,12 +126,12 @@ fn row_of(
 
 fn unrealized(entity: &Ref, rows: &[RouteRow]) -> Vec<Attention> {
     rows.iter()
-        .filter(|r| r.enabled)
+        .filter(|r| r.route.enabled)
         .filter(|r| r.realizations.iter().any(|x| x.provider.is_none()))
         .map(|r| {
             attention(
                 &format!("route:{}:unrealized", r.id),
-                Finding {
+                Trouble {
                     health: HealthLevel::Warn,
                     title: vec![
                         word(&format!("The {} of ", r.kind_label.to_lowercase())),
@@ -205,8 +207,11 @@ pub(crate) fn entity(s: &ServiceInstance, caps: &BTreeMap<String, Vec<String>>) 
                 kind: (*k).to_owned(),
                 label: (*l).to_owned(),
                 defaults: RouteInput {
-                    kind: (*k).to_owned(),
-                    enabled: true,
+                    route: RouteFields {
+                        kind: (*k).to_owned(),
+                        enabled: true,
+                        ..RouteFields::default()
+                    },
                     ..RouteInput::default()
                 },
             })
@@ -297,7 +302,10 @@ pub(crate) fn index(
     tool_calls = ["service.instance.list", "system.list"],
     description = "Every entity with routes, its default path, and the realizers registered for each route kind."
 )]
-async fn route_index_verb(_args: EmptyArgs, ctx: &contract::ToolCtx) -> anyhow::Result<RouteIndex> {
+async fn route_index_verb(
+    _args: NoViewArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<RouteIndex> {
     let instances: ServiceInstances = fetch("service.instance.list", &PAGE, ctx).await?;
     let roster: Roster = fetch("system.list", &Instances { instances: true }, ctx).await?;
     Ok(index(&instances, &route::capabilities().kinds, &roster))

@@ -84,7 +84,7 @@ pub struct SegmentAddr {
     pub addr: String,
 }
 
-pub type Text = Vec<Segment>;
+pub type Wording = Vec<Segment>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum HealthLevel {
@@ -126,7 +126,7 @@ pub struct Status {
 pub struct Fact {
     pub id: String,
     pub label: String,
-    pub value: Text,
+    pub value: Wording,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -203,7 +203,7 @@ pub enum DestinationKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Target {
+pub struct LinkTarget {
     pub kind: DestinationKind,
     pub id: Option<Uuid>,
 }
@@ -213,9 +213,9 @@ pub struct Target {
 pub struct Tile {
     pub id: String,
     pub label: String,
-    pub value: Text,
+    pub value: Wording,
     pub health: HealthLevel,
-    pub target: Option<Target>,
+    pub target: Option<LinkTarget>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -264,10 +264,10 @@ pub enum FieldValue {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FieldOption {
     pub value: String,
-    pub label: Text,
-    pub summary: Option<Text>,
+    pub label: Wording,
+    pub summary: Option<Wording>,
     pub available: bool,
-    pub reason: Option<Text>,
+    pub reason: Option<Wording>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -280,7 +280,7 @@ pub struct FormField {
     pub required: bool,
     pub options: Vec<FieldOption>,
     pub columns: Vec<Self>,
-    pub help: Option<Text>,
+    pub help: Option<Wording>,
     pub behaviors: Vec<FieldBehavior>,
 }
 
@@ -327,7 +327,10 @@ pub enum ActionOpens {
     #[serde(rename = "plan", rename_all = "camelCase")]
     Plan,
     #[serde(rename = "form", rename_all = "camelCase")]
-    Form { title: Text, fields: Vec<FormField> },
+    Form {
+        title: Wording,
+        fields: Vec<FormField>,
+    },
     #[serde(rename = "editor", rename_all = "camelCase")]
     Editor {
         editor: EditorKind,
@@ -340,7 +343,7 @@ pub enum ActionOpens {
         step: Option<String>,
     },
     #[serde(rename = "link", rename_all = "camelCase")]
-    Link { target: Target },
+    Link { target: LinkTarget },
     #[serde(rename = "reveal", rename_all = "camelCase")]
     Reveal { account: Uuid },
 }
@@ -349,11 +352,11 @@ pub enum ActionOpens {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AllowedAction {
     pub id: String,
-    pub label: Text,
-    pub aria_label: Text,
+    pub label: Wording,
+    pub aria_label: Wording,
     pub intent: ActionIntent,
     pub available: bool,
-    pub reason: Option<Text>,
+    pub reason: Option<Wording>,
     pub opens: ActionOpens,
 }
 
@@ -362,8 +365,8 @@ pub struct AllowedAction {
 pub struct RemediationView {
     pub id: String,
     pub health: HealthLevel,
-    pub title: Text,
-    pub cause: Option<Text>,
+    pub title: Wording,
+    pub cause: Option<Wording>,
     pub actions: Vec<AllowedAction>,
 }
 
@@ -372,10 +375,10 @@ pub struct RemediationView {
 pub struct Attention {
     pub id: String,
     pub health: HealthLevel,
-    pub title: Text,
-    pub cause: Option<Text>,
+    pub title: Wording,
+    pub cause: Option<Wording>,
     pub actions: Vec<AllowedAction>,
-    pub target: Target,
+    pub target: LinkTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -384,18 +387,18 @@ pub struct PlanChange {
     pub id: Uuid,
     pub badge: Status,
     pub provider: String,
-    pub subject: Text,
-    pub summary: Text,
-    pub before: Option<Text>,
-    pub after: Option<Text>,
+    pub subject: Wording,
+    pub summary: Wording,
+    pub before: Option<Wording>,
+    pub after: Option<Wording>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Refusal {
+pub struct RefusalView {
     pub id: Uuid,
-    pub subject: Text,
-    pub reason: Text,
+    pub subject: Wording,
+    pub reason: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -404,7 +407,7 @@ pub enum PlanConfirmation {
     #[serde(rename = "click", rename_all = "camelCase")]
     Click,
     #[serde(rename = "typed", rename_all = "camelCase")]
-    Typed { phrase: String, prompt: Text },
+    Typed { phrase: String, prompt: Wording },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -426,20 +429,20 @@ pub struct PlanGroup {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Plan {
+pub struct PlanView {
     pub id: Uuid,
-    pub title: Text,
-    pub summary: Text,
+    pub title: Wording,
+    pub summary: Wording,
     pub risk: Status,
     pub confirm_intent: ActionIntent,
     pub role: String,
     pub groups: Vec<PlanGroup>,
-    pub refusals: Vec<Refusal>,
+    pub refusals: Vec<RefusalView>,
     pub confirmation: PlanConfirmation,
-    pub rollback: Option<Text>,
-    pub permanent: Option<Text>,
-    pub config: Option<Text>,
-    pub origin: Option<Text>,
+    pub rollback: Option<Wording>,
+    pub permanent: Option<Wording>,
+    pub config: Option<Wording>,
+    pub origin: Option<Wording>,
     pub expires_at: i64,
 }
 
@@ -447,16 +450,16 @@ pub struct Plan {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Created {
     pub r#ref: Ref,
-    pub target: Target,
+    pub target: LinkTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanApplyOutput {
     pub plan_id: Uuid,
-    pub result: Text,
+    pub result: Wording,
     pub audit_id: Uuid,
-    pub config: Option<Text>,
+    pub config: Option<Wording>,
     pub created: Option<Created>,
 }
 
@@ -478,14 +481,14 @@ pub struct LogEntry {
     pub id: Uuid,
     pub at: i64,
     pub level: LogLevel,
-    pub text: Text,
+    pub text: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LogView {
     pub subject: Ref,
-    pub title: Text,
+    pub title: Wording,
     pub lines: Vec<LogEntry>,
 }
 
@@ -517,7 +520,7 @@ pub struct DraftMove {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Draft {
     pub id: Uuid,
-    pub title: Text,
+    pub title: Wording,
     pub step: String,
     pub steps: Vec<DraftStep>,
     pub values: ActionValues,
@@ -531,19 +534,19 @@ pub struct Draft {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Progress {
     pub percent: f64,
-    pub label: Text,
+    pub label: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Row {
     pub id: Uuid,
-    pub name: Text,
-    pub summary: Text,
+    pub name: Wording,
+    pub summary: Wording,
     pub status: Option<Status>,
     pub badges: Vec<Status>,
     pub progress: Option<Progress>,
-    pub link: Option<Target>,
+    pub link: Option<LinkTarget>,
     pub source: Option<DeclaredSource>,
     pub remediation: Option<RemediationView>,
     pub actions: Vec<AllowedAction>,
@@ -555,16 +558,16 @@ pub struct CapabilityLine {
     pub id: String,
     pub label: String,
     pub status: Status,
-    pub detail: Text,
+    pub detail: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Stage {
+pub struct StageView {
     pub id: Uuid,
-    pub title: Text,
+    pub title: Wording,
     pub status: Status,
-    pub detail: Text,
+    pub detail: Wording,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -581,10 +584,10 @@ pub enum ChartUnit {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChartSlice {
     pub id: String,
-    pub label: Text,
+    pub label: Wording,
     pub value: f64,
     pub tone: Tone,
-    pub target: Option<Target>,
+    pub target: Option<LinkTarget>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -598,7 +601,7 @@ pub struct SeriesPoint {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Series {
     pub id: String,
-    pub label: Text,
+    pub label: Wording,
     pub points: Vec<SeriesPoint>,
 }
 
@@ -610,7 +613,7 @@ pub enum Block {
         id: String,
         title: String,
         rows: Vec<Row>,
-        empty: Text,
+        empty: Wording,
         actions: Vec<AllowedAction>,
     },
     #[serde(rename = "facts", rename_all = "camelCase")]
@@ -630,7 +633,7 @@ pub enum Block {
     Stages {
         id: String,
         title: String,
-        stages: Vec<Stage>,
+        stages: Vec<StageView>,
         actions: Vec<AllowedAction>,
     },
     #[serde(rename = "breakdown", rename_all = "camelCase")]
@@ -654,10 +657,10 @@ pub enum Block {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SeamPage {
-    pub title: Text,
-    pub subtitle: Option<Text>,
+    pub title: Wording,
+    pub subtitle: Option<Wording>,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub tiles: Vec<Tile>,
     pub attention: Vec<Attention>,
     pub blocks: Vec<Block>,
@@ -668,7 +671,7 @@ pub struct SeamPage {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScopeOption {
     pub id: Option<Uuid>,
-    pub label: Text,
+    pub label: Wording,
     pub current: bool,
 }
 
@@ -679,7 +682,7 @@ pub struct TopologyNode {
     pub r#ref: Ref,
     pub kind_label: String,
     pub status: Status,
-    pub summary: Text,
+    pub summary: Wording,
     pub children: Vec<Self>,
 }
 
@@ -687,7 +690,7 @@ pub struct TopologyNode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TopologyView {
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
     pub filters: Vec<ScopeOption>,
     pub roots: Vec<TopologyNode>,
@@ -699,7 +702,7 @@ pub struct NavItem {
     pub id: String,
     pub label: String,
     pub icon: String,
-    pub target: Target,
+    pub target: LinkTarget,
     pub children: Vec<Self>,
 }
 
@@ -723,7 +726,7 @@ pub struct NavResult {
     pub id: String,
     pub label: String,
     pub icon: String,
-    pub target: Target,
+    pub target: LinkTarget,
     pub children: Vec<NavItem>,
     pub section: String,
 }
@@ -732,7 +735,7 @@ pub struct NavResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NavResults {
     pub results: Vec<NavResult>,
-    pub empty: Text,
+    pub empty: Wording,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -759,8 +762,8 @@ pub enum SeamKind {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceItem {
     pub id: Uuid,
-    pub name: Text,
-    pub summary: Text,
+    pub name: Wording,
+    pub summary: Wording,
     pub status: Option<Status>,
     pub actions: Vec<AllowedAction>,
 }
@@ -793,7 +796,7 @@ pub struct ServiceSection {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceSectionLink {
     pub label: String,
-    pub target: Target,
+    pub target: LinkTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -801,7 +804,7 @@ pub struct ServiceSectionLink {
 pub struct ServiceEvent {
     pub id: Uuid,
     pub at: i64,
-    pub title: Text,
+    pub title: Wording,
     pub actor: Ref,
     pub audit_id: Uuid,
 }
@@ -810,10 +813,10 @@ pub struct ServiceEvent {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceView {
     pub service: Ref,
-    pub subtitle: Text,
+    pub subtitle: Wording,
     pub source: Option<DeclaredSource>,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
     pub sections: Vec<ServiceSection>,
     pub history: Vec<ServiceEvent>,
@@ -824,16 +827,16 @@ pub struct ServiceView {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceRow {
     pub service: Ref,
-    pub summary: Text,
+    pub summary: Wording,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceList {
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
     pub services: Vec<ServiceRow>,
     pub actions: Vec<AllowedAction>,
@@ -845,31 +848,31 @@ pub struct StorageSystemRow {
     pub system: Ref,
     pub health: HealthLevel,
     pub usage: Progress,
-    pub summary: Text,
-    pub headline: Text,
+    pub summary: Wording,
+    pub headline: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageFlowLink {
     pub id: Uuid,
-    pub nodes: Vec<Text>,
+    pub nodes: Vec<Wording>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageOverview {
-    pub title: Text,
+    pub title: Wording,
     pub scopes: Vec<ScopeOption>,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub tiles: Vec<Tile>,
     pub attention: Vec<Attention>,
     pub systems: Vec<StorageSystemRow>,
     pub usage: Vec<ChartSlice>,
     pub history: Vec<Series>,
     pub flows: Vec<StorageFlowLink>,
-    pub flow_note: Text,
+    pub flow_note: Wording,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -889,7 +892,7 @@ pub enum DiskUseKind {
 pub struct DiskUse {
     pub id: Uuid,
     pub kind: DiskUseKind,
-    pub name: Text,
+    pub name: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -902,7 +905,7 @@ pub struct DiskView {
     pub size: String,
     pub media_label: String,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub facts: Vec<Fact>,
     pub smart: Vec<Fact>,
     pub uses: Vec<DiskUse>,
@@ -920,10 +923,10 @@ pub struct DiskGroup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DiskList {
-    pub title: Text,
+    pub title: Wording,
     pub scopes: Vec<ScopeOption>,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
     pub groups: Vec<DiskGroup>,
 }
@@ -953,7 +956,7 @@ pub struct MountSource {
     pub path: String,
     pub status: Status,
     pub latency_ms: Option<f64>,
-    pub replication: Option<Text>,
+    pub replication: Option<Wording>,
     pub actions: Vec<AllowedAction>,
 }
 
@@ -963,9 +966,9 @@ pub struct MountContext {
     pub id: Uuid,
     pub kind_label: String,
     pub consumer: Ref,
-    pub effective: Text,
+    pub effective: Wording,
     pub live: bool,
-    pub detail: Text,
+    pub detail: Wording,
     pub actions: Vec<AllowedAction>,
 }
 
@@ -975,8 +978,8 @@ pub struct MountEvent {
     pub id: Uuid,
     pub at: i64,
     pub status: Status,
-    pub title: Text,
-    pub reason: Text,
+    pub title: Wording,
+    pub reason: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -989,7 +992,7 @@ pub struct MountSummary {
     pub protocol: ProtocolView,
     pub status: Status,
     pub overall: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub sources: Vec<MountSource>,
     pub contexts: Vec<MountContext>,
     pub last_event: Option<MountEvent>,
@@ -999,10 +1002,10 @@ pub struct MountSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MountList {
-    pub title: Text,
+    pub title: Wording,
     pub scopes: Vec<ScopeOption>,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
     pub mounts: Vec<MountSummary>,
     pub actions: Vec<AllowedAction>,
@@ -1015,7 +1018,7 @@ pub struct SourceSuggestion {
     pub server: Ref,
     pub address: String,
     pub path: String,
-    pub reason: Text,
+    pub reason: Wording,
     pub actions: Vec<AllowedAction>,
 }
 
@@ -1029,12 +1032,12 @@ pub struct MountDetail {
     pub protocol: ProtocolView,
     pub status: Status,
     pub overall: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub sources: Vec<MountSource>,
     pub contexts: Vec<MountContext>,
     pub last_event: Option<MountEvent>,
     pub remediation: Option<RemediationView>,
-    pub rank_note: Text,
+    pub rank_note: Wording,
     pub rank: AllowedAction,
     pub facts: Vec<Fact>,
     pub events: Vec<MountEvent>,
@@ -1044,11 +1047,11 @@ pub struct MountDetail {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SourceProbe {
+pub struct SourceCheck {
     pub source_id: Uuid,
     pub status: Status,
     pub latency_ms: Option<f64>,
-    pub detail: Text,
+    pub detail: Wording,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1119,7 +1122,7 @@ pub struct ReplicationFolderView {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConflictVersion {
     pub system: Ref,
-    pub summary: Text,
+    pub summary: Wording,
     pub modified_at: i64,
 }
 
@@ -1137,14 +1140,14 @@ pub struct ReplicationConflict {
 pub struct ReplicationPair {
     pub id: Uuid,
     pub name: String,
-    pub title: Text,
+    pub title: Wording,
     pub kind_label: String,
     pub endpoints: Vec<ReplicationEndpoint>,
     pub folders: Vec<ReplicationFolderView>,
     pub ignores: Vec<String>,
     pub status: Status,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub facts: Vec<Fact>,
     pub remediation: Option<RemediationView>,
     pub conflicts: Vec<ReplicationConflict>,
@@ -1154,10 +1157,10 @@ pub struct ReplicationPair {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReplicationList {
-    pub title: Text,
+    pub title: Wording,
     pub scopes: Vec<ScopeOption>,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
     pub pairs: Vec<ReplicationPair>,
     pub actions: Vec<AllowedAction>,
@@ -1234,13 +1237,13 @@ pub enum EngineFeature {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeletePolicyOption {
     pub value: DeletePolicy,
-    pub label: Text,
+    pub label: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReplicationEditor {
-    pub title: Text,
+    pub title: Wording,
     pub spec: ReplicationSpec,
     pub engines: Vec<EngineCapability>,
     pub systems: Vec<Ref>,
@@ -1269,12 +1272,12 @@ pub struct Realization {
     pub context: RealizationContext,
     pub provider: Option<Ref>,
     pub status: Status,
-    pub detail: Text,
+    pub detail: Wording,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RouteRow {
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteFields {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheme: Option<String>,
@@ -1291,32 +1294,25 @@ pub struct RouteRow {
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteRow {
+    #[serde(flatten)]
+    pub route: RouteFields,
     pub id: Uuid,
     pub kind_label: String,
     pub realizations: Vec<Realization>,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RouteInput {
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scheme: Option<String>,
-    pub value: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(default = "enabled_default")]
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub register: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
+    #[serde(flatten)]
+    pub route: RouteFields,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_seen_at: Option<i64>,
     pub id: Option<Uuid>,
 }
 
@@ -1342,7 +1338,7 @@ pub struct EntityRoutes {
     pub kind_label: String,
     pub parent: Option<Ref>,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
     pub contexts: Vec<ContextColumn>,
     pub routes: Vec<RouteRow>,
@@ -1358,7 +1354,7 @@ pub struct ProviderHealth {
     pub role: String,
     pub host: Ref,
     pub health: HealthLevel,
-    pub detail: Text,
+    pub detail: Wording,
     pub actions: Vec<AllowedAction>,
 }
 
@@ -1369,7 +1365,7 @@ pub struct RouteIndexRow {
     pub kind_label: String,
     pub parent: Option<Ref>,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub primary: String,
     pub routes: i64,
 }
@@ -1378,7 +1374,7 @@ pub struct RouteIndexRow {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteIndex {
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub tiles: Vec<Tile>,
     pub attention: Vec<Attention>,
     pub providers: Vec<ProviderHealth>,
@@ -1424,7 +1420,7 @@ pub struct InterfaceView {
     pub kind_label: String,
     pub status: Status,
     pub health: HealthLevel,
-    pub summary: Text,
+    pub summary: Wording,
     pub mac: Option<String>,
     pub addresses: Vec<InterfaceAddress>,
     pub members: Vec<InterfaceMember>,
@@ -1440,7 +1436,7 @@ pub struct InterfaceList {
     pub systems: Vec<Ref>,
     pub manager: String,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
     pub interfaces: Vec<InterfaceView>,
     pub actions: Vec<AllowedAction>,
@@ -1464,7 +1460,7 @@ pub struct RouterCapability {
     pub id: Uuid,
     pub label: String,
     pub supported: bool,
-    pub detail: Text,
+    pub detail: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1481,8 +1477,8 @@ pub struct RouterRef {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouterItem {
     pub id: Uuid,
-    pub name: Text,
-    pub summary: Text,
+    pub name: Wording,
+    pub summary: Wording,
     pub health: Option<HealthLevel>,
     pub owner: Option<Ref>,
     pub actions: Vec<AllowedAction>,
@@ -1493,7 +1489,7 @@ pub struct RouterItem {
 pub struct RouterSection {
     pub id: Uuid,
     pub title: String,
-    pub note: Option<Text>,
+    pub note: Option<Wording>,
     pub items: Vec<RouterItem>,
     pub actions: Vec<AllowedAction>,
 }
@@ -1505,7 +1501,7 @@ pub struct RouterView {
     pub host: Ref,
     pub routers: Vec<RouterRef>,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub tiles: Vec<Tile>,
     pub attention: Vec<Attention>,
     pub capabilities: Vec<RouterCapability>,
@@ -1549,7 +1545,7 @@ pub struct DnsRecord {
     pub context: DnsContext,
     pub context_label: String,
     pub owner: Option<Ref>,
-    pub drift: Option<Text>,
+    pub drift: Option<Wording>,
     pub actions: Vec<AllowedAction>,
 }
 
@@ -1557,8 +1553,8 @@ pub struct DnsRecord {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DnsListItem {
     pub id: Uuid,
-    pub name: Text,
-    pub summary: Text,
+    pub name: Wording,
+    pub summary: Wording,
     pub enabled: bool,
     pub actions: Vec<AllowedAction>,
 }
@@ -1567,11 +1563,11 @@ pub struct DnsListItem {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DnsView {
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
     pub providers: Vec<ProviderHealth>,
     pub records: Vec<DnsRecord>,
-    pub record_note: Text,
+    pub record_note: Wording,
     pub blocklists: Vec<DnsListItem>,
     pub upstreams: Vec<DnsListItem>,
     pub actions: Vec<AllowedAction>,
@@ -1585,15 +1581,15 @@ pub struct ResolutionAnswer {
     pub id: Uuid,
     pub context: DnsContext,
     pub context_label: String,
-    pub resolver: Text,
+    pub resolver: Wording,
     pub values: Vec<String>,
     pub status: Status,
-    pub note: Option<Text>,
+    pub note: Option<Wording>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Resolution {
+pub struct NameResolution {
     pub name: String,
     pub owner: Option<Ref>,
     pub answers: Vec<ResolutionAnswer>,
@@ -1623,11 +1619,11 @@ pub struct MigrationOptionTo {
 pub struct MigrationItem {
     pub id: Uuid,
     pub kind_label: String,
-    pub name: Text,
-    pub source: Text,
-    pub target: Option<Text>,
+    pub name: Wording,
+    pub source: Wording,
+    pub target: Option<Wording>,
     pub status: Status,
-    pub note: Option<Text>,
+    pub note: Option<Wording>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1637,15 +1633,15 @@ pub struct MigrationStage {
     pub title: String,
     pub status: Status,
     pub current: bool,
-    pub detail: Text,
+    pub detail: Wording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MigrationSummary {
     pub id: Uuid,
-    pub title: Text,
-    pub headline: Text,
+    pub title: Wording,
+    pub headline: Wording,
     pub health: HealthLevel,
 }
 
@@ -1660,15 +1656,15 @@ pub struct MigrationOptions {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MigrationView {
     pub id: Uuid,
-    pub title: Text,
+    pub title: Wording,
     pub from: Ref,
     pub to: Ref,
     pub health: HealthLevel,
-    pub headline: Text,
+    pub headline: Wording,
     pub attention: Vec<Attention>,
-    pub counts: Text,
+    pub counts: Wording,
     pub items: Vec<MigrationItem>,
     pub stages: Vec<MigrationStage>,
-    pub rollback: Text,
+    pub rollback: Wording,
     pub actions: Vec<AllowedAction>,
 }

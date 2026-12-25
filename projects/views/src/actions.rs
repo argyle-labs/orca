@@ -10,8 +10,8 @@ use uuid::Uuid;
 use crate::args::ActionPlanArgs;
 use crate::build::{status, txt, word};
 use crate::model::{
-    ActionIntent, ActionOpens, AllowedAction, Plan, PlanChange, PlanConfirmation, PlanGroup,
-    Refusal, Status, Text, Tone,
+    ActionIntent, ActionOpens, AllowedAction, PlanChange, PlanConfirmation, PlanGroup, PlanView,
+    RefusalView, Status, Tone, Wording,
 };
 use crate::source::may;
 
@@ -33,7 +33,7 @@ struct Offers {
 static OFFERS: LazyLock<Mutex<Offers>> = LazyLock::new(Mutex::default);
 
 #[derive(Serialize)]
-struct DryRun<'a, A> {
+struct DryRunArgs<'a, A> {
     #[serde(flatten)]
     args: &'a A,
     #[serde(rename = "dryRun")]
@@ -92,7 +92,7 @@ fn offered(id: Uuid) -> Option<Offer> {
 pub(crate) struct PlanAction<'a> {
     pub(crate) verb: &'a str,
     pub(crate) label: &'a str,
-    pub(crate) aria: Text,
+    pub(crate) aria: Wording,
     pub(crate) intent: ActionIntent,
 }
 
@@ -111,7 +111,7 @@ pub(crate) fn plan<A: Serialize>(
     if !plannable(verb) || !may(ctx, dispatch::tool_roles::required_role(verb)) {
         return None;
     }
-    let raw = serde_json::to_string(&DryRun {
+    let raw = serde_json::to_string(&DryRunArgs {
         args,
         dry_run: true,
     })
@@ -172,7 +172,7 @@ fn groups(tool: &str, changes: &[PlannedChange]) -> Vec<PlanGroup> {
     out
 }
 
-pub(crate) fn view_plan(verb: &str, plan: ExecutionPlan) -> anyhow::Result<Plan> {
+pub(crate) fn view_plan(verb: &str, plan: ExecutionPlan) -> anyhow::Result<PlanView> {
     let Some(plan_id) = plan.plan_id else {
         return Err(OrcaError::forbidden(
             "this plan was not recorded: a plan belongs to the signed-in person who asked for it",
@@ -194,7 +194,7 @@ pub(crate) fn view_plan(verb: &str, plan: ExecutionPlan) -> anyhow::Result<Plan>
             word(" exactly as planned. This verb does not list its changes in advance yet."),
         ]
     };
-    Ok(Plan {
+    Ok(PlanView {
         id,
         title: txt(&plan.summary),
         summary,
@@ -209,7 +209,7 @@ pub(crate) fn view_plan(verb: &str, plan: ExecutionPlan) -> anyhow::Result<Plan>
         refusals: plan
             .refusals
             .iter()
-            .map(|r| Refusal {
+            .map(|r| RefusalView {
                 id: Uuid::now_v7(),
                 subject: txt(&r.item),
                 reason: txt(&r.reason),
@@ -239,7 +239,7 @@ pub(crate) fn view_plan(verb: &str, plan: ExecutionPlan) -> anyhow::Result<Plan>
     data_mutation = false,
     description = "Plans an action a view offered: runs that action's verb as a dry run for the caller and answers the plan plan.apply runs. The verb's own role and ownership checks apply."
 )]
-async fn action_plan_verb(args: ActionPlanArgs, ctx: &ToolCtx) -> anyhow::Result<Plan> {
+async fn action_plan_verb(args: ActionPlanArgs, ctx: &ToolCtx) -> anyhow::Result<PlanView> {
     let ActionPlanArgs { action_id, values } = args;
     let Some(offer) = offered(action_id) else {
         return Err(OrcaError::not_found(

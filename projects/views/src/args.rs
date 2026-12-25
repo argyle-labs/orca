@@ -47,7 +47,7 @@ pub struct DraftValuesArgs {
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EmptyArgs {}
+pub struct NoViewArgs {}
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase")]

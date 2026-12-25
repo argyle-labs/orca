@@ -1,6 +1,6 @@
 use derive_tool::orca_tool;
 
-use crate::args::{EmptyArgs, NavSearchArgs};
+use crate::args::{NavSearchArgs, NoViewArgs};
 use crate::build::{target, txt};
 use crate::model::{DestinationKind, NavItem, NavResult, NavResults, NavSection, NavView};
 use crate::source::is_admin;
@@ -231,7 +231,7 @@ pub(crate) fn search(admin: bool, query: &str) -> NavResults {
     data_mutation = false,
     description = "The app navigation for the caller: sections, items and area tabs, filtered by role."
 )]
-fn nav_view_verb(_args: EmptyArgs, ctx: &contract::ToolCtx) -> NavView {
+fn nav_view_verb(_args: NoViewArgs, ctx: &contract::ToolCtx) -> NavView {
     NavView {
         sections: sections(is_admin(ctx)),
     }

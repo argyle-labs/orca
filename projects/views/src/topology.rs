@@ -3,26 +3,26 @@ use uuid::Uuid;
 
 use crate::args::{FilterArgs, NodeArgs, ScopeArgs, WorkloadIdArgs};
 use crate::build::{
-    Finding, RowParts, addr, attention, breakdown, fact, facts, headline, id_of, of_ref, page,
+    RowParts, Trouble, addr, attention, breakdown, fact, facts, headline, id_of, of_ref, page,
     reference, row, rows, slice, status, target, tile, txt, word, worst,
 };
 use crate::model::{
     AllowedAction, DestinationKind, Fact, HealthLevel, Ref, RefKind, ScopeOption, SeamPage, Status,
-    Text, Tone, TopologyNode, TopologyView,
+    Tone, TopologyNode, TopologyView, Wording,
 };
-use crate::source::{ClaimNode, Cluster, NoArgs, Node, NodeSource, PeerNode, Topology, fetch};
+use crate::source::{ClaimSource, Cluster, Node, Nothing, PeerNode, Topology, TreeSource, fetch};
 
 const WORKLOAD_KINDS: [&str; 3] = ["vm", "lxc", "container"];
 
 #[must_use]
-pub(crate) fn node_id(source: &NodeSource) -> Uuid {
+pub(crate) fn node_id(source: &TreeSource) -> Uuid {
     match source {
-        NodeSource::Peer(p) => id_of(&p.id),
-        NodeSource::Claim(c) => id_of(&c.id),
+        TreeSource::Peer(p) => id_of(&p.id),
+        TreeSource::Claim(c) => id_of(&c.id),
     }
 }
 
-fn kind_label(claim: &ClaimNode) -> String {
+fn kind_label(claim: &ClaimSource) -> String {
     match (claim.kind.as_str(), claim.provider.as_str()) {
         ("vm", _) => "VM".to_owned(),
         ("lxc", _) => "LXC".to_owned(),
@@ -43,7 +43,7 @@ fn peer_status(peer: &PeerNode) -> Status {
     }
 }
 
-fn claim_status(claim: &ClaimNode) -> Status {
+fn claim_status(claim: &ClaimSource) -> Status {
     match claim.state.as_deref() {
         Some("running") => status("running", Tone::Success),
         Some("stopped" | "exited") => status("stopped", Tone::Neutral),
@@ -52,7 +52,7 @@ fn claim_status(claim: &ClaimNode) -> Status {
     }
 }
 
-fn image_of(claim: &ClaimNode) -> Option<String> {
+fn image_of(claim: &ClaimSource) -> Option<String> {
     claim
         .labels
         .get("org.opencontainers.image.title")
@@ -65,7 +65,7 @@ fn peer_ref(peer: &PeerNode) -> Ref {
     reference(RefKind::System, &peer.id, &peer.label)
 }
 
-fn claim_ref(claim: &ClaimNode) -> Ref {
+fn claim_ref(claim: &ClaimSource) -> Ref {
     let kind = if WORKLOAD_KINDS.contains(&claim.kind.as_str()) || claim.kind == "stack" {
         RefKind::Workload
     } else {
@@ -76,7 +76,7 @@ fn claim_ref(claim: &ClaimNode) -> Ref {
 
 fn tree_node(node: &Node) -> TopologyNode {
     let (r, kind_label, s, summary) = match &node.source {
-        NodeSource::Peer(p) => {
+        TreeSource::Peer(p) => {
             let kind = p
                 .system
                 .as_ref()
@@ -92,7 +92,7 @@ fn tree_node(node: &Node) -> TopologyNode {
             }
             (peer_ref(p), kind, peer_status(p), summary)
         }
-        NodeSource::Claim(c) => (
+        TreeSource::Claim(c) => (
             claim_ref(c),
             kind_label(c),
             claim_status(c),
@@ -144,7 +144,7 @@ fn down(nodes: &[TopologyNode], out: &mut Vec<crate::model::Attention>) {
         if n.r#ref.kind == RefKind::System && n.status.tone == Tone::Error {
             out.push(attention(
                 &format!("down:{}", n.id),
-                Finding {
+                Trouble {
                     health: HealthLevel::Critical,
                     title: vec![of_ref(&n.r#ref), word(" is down")],
                     cause: txt(
@@ -194,7 +194,7 @@ pub(crate) fn view(topology: &Topology, filter: Option<Uuid>) -> TopologyView {
 fn link(
     id: &str,
     label: &str,
-    aria: Text,
+    aria: Wording,
     to: DestinationKind,
     subject: Option<Uuid>,
 ) -> AllowedAction {
@@ -204,12 +204,12 @@ fn link(
 fn walk<'a>(
     nodes: &'a [Node],
     host: Option<&'a PeerNode>,
-    out: &mut Vec<(&'a ClaimNode, Option<&'a PeerNode>)>,
+    out: &mut Vec<(&'a ClaimSource, Option<&'a PeerNode>)>,
 ) {
     for n in nodes {
         match &n.source {
-            NodeSource::Peer(p) => walk(&n.children, Some(p), out),
-            NodeSource::Claim(c) => {
+            TreeSource::Peer(p) => walk(&n.children, Some(p), out),
+            TreeSource::Claim(c) => {
                 out.push((c, host));
                 walk(&n.children, host, out);
             }
@@ -218,7 +218,7 @@ fn walk<'a>(
 }
 
 #[must_use]
-pub(crate) fn claims(topology: &Topology) -> Vec<(ClaimNode, Option<PeerNode>)> {
+pub(crate) fn claims(topology: &Topology) -> Vec<(ClaimSource, Option<PeerNode>)> {
     let mut out = Vec::new();
     for cluster in &topology.clusters {
         walk(&cluster.roots, None, &mut out);
@@ -288,7 +288,7 @@ pub(crate) fn node_page(topology: &Topology, node_id: Uuid) -> Option<SeamPage> 
     Some(out)
 }
 
-fn workload_row(claim: &ClaimNode) -> crate::model::Row {
+fn workload_row(claim: &ClaimSource) -> crate::model::Row {
     let r = claim_ref(claim);
     let detail = image_of(claim).map_or_else(String::new, |i| format!(" · {i}"));
     row(
@@ -306,7 +306,7 @@ fn workload_row(claim: &ClaimNode) -> crate::model::Row {
 
 #[must_use]
 pub(crate) fn workloads(topology: &Topology, scope: Option<Uuid>) -> SeamPage {
-    let all: Vec<(ClaimNode, Option<PeerNode>)> = claims(topology)
+    let all: Vec<(ClaimSource, Option<PeerNode>)> = claims(topology)
         .into_iter()
         .filter(|(c, _)| WORKLOAD_KINDS.contains(&c.kind.as_str()))
         .filter(|(_, p)| scope.is_none_or(|s| p.as_ref().is_some_and(|p| id_of(&p.id) == s)))
@@ -440,7 +440,7 @@ async fn topology_view_verb(
     args: FilterArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TopologyView> {
-    let topology: Topology = fetch("system.topology", &NoArgs {}, ctx).await?;
+    let topology: Topology = fetch("system.topology", &Nothing {}, ctx).await?;
     Ok(view(&topology, args.filter_id))
 }
 
@@ -455,7 +455,7 @@ async fn topology_view_verb(
     description = "One topology node: its details and where to go from it."
 )]
 async fn topology_node_verb(args: NodeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<SeamPage> {
-    let topology: Topology = fetch("system.topology", &NoArgs {}, ctx).await?;
+    let topology: Topology = fetch("system.topology", &Nothing {}, ctx).await?;
     node_page(&topology, args.node_id)
         .ok_or_else(|| contract::OrcaError::not_found("This node is not in the topology").into())
 }
@@ -474,7 +474,7 @@ async fn workload_overview_verb(
     args: ScopeArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
-    let topology: Topology = fetch("system.topology", &NoArgs {}, ctx).await?;
+    let topology: Topology = fetch("system.topology", &Nothing {}, ctx).await?;
     Ok(workloads(&topology, args.scope_id))
 }
 
@@ -492,7 +492,7 @@ async fn workload_view_verb(
     args: WorkloadIdArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
-    let topology: Topology = fetch("system.topology", &NoArgs {}, ctx).await?;
+    let topology: Topology = fetch("system.topology", &Nothing {}, ctx).await?;
     workload(&topology, args.workload_id)
         .ok_or_else(|| contract::OrcaError::not_found("This workload is not in the fleet").into())
 }

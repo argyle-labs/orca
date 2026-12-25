@@ -2,8 +2,8 @@ use uuid::Uuid;
 
 use crate::model::{
     ActionIntent, ActionOpens, AllowedAction, Attention, Block, ChartSlice, ChartUnit,
-    DestinationKind, Fact, HealthLevel, Progress, Ref, RefKind, RemediationView, Row, SeamPage,
-    Segment, SegmentAddr, SegmentRef, SegmentText, Status, Target, Text, Tile, Tone,
+    DestinationKind, Fact, HealthLevel, LinkTarget, Progress, Ref, RefKind, RemediationView, Row,
+    SeamPage, Segment, SegmentAddr, SegmentRef, SegmentText, Status, Tile, Tone, Wording,
 };
 
 pub(crate) const TOP_ATTENTION: usize = 2;
@@ -23,7 +23,7 @@ pub(crate) fn reference(kind: RefKind, raw_id: &str, name: &str) -> Ref {
 }
 
 #[must_use]
-pub(crate) fn txt(text: &str) -> Text {
+pub(crate) fn txt(text: &str) -> Wording {
     vec![Segment::Text(SegmentText {
         text: text.to_owned(),
     })]
@@ -57,12 +57,12 @@ pub(crate) fn status(label: &str, tone: Tone) -> Status {
 }
 
 #[must_use]
-pub(crate) const fn target(kind: DestinationKind, id: Option<Uuid>) -> Target {
-    Target { kind, id }
+pub(crate) const fn target(kind: DestinationKind, id: Option<Uuid>) -> LinkTarget {
+    LinkTarget { kind, id }
 }
 
 #[must_use]
-pub(crate) fn fact(id: &str, label: &str, value: Text) -> Fact {
+pub(crate) fn fact(id: &str, label: &str, value: Wording) -> Fact {
     Fact {
         id: id.to_owned(),
         label: label.to_owned(),
@@ -86,11 +86,11 @@ pub(crate) struct RowParts {
     pub(crate) status: Option<Status>,
     pub(crate) badges: Vec<Status>,
     pub(crate) progress: Option<Progress>,
-    pub(crate) link: Option<Target>,
+    pub(crate) link: Option<LinkTarget>,
 }
 
 #[must_use]
-pub(crate) fn row(key: &str, name: Text, summary: Text, parts: RowParts) -> Row {
+pub(crate) fn row(key: &str, name: Wording, summary: Wording, parts: RowParts) -> Row {
     Row {
         id: id_of(key),
         name,
@@ -127,7 +127,7 @@ pub(crate) fn facts(id: &str, title: &str, items: Vec<Fact>) -> Block {
 }
 
 #[must_use]
-pub(crate) fn link(id: &str, label: &str, aria: Text, to: Target) -> AllowedAction {
+pub(crate) fn link(id: &str, label: &str, aria: Wording, to: LinkTarget) -> AllowedAction {
     AllowedAction {
         id: id.to_owned(),
         label: txt(label),
@@ -140,15 +140,15 @@ pub(crate) fn link(id: &str, label: &str, aria: Text, to: Target) -> AllowedActi
 }
 
 #[derive(Debug)]
-pub(crate) struct Finding {
+pub(crate) struct Trouble {
     pub(crate) health: HealthLevel,
-    pub(crate) title: Text,
-    pub(crate) cause: Text,
+    pub(crate) title: Wording,
+    pub(crate) cause: Wording,
     pub(crate) remedies: Vec<AllowedAction>,
 }
 
 #[must_use]
-pub(crate) fn attention(key: &str, finding: Finding, to: Target) -> Attention {
+pub(crate) fn attention(key: &str, finding: Trouble, to: LinkTarget) -> Attention {
     Attention {
         id: key.to_owned(),
         health: finding.health,
@@ -160,7 +160,7 @@ pub(crate) fn attention(key: &str, finding: Finding, to: Target) -> Attention {
 }
 
 #[must_use]
-pub(crate) fn remediation(key: &str, finding: Finding) -> RemediationView {
+pub(crate) fn remediation(key: &str, finding: Trouble) -> RemediationView {
     RemediationView {
         id: key.to_owned(),
         health: finding.health,
@@ -205,7 +205,7 @@ pub(crate) fn worst(levels: impl IntoIterator<Item = HealthLevel>) -> HealthLeve
 }
 
 #[must_use]
-pub(crate) fn headline(attention: usize, healthy: &str) -> Text {
+pub(crate) fn headline(attention: usize, healthy: &str) -> Wording {
     match attention {
         0 => txt(healthy),
         1 => txt("1 needs attention"),

@@ -41,7 +41,7 @@ pub(crate) fn not_built<T>(operation: &str, issue: u32, why: &str) -> anyhow::Re
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
-pub(crate) struct NoArgs {}
+pub(crate) struct Nothing {}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,16 +95,16 @@ pub(crate) struct Cluster {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Node {
-    pub(crate) source: NodeSource,
+    pub(crate) source: TreeSource,
     #[serde(default)]
     pub(crate) children: Vec<Self>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "nodeType", rename_all = "snake_case")]
-pub(crate) enum NodeSource {
+pub(crate) enum TreeSource {
     Peer(PeerNode),
-    Claim(ClaimNode),
+    Claim(ClaimSource),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -129,7 +129,7 @@ pub(crate) struct PeerSystem {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ClaimNode {
+pub(crate) struct ClaimSource {
     pub(crate) id: String,
     pub(crate) label: String,
     pub(crate) kind: String,
@@ -143,13 +143,13 @@ pub(crate) struct ClaimNode {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct LogTail {
+pub(crate) struct TailLines {
     #[serde(default)]
-    pub(crate) lines: Vec<LogLine>,
+    pub(crate) lines: Vec<TailLine>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct LogLine {
+pub(crate) struct TailLine {
     #[serde(default)]
     pub(crate) level: Option<String>,
     pub(crate) message: String,
@@ -223,11 +223,11 @@ pub(crate) struct Backup {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Accounts {
     #[serde(default)]
-    pub(crate) accounts: Vec<Account>,
+    pub(crate) accounts: Vec<AccountRow>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Account {
+pub(crate) struct AccountRow {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) kind: String,
@@ -241,12 +241,12 @@ pub(crate) struct Account {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct MediaProviders {
     #[serde(default)]
-    pub(crate) providers: Vec<MediaProvider>,
+    pub(crate) providers: Vec<MediaApp>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct MediaProvider {
+pub(crate) struct MediaApp {
     pub(crate) name: String,
     pub(crate) media_type: String,
     #[serde(default)]
@@ -256,12 +256,12 @@ pub(crate) struct MediaProvider {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Notifications {
     #[serde(default)]
-    pub(crate) notifications: Vec<Notification>,
+    pub(crate) notifications: Vec<NoticeRow>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Notification {
+pub(crate) struct NoticeRow {
     pub(crate) key: String,
     pub(crate) source: String,
     pub(crate) severity: String,
@@ -275,12 +275,12 @@ pub(crate) struct Notification {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Secrets {
     #[serde(default)]
-    pub(crate) secrets: Vec<Secret>,
+    pub(crate) secrets: Vec<SecretRow>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Secret {
+pub(crate) struct SecretRow {
     pub(crate) name: String,
     pub(crate) backend: String,
     #[serde(default)]
@@ -292,12 +292,12 @@ pub(crate) struct Secret {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Plugins {
     #[serde(default)]
-    pub(crate) plugins: Vec<Plugin>,
+    pub(crate) plugins: Vec<InstalledPlugin>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Plugin {
+pub(crate) struct InstalledPlugin {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) installed_version: Option<String>,
@@ -317,7 +317,7 @@ pub(crate) struct ConfigStatus {
     #[serde(default)]
     pub(crate) liveness: String,
     #[serde(default)]
-    pub(crate) repo: Option<ConfigRepo>,
+    pub(crate) repo: Option<RepoSetting>,
     #[serde(default)]
     pub(crate) checkout_present: bool,
     #[serde(default)]
@@ -325,19 +325,19 @@ pub(crate) struct ConfigStatus {
     #[serde(default)]
     pub(crate) applied_commit: Option<String>,
     #[serde(default)]
-    pub(crate) held: Option<HeldPlan>,
+    pub(crate) held: Option<HeldCommit>,
     #[serde(default)]
     pub(crate) live_config_rows: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ConfigRepo {
+pub(crate) struct RepoSetting {
     pub(crate) url: String,
     pub(crate) branch: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct HeldPlan {
+pub(crate) struct HeldCommit {
     pub(crate) plan: HeldSourcePlan,
 }
 
@@ -359,22 +359,22 @@ pub(crate) struct RolloutQuery {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Rollouts {
     #[serde(default)]
-    pub(crate) plans: Vec<RolloutPlan>,
+    pub(crate) plans: Vec<RolloutRow>,
     #[serde(default)]
-    pub(crate) releases: Vec<ReleaseWatch>,
+    pub(crate) releases: Vec<WatchedRelease>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Artifact {
+pub(crate) enum RolloutArtifact {
     Orca,
     Plugin { name: String },
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RolloutPlan {
+pub(crate) struct RolloutRow {
     pub(crate) id: String,
-    pub(crate) artifact: Artifact,
+    pub(crate) artifact: RolloutArtifact,
     pub(crate) channel: String,
     pub(crate) version: String,
     pub(crate) state: String,
@@ -391,8 +391,8 @@ pub(crate) struct RolloutPlan {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ReleaseWatch {
-    pub(crate) artifact: Artifact,
+pub(crate) struct WatchedRelease {
+    pub(crate) artifact: RolloutArtifact,
     pub(crate) channel: String,
     #[serde(default)]
     pub(crate) latest: Option<String>,
@@ -402,7 +402,7 @@ pub(crate) struct ReleaseWatch {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Mount {
+pub(crate) struct MountRow {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) share: IdRef,
@@ -410,7 +410,7 @@ pub(crate) struct Mount {
     pub(crate) target: String,
     pub(crate) health: String,
     #[serde(default)]
-    pub(crate) routes: Vec<MountRoute>,
+    pub(crate) routes: Vec<MountPath>,
     #[serde(default)]
     pub(crate) enabled: bool,
 }
@@ -421,7 +421,7 @@ pub(crate) struct IdRef {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct MountRoute {
+pub(crate) struct MountPath {
     pub(crate) kind: String,
     pub(crate) value: String,
     #[serde(default)]
@@ -441,11 +441,11 @@ pub(crate) struct ActiveRoute {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Shares {
     #[serde(default)]
-    pub(crate) shares: Vec<Share>,
+    pub(crate) shares: Vec<ShareName>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Share {
+pub(crate) struct ShareName {
     pub(crate) id: String,
     pub(crate) name: String,
     #[serde(default)]
@@ -455,12 +455,12 @@ pub(crate) struct Share {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct OwnedCredentials {
     #[serde(default)]
-    pub(crate) credentials: Vec<OwnedCredential>,
+    pub(crate) credentials: Vec<OwnedApp>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct OwnedCredential {
+pub(crate) struct OwnedApp {
     pub(crate) account_id: String,
     pub(crate) unit_id: String,
     pub(crate) username: String,
@@ -474,12 +474,12 @@ pub(crate) struct OwnedCredential {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct ActionItems {
     #[serde(default)]
-    pub(crate) items: Vec<ActionItem>,
+    pub(crate) items: Vec<PendingAction>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ActionItem {
+pub(crate) struct PendingAction {
     pub(crate) id: String,
     pub(crate) tool: String,
     pub(crate) detail: String,

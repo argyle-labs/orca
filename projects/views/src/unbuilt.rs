@@ -1,13 +1,13 @@
 use derive_tool::orca_tool;
 
 use crate::args::{
-    DraftOpenArgs, DraftValuesArgs, EmptyArgs, MigrationIdArgs, MigrationPlanArgs, MountRankArgs,
-    MountSourceArgs, ReplicationEditorArgs, ReplicationPlanArgs, ResolveArgs, RoutePlanArgs,
-    RouterArgs, ScopeArgs, SystemArgs,
+    DraftOpenArgs, DraftValuesArgs, MigrationIdArgs, MigrationPlanArgs, MountRankArgs,
+    MountSourceArgs, NoViewArgs, ReplicationEditorArgs, ReplicationPlanArgs, ResolveArgs,
+    RoutePlanArgs, RouterArgs, ScopeArgs, SystemArgs,
 };
 use crate::model::{
-    DiskList, DnsView, Draft, InterfaceList, MigrationOptions, MigrationView, Plan,
-    ReplicationEditor, Resolution, RouterView, SeamPage, SourceProbe,
+    DiskList, DnsView, Draft, InterfaceList, MigrationOptions, MigrationView, NameResolution,
+    PlanView, ReplicationEditor, RouterView, SeamPage, SourceCheck,
 };
 use crate::source::not_built;
 
@@ -52,7 +52,7 @@ fn draft_update_verb(_args: DraftValuesArgs, _ctx: &contract::ToolCtx) -> anyhow
     data_mutation = false,
     description = "Plans an open editor's values. No editor can open until its source is built."
 )]
-fn draft_plan_verb(_args: DraftValuesArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<Plan> {
+fn draft_plan_verb(_args: DraftValuesArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PlanView> {
     not_built(
         "draft.plan",
         1617,
@@ -84,7 +84,10 @@ fn storage_disk_list_verb(_args: ScopeArgs, _ctx: &contract::ToolCtx) -> anyhow:
     data_mutation = false,
     description = "Re-ranks a share's sources. Ranking is not a verb on the storage seam yet."
 )]
-fn storage_mount_rank_verb(_args: MountRankArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<Plan> {
+fn storage_mount_rank_verb(
+    _args: MountRankArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<PlanView> {
     not_built(
         "storage.mount.rank",
         1587,
@@ -103,7 +106,7 @@ fn storage_mount_rank_verb(_args: MountRankArgs, _ctx: &contract::ToolCtx) -> an
 fn storage_mount_probe_verb(
     _args: MountSourceArgs,
     _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SourceProbe> {
+) -> anyhow::Result<SourceCheck> {
     not_built(
         "storage.mount.probe",
         1587,
@@ -141,7 +144,7 @@ fn storage_replication_editor_verb(
 fn storage_replication_plan_verb(
     _args: ReplicationPlanArgs,
     _ctx: &contract::ToolCtx,
-) -> anyhow::Result<Plan> {
+) -> anyhow::Result<PlanView> {
     not_built(
         "storage.replication.plan",
         1588,
@@ -157,7 +160,7 @@ fn storage_replication_plan_verb(
     data_mutation = false,
     description = "Plans a route edit. No verb writes an entity's routes with a dry run; realizers only realize and withdraw one route."
 )]
-fn route_plan_verb(_args: RoutePlanArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<Plan> {
+fn route_plan_verb(_args: RoutePlanArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PlanView> {
     not_built(
         "route.plan",
         1591,
@@ -211,7 +214,7 @@ fn network_router_view_verb(
     data_mutation = false,
     description = "Lists DNS records across providers. The dns seam is not built yet."
 )]
-fn dns_view_verb(_args: EmptyArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DnsView> {
+fn dns_view_verb(_args: NoViewArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DnsView> {
     not_built(
         "dns.view",
         1627,
@@ -227,7 +230,10 @@ fn dns_view_verb(_args: EmptyArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<D
     data_mutation = false,
     description = "Resolves a name in every context. The dns seam is not built yet."
 )]
-fn dns_resolve_verb(_args: ResolveArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<Resolution> {
+fn dns_resolve_verb(
+    _args: ResolveArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<NameResolution> {
     not_built(
         "dns.resolve",
         1627,
@@ -244,7 +250,7 @@ fn dns_resolve_verb(_args: ResolveArgs, _ctx: &contract::ToolCtx) -> anyhow::Res
     description = "Lists provider migrations. Like-provider export and import is not built yet."
 )]
 fn network_migration_options_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MigrationOptions> {
     not_built(
@@ -301,7 +307,7 @@ fn network_migration_view_verb(
     data_mutation = false,
     description = "The download queue, wanted items and download clients. The acquire and download seams are not built yet."
 )]
-fn acquire_overview_verb(_args: EmptyArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SeamPage> {
+fn acquire_overview_verb(_args: NoViewArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SeamPage> {
     not_built(
         "acquire.overview",
         1623,

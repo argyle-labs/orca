@@ -2,17 +2,17 @@ use derive_tool::orca_tool;
 use uuid::Uuid;
 
 use crate::actions::{PlanAction, plan};
-use crate::args::EmptyArgs;
+use crate::args::NoViewArgs;
 use crate::build::{
     RowParts, addr, breakdown, fact, facts, id_of, link, of_ref, page, reference, row, rows, slice,
     status, target, txt, word,
 };
 use crate::model::{
     ActionIntent, ActionOpens, AllowedAction, Block, DestinationKind, RefKind, Row, SeamPage,
-    Stage, Text, Tone,
+    StageView, Tone, Wording,
 };
 use crate::source::{
-    ActionItems, ConfigStatus, NoArgs, OwnedCredential, OwnedCredentials, ServiceInstance,
+    ActionItems, ConfigStatus, Nothing, OwnedApp, OwnedCredentials, ServiceInstance,
     ServiceInstances, SourceRoute, Topology, fetch, is_admin,
 };
 use crate::topology::claims;
@@ -28,11 +28,11 @@ const MEDIA_APPS: [&str; 7] = [
 ];
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
-struct Page {
+struct Paging {
     limit: u32,
 }
 
-const PAGE: Page = Page { limit: 500 };
+const PAGE: Paging = Paging { limit: 500 };
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,13 +58,13 @@ fn url(r: &SourceRoute) -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Reach {
+enum Reachability {
     Lan,
     Tailnet,
     Remote,
 }
 
-impl Reach {
+impl Reachability {
     const fn label(self) -> &'static str {
         match self {
             Self::Lan => "LAN",
@@ -75,31 +75,31 @@ impl Reach {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Path {
+pub(crate) struct AppPath {
     rank: u8,
-    reach: Reach,
+    reach: Reachability,
     url: String,
     kind: String,
 }
 
-fn classify(r: &SourceRoute) -> Option<(u8, Reach)> {
+fn classify(r: &SourceRoute) -> Option<(u8, Reachability)> {
     match r.kind.as_str() {
-        "fqdn" => Some((0, Reach::Lan)),
-        "public_fqdn" => Some((1, Reach::Remote)),
-        "tailscale_fqdn" => Some((2, Reach::Tailnet)),
-        "lan" | "lan_v4" | "lan_v6" => Some((10, Reach::Lan)),
-        "tailscale_v4" | "tailscale_v6" => Some((11, Reach::Tailnet)),
+        "fqdn" => Some((0, Reachability::Lan)),
+        "public_fqdn" => Some((1, Reachability::Remote)),
+        "tailscale_fqdn" => Some((2, Reachability::Tailnet)),
+        "lan" | "lan_v4" | "lan_v6" => Some((10, Reachability::Lan)),
+        "tailscale_v4" | "tailscale_v6" => Some((11, Reachability::Tailnet)),
         _ => None,
     }
 }
 
 #[must_use]
-pub(crate) fn paths(routes: &[SourceRoute]) -> Vec<Path> {
-    let mut out: Vec<Path> = routes
+pub(crate) fn paths(routes: &[SourceRoute]) -> Vec<AppPath> {
+    let mut out: Vec<AppPath> = routes
         .iter()
         .filter(|r| r.enabled.unwrap_or(true))
         .filter_map(|r| {
-            classify(r).map(|(rank, reach)| Path {
+            classify(r).map(|(rank, reach)| AppPath {
                 rank,
                 reach,
                 url: url(r),
@@ -119,7 +119,7 @@ pub(crate) fn primary(routes: &[SourceRoute]) -> Option<String> {
     paths(routes).into_iter().next().map(|p| p.url)
 }
 
-fn steps(app: &str, default: Option<&Path>, username: &str) -> Vec<Stage> {
+fn steps(app: &str, default: Option<&AppPath>, username: &str) -> Vec<StageView> {
     let address = default.map_or_else(|| "its address".to_owned(), |p| p.url.clone());
     let lines: Vec<String> = match app {
         "plex" => vec![
@@ -150,7 +150,7 @@ fn steps(app: &str, default: Option<&Path>, username: &str) -> Vec<Stage> {
     lines
         .iter()
         .enumerate()
-        .map(|(i, line)| Stage {
+        .map(|(i, line)| StageView {
             id: id_of(&format!("step:{app}:{i}")),
             title: txt(&format!("Step {}", i + 1)),
             status: status("to do", Tone::Neutral),
@@ -167,10 +167,7 @@ fn media(instances: &ServiceInstances) -> Vec<&ServiceInstance> {
         .collect()
 }
 
-fn app_for<'a>(
-    c: &OwnedCredential,
-    instances: &'a ServiceInstances,
-) -> Option<&'a ServiceInstance> {
+fn app_for<'a>(c: &OwnedApp, instances: &'a ServiceInstances) -> Option<&'a ServiceInstance> {
     instances
         .endpoints
         .iter()
@@ -178,7 +175,7 @@ fn app_for<'a>(
         .or_else(|| instances.endpoints.iter().find(|s| app_of(s) == c.provider))
 }
 
-fn path_rows(key: &str, found: &[Path]) -> Vec<Row> {
+fn path_rows(key: &str, found: &[AppPath]) -> Vec<Row> {
     found
         .iter()
         .enumerate()
@@ -201,7 +198,7 @@ fn path_rows(key: &str, found: &[Path]) -> Vec<Row> {
 }
 
 fn credential_actions(
-    c: &OwnedCredential,
+    c: &OwnedApp,
     account: Uuid,
     app: &str,
     ctx: &contract::ToolCtx,
@@ -365,7 +362,7 @@ pub(crate) fn home(instances: &ServiceInstances, admin: Option<&AdminInputs>) ->
             row(
                 &format!("home:{}", s.id),
                 vec![of_ref(&app)],
-                Text::new(),
+                Wording::new(),
                 RowParts {
                     link: Some(target(DestinationKind::Apps, None)),
                     ..RowParts::default()
@@ -402,10 +399,10 @@ pub(crate) fn home(instances: &ServiceInstances, admin: Option<&AdminInputs>) ->
     description = "For the signed-in person: each app account that is theirs, how to sign in to it, every route they can reach it on, and the reveal and change-password actions. Never carries a credential value."
 )]
 async fn account_credentials_verb(
-    _args: EmptyArgs,
+    _args: NoViewArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SeamPage> {
-    let owned: OwnedCredentials = fetch("account.credential.list", &NoArgs {}, ctx).await?;
+    let owned: OwnedCredentials = fetch("account.credential.list", &Nothing {}, ctx).await?;
     let instances: ServiceInstances = fetch("service.instance.list", &PAGE, ctx).await?;
     Ok(credentials(&owned, &instances, ctx))
 }
@@ -420,15 +417,15 @@ async fn account_credentials_verb(
     tool_calls = ["service.instance.list", "system.topology", "action.list", "config.source.status"],
     description = "The one home for everyone: the person's apps, and for admins what waits for their approval and the fleet at a glance."
 )]
-async fn home_view_verb(_args: EmptyArgs, ctx: &contract::ToolCtx) -> anyhow::Result<SeamPage> {
+async fn home_view_verb(_args: NoViewArgs, ctx: &contract::ToolCtx) -> anyhow::Result<SeamPage> {
     let instances: ServiceInstances = fetch("service.instance.list", &PAGE, ctx).await?;
     if !is_admin(ctx) {
         return Ok(home(&instances, None));
     }
     let admin = AdminInputs {
-        topology: Some(fetch("system.topology", &NoArgs {}, ctx).await?),
-        actions: Some(fetch("action.list", &NoArgs {}, ctx).await?),
-        config: Some(fetch("config.source.status", &NoArgs {}, ctx).await?),
+        topology: Some(fetch("system.topology", &Nothing {}, ctx).await?),
+        actions: Some(fetch("action.list", &Nothing {}, ctx).await?),
+        config: Some(fetch("config.source.status", &Nothing {}, ctx).await?),
     };
     Ok(home(&instances, Some(&admin)))
 }
