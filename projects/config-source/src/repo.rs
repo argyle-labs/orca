@@ -60,6 +60,11 @@ pub struct ConfigRepo {
         description = "Absolute path, outside the checkout, of the git `gpg.ssh.revocationFile` listing retired signing keys."
     )]
     pub revocation_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Absolute path, outside the checkout, of the ssh known_hosts file that pins the server's host key. Required for ssh URLs."
+    )]
+    pub known_hosts: Option<PathBuf>,
     #[schemars(
         description = "When true, every change needs a commit signed by a bound signer. When false, an unsigned commit authorizes `admin` changes only; elevated and billable changes always need a signed commit or an approver."
     )]
@@ -123,6 +128,11 @@ pub struct ConfigRepoUpsertArgs {
     pub revocation_file: Option<String>,
     #[arg(long)]
     #[orca(
+        description = "Absolute path, outside the checkout, of the ssh known_hosts file pinning the server's host key. Required for ssh URLs."
+    )]
+    pub known_hosts: Option<String>,
+    #[arg(long)]
+    #[orca(
         description = "Let an unsigned commit authorize `admin` changes. Elevated and billable changes always need a signed commit or an approver. Default false."
     )]
     pub allow_unsigned: Option<bool>,
@@ -183,8 +193,24 @@ fn absolute(field: &str, path: &str, problems: &mut Vec<String>) -> PathBuf {
     p
 }
 
+fn resolved(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    while !existing.exists() {
+        let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+            break;
+        };
+        missing.push(name.to_owned());
+        existing = parent;
+    }
+    let base = existing
+        .canonicalize()
+        .unwrap_or_else(|_| existing.to_path_buf());
+    missing.iter().rev().fold(base, |acc, name| acc.join(name))
+}
+
 fn outside(field: &str, path: &Path, checkout: &Path, problems: &mut Vec<String>) {
-    if path.starts_with(checkout) {
+    if resolved(path).starts_with(resolved(checkout)) {
         problems.push(format!(
             "{field} must live outside the checkout, where a commit cannot change it"
         ));
@@ -214,6 +240,28 @@ impl TryFrom<ConfigRepoUpsertArgs> for ConfigRepo {
             outside("revocationFile", &p, &checkout, &mut problems);
             p
         });
+        let known_hosts = args.known_hosts.map(|p| {
+            let p = absolute("knownHosts", &p, &mut problems);
+            outside("knownHosts", &p, &checkout, &mut problems);
+            p
+        });
+        let over_ssh = args.url.starts_with("ssh://") || !args.url.contains("://");
+        if over_ssh && known_hosts.is_none() {
+            problems.push("an ssh url needs knownHosts to pin the server's host key".to_owned());
+        }
+        let credential_username = args
+            .credential_username
+            .unwrap_or_else(|| DEFAULT_CREDENTIAL_USERNAME.to_owned());
+        if !(1..=64).contains(&credential_username.len())
+            || credential_username
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            problems.push(
+                "credentialUsername must be 1 to 64 characters with no whitespace or control character"
+                    .to_owned(),
+            );
+        }
         let credential = secret("credential", args.credential, &mut problems);
         if credential.is_some() && !args.url.starts_with("https://") {
             problems.push("credential is only sent to an https:// url".to_owned());
@@ -235,13 +283,12 @@ impl TryFrom<ConfigRepoUpsertArgs> for ConfigRepo {
             branch,
             checkout,
             credential,
-            credential_username: args
-                .credential_username
-                .unwrap_or_else(|| DEFAULT_CREDENTIAL_USERNAME.to_owned()),
+            credential_username,
             webhook_secret,
             poll_interval_secs,
             allowed_signers,
             revocation_file,
+            known_hosts,
             require_signed: !args.allow_unsigned.unwrap_or(false),
         })
     }
@@ -260,9 +307,24 @@ pub fn save(conn: &Connection, repo: &ConfigRepo) -> Result<()> {
     db::settings::set(conn, SETTING, &serde_json::to_string(repo)?)
 }
 
+pub fn replace(conn: &Connection, repo: &ConfigRepo, actor: &str) -> Result<()> {
+    let moved = load(conn)?.is_some_and(|old| old.url != repo.url || old.branch != repo.branch);
+    if moved {
+        crate::store::forget_repository(conn)?;
+        crate::store::record(
+            conn,
+            "",
+            crate::store::PipelineStep::Reset,
+            actor,
+            &format!("now {} branch {}", repo.url, repo.branch),
+        )?;
+    }
+    save(conn, repo)
+}
+
 #[must_use]
 pub fn checkout_present(repo: &ConfigRepo) -> bool {
-    repo.checkout.join(".git").exists()
+    repo.checkout.join("HEAD").is_file() && repo.checkout.join("objects").is_dir()
 }
 
 #[cfg(test)]
@@ -280,14 +342,16 @@ mod tests {
             poll_interval_secs: None,
             allowed_signers: "/etc/orca/allowed_signers".to_owned(),
             revocation_file: None,
+            known_hosts: None,
             allow_unsigned: None,
         }
     }
 
     #[test]
     fn defaults_fill_in_and_signing_is_required() {
-        let repo =
-            ConfigRepo::try_from(args("git@git.example.net:ops/fleet.git", "/srv/fleet")).unwrap();
+        let mut a = args("git@git.example.net:ops/fleet.git", "/srv/fleet");
+        a.known_hosts = Some("/etc/orca/known_hosts".to_owned());
+        let repo = ConfigRepo::try_from(a).unwrap();
         assert_eq!(repo.branch, DEFAULT_BRANCH);
         assert_eq!(repo.poll_interval_secs, DEFAULT_POLL_SECS);
         assert_eq!(repo.scheme(), Scheme::Ssh);
@@ -344,6 +408,45 @@ mod tests {
         a.revocation_file = Some("/srv/fleet/revoked".to_owned());
         let problems = ConfigRepo::try_from(a).unwrap_err();
         assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    #[test]
+    fn an_ssh_url_needs_pinned_host_keys_and_a_clean_username() {
+        let problems = ConfigRepo::try_from(args(
+            "ssh://git@git.example.net/ops/fleet.git",
+            "/srv/fleet",
+        ))
+        .unwrap_err();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("knownHosts"));
+        for bad in ["", "a b", "a\nb", &"u".repeat(65)] {
+            let mut a = args("https://git.example.net/ops/fleet.git", "/srv/fleet");
+            a.credential_username = Some(bad.to_owned());
+            assert!(ConfigRepo::try_from(a).is_err(), "{bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_outside_check_sees_through_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("checkout")).unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+        let mut a = args(
+            "file:///tmp/fleet.git",
+            &real.join("checkout").display().to_string(),
+        );
+        a.allowed_signers = dir
+            .path()
+            .join("link/checkout/allowed_signers")
+            .display()
+            .to_string();
+        let problems = ConfigRepo::try_from(a).unwrap_err();
+        assert!(
+            problems.iter().any(|p| p.contains("outside the checkout")),
+            "{problems:?}"
+        );
     }
 
     #[test]

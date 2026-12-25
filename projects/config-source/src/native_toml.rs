@@ -31,6 +31,18 @@ pub fn host_of(path: &Path) -> Option<String> {
     (!host.starts_with('_') && toml).then(|| (*host).to_owned())
 }
 
+fn toml_error_at(source: &str, e: &toml::de::Error) -> String {
+    e.span().map_or_else(
+        || "not valid TOML".to_owned(),
+        |span| {
+            let before = source.get(..span.start).unwrap_or(source);
+            let line = before.matches('\n').count() + 1;
+            let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+            format!("not valid TOML at line {line}, column {column}")
+        },
+    )
+}
+
 #[must_use]
 pub fn read_rows(host: &str, path: &str, source: &str) -> FormatRead {
     let mut read = FormatRead::default();
@@ -38,7 +50,7 @@ pub fn read_rows(host: &str, path: &str, source: &str) -> FormatRead {
         Ok(t) => t,
         Err(e) => {
             read.problems
-                .push(FormatProblem::file(path, format!("not valid TOML: {e}")));
+                .push(FormatProblem::file(path, toml_error_at(source, &e)));
             return read;
         }
     };
@@ -124,5 +136,23 @@ impl ConfigFileFormat for NativeToml {
             .map(|(noun, rows)| (noun.to_owned(), toml::Value::Array(rows)))
             .collect();
         toml::to_string(&table).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_toml_error_names_the_place_never_the_text() {
+        let read = read_rows(
+            "h",
+            "config/h/x.toml",
+            "[[service]]\nname = \"a\"\ntoken = doc-secret-1\n",
+        );
+        assert_eq!(read.problems.len(), 1);
+        let message = &read.problems[0].message;
+        assert!(message.starts_with("not valid TOML at line 3"), "{message}");
+        assert!(!message.contains("doc-secret-1"), "{message}");
     }
 }
