@@ -16,7 +16,7 @@ pub const MAX_RANGE_BYTES: u64 = 64 << 20;
 const USER_VAR: &str = "CONFIG_REPO_USER";
 const TOKEN_VAR: &str = "CONFIG_REPO_TOKEN";
 const CREDENTIAL_HELPER: &str = "!f() { test \"$1\" = get || exit 0; echo \"username=$CONFIG_REPO_USER\"; echo \"password=$CONFIG_REPO_TOKEN\"; }; f";
-const SSH_BASE: &str = "ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes";
+const SSH_BASE: &str = "ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null";
 const NO_SIGNATURE_PROGRAM: &str = "/usr/bin/false";
 const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
 
@@ -617,23 +617,27 @@ mod tests {
         assert_eq!(get("fetch.fsckObjects"), Some("true"));
         assert!(git.ssh_command().contains("StrictHostKeyChecking=yes"));
         assert!(git.ssh_command().contains("-F /dev/null"));
+        assert!(git.ssh_command().contains("GlobalKnownHostsFile=/dev/null"));
     }
 
     #[test]
     fn the_token_is_offered_only_to_the_configured_url() {
         let dir = tempfile::tempdir().unwrap();
-        let init = hermetic_command(&[])
+        let env = crate::sync::child_env(
+            &contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)
+                .unwrap_or_default(),
+        );
+        let init = hermetic_command(&env)
             .arg("init")
             .arg("--quiet")
             .arg(dir.path())
-            .status();
-        if !init.is_ok_and(|s| s.success()) {
-            return;
-        }
+            .status()
+            .unwrap();
+        assert!(init.success());
         let r = repo("https://git.example.net/ops/fleet.git", dir.path());
         let git = Git::new(
             &r,
-            Vec::new(),
+            env,
             Some(RepoCredential {
                 username: "git".to_owned(),
                 token: Secret::new("doc-token-1".to_owned()),

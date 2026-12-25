@@ -299,3 +299,30 @@ pub fn receive(peer: Option<IpAddr>, d: WebhookDelivery<'_>) -> Result<WebhookVe
     }
     Ok(verdict)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_throttle_tracks_a_bounded_number_of_addresses() {
+        let mut throttle = Throttle::default();
+        let now = Instant::now();
+        for i in 0..TRACKED_ADDRESSES {
+            let octets = u32::try_from(i).unwrap().to_be_bytes();
+            throttle.windows.insert(
+                IpAddr::from([10, octets[1], octets[2], octets[3]]),
+                (now, 1),
+            );
+        }
+        let newcomer = IpAddr::from([192, 0, 2, 1]);
+        assert!(
+            !throttle.allow(newcomer, now),
+            "a full map admits no one new"
+        );
+        assert_eq!(throttle.windows.len(), TRACKED_ADDRESSES);
+        let later = now.checked_add(THROTTLE_WINDOW).unwrap();
+        assert!(throttle.allow(newcomer, later), "expired windows make room");
+        assert_eq!(throttle.windows.len(), 1);
+    }
+}

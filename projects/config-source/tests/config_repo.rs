@@ -999,6 +999,30 @@ fn a_merge_whose_first_parent_skips_the_applied_commit_is_not_attributable() {
 }
 
 #[test]
+fn a_delete_is_never_blamed_on_a_signed_commit_whose_config_did_not_read() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.sync().unwrap();
+    h.write(SERVICES, "[[service]\nname = \"broken\n").unwrap();
+    h.signed_commit("signed, but the services file does not parse")
+        .unwrap();
+    h.drop_dns().unwrap();
+    h.commit("unsigned delete", &[]).unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    let head = h.sh(&["rev-parse", "HEAD"]).unwrap();
+    let delete = report
+        .plan
+        .changes
+        .iter()
+        .find(|c| c.action == ChangeAction::Delete)
+        .unwrap();
+    assert_eq!(delete.introduced_by, head);
+    assert!(!delete.authorized);
+    assert!(h.live("node-1-dns").unwrap().is_some());
+}
+
+#[test]
 fn a_rewritten_history_is_held_for_a_billable_approver() {
     let h = Harness::new().unwrap();
     h.sync().unwrap();

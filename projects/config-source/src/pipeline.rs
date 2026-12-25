@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use contract::config_format::{
     ConfigFileFormat, DeclaredObject, FormatProblem, FormatRead, ObjectKey,
 };
@@ -418,30 +418,54 @@ type BodyHashes = BTreeMap<ObjectKey, String>;
 struct Snapshots<'g, 'r> {
     git: &'g Git<'r>,
     wanted: BTreeSet<ObjectKey>,
-    by_tree: BTreeMap<String, BodyHashes>,
+    by_tree: BTreeMap<String, Snapshot>,
     bytes: u64,
 }
 
+enum Snapshot {
+    Declared(BodyHashes),
+    Unreadable,
+    OverLimit,
+}
+
+impl Snapshot {
+    fn holds(&self, key: &ObjectKey, target: Option<&String>) -> bool {
+        matches!(self, Self::Declared(hashes) if hashes.get(key) == target)
+    }
+}
+
 impl Snapshots<'_, '_> {
-    fn hashes(&mut self, commit: &str) -> Result<Option<&BodyHashes>> {
-        let Some(tree_oid) = self.git.subtree(commit, CONFIG_DIR)? else {
-            return Ok(Some(self.by_tree.entry(String::new()).or_default()));
-        };
+    fn at(&mut self, commit: &str) -> Result<&Snapshot> {
+        let tree_oid = self.git.subtree(commit, CONFIG_DIR)?.unwrap_or_default();
         if !self.by_tree.contains_key(&tree_oid) {
-            let tree = self.git.tree(commit, CONFIG_DIR)?;
-            self.bytes = self.bytes.saturating_add(tree.bytes);
-            if self.bytes > crate::git::MAX_RANGE_BYTES {
-                return Ok(None);
-            }
-            let hashes = declared(&tree)
-                .objects
+            let snapshot = self.read(commit, &tree_oid)?;
+            self.by_tree.insert(tree_oid.clone(), snapshot);
+        }
+        self.by_tree
+            .get(&tree_oid)
+            .with_context(|| format!("snapshot of {commit} vanished"))
+    }
+
+    fn read(&mut self, commit: &str, tree_oid: &str) -> Result<Snapshot> {
+        if tree_oid.is_empty() {
+            return Ok(Snapshot::Declared(BodyHashes::new()));
+        }
+        let tree = self.git.tree(commit, CONFIG_DIR)?;
+        self.bytes = self.bytes.saturating_add(tree.bytes);
+        if self.bytes > crate::git::MAX_RANGE_BYTES {
+            return Ok(Snapshot::OverLimit);
+        }
+        let read = declared(&tree);
+        if !read.problems.is_empty() {
+            return Ok(Snapshot::Unreadable);
+        }
+        Ok(Snapshot::Declared(
+            read.objects
                 .into_iter()
                 .filter(|o| self.wanted.contains(&o.key))
                 .map(|o| (o.key, body_hash(&o.body)))
-                .collect();
-            self.by_tree.insert(tree_oid.clone(), hashes);
-        }
-        Ok(self.by_tree.get(&tree_oid))
+                .collect(),
+        ))
     }
 }
 
@@ -464,10 +488,11 @@ fn introducer(
 ) -> Result<ChangeBlame> {
     let mut found: Option<&str> = None;
     for commit in chain {
-        let Some(hashes) = snapshots.hashes(commit)? else {
+        let snapshot = snapshots.at(commit)?;
+        if matches!(snapshot, Snapshot::OverLimit) {
             return Ok(ChangeBlame::TooLarge);
-        };
-        if hashes.get(key) != target {
+        }
+        if !snapshot.holds(key, target) {
             break;
         }
         found = Some(commit);
@@ -484,13 +509,10 @@ fn introducer(
     let Some(parent) = parent else {
         return Ok(ChangeBlame::By(found.to_owned()));
     };
-    let Some(before) = snapshots.hashes(parent)? else {
-        return Ok(ChangeBlame::TooLarge);
-    };
-    Ok(if before.get(key) == target {
-        ChangeBlame::AlreadyApplied
-    } else {
-        ChangeBlame::By(found.to_owned())
+    Ok(match snapshots.at(parent)? {
+        Snapshot::OverLimit => ChangeBlame::TooLarge,
+        before @ Snapshot::Declared(_) if before.holds(key, target) => ChangeBlame::AlreadyApplied,
+        Snapshot::Declared(_) | Snapshot::Unreadable => ChangeBlame::By(found.to_owned()),
     })
 }
 

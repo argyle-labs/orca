@@ -14,7 +14,8 @@ const STATE_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_state (
     refused_commit TEXT
 )";
 
-const APPROVALS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_approvals (
+const APPROVALS_SQL: &str = "DROP TABLE IF EXISTS config_source_approvals;
+CREATE TABLE IF NOT EXISTS config_source_grants (
     commit_sha TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     username TEXT NOT NULL,
@@ -56,7 +57,7 @@ inventory::submit! {
     macro_runtime::SchemaFragment { name: "config_source_objects", sql: OBJECTS_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_approvals", sql: APPROVALS_SQL }
+    macro_runtime::SchemaFragment { name: "config_source_grants", sql: APPROVALS_SQL }
 }
 inventory::submit! {
     macro_runtime::SchemaFragment { name: "config_source_deliveries", sql: DELIVERIES_SQL }
@@ -202,7 +203,7 @@ pub fn approve(
     level: RequiredAuthority,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO config_source_approvals (commit_sha, user_id, username, authority, approved_at_ms)
+        "INSERT INTO config_source_grants (commit_sha, user_id, username, authority, approved_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(commit_sha) DO UPDATE SET
              user_id = excluded.user_id,
@@ -223,7 +224,7 @@ pub fn approve(
 pub fn approved_level(conn: &Connection, commit: &str) -> Result<Option<RequiredAuthority>> {
     let level = conn
         .query_row(
-            "SELECT authority FROM config_source_approvals WHERE commit_sha = ?1",
+            "SELECT authority FROM config_source_grants WHERE commit_sha = ?1",
             params![commit],
             |r| r.get::<_, String>(0),
         )
@@ -239,7 +240,7 @@ pub fn approved_level(conn: &Connection, commit: &str) -> Result<Option<Required
 pub fn forget_repository(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "DELETE FROM config_source_state;
-         DELETE FROM config_source_approvals;
+         DELETE FROM config_source_grants;
          DELETE FROM config_source_objects;",
     )?;
     Ok(())
@@ -383,4 +384,29 @@ pub fn drop_object(conn: &Connection, key: &ObjectKey) -> Result<()> {
         params![key.host_owner, key.noun, key.name],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approvals_without_a_level_are_dropped_with_their_table() {
+        let conn = db::testing::test_conn().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE config_source_approvals (commit_sha TEXT PRIMARY KEY, user_id TEXT, username TEXT, approved_at_ms INTEGER);
+             INSERT INTO config_source_approvals VALUES ('c-1', 'u', 'user-1', 0);",
+        )
+        .unwrap();
+        conn.execute_batch(APPROVALS_SQL).unwrap();
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'config_source_approvals'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0);
+        assert_eq!(approved_level(&conn, "c-1").unwrap(), None);
+    }
 }

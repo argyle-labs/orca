@@ -32,7 +32,7 @@ Every git command runs with:
 - a cleared environment, keeping only `PATH`, `HOME`, `TMPDIR`, user, locale, proxy and CA-bundle variables;
 - no system or global git config;
 - no terminal prompt;
-- ssh with `-F /dev/null`, batch mode, `StrictHostKeyChecking=yes` and the configured `knownHosts`;
+- ssh with `-F /dev/null`, batch mode, `StrictHostKeyChecking=yes`, no system known_hosts and the configured `knownHosts`;
 - `http.followRedirects=false`;
 - `transfer.fsckObjects` and `fetch.fsckObjects` on;
 - LFS smudging skipped;
@@ -83,6 +83,7 @@ A noun is declared by registering its schema with `db::config_store::register_sc
 5. **Authorize, per commit.** Each change is attributed to the commit that introduced it, walking the head's first-parent history back to the last applied commit (`git rev-list --first-parent --ancestry-path`).
    - The walk must reach the last applied commit through first parents. When it does not (the last applied commit is not an ancestor, a merge's first parent skips it, the range holds more than 500 commits, or more than 64 MiB of config), nothing is attributed: every change is held until a `super-admin` approves the head, at `billable`.
    - A change is blamed on the commit where it first appears, and only when that commit's first parent did not already have it.
+   - A commit whose config does not read (a parse problem or an oversized tree) never takes the blame; the change is blamed on the commit after it.
    - On the first apply, every change is attributed to the head.
    - Creates and updates need the noun's authority; deletes and adoptions need at least `elevated`.
    - `elevated` and `billable` need the `super-admin` role; `admin` needs `admin`.
