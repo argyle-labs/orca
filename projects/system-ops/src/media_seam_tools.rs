@@ -4,8 +4,8 @@ use derive_tool::orca_tool;
 use plugin_toolkit::media::{
     self, AddRequest, BlocklistRequest, Collection, CollectionKind, CollectionQuery, CollectionSet,
     DedupeRequest, ImportRequest, LibraryState, MaintenanceReport, MediaBackend, MediaCapability,
-    MediaError, MediaIdentity, MediaMutation, Metadata, MetadataSet, ParityEntry, ParityRequest,
-    QualityPolicy, ReleaseRef, RenumberRequest, RequestStatus, ScanRequest, Scope,
+    MediaError, MediaIdentity, MediaMutation, MediaScanRequest, Metadata, MetadataSet, ParityEntry,
+    ParityRequest, QualityPolicy, ReleaseRef, RenumberRequest, RequestStatus, Scope,
     SeriesAuditRequest, SeriesGapReport, SkipRequest, WantedSearchRequest,
 };
 use schemars::JsonSchema;
@@ -169,7 +169,7 @@ async fn media_library_scan(
     args: MediaScopeArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaFanOut<MediaMutation>> {
-    let req = ScanRequest {
+    let req = MediaScanRequest {
         scope: scope(args.library, args.path, &args.ids, args.title)?,
         dry_run: ctx.dry_run(),
     };
@@ -383,18 +383,9 @@ async fn media_metadata_set(
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
 pub struct MediaWantArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose acquirers are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long = "id")]
-    #[orca(description = "External id `<source>:<id>` of the item. Repeatable.")]
-    pub ids: Vec<String>,
-    #[arg(long)]
-    #[orca(description = "Title of the item.")]
-    pub title: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub item: MediaItemArgs,
     #[arg(long)]
     #[orca(description = "Search immediately instead of only monitoring.")]
     pub search_now: bool,
@@ -417,7 +408,7 @@ async fn media_unit_want(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaFanOut<RequestStatus>> {
     let req = AddRequest {
-        identity: identity(&args.ids, args.title)?,
+        identity: identity(&args.item.ids, args.item.title)?,
         quality: QualityPolicy {
             preferred: args.prefer,
             reject: args.reject,
@@ -426,7 +417,7 @@ async fn media_unit_want(
         search_now: args.search_now,
         dry_run: ctx.dry_run(),
     };
-    fan_out!(args, [Want], |b| b.want(&req))
+    fan_out!(args.item, [Want], |b| b.want(&req))
 }
 
 #[orca_tool(
@@ -489,18 +480,9 @@ async fn media_unit_import(
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
 pub struct MediaBlocklistArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose acquirers are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long = "id")]
-    #[orca(description = "External id `<source>:<id>` of the item. Repeatable.")]
-    pub ids: Vec<String>,
-    #[arg(long)]
-    #[orca(description = "Title of the item.")]
-    pub title: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub item: MediaItemArgs,
     #[arg(long)]
     #[orca(description = "Acquirer-local id of the bad release.")]
     pub release: String,
@@ -523,7 +505,7 @@ async fn media_unit_blocklist(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaFanOut<RequestStatus>> {
     let req = BlocklistRequest {
-        identity: identity(&args.ids, args.title)?,
+        identity: identity(&args.item.ids, args.item.title)?,
         release: ReleaseRef {
             id: args.release,
             title: args.release_title,
@@ -531,7 +513,7 @@ async fn media_unit_blocklist(
         },
         dry_run: ctx.dry_run(),
     };
-    fan_out!(args, [Blocklist], |b| b.blocklist(&req))
+    fan_out!(args.item, [Blocklist], |b| b.blocklist(&req))
 }
 
 #[derive::orca_struct(args)]

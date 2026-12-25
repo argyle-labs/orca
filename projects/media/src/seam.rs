@@ -247,7 +247,7 @@ pub struct LibraryState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "Args for [`crate::MediaBackend::scan`].")]
-pub struct ScanRequest {
+pub struct MediaScanRequest {
     pub scope: Scope,
     #[serde(default)]
     #[schemars(description = "Report what would be scanned without scanning.")]

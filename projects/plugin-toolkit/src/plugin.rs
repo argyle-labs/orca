@@ -826,7 +826,7 @@ mod tests {
         }
         async fn scan(
             &self,
-            req: &crate::media::ScanRequest,
+            req: &crate::media::MediaScanRequest,
         ) -> Result<crate::media::MediaMutation, MediaError> {
             Ok(crate::media::MediaMutation {
                 ok: true,

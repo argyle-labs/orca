@@ -3,6 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
+use utils::op_wire::{decode_args, encode_reply, op_failed};
 
 pub mod identity;
 pub use identity::{
@@ -19,8 +20,8 @@ pub mod seam;
 pub use seam::{
     AddRequest, BlocklistRequest, Collection, CollectionKind, CollectionQuery, CollectionSet,
     DedupeRequest, ImportRequest, LibraryEntry, LibraryServer, LibraryState, MaintenanceChange,
-    MaintenanceReport, Metadata, MetadataSet, ParityEntry, ParityRequest, QualityPolicy,
-    ReleaseRef, RenumberRequest, RequestState, RequestStatus, Requester, ScanRequest, Scope,
+    MaintenanceReport, MediaScanRequest, Metadata, MetadataSet, ParityEntry, ParityRequest,
+    QualityPolicy, ReleaseRef, RenumberRequest, RequestState, RequestStatus, Requester, Scope,
     SearchHit, SeriesAuditRequest, SeriesGapReport, SkipRequest, WantedSearchRequest,
     series_audit_from_units,
 };
@@ -788,7 +789,7 @@ pub trait MediaBackend: Send + Sync {
         ))
     }
 
-    async fn scan(&self, _req: &ScanRequest) -> Result<MediaMutation, MediaError> {
+    async fn scan(&self, _req: &MediaScanRequest) -> Result<MediaMutation, MediaError> {
         Err(MediaError::Unsupported(
             self.name().into(),
             MediaCapability::Scan,
@@ -1267,7 +1268,7 @@ impl MediaBackend for MediaProxy {
         )
         .await
     }
-    async fn scan(&self, req: &ScanRequest) -> Result<MediaMutation, MediaError> {
+    async fn scan(&self, req: &MediaScanRequest) -> Result<MediaMutation, MediaError> {
         self.call("scan", req).await
     }
     async fn collection_get(&self, query: &CollectionQuery) -> Result<Vec<Collection>, MediaError> {
@@ -1382,73 +1383,66 @@ pub async fn dispatch_op(
     op: &str,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, serde_json::Value> {
-    fn enc<T: Serialize>(value: &T) -> Result<serde_json::Value, serde_json::Value> {
-        serde_json::to_value(value)
-            .map_err(|e| serde_json::Value::String(format!("failed to encode result: {e}")))
-    }
-    fn dec<T: serde::de::DeserializeOwned>(
-        op: &str,
-        args: serde_json::Value,
-    ) -> Result<T, serde_json::Value> {
-        serde_json::from_value(args)
-            .map_err(|e| serde_json::Value::String(format!("invalid `{op}` args: {e}")))
-    }
-    fn err<E: std::fmt::Display>(e: E) -> serde_json::Value {
-        serde_json::Value::String(e.to_string())
-    }
     macro_rules! req {
         ($method:ident, $args:ty) => {{
-            let a: $args = dec(op, args)?;
-            enc(&backend.$method(&a).await.map_err(err)?)
+            let a: $args = decode_args(op, args)?;
+            encode_reply(&backend.$method(&a).await.map_err(op_failed)?)
         }};
     }
 
     match op {
-        "url" => enc(&backend.url().await.map_err(err)?),
+        "url" => encode_reply(&backend.url().await.map_err(op_failed)?),
         "credentials" => {
-            let a: CredentialsArgs = dec(op, args)?;
-            enc(&backend.credentials(&a.user).await.map_err(err)?)
+            let a: CredentialsArgs = decode_args(op, args)?;
+            encode_reply(&backend.credentials(&a.user).await.map_err(op_failed)?)
         }
-        "list" => enc(&backend.list().await.map_err(err)?),
+        "list" => encode_reply(&backend.list().await.map_err(op_failed)?),
         "search" => {
-            let a: SearchArgs = dec(op, args)?;
-            enc(&backend.search(&a.query).await.map_err(err)?)
+            let a: SearchArgs = decode_args(op, args)?;
+            encode_reply(&backend.search(&a.query).await.map_err(op_failed)?)
         }
         "library_add" => {
-            let a: ItemRefArg = dec(op, args)?;
-            enc(&backend.library_add(&a.item_ref).await.map_err(err)?)
+            let a: ItemRefArg = decode_args(op, args)?;
+            encode_reply(&backend.library_add(&a.item_ref).await.map_err(op_failed)?)
         }
         "library_remove" => {
-            let a: ItemIdArg = dec(op, args)?;
-            enc(&backend.library_remove(&a.item_id).await.map_err(err)?)
+            let a: ItemIdArg = decode_args(op, args)?;
+            encode_reply(
+                &backend
+                    .library_remove(&a.item_id)
+                    .await
+                    .map_err(op_failed)?,
+            )
         }
         "fix_match" => {
-            let a: FixMatchArgs = dec(op, args)?;
-            enc(&backend
-                .fix_match(&a.item_id, &a.target_ref)
-                .await
-                .map_err(err)?)
+            let a: FixMatchArgs = decode_args(op, args)?;
+            encode_reply(
+                &backend
+                    .fix_match(&a.item_id, &a.target_ref)
+                    .await
+                    .map_err(op_failed)?,
+            )
         }
-        "units" => enc(&backend.units().await.map_err(err)?),
+        "units" => encode_reply(&backend.units().await.map_err(op_failed)?),
         "rescan" => {
-            let a: RescanArgs = dec(op, args)?;
-            enc(&backend.rescan(&a.target).await.map_err(err)?)
+            let a: RescanArgs = decode_args(op, args)?;
+            encode_reply(&backend.rescan(&a.target).await.map_err(op_failed)?)
         }
-        "scan" => req!(scan, ScanRequest),
+        "scan" => req!(scan, MediaScanRequest),
         "collection_get" => req!(collection_get, CollectionQuery),
         "collection_set" => req!(collection_set, CollectionSet),
         "metadata_get" => {
-            let a: IdentityArg = dec(op, args)?;
-            enc(&backend.metadata_get(&a.identity).await.map_err(err)?)
+            let a: IdentityArg = decode_args(op, args)?;
+            encode_reply(&backend.metadata_get(&a.identity).await.map_err(op_failed)?)
         }
         "metadata_set" => req!(metadata_set, MetadataSet),
         "library_state" => {
-            let a: ScopeArg = dec(op, args)?;
-            enc(&backend.library_state(&a.scope).await.map_err(err)?)
+            let a: ScopeArg = decode_args(op, args)?;
+            encode_reply(&backend.library_state(&a.scope).await.map_err(op_failed)?)
         }
         "want" => req!(want, AddRequest),
         "skip" => req!(skip, SkipRequest),
-        "wanted_list" => enc(&backend.wanted_list().await.map_err(err)?),
+        "wanted_list" => encode_reply(&backend.wanted_list().await.map_err(op_failed)?),
         "wanted_search" => req!(wanted_search, WantedSearchRequest),
         "import_trigger" => req!(import_trigger, ImportRequest),
         "blocklist" => req!(blocklist, BlocklistRequest),
@@ -2024,7 +2018,7 @@ mod seam_verb_tests {
         let checks: Vec<(C, MediaError)> = vec![
             (
                 C::Scan,
-                Bare.scan(&ScanRequest {
+                Bare.scan(&MediaScanRequest {
                     scope: scope.clone(),
                     dry_run: false,
                 })
@@ -2235,9 +2229,6 @@ mod seam_verb_tests {
         let bad = dispatch_op(&Library, "skip", serde_json::json!({}))
             .await
             .expect_err("missing identity");
-        assert!(
-            bad.as_str()
-                .is_some_and(|m| m.contains("invalid `skip` args"))
-        );
+        assert!(bad.as_str().is_some_and(|m| m.contains("decode skip args")));
     }
 }

@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 
 use crate::BoxFuture;
-use crate::op_wire::{decode_args, encode_reply, op_error, op_failed};
+use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
