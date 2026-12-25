@@ -5239,7 +5239,6 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-webpki",
- "schemars 1.2.1",
  "semver",
  "serde",
  "serde_core",
@@ -6633,7 +6632,6 @@ dependencies = [
  "schemars_derive 1.2.1",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
