@@ -71,6 +71,7 @@ fn orca_spec_json_with(plugin_tool_defs: &[OpenApiDoc]) -> OpenApiDoc {
     dispatch::openapi::inject_unit_paths(&mut value);
     dispatch::openapi::inject_plugin_tool_paths(&mut value, plugin_tool_defs);
     dispatch::openapi::replace_boolean_schemas(&mut value);
+    mark_mocked(&mut value);
     if let Some(doc) = value.as_object_mut() {
         doc.insert(
             "x-orca".to_owned(),
@@ -82,6 +83,28 @@ fn orca_spec_json_with(plugin_tool_defs: &[OpenApiDoc]) -> OpenApiDoc {
         );
     }
     value
+}
+
+fn mark_mocked(spec: &mut OpenApiDoc) {
+    let Some(paths) = spec.get_mut("paths").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
+    for (path, item) in paths.iter_mut() {
+        let Some(issue) = path.strip_prefix("/api/v1/").and_then(views::mocked_issue) else {
+            continue;
+        };
+        let Some(ops) = item.as_object_mut() else {
+            continue;
+        };
+        for op in ops.values_mut() {
+            if let Some(op) = op.as_object_mut() {
+                op.insert(
+                    "x-orca-mocked".to_owned(),
+                    serde_json::Value::String(issue.clone()),
+                );
+            }
+        }
+    }
 }
 
 pub async fn openapi_handler(

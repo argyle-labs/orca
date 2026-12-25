@@ -79,6 +79,8 @@ pub struct OrcaError {
     /// through REST, MCP, and plugin transport rather than flattened to text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remediation: Option<Box<crate::remediation::Remediation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
 }
 
 impl OrcaError {
@@ -95,6 +97,7 @@ impl OrcaError {
             code: None,
             context: None,
             remediation: None,
+            field: None,
         }
     }
 
@@ -124,6 +127,12 @@ impl OrcaError {
     #[must_use]
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
         self
     }
 

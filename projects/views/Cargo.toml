@@ -1,0 +1,30 @@
+[package]
+name = "orca-views"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "views"
+path = "src/lib.rs"
+
+[dependencies]
+plugin-toolkit = { workspace = true, features = ["tools"] }
+contract = { workspace = true }
+derive = { workspace = true }
+derive-tool = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+inventory = { workspace = true }
+schemars = { workspace = true, features = ["uuid1"] }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
+
+[package.metadata.cargo-machete]
+ignored = ["clap", "plugin-toolkit"]
+
+[lints]
+workspace = true

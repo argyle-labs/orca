@@ -236,6 +236,7 @@ impl<T> Cached<T> {
             code: self.error.is_none().then(|| WARMING_CODE.to_owned()),
             context: None,
             remediation: None,
+            field: None,
         }
         .into()
     }

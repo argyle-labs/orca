@@ -1899,6 +1899,7 @@ fn assemble_router(
                 HeaderName::from_static("authorization"),
                 HeaderName::from_static("x-correlation-id"),
             ])
+            .expose_headers([HeaderName::from_static(middleware::MOCKED_HEADER)])
             .allow_credentials(true)
     };
 
@@ -2009,6 +2010,7 @@ fn assemble_router(
         .layer(axum::Extension(Arc::new(
             auth::throttle::InviteThrottle::default(),
         )))
+        .layer(axum::middleware::from_fn(middleware::mocked_header))
         .layer(axum::middleware::from_fn(middleware::require_tool_role))
         .layer(axum::middleware::from_fn(middleware::require_auth))
         .layer(axum::middleware::from_fn(middleware::log_requests))

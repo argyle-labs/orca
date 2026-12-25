@@ -53,6 +53,24 @@ fn new_correlation_id() -> String {
     utils::id::new()
 }
 
+pub const MOCKED_HEADER: &str = "x-orca-mocked";
+
+pub async fn mocked_header(req: Request, next: Next) -> Response {
+    let issue = req
+        .uri()
+        .path()
+        .strip_prefix("/api/v1/")
+        .and_then(views::mocked_issue);
+    let mut res = next.run(req).await;
+    if let Some(issue) = issue
+        && let Ok(value) = HeaderValue::from_str(&issue)
+    {
+        res.headers_mut()
+            .insert(HeaderName::from_static(MOCKED_HEADER), value);
+    }
+    res
+}
+
 pub async fn log_requests(req: Request, next: Next) -> Response {
     let cid = req
         .headers()

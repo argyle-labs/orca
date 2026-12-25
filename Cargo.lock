@@ -4748,6 +4748,7 @@ dependencies = [
  "orca-system-services",
  "orca-system-storage",
  "orca-utils",
+ "orca-views",
  "orca-workspace-hack",
  "pulldown-cmark",
  "rpassword",
@@ -5122,6 +5123,24 @@ dependencies = [
 [[package]]
 name = "orca-verb-shape"
 version = "0.2.1-rc.21"
+
+[[package]]
+name = "orca-views"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "clap",
+ "inventory",
+ "orca-contract",
+ "orca-derive",
+ "orca-derive-tool",
+ "orca-plugin-toolkit",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "orca-wol"

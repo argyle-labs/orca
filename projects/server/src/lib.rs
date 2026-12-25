@@ -39,6 +39,7 @@ use system_ops as _;
 use system_plugins as _;
 use system_services as _;
 use system_storage as _;
+use views as _;
 
 pub mod daemon_client;
 pub mod mcp;
