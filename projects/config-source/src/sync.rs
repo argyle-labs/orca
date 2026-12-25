@@ -1,11 +1,15 @@
+use std::ffi::OsString;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
+use contract::config::OrcaEnv;
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use utils::secret::Secret;
 
-use crate::authority::{self, Approver, CommitIdentity};
+use crate::authority::Approver;
+use crate::git::{Git, RepoCredential};
 use crate::pipeline::{self, RunReport, RunRequest};
 use crate::repo::{self, ConfigRepo};
 use crate::store::{self, PipelineStep};
@@ -28,9 +32,35 @@ pub fn configured(conn: &Connection) -> Result<ConfigRepo> {
         .context("no config repo is configured; set one with `orca config source repo upsert`")
 }
 
-pub fn identity(conn: &Connection, repo: &ConfigRepo, sha: &str) -> Result<CommitIdentity> {
-    let meta = crate::git::commit(repo, sha)?;
-    authority::identify(conn, &meta, repo.require_signed)
+pub fn credential(conn: &Connection, repo: &ConfigRepo) -> Result<Option<RepoCredential>> {
+    let Some(name) = repo.credential.as_ref() else {
+        return Ok(None);
+    };
+    let reply = secrets::exec_secret_op(
+        conn,
+        &secrets::Principal::Core,
+        &plugin_abi::SecretOp::Get {
+            name: name.as_str().to_owned(),
+        },
+    )?;
+    let token = reply
+        .value
+        .filter(|v| !v.is_empty())
+        .with_context(|| format!("the config repo credential `{name}` has no value"))?;
+    Ok(Some(RepoCredential {
+        username: repo.credential_username.clone(),
+        token: Secret::new(token),
+    }))
+}
+
+#[must_use]
+pub fn child_env(env: &OrcaEnv) -> Vec<(OsString, OsString)> {
+    env.network_tool_child_env().into_vars()
+}
+
+pub fn open_git<'a>(repo: &'a ConfigRepo, env: &OrcaEnv) -> Result<Git<'a>> {
+    let credential = db::pool::Db::process().read(|conn| credential(conn, repo))?;
+    Ok(Git::new(repo, child_env(env), credential))
 }
 
 #[derive::snake_aliases]
@@ -43,7 +73,7 @@ pub struct SyncReport {
     pub head: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "What the new commit did. Absent when the head was already applied or is already held."
+        description = "What the new commit did. Absent when the head was already applied, is held, or was already rejected."
     )]
     pub run: Option<RunReport>,
 }
@@ -52,14 +82,15 @@ pub struct SyncReport {
 pub struct Sync<'a> {
     pub actor: &'a str,
     pub approver: Option<Approver>,
+    pub reviewed: Option<&'a str>,
     pub dry_run: bool,
 }
 
-pub fn pull(repo: &ConfigRepo, actor: &str) -> Result<String> {
+pub fn pull(git: &Git<'_>, repo: &ConfigRepo, actor: &str) -> Result<String> {
     let before = repo::checkout_present(repo)
-        .then(|| crate::git::head(repo).ok())
+        .then(|| git.head().ok())
         .flatten();
-    let head = crate::git::pull(repo)?;
+    let head = git.pull()?;
     if before.as_deref() != Some(head.as_str()) {
         let detail = format!(
             "{} -> {head}",
@@ -73,53 +104,63 @@ pub fn pull(repo: &ConfigRepo, actor: &str) -> Result<String> {
 
 pub fn run_head(
     conn: &Connection,
+    git: &Git<'_>,
     repo: &ConfigRepo,
     head: &str,
     sync: Sync<'_>,
 ) -> Result<RunReport> {
     let local = local_system(conn)?;
-    let identity = identity(conn, repo, head)?;
+    let applied = store::applied_commit(conn)?;
     pipeline::run(
         conn,
-        RunRequest {
+        git,
+        &RunRequest {
             local: &local,
-            root: &repo.checkout,
-            identity,
+            head,
+            applied: applied.as_deref(),
             approver: sync.approver,
+            reviewed: sync.reviewed,
             actor: sync.actor,
             dry_run: sync.dry_run,
+            require_signed: repo.require_signed,
         },
     )
 }
 
-pub fn sync(actor: &str) -> Result<SyncReport> {
-    serialized(|| sync_now(actor))
+pub fn settled(conn: &Connection, head: &str) -> Result<bool> {
+    Ok(store::applied_commit(conn)?.as_deref() == Some(head)
+        || store::held(conn)?.is_some_and(|h| h.plan.commit == head)
+        || store::refused_commit(conn)?.as_deref() == Some(head))
 }
 
-fn sync_now(actor: &str) -> Result<SyncReport> {
-    let repo = db::pool::Db::process().read(configured)?;
-    let head = pull(&repo, actor)?;
-    db::pool::Db::process().write(|conn| {
-        let previous = store::applied_commit(conn)?;
-        let waiting = store::held(conn)?.is_some_and(|h| h.plan.commit == head);
-        let run = (previous.as_deref() != Some(head.as_str()) && !waiting)
-            .then(|| {
-                run_head(
-                    conn,
-                    &repo,
-                    &head,
-                    Sync {
-                        actor,
-                        approver: None,
-                        dry_run: false,
-                    },
-                )
+pub fn sync(actor: &str, env: &OrcaEnv) -> Result<SyncReport> {
+    serialized(|| {
+        let repo = db::pool::Db::process().read(configured)?;
+        let git = open_git(&repo, env)?;
+        let head = pull(&git, &repo, actor)?;
+        db::pool::Db::process().write(|conn| {
+            let previous = store::applied_commit(conn)?;
+            let run = (!settled(conn, &head)?)
+                .then(|| {
+                    run_head(
+                        conn,
+                        &git,
+                        &repo,
+                        &head,
+                        Sync {
+                            actor,
+                            approver: None,
+                            reviewed: None,
+                            dry_run: false,
+                        },
+                    )
+                })
+                .transpose()?;
+            Ok(SyncReport {
+                previous,
+                head: head.clone(),
+                run,
             })
-            .transpose()?;
-        Ok(SyncReport {
-            previous,
-            head: head.clone(),
-            run,
         })
     })
 }

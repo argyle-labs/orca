@@ -9,7 +9,20 @@ use crate::pipeline::HeldPlan;
 const STATE_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     applied_commit TEXT,
-    held_json TEXT
+    held_json TEXT,
+    refused_commit TEXT
+)";
+
+const APPROVALS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_approvals (
+    commit_sha TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    approved_at_ms INTEGER NOT NULL
+)";
+
+const DELIVERIES_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_deliveries (
+    id TEXT PRIMARY KEY,
+    at_ms INTEGER NOT NULL
 )";
 
 const EVENTS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_events (
@@ -40,8 +53,15 @@ inventory::submit! {
 inventory::submit! {
     macro_runtime::SchemaFragment { name: "config_source_objects", sql: OBJECTS_SQL }
 }
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: "config_source_approvals", sql: APPROVALS_SQL }
+}
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: "config_source_deliveries", sql: DELIVERIES_SQL }
+}
 
-const EVENTS_KEPT: i64 = 2_000;
+const EVENT_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+const DELIVERY_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -144,9 +164,70 @@ pub fn record(
         ],
     )?;
     conn.execute(
-        "DELETE FROM config_source_events WHERE id NOT IN
-             (SELECT id FROM config_source_events ORDER BY at_ms DESC, id DESC LIMIT ?1)",
-        params![EVENTS_KEPT],
+        "DELETE FROM config_source_events
+         WHERE at_ms < ?1 AND step NOT IN ('apply', 'hold', 'fail')",
+        params![utils::time::now_millis_since_epoch() - EVENT_RETENTION_MS],
+    )?;
+    Ok(())
+}
+
+pub fn first_delivery(conn: &Connection, id: &str) -> Result<bool> {
+    let now = utils::time::now_millis_since_epoch();
+    conn.execute(
+        "DELETE FROM config_source_deliveries WHERE at_ms < ?1",
+        params![now - DELIVERY_RETENTION_MS],
+    )?;
+    Ok(conn.execute(
+        "INSERT OR IGNORE INTO config_source_deliveries (id, at_ms) VALUES (?1, ?2)",
+        params![id, now],
+    )? > 0)
+}
+
+pub fn approve(
+    conn: &Connection,
+    commit: &str,
+    approver: &crate::authority::Approver,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO config_source_approvals (commit_sha, user_id, username, approved_at_ms)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            commit,
+            approver.user_id,
+            approver.username,
+            utils::time::now_millis_since_epoch()
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn approved(conn: &Connection, commit: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM config_source_approvals WHERE commit_sha = ?1",
+            params![commit],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+pub fn refused_commit(conn: &Connection) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT refused_commit FROM config_source_state WHERE id = 1",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+pub fn set_refused(conn: &Connection, commit: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO config_source_state (id, refused_commit) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET refused_commit = excluded.refused_commit",
+        params![commit],
     )?;
     Ok(())
 }
@@ -202,8 +283,12 @@ pub fn held(conn: &Connection) -> Result<Option<HeldPlan>> {
 
 pub fn set_applied(conn: &Connection, commit: &str) -> Result<()> {
     conn.execute(
-        "INSERT INTO config_source_state (id, applied_commit, held_json) VALUES (1, ?1, NULL)
-         ON CONFLICT(id) DO UPDATE SET applied_commit = excluded.applied_commit, held_json = NULL",
+        "INSERT INTO config_source_state (id, applied_commit, held_json, refused_commit)
+         VALUES (1, ?1, NULL, NULL)
+         ON CONFLICT(id) DO UPDATE SET
+             applied_commit = excluded.applied_commit,
+             held_json = NULL,
+             refused_commit = NULL",
         params![commit],
     )?;
     Ok(())
