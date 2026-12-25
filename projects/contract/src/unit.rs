@@ -12,9 +12,9 @@
 //! trait methods are hand-desugared to [`BoxFuture`] (no `async_trait` macro).
 //! Everything on the surface is fully typed — no opaque `serde_json::Value`.
 
-use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
+use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 use schemars::{JsonSchema, Schema};

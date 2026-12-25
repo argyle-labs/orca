@@ -41,9 +41,9 @@
 //! for an external subprocess plugin, via the [`register_from_def`] JSON proxy the
 //! plugin-loader installs for `domain = "guest_exec"`.
 
-use crate::op_wire::{decode_args, encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
+use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 use schemars::JsonSchema;
