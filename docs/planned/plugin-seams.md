@@ -227,8 +227,8 @@ Consequences for the model below:
 | Today | Where | Collapses into |
 |---|---|---|
 | `container.list/detail/create/update` tools | `projects/containers/src/lib.rs`, `reconciler.rs` | `workload.List/Detail/Deploy/Update` |
-| `guest.exec`, `guest.read_packages`, `guest.write_file` tools and the `GuestExec` seam | `projects/system/src/guest_exec_provider.rs`, `contract/src/guest_exec.rs` | `workload.Exec`, `workload.File`, `host.Packages` |
-| `lxc.dev_passthrough` tool | `projects/system/src/lxc_dev.rs` | `workload.Configure { devices }` behind `Capability::DevicePassthrough` |
+| `guest.exec`, `guest.read_packages`, `guest.write_file` tools and the `GuestExec` seam | `projects/system-lifecycle/src/guest_exec_provider.rs`, `contract/src/guest_exec.rs` | `workload.Exec`, `workload.File`, `host.Packages` |
+| `lxc.dev_passthrough` tool | `projects/system-lifecycle/src/lxc_dev.rs` | `workload.Configure { devices }` behind `Capability::DevicePassthrough` |
 | `UnitProvider` kinds `vm`, `lxc` (proxmox) and `container` (docker, dockge) with free-string actions (`start`, `stop`, `provision`, `backup`, `restore`, `set_resources`, …) | `contract/src/unit.rs`, `proxmox/src/unit_provider.rs`, `docker`, `dockge` | the typed `workload` verbs; `UnitProvider`, `UnitId.kind` and the unit kinds are deleted and nothing replaces them |
 | `DeployTarget` + `Runtime {Docker, Podman, Lxc, Vm}` + `TargetKind {Cli, Dockge, Compose, Proxmox, Quadlet}` | `projects/deploy-target/src/lib.rs` | `DeployProvider` capability records plus `Target` (below); no runtime or vendor enum survives in core |
 | `RuntimeAdapter`, `WedgeRecoverer`, `ContainerRuntime` (container runtime adapters) | `projects/container-runtime`, `projects/containers`, `plugin-toolkit/src/mount_recover.rs` | one `DeployProvider` trait; wedge recovery becomes a health finding plus its remediation |
