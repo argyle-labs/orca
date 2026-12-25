@@ -1,55 +1,15 @@
 use anyhow::Result;
+pub use contract::config_format::RequiredAuthority;
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::git::{CommitMeta, Signature};
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
-    description = "The authority a change needs. `admin` changes apply from any commit on the configured branch; `elevated` and `billable` changes need an approver with the `super-admin` role."
-)]
-pub enum RequiredAuthority {
-    Admin,
-    Elevated,
-    Billable,
-}
-
-impl RequiredAuthority {
-    #[must_use]
-    pub const fn required_role(self) -> &'static str {
-        match self {
-            Self::Admin => "admin",
-            Self::Elevated | Self::Billable => "super-admin",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct DeclaredNoun {
-    pub noun: &'static str,
-    pub authority: RequiredAuthority,
-}
-
-inventory::collect!(DeclaredNoun);
-
-#[must_use]
-pub fn noun_authority(noun: &str) -> RequiredAuthority {
-    inventory::iter::<DeclaredNoun>
-        .into_iter()
-        .filter(|d| d.noun == noun)
-        .map(|d| d.authority)
-        .max()
-        .unwrap_or(RequiredAuthority::Admin)
-}
-
 #[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[schemars(description = "An orca user a commit or an operator maps to.")]
+#[schemars(description = "An orca user a signed commit or an operator maps to.")]
 pub struct Approver {
     pub user_id: String,
     pub username: String,
@@ -75,30 +35,26 @@ pub struct CommitIdentity {
     pub author_email: String,
     pub signature: SignatureState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
-        description = "The orca user the commit maps to: the verified signer, or the author email when unsigned commits are trusted."
-    )]
+    #[schemars(description = "The verified signing principal.")]
+    pub signer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The orca user the verified signer is bound to.")]
     pub user: Option<Approver>,
-    #[schemars(description = "The highest authority this commit carries on its own.")]
-    pub authorizes: RequiredAuthority,
-}
-
-fn approver(conn: &Connection, email: &str) -> Result<Option<Approver>> {
-    Ok(
-        identities::users::find_by_email(conn, email)?.map(|u| Approver {
-            user_id: u.id,
-            username: u.username,
-            role: u.role,
-        }),
-    )
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The highest authority this commit carries on its own; absent when it carries none."
+    )]
+    pub authorizes: Option<RequiredAuthority>,
 }
 
 #[must_use]
-pub fn authority_of_role(role: &str) -> RequiredAuthority {
+pub fn authority_of_role(role: &str) -> Option<RequiredAuthority> {
     if contract::roles::satisfies(role, RequiredAuthority::Billable.required_role()) {
-        RequiredAuthority::Billable
+        Some(RequiredAuthority::Billable)
+    } else if contract::roles::satisfies(role, RequiredAuthority::Admin.required_role()) {
+        Some(RequiredAuthority::Admin)
     } else {
-        RequiredAuthority::Admin
+        None
     }
 }
 
@@ -107,25 +63,33 @@ pub fn identify(
     meta: &CommitMeta,
     require_signed: bool,
 ) -> Result<CommitIdentity> {
-    let (signature, trusted_email) = match &meta.signature {
-        Signature::Verified { signer } => (SignatureState::Verified, Some(signer.as_str())),
-        Signature::Unsigned => (
-            SignatureState::Unsigned,
-            (!require_signed).then_some(meta.author_email.as_str()),
-        ),
+    let (signature, signer) = match &meta.signature {
+        Signature::Verified { signer } => (SignatureState::Verified, Some(signer.clone())),
+        Signature::Unsigned => (SignatureState::Unsigned, None),
         Signature::Unverified { .. } => (SignatureState::Unverified, None),
     };
-    let user = trusted_email
-        .map(|e| approver(conn, e))
+    let user = signer
+        .as_deref()
+        .map(|s| crate::signers::user_for(conn, s))
         .transpose()?
-        .flatten();
-    let authorizes = user
-        .as_ref()
-        .map_or(RequiredAuthority::Admin, |u| authority_of_role(&u.role));
+        .flatten()
+        .map(|u| Approver {
+            user_id: u.id,
+            username: u.username,
+            role: u.role,
+        });
+    let authorizes = match (&user, signature) {
+        (Some(u), _) => authority_of_role(&u.role),
+        (None, SignatureState::Unsigned | SignatureState::Verified) if !require_signed => {
+            Some(RequiredAuthority::Admin)
+        }
+        (None, _) => None,
+    };
     Ok(CommitIdentity {
         commit: meta.sha.clone(),
         author_email: meta.author_email.clone(),
         signature,
+        signer,
         user,
         authorizes,
     })

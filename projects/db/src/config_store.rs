@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, bail};
+use contract::config_format::{AUTHORITY_KEY, RequiredAuthority, SECRET_REF_KEY};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use utils::json::ReplicaJson;
+use utils::json::{ConfigJson, ReplicaJson};
 
 pub const PEER_WRITABLE_NOUNS: &[&str] = &["display", "graphics", "host_status"];
 
@@ -44,12 +45,14 @@ pub fn register_schema(
     noun: &str,
     schema_json: &str,
     sensitive_fields: &[&str],
+    authority: RequiredAuthority,
 ) -> Result<()> {
-    // Validate input parses as JSON without materializing the tree — schema
-    // shape is genuinely free-form (varies per plugin), and we re-serialize
-    // the raw string into the DB unchanged.
-    serde_json::from_str::<serde::de::IgnoredAny>(schema_json)
+    let mut schema: ConfigJson = serde_json::from_str(schema_json)
         .with_context(|| format!("schema_json for noun {noun} is not valid JSON"))?;
+    let Some(object) = schema.as_object_mut() else {
+        bail!("schema_json for noun {noun} must be a JSON object");
+    };
+    object.insert(AUTHORITY_KEY.to_owned(), authority.as_str().into());
     let sensitive = serde_json::to_string(sensitive_fields)?;
     conn.execute(
         "INSERT INTO config_schemas (noun, schema_json, sensitive_fields)
@@ -58,9 +61,48 @@ pub fn register_schema(
              schema_json      = excluded.schema_json,
              sensitive_fields = excluded.sensitive_fields,
              registered_at    = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-        params![noun, schema_json, sensitive],
+        params![noun, schema.to_string(), sensitive],
     )?;
     Ok(())
+}
+
+impl ConfigSchema {
+    pub fn schema(&self) -> Result<ConfigJson> {
+        serde_json::from_str(&self.schema_json)
+            .with_context(|| format!("registered schema for `{}` is not JSON", self.noun))
+    }
+
+    #[must_use]
+    pub fn required_authority(&self) -> RequiredAuthority {
+        let schema = self.schema().ok();
+        RequiredAuthority::declared(
+            schema
+                .as_ref()
+                .and_then(|s| s.get(AUTHORITY_KEY))
+                .and_then(ConfigJson::as_str),
+        )
+    }
+
+    #[must_use]
+    pub fn secret_ref_fields(&self) -> Vec<String> {
+        let mut fields: Vec<String> =
+            serde_json::from_str(&self.sensitive_fields).unwrap_or_default();
+        if let Ok(schema) = self.schema()
+            && let Some(properties) = schema.get("properties").and_then(ConfigJson::as_object)
+        {
+            fields.extend(
+                properties
+                    .iter()
+                    .filter(|(_, p)| {
+                        p.get(SECRET_REF_KEY).and_then(ConfigJson::as_bool) == Some(true)
+                    })
+                    .map(|(name, _)| name.clone()),
+            );
+        }
+        fields.sort();
+        fields.dedup();
+        fields
+    }
 }
 
 pub fn get_schema(conn: &Connection, noun: &str) -> Result<Option<ConfigSchema>> {
@@ -265,6 +307,22 @@ pub fn set(
     payload_json: &str,
     updated_by: &str,
 ) -> Result<bool> {
+    let created = set_unannounced(conn, local_host, key, payload_json, updated_by)?;
+    announce_rows_changed();
+    Ok(created)
+}
+
+pub fn announce_rows_changed() {
+    crate::replicate::notify_write("config_rows");
+}
+
+pub fn set_unannounced(
+    conn: &Connection,
+    local_host: &str,
+    key: RowKey<'_>,
+    payload_json: &str,
+    updated_by: &str,
+) -> Result<bool> {
     let RowKey {
         host_owner,
         noun,
@@ -306,8 +364,6 @@ pub fn set(
         &row_id,
         utils::time::now_millis_since_epoch(),
     )?;
-    // Origin write → fan out to the mesh so every node holds a replica.
-    crate::replicate::notify_write("config_rows");
     Ok(prior.is_none())
 }
 
@@ -534,6 +590,19 @@ pub fn delete(
     key: RowKey<'_>,
     deleted_by: &str,
 ) -> Result<bool> {
+    let removed = delete_unannounced(conn, local_host, key, deleted_by)?;
+    if removed {
+        announce_rows_changed();
+    }
+    Ok(removed)
+}
+
+pub fn delete_unannounced(
+    conn: &Connection,
+    local_host: &str,
+    key: RowKey<'_>,
+    deleted_by: &str,
+) -> Result<bool> {
     let RowKey {
         host_owner,
         noun,
@@ -561,7 +630,6 @@ pub fn delete(
             &row_id,
             utils::time::now_millis_since_epoch(),
         )?;
-        crate::replicate::notify_write("config_rows");
     }
     Ok(n > 0)
 }
@@ -1001,14 +1069,65 @@ mod tests {
         register_schema(
             &conn,
             "service",
-            r#"{"type":"object","properties":{"runtime":{"type":"string"}}}"#,
+            r#"{"type":"object","properties":{"runtime":{"type":"string"},"token":{"type":"string","x-orca-secret-ref":true}}}"#,
             &["api_key", "password"],
+            RequiredAuthority::Billable,
         )
         .unwrap();
         let s = get_schema(&conn, "service").unwrap().unwrap();
         assert_eq!(s.noun, "service");
         let sensitive: Vec<String> = serde_json::from_str(&s.sensitive_fields).unwrap();
         assert_eq!(sensitive, vec!["api_key", "password"]);
+        assert_eq!(s.required_authority(), RequiredAuthority::Billable);
+        assert_eq!(s.secret_ref_fields(), vec!["api_key", "password", "token"]);
+    }
+
+    #[test]
+    fn a_schema_that_declares_no_authority_needs_elevated() {
+        let s = ConfigSchema {
+            noun: "service".to_owned(),
+            schema_json: r#"{"type":"object","x-orca-authority":"root"}"#.to_owned(),
+            sensitive_fields: "[]".to_owned(),
+            registered_at: String::new(),
+        };
+        assert_eq!(s.required_authority(), RequiredAuthority::Elevated);
+        let bare = ConfigSchema {
+            schema_json: r#"{"type":"object"}"#.to_owned(),
+            ..s
+        };
+        assert_eq!(bare.required_authority(), RequiredAuthority::Elevated);
+        assert!(
+            register_schema(
+                &test_conn().unwrap(),
+                "x",
+                "[]",
+                &[],
+                RequiredAuthority::Admin
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unannounced_writes_leave_replication_to_the_caller() {
+        let conn = test_conn().unwrap();
+        let key = RowKey {
+            host_owner: LOCAL,
+            noun: "service",
+            name: "media-1",
+        };
+        assert!(set_unannounced(&conn, LOCAL, key, r#"{"name":"media-1"}"#, "t").unwrap());
+        assert!(
+            get_owned(&conn, LOCAL, "service", "media-1")
+                .unwrap()
+                .is_some()
+        );
+        assert!(delete_unannounced(&conn, LOCAL, key, "t").unwrap());
+        assert!(
+            get_owned(&conn, LOCAL, "service", "media-1")
+                .unwrap()
+                .is_none()
+        );
     }
 
     // A remote-owned row arriving via mesh → stored as a replica, origin ts kept.
