@@ -2479,15 +2479,7 @@ mod tests {
         serde_json::to_value(plan).unwrap()
     }
 
-    fn plan_code(err: &anyhow::Error) -> Option<String> {
-        err.downcast_ref::<contract::OrcaError>()
-            .and_then(|e| e.code.clone())
-    }
-
-    #[tokio::test]
-    async fn a_reviewed_plan_applies_once_with_its_typed_phrase() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        let _serial = SEEN_TESTS.lock().await;
+    async fn planned_disk() -> (ToolCtx, Value) {
         install_fake_plugin();
         WIDGET_APPLIED.lock().unwrap().clear();
         *WIDGET_TARGET.lock().unwrap() = "frigg/nvme1n1";
@@ -2499,6 +2491,19 @@ mod tests {
         )
         .await
         .unwrap();
+        (ctx, plan)
+    }
+
+    fn plan_code(err: &anyhow::Error) -> Option<String> {
+        err.downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.code.clone())
+    }
+
+    #[tokio::test]
+    async fn a_reviewed_plan_applies_once_with_its_typed_phrase() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let _serial = SEEN_TESTS.lock().await;
+        let (ctx, plan) = planned_disk().await;
         assert_eq!(plan["risk"], "high");
         assert_eq!(
             plan["confirmation"],
@@ -2574,17 +2579,7 @@ mod tests {
     async fn a_plan_whose_changes_moved_is_refused_as_stale() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let _serial = SEEN_TESTS.lock().await;
-        install_fake_plugin();
-        WIDGET_APPLIED.lock().unwrap().clear();
-        *WIDGET_TARGET.lock().unwrap() = "frigg/nvme1n1";
-        let ctx = caller_ctx("widget-admin", "admin");
-        let plan = dispatch(
-            PLAN_PLUGIN_TOOL,
-            json!({ "disk": "a", "dryRun": true }),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        let (ctx, plan) = planned_disk().await;
         let id: utils::id::Id = serde_json::from_value(plan["planId"].clone()).unwrap();
         *WIDGET_TARGET.lock().unwrap() = "frigg/nvme2n1";
         let stale = crate::plan_store::apply(&id, Some("frigg/nvme1n1@this-system"), &ctx)
