@@ -48,6 +48,19 @@ impl ChildEnv {
             .locale(env)
     }
 
+    fn network(&mut self, env: &OrcaEnv) -> &mut Self {
+        self.os("HTTPS_PROXY", env.https_proxy.as_ref())
+            .os("HTTP_PROXY", env.http_proxy.as_ref())
+            .os("NO_PROXY", env.no_proxy.as_ref())
+            .os("ALL_PROXY", env.all_proxy.as_ref())
+            .os("https_proxy", env.https_proxy_lower.as_ref())
+            .os("http_proxy", env.http_proxy_lower.as_ref())
+            .os("no_proxy", env.no_proxy_lower.as_ref())
+            .os("all_proxy", env.all_proxy_lower.as_ref())
+            .path("SSL_CERT_FILE", env.ssl_cert_file.as_ref())
+            .path("SSL_CERT_DIR", env.ssl_cert_dir.as_ref())
+    }
+
     #[must_use]
     pub fn get(&self, name: &str) -> Option<String> {
         self.0
@@ -68,16 +81,7 @@ impl OrcaEnv {
         let mut child = ChildEnv::default();
         child
             .basics(self)
-            .os("HTTPS_PROXY", self.https_proxy.as_ref())
-            .os("HTTP_PROXY", self.http_proxy.as_ref())
-            .os("NO_PROXY", self.no_proxy.as_ref())
-            .os("ALL_PROXY", self.all_proxy.as_ref())
-            .os("https_proxy", self.https_proxy_lower.as_ref())
-            .os("http_proxy", self.http_proxy_lower.as_ref())
-            .os("no_proxy", self.no_proxy_lower.as_ref())
-            .os("all_proxy", self.all_proxy_lower.as_ref())
-            .path("SSL_CERT_FILE", self.ssl_cert_file.as_ref())
-            .path("SSL_CERT_DIR", self.ssl_cert_dir.as_ref())
+            .network(self)
             .text("ORCA_LOG", self.log.as_ref())
             .os("RUST_LOG", self.rust_log.as_ref())
             .os("RUST_BACKTRACE", self.rust_backtrace.as_ref())
@@ -115,6 +119,13 @@ impl OrcaEnv {
             .os("DOCKER_TLS_VERIFY", self.docker_tls_verify.as_ref())
             .path("DOCKER_CERT_PATH", self.docker_cert_path.as_ref())
             .os("NUT_UPSD_HOST", self.nut_upsd_host.as_ref());
+        child
+    }
+
+    #[must_use]
+    pub fn network_tool_child_env(&self) -> ChildEnv {
+        let mut child = ChildEnv::default();
+        child.basics(self).network(self);
         child
     }
 

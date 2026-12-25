@@ -62,19 +62,22 @@ pub fn check_source(doc: &FleetDocument, source: Option<&str>) -> FleetDocumentC
     }
 }
 
-pub fn check_checkout(repo_root: &Path) -> anyhow::Result<Vec<FleetDocumentCheck>> {
-    let mut checks = Vec::new();
-    for doc in inventory::iter::<FleetDocument> {
-        let path = fleet_document_path(repo_root, doc.file);
-        let source = match std::fs::read_to_string(&path) {
-            Ok(src) => Some(src),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(anyhow::anyhow!("read {}: {e}", path.display())),
-        };
-        checks.push(check_source(doc, source.as_deref()));
-    }
+#[must_use]
+pub fn check_tree(tree: &crate::git::Tree) -> Vec<FleetDocumentCheck> {
+    let mut checks: Vec<FleetDocumentCheck> = inventory::iter::<FleetDocument>
+        .into_iter()
+        .map(|doc| {
+            let path = Path::new("config").join(FLEET_DIR).join(doc.file);
+            let source = tree
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .map(|f| f.text.as_str());
+            check_source(doc, source)
+        })
+        .collect();
     checks.sort_by(|a, b| a.file.cmp(&b.file));
-    Ok(checks)
+    checks
 }
 
 #[cfg(test)]

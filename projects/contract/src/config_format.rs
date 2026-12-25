@@ -5,6 +5,56 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::json::ConfigJson;
 
+pub const AUTHORITY_KEY: &str = "x-orca-authority";
+
+pub const SECRET_REF_KEY: &str = "x-orca-secret-ref";
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "The authority a change to a declared object needs. A noun declares it in its registered schema under `x-orca-authority`; a noun that declares none, or an unknown value, needs `elevated`."
+)]
+pub enum RequiredAuthority {
+    #[schemars(description = "An `admin`.")]
+    Admin,
+    #[schemars(description = "A `super-admin`.")]
+    Elevated,
+    #[schemars(
+        description = "A `super-admin`; the change creates or changes something that costs money."
+    )]
+    Billable,
+}
+
+impl RequiredAuthority {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Elevated => "elevated",
+            Self::Billable => "billable",
+        }
+    }
+
+    #[must_use]
+    pub fn declared(value: Option<&str>) -> Self {
+        match value {
+            Some("admin") => Self::Admin,
+            Some("billable") => Self::Billable,
+            Some(_) | None => Self::Elevated,
+        }
+    }
+
+    #[must_use]
+    pub const fn required_role(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Elevated | Self::Billable => "super-admin",
+        }
+    }
+}
+
 #[derive::snake_aliases]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,

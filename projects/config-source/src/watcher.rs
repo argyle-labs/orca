@@ -1,14 +1,23 @@
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use rusqlite::Connection;
 use serde::Deserialize;
+use utils::secret::{Secret, SecretRef};
 
-use crate::repo::{self, DEFAULT_POLL_SECS};
+use crate::repo::{self, ConfigRepo, DEFAULT_POLL_SECS};
 use crate::store::{self, PipelineStep};
 
 static NUDGE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+static KEY: LazyLock<Mutex<Option<WebhookKey>>> = LazyLock::new(|| Mutex::new(None));
+static THROTTLE: LazyLock<Mutex<Throttle>> = LazyLock::new(|| Mutex::new(Throttle::default()));
+
+const KEY_TTL: Duration = Duration::from_mins(1);
+pub const DELIVERIES_PER_WINDOW: u32 = 30;
+pub const THROTTLE_WINDOW: Duration = Duration::from_mins(1);
 
 pub fn nudge() {
     NUDGE.notify_one();
@@ -30,10 +39,15 @@ async fn tick() {
         .ok()
         .flatten()
         .is_some();
+    let Ok(config) = db::startup::shared_config() else {
+        return;
+    };
     if !configured {
         return;
     }
-    match tokio::task::spawn_blocking(|| crate::sync::sync(crate::sync::WATCHER)).await {
+    let run =
+        tokio::task::spawn_blocking(move || crate::sync::sync(crate::sync::WATCHER, &config.env));
+    match run.await {
         Ok(Ok(report)) => {
             if let Some(run) = report.run {
                 tracing::info!(commit = %report.head, outcome = ?run.outcome, "[config.source] synced");
@@ -57,18 +71,49 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
     })
 }
 
+#[derive(Debug, Default)]
+pub struct Throttle {
+    windows: HashMap<IpAddr, (Instant, u32)>,
+}
+
+impl Throttle {
+    pub fn allow(&mut self, peer: IpAddr, now: Instant) -> bool {
+        self.windows
+            .retain(|_, (start, _)| now.saturating_duration_since(*start) < THROTTLE_WINDOW);
+        let (_, count) = self.windows.entry(peer).or_insert((now, 0));
+        *count = count.saturating_add(1);
+        *count <= DELIVERIES_PER_WINDOW
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebhookVerdict {
-    Accepted,
+    Accepted(AcceptedPush),
     Ignored(String),
     Refused(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedPush {
+    pub delivery: String,
+    pub reference: String,
+    pub commit: String,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct WebhookDelivery<'a> {
     pub signature: Option<&'a str>,
     pub event: Option<&'a str>,
+    pub delivery: Option<&'a str>,
     pub body: &'a [u8],
+}
+
+#[derive(Deserialize)]
+struct PushRepository {
+    #[serde(default)]
+    clone_url: String,
+    #[serde(default)]
+    ssh_url: String,
 }
 
 #[derive(Deserialize)]
@@ -77,20 +122,109 @@ struct PushEvent {
     reference: String,
     #[serde(default)]
     after: String,
+    repository: Option<PushRepository>,
 }
 
-fn webhook_key(conn: &Connection, name: &str) -> Result<Option<String>> {
+#[derive(Debug)]
+struct WebhookKey {
+    secret: SecretRef,
+    key: Secret<String>,
+    at: Instant,
+}
+
+fn normalized(url: &str) -> String {
+    url.trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_ascii_lowercase()
+}
+
+fn same_repository(repo: &ConfigRepo, sent: Option<&PushRepository>) -> bool {
+    let want = normalized(&repo.url);
+    sent.is_some_and(|r| {
+        [&r.clone_url, &r.ssh_url]
+            .iter()
+            .any(|u| !u.is_empty() && normalized(u) == want)
+    })
+}
+
+#[must_use]
+pub fn verify(repo: &ConfigRepo, key: &[u8], d: WebhookDelivery<'_>) -> WebhookVerdict {
+    let signature = d
+        .signature
+        .map(|s| s.trim().trim_start_matches("sha256="))
+        .unwrap_or_default();
+    if !utils::hash::hmac_sha256_hex_matches(key, d.body, signature) {
+        return WebhookVerdict::Refused("the delivery signature does not match".to_owned());
+    }
+    let Some(delivery) = d.delivery.filter(|id| !id.is_empty() && id.len() <= 128) else {
+        return WebhookVerdict::Refused("the delivery carries no delivery id".to_owned());
+    };
+    if d.event.is_some_and(|e| e != "push") {
+        return WebhookVerdict::Ignored("not a push event".to_owned());
+    }
+    let Ok(push) = serde_json::from_slice::<PushEvent>(d.body) else {
+        return WebhookVerdict::Refused("the push payload is not readable".to_owned());
+    };
+    if !same_repository(repo, push.repository.as_ref()) {
+        return WebhookVerdict::Refused(
+            "the push is for a repository other than the configured config repo".to_owned(),
+        );
+    }
+    if push.reference != format!("refs/heads/{}", repo.branch) {
+        return WebhookVerdict::Ignored(
+            "push to a branch other than the configured one".to_owned(),
+        );
+    }
+    WebhookVerdict::Accepted(AcceptedPush {
+        delivery: delivery.to_owned(),
+        reference: push.reference,
+        commit: push.after,
+    })
+}
+
+pub fn record_delivery(conn: &Connection, push: &AcceptedPush) -> Result<bool> {
+    if !store::first_delivery(conn, &push.delivery)? {
+        return Ok(false);
+    }
+    store::record(
+        conn,
+        &push.commit,
+        PipelineStep::Webhook,
+        "webhook",
+        &format!("delivery {} for {}", push.delivery, push.reference),
+    )?;
+    Ok(true)
+}
+
+fn cached_key(secret: &SecretRef) -> Option<Secret<String>> {
+    KEY.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|c| &c.secret == secret && c.at.elapsed() < KEY_TTL)
+        .map(|c| c.key.clone())
+}
+
+fn webhook_key(conn: &Connection, secret: &SecretRef) -> Result<Option<Secret<String>>> {
+    if let Some(key) = cached_key(secret) {
+        return Ok(Some(key));
+    }
     let reply = secrets::exec_secret_op(
         conn,
         &secrets::Principal::Core,
         &plugin_abi::SecretOp::Get {
-            name: name.to_owned(),
+            name: secret.as_str().to_owned(),
         },
     )?;
-    Ok(reply.value.filter(|v| !v.is_empty()))
+    let key = reply.value.filter(|v| !v.is_empty()).map(Secret::new);
+    *KEY.lock().unwrap_or_else(PoisonError::into_inner) = key.as_ref().map(|k| WebhookKey {
+        secret: secret.clone(),
+        key: k.clone(),
+        at: Instant::now(),
+    });
+    Ok(key)
 }
 
-pub fn receive(conn: &Connection, delivery: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
+pub fn check(conn: &Connection, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
     let Some(repo) = repo::load(conn)? else {
         return Ok(WebhookVerdict::Refused(
             "no config repo is configured".to_owned(),
@@ -101,38 +235,32 @@ pub fn receive(conn: &Connection, delivery: WebhookDelivery<'_>) -> Result<Webho
             "the config repo has no webhook secret".to_owned(),
         ));
     };
-    let Some(key) = webhook_key(conn, secret.as_str())? else {
-        return Ok(WebhookVerdict::Refused(format!(
-            "webhook secret `{secret}` has no value"
-        )));
-    };
-    let signature = delivery
-        .signature
-        .map(|s| s.trim().trim_start_matches("sha256="))
-        .unwrap_or_default();
-    if !utils::hash::hmac_sha256_hex_matches(key.as_bytes(), delivery.body, signature) {
+    let Some(key) = webhook_key(conn, secret)? else {
         return Ok(WebhookVerdict::Refused(
-            "the delivery signature does not match".to_owned(),
+            "the webhook secret has no value".to_owned(),
+        ));
+    };
+    Ok(verify(&repo, key.expose_secret().as_bytes(), d))
+}
+
+pub fn receive(peer: Option<IpAddr>, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
+    if let Some(ip) = peer
+        && !THROTTLE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .allow(ip, Instant::now())
+    {
+        return Ok(WebhookVerdict::Refused(
+            "too many deliveries from this address".to_owned(),
         ));
     }
-    if delivery.event.is_some_and(|e| e != "push") {
-        return Ok(WebhookVerdict::Ignored("not a push event".to_owned()));
+    let verdict = db::pool::Db::process().read(|conn| check(conn, d))?;
+    if let WebhookVerdict::Accepted(push) = &verdict {
+        let first = db::pool::Db::process().write(|conn| record_delivery(conn, push))?;
+        if !first {
+            return Ok(WebhookVerdict::Ignored("a repeated delivery".to_owned()));
+        }
+        nudge();
     }
-    let push: PushEvent = serde_json::from_slice(delivery.body)
-        .map_err(|e| anyhow::anyhow!("the push payload is not readable: {e}"))?;
-    if push.reference != format!("refs/heads/{}", repo.branch) {
-        return Ok(WebhookVerdict::Ignored(format!(
-            "push to {}, not the configured branch",
-            push.reference
-        )));
-    }
-    store::record(
-        conn,
-        &push.after,
-        PipelineStep::Webhook,
-        "webhook",
-        &push.reference,
-    )?;
-    nudge();
-    Ok(WebhookVerdict::Accepted)
+    Ok(verdict)
 }
