@@ -40,16 +40,22 @@ fn valid_principal(principal: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || c == ',')
 }
 
-pub fn bind(conn: &Connection, principal: &str, user_id: &str, by: &str) -> Result<SignerBinding> {
+fn ensure_principal(principal: &str) -> Result<()> {
     anyhow::ensure!(
         valid_principal(principal),
         "a principal is 1 to 256 characters with no whitespace, control character or comma"
     );
+    Ok(())
+}
+
+pub fn bind(conn: &Connection, principal: &str, user_id: &str, by: &str) -> Result<SignerBinding> {
+    ensure_principal(principal)?;
     anyhow::ensure!(utils::id::is_uuidv7(user_id), "userId must be a UUIDv7");
     anyhow::ensure!(
         identities::users::find_by_id(conn, user_id)?.is_some(),
         "no orca user has id {user_id}"
     );
+    let previous = get(conn, principal)?.map(|b| b.user_id);
     let id = utils::id::new();
     conn.execute(
         "INSERT INTO config_source_signers (id, principal, user_id, bound_at_ms, bound_by)
@@ -66,14 +72,36 @@ pub fn bind(conn: &Connection, principal: &str, user_id: &str, by: &str) -> Resu
             by
         ],
     )?;
+    crate::store::record(
+        conn,
+        "",
+        crate::store::PipelineStep::Signer,
+        by,
+        &format!(
+            "bound {principal}: {} -> {user_id}",
+            previous.as_deref().unwrap_or("(none)")
+        ),
+    )?;
     get(conn, principal)?.ok_or_else(|| anyhow::anyhow!("binding for {principal} vanished"))
 }
 
-pub fn unbind(conn: &Connection, principal: &str) -> Result<bool> {
-    Ok(conn.execute(
+pub fn unbind(conn: &Connection, principal: &str, by: &str) -> Result<bool> {
+    ensure_principal(principal)?;
+    let previous = get(conn, principal)?.map(|b| b.user_id);
+    let removed = conn.execute(
         "DELETE FROM config_source_signers WHERE principal = ?1",
         params![principal],
-    )? > 0)
+    )? > 0;
+    if let Some(previous) = previous {
+        crate::store::record(
+            conn,
+            "",
+            crate::store::PipelineStep::Signer,
+            by,
+            &format!("unbound {principal}: {previous} -> (none)"),
+        )?;
+    }
+    Ok(removed)
 }
 
 pub fn get(conn: &Connection, principal: &str) -> Result<Option<SignerBinding>> {

@@ -80,12 +80,7 @@ pub struct SystemPolicyView {
 pub struct PolicyApplyArgs {
     #[arg(long)]
     #[orca(
-        description = "Path to the meerkat checkout root (the dir containing `config/`). The policy is read once from `config/_fleet/rollout.toml`."
-    )]
-    pub repo: String,
-    #[arg(long)]
-    #[orca(
-        description = "The sha256 revision that was reviewed (from a dry run). When given, the apply is refused unless the document on disk is exactly that revision."
+        description = "The sha256 revision that was reviewed (from a dry run). When given, the apply is refused unless the committed document is exactly that revision."
     )]
     pub revision: Option<String>,
 }
@@ -197,7 +192,7 @@ fn rollout_policy_detail(
         return Ok(PolicyDetailOutput {
             policy: None,
             note: Some(
-                "no rollout policy applied; write config/_fleet/rollout.toml in meerkat and run `orca rollout policy apply --repo <checkout>` on the controller"
+                "no rollout policy applied; commit config/_fleet/rollout.toml to the config repo and run `orca rollout policy apply` on the controller"
                     .to_owned(),
             ),
         });
@@ -208,6 +203,24 @@ fn rollout_policy_detail(
     })
 }
 
+fn committed_policy(ctx: &contract::ToolCtx) -> Result<(String, String)> {
+    let repo = db::pool::Db::process().read(config_source::sync::configured)?;
+    let git =
+        config_source::git::Git::new(&repo, config_source::sync::child_env(&ctx.config.env), None);
+    let head = git.head()?;
+    let tree = git.tree(&head, config_source::pipeline::CONFIG_DIR)?;
+    let path = config_source::fleet_docs::fleet_document_path(Path::new(""), POLICY_FILE);
+    if let Some(problem) = tree.problems.iter().find(|p| Path::new(&p.path) == path) {
+        anyhow::bail!("{}: {}", problem.path, problem.message);
+    }
+    let file = tree
+        .files
+        .into_iter()
+        .find(|f| f.path == path)
+        .with_context(|| format!("the config repo has no {} at {head}", path.display()))?;
+    Ok((file.text, format!("{}@{head}", path.display())))
+}
+
 #[orca_tool(
     id = "01a2a548-1b3a-7f10-9b1f-b9597d0da168",
     domain = "rollout.policy",
@@ -215,17 +228,14 @@ fn rollout_policy_detail(
     role = "admin",
     execute_gated = false,
     dry_run_aware = true,
-    description = "Validate and apply the fleet update policy from a meerkat checkout (`config/_fleet/rollout.toml`), on the controller it names. Every problem in the document is reported at once and nothing is applied unless it is all valid. Returns the revision and what changes; pass that revision back as `--revision` to apply exactly what was reviewed. The applying operator's authority is what automatic rolls act with, so re-applying an unchanged document renews it. Other systems holding a policy for a different controller drop it. `dryRun` validates and diffs without applying."
+    description = "Validate and apply the fleet update policy committed at the config repo's head (`config/_fleet/rollout.toml`, read from the commit, never a working tree), on the controller it names. Every problem in the document is reported at once and nothing is applied unless it is all valid. Returns the revision and what changes; pass that revision back as `--revision` to apply exactly what was reviewed. The applying operator's authority is what automatic rolls act with, so re-applying an unchanged document renews it. Other systems holding a policy for a different controller drop it. `dryRun` validates and diffs without applying."
 )]
 async fn rollout_policy_apply(
     args: PolicyApplyArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<PolicyApplyOutput> {
-    let PolicyApplyArgs { repo, revision } = args;
-    let path = config_source::fleet_docs::fleet_document_path(Path::new(&repo), POLICY_FILE);
-    let source = std::fs::read_to_string(&path)
-        .with_context(|| format!("read rollout policy {}", path.display()))?;
-    let origin = path.display().to_string();
+    let PolicyApplyArgs { revision } = args;
+    let (source, origin) = committed_policy(ctx)?;
     let policy = RolloutPolicy::parse(&source)?;
     if let Some(reviewed) = revision.as_deref()
         && reviewed != policy.revision()

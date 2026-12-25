@@ -12,11 +12,13 @@ use crate::repo::{ConfigRepo, Scheme};
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
 pub const MAX_TREE_BYTES: u64 = 16 << 20;
 pub const MAX_RANGE_COMMITS: usize = 500;
-const FIELD: char = '\u{1f}';
+pub const MAX_RANGE_BYTES: u64 = 64 << 20;
 const USER_VAR: &str = "CONFIG_REPO_USER";
 const TOKEN_VAR: &str = "CONFIG_REPO_TOKEN";
-const CREDENTIAL_HELPER: &str =
-    "!f() { echo \"username=$CONFIG_REPO_USER\"; echo \"password=$CONFIG_REPO_TOKEN\"; }; f";
+const CREDENTIAL_HELPER: &str = "!f() { test \"$1\" = get || exit 0; echo \"username=$CONFIG_REPO_USER\"; echo \"password=$CONFIG_REPO_TOKEN\"; }; f";
+const SSH_BASE: &str = "ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes";
+const NO_SIGNATURE_PROGRAM: &str = "/usr/bin/false";
+const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signature {
@@ -49,6 +51,13 @@ pub struct TreeFile {
 pub struct Tree {
     pub files: Vec<TreeFile>,
     pub problems: Vec<FormatProblem>,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Range {
+    Attributable(Vec<String>),
+    Unattributable(String),
 }
 
 #[must_use]
@@ -60,7 +69,7 @@ pub fn hermetic_command(env: &[(OsString, OsString)]) -> Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+        .env("GIT_SSH_COMMAND", SSH_BASE);
     cmd
 }
 
@@ -74,6 +83,10 @@ pub struct Git<'a> {
 struct TreeEntry {
     path: PathBuf,
     oid: String,
+}
+
+fn has_control(s: &str) -> bool {
+    s.chars().any(char::is_control)
 }
 
 impl<'a> Git<'a> {
@@ -92,19 +105,28 @@ impl<'a> Git<'a> {
 
     fn settings(&self) -> Vec<(String, String)> {
         let scheme = self.repo.scheme().as_str();
-        let mut settings = vec![
-            ("core.hooksPath".to_owned(), "/dev/null".to_owned()),
-            ("core.fsmonitor".to_owned(), "false".to_owned()),
-            ("core.symlinks".to_owned(), "false".to_owned()),
-            ("protocol.allow".to_owned(), "never".to_owned()),
-            (format!("protocol.{scheme}.allow"), "always".to_owned()),
-            ("gpg.format".to_owned(), "ssh".to_owned()),
-            (
-                "gpg.ssh.allowedSignersFile".to_owned(),
-                self.repo.allowed_signers.display().to_string(),
-            ),
-            ("credential.helper".to_owned(), String::new()),
-        ];
+        let mut settings: Vec<(String, String)> = [
+            ("core.hooksPath", "/dev/null"),
+            ("core.fsmonitor", "false"),
+            ("core.symlinks", "false"),
+            ("protocol.allow", "never"),
+            ("http.followRedirects", "false"),
+            ("transfer.fsckObjects", "true"),
+            ("fetch.fsckObjects", "true"),
+            ("gpg.format", "ssh"),
+            ("gpg.ssh.program", SSH_KEYGEN),
+            ("gpg.openpgp.program", NO_SIGNATURE_PROGRAM),
+            ("gpg.x509.program", NO_SIGNATURE_PROGRAM),
+            ("credential.helper", ""),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        settings.push((format!("protocol.{scheme}.allow"), "always".to_owned()));
+        settings.push((
+            "gpg.ssh.allowedSignersFile".to_owned(),
+            self.repo.allowed_signers.display().to_string(),
+        ));
         if let Some(revoked) = &self.repo.revocation_file {
             settings.push((
                 "gpg.ssh.revocationFile".to_owned(),
@@ -112,13 +134,28 @@ impl<'a> Git<'a> {
             ));
         }
         if self.credential.is_some() {
-            settings.push(("credential.helper".to_owned(), CREDENTIAL_HELPER.to_owned()));
+            settings.push((
+                format!("credential.{}.useHttpPath", self.repo.url),
+                "true".to_owned(),
+            ));
+            settings.push((
+                format!("credential.{}.helper", self.repo.url),
+                CREDENTIAL_HELPER.to_owned(),
+            ));
         }
         settings
     }
 
+    fn ssh_command(&self) -> String {
+        self.repo.known_hosts.as_ref().map_or_else(
+            || format!("{SSH_BASE} -o UserKnownHostsFile=/dev/null"),
+            |hosts| format!("{SSH_BASE} -o UserKnownHostsFile={}", hosts.display()),
+        )
+    }
+
     fn command(&self) -> Command {
         let mut cmd = hermetic_command(&self.env);
+        cmd.env("GIT_SSH_COMMAND", self.ssh_command());
         let settings = self.settings();
         cmd.env("GIT_CONFIG_COUNT", settings.len().to_string());
         for (i, (key, value)) in settings.into_iter().enumerate() {
@@ -132,16 +169,20 @@ impl<'a> Git<'a> {
         cmd
     }
 
-    fn run_in(&self, dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
+    fn output(&self, dir: Option<&Path>, args: &[&str]) -> Result<std::process::Output> {
         let mut cmd = self.command();
         if let Some(dir) = dir {
             cmd.arg("-C").arg(dir);
         }
         let verb = args.first().copied().unwrap_or_default();
-        let out = cmd
-            .args(args)
+        cmd.args(args)
             .output()
-            .with_context(|| format!("run git {verb}"))?;
+            .with_context(|| format!("run git {verb}"))
+    }
+
+    fn run_in(&self, dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
+        let out = self.output(dir, args)?;
+        let verb = args.first().copied().unwrap_or_default();
         anyhow::ensure!(
             out.status.success(),
             "git {verb} failed: {}",
@@ -155,7 +196,8 @@ impl<'a> Git<'a> {
         Ok(String::from_utf8_lossy(&out).trim().to_owned())
     }
 
-    pub fn credential_fill(&self, request: &str) -> Result<String> {
+    #[cfg(test)]
+    fn credential_fill(&self, request: &str) -> Result<String> {
         let mut child = self
             .command()
             .arg("-C")
@@ -164,20 +206,26 @@ impl<'a> Git<'a> {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
-            .context("run git credential")?;
+            .spawn()?;
         child
             .stdin
             .take()
             .context("git credential has no stdin")?
             .write_all(request.as_bytes())?;
         let out = child.wait_with_output()?;
-        anyhow::ensure!(out.status.success(), "git credential failed");
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    fn branch_ref(&self) -> String {
+        format!("refs/heads/{}", self.repo.branch)
+    }
+
     pub fn head(&self) -> Result<String> {
-        self.run(&["rev-parse", "--verify", "HEAD^{commit}"])
+        self.run(&[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", self.branch_ref()),
+        ])
     }
 
     pub fn pull(&self) -> Result<String> {
@@ -187,10 +235,11 @@ impl<'a> Git<'a> {
                 None,
                 &[
                     "clone",
+                    "--bare",
                     "--quiet",
+                    "--single-branch",
                     "--branch",
                     &self.repo.branch,
-                    "--single-branch",
                     "--",
                     &self.repo.url,
                     &checkout,
@@ -203,56 +252,171 @@ impl<'a> Git<'a> {
             origin == self.repo.url,
             "the checkout's origin is not the configured config repo; move it aside and orca clones the configured one"
         );
-        let refspec = format!("refs/heads/{}", self.repo.branch);
-        self.run(&["fetch", "--quiet", "--", &self.repo.url, &refspec])?;
-        self.run(&["merge", "--ff-only", "--quiet", "FETCH_HEAD"])
-            .context(
-                "the checkout has diverged from the configured branch; orca only fast-forwards",
-            )?;
-        self.head()
+        let branch = self.branch_ref();
+        let before = self.head().ok();
+        self.run(&[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--",
+            &self.repo.url,
+            &branch,
+        ])?;
+        let fetched = self.run(&["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?;
+        if let Some(before) = before.as_deref() {
+            anyhow::ensure!(
+                self.is_ancestor(before, &fetched)?,
+                "the configured branch no longer contains the checkout's commit; orca only fast-forwards"
+            );
+        }
+        let expected = before.unwrap_or_else(|| "0".repeat(40));
+        self.run(&["update-ref", &branch, &fetched, &expected])?;
+        Ok(fetched)
     }
 
-    #[must_use]
-    pub fn is_ancestor(&self, ancestor: &str, of: &str) -> bool {
-        self.run(&["merge-base", "--is-ancestor", ancestor, of])
-            .is_ok()
+    pub fn is_ancestor(&self, ancestor: &str, of: &str) -> Result<bool> {
+        let out = self.output(
+            Some(&self.repo.checkout),
+            &["merge-base", "--is-ancestor", ancestor, of],
+        )?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => anyhow::bail!(
+                "git merge-base failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        }
     }
 
-    pub fn first_parent_chain(&self, base: Option<&str>, head: &str) -> Result<Vec<String>> {
-        let Some(base) = base.filter(|b| self.is_ancestor(b, head)) else {
-            return Ok(vec![head.to_owned()]);
+    fn first_parent(&self, commit: &str) -> Result<Option<String>> {
+        let out = self.output(
+            Some(&self.repo.checkout),
+            &["rev-parse", "--verify", "--quiet", &format!("{commit}^1")],
+        )?;
+        Ok(out
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+    }
+
+    pub fn range(&self, base: Option<&str>, head: &str) -> Result<Range> {
+        let Some(base) = base else {
+            return Ok(Range::Attributable(vec![head.to_owned()]));
         };
+        if base == head {
+            return Ok(Range::Attributable(vec![head.to_owned()]));
+        }
+        let present = self
+            .output(
+                Some(&self.repo.checkout),
+                &["cat-file", "-e", &format!("{base}^{{commit}}")],
+            )?
+            .status
+            .success();
+        if !present {
+            return Ok(Range::Unattributable(format!(
+                "the last applied commit {base} is not an ancestor of {head}; it is not in the repository"
+            )));
+        }
+        if !self.is_ancestor(base, head)? {
+            return Ok(Range::Unattributable(format!(
+                "the last applied commit {base} is not an ancestor of {head}"
+            )));
+        }
         let limit = format!("--max-count={}", MAX_RANGE_COMMITS + 1);
         let exclude = format!("^{base}");
         let chain: Vec<String> = self
-            .run(&["rev-list", "--first-parent", &limit, head, &exclude, "--"])?
+            .run(&[
+                "rev-list",
+                "--first-parent",
+                "--ancestry-path",
+                &limit,
+                head,
+                &exclude,
+                "--",
+            ])?
             .lines()
             .map(str::to_owned)
             .collect();
-        anyhow::ensure!(
-            chain.len() <= MAX_RANGE_COMMITS,
-            "more than {MAX_RANGE_COMMITS} commits since the last applied commit; orca will not attribute that many"
-        );
-        Ok(chain)
+        if chain.len() > MAX_RANGE_COMMITS {
+            return Ok(Range::Unattributable(format!(
+                "more than {MAX_RANGE_COMMITS} commits since the last applied commit"
+            )));
+        }
+        for pair in chain.windows(2) {
+            if let [child, parent] = pair
+                && self.first_parent(child)?.as_deref() != Some(parent.as_str())
+            {
+                return Ok(Range::Unattributable(format!(
+                    "{child} does not descend from the last applied commit along its first parent"
+                )));
+            }
+        }
+        let reaches_base = match chain.last() {
+            Some(last) => self.first_parent(last)?.as_deref() == Some(base),
+            None => false,
+        };
+        if chain.first().map(String::as_str) != Some(head) || !reaches_base {
+            return Ok(Range::Unattributable(format!(
+                "the first-parent history of {head} does not pass through the last applied commit {base}"
+            )));
+        }
+        Ok(Range::Attributable(chain))
     }
 
     pub fn commit(&self, sha: &str) -> Result<CommitMeta> {
-        let format = ["%H", "%ae", "%G?", "%GS", "%s"].join(&FIELD.to_string());
-        let out = self.run(&["log", "-1", &format!("--format={format}"), sha, "--"])?;
-        let mut fields = out.split(FIELD).map(str::to_owned);
-        let mut next = || fields.next().unwrap_or_default();
-        let (sha, author_email, status, signer, subject) = (next(), next(), next(), next(), next());
-        let signature = match status.as_str() {
-            "G" if !signer.is_empty() => Signature::Verified { signer },
-            "N" => Signature::Unsigned,
-            _ => Signature::Unverified { status },
+        let sha = self.run(&["rev-parse", "--verify", &format!("{sha}^{{commit}}")])?;
+        let signature = self.run_in(
+            Some(&self.repo.checkout),
+            &["log", "-1", "--format=%G?%x00%GS", &sha, "--"],
+        )?;
+        let text = String::from_utf8_lossy(&signature);
+        let fields: Vec<&str> = text.trim_end_matches('\n').split('\0').collect();
+        let [status, signer] = fields.as_slice() else {
+            anyhow::bail!("git reported an unexpected signature line for {sha}");
+        };
+        let author_email = self.run(&["log", "-1", "--format=%ae", &sha, "--"])?;
+        let subject = self.run(&["log", "-1", "--format=%s", &sha, "--"])?;
+        let signature = if has_control(&author_email) || has_control(&subject) {
+            Signature::Unverified {
+                status: "the author or subject carries control characters".to_owned(),
+            }
+        } else {
+            match (*status, *signer) {
+                ("G", signer) if !signer.is_empty() && !has_control(signer) => {
+                    Signature::Verified {
+                        signer: signer.to_owned(),
+                    }
+                }
+                ("N", _) => Signature::Unsigned,
+                (status, _) => Signature::Unverified {
+                    status: status.to_owned(),
+                },
+            }
         };
         Ok(CommitMeta {
             sha,
-            author_email,
-            subject,
+            author_email: author_email.replace(char::is_control, "?"),
+            subject: subject.replace(char::is_control, "?"),
             signature,
         })
+    }
+
+    pub fn subtree(&self, commit: &str, prefix: &str) -> Result<Option<String>> {
+        let out = self.output(
+            Some(&self.repo.checkout),
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{commit}:{prefix}"),
+            ],
+        )?;
+        Ok(out
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
     }
 
     pub fn tree(&self, sha: &str, prefix: &str) -> Result<Tree> {
@@ -271,17 +435,22 @@ impl<'a> Git<'a> {
         )?;
         let mut tree = Tree::default();
         let mut entries = Vec::new();
-        let mut total = 0u64;
         for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
             if let Some((entry, size)) = entry(record, &mut tree.problems) {
-                total = total.saturating_add(size);
+                tree.bytes = tree.bytes.saturating_add(size);
                 entries.push(entry);
             }
         }
-        anyhow::ensure!(
-            total <= MAX_TREE_BYTES,
-            "the config tree at {sha} is {total} bytes, over the {MAX_TREE_BYTES} byte limit"
-        );
+        if tree.bytes > MAX_TREE_BYTES {
+            tree.problems.push(FormatProblem::file(
+                prefix,
+                format!(
+                    "the tree is {} bytes, over the {MAX_TREE_BYTES} byte limit",
+                    tree.bytes
+                ),
+            ));
+            return Ok(tree);
+        }
         let blobs = self.blobs(&entries)?;
         for (entry, bytes) in entries.into_iter().zip(blobs) {
             match String::from_utf8(bytes) {
@@ -404,5 +573,80 @@ impl Scheme {
             Self::Ssh => "ssh",
             Self::File => "file",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo(url: &str, checkout: &Path) -> ConfigRepo {
+        ConfigRepo {
+            url: url.to_owned(),
+            branch: "main".to_owned(),
+            checkout: checkout.to_path_buf(),
+            credential: None,
+            credential_username: "git".to_owned(),
+            webhook_secret: None,
+            poll_interval_secs: 300,
+            allowed_signers: PathBuf::from("/etc/orca/allowed_signers"),
+            revocation_file: None,
+            known_hosts: None,
+            require_signed: true,
+        }
+    }
+
+    #[test]
+    fn signatures_only_verify_through_pinned_ssh_keygen() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = repo("https://git.example.net/ops/fleet.git", dir.path());
+        let git = Git::new(&r, Vec::new(), None);
+        let settings = git.settings();
+        let get = |k: &str| {
+            settings
+                .iter()
+                .rev()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("gpg.openpgp.program"), Some(NO_SIGNATURE_PROGRAM));
+        assert_eq!(get("gpg.x509.program"), Some(NO_SIGNATURE_PROGRAM));
+        assert_eq!(get("gpg.ssh.program"), Some(SSH_KEYGEN));
+        assert_eq!(get("http.followRedirects"), Some("false"));
+        assert_eq!(get("transfer.fsckObjects"), Some("true"));
+        assert_eq!(get("fetch.fsckObjects"), Some("true"));
+        assert!(git.ssh_command().contains("StrictHostKeyChecking=yes"));
+        assert!(git.ssh_command().contains("-F /dev/null"));
+    }
+
+    #[test]
+    fn the_token_is_offered_only_to_the_configured_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = hermetic_command(&[])
+            .arg("init")
+            .arg("--quiet")
+            .arg(dir.path())
+            .status();
+        if !init.is_ok_and(|s| s.success()) {
+            return;
+        }
+        let r = repo("https://git.example.net/ops/fleet.git", dir.path());
+        let git = Git::new(
+            &r,
+            Vec::new(),
+            Some(RepoCredential {
+                username: "git".to_owned(),
+                token: Secret::new("doc-token-1".to_owned()),
+            }),
+        );
+        assert!(!format!("{git:?}").contains("doc-token-1"));
+        let ours = git
+            .credential_fill("protocol=https\nhost=git.example.net\npath=ops/fleet.git\n")
+            .unwrap();
+        assert!(ours.contains("password=doc-token-1"), "{ours}");
+        let theirs = git
+            .credential_fill("protocol=https\nhost=attacker.example.net\npath=x.git\n")
+            .unwrap();
+        assert!(!theirs.contains("doc-token-1"), "{theirs}");
     }
 }

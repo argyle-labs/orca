@@ -1,4 +1,5 @@
 use anyhow::Context;
+use contract::plan::{ExecutionPlan, PlannedChange};
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -6,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::authority::Approver;
 use crate::fleet_docs::{self, FleetDocumentCheck};
 use crate::git::Git;
-use crate::pipeline::{HeldPlan, RunReport};
+use crate::pipeline::{HeldPlan, RunOutcome, RunReport};
 use crate::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
 use crate::signers::{self, SignerBinding};
 use crate::store::{self, ObjectSource, SourceEvent};
@@ -97,6 +98,16 @@ pub struct ObjectListOutput {
         description = "Every live object the config repo declares, with the file and commit that applied it."
     )]
     pub objects: Vec<ObjectSource>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(untagged)]
+#[schemars(
+    description = "The run's report, or under `dryRun` the plan `plan.apply` runs by `planId`."
+)]
+pub enum ApplyOutput {
+    Report(RunReport),
+    Plan(ExecutionPlan),
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -259,7 +270,8 @@ fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
     dry_run_aware = true,
     description = "Validate, plan and apply the checkout's head on this system. Every problem is reported at once and nothing applies while any remain. A change whose introducing commit lacks the authority it needs is held. An approver with that authority lifts the hold by calling this with `commit` set to the held commit; the approval covers exactly the commits that introduced the held changes. `dryRun` plans without applying."
 )]
-fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Result<RunReport> {
+fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Result<ApplyOutput> {
+    let inputs = serde_json::to_value(&args)?;
     let repo = db::pool::Db::process().read(sync::configured)?;
     let git = Git::new(&repo, sync::child_env(&ctx.config.env), None);
     let approver = ctx.caller().map(|c| Approver {
@@ -277,7 +289,7 @@ fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
                 "the checkout is at {head}, not the reviewed {reviewed}; review it again"
             );
         }
-        db::pool::Db::process().write(|conn| {
+        let report = db::pool::Db::process().write(|conn| {
             sync::run_head(
                 conn,
                 &git,
@@ -290,8 +302,49 @@ fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
                     dry_run: ctx.dry_run(),
                 },
             )
+        })?;
+        Ok(if ctx.dry_run() {
+            ApplyOutput::Plan(execution_plan(inputs, &report))
+        } else {
+            ApplyOutput::Report(report)
         })
     })
+}
+
+fn execution_plan(inputs: utils::json::ConfigJson, report: &RunReport) -> ExecutionPlan {
+    let changes = report
+        .plan
+        .changes
+        .iter()
+        .map(|c| {
+            let action = serde_json::to_value(c.action)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let authorized = if c.authorized {
+                "authorized"
+            } else {
+                "not authorized"
+            };
+            PlannedChange::new(c.key.to_string(), action).with_detail(format!(
+                "{} {authorized}; introduced by {}",
+                c.needs_label(),
+                c.introduced_by
+            ))
+        })
+        .collect();
+    let mut plan = ExecutionPlan::generic("config.source.apply", inputs.into())
+        .detailed(crate::pipeline::summary(&report.plan), changes);
+    for problem in &report.plan.problems {
+        plan = plan.refuse(problem.path.clone(), problem.message.clone());
+    }
+    if report.outcome == RunOutcome::Held {
+        plan = plan.refuse(
+            report.plan.commit.clone(),
+            "a change needs more authority than its commit carries; a super-admin approves it with `commit` set to this commit",
+        );
+    }
+    plan
 }
 
 #[orca_tool(
@@ -346,10 +399,11 @@ fn config_source_signer_upsert(
 )]
 fn config_source_signer_delete(
     args: SignerDeleteArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SignerDeleteOutput> {
     let SignerDeleteArgs { principal } = args;
-    let removed = db::pool::Db::process().write(|conn| signers::unbind(conn, &principal))?;
+    let removed =
+        db::pool::Db::process().write(|conn| signers::unbind(conn, &principal, &actor(ctx)))?;
     Ok(SignerDeleteOutput { removed })
 }
 
@@ -409,12 +463,12 @@ fn config_source_repo_detail(
 )]
 fn config_source_repo_upsert(
     args: ConfigRepoUpsertArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<RepoUpsertOutput> {
     let repo = ConfigRepo::try_from(args)
         .map_err(|problems| anyhow::anyhow!("invalid config repo: {}", problems.join("; ")))?;
     db::pool::Db::process()
-        .write(|conn| repo::save(conn, &repo))
+        .write(|conn| repo::replace(conn, &repo, &actor(ctx)))
         .context("save the config repo setting")?;
     crate::watcher::nudge();
     Ok(RepoUpsertOutput { repo })
@@ -423,4 +477,53 @@ fn config_source_repo_upsert(
 fn actor(ctx: &contract::ToolCtx) -> String {
     ctx.caller()
         .map_or_else(|| sync::WATCHER.to_owned(), |c| c.username)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::{ChangeAction, ObjectChange, SourcePlan};
+    use contract::config_format::{ObjectKey, RequiredAuthority};
+
+    fn report(outcome: RunOutcome) -> RunReport {
+        let mut plan = SourcePlan::default();
+        "c-1".clone_into(&mut plan.commit);
+        plan.changes.push(ObjectChange {
+            key: ObjectKey {
+                host_owner: "h".to_owned(),
+                noun: "service".to_owned(),
+                name: "media-1".to_owned(),
+            },
+            action: ChangeAction::Delete,
+            authority: RequiredAuthority::Elevated,
+            path: "config/h/services.toml".to_owned(),
+            introduced_by: "c-1".to_owned(),
+            attributed: true,
+            authorized: outcome != RunOutcome::Held,
+            live_before: None,
+        });
+        RunReport {
+            outcome,
+            plan,
+            identities: Vec::new(),
+            approver: None,
+        }
+    }
+
+    #[test]
+    fn a_dry_run_is_a_detailed_plan_that_plan_apply_can_run() {
+        let inputs = serde_json::json!({ "commit": "c-1" });
+        let planned = execution_plan(inputs.clone(), &report(RunOutcome::Planned));
+        assert!(planned.detailed);
+        assert!(planned.refusals.is_empty());
+        assert_eq!(planned.changes.len(), 1);
+        assert_eq!(planned.changes[0].action, "delete");
+        assert!(planned.summary.contains("c-1"));
+        let held = execution_plan(inputs, &report(RunOutcome::Held));
+        assert_eq!(
+            held.refusals.len(),
+            1,
+            "a held plan is refused by plan.apply"
+        );
+    }
 }

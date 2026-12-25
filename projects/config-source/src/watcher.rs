@@ -17,6 +17,8 @@ static THROTTLE: LazyLock<Mutex<Throttle>> = LazyLock::new(|| Mutex::new(Throttl
 
 const KEY_TTL: Duration = Duration::from_mins(1);
 pub const DELIVERIES_PER_WINDOW: u32 = 30;
+pub const GLOBAL_DELIVERIES_PER_WINDOW: u32 = 300;
+pub const TRACKED_ADDRESSES: usize = 4096;
 pub const THROTTLE_WINDOW: Duration = Duration::from_mins(1);
 
 pub fn nudge() {
@@ -74,15 +76,48 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
 #[derive(Debug, Default)]
 pub struct Throttle {
     windows: HashMap<IpAddr, (Instant, u32)>,
+    global: Option<(Instant, u32)>,
+}
+
+#[must_use]
+pub fn bucket(peer: IpAddr) -> IpAddr {
+    match peer {
+        IpAddr::V4(_) => peer,
+        IpAddr::V6(v6) => {
+            let segments = v6.segments();
+            let mut prefix = [0u16; 8];
+            for (slot, seg) in prefix.iter_mut().zip(segments.iter().take(4)) {
+                *slot = *seg;
+            }
+            IpAddr::V6(std::net::Ipv6Addr::from(prefix))
+        }
+    }
+}
+
+fn counted(window: &mut (Instant, u32), now: Instant, limit: u32) -> bool {
+    if now.saturating_duration_since(window.0) >= THROTTLE_WINDOW {
+        *window = (now, 0);
+    }
+    window.1 = window.1.saturating_add(1);
+    window.1 <= limit
 }
 
 impl Throttle {
     pub fn allow(&mut self, peer: IpAddr, now: Instant) -> bool {
-        self.windows
-            .retain(|_, (start, _)| now.saturating_duration_since(*start) < THROTTLE_WINDOW);
-        let (_, count) = self.windows.entry(peer).or_insert((now, 0));
-        *count = count.saturating_add(1);
-        *count <= DELIVERIES_PER_WINDOW
+        let global = self.global.get_or_insert((now, 0));
+        if !counted(global, now, GLOBAL_DELIVERIES_PER_WINDOW) {
+            return false;
+        }
+        let key = bucket(peer);
+        if !self.windows.contains_key(&key) && self.windows.len() >= TRACKED_ADDRESSES {
+            self.windows
+                .retain(|_, (start, _)| now.saturating_duration_since(*start) < THROTTLE_WINDOW);
+            if self.windows.len() >= TRACKED_ADDRESSES {
+                return false;
+            }
+        }
+        let window = self.windows.entry(key).or_insert((now, 0));
+        counted(window, now, DELIVERIES_PER_WINDOW)
     }
 }
 
