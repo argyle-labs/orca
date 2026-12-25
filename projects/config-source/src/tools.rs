@@ -189,7 +189,7 @@ fn config_source_diff(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
     domain = "config.source",
     verb = "pull",
     role = "admin",
-    description = "[MUTATES STATE] Fast-forward the checkout to the configured branch, cloning it when absent. Applies nothing; the watcher or `config.source.apply` does."
+    description = "Fast-forward the checkout to the configured branch, cloning it when absent. Applies nothing; the watcher or `config.source.apply` does."
 )]
 fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Result<PullOutput> {
     let repo = db::pool::Db::process().read(sync::configured)?;
@@ -208,7 +208,7 @@ fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
     local_only = true,
     execute_gated = false,
     dry_run_aware = true,
-    description = "[MUTATES STATE] Validate, plan and apply the checkout's head on this system. Every problem is reported at once and nothing applies while any remain. A change that needs more authority than both the commit and the caller carry is held for an approver; an approver with that authority applies it by calling this again. Pass `commit` to apply exactly the commit that was reviewed. `dryRun` plans without applying."
+    description = "Validate, plan and apply the checkout's head on this system. Every problem is reported at once and nothing applies while any remain. A change that needs more authority than both the commit and the caller carry is held for an approver; an approver with that authority applies it by calling this again. Pass `commit` to apply exactly the commit that was reviewed. `dryRun` plans without applying."
 )]
 fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Result<RunReport> {
     let repo = db::pool::Db::process().read(sync::configured)?;
@@ -247,7 +247,7 @@ fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
     domain = "config.source",
     verb = "sync",
     role = "admin",
-    description = "[MUTATES STATE] Do what the watcher does now: pull, then validate, plan and apply or hold the new head with only the commit's own authority. A head that is already applied or already held is left alone."
+    description = "Do what the watcher does now: pull, then validate, plan and apply or hold the new head with only the commit's own authority. A head that is already applied or already held is left alone."
 )]
 fn config_source_sync(_args: SourceArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SyncReport> {
     sync::sync(sync::WATCHER)
@@ -305,7 +305,7 @@ fn config_source_repo_detail(
     verb = "upsert",
     role = "super-admin",
     local_only = true,
-    description = "[MUTATES STATE] Set the config repo this system watches and applies. Every problem in the setting is reported at once. The signing rules decide who can authorize elevated and billable changes, so this needs `super-admin`."
+    description = "Set the config repo this system watches and applies. Every problem in the setting is reported at once. The signing rules decide who can authorize elevated and billable changes, so this needs `super-admin`."
 )]
 fn config_source_repo_upsert(
     args: ConfigRepoUpsertArgs,
@@ -318,16 +318,6 @@ fn config_source_repo_upsert(
         .context("save the config repo setting")?;
     crate::watcher::nudge();
     Ok(RepoUpsertOutput { repo })
-}
-
-#[orca_tool(
-    id = "6f7b986a-da43-75c4-8866-2191f31c841b",
-    domain = "config.source",
-    verb = "push",
-    description = "[MUTATES STATE] [STUB] Write live declared state back to the config repo as a commit or pull request. Not implemented yet."
-)]
-fn config_source_push(_args: SourceArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PullOutput> {
-    anyhow::bail!("config.source.push is not implemented yet")
 }
 
 fn actor(ctx: &contract::ToolCtx) -> String {

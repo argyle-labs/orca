@@ -5,9 +5,9 @@ pub mod cli;
 use std::marker::PhantomData;
 
 pub use erased::{
-    DispatchFn, ErasedTool, OpenApiToolRegistration, ToolDispatcher, ToolWrapper, dry_run_marked,
-    dry_run_requested, manifest_json, parse_named_args, require_dry_run_marked, value_to_text,
-    with_id,
+    DispatchFn, ErasedTool, OpenApiToolRegistration, ToolDispatcher, ToolWrapper, carries_secret,
+    dry_run_marked, dry_run_requested, manifest_json, parse_named_args, require_dry_run_marked,
+    value_to_text, with_id,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use erased::{invalid_message, test_ctx};

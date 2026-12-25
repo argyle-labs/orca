@@ -62,7 +62,7 @@ pub struct AgentRunOutput {
     id = "47999857-3a9e-73fc-8d8a-0ca818922e0b",
     domain = "agent",
     verb = "create",
-    description = "[MUTATES STATE] Delegate a task to an orca agent. The model used is resolved via the `model.*` registry — per-agent pin (`agent.<name>.model_id` setting) wins, otherwise the global `is_default` model row. Prefer deterministic tools (read_doc, search_docs, list_services, etc.) over this — only use when the task genuinely needs language model reasoning. `action=run` (the default and only action) executes the agent."
+    description = "Delegate a task to an orca agent. The model used is resolved via the `model.*` registry — per-agent pin (`agent.<name>.model_id` setting) wins, otherwise the global `is_default` model row. Prefer deterministic tools (read_doc, search_docs, list_services, etc.) over this — only use when the task genuinely needs language model reasoning. `action=run` (the default and only action) executes the agent."
 )]
 async fn agent_run(args: AgentRunArgs, ctx: &ToolCtx) -> Result<AgentRunOutput> {
     let AgentCreateAction::Run = args.action;

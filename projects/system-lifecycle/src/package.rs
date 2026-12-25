@@ -114,7 +114,7 @@ pub struct PackageBuildOutput {
     domain = "system",
     verb = "build",
     local_only = true,
-    description = "[MUTATES STATE] Build a distributable package (deb/rpm/apk/PKGBUILD/pkg/homebrew) from the current orca binary. Format auto-detected from host OS when not provided. Postinst scripts delegate to `system install --service-user orca` (which absorbed the old `system.bootstrap` + supervisor-install responsibilities)."
+    description = "Build a distributable package (deb/rpm/apk/PKGBUILD/pkg/homebrew) from the current orca binary. Format auto-detected from host OS when not provided. Postinst scripts delegate to `system install --service-user orca` (which absorbed the old `system.bootstrap` + supervisor-install responsibilities)."
 )]
 fn system_build(args: PackageBuildArgs, _ctx: &ToolCtx) -> Result<PackageBuildOutput> {
     let binary = args.binary.map_or_else(std::env::current_exe, Ok)?;

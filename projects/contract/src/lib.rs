@@ -105,6 +105,8 @@ pub mod plan;
 /// Per-verb risk level.
 pub mod risk;
 pub use risk::Risk;
+
+pub const SECRET_EXTENSION: &str = "x-orca-secret";
 /// Approval requests and their state machine.
 pub mod approval;
 /// Step-up policy and providers.

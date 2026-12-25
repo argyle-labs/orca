@@ -233,7 +233,7 @@ fn ensure_generic_writable(noun: &str, dev_mode: contract::config::DevMode) -> a
     id = "86ca3501-499c-73c8-a6bb-469d095f83c1",
     domain = "config",
     verb = "upsert",
-    description = "[MUTATES STATE] Upsert a config row. Refuses to write rows owned by a different host — cross-host writes route via the mesh once peer-tool dispatch lands (§3.3)."
+    description = "Upsert a config row. Refuses to write rows owned by a different host — cross-host writes route via the mesh once peer-tool dispatch lands (§3.3)."
 )]
 fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<ConfigSetOutput> {
     ensure_generic_writable(&args.noun, ctx.config.dev_mode)?;
@@ -296,7 +296,7 @@ fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Co
     id = "d248205e-5f18-73d8-99b1-dfc79667ec81",
     domain = "config",
     verb = "delete",
-    description = "[MUTATES STATE] Delete a config row owned by the local host."
+    description = "Delete a config row owned by the local host."
 )]
 fn config_delete(
     args: ConfigDeleteArgs,

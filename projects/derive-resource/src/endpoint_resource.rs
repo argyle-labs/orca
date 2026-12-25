@@ -1261,7 +1261,7 @@ impl<'a> Generator<'a> {
         } = self.crud_tool(
             "create",
             &format!(
-                "[MUTATES STATE] Register a new {} endpoint. Errors if `name` is already taken.",
+                "Register a new {} endpoint. Errors if `name` is already taken.",
                 self.plugin_str
             ),
         );
@@ -1356,7 +1356,7 @@ impl<'a> Generator<'a> {
         } = self.crud_tool(
             "update",
             &format!(
-                "[MUTATES STATE] Modify an existing {} endpoint. PATCH semantics — must already exist.",
+                "Modify an existing {} endpoint. PATCH semantics — must already exist.",
                 self.plugin_str
             ),
         );
@@ -1419,7 +1419,7 @@ impl<'a> Generator<'a> {
         } = self.crud_tool(
             "delete",
             &format!(
-                "[MUTATES STATE] Remove a registered {} endpoint. Idempotent.",
+                "Remove a registered {} endpoint. Idempotent.",
                 self.plugin_str
             ),
         );

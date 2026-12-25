@@ -54,7 +54,7 @@ async fn list_schemas(
     domain = "schema",
     verb = "create",
     role = "admin",
-    description = "[MUTATES STATE] Add or update a schema database in orca.db. Use container OR host/port, not both. `tls` defaults to `verify`; `disabled` sends credentials in plaintext."
+    description = "Add or update a schema database in orca.db. Use container OR host/port, not both. `tls` defaults to `verify`; `disabled` sends credentials in plaintext."
 )]
 async fn add_schema(
     args: AddSchemaArgs,
@@ -90,7 +90,7 @@ async fn add_schema(
     id = "053e1670-e91b-7633-a8b9-9efc706682be",
     domain = "schema",
     verb = "delete",
-    description = "[MUTATES STATE] Remove a schema database from orca.db by name."
+    description = "Remove a schema database from orca.db by name."
 )]
 async fn remove_schema(
     args: RemoveSchemaArgs,

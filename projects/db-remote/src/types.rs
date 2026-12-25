@@ -56,6 +56,7 @@ pub struct AddSchemaArgs {
     pub name: String,
     pub database: String,
     pub user: String,
+    #[schemars(extend("x-orca-secret" = true))]
     pub password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,

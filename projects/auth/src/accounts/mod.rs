@@ -330,10 +330,11 @@ async fn create(args: AccountCreateArgs) -> Result<Account> {
     domain = "account",
     verb = "create",
     role = "super-admin",
+    sensitive = true,
     local_only = true,
     execute_gated = true,
     data_mutation = false,
-    description = "[SENSITIVE] [MUTATES STATE] Record an account on a unit, backed by an orca secret no other account uses. With managed, the provider creates it on the unit from the secret's current value."
+    description = "Record an account on a unit, backed by an orca secret no other account uses. With managed, the provider creates it on the unit from the secret's current value."
 )]
 async fn account_create(args: AccountCreateArgs, ctx: &contract::ToolCtx) -> Result<Account> {
     let label = format!("{}/{}", args.unit_id, args.name);
@@ -393,7 +394,7 @@ async fn update(args: AccountUpdateArgs) -> Result<Account> {
     local_only = true,
     execute_gated = true,
     data_mutation = false,
-    description = "[MUTATES STATE] Change an account's roles, enabled state or tags. A managed account's roles and enabled state are applied on its unit first."
+    description = "Change an account's roles, enabled state or tags. A managed account's roles and enabled state are applied on its unit first."
 )]
 async fn account_update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Result<Account> {
     let id = args.id.to_string();
@@ -474,7 +475,7 @@ async fn delete(id: &Id) -> Result<AccountDeleteOutput> {
     local_only = true,
     execute_gated = true,
     data_mutation = false,
-    description = "[MUTATES STATE] Forget an account. Refused while other units hold it or a rotation is unfinished. A managed account is deleted from its unit first. The secret is left in place and reported."
+    description = "Forget an account. Refused while other units hold it or a rotation is unfinished. A managed account is deleted from its unit first. The secret is left in place and reported."
 )]
 async fn account_delete(
     args: AccountIdArgs,
@@ -495,13 +496,14 @@ async fn account_delete(
     domain = "account",
     verb = "rotate",
     role = "super-admin",
+    sensitive = true,
     local_only = true,
     risk = "high",
     execute_gated = false,
     dry_run_aware = true,
     dry_run_neutralize = neutralize_rotate,
     data_mutation = false,
-    description = "[SENSITIVE] [MUTATES STATE] Rotate a managed account's credential: store a new value keeping the previous one restorable, apply it on the owning unit and every bound holder, then verify all of them. Any failure restores every unit and the stored value. dryRun lists the units that would change."
+    description = "Rotate a managed account's credential: store a new value keeping the previous one restorable, apply it on the owning unit and every bound holder, then verify all of them. Any failure restores every unit and the stored value. dryRun lists the units that would change."
 )]
 async fn account_rotate(
     args: AccountRotateArgs,
@@ -523,11 +525,12 @@ async fn account_rotate(
     domain = "account",
     verb = "recover",
     role = "super-admin",
+    sensitive = true,
     local_only = true,
     risk = "high",
     execute_gated = true,
     data_mutation = false,
-    description = "[SENSITIVE] [MUTATES STATE] Finish an interrupted rotation: restore the stored value held before it and push that value to the owning unit and every bound holder. Refused while any orca process on this host is still rotating the account."
+    description = "Finish an interrupted rotation: restore the stored value held before it and push that value to the owning unit and every bound holder. Refused while any orca process on this host is still rotating the account."
 )]
 async fn account_recover(
     args: AccountIdArgs,
@@ -601,7 +604,7 @@ fn account_holder_list(
     local_only = true,
     execute_gated = true,
     data_mutation = false,
-    description = "[MUTATES STATE] Record that a unit holds an account's credential in a provider setting. Rotation pushes new values only to recorded holders and refuses when a provider declares an unrecorded one."
+    description = "Record that a unit holds an account's credential in a provider setting. Rotation pushes new values only to recorded holders and refuses when a provider declares an unrecorded one."
 )]
 async fn account_holder_create(
     args: AccountHolderArgs,
@@ -641,7 +644,7 @@ async fn account_holder_create(
     local_only = true,
     execute_gated = true,
     data_mutation = false,
-    description = "[MUTATES STATE] Forget that a unit holds an account's credential. The unit's setting is not changed."
+    description = "Forget that a unit holds an account's credential. The unit's setting is not changed."
 )]
 fn account_holder_delete(
     AccountHolderArgs {

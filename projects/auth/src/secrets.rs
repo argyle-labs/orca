@@ -73,6 +73,7 @@ pub struct SecretGetArgs {
 pub struct SecretGetReport {
     pub name: String,
     pub backend: String,
+    #[schemars(extend("x-orca-secret" = true))]
     pub value: String,
 }
 
@@ -104,6 +105,7 @@ pub struct SecretWriteArgs {
         description = "Required for `inline`. Ignored for external backends (which use `ref_path`)."
     )]
     #[arg(help = "Required for `inline`. Ignored for external backends (which use `ref_path`).")]
+    #[schemars(extend("x-orca-secret" = true))]
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[arg(long)]
@@ -159,6 +161,7 @@ pub struct SecretPutArgs {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(extend("x-orca-secret" = true))]
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[arg(long)]
@@ -468,7 +471,8 @@ fn secret_list(args: SecretListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     domain = "secrets",
     verb = "detail",
     role = "admin",
-    description = "[SENSITIVE] Fetch a secret value by name. Resolves via the configured backend."
+    sensitive = true,
+    description = "Fetch a secret value by name. Resolves via the configured backend."
 )]
 async fn secret_detail(
     args: SecretGetArgs,
@@ -543,7 +547,7 @@ pub(crate) async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<Secret
     role = "super-admin",
     local_only = true,
     data_mutation = false,
-    description = "[MUTATES STATE] Idempotent upsert — create the secret if absent, replace it if present. The single canonical write, used for credential rotation. For 'inline' backend, `value` is required; for external backends, `ref_path` is required (e.g. 'op://Vault/Item/field'). Local-only: never reachable over mesh/exec.",
+    description = "Idempotent upsert — create the secret if absent, replace it if present. The single canonical write, used for credential rotation. For 'inline' backend, `value` is required; for external backends, `ref_path` is required (e.g. 'op://Vault/Item/field'). Local-only: never reachable over mesh/exec.",
 )]
 async fn secret_upsert(
     args: SecretWriteArgs,
@@ -558,9 +562,10 @@ async fn secret_upsert(
     verb = "put",
     cli = manual,
     role = "super-admin",
+    sensitive = true,
     local_only = true,
     data_mutation = false,
-    description = "[SENSITIVE] [MUTATES STATE] Write a new value for an existing secret through its backend, keeping the replaced value restorable with `secrets restore`. Fails cleanly when the backend reports write as unavailable.",
+    description = "Write a new value for an existing secret through its backend, keeping the replaced value restorable with `secrets restore`. Fails cleanly when the backend reports write as unavailable.",
 )]
 async fn secret_put(
     args: SecretPutArgs,
@@ -582,9 +587,10 @@ async fn secret_put(
     domain = "secrets",
     verb = "restore",
     role = "super-admin",
+    sensitive = true,
     local_only = true,
     data_mutation = false,
-    description = "[SENSITIVE] [MUTATES STATE] Restore the value a secret held before its last `secrets put`."
+    description = "Restore the value a secret held before its last `secrets put`."
 )]
 async fn secret_restore(
     args: SecretRestoreArgs,
@@ -769,7 +775,7 @@ stdin_value_cli!(SecretPut, "put");
     role = "super-admin",
     local_only = true,
     data_mutation = false,
-    description = "[MUTATES STATE] Remove a secret. The inline value is zeroed; for external backends only the orca registration is removed (the upstream vault is untouched)."
+    description = "Remove a secret. The inline value is zeroed; for external backends only the orca registration is removed (the upstream vault is untouched)."
 )]
 async fn secret_delete(
     args: SecretDeleteArgs,
@@ -796,7 +802,7 @@ fn caller_name(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
     verb = "create",
     role = "admin",
     data_mutation = false,
-    description = "[MUTATES STATE] Grant a plugin read access to an existing secret outside its namespace."
+    description = "Grant a plugin read access to an existing secret outside its namespace."
 )]
 fn secret_grant_create(
     args: SecretGrantArgs,
@@ -819,7 +825,7 @@ fn secret_grant_create(
     verb = "delete",
     role = "admin",
     data_mutation = false,
-    description = "[MUTATES STATE] Revoke a plugin's grant on a secret."
+    description = "Revoke a plugin's grant on a secret."
 )]
 fn secret_grant_delete(
     args: SecretGrantArgs,

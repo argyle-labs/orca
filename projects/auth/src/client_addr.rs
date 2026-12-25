@@ -281,7 +281,7 @@ fn auth_trusted_proxies_detail(
     risk = "high",
     execute_gated = true,
     data_mutation = false,
-    description = "[MUTATES STATE] Replace the proxies whose `X-Forwarded-For` the web sign-in routes believe. Every entry must be an IP address or CIDR range no wider than /8 (IPv4) or /32 (IPv6), and public addresses need `allow_public`, or nothing is changed."
+    description = "Replace the proxies whose `X-Forwarded-For` the web sign-in routes believe. Every entry must be an IP address or CIDR range no wider than /8 (IPv4) or /32 (IPv6), and public addresses need `allow_public`, or nothing is changed."
 )]
 fn auth_trusted_proxies_update(
     TrustedProxiesUpdateArgs {

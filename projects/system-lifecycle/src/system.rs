@@ -769,7 +769,7 @@ pub struct WebRouteArgs {
     domain = "web",
     verb = "update",
     refresh_runtime = true,
-    description = "[MUTATES STATE] The single web-route ownership tool. Mutates only when `--path` and `--owner` are both given: it makes that provider the active owner of that exact path and persists the choice; a bad selection is refused non-fatally (the incumbent keeps serving). Omit both args and it is a pure read, reporting every registered path, its active owner, and any contenders. Mirrors how a contested `/` is resolved: the user picks a different UI plugin here."
+    description = "The single web-route ownership tool. Mutates only when `--path` and `--owner` are both given: it makes that provider the active owner of that exact path and persists the choice; a bad selection is refused non-fatally (the incumbent keeps serving). Omit both args and it is a pure read, reporting every registered path, its active owner, and any contenders. Mirrors how a contested `/` is resolved: the user picks a different UI plugin here."
 )]
 fn web_update(args: WebRouteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<WebRouteReport> {
     let mut notes: Vec<String> = Vec::new();

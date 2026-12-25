@@ -362,7 +362,7 @@ fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsStatOu
     id = "5f92c683-a9d3-7593-9a71-7c732ec23860",
     domain = "files",
     verb = "update",
-    description = "[MUTATES STATE] Combine any of: write a file (`path` + `content`), register/update a root (`register_root_*`), add a global ignore pattern (`add_ignore_pattern`)."
+    description = "Combine any of: write a file (`path` + `content`), register/update a root (`register_root_*`), add a global ignore pattern (`add_ignore_pattern`)."
 )]
 fn fs_update(args: FsUpdateArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsUpdateOutput> {
     let mut out = FsUpdateOutput::default();
@@ -419,7 +419,7 @@ fn fs_update(args: FsUpdateArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsUp
     id = "7c2759a3-b81a-78a5-a9a1-1831bb917f16",
     domain = "files",
     verb = "delete",
-    description = "[MUTATES STATE] Combine any of: delete a file (`path`), unregister a root (`unregister_root`), remove a global ignore pattern (`remove_ignore_pattern`)."
+    description = "Combine any of: delete a file (`path`), unregister a root (`unregister_root`), remove a global ignore pattern (`remove_ignore_pattern`)."
 )]
 fn fs_delete(args: FsDeleteArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsDeleteOutput> {
     let mut out = FsDeleteOutput::default();

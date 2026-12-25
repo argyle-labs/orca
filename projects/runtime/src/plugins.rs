@@ -182,7 +182,7 @@ pub struct PluginCreateOutput {
     id = "4d400fd2-b6e6-75da-a64b-379b8f4b72cd",
     domain = "plugin.data",
     verb = "create",
-    description = "[MUTATES STATE] Install a plugin from a manifest. Errors if the resolved id already exists — use `plugin.data.update` to modify an already-installed plugin."
+    description = "Install a plugin from a manifest. Errors if the resolved id already exists — use `plugin.data.update` to modify an already-installed plugin."
 )]
 fn plugin_create(
     args: PluginCreateArgs,
@@ -229,6 +229,7 @@ pub struct PluginUpdateArgs {
     pub cred_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(extend("x-orca-secret" = true))]
     pub cred_value: Option<String>,
     #[serde(default)]
     #[arg(long)]
@@ -275,7 +276,7 @@ pub struct PluginUpdateOutput {
     id = "0da9c1ec-f74e-7d87-b413-752a56eda944",
     domain = "plugin.data",
     verb = "update",
-    description = "[MUTATES STATE] Modify an existing plugin: toggle enabled, set/sync credentials, set data. Errors if `id` is not a registered plugin — use `plugin.data.create` to install."
+    description = "Modify an existing plugin: toggle enabled, set/sync credentials, set data. Errors if `id` is not a registered plugin — use `plugin.data.create` to install."
 )]
 async fn plugin_update(
     args: PluginUpdateArgs,
@@ -368,7 +369,7 @@ pub struct PluginDeleteOutput {
     id = "26865651-6e79-7fc9-89f8-a4018b41783a",
     domain = "plugin.data",
     verb = "delete",
-    description = "[MUTATES STATE] Delete the whole plugin, or just a single credential or data entry. Errors if `id` is not registered."
+    description = "Delete the whole plugin, or just a single credential or data entry. Errors if `id` is not registered."
 )]
 fn plugin_delete(
     args: PluginDeleteArgs,

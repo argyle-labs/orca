@@ -293,7 +293,9 @@ impl schemars::JsonSchema for SystemId {
     }
 
     fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        utils::id::uuid_schema()
+        let mut schema = utils::id::uuid_schema();
+        schema.insert("x-orca-ref".into(), "system".into());
+        schema
     }
 }
 

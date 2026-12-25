@@ -165,7 +165,7 @@ pub fn list_hooks(
     verb = "approve",
     role = "admin",
     execute_gated = true,
-    description = "[MUTATES STATE] Approve a plugin hook so it is materialized into Claude settings. Must name a currently registered `(origin, hash)` pair."
+    description = "Approve a plugin hook so it is materialized into Claude settings. Must name a currently registered `(origin, hash)` pair."
 )]
 fn approve_hook(
     args: ApproveHookArgs,

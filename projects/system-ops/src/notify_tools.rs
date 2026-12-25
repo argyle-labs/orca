@@ -424,7 +424,7 @@ pub enum NotifyCreateOutput {
     id = "80d46826-812c-7972-80c6-fb7d7eaabd83",
     domain = "notify",
     verb = "create",
-    description = "[MUTATES STATE] Create a notification. `action=raise` upserts a stateful dismissable notification (idempotent on `key`); `action=ingest` polls every registered external source and reconciles into the store; `action=send` fires an ephemeral event through the installed dispatcher (no persistent state)."
+    description = "Create a notification. `action=raise` upserts a stateful dismissable notification (idempotent on `key`); `action=ingest` polls every registered external source and reconciles into the store; `action=send` fires an ephemeral event through the installed dispatcher (no persistent state)."
 )]
 async fn notify_create(
     args: NotifyCreateArgs,
@@ -517,7 +517,7 @@ pub enum NotifyUpdateOutput {
     id = "64956298-2fde-7edf-bba9-6b1f3e1d15b2",
     domain = "notify",
     verb = "update",
-    description = "[MUTATES STATE] Update notification state. `action=dismiss` acknowledges a notification (a later re-raise reactivates it, and an external source that supports it is pushed the dismiss); `action=suppress` ignores it permanently; and `action=sync_diagnostics` runs the diagnostics→notification reconcile pass."
+    description = "Update notification state. `action=dismiss` acknowledges a notification (a later re-raise reactivates it, and an external source that supports it is pushed the dismiss); `action=suppress` ignores it permanently; and `action=sync_diagnostics` runs the diagnostics→notification reconcile pass."
 )]
 async fn notify_update(
     args: NotifyUpdateArgs,

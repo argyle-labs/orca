@@ -97,7 +97,7 @@ pub struct SecurityScanArgs {
     verb = "scan",
     role = "admin",
     execute_gated = true,
-    description = "[MUTATES STATE] Run registered security scanners against one unit and record their findings on this system. Requires the daemon."
+    description = "Run registered security scanners against one unit and record their findings on this system. Requires the daemon."
 )]
 async fn security_scan(
     args: SecurityScanArgs,

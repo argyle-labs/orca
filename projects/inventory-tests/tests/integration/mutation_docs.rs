@@ -1,60 +1,91 @@
-//! Conformance test for the `[MUTATES STATE]` doc marker.
-//!
-//! Lives here, not in `dispatch`, for the same reason as `dry_run_gate.rs`:
-//! `dispatch`'s own test binary links no buckets, so anything iterating
-//! `data_mutation_names()` there passes vacuously.
-
 use dispatch::ToolRegistration;
-
-const MARKER: &str = "[MUTATES STATE] ";
-
-/// Verbs that mutate but deliberately do not carry the marker.
-///
-/// Each entry needs a written reason. The list is not a parking lot for verbs
-/// nobody got around to documenting — that is the defect this test exists to
-/// catch.
-const ALLOWLIST: &[(&str, &str)] = &[];
+use dispatch::verb_meta::VerbMeta;
 
 #[test]
-fn every_data_mutation_verb_documents_itself_as_mutating() {
+fn every_data_mutation_verb_is_marked_mutating() {
     let mutations = dispatch::data_mutation_names();
     assert!(
         !mutations.is_empty(),
         "no tool is data_mutation — the inventory is not linked and this test \
          would pass vacuously"
     );
+    let mut unmarked: Vec<&str> = inventory::iter::<ToolRegistration>
+        .into_iter()
+        .filter(|entry| mutations.contains(&entry.name))
+        .filter(|entry| !VerbMeta::of_tool((entry.make_erased)().as_ref()).mutates())
+        .map(|entry| entry.name)
+        .collect();
+    unmarked.sort_unstable();
+    assert!(unmarked.is_empty(), "{unmarked:#?}");
+}
 
-    let mut missing: Vec<&str> = Vec::new();
-    for entry in inventory::iter::<ToolRegistration> {
-        if !mutations.contains(&entry.name) {
-            continue;
-        }
-        if ALLOWLIST.iter().any(|(n, _)| *n == entry.name) {
-            continue;
-        }
-        let description = (entry.make_erased)().description();
-        if !description.starts_with(MARKER) {
-            missing.push(entry.name);
-        }
-    }
-    missing.sort_unstable();
+#[test]
+fn no_description_carries_a_bracketed_marker() {
+    let mut marked: Vec<&str> = inventory::iter::<ToolRegistration>
+        .into_iter()
+        .filter(|entry| (entry.make_erased)().description().starts_with('['))
+        .map(|entry| entry.name)
+        .collect();
+    marked.sort_unstable();
     assert!(
-        missing.is_empty(),
-        "{} data-mutation verbs do not start their description with `{MARKER}`: {missing:#?}",
-        missing.len()
+        marked.is_empty(),
+        "verb metadata lives in VerbMeta, not in description markers: {marked:#?}"
     );
 }
 
-/// An allowlist entry for a verb that is no longer a mutation (or no longer
-/// exists) is stale, and a stale exception silently excuses the next verb that
-/// reuses the name.
 #[test]
-fn the_allowlist_has_no_stale_entries() {
-    let mutations = dispatch::data_mutation_names();
-    for (name, _why) in ALLOWLIST {
-        assert!(
-            mutations.contains(name),
-            "allowlisted `{name}` is not a data_mutation verb — drop the entry"
-        );
+fn every_verb_carrying_a_secret_is_sensitive() {
+    let sensitive = |name: &str| {
+        inventory::iter::<ToolRegistration>
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .map_or_else(
+                || panic!("{name} is not registered"),
+                |entry| VerbMeta::of_tool((entry.make_erased)().as_ref()).sensitive,
+            )
+    };
+    for name in [
+        "auth.login",
+        "auth.session.create",
+        "auth.token.create",
+        "model.create",
+        "model.update",
+        "plugin.data.update",
+        "schema.create",
+        "secrets.detail",
+        "secrets.put",
+        "secrets.upsert",
+        "storage.share.update",
+    ] {
+        assert!(sensitive(name), "{name} handles secret material");
     }
+}
+
+#[test]
+fn verb_metadata_matches_what_core_enforces() {
+    dispatch::tool_roles::install(dispatch::role_table());
+    dispatch::tool_roles::install_second_factor(dispatch::second_factor_names());
+    let local_only = dispatch::local_only_names();
+    let mut drift = Vec::new();
+    for entry in inventory::iter::<ToolRegistration>
+        .into_iter()
+        .filter(|entry| dispatch::tool_exists(entry.name))
+    {
+        let tool = (entry.make_erased)();
+        let meta = VerbMeta::of_tool(tool.as_ref());
+        let name = entry.name;
+        if meta.role.as_str() != dispatch::tool_roles::required_role(name) {
+            drift.push(format!("{name}: role {}", meta.role.as_str()));
+        }
+        if meta.second_factor != dispatch::tool_roles::requires_fresh_second_factor(name) {
+            drift.push(format!("{name}: second factor"));
+        }
+        if meta.local_only() != local_only.contains(&name) {
+            drift.push(format!("{name}: local only"));
+        }
+        if meta.sensitive != tool.sensitive() {
+            drift.push(format!("{name}: sensitive"));
+        }
+    }
+    assert!(drift.is_empty(), "{drift:#?}");
 }

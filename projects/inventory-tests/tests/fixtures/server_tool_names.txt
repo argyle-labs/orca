@@ -44,7 +44,6 @@ config.source.diff
 config.source.event.list
 config.source.object.list
 config.source.pull
-config.source.push
 config.source.repo.detail
 config.source.repo.upsert
 config.source.status
