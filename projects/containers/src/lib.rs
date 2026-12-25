@@ -1056,7 +1056,7 @@ pub struct ContainerCreateArgs {
     pub stdin: Option<String>,
 }
 
-#[derive_tool::orca_tool(id = "7f6f81d2-3546-7cd6-80ff-51d8c870eb15", domain = "container", verb = "create", crate = ::macro_runtime, description = "[MUTATES STATE] Run a one-shot command inside a container/CT and return its captured output (`action=exec`). Routes to the owning runtime adapter (`docker exec` / `pct exec`). The building block for operator shells and the migration engine's in-guest steps.")]
+#[derive_tool::orca_tool(id = "7f6f81d2-3546-7cd6-80ff-51d8c870eb15", domain = "container", verb = "create", crate = ::macro_runtime, description = "Run a one-shot command inside a container/CT and return its captured output (`action=exec`). Routes to the owning runtime adapter (`docker exec` / `pct exec`). The building block for operator shells and the migration engine's in-guest steps.")]
 async fn container_create(
     args: ContainerCreateArgs,
     _ctx: &contract::ToolCtx,

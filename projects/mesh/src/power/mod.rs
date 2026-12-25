@@ -207,7 +207,7 @@ pub struct PowerWakeOutput {
     verb = "wake",
     role = "admin",
     execute_gated = true,
-    description = "[MUTATES STATE] Wake a sleeping system with a magic packet broadcast on this member's LAN, to the MACs that system recorded as armed when it last went to sleep. Run it on a member on the same LAN; `--peer` picks one."
+    description = "Wake a sleeping system with a magic packet broadcast on this member's LAN, to the MACs that system recorded as armed when it last went to sleep. Run it on a member on the same LAN; `--peer` picks one."
 )]
 async fn system_power_wake(
     args: PowerWakeArgs,
@@ -260,7 +260,7 @@ pub struct PowerForgetAsleepOutput {
     verb = "forget_asleep",
     role = "admin",
     execute_gated = true,
-    description = "[MUTATES STATE] Stop treating a system as asleep on this member, so it is contacted again. For a member that went away without announcing it woke."
+    description = "Stop treating a system as asleep on this member, so it is contacted again. For a member that went away without announcing it woke."
 )]
 fn system_power_forget_asleep(
     args: PowerForgetAsleepArgs,
@@ -295,7 +295,7 @@ pub struct PowerArmOutput {
     verb = "arm",
     role = "admin",
     execute_gated = true,
-    description = "[MUTATES STATE] Arm wake-on-LAN for magic packets only on this system's wired interfaces, so no other traffic can wake it, and persist the mode through NetworkManager when it manages the link or a systemd `.link` file when it does not."
+    description = "Arm wake-on-LAN for magic packets only on this system's wired interfaces, so no other traffic can wake it, and persist the mode through NetworkManager when it manages the link or a systemd `.link` file when it does not."
 )]
 async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Result<PowerArmOutput> {
     let interfaces = required_provider()?.arm_wol(args.iface.as_deref()).await?;
@@ -332,7 +332,7 @@ pub struct PowerSleepOutput {
     verb = "sleep",
     role = "admin",
     execute_gated = true,
-    description = "[MUTATES STATE] Tell every member this system is going to sleep, then suspend it. Members send it nothing until it wakes."
+    description = "Tell every member this system is going to sleep, then suspend it. Members send it nothing until it wakes."
 )]
 async fn system_power_sleep(
     args: PowerSleepArgs,

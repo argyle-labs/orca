@@ -489,7 +489,7 @@ fn parse_change(s: &str) -> anyhow::Result<PathChange> {
     id = "f261334b-1803-7e35-8251-6203dca16cc0",
     domain = "media.unit",
     verb = "rescan",
-    description = "[MUTATES STATE] Tell every server of this media type that ONE item's path changed, so each re-reads just that item. Fire this from an acquirer (or a webhook) whenever a file is replaced, renamed or deleted — a PROPER/REPACK upgrade leaves every library row pointing at a filename that no longer exists, and playback then fails with `Error opening input: No such file or directory` even though the bytes are right there. A server that cannot rescan is skipped, and one that is unreachable is a row in `results`, never a failed call."
+    description = "Tell every server of this media type that ONE item's path changed, so each re-reads just that item. Fire this from an acquirer (or a webhook) whenever a file is replaced, renamed or deleted — a PROPER/REPACK upgrade leaves every library row pointing at a filename that no longer exists, and playback then fails with `Error opening input: No such file or directory` even though the bytes are right there. A server that cannot rescan is skipped, and one that is unreachable is a row in `results`, never a failed call."
 )]
 async fn media_unit_rescan(
     args: MediaUnitRescanArgs,

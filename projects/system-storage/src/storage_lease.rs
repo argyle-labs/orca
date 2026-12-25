@@ -315,7 +315,7 @@ pub struct StorageLockArgs {
     domain = "storage",
     verb = "lock",
     role = "admin",
-    description = "[MUTATES STATE] Lease a path on this member so the storage quota janitor leaves it, everything under it and anything containing it alone until the lease expires or is unlocked. Without orca, holding an exclusive flock on an `.orca-in-use` file inside a directory protects it the same way."
+    description = "Lease a path on this member so the storage quota janitor leaves it, everything under it and anything containing it alone until the lease expires or is unlocked. Without orca, holding an exclusive flock on an `.orca-in-use` file inside a directory protects it the same way."
 )]
 async fn storage_lock(args: StorageLockArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Lease> {
     let max = crate::storage_quota::max_lease_secs(ctx.config.env.home.as_deref())?;
@@ -344,7 +344,7 @@ pub struct StorageUnlockArgs {
     domain = "storage",
     verb = "unlock",
     role = "admin",
-    description = "[MUTATES STATE] Release a storage lease by id."
+    description = "Release a storage lease by id."
 )]
 async fn storage_unlock(
     args: StorageUnlockArgs,
@@ -371,7 +371,7 @@ pub struct StorageLockResetOutput {
     verb = "reset",
     role = "admin",
     risk = "high",
-    description = "[MUTATES STATE] Move a corrupt lease file aside (as a uniquely named `.corrupt` file) and start with no leases. Every lease it held is dropped."
+    description = "Move a corrupt lease file aside (as a uniquely named `.corrupt` file) and start with no leases. Every lease it held is dropped."
 )]
 async fn storage_lock_reset(
     _args: StorageLockResetArgs,

@@ -105,7 +105,7 @@ pub struct PkiListOutput {
     domain = "pki",
     verb = "create",
     data_mutation = false,
-    description = "[MUTATES STATE] Initialize orca PKI (CA + server cert) or issue a plugin cert. `kind=ca` is safe to re-run; `kind=cert` requires `plugin_id`."
+    description = "Initialize orca PKI (CA + server cert) or issue a plugin cert. `kind=ca` is safe to re-run; `kind=cert` requires `plugin_id`."
 )]
 fn pki_create(
     PkiCreateArgs {

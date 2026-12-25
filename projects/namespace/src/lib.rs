@@ -192,7 +192,7 @@ fn namespace_show(
     id = "4301ff86-47ea-797e-957a-f77585f86ead",
     domain = "namespace",
     verb = "create",
-    description = "[MUTATES STATE] Create a new namespace owned by the current user."
+    description = "Create a new namespace owned by the current user."
 )]
 fn namespace_create(
     args: NamespaceCreateArgs,
@@ -206,7 +206,7 @@ fn namespace_create(
     id = "cf4fa389-80b5-7cd5-bc8f-63db84d3501a",
     domain = "namespace",
     verb = "delete",
-    description = "[MUTATES STATE] Delete a namespace (owner only)."
+    description = "Delete a namespace (owner only)."
 )]
 fn namespace_delete(
     args: NamespaceSpecArgs,
@@ -220,7 +220,7 @@ fn namespace_delete(
     id = "a7138f6f-3d83-74cd-a19a-0977f165bd04",
     domain = "namespace",
     verb = "use",
-    description = "[MUTATES STATE] Set the active namespace for the current user."
+    description = "Set the active namespace for the current user."
 )]
 fn namespace_use(
     args: NamespaceSpecArgs,
@@ -234,7 +234,7 @@ fn namespace_use(
     id = "d72c8bea-85d9-7cc2-b1ee-a5da968f9177",
     domain = "namespace.access",
     verb = "create",
-    description = "[MUTATES STATE] Grant another user access to a namespace.\n\n`role` is `viewer` (read-only) or `collaborator` (read/write). The word \"share\" is intentionally avoided here because orca reserves `share.*` for filesystem-protocol shares (smb/nfs/s3). Granting another principal access to a namespace is an access-control change, not a share."
+    description = "Grant another user access to a namespace.\n\n`role` is `viewer` (read-only) or `collaborator` (read/write). The word \"share\" is intentionally avoided here because orca reserves `share.*` for filesystem-protocol shares (smb/nfs/s3). Granting another principal access to a namespace is an access-control change, not a share."
 )]
 fn namespace_access_create(
     args: NamespaceShareArgs,
@@ -248,7 +248,7 @@ fn namespace_access_create(
     id = "eac732da-fa70-7a01-977e-4c32f2fa4eac",
     domain = "namespace.access",
     verb = "delete",
-    description = "[MUTATES STATE] Revoke a user's access to a namespace."
+    description = "Revoke a user's access to a namespace."
 )]
 fn namespace_access_delete(
     args: NamespaceUnshareArgs,

@@ -306,6 +306,8 @@ pub(crate) fn advertise_system(mut schema: Value) -> Value {
         props.entry(SYSTEM_ID_KEY).or_insert_with(|| {
             json!({
                 "type": "string",
+                "format": "uuid",
+                "x-orca-ref": "system",
                 "description": "Optional. UUID of the system to run this on. Omit to run on this system."
             })
         });
@@ -395,6 +397,7 @@ pub fn mcp_definitions() -> Vec<Value> {
                 "name": t.name(),
                 "description": t.description(),
                 "inputSchema": advertise_ambient(t.input_schema(), t.remote_ok()),
+                "annotations": crate::verb_meta::VerbMeta::of_tool(t.as_ref()).mcp_annotations(),
             })
         })
         .collect();
@@ -407,8 +410,10 @@ pub fn mcp_definitions() -> Vec<Value> {
             json!({
                 "name": d.get("name").cloned().unwrap_or(Value::Null),
                 "description": d.get("description").cloned().unwrap_or(Value::Null),
-                "inputSchema": advertise_system(d.get("input_schema").cloned().unwrap_or(json!({ "type": "object" }))),
+                "inputSchema": advertise_system(d.get("input_schema").cloned().unwrap_or_else(|| json!({ "type": "object" }))),
                 "execute_gated": name.is_some_and(crate::tool_roles::plugin_execute_gated),
+                "annotations": crate::verb_meta::PluginVerbDecl::parse(&d)
+                    .map_or_else(|_| json!({}), |decl| decl.meta().mcp_annotations()),
             }),
             d.get("id").and_then(Value::as_str),
         ));

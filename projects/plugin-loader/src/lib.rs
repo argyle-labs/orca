@@ -1414,6 +1414,7 @@ fn policy_flags(policy: dispatch::tool_roles::PluginToolPolicy) -> Vec<ToolFlag>
         (!policy.is_local_only(), ToolFlag::RemoteDispatchable),
         (policy.is_tool_callable(), ToolFlag::ToolCallable),
         (policy.is_remote_admin(), ToolFlag::RemoteAdmin),
+        (policy.is_sensitive(), ToolFlag::Sensitive),
     ]
     .into_iter()
     .filter_map(|(on, flag)| on.then_some(flag))
@@ -1541,13 +1542,7 @@ fn tool_policies(
                     );
                 }
             }
-            let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(d.role)
-                .execute_gated(!d.has(ToolFlag::Ungated))
-                .data_mutation(d.has(ToolFlag::DataMutation))
-                .local_only(!d.has(ToolFlag::RemoteDispatchable))
-                .tool_callable(d.has(ToolFlag::ToolCallable))
-                .remote_admin(d.has(ToolFlag::RemoteAdmin))
-                .dry_run_aware(d.has(ToolFlag::DryRunAware));
+            let policy = dispatch::tool_roles::PluginToolPolicy::from_flags(d.role, &d.flags);
             Ok((d.name.clone(), policy))
         })
         .collect()
@@ -1613,6 +1608,9 @@ pub fn loaded_tool_defs() -> Vec<JsonRpcValue> {
                     "name": d.name,
                     "description": d.description,
                     "input_schema": d.input_schema,
+                    "output_schema": d.output_schema,
+                    "role": d.role,
+                    "risk": d.risk,
                     "flags": d.flags,
                 })
             });
@@ -1622,6 +1620,7 @@ pub fn loaded_tool_defs() -> Vec<JsonRpcValue> {
                     "name": t.name,
                     "description": t.description,
                     "input_schema": t.input_schema,
+                    "role": t.policy.role,
                     "flags": policy_flags(t.policy),
                 })
             });

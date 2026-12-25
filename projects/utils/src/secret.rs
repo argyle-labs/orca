@@ -6,6 +6,7 @@ use zeroize::Zeroize;
 
 #[derive(Serialize, JsonSchema, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(transparent)]
+#[schemars(extend("x-orca-ref" = "secret"))]
 pub struct SecretRef(String);
 
 impl SecretRef {

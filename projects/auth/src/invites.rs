@@ -699,7 +699,7 @@ fn device_access_from(
     verb = "create",
     role = "admin",
     data_mutation = false,
-    description = "[MUTATES STATE] Create an invite link that signs up one person (or up to `max_uses`) holding exactly the listed grants. The link is returned once; only its hash is stored."
+    description = "Create an invite link that signs up one person (or up to `max_uses`) holding exactly the listed grants. The link is returned once; only its hash is stored."
 )]
 fn auth_invite_create(
     args: InviteCreateArgs,
@@ -813,7 +813,7 @@ fn auth_invite_list(args: InviteListArgs, ctx: &contract::ToolCtx) -> Result<Inv
     verb = "delete",
     role = "admin",
     data_mutation = false,
-    description = "[MUTATES STATE] Revoke an invite so its link signs no one up. Accounts it already created are untouched. `revoked=false` if the id is unknown or already revoked."
+    description = "Revoke an invite so its link signs no one up. Accounts it already created are untouched. `revoked=false` if the id is unknown or already revoked."
 )]
 fn auth_invite_delete(
     InviteDeleteArgs { id }: InviteDeleteArgs,

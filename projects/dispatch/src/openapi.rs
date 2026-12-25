@@ -7,6 +7,8 @@ use serde_json::{Map, Value, json};
 
 pub use tool_registry::OpenApiToolRegistration;
 
+use crate::verb_meta::{PluginVerbDecl, VerbMeta};
+
 /// Walk every inventory entry and inject a `POST /api/v1/<name>` path into
 /// the given spec value. Mutates `spec` in place.
 pub fn inject_tool_paths(spec: &mut Value) {
@@ -52,9 +54,11 @@ pub fn inject_tool_paths(spec: &mut Value) {
     );
 
     let mut surface = Surface::default();
+    surface.add_error_schema();
     for entry in admitted_registrations() {
-        let dry_run = crate::registry::find(entry.name)
-            .is_some_and(|t| t.execute_gated() || t.dry_run_aware());
+        let Some(tool) = crate::registry::find(entry.name) else {
+            continue;
+        };
         surface.add_tool(
             ToolOperation {
                 name: entry.name,
@@ -63,7 +67,8 @@ pub fn inject_tool_paths(spec: &mut Value) {
                 tag: tag_for(entry.domain, entry.name),
                 args_schema: (entry.args_schema)(),
                 output_schema: (entry.output_schema)(),
-                dry_run,
+                dry_run: tool.execute_gated() || tool.dry_run_aware(),
+                meta: VerbMeta::of_tool(tool),
                 cli_args: TOOL_CLI_ARGS,
                 responses: TOOL_RESPONSES,
             },
@@ -84,35 +89,35 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
     };
     let mut conflicts = Vec::new();
     let mut surface = Surface::default();
+    surface.add_error_schema();
     let mut path_collisions = std::collections::BTreeSet::new();
     for def in defs {
-        let Some(name) = def.get("name").and_then(Value::as_str) else {
-            conflicts.push(format!("plugin tool def without a name: {def}"));
-            continue;
+        let decl = match PluginVerbDecl::parse(def) {
+            Ok(decl) => decl,
+            Err(e) => {
+                conflicts.push(e);
+                continue;
+            }
         };
+        let name = decl.name.as_str();
         let path = tool_path(name);
         if surface.path_taken(obj, &path) {
             path_collisions.insert(path);
             continue;
         }
-        let flag = |k: &str| {
-            def.get("flags")
-                .and_then(Value::as_array)
-                .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some(k)))
-        };
         let domain = name.rsplit_once('.').map_or("", |(d, _)| d);
+        let meta = decl.meta();
         surface.add_tool(
             ToolOperation {
                 name,
                 summary: name,
-                description: def.get("description").and_then(Value::as_str).unwrap_or(""),
+                description: &decl.description,
                 tag: tag_for(domain, name),
-                args_schema: def
-                    .get("input_schema")
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "type": "object" })),
-                output_schema: def.get("output_schema").cloned().unwrap_or(json!({})),
-                dry_run: !flag("ungated") || flag("dry_run_aware"),
+                args_schema: decl.input_schema.clone(),
+                output_schema: decl.output_schema.clone().unwrap_or_else(|| json!({})),
+                dry_run: !decl.has(plugin_abi::ToolFlag::Ungated)
+                    || decl.has(plugin_abi::ToolFlag::DryRunAware),
+                meta,
                 cli_args: TOOL_CLI_ARGS,
                 responses: TOOL_RESPONSES,
             },
@@ -149,6 +154,7 @@ struct ToolOperation<'a> {
     args_schema: Value,
     output_schema: Value,
     dry_run: bool,
+    meta: VerbMeta,
     cli_args: &'a str,
     responses: ResponseText,
 }
@@ -198,6 +204,16 @@ impl Surface {
         (args_schema, output_schema)
     }
 
+    fn add_error_schema(&mut self) {
+        let (error, _) = self.prepare_schemas(
+            serde_json::to_value(schemars::schema_for!(contract::OrcaError))
+                .unwrap_or_else(|_| json!({})),
+            json!({}),
+            "",
+        );
+        self.defs.insert(ERROR_SCHEMA.to_owned(), error);
+    }
+
     fn add_tool(&mut self, op: ToolOperation<'_>, defs_namespace: &str) {
         let (args_schema, output_schema) =
             self.prepare_schemas(op.args_schema, op.output_schema, defs_namespace);
@@ -205,17 +221,14 @@ impl Surface {
             "operationId": operation_id_for(op.name),
             "summary": op.summary,
         });
-        let description = op
-            .description
-            .strip_prefix("[MUTATES STATE] ")
-            .unwrap_or(op.description);
-        if !description.is_empty()
-            && description != op.summary
+        if !op.description.is_empty()
+            && op.description != op.summary
             && let Some(o) = post.as_object_mut()
         {
-            o.insert("description".to_owned(), json!(description));
+            o.insert("description".to_owned(), json!(op.description));
         }
         if let Some(o) = post.as_object_mut() {
+            o.extend(op.meta.openapi_extensions());
             o.insert("tags".to_owned(), json!([op.tag]));
             o.insert(
                 "x-codeSamples".to_owned(),
@@ -233,6 +246,7 @@ impl Surface {
                     },
                     "404": tool_error_response(op.responses.not_found),
                     "500": tool_error_response(op.responses.failed),
+                    "default": tool_error_response(ERROR_RESPONSE),
                 }),
             );
             if op.dry_run {
@@ -352,6 +366,7 @@ pub fn inject_unit_paths(spec: &mut Value) {
     };
 
     let mut surface = Surface::default();
+    surface.add_error_schema();
     let mut path_collisions = std::collections::BTreeSet::new();
 
     for op in ops {
@@ -368,7 +383,8 @@ pub fn inject_unit_paths(spec: &mut Value) {
                 tag: op.kind.clone(),
                 args_schema: op.input_schema,
                 output_schema: op.output_schema,
-                dry_run: false,
+                dry_run: crate::unit_surface::unit_dry_run_ok(&op.name),
+                meta: VerbMeta::of_surface(&op.name, op.mutates),
                 cli_args: UNIT_CLI_ARGS,
                 responses: UNIT_RESPONSES,
             },
@@ -442,16 +458,15 @@ fn dry_run_query_parameter() -> Value {
     })
 }
 
+const ERROR_SCHEMA: &str = "OrcaError";
+const ERROR_RESPONSE: &str = "The call failed; `kind` sets the status";
+
 fn tool_error_response(desc: &str) -> Value {
     json!({
         "description": desc,
         "content": {
             "application/json": {
-                "schema": {
-                    "type": "object",
-                    "properties": { "error": { "type": "string" } },
-                    "required": ["error"]
-                }
+                "schema": { "$ref": format!("#/components/schemas/{ERROR_SCHEMA}") }
             }
         }
     })
@@ -950,7 +965,7 @@ mod tests {
     fn gizmo_def() -> Value {
         json!({
             "name": "gizmo.widget.get",
-            "description": "[MUTATES STATE] Fetch a widget",
+            "description": "Fetch a widget",
             "input_schema": {
                 "type": "object",
                 "properties": { "id": { "type": "string" } },
@@ -984,6 +999,35 @@ mod tests {
         assert_eq!(op["parameters"][0]["in"], "query");
         assert_eq!(spec["tags"][0]["name"], "gizmo.widget");
         assert_eq!(spec["x-tagGroups"][0]["name"], "Gizmo");
+        assert_eq!(op["x-orca-role"], "admin");
+        assert_eq!(op["x-orca-risk"], "medium");
+        assert_eq!(op["x-orca-mutates"], true);
+        assert_eq!(op["x-orca-local-only"], true);
+        assert_eq!(op["x-orca-second-factor"], false);
+        assert_eq!(op["x-orca-sensitive"], false);
+    }
+
+    #[test]
+    fn every_failure_response_is_the_orca_error_body() {
+        let mut spec = json!({ "openapi": "3.1.0", "paths": {} });
+        inject_plugin_tool_paths(&mut spec, &[gizmo_def()]);
+        let op = &spec["paths"]["/api/v1/gizmo.widget.get"]["post"];
+        for status in ["404", "500", "default"] {
+            assert_eq!(
+                op["responses"][status]["content"]["application/json"]["schema"]["$ref"],
+                "#/components/schemas/OrcaError",
+                "{status}"
+            );
+        }
+        let error = &spec["components"]["schemas"]["OrcaError"];
+        for field in ["kind", "message", "code", "field", "remediation"] {
+            assert!(error["properties"][field].is_object(), "{field}: {error}");
+        }
+        assert_eq!(
+            error["properties"]["kind"]["$ref"],
+            "#/components/schemas/ErrorKind"
+        );
+        assert!(spec["components"]["schemas"]["ErrorKind"].is_object());
     }
 
     #[test]
@@ -993,11 +1037,12 @@ mod tests {
             ToolOperation {
                 name: "gizmo.widget.get",
                 summary: "gizmo.widget.get",
-                description: "[MUTATES STATE] Fetch a widget",
+                description: "Fetch a widget",
                 tag: "gizmo.widget".to_owned(),
                 args_schema: gizmo_def()["input_schema"].clone(),
                 output_schema: gizmo_def()["output_schema"].clone(),
                 dry_run: true,
+                meta: PluginVerbDecl::parse(&gizmo_def()).expect("decl").meta(),
                 cli_args: TOOL_CLI_ARGS,
                 responses: TOOL_RESPONSES,
             },

@@ -39,7 +39,16 @@ fn non_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
 }
 
 #[derive(
-    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolRole {
@@ -58,6 +67,13 @@ impl ToolRole {
             Self::Admin => "admin",
             Self::SuperAdmin => "super-admin",
         }
+    }
+
+    #[must_use]
+    pub fn parse(role: &str) -> Option<Self> {
+        [Self::Any, Self::Read, Self::Admin, Self::SuperAdmin]
+            .into_iter()
+            .find(|r| r.as_str() == role)
     }
 }
 
@@ -103,6 +119,7 @@ pub enum ToolFlag {
     RemoteDispatchable,
     ToolCallable,
     RemoteAdmin,
+    Sensitive,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]

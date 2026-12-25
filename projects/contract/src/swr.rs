@@ -235,6 +235,7 @@ impl<T> Cached<T> {
             message: format!("{what}: {}", self.missing_reason()),
             code: self.error.is_none().then(|| WARMING_CODE.to_owned()),
             context: None,
+            field: None,
             remediation: None,
         }
         .into()

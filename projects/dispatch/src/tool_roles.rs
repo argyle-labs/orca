@@ -8,7 +8,7 @@ static SECOND_FACTOR: OnceLock<HashSet<&'static str>> = OnceLock::new();
 /// tables are link-time and frozen; plugins come and go at runtime.
 static PLUGIN_TOOLS: RwLock<Option<HashMap<String, PluginToolPolicy>>> = RwLock::new(None);
 
-pub use plugin_abi::ToolRole;
+pub use plugin_abi::{ToolFlag, ToolRole};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PolicyFlag {
@@ -18,6 +18,7 @@ enum PolicyFlag {
     LocalOnly,
     ToolCallable,
     RemoteAdmin,
+    Sensitive,
 }
 
 impl PolicyFlag {
@@ -29,6 +30,7 @@ impl PolicyFlag {
             Self::LocalOnly => 1 << 3,
             Self::ToolCallable => 1 << 4,
             Self::RemoteAdmin => 1 << 5,
+            Self::Sensitive => 1 << 6,
         }
     }
 }
@@ -46,6 +48,19 @@ impl PluginToolPolicy {
             role: role.as_str(),
             flags: 0,
         }
+    }
+
+    #[must_use]
+    pub fn from_flags(role: ToolRole, flags: &[ToolFlag]) -> Self {
+        let has = |flag| flags.contains(&flag);
+        Self::from_manifest(role)
+            .execute_gated(!has(ToolFlag::Ungated))
+            .data_mutation(has(ToolFlag::DataMutation))
+            .local_only(!has(ToolFlag::RemoteDispatchable))
+            .tool_callable(has(ToolFlag::ToolCallable))
+            .remote_admin(has(ToolFlag::RemoteAdmin))
+            .sensitive(has(ToolFlag::Sensitive))
+            .dry_run_aware(has(ToolFlag::DryRunAware))
     }
 
     const fn with(mut self, flag: PolicyFlag, on: bool) -> Self {
@@ -87,6 +102,11 @@ impl PluginToolPolicy {
     }
 
     #[must_use]
+    pub const fn sensitive(self, sensitive: bool) -> Self {
+        self.with(PolicyFlag::Sensitive, sensitive)
+    }
+
+    #[must_use]
     pub fn dry_run_aware(mut self, dry_run_aware: bool) -> Self {
         if dry_run_aware && matches!(self.role, "any" | "read") {
             self.role = ToolRole::Admin.as_str();
@@ -122,6 +142,11 @@ impl PluginToolPolicy {
     #[must_use]
     pub const fn is_remote_admin(self) -> bool {
         self.has(PolicyFlag::RemoteAdmin)
+    }
+
+    #[must_use]
+    pub const fn is_sensitive(self) -> bool {
+        self.has(PolicyFlag::Sensitive)
     }
 
     #[must_use]

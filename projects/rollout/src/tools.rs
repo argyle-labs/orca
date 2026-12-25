@@ -215,7 +215,7 @@ fn rollout_policy_detail(
     role = "admin",
     execute_gated = false,
     dry_run_aware = true,
-    description = "[MUTATES STATE] Validate and apply the fleet update policy from a meerkat checkout (`config/_fleet/rollout.toml`), on the controller it names. Every problem in the document is reported at once and nothing is applied unless it is all valid. Returns the revision and what changes; pass that revision back as `--revision` to apply exactly what was reviewed. The applying operator's authority is what automatic rolls act with, so re-applying an unchanged document renews it. Other systems holding a policy for a different controller drop it. `dryRun` validates and diffs without applying."
+    description = "Validate and apply the fleet update policy from a meerkat checkout (`config/_fleet/rollout.toml`), on the controller it names. Every problem in the document is reported at once and nothing is applied unless it is all valid. Returns the revision and what changes; pass that revision back as `--revision` to apply exactly what was reviewed. The applying operator's authority is what automatic rolls act with, so re-applying an unchanged document renews it. Other systems holding a policy for a different controller drop it. `dryRun` validates and diffs without applying."
 )]
 async fn rollout_policy_apply(
     args: PolicyApplyArgs,
@@ -283,7 +283,7 @@ async fn rollout_policy_apply(
     domain = "rollout.policy",
     verb = "retire",
     role = "admin",
-    description = "[MUTATES STATE] Drop this system's rollout policy unless it names `controller`. Sent by `rollout.policy.apply` to every other system when a controller is named, so a former controller stops rolling."
+    description = "Drop this system's rollout policy unless it names `controller`. Sent by `rollout.policy.apply` to every other system when a controller is named, so a former controller stops rolling."
 )]
 fn rollout_policy_retire(
     args: PolicyRetireArgs,
@@ -728,7 +728,7 @@ fn force_warning(plan: &RolloutPlan) -> String {
     role = "admin",
     execute_gated = false,
     dry_run_aware = true,
-    description = "[MUTATES STATE] Pause, resume, skip or force a roll plan. `pause` stops after the system in flight; `resume` continues in maintenance windows and retries the failed systems of a halted ring; `skip` abandons the release; `force` rolls the next ring now, ignoring windows, and needs `confirm`. Changes the recorded plan only; the controller acts on it within a minute. `dryRun` checks the action without changing anything."
+    description = "Pause, resume, skip or force a roll plan. `pause` stops after the system in flight; `resume` continues in maintenance windows and retries the failed systems of a halted ring; `skip` abandons the release; `force` rolls the next ring now, ignoring windows, and needs `confirm`. Changes the recorded plan only; the controller acts on it within a minute. `dryRun` checks the action without changing anything."
 )]
 fn rollout_control(
     args: RolloutControlArgs,

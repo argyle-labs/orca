@@ -91,6 +91,7 @@ fn reject_unknown_keys(tool: &str, args: &Value, accepted: &AcceptedKeys) -> Res
         return Ok(());
     }
     unknown.sort_unstable();
+    let field = unknown.first().map(|k| (*k).to_owned()).unwrap_or_default();
     Err(contract::OrcaError::invalid(format!(
         "invalid args for {tool}: unknown field(s) {}",
         unknown
@@ -100,7 +101,33 @@ fn reject_unknown_keys(tool: &str, args: &Value, accepted: &AcceptedKeys) -> Res
             .join(", ")
     ))
     .with_code("args.invalid")
+    .with_field(field)
     .into())
+}
+
+#[must_use]
+pub fn carries_secret(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => {
+            map.get(contract::SECRET_EXTENSION) == Some(&Value::Bool(true))
+                || map.values().any(carries_secret)
+        }
+        Value::Array(items) => items.iter().any(carries_secret),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    }
+}
+
+fn carries_secret_fields<T: OrcaTool>() -> bool {
+    static CACHE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, bool>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *cache.entry(T::NAME).or_insert_with(|| {
+        carries_secret(&schemars::schema_for!(T::Args).to_value())
+            || carries_secret(&schemars::schema_for!(T::Output).to_value())
+    })
 }
 
 fn with_refusal_hint(err: anyhow::Error, ctx: &ToolCtx) -> anyhow::Error {
@@ -120,9 +147,14 @@ fn with_refusal_hint(err: anyhow::Error, ctx: &ToolCtx) -> anyhow::Error {
 
 pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value) -> Result<A> {
     serde_path_to_error::deserialize(args).map_err(|e| {
-        contract::OrcaError::invalid(format!("invalid args for {tool}: {e}"))
-            .with_code("args.invalid")
-            .into()
+        let field = e.path().to_string();
+        let err = contract::OrcaError::invalid(format!("invalid args for {tool}: {e}"))
+            .with_code("args.invalid");
+        if field == "." {
+            err.into()
+        } else {
+            err.with_field(field).into()
+        }
     })
 }
 
@@ -150,6 +182,7 @@ pub trait ErasedTool: Send + Sync {
     fn required_role(&self) -> &'static str;
     fn data_mutation(&self) -> bool;
     fn requires_second_factor(&self) -> bool;
+    fn sensitive(&self) -> bool;
     fn execute_gated(&self) -> bool;
     fn risk(&self) -> contract::Risk;
     fn dry_run_aware(&self) -> bool;
@@ -251,6 +284,10 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
 
     fn requires_second_factor(&self) -> bool {
         T::REQUIRES_SECOND_FACTOR
+    }
+
+    fn sensitive(&self) -> bool {
+        T::SENSITIVE || carries_secret_fields::<T>()
     }
 
     fn execute_gated(&self) -> bool {
@@ -488,6 +525,7 @@ fn tool_flags(t: &dyn ErasedTool) -> Vec<plugin_abi::ToolFlag> {
         (t.remote_ok(), ToolFlag::RemoteDispatchable),
         (t.tool_callable(), ToolFlag::ToolCallable),
         (t.remote_admin(), ToolFlag::RemoteAdmin),
+        (t.sensitive(), ToolFlag::Sensitive),
     ]
     .into_iter()
     .filter_map(|(on, flag)| on.then_some(flag))

@@ -2086,7 +2086,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
     domain = "system",
     verb = "join",
     role = "admin",
-    description = "[MUTATES STATE] Establish mesh membership. `action` selects the pairing path:\n  - `join`   — dial the inviter DIRECTLY over the bootstrap channel (no mDNS\n    required) and accept in one call (needs `addr` + `token`, optional `port`).\n  - `offer`  — push a membership offer to a joiner discovered via mDNS\n    (needs `addr`, optional `port`); returns a pairing code to show the\n    operator.\n  - `accept` — complete an out-of-band offer by its 6-char code (needs\n    `code`)."
+    description = "Establish mesh membership. `action` selects the pairing path:\n  - `join`   — dial the inviter DIRECTLY over the bootstrap channel (no mDNS\n    required) and accept in one call (needs `addr` + `token`, optional `port`).\n  - `offer`  — push a membership offer to a joiner discovered via mDNS\n    (needs `addr`, optional `port`); returns a pairing code to show the\n    operator.\n  - `accept` — complete an out-of-band offer by its 6-char code (needs\n    `code`)."
 )]
 async fn mesh_create(args: MeshCreateArgs, _ctx: &contract::ToolCtx) -> Result<MeshCreateOutput> {
     match args.action {
@@ -2159,7 +2159,7 @@ fn cancel_offer_target(
     domain = "system.mesh",
     verb = "update",
     role = "admin",
-    description = "[MUTATES STATE] Mutate mesh membership state on this host (or a `--peer` target). `action`\nselects the operation:\n  - `settings`     — read this member's tier, or accept a promotion grant\n    (`secure=true` + `grant`). Default.\n  - `sync`         — force a one-shot replication tick (optional `peer`\n    source filter).\n  - `recover`      — clear a stale `departed_at` flag on THIS host (needs\n    `peer_id`). LOCAL-ONLY: rejected for remote callers by the mesh listener.\n  - `cancel_offer` — clear stuck outbound pairing offer(s) for `addr` or `id`.\n  - `unpin`        — drop this host's identity pin for `peer_id`, so it\n    is accepted again with a cert that carries no identity name.\n  - `join_token`   — issue a single-use, short-lived join token.\n\nTrust, promotion and demotion live on `system.mesh.tier.update`."
+    description = "Mutate mesh membership state on this host (or a `--peer` target). `action`\nselects the operation:\n  - `settings`     — read this member's tier, or accept a promotion grant\n    (`secure=true` + `grant`). Default.\n  - `sync`         — force a one-shot replication tick (optional `peer`\n    source filter).\n  - `recover`      — clear a stale `departed_at` flag on THIS host (needs\n    `peer_id`). LOCAL-ONLY: rejected for remote callers by the mesh listener.\n  - `cancel_offer` — clear stuck outbound pairing offer(s) for `addr` or `id`.\n  - `unpin`        — drop this host's identity pin for `peer_id`, so it\n    is accepted again with a cert that carries no identity name.\n  - `join_token`   — issue a single-use, short-lived join token.\n\nTrust, promotion and demotion live on `system.mesh.tier.update`."
 )]
 async fn mesh_update(args: MeshUpdateArgs, ctx: &contract::ToolCtx) -> Result<MeshUpdateOutput> {
     match args.action {
@@ -2216,8 +2216,9 @@ async fn mesh_update(args: MeshUpdateArgs, ctx: &contract::ToolCtx) -> Result<Me
     domain = "system.mesh.tier",
     verb = "update",
     role = "super-admin",
+    sensitive = true,
     local_only = true,
-    description = "[SENSITIVE] [MUTATES STATE] Change the member tier on this host.\n`action` selects the operation:\n  - `promote` — promote member `id` to secure with a mesh-CA-signed grant;\n    run on a secure member that holds the mesh CA key. Default.\n  - `demote`  — demote this member to insecure; with `id`, revoke member\n    `id` in the secure registry so it is excluded from CA rotations."
+    description = "Change the member tier on this host.\n`action` selects the operation:\n  - `promote` — promote member `id` to secure with a mesh-CA-signed grant;\n    run on a secure member that holds the mesh CA key. Default.\n  - `demote`  — demote this member to insecure; with `id`, revoke member\n    `id` in the secure registry so it is excluded from CA rotations."
 )]
 async fn mesh_tier_update(args: MeshTierArgs, ctx: &contract::ToolCtx) -> Result<MeshTierOutput> {
     match args.action {
@@ -2248,7 +2249,7 @@ async fn mesh_tier_update(args: MeshTierArgs, ctx: &contract::ToolCtx) -> Result
     domain = "system.mesh",
     verb = "delete",
     role = "admin",
-    description = "[MUTATES STATE] Remove mesh membership. `action` selects the target:\n  - `kick`   — evict a paired peer: best-effort notify, then drop its\n    `mesh_peers` rows (needs `id`). Default.\n  - `leave`  — voluntary self exit: notify every paired peer, then drop all\n    `mesh_peers` rows on this host. LOCAL-ONLY: rejected for\n    remote callers by the mesh listener.\n  - `forget` — hard-delete a stale/orphan `peer_id` here AND fan a one-way\n    forget notice to every live member (needs `id`)."
+    description = "Remove mesh membership. `action` selects the target:\n  - `kick`   — evict a paired peer: best-effort notify, then drop its\n    `mesh_peers` rows (needs `id`). Default.\n  - `leave`  — voluntary self exit: notify every paired peer, then drop all\n    `mesh_peers` rows on this host. LOCAL-ONLY: rejected for\n    remote callers by the mesh listener.\n  - `forget` — hard-delete a stale/orphan `peer_id` here AND fan a one-way\n    forget notice to every live member (needs `id`)."
 )]
 async fn mesh_delete(args: MeshDeleteArgs, _ctx: &contract::ToolCtx) -> Result<MeshDeleteOutput> {
     match args.action {

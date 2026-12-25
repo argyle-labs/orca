@@ -15,6 +15,7 @@ pub mod tool_roles;
 pub mod tunnel_surface;
 pub mod unit_surface;
 pub mod ups_surface;
+pub mod verb_meta;
 pub mod vpn_surface;
 
 pub use action_sink::{ActionSink, set_action_sink};

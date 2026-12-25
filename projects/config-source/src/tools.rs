@@ -72,19 +72,6 @@ pub struct DiffOutput {
     pub fleet_documents: Vec<FleetDocumentCheck>,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
-pub struct NotImplementedArgs {}
-
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[schemars(
-    description = "Output shape for the not-yet-implemented verbs. These verbs always error; the typed struct keeps the OpenAPI surface free of opaque JSON."
-)]
-pub struct NotImplementedOutput {
-    pub implemented: bool,
-    pub detail: String,
-}
-
 // ── Implemented verbs ────────────────────────────────────────────────────────
 
 #[orca_tool(
@@ -200,64 +187,6 @@ fn config_source_diff(args: DiffArgs, _ctx: &contract::ToolCtx) -> anyhow::Resul
         live_config_rows: live_rows.len(),
         fleet_documents: fleet_docs::check_checkout(Path::new(root))?,
     })
-}
-
-// ── Stubbed verbs (surface shape only) ───────────────────────────────────────
-
-#[orca_tool(
-    id = "c399f5e8-ae31-7d74-906d-31a84b4d2b11",
-    domain = "config.source",
-    verb = "apply",
-    description = "[MUTATES STATE] [STUB] Write the reconcile plan to the live config store. Not implemented in the read-only slice — the mutation path (create/update/delete under `updated_by = \"config.source\"`) is a follow-up."
-)]
-fn config_source_apply(
-    _args: NotImplementedArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<NotImplementedOutput> {
-    anyhow::bail!(
-        "config.source.apply is not yet implemented (read-only slice; mutation is a follow-up)"
-    )
-}
-
-#[orca_tool(
-    id = "6f93966a-da57-743f-8884-2391f3358510",
-    domain = "config.source",
-    verb = "pull",
-    description = "[MUTATES STATE] [STUB] Fetch/refresh the meerkat checkout (git pull). Not implemented in the read-only slice."
-)]
-fn config_source_pull(
-    _args: NotImplementedArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<NotImplementedOutput> {
-    anyhow::bail!("config.source.pull is not yet implemented (read-only slice)")
-}
-
-#[orca_tool(
-    id = "6f7b986a-da43-75c4-8866-2191f31c841b",
-    domain = "config.source",
-    verb = "push",
-    description = "[MUTATES STATE] [STUB] PR-writeback of live rows back to git. Not implemented in the read-only slice."
-)]
-fn config_source_push(
-    _args: NotImplementedArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<NotImplementedOutput> {
-    anyhow::bail!(
-        "config.source.push is not yet implemented (read-only slice; PR-writeback is a follow-up)"
-    )
-}
-
-#[orca_tool(
-    id = "c2415f82-fc4d-78bb-b8cf-6679d3c69c18",
-    domain = "config.source",
-    verb = "sync",
-    description = "[MUTATES STATE] [STUB] One-shot pull → diff → apply → push. Not implemented in the read-only slice."
-)]
-fn config_source_sync(
-    _args: NotImplementedArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<NotImplementedOutput> {
-    anyhow::bail!("config.source.sync is not yet implemented (read-only slice)")
 }
 
 // ── Native support ───────────────────────────────────────────────────────────

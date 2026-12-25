@@ -25,6 +25,7 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     /// — set per-tool via `#[orca_tool(..., second_factor = true)]`, not implied
     /// by role tier. Default off.
     const REQUIRES_SECOND_FACTOR: bool = false;
+    const SENSITIVE: bool = false;
     /// Whether this tool is a **data mutation** — a write against an external
     /// managed system (a proxmox VM create, an unraid plugin install, …) as
     /// opposed to a control-plane admin op (auth, secrets, system, config).

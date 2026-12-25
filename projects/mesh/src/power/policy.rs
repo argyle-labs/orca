@@ -176,7 +176,7 @@ pub struct PowerConfigUpsertOutput {
     verb = "upsert",
     role = "admin",
     execute_gated = true,
-    description = "[MUTATES STATE] Replace the power policy at one scope. Setting `sleepAfterIdleSecs` is the opt-in to automatic sleep: once the person at the machine and orca's own work have both been idle that long, the system tells the mesh it is going and suspends. `wakeFor` lets other members wake it for the named work and is announced with every sleep."
+    description = "Replace the power policy at one scope. Setting `sleepAfterIdleSecs` is the opt-in to automatic sleep: once the person at the machine and orca's own work have both been idle that long, the system tells the mesh it is going and suspends. `wakeFor` lets other members wake it for the named work and is announced with every sleep."
 )]
 fn system_power_config_upsert(
     args: PowerConfigUpsertArgs,

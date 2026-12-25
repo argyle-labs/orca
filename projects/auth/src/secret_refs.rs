@@ -469,8 +469,9 @@ impl std::fmt::Debug for SecretItemReport {
     verb = "inject",
     cli = manual,
     role = "admin",
+    sensitive = true,
     execute_gated = false,
-    description = "[SENSITIVE] Render a template, replacing `{{ secret \"name\" }}` with the named orca secret and `<scheme>://...` with its value from the secrets backend that declares that scheme. Every external backend ref, including the ref behind a named secret, must fall inside that backend's allowed refs."
+    description = "Render a template, replacing `{{ secret \"name\" }}` with the named orca secret and `<scheme>://...` with its value from the secrets backend that declares that scheme. Every external backend ref, including the ref behind a named secret, must fall inside that backend's allowed refs."
 )]
 async fn secret_inject(
     args: SecretInjectArgs,
@@ -499,7 +500,8 @@ pub struct SecretItemReport {
     domain = "secrets",
     verb = "item",
     role = "admin",
-    description = "[SENSITIVE] Fetch every field of an item reference from the secrets backend that declares its scheme, as a label-to-value object. The item must fall inside that backend's allowed refs."
+    sensitive = true,
+    description = "Fetch every field of an item reference from the secrets backend that declares its scheme, as a label-to-value object. The item must fall inside that backend's allowed refs."
 )]
 async fn secret_item(
     args: SecretItemArgs,
@@ -565,7 +567,7 @@ async fn secret_allowed_refs_detail(
     local_only = true,
     execute_gated = true,
     data_mutation = false,
-    description = "[MUTATES STATE] Replace the scope prefixes a secrets backend's refs must match. Entries are '/'-separated segments with no whitespace."
+    description = "Replace the scope prefixes a secrets backend's refs must match. Entries are '/'-separated segments with no whitespace."
 )]
 async fn secret_allowed_refs_update(
     args: AllowedRefsUpdateArgs,
@@ -795,7 +797,7 @@ fn inject_cli_command() -> clap::Command {
 
 fn run_cli_command() -> clap::Command {
     clap::Command::new("run")
-        .about("[SENSITIVE] Resolve the secret references in an env file in one request and replace this process with the command, the resolved values set as environment variables. `${VAR}` expands from the current environment; single quotes are literal. OP_* and ORCA_* variables are not passed to the command. Local only; CLI only.")
+        .about("Resolve the secret references in an env file in one request and replace this process with the command, the resolved values set as environment variables. `${VAR}` expands from the current environment; single quotes are literal. OP_* and ORCA_* variables are not passed to the command. Local only; CLI only.")
         .arg(
             clap::Arg::new(ENV_FILE)
                 .long(ENV_FILE)
@@ -931,7 +933,7 @@ inventory::submit! {
     tool_registry::cli::CliOp {
         domain: "secrets",
         verb: "run",
-        summary: "[SENSITIVE] Run a command with secret references from an env file resolved into its environment. Local only; CLI only.",
+        summary: "Run a command with secret references from an env file resolved into its environment. Local only; CLI only.",
         build: run_cli_command,
         run: run_cli_run,
     }

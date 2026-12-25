@@ -201,6 +201,7 @@ pub struct ModelCreateArgs {
     #[arg(
         help = "API key stored in the encrypted orca DB. Only meaningful for `anthropic`; ignored for local providers and claude-code."
     )]
+    #[schemars(extend("x-orca-secret" = true))]
     pub api_key: Option<String>,
 }
 
@@ -226,7 +227,7 @@ pub struct ModelCreateOutput {
     id = "f26c8bf5-973b-7b68-ac6e-c090ffdf8f33",
     domain = "model",
     verb = "create",
-    description = "[MUTATES STATE] Install a new model. Errors if `id` already exists."
+    description = "Install a new model. Errors if `id` already exists."
 )]
 fn model_create(
     args: ModelCreateArgs,
@@ -280,6 +281,7 @@ pub struct ModelUpdateArgs {
     #[arg(long)]
     #[schemars(description = "Replace the stored API key.")]
     #[arg(help = "Replace the stored API key")]
+    #[schemars(extend("x-orca-secret" = true))]
     pub api_key: Option<String>,
     #[arg(long)]
     #[schemars(description = "Drop the stored API key.")]
@@ -306,7 +308,7 @@ impl std::fmt::Debug for ModelUpdateArgs {
     id = "ef20c0fe-ec0c-773d-bbcc-8347d4ffd2c2",
     domain = "model",
     verb = "update",
-    description = "[MUTATES STATE] Modify an existing model. Errors if `id` is unknown; use `model.create` to install one."
+    description = "Modify an existing model. Errors if `id` is unknown; use `model.create` to install one."
 )]
 fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
     let mut conn = db::open_default()?;
@@ -363,7 +365,7 @@ pub struct ModelDeleteOutput {
     id = "4a5a9710-c743-79d7-8c23-3e562624d9a0",
     domain = "model",
     verb = "delete",
-    description = "[MUTATES STATE] Remove a model row and its stored API key."
+    description = "Remove a model row and its stored API key."
 )]
 fn model_delete(
     args: ModelDeleteArgs,

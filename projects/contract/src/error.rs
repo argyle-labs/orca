@@ -63,7 +63,10 @@ impl ErrorKind {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "The body of every failed `/api/v1` call. `kind` is the broad bucket and sets the HTTP status; `code` is the stable reason a client branches on."
+)]
 pub struct OrcaError {
     pub kind: ErrorKind,
     pub message: String,
@@ -75,6 +78,11 @@ pub struct OrcaError {
     /// the surface layer (axum middleware / cli wrapper / mcp handler).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The argument the failure is about, as a dotted path into the request body, when there is one."
+    )]
+    pub field: Option<String>,
     /// How to unblock the failure, when the tool knows. Carried intact
     /// through REST, MCP, and plugin transport rather than flattened to text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +102,7 @@ impl OrcaError {
             message,
             code: None,
             context: None,
+            field: None,
             remediation: None,
         }
     }
@@ -124,6 +133,12 @@ impl OrcaError {
     #[must_use]
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
         self
     }
 
