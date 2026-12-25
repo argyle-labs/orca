@@ -7,7 +7,7 @@ use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 // Fleet result types live in `system` so the hook signature is expressible
 // there without `system` depending on `mesh`.
 use mesh::fleet_targets::{Target, fleet_targets};
-use mesh::subscribe::{self, FleetUpdateEvent};
+use mesh::subscribe::{self, FleetUpdateEvent, FleetUpdateFrame};
 pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
 use system_plugins::plugin_manager::{
     PluginListArgs, PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput,
@@ -66,21 +66,21 @@ struct FleetProgressSeen {
 /// already writes at (once per host, plus daemon-phase notes).
 fn publish_new_progress(out: &FleetUpdateOutput, seen: &mut FleetProgressSeen) {
     for note in out.notes.iter().skip(seen.notes) {
-        subscribe::publish_fleet_update(FleetUpdateEvent {
-            payload: note.clone(),
-        });
+        subscribe::publish_fleet_update(FleetUpdateEvent::of(&FleetUpdateFrame::Note {
+            text: note.clone(),
+        }));
     }
     seen.notes = seen.notes.max(out.notes.len());
     for row in out.systems.iter().skip(seen.systems) {
-        if let Ok(payload) = serde_json::to_string(row) {
-            subscribe::publish_fleet_update(FleetUpdateEvent { payload });
-        }
+        subscribe::publish_fleet_update(FleetUpdateEvent::of(&FleetUpdateFrame::System {
+            system: row.clone(),
+        }));
     }
     seen.systems = seen.systems.max(out.systems.len());
     for err in out.errors.iter().skip(seen.errors) {
-        subscribe::publish_fleet_update(FleetUpdateEvent {
-            payload: err.clone(),
-        });
+        subscribe::publish_fleet_update(FleetUpdateEvent::of(&FleetUpdateFrame::Error {
+            text: err.clone(),
+        }));
     }
     seen.errors = seen.errors.max(out.errors.len());
 }

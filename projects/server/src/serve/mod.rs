@@ -1789,9 +1789,15 @@ async fn fleet_update_ws(mut socket: ws::WebSocket) {
                     break;
                 }
             }
-            Err(RecvError::Lagged(n)) => {
-                let note = serde_json::json!({"gap": true, "dropped": n}).to_string();
-                if socket.send(Message::Text(note.into())).await.is_err() {
+            Err(RecvError::Lagged(dropped)) => {
+                let gap = mesh::subscribe::FleetUpdateEvent::of(
+                    &mesh::subscribe::FleetUpdateFrame::Gap { dropped },
+                );
+                if socket
+                    .send(Message::Text(gap.payload.into()))
+                    .await
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -1845,9 +1851,10 @@ async fn systems_ws(mut socket: ws::WebSocket, ctx: contract::ToolCtx) {
             },
         }
         let frame = match mesh::systems_roster(&ctx).await {
-            Ok(roster) => serde_json::to_string(&roster).unwrap_or_default(),
-            Err(e) => serde_json::json!({"error": format!("{e:#}")}).to_string(),
+            Ok(roster) => mesh::subscribe::SystemsFrame::Roster(roster),
+            Err(e) => mesh::subscribe::SystemsFrame::failed(&e),
         };
+        let frame = serde_json::to_string(&frame).unwrap_or_default();
         if frame.is_empty() || frame == last {
             continue;
         }

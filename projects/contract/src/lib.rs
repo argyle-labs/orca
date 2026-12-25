@@ -98,7 +98,7 @@ pub mod paging;
 pub mod remediation;
 pub use remediation::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, Blocked, Completion, CompletionInput,
-    FollowUpCall, ManualStep, ManualSteps, MissingAccess, Remediation, SaveTarget,
+    FollowUpCall, ManualStep, ManualSteps, MissingAccess, Remediation, Remedy, SaveTarget,
 };
 /// Dry-run plan returned by execute-gated tools (see `plan::ExecutionPlan`).
 pub mod plan;
@@ -208,6 +208,8 @@ pub use topology::TopologyClaim;
 pub mod host_facts;
 pub use host_facts::{HostFacts, HostFactsProvider};
 
+pub mod secret_arg;
+pub use secret_arg::{SecretRefArg, SecretRefResolver};
 pub mod secrets_backend;
 pub use secrets_backend::SecretsBackend;
 

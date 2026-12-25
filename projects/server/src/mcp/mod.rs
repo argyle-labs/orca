@@ -46,6 +46,8 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     // reads this host's roster only when an args parse has already failed.
     let arg_hint: Arc<dyn contract::ArgRefusalHint> = Arc::new(system::system_id::SystemIdHint);
     ctx.register_service(arg_hint);
+    let secret_refs: Arc<dyn contract::SecretRefResolver> = Arc::new(auth::secret_refs::SecretRefs);
+    ctx.register_service(secret_refs);
     // Everything is REMOTE_OK by default; install only the `local_only`
     // opt-outs as the denylist (reachability is default-allow, tightened per
     // tool via `local_only`, and separately gated by role).

@@ -69,6 +69,62 @@ pub struct FleetUpdateEvent {
     pub payload: String,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Debug, Clone)]
+#[serde(tag = "type", rename_all = "camelCase")]
+#[schemars(
+    description = "One text frame on `/api/subscribe/fleet-update`: a fleet roll's progress as it lands."
+)]
+pub enum FleetUpdateFrame {
+    Note {
+        text: String,
+    },
+    System {
+        system: system::fleet::FleetSystemResult,
+    },
+    Error {
+        text: String,
+    },
+    #[schemars(
+        description = "This subscriber fell behind and missed `dropped` frames; read `system.update.status` to catch up."
+    )]
+    Gap {
+        dropped: u64,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Debug)]
+#[serde(tag = "type", rename_all = "camelCase")]
+#[schemars(
+    description = "One text frame on `/api/subscribe/systems`, sent whenever the roster the caller may see changes."
+)]
+pub enum SystemsFrame {
+    Roster(crate::MeshInstancesOutput),
+    Error { code: String, message: String },
+}
+
+impl SystemsFrame {
+    #[must_use]
+    pub fn failed(error: &anyhow::Error) -> Self {
+        let code = error
+            .downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.code.clone())
+            .unwrap_or_else(|| "systems.roster_unavailable".to_owned());
+        Self::Error {
+            code,
+            message: error.to_string(),
+        }
+    }
+}
+
+impl FleetUpdateEvent {
+    #[must_use]
+    pub fn of(frame: &FleetUpdateFrame) -> Self {
+        Self {
+            payload: serde_json::to_string(frame).unwrap_or_default(),
+        }
+    }
+}
+
 fn fleet_update_bus() -> &'static broadcast::Sender<FleetUpdateEvent> {
     static BUS: OnceLock<broadcast::Sender<FleetUpdateEvent>> = OnceLock::new();
     BUS.get_or_init(|| {
