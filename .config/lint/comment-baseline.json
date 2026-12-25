@@ -229,7 +229,7 @@
   "projects/media/src/lib.rs": 146,
   "projects/media/src/matching.rs": 31,
   "projects/media/src/reconcile.rs": 47,
-  "projects/media/src/seam.rs": 65,
+  "projects/media/src/seam.rs": 38,
   "projects/media/src/search_driver.rs": 38,
   "projects/media/src/status.rs": 7,
   "projects/mesh/src/bootstrap.rs": 206,

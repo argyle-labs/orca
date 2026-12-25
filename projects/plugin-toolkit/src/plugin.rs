@@ -805,6 +805,34 @@ mod tests {
                 alternates: vec![],
             })
         }
+        async fn units(&self) -> Result<Vec<crate::media::MediaUnit>, MediaError> {
+            let unit = |seq: &str| crate::media::MediaUnit {
+                media_type: self.media_type,
+                identity: crate::media::MediaIdentity {
+                    title: format!("Saga {seq}"),
+                    year: None,
+                    external_ids: vec![],
+                    series: Some(crate::media::SeriesRef {
+                        name: "Saga".into(),
+                        sequence: Some(seq.into()),
+                    }),
+                },
+                variants: vec![],
+                sources: vec![],
+                downloaded_by: vec![],
+                served_by: vec![],
+            };
+            Ok(vec![unit("1"), unit("3")])
+        }
+        async fn scan(
+            &self,
+            req: &crate::media::ScanRequest,
+        ) -> Result<crate::media::MediaMutation, MediaError> {
+            Ok(crate::media::MediaMutation {
+                ok: true,
+                message: Some(if req.dry_run { "would scan" } else { "scanned" }.into()),
+            })
+        }
     }
 
     struct DemoService;
@@ -1043,6 +1071,47 @@ mod tests {
         );
         // An unrelated tool falls through (None → #[orca_tool] dispatch).
         assert!(dispatch("audiobookshelf.some_tool", serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn media_seam_verbs_dispatch_through_the_facet() {
+        let spec = Plugin::named("audiobookshelf")
+            .media(DemoMedia {
+                media_type: MediaType::Audiobooks,
+            })
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
+        let dispatch = spec.backend_dispatch.expect("has a dispatcher");
+        let op = |name: &str, args| {
+            dispatch(
+                &format!("media.__backend.audiobookshelf.audiobooks.{name}"),
+                args,
+            )
+            .expect("facet matched")
+        };
+
+        let scan = op(
+            "scan",
+            serde_json::json!({"scope": {"kind": "all"}, "dryRun": true}),
+        )
+        .expect("scan ok");
+        assert_eq!(
+            scan.pointer("/message"),
+            Some(&serde_json::json!("would scan"))
+        );
+
+        let audit = op("series_audit", serde_json::json!({})).expect("default audit");
+        assert_eq!(audit.pointer("/0/series"), Some(&serde_json::json!("Saga")));
+        assert_eq!(
+            audit.pointer("/0/missing"),
+            Some(&serde_json::json!([{"from": 2, "to": 2}]))
+        );
+
+        let refused = op("wanted_list", serde_json::json!(null)).expect_err("not implemented");
+        assert!(
+            refused.as_str().is_some_and(|m| m.contains("WantedList")),
+            "{refused}"
+        );
     }
 
     struct DemoScanner(&'static str);

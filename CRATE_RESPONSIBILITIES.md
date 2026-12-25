@@ -248,7 +248,13 @@ replication is expected** for that item. `served_by`/`downloaded_by` is **one
 relation at two levels**: the media *type* (what CAN acquire/serve it) and the
 managed *unit* (what actually got/holds THIS item — not derivable from the type).
 Tools: `media.{list, detail, located-at}` for the type level, `media.unit.{list,
-detail}` for the unit level. **Seams:** downloaders/indexers register as
+detail, rescan, want, skip, import, blocklist}` for the unit level, plus
+generic fan-out verbs `media.library.{scan, status, dedupe}`,
+`media.collection.{list, set}`, `media.metadata.{get, set}`,
+`media.wanted.{list, search}`, `media.series.{audit, renumber}` and
+`media.parity.audit` — each targets `--backend` or fans out over every backend of
+the media type advertising the matching `MediaCapability`. A plugin exposes all of
+these by implementing `MediaBackend` methods; no bespoke tool. **Seams:** downloaders/indexers register as
 `downloaded_by`; servers/libraries as `served_by`. Not a single "media plugin" —
 the domain is generic, plugins fill roles.
 
