@@ -33,6 +33,7 @@ async fn list_schemas(
             container: d.container,
             domains_file: d.domains_file,
             enabled: d.enabled,
+            tls: d.tls,
         })
         .collect();
     schemas.sort_by(|a, b| a.name.cmp(&b.name));
@@ -52,12 +53,17 @@ async fn list_schemas(
     id = "8cf22e48-cb03-7cec-a107-6ceff591da69",
     domain = "schema",
     verb = "create",
-    description = "[MUTATES STATE] Add or update a schema database in orca.db. Use container OR host/port, not both."
+    role = "admin",
+    description = "[MUTATES STATE] Add or update a schema database in orca.db. Use container OR host/port, not both. `tls` defaults to `verify`; `disabled` sends credentials in plaintext."
 )]
 async fn add_schema(
     args: AddSchemaArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SchemaMutationResult> {
+    let tls = args.tls.unwrap_or_default();
+    if tls.is_disabled() {
+        tracing::warn!(name = %args.name, "schema database registered with TLS disabled");
+    }
     let row = db::schema_databases::SchemaDbRow {
         name: args.name.clone(),
         driver: "mysql".to_owned(),
@@ -69,6 +75,7 @@ async fn add_schema(
         container: args.container,
         domains_file: args.domains_file,
         enabled: true,
+        tls,
     };
     db::pool::Db::process()
         .write_async(move |conn| db::schema_databases::upsert(conn, &row))
@@ -112,4 +119,16 @@ async fn schema_detail(
     view::build_schema_response()
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contract::OrcaToolDef;
+
+    #[test]
+    fn schema_writes_require_admin() {
+        assert_eq!(<AddSchema as OrcaToolDef>::REQUIRED_ROLE, "admin");
+        assert_eq!(<RemoveSchema as OrcaToolDef>::REQUIRED_ROLE, "admin");
+    }
 }

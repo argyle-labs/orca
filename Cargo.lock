@@ -4034,14 +4034,19 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
+ "rustls",
+ "rustls-platform-verifier",
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "x509-cert",
 ]
 
 [[package]]
@@ -4798,6 +4803,7 @@ dependencies = [
  "pulldown-cmark",
  "rpassword",
  "rustix",
+ "rustls",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -4859,6 +4865,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
  "wiremock",
 ]
 
@@ -5268,6 +5275,7 @@ dependencies = [
  "yoke 0.8.3",
  "zerocopy",
  "zerofrom",
+ "zeroize",
  "zerovec 0.11.6",
 ]
 
@@ -9343,6 +9351,7 @@ version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

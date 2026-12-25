@@ -151,6 +151,29 @@ impl<'de, T: Zeroize + Deserialize<'de>> Deserialize<'de> for Secret<T> {
     }
 }
 
+struct ByteCount(usize);
+
+impl std::io::Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn to_zeroizing_json<T: Serialize + ?Sized>(
+    value: &T,
+) -> serde_json::Result<zeroize::Zeroizing<Vec<u8>>> {
+    let mut count = ByteCount(0);
+    serde_json::to_writer(&mut count, value)?;
+    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(count.0));
+    serde_json::to_writer(&mut *out, value)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +189,20 @@ mod tests {
         Serialize,
         fmt::Display
     );
+
+    #[test]
+    fn zeroizing_json_is_written_into_one_exact_allocation() {
+        #[derive(Serialize)]
+        struct Wire {
+            key: String,
+        }
+        let value = Wire {
+            key: "a\nb".repeat(500),
+        };
+        let bytes = to_zeroizing_json(&value).unwrap();
+        assert_eq!(*bytes, serde_json::to_vec(&value).unwrap());
+        assert_eq!(bytes.capacity(), bytes.len());
+    }
 
     #[test]
     fn formatting_redacts() {

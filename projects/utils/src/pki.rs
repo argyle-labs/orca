@@ -23,13 +23,14 @@ use rcgen::{
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use x509_cert::Certificate;
 use x509_cert::der::{Decode, Encode};
 use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{KeyUsage, SubjectAltName, SubjectKeyIdentifier};
 use x509_cert::name::Name;
 use x509_cert::time::Time;
-use zeroize::{Zeroize as _, Zeroizing};
+use zeroize::Zeroizing;
 
 // ── Algorithm + validity policy ──────────────────────────────────────────────
 //
@@ -64,6 +65,12 @@ fn gen_keypair_browser_tls() -> Result<KeyPair> {
     KeyPair::generate_p256()
 }
 
+const PEM_KEY_BEGIN: &str = "-----BEGIN PRIVATE KEY-----\r\n";
+const PEM_KEY_END: &str = "-----END PRIVATE KEY-----\r\n";
+const PEM_EOL: &str = "\r\n";
+const PEM_LINE_BYTES: usize = 48;
+const PEM_LINE_CHARS: usize = 64;
+
 pub struct KeyPair {
     signer: KeyMaterial,
     pkcs8: Zeroizing<Vec<u8>>,
@@ -89,10 +96,8 @@ impl KeyPair {
     }
 
     pub fn from_pem(pem: &str) -> Result<Self> {
-        let key = rustls_pemfile::private_key(&mut pem.as_bytes())
-            .context("read private key PEM")?
-            .context("no private key in PEM")?;
-        let rustls::pki_types::PrivateKeyDer::Pkcs8(der) = key else {
+        let key = parse_private_key(pem)?;
+        let rustls::pki_types::PrivateKeyDer::Pkcs8(der) = &*key else {
             anyhow::bail!("private key is not PKCS#8");
         };
         Self::from_pkcs8(der.secret_pkcs8_der())
@@ -121,10 +126,28 @@ impl KeyPair {
 
     #[must_use]
     pub fn serialize_pem(&self) -> Zeroizing<String> {
-        let block = pem::Pem::new("PRIVATE KEY", self.pkcs8.to_vec());
-        let encoded = Zeroizing::new(pem::encode(&block));
-        block.into_contents().zeroize();
-        encoded
+        use base64::Engine as _;
+
+        let lines = self.pkcs8.len().div_ceil(PEM_LINE_BYTES);
+        let encoded = self.pkcs8.len().div_ceil(3) * 4;
+        let mut out = Zeroizing::new(String::with_capacity(
+            PEM_KEY_BEGIN.len() + encoded + lines * PEM_EOL.len() + PEM_KEY_END.len(),
+        ));
+        out.push_str(PEM_KEY_BEGIN);
+        let mut line = Zeroizing::new([0_u8; PEM_LINE_CHARS]);
+        for chunk in self.pkcs8.chunks(PEM_LINE_BYTES) {
+            let written = base64::engine::general_purpose::STANDARD
+                .encode_slice(chunk, line.as_mut_slice())
+                .unwrap_or_default();
+            out.push_str(
+                line.get(..written)
+                    .and_then(|encoded| std::str::from_utf8(encoded).ok())
+                    .unwrap_or_default(),
+            );
+            out.push_str(PEM_EOL);
+        }
+        out.push_str(PEM_KEY_END);
+        out
     }
 
     #[must_use]
@@ -983,9 +1006,9 @@ pub fn sign_peer_csr(
 
 // ── CA-key replication ───────────────────────────────────────────────────────
 
-pub fn export_mesh_ca_keypair(pki_dir: &Path) -> Result<(String, String)> {
+pub fn export_mesh_ca_keypair(pki_dir: &Path) -> Result<(String, Zeroizing<String>)> {
     let cert = read_pki_file(mesh_ca_cert_path(pki_dir)).context("export: read mesh CA cert")?;
-    let key = read_pki_file(mesh_ca_key_path(pki_dir))
+    let key = read_key_file(mesh_ca_key_path(pki_dir))
         .context("export: read mesh CA key — this host is not founder-equivalent")?;
     Ok((cert, key))
 }
@@ -1465,7 +1488,6 @@ pub fn verify_refreshed_peer_certs(
 ) -> Result<()> {
     use rustls::client::danger::ServerCertVerifier;
     use rustls::pki_types::{ServerName, UnixTime};
-    use std::sync::Arc;
 
     let mut ca_pems = vec![read_pki_file(mesh_ca_cert_path(pki_dir)).context("read mesh CA cert")?];
     if let Ok(prev) = read_pki_file(mesh_ca_previous_cert_path(pki_dir)) {
@@ -1868,26 +1890,40 @@ pub fn load_plugin(pki_dir: &Path, plugin_id: &str) -> Result<NodeBundle> {
 
 // ── rustls helpers ────────────────────────────────────────────────────────────
 
-/// Build a rustls `CertificateDer` + `PrivateKeyDer` from PEM strings.
-pub fn parse_cert_and_key(
-    cert_pem: &str,
+fn parse_private_key(
     key_pem: &str,
-) -> Result<(
-    Vec<rustls::pki_types::CertificateDer<'static>>,
-    rustls::pki_types::PrivateKeyDer<'static>,
-)> {
-    use rustls_pemfile::{certs, private_key};
-
-    let cert_chain: Vec<rustls::pki_types::CertificateDer<'static>> =
-        certs(&mut cert_pem.as_bytes())
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .context("parsing cert chain")?;
-
-    let key = private_key(&mut key_pem.as_bytes())
+) -> Result<Zeroizing<rustls::pki_types::PrivateKeyDer<'static>>> {
+    rustls_pemfile::private_key(&mut key_pem.as_bytes())
         .context("parsing private key")?
-        .context("no private key found in PEM")?;
+        .context("no private key found in PEM")
+        .map(Zeroizing::new)
+}
 
-    Ok((cert_chain, key))
+pub fn parse_cert_chain(cert_pem: &str) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>> {
+    rustls_pemfile::certs(&mut cert_pem.as_bytes())
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .context("parsing cert chain")
+}
+
+pub fn certified_key(cert_pem: &str, key_pem: &str) -> Result<Arc<rustls::sign::CertifiedKey>> {
+    let chain = parse_cert_chain(cert_pem)?;
+    let key = parse_private_key(key_pem)?;
+    let signing =
+        rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).context("load private key")?;
+    let certified = rustls::sign::CertifiedKey::new(chain, signing);
+    match certified.keys_match() {
+        Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {
+            Ok(Arc::new(certified))
+        }
+        Err(e) => Err(anyhow::Error::new(e).context("certificate does not match its private key")),
+    }
+}
+
+#[must_use]
+pub fn single_cert_resolver(
+    certified: Arc<rustls::sign::CertifiedKey>,
+) -> Arc<rustls::sign::SingleCertAndKey> {
+    Arc::new(rustls::sign::SingleCertAndKey::from(certified))
 }
 
 /// Build a `RootCertStore` containing the CA cert.
@@ -2048,24 +2084,24 @@ pub fn load_or_init_bootstrap_cert(pki_dir: &Path) -> Result<(String, Zeroizing<
 #[must_use]
 pub fn pinned_bootstrap_verifier(
     expected_fp: String,
-) -> std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier> {
-    std::sync::Arc::new(PinnedFpVerifier { expected_fp })
+) -> Arc<dyn rustls::client::danger::ServerCertVerifier> {
+    Arc::new(PinnedFpVerifier { expected_fp })
 }
 
 pub fn capturing_bootstrap_verifier(
-    captured: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-) -> std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier> {
-    std::sync::Arc::new(CapturingFpVerifier {
+    captured: Arc<std::sync::Mutex<Option<String>>>,
+) -> Arc<dyn rustls::client::danger::ServerCertVerifier> {
+    Arc::new(CapturingFpVerifier {
         captured,
         ca_pin: None,
     })
 }
 
 pub fn ca_pinned_capturing_bootstrap_verifier(
-    captured: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    captured: Arc<std::sync::Mutex<Option<String>>>,
     ca_pin: String,
-) -> std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier> {
-    std::sync::Arc::new(CapturingFpVerifier {
+) -> Arc<dyn rustls::client::danger::ServerCertVerifier> {
+    Arc::new(CapturingFpVerifier {
         captured,
         ca_pin: Some(ca_pin),
     })
@@ -2141,7 +2177,7 @@ pub fn mesh_ca_verifying_key(ca_cert_pem: &str) -> Result<ed25519_dalek::Verifyi
 
 #[derive(Debug)]
 struct CapturingFpVerifier {
-    captured: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    captured: Arc<std::sync::Mutex<Option<String>>>,
     ca_pin: Option<String>,
 }
 
@@ -2653,7 +2689,7 @@ pub fn read_pki_file(path: impl AsRef<Path>) -> std::io::Result<String> {
     std::io::read_to_string(f)
 }
 
-fn read_key_file(path: impl AsRef<Path>) -> std::io::Result<Zeroizing<String>> {
+pub fn read_key_file(path: impl AsRef<Path>) -> std::io::Result<Zeroizing<String>> {
     read_pki_file(path).map(Zeroizing::new)
 }
 
@@ -2928,13 +2964,34 @@ mod tests {
     }
 
     #[test]
-    fn parse_cert_and_key_works() {
+    fn certified_key_loads_a_matching_pair_and_refuses_a_mismatched_key() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         init(pki).unwrap();
         let bundle = load_server(pki).unwrap();
-        let (chain, _key) = parse_cert_and_key(&bundle.cert_pem, &bundle.key_pem).unwrap();
-        assert!(!chain.is_empty());
+        assert!(
+            !certified_key(&bundle.cert_pem, &bundle.key_pem)
+                .unwrap()
+                .cert
+                .is_empty()
+        );
+        let other = KeyPair::generate_p256().unwrap().serialize_pem();
+        assert!(certified_key(&bundle.cert_pem, &other).is_err());
+    }
+
+    #[test]
+    fn serialize_pem_matches_the_pem_crate_and_round_trips() {
+        for key in [
+            KeyPair::generate_ed25519().unwrap(),
+            KeyPair::generate_p256().unwrap(),
+        ] {
+            let block = pem::Pem::new("PRIVATE KEY", key.serialize_der().to_vec());
+            let encoded = key.serialize_pem();
+            assert_eq!(*encoded, pem::encode(&block));
+            assert_eq!(encoded.capacity(), encoded.len());
+            let reloaded = KeyPair::from_pem(&encoded).unwrap();
+            assert_eq!(*reloaded.serialize_der(), *key.serialize_der());
+        }
     }
 
     #[test]
@@ -3042,7 +3099,7 @@ mod tests {
         let (cert_pem, key_pem) = load_or_init_bootstrap_cert(pki).unwrap();
         assert!(bootstrap_cert_path(pki).exists());
 
-        let (chain, _) = parse_cert_and_key(&cert_pem, &key_pem).unwrap();
+        let chain = certified_key(&cert_pem, &key_pem).unwrap().cert.clone();
         let fp_from_cert = spki_fingerprint_der(&chain[0]).unwrap();
         assert_eq!(
             fp_from_cert, expected_fp,
@@ -3141,11 +3198,7 @@ mod tests {
         let after = std::fs::read_to_string(mesh_server_cert_path(pki)).unwrap();
         assert_ne!(before, after, "reissue must produce a different cert");
         // New cert still validates (chain intact).
-        let (chain, _) = parse_cert_and_key(
-            &after,
-            &std::fs::read_to_string(mesh_server_key_path(pki)).unwrap(),
-        )
-        .unwrap();
+        let chain = parse_cert_chain(&after).unwrap();
         assert!(!chain.is_empty());
     }
 
@@ -3630,11 +3683,7 @@ mod tests {
         init_mesh_ca(dir.path(), "founder").unwrap();
         let (csr, _) = build_peer_csr("alice", PeerRole::Client).unwrap();
         let (cert_pem, _) = sign_peer_csr(dir.path(), &csr, "alice", PeerRole::Client).unwrap();
-        let (chain, _) = parse_cert_and_key(
-            &cert_pem,
-            &std::fs::read_to_string(mesh_client_key_path(dir.path())).unwrap(),
-        )
-        .unwrap();
+        let chain = parse_cert_chain(&cert_pem).unwrap();
         assert_eq!(peer_common_name(&chain[0]).unwrap(), "alice");
     }
 
@@ -3970,6 +4019,78 @@ mod tests {
             Ok(())
         }
 
+        fn san_extensions(name: &str) -> Result<Any> {
+            use x509_cert::der::asn1::{Ia5String, OctetString};
+            use x509_cert::ext::Extension;
+            let san = SubjectAltName(vec![GeneralName::DnsName(Ia5String::new(name)?)]);
+            Ok(Any::encode_from(&vec![Extension {
+                extn_id: rfc5912::ID_CE_SUBJECT_ALT_NAME,
+                critical: false,
+                extn_value: OctetString::new(san.to_der()?)?,
+            }])?)
+        }
+
+        fn swap_once(bytes: &[u8], from: &[u8], to: &[u8]) -> Result<Vec<u8>> {
+            let at = bytes
+                .windows(from.len())
+                .position(|w| w == from)
+                .context("pattern not found")?;
+            let mut out = bytes.to_vec();
+            out.get_mut(at..at + from.len())
+                .context("pattern out of range")?
+                .copy_from_slice(to);
+            Ok(out)
+        }
+
+        #[test]
+        fn an_unsorted_extension_request_set_signed_as_sent_is_accepted() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            init_mesh_ca(dir.path(), "founder")?;
+            let key = KeyPair::generate_p256()?;
+            let (low, high) = {
+                let a = san_extensions("a.test")?.to_der()?;
+                let b = san_extensions("b.test")?.to_der()?;
+                if a < b { (a, b) } else { (b, a) }
+            };
+            let info = CertReqInfo {
+                version: Version::V1,
+                subject: Name::default(),
+                public_key: SubjectPublicKeyInfoOwned {
+                    algorithm: AlgorithmIdentifierOwned {
+                        oid: rfc5912::ID_EC_PUBLIC_KEY,
+                        parameters: curve(rfc5912::SECP_256_R_1)?,
+                    },
+                    subject_public_key: BitString::new(0, key.der_bytes())?,
+                },
+                attributes: SetOfVec::try_from(vec![Attribute {
+                    oid: rfc2985::PKCS_9_AT_EXTENSION_REQUEST,
+                    values: SetOfVec::try_from(vec![Any::from_der(&low)?, Any::from_der(&high)?])?,
+                }])?,
+            };
+            let sorted_info = info.to_der()?;
+            let sorted_values = [low.as_slice(), high.as_slice()].concat();
+            let unsorted_values = [high.as_slice(), low.as_slice()].concat();
+            let unsorted_info = swap_once(&sorted_info, &sorted_values, &unsorted_values)?;
+            assert_ne!(unsorted_info, sorted_info);
+            let signature = SigningKey::sign(&key, &unsorted_info)?;
+            let sorted_csr = CertReq {
+                info,
+                algorithm: AlgorithmIdentifierOwned {
+                    oid: rfc5912::ECDSA_WITH_SHA_256,
+                    parameters: None,
+                },
+                signature: BitString::new(0, signature)?,
+            }
+            .to_der()?;
+            let csr = pem::encode(&pem::Pem::new(
+                "CERTIFICATE REQUEST",
+                swap_once(&sorted_csr, &sorted_info, &unsorted_info)?,
+            ));
+            let (cert, _) = sign_peer_csr(dir.path(), &csr, "joiner", PeerRole::Client)?;
+            assert_eq!(cert_summary(&cert)?.cn, "joiner");
+            Ok(())
+        }
+
         #[test]
         fn an_unknown_csr_attribute_is_refused() -> Result<()> {
             let key = KeyPair::generate_p256()?;
@@ -4211,11 +4332,7 @@ mod tests {
         crate::tls::ensure_crypto_provider();
         let dir = tempfile::tempdir().unwrap();
         let (cert_pem, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
-        let (chain, _) = parse_cert_and_key(
-            &cert_pem,
-            &std::fs::read_to_string(bootstrap_key_path(dir.path())).unwrap(),
-        )
-        .unwrap();
+        let chain = parse_cert_chain(&cert_pem).unwrap();
         let actual_fp = spki_fingerprint_der(chain[0].as_ref()).unwrap();
 
         let v = pinned_bootstrap_verifier(actual_fp);
@@ -4236,19 +4353,19 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct FixedCert(std::sync::Arc<rustls::sign::CertifiedKey>);
+    struct FixedCert(Arc<rustls::sign::CertifiedKey>);
 
     impl rustls::server::ResolvesServerCert for FixedCert {
         fn resolve(
             &self,
             _: rustls::server::ClientHello<'_>,
-        ) -> Option<std::sync::Arc<rustls::sign::CertifiedKey>> {
-            Some(std::sync::Arc::clone(&self.0))
+        ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+            Some(Arc::clone(&self.0))
         }
     }
 
     fn bootstrap_handshake(
-        verifier: std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier>,
+        verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
         cert: rustls::pki_types::CertificateDer<'static>,
         signing_key: &KeyPair,
     ) -> std::result::Result<(), rustls::Error> {
@@ -4263,16 +4380,15 @@ mod tests {
         let server_cfg = crate::tls::server_config(crate::tls::TlsVersions::Tls13)
             .unwrap()
             .with_no_client_auth()
-            .with_cert_resolver(std::sync::Arc::new(FixedCert(std::sync::Arc::new(ck))));
+            .with_cert_resolver(Arc::new(FixedCert(Arc::new(ck))));
         let client_cfg = crate::tls::client_config(crate::tls::TlsVersions::Tls13)
             .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
         let sn = rustls::pki_types::ServerName::try_from("mesh-bootstrap.orca.local").unwrap();
-        let mut client =
-            rustls::ClientConnection::new(std::sync::Arc::new(client_cfg), sn).unwrap();
-        let mut server = rustls::ServerConnection::new(std::sync::Arc::new(server_cfg)).unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(client_cfg), sn).unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(server_cfg)).unwrap();
         for _ in 0..16 {
             if !client.is_handshaking() && !server.is_handshaking() {
                 return Ok(());
@@ -4291,7 +4407,7 @@ mod tests {
 
     fn bootstrap_cert_and_key(dir: &Path) -> (rustls::pki_types::CertificateDer<'static>, KeyPair) {
         let (cert_pem, key_pem) = load_or_init_bootstrap_cert(dir).unwrap();
-        let (chain, _) = parse_cert_and_key(&cert_pem, &key_pem).unwrap();
+        let chain = parse_cert_chain(&cert_pem).unwrap();
         (chain[0].clone(), KeyPair::from_pem(&key_pem).unwrap())
     }
 
@@ -4313,11 +4429,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (cert, key) = bootstrap_cert_and_key(dir.path());
         let impostor = KeyPair::generate_ed25519().unwrap();
-        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = Arc::new(std::sync::Mutex::new(None));
 
         assert!(
             bootstrap_handshake(
-                capturing_bootstrap_verifier(std::sync::Arc::clone(&slot)),
+                capturing_bootstrap_verifier(Arc::clone(&slot)),
                 cert.clone(),
                 &key
             )
@@ -4331,14 +4447,10 @@ mod tests {
         crate::tls::ensure_crypto_provider();
         let dir = tempfile::tempdir().unwrap();
         let (cert_pem, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
-        let (chain, _) = parse_cert_and_key(
-            &cert_pem,
-            &std::fs::read_to_string(bootstrap_key_path(dir.path())).unwrap(),
-        )
-        .unwrap();
+        let chain = parse_cert_chain(&cert_pem).unwrap();
         let expected = spki_fingerprint_der(chain[0].as_ref()).unwrap();
-        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let v = capturing_bootstrap_verifier(std::sync::Arc::clone(&slot));
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let v = capturing_bootstrap_verifier(Arc::clone(&slot));
         let sn = rustls::pki_types::ServerName::try_from("mesh-bootstrap.orca.local").unwrap();
         let now = rustls::pki_types::UnixTime::now();
         v.verify_server_cert(&chain[0], &[], &sn, &[], now).unwrap();
@@ -4360,17 +4472,16 @@ mod tests {
         let leaf = first_cert_der(&cert_pem).unwrap();
         let sn = rustls::pki_types::ServerName::try_from("mesh-bootstrap.orca.local").unwrap();
         let now = rustls::pki_types::UnixTime::now();
-        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = Arc::new(std::sync::Mutex::new(None));
         let good = ca_pinned_capturing_bootstrap_verifier(
-            std::sync::Arc::clone(&slot),
+            Arc::clone(&slot),
             mesh_ca_pin(&ca_pem).unwrap(),
         );
         good.verify_server_cert(&leaf, std::slice::from_ref(&ca_der), &sn, &[], now)
             .unwrap();
         assert!(slot.lock().unwrap().is_some());
-        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let bad =
-            ca_pinned_capturing_bootstrap_verifier(std::sync::Arc::clone(&slot), "00".repeat(32));
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let bad = ca_pinned_capturing_bootstrap_verifier(Arc::clone(&slot), "00".repeat(32));
         assert!(
             bad.verify_server_cert(&leaf, std::slice::from_ref(&ca_der), &sn, &[], now)
                 .is_err()
@@ -4418,7 +4529,7 @@ mod tests {
         let pki = dir.path();
         init(pki).unwrap();
         let bundle = load_server(pki).unwrap();
-        let (chain, _) = parse_cert_and_key(&bundle.cert_pem, &bundle.key_pem).unwrap();
+        let chain = parse_cert_chain(&bundle.cert_pem).unwrap();
         let cert = Certificate::from_der(&chain[0]).unwrap();
         let oid = cert
             .tbs_certificate()

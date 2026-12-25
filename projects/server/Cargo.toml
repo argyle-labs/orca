@@ -134,6 +134,7 @@ hyper = { workspace = true }
 hyper-util = { workspace = true }
 
 # TLS (for plugin host — shared version with rustls already in the tree)
+rustls = { workspace = true }
 
 # rust-embed: still built — needed by docs/agents modules for embedded assets
 # (config/docs.rs, files/embedded.rs). The frontend is no longer embedded, so

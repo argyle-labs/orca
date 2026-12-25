@@ -1,9 +1,12 @@
 use std::collections::HashMap;
 
+use anyhow::Context as _;
+use db::schema_databases::{DbTls, DbTlsCa};
 use utils::path::expand_tilde;
 
 use mysql_async::Pool;
 use mysql_async::prelude::Queryable;
+use rustls_platform_verifier::BuilderVerifierExt as _;
 use serde::Deserialize;
 
 use crate::types::{
@@ -22,27 +25,47 @@ const MYSQL_FOREIGN_KEYS_SQL: &str = "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED
      WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MysqlDatabaseName(String);
+struct DockerDatabaseName(String);
 
-impl MysqlDatabaseName {
-    const MAX_LEN: usize = 64;
+impl DockerDatabaseName {
+    const MAX_CHARS: usize = 64;
 
     fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl TryFrom<&str> for MysqlDatabaseName {
+impl TryFrom<&str> for DockerDatabaseName {
     type Error = anyhow::Error;
 
     fn try_from(name: &str) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            (1..=Self::MAX_LEN).contains(&name.len())
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$'),
-            "invalid MySQL database name {name:?}: use 1-{} of A-Z, a-z, 0-9, _ and $",
-            Self::MAX_LEN
+            !name.is_empty() && !name.contains('\0') && name.chars().count() <= Self::MAX_CHARS,
+            "invalid MySQL database name {name:?}: use 1-{} characters and no NUL",
+            Self::MAX_CHARS
+        );
+        Ok(Self(name.to_owned()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContainerName(String);
+
+impl ContainerName {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<&str> for ContainerName {
+    type Error = anyhow::Error;
+
+    fn try_from(name: &str) -> anyhow::Result<Self> {
+        let mut chars = name.chars();
+        anyhow::ensure!(
+            chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+                && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')),
+            "invalid container name {name:?}: use A-Z, a-z, 0-9, _, . and -, starting with a letter or digit"
         );
         Ok(Self(name.to_owned()))
     }
@@ -78,6 +101,7 @@ pub(crate) struct DbConfig {
     pub database: String,
     pub container: Option<String>,
     pub domains_file: Option<String>,
+    pub tls: DbTls,
 }
 
 impl From<db::schema_databases::SchemaDbRow> for DbConfig {
@@ -93,6 +117,7 @@ impl From<db::schema_databases::SchemaDbRow> for DbConfig {
             database: r.database,
             container: r.container,
             domains_file: r.domains_file,
+            tls: r.tls,
         }
     }
 }
@@ -110,6 +135,8 @@ struct TomlDbConfig {
     container: Option<String>,
     #[serde(alias = "domainsFile")]
     domains_file: Option<String>,
+    #[serde(default)]
+    tls: DbTls,
 }
 
 #[derive(Deserialize, Default)]
@@ -157,6 +184,7 @@ fn load_db_configs_from(toml_path: &std::path::Path) -> Vec<DbConfig> {
                 container: d.container.clone(),
                 domains_file: d.domains_file.clone(),
                 enabled: true,
+                tls: d.tls.clone(),
             };
             if let Err(e) = db::schema_databases::upsert(&conn, &row) {
                 tracing::warn!(name = %row.name, error = %e, "schema database migration from orca.toml failed");
@@ -175,6 +203,7 @@ fn load_db_configs_from(toml_path: &std::path::Path) -> Vec<DbConfig> {
                     database: d.database,
                     container: d.container,
                     domains_file: d.domains_file,
+                    tls: d.tls,
                 })
                 .collect();
         }
@@ -255,20 +284,55 @@ async fn query_database(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
     }
 }
 
-fn mysql_native_opts(cfg: &DbConfig) -> anyhow::Result<mysql_async::OptsBuilder> {
-    let database = MysqlDatabaseName::try_from(cfg.database.as_str())?;
+async fn ca_pem(ca: &DbTlsCa) -> anyhow::Result<String> {
+    let DbTlsCa::File(path) = ca;
+    let pem = tokio::fs::read_to_string(expand_tilde(path.as_str()))
+        .await
+        .with_context(|| format!("read CA file {}", path.as_str()))?;
+    anyhow::ensure!(
+        !utils::pki::ca_root_store(&pem)
+            .context("parse the CA PEM")?
+            .is_empty(),
+        "the CA PEM holds no certificate"
+    );
+    Ok(pem)
+}
+
+fn warn_plaintext(cfg: &DbConfig) {
+    tracing::warn!(
+        name = %cfg.name,
+        host = %cfg.host,
+        "schema database TLS is disabled: credentials and data cross the network in plaintext"
+    );
+}
+
+async fn mysql_ssl_opts(cfg: &DbConfig) -> anyhow::Result<Option<mysql_async::SslOpts>> {
+    let ssl = match &cfg.tls {
+        DbTls::Verify => mysql_async::SslOpts::default(),
+        DbTls::CaPem { ca } => mysql_async::SslOpts::default()
+            .with_root_certs(vec![ca_pem(ca).await?.into_bytes().into()])
+            .with_disable_built_in_roots(true),
+        DbTls::Disabled => {
+            warn_plaintext(cfg);
+            return Ok(None);
+        }
+    };
     utils::tls::ensure_crypto_provider();
+    Ok(Some(ssl))
+}
+
+async fn mysql_native_opts(cfg: &DbConfig) -> anyhow::Result<mysql_async::OptsBuilder> {
     Ok(mysql_async::OptsBuilder::default()
         .ip_or_hostname(cfg.host.clone())
         .tcp_port(cfg.port)
         .user(Some(cfg.user.clone()))
         .pass(Some(cfg.password.clone()))
-        .db_name(Some(database.as_str()))
-        .ssl_opts(mysql_async::SslOpts::default()))
+        .db_name(Some(cfg.database.clone()))
+        .ssl_opts(mysql_ssl_opts(cfg).await?))
 }
 
 async fn query_database_mysql_native(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
-    let pool = Pool::new(mysql_native_opts(cfg)?);
+    let pool = Pool::new(mysql_native_opts(cfg).await?);
     let mut conn = pool.get_conn().await?;
 
     let raw_tables: Vec<(String, Option<String>)> = conn.query(MYSQL_TABLES_SQL).await?;
@@ -281,26 +345,37 @@ async fn query_database_mysql_native(cfg: &DbConfig) -> anyhow::Result<SchemaTab
     Ok(build_schema_value(cfg, raw_tables, raw_cols, raw_fks))
 }
 
-async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Result<SchemaTab> {
-    let database = MysqlDatabaseName::try_from(cfg.database.as_str())?;
-    let pass_arg = format!("-p{}", cfg.password);
-    let base_args: Vec<String> = vec![
+fn docker_mysql_args(
+    container: &ContainerName,
+    user: &str,
+    database: &DockerDatabaseName,
+) -> Vec<String> {
+    vec![
         "exec".into(),
-        container.into(),
+        "-e".into(),
+        MYSQL_PWD.into(),
+        container.as_str().to_owned(),
         "mysql".into(),
-        "-u".into(),
-        cfg.user.clone(),
-        pass_arg,
-        database.as_str().to_owned(),
+        format!("--user={user}"),
+        format!("--database={}", database.as_str()),
         "--batch".into(),
         "--silent".into(),
-    ];
+    ]
+}
+
+const MYSQL_PWD: &str = "MYSQL_PWD";
+
+async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Result<SchemaTab> {
+    let database = DockerDatabaseName::try_from(cfg.database.as_str())?;
+    let container = ContainerName::try_from(container)?;
+    let base_args = docker_mysql_args(&container, &cfg.user, &database);
 
     let run = |sql: &'static str| {
         let mut args = base_args.clone();
         args.extend(["-e".into(), sql.to_owned()]);
         async move {
             let out = utils::privileged::host_command("docker")?
+                .env(MYSQL_PWD, &cfg.password)
                 .args(&args)
                 .output()
                 .await?;
@@ -341,16 +416,49 @@ async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Resul
     Ok(build_schema_value(cfg, raw_tables, raw_cols, raw_fks))
 }
 
-async fn query_database_postgres(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
-    let (client, connection) = tokio_postgres::Config::new()
-        .host(&cfg.host)
+async fn postgres_tls(cfg: &DbConfig) -> anyhow::Result<Option<rustls::ClientConfig>> {
+    let builder = utils::tls::client_config(utils::tls::TlsVersions::Tls12And13)?;
+    Ok(Some(match &cfg.tls {
+        DbTls::Verify => builder
+            .with_platform_verifier()
+            .context("load the platform TLS roots")?
+            .with_no_client_auth(),
+        DbTls::CaPem { ca } => builder
+            .with_root_certificates(utils::pki::ca_root_store(&ca_pem(ca).await?)?)
+            .with_no_client_auth(),
+        DbTls::Disabled => {
+            warn_plaintext(cfg);
+            return Ok(None);
+        }
+    }))
+}
+
+async fn postgres_client(cfg: &DbConfig) -> anyhow::Result<tokio_postgres::Client> {
+    let mut pg = tokio_postgres::Config::new();
+    pg.host(&cfg.host)
         .port(cfg.port)
         .user(&cfg.user)
         .password(&cfg.password)
-        .dbname(&cfg.database)
-        .connect(tokio_postgres::NoTls)
+        .dbname(&cfg.database);
+    let Some(tls) = postgres_tls(cfg).await? else {
+        let (client, connection) = pg
+            .ssl_mode(tokio_postgres::config::SslMode::Disable)
+            .connect(tokio_postgres::NoTls)
+            .await?;
+        tokio::spawn(connection);
+        return Ok(client);
+    };
+    let (client, connection) = pg
+        .ssl_mode(tokio_postgres::config::SslMode::Require)
+        .channel_binding(tokio_postgres::config::ChannelBinding::Prefer)
+        .connect(crate::tls_postgres::MakeRustlsConnect::new(tls))
         .await?;
     tokio::spawn(connection);
+    Ok(client)
+}
+
+async fn query_database_postgres(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
+    let client = postgres_client(cfg).await?;
 
     let tables_rows = client
         .query(
@@ -566,6 +674,7 @@ mod tests {
             database: ":memory:".into(),
             container: None,
             domains_file: None,
+            tls: DbTls::default(),
         }
     }
 
@@ -582,6 +691,7 @@ mod tests {
             container: None,
             domains_file: None,
             enabled: true,
+            tls: DbTls::default(),
         };
         let cfg = DbConfig::from(row);
         assert_eq!(cfg.port, 5432);
@@ -601,6 +711,7 @@ mod tests {
             container: Some("c".into()),
             domains_file: Some("~/d.json".into()),
             enabled: true,
+            tls: DbTls::default(),
         };
         let cfg = DbConfig::from(row);
         assert_eq!(cfg.port, 3307);
@@ -622,6 +733,7 @@ mod tests {
             container: None,
             domains_file: None,
             enabled: true,
+            tls: DbTls::default(),
         };
         assert_eq!(DbConfig::from(row).port, 3306);
     }
@@ -931,6 +1043,7 @@ domainsFile = "~/domains.json"
             database: path.to_string_lossy().into_owned(),
             container: None,
             domains_file: None,
+            tls: DbTls::default(),
         }
     }
 
@@ -992,46 +1105,129 @@ domainsFile = "~/domains.json"
             database: "d".into(),
             container: None,
             domains_file: None,
+            tls: DbTls::default(),
         }
     }
 
     #[test]
-    fn mysql_database_names_are_validated() {
-        for ok in ["app", "app_db", "App$2", &"a".repeat(64)] {
-            assert!(MysqlDatabaseName::try_from(ok).is_ok(), "{ok}");
+    fn docker_database_names_allow_anything_mysql_does() {
+        for ok in ["app", "my-app", "café", "d' OR '1'='1", &"é".repeat(64)] {
+            assert!(DockerDatabaseName::try_from(ok).is_ok(), "{ok}");
         }
-        for bad in [
-            "",
-            "d' OR '1'='1",
-            "-e",
-            "db name",
-            "db;DROP",
-            "db`x",
-            &"a".repeat(65),
-        ] {
-            assert!(MysqlDatabaseName::try_from(bad).is_err(), "{bad}");
+        for bad in ["", "db\0x", &"a".repeat(65)] {
+            assert!(DockerDatabaseName::try_from(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
-    fn mysql_native_requires_tls() {
-        let mut cfg = refused_cfg("mysql");
-        cfg.database = "app".into();
-        let opts = mysql_async::Opts::from(mysql_native_opts(&cfg).unwrap());
-        assert!(opts.ssl_opts().is_some());
-        assert_eq!(opts.db_name(), Some("app"));
+    fn container_names_are_validated() {
+        for ok in ["mysql", "db_1", "app.db-2", "9lives"] {
+            assert!(ContainerName::try_from(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "-e", ".hidden", "a b", "a;b", "a/b", "--privileged"] {
+            assert!(ContainerName::try_from(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn docker_args_carry_no_password_and_bind_the_database_name() {
+        let args = docker_mysql_args(
+            &ContainerName::try_from("db").unwrap(),
+            "-u",
+            &DockerDatabaseName::try_from("-e DROP").unwrap(),
+        );
+        assert_eq!(&args[..4], ["exec", "-e", "MYSQL_PWD", "db"]);
+        assert!(args.contains(&"--database=-e DROP".to_owned()));
+        assert!(args.contains(&"--user=-u".to_owned()));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.starts_with("-p") || a.contains("secret"))
+        );
     }
 
     #[tokio::test]
-    async fn mysql_paths_refuse_an_invalid_database_name_before_connecting() {
+    async fn mysql_native_verifies_tls_by_default() {
         let mut cfg = refused_cfg("mysql");
-        cfg.database = "d' OR '1'='1".into();
-        let native = query_database_mysql_native(&cfg).await.unwrap_err();
-        assert!(format!("{native:#}").contains("invalid MySQL database name"));
-        let docker = query_database_docker(&cfg, "orca-nonexistent-test-container")
+        cfg.database = "my-app".into();
+        let opts = mysql_async::Opts::from(mysql_native_opts(&cfg).await.unwrap());
+        let ssl = opts.ssl_opts().unwrap();
+        assert!(!ssl.accept_invalid_certs());
+        assert!(!ssl.skip_domain_validation());
+        assert!(!ssl.disable_built_in_roots());
+        assert_eq!(opts.db_name(), Some("my-app"));
+    }
+
+    fn ca_file(dir: &std::path::Path) -> std::path::PathBuf {
+        let path = dir.join("ca.pem");
+        let (cert, _) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        let pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            utils::encoding::base64_encode(cert.as_ref())
+        );
+        std::fs::write(&path, pem).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn mysql_ca_pem_trusts_only_the_given_ca() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = refused_cfg("mysql");
+        cfg.tls = format!("file:{}", ca_file(dir.path()).display())
+            .parse()
+            .unwrap();
+        let opts = mysql_async::Opts::from(mysql_native_opts(&cfg).await.unwrap());
+        let ssl = opts.ssl_opts().unwrap();
+        assert!(ssl.disable_built_in_roots());
+        assert_eq!(ssl.root_certs().len(), 1);
+        assert!(!ssl.accept_invalid_certs());
+    }
+
+    #[tokio::test]
+    async fn a_ca_file_without_a_certificate_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.pem");
+        std::fs::write(&path, "not a pem").unwrap();
+        let mut cfg = refused_cfg("mysql");
+        cfg.tls = format!("file:{}", path.display()).parse().unwrap();
+        assert!(mysql_native_opts(&cfg).await.is_err());
+        cfg.driver = "postgres".into();
+        assert!(postgres_tls(&cfg).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn disabled_tls_is_an_explicit_plaintext_connection() {
+        let mut cfg = refused_cfg("mysql");
+        cfg.tls = DbTls::Disabled;
+        let opts = mysql_async::Opts::from(mysql_native_opts(&cfg).await.unwrap());
+        assert!(opts.ssl_opts().is_none());
+        assert!(postgres_tls(&cfg).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn postgres_builds_a_verifying_tls_config_for_each_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = refused_cfg("postgres");
+        assert!(postgres_tls(&cfg).await.unwrap().is_some());
+        cfg.tls = format!("file:{}", ca_file(dir.path()).display())
+            .parse()
+            .unwrap();
+        assert!(postgres_tls(&cfg).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn the_docker_path_refuses_a_bad_name_before_running_anything() {
+        let mut cfg = refused_cfg("mysql");
+        cfg.database = String::new();
+        let err = query_database_docker(&cfg, "orca-nonexistent-test-container")
             .await
             .unwrap_err();
-        assert!(format!("{docker:#}").contains("invalid MySQL database name"));
+        assert!(format!("{err:#}").contains("invalid MySQL database name"));
+        cfg.database = "d".into();
+        let err = query_database_docker(&cfg, "--privileged")
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("invalid container name"));
     }
 
     #[tokio::test]
@@ -1139,6 +1335,7 @@ domainsFile = "~/domains.json"
                 container: None,
                 domains_file: None,
                 enabled: true,
+                tls: DbTls::default(),
             };
             db::schema_databases::upsert(&conn, &row).unwrap();
             drop(conn);
@@ -1217,6 +1414,7 @@ database = "legacydb"
                 container: None,
                 domains_file: Some(domains_path.to_string_lossy().into_owned()),
                 enabled: true,
+                tls: DbTls::default(),
             };
             db::schema_databases::upsert(&conn, &row).unwrap();
             drop(conn);
@@ -1276,6 +1474,7 @@ database = "legacydb"
                 container: None,
                 domains_file: None,
                 enabled: true,
+                tls: DbTls::default(),
             };
             db::schema_databases::upsert(&conn, &row).unwrap();
             drop(conn);
@@ -1321,6 +1520,7 @@ database = "legacydb"
                     container: None,
                     domains_file: None,
                     enabled: true,
+                    tls: DbTls::default(),
                 };
                 db::schema_databases::upsert(&conn, &row).unwrap();
             }
@@ -1361,6 +1561,7 @@ database = "legacydb"
                 container: None,
                 domains_file: None,
                 enabled: true,
+                tls: DbTls::default(),
             };
             db::schema_databases::upsert(&conn, &row).unwrap();
             drop(conn);
