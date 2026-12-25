@@ -1852,9 +1852,7 @@ async fn systems_ws(mut socket: ws::WebSocket, ctx: contract::ToolCtx) {
         }
         let frame = match mesh::systems_roster(&ctx).await {
             Ok(roster) => mesh::subscribe::SystemsFrame::Roster(roster),
-            Err(e) => mesh::subscribe::SystemsFrame::Error {
-                message: format!("{e:#}"),
-            },
+            Err(e) => mesh::subscribe::SystemsFrame::failed(&e),
         };
         let frame = serde_json::to_string(&frame).unwrap_or_default();
         if frame.is_empty() || frame == last {

@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use anyhow::Result;
-use contract::secret_arg::{SECRET_EXTENSION, SecretRefArg, SecretRefResolver};
+use contract::SECRET_EXTENSION;
+use contract::secret_arg::{SecretRefArg, SecretRefResolver};
 use contract::{OrcaError, ToolCtx};
 use serde_json::Value;
 
@@ -65,10 +66,23 @@ fn secret_fields(tool: &'static str, schema: impl FnOnce() -> Value) -> SecretFi
     }))
 }
 
+pub fn redact(tool: &'static str, schema: impl FnOnce() -> Value, inputs: &mut Value) {
+    let fields = secret_fields(tool, schema);
+    let Some(obj) = inputs.as_object_mut() else {
+        return;
+    };
+    for field in fields.iter() {
+        if let Some(v) = obj.get_mut(field).filter(|v| !v.is_null()) {
+            *v = Value::String(utils::scrub::REDACTED.to_owned());
+        }
+    }
+}
+
 pub async fn resolve(
     tool: &'static str,
     schema: impl FnOnce() -> Value,
     args: &mut Value,
+    dry_run: bool,
     ctx: &ToolCtx,
 ) -> Result<()> {
     let fields = secret_fields(tool, schema);
@@ -84,6 +98,10 @@ pub async fn resolve(
                 .with_code("args.invalid")
                 .with_field(field.clone())
         })?;
+        if dry_run {
+            *slot = Value::String(arg.secret_ref.to_string());
+            continue;
+        }
         let resolver = ctx.service::<Arc<dyn SecretRefResolver>>().map_err(|_| {
             OrcaError::unavailable(format!(
                 "{tool}: `{field}` is a secret reference, but this host resolves none"
@@ -143,22 +161,42 @@ mod tests {
         let resolver: Arc<dyn SecretRefResolver> = Arc::new(Echo);
         ctx.register_service(resolver);
         let mut args = json!({ "name": "m", "apiKey": { "secretRef": "model.anthropic.key" } });
-        resolve("secretargs.test.a", args_schema, &mut args, &ctx)
+        resolve("secretargs.test.a", args_schema, &mut args, false, &ctx)
             .await
             .unwrap();
         assert_eq!(args["apiKey"], "value-of-model.anthropic.key");
         let mut plain = json!({ "apiKey": "sk-plain" });
-        resolve("secretargs.test.a", args_schema, &mut plain, &ctx)
+        resolve("secretargs.test.a", args_schema, &mut plain, false, &ctx)
             .await
             .unwrap();
         assert_eq!(plain["apiKey"], "sk-plain");
     }
 
     #[tokio::test]
+    async fn a_dry_run_never_resolves_a_reference() {
+        let mut ctx = crate::test_ctx();
+        let resolver: Arc<dyn SecretRefResolver> = Arc::new(Echo);
+        ctx.register_service(resolver);
+        let mut args = json!({ "apiKey": { "secretRef": "model.anthropic.key" } });
+        resolve("secretargs.test.d", args_schema, &mut args, true, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(args["apiKey"], "model.anthropic.key");
+    }
+
+    #[test]
+    fn plan_inputs_are_redacted_by_secret_field_not_key_name() {
+        let mut inputs = json!({ "name": "m", "apiKey": "CANARY-PLAIN" });
+        redact("secretargs.test.e", args_schema, &mut inputs);
+        assert_eq!(inputs["apiKey"], utils::scrub::REDACTED);
+        assert_eq!(inputs["name"], "m");
+    }
+
+    #[tokio::test]
     async fn a_reference_without_a_resolver_is_refused() {
         let ctx = crate::test_ctx();
         let mut args = json!({ "apiKey": { "secretRef": "model.anthropic.key" } });
-        let err = resolve("secretargs.test.b", args_schema, &mut args, &ctx)
+        let err = resolve("secretargs.test.b", args_schema, &mut args, false, &ctx)
             .await
             .unwrap_err();
         let oe = err.downcast_ref::<OrcaError>().unwrap();
@@ -169,7 +207,7 @@ mod tests {
     async fn a_malformed_reference_names_its_field() {
         let ctx = crate::test_ctx();
         let mut args = json!({ "apiKey": { "secretRef": "not a ref" } });
-        let err = resolve("secretargs.test.c", args_schema, &mut args, &ctx)
+        let err = resolve("secretargs.test.c", args_schema, &mut args, false, &ctx)
             .await
             .unwrap_err();
         let oe = err.downcast_ref::<OrcaError>().unwrap();

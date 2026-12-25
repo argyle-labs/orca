@@ -85,21 +85,30 @@ fn orca_spec_json_with(plugin_tool_defs: &[OpenApiDoc]) -> OpenApiDoc {
     value
 }
 
+const FLEET_UPDATE_STREAM: &str = "/api/subscribe/fleet-update";
+const SYSTEMS_STREAM: &str = "/api/subscribe/systems";
+
+fn stream_role(path: &str) -> dispatch::tool_roles::ToolRole {
+    super::middleware::extra_path_role(path)
+        .and_then(dispatch::tool_roles::ToolRole::parse)
+        .unwrap_or(dispatch::tool_roles::ToolRole::Any)
+}
+
 fn event_streams() -> Vec<dispatch::openapi::PushStream> {
     vec![
         dispatch::openapi::PushStream {
-            path: "/api/subscribe/fleet-update",
+            path: FLEET_UPDATE_STREAM,
             operation_id: "subscribeFleetUpdate",
             summary: "Fleet-update progress, one frame per note, system row or error",
-            role: dispatch::tool_roles::ToolRole::Admin,
+            role: stream_role(FLEET_UPDATE_STREAM),
             frame_name: "FleetUpdateFrame",
             frame: schemars::schema_for!(mesh::subscribe::FleetUpdateFrame),
         },
         dispatch::openapi::PushStream {
-            path: "/api/subscribe/systems",
+            path: SYSTEMS_STREAM,
             operation_id: "subscribeSystems",
             summary: "The systems roster the caller may see, sent when it changes",
-            role: dispatch::tool_roles::ToolRole::Any,
+            role: stream_role(SYSTEMS_STREAM),
             frame_name: "SystemsFrame",
             frame: schemars::schema_for!(mesh::subscribe::SystemsFrame),
         },

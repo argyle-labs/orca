@@ -1222,6 +1222,7 @@ async fn detect_permission_drift(
     id = "1dad8edd-ab2c-7486-8b53-b187b71d6765",
     domain = "storage.share",
     verb = "update",
+    sensitive = true,
     description = "Edit a share row, or drive a coordinated source op. `action` omitted → CRUD PATCH; `drain` / `resume` / `reboot_source` → the coordinated orchestration."
 )]
 async fn storage_share_update(

@@ -239,7 +239,12 @@ fn authorize_call<T: OrcaTool>(ctx: &ToolCtx) -> Result<()> {
 
 fn execution_plan<T: OrcaTool>(args: Value, ctx: &ToolCtx) -> Result<Value> {
     parse_args::<T>(args.clone(), ctx)?;
-    let plan = contract::plan::ExecutionPlan::generic(T::NAME, args.into());
+    let mut plan = contract::plan::ExecutionPlan::generic(T::NAME, args.into());
+    crate::secret_args::redact(
+        T::NAME,
+        || schemars::schema_for!(T::Args).to_value(),
+        &mut plan.inputs.0,
+    );
     serde_json::to_value(&plan)
         .map_err(|e| anyhow::anyhow!("failed to serialize plan for {}: {e}", T::NAME))
 }
@@ -343,6 +348,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
                 T::NAME,
                 || schemars::schema_for!(T::Args).to_value(),
                 &mut args,
+                dry_run || ctx.dry_run(),
                 ctx,
             )
             .await?;

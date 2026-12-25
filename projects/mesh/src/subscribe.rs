@@ -99,7 +99,21 @@ pub enum FleetUpdateFrame {
 )]
 pub enum SystemsFrame {
     Roster(crate::MeshInstancesOutput),
-    Error { message: String },
+    Error { code: String, message: String },
+}
+
+impl SystemsFrame {
+    #[must_use]
+    pub fn failed(error: &anyhow::Error) -> Self {
+        let code = error
+            .downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.code.clone())
+            .unwrap_or_else(|| "systems.roster_unavailable".to_owned());
+        Self::Error {
+            code,
+            message: error.to_string(),
+        }
+    }
 }
 
 impl FleetUpdateEvent {
