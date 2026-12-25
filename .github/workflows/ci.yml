@@ -172,12 +172,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: actionlint
-        if: ${{ !cancelled() }}
-        uses: argyle-labs/.github/.github/actions/actionlint@main
-      - name: Plugin deps policy
-        if: ${{ !cancelled() }}
-        uses: argyle-labs/.github/.github/actions/plugin-deps-policy@main
       - name: Set up Rust (toolchain, sccache)
         if: ${{ hashFiles('nextest-archive.tar.zst') == '' }}
         uses: argyle-labs/.github/.github/actions/rust-setup@main
@@ -678,6 +672,76 @@ jobs:
           mode: record
           job: lint-yaml
           hash: ${{ steps.yaml-hash.outputs.hash }}
+          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: Input hash (actionlint)
+        id: actionlint-hash
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/source-hash@main
+        with:
+          image: ci-rust:1.95.0
+          workflow-file: .github/workflows/ci.yml
+          actions: actionlint
+          paths: ".github/workflows .github/actionlint.yaml"
+      - name: Pass cache (actionlint)
+        id: actionlint-pass
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        with:
+          mode: check
+          job: lint-actionlint
+          hash: ${{ steps.actionlint-hash.outputs.hash }}
+          force: ${{ needs.gate.outputs.force }}
+          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: actionlint
+        id: actionlint-run
+        if: ${{ !cancelled() && steps.actionlint-pass.outputs.hit != 'true' }}
+        uses: argyle-labs/.github/.github/actions/actionlint@main
+      - name: Record pass (actionlint)
+        if: ${{ !cancelled() && steps.actionlint-run.outcome == 'success' }}
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        with:
+          mode: record
+          job: lint-actionlint
+          hash: ${{ steps.actionlint-hash.outputs.hash }}
+          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: Input hash (deps-policy)
+        id: deps-policy-hash
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/source-hash@main
+        with:
+          image: ci-rust:1.95.0
+          workflow-file: .github/workflows/ci.yml
+          actions: plugin-deps-policy
+          paths: "Cargo.toml *Cargo.toml"
+      - name: Pass cache (deps-policy)
+        id: deps-policy-pass
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        with:
+          mode: check
+          job: lint-deps-policy
+          hash: ${{ steps.deps-policy-hash.outputs.hash }}
+          force: ${{ needs.gate.outputs.force }}
+          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: Plugin deps policy
+        id: deps-policy-run
+        if: ${{ !cancelled() && steps.deps-policy-pass.outputs.hit != 'true' }}
+        uses: argyle-labs/.github/.github/actions/plugin-deps-policy@main
+      - name: Record pass (deps-policy)
+        if: ${{ !cancelled() && steps.deps-policy-run.outcome == 'success' }}
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        with:
+          mode: record
+          job: lint-deps-policy
+          hash: ${{ steps.deps-policy-hash.outputs.hash }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
