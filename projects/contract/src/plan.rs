@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::json_any::JsonAny;
+use crate::risk::Risk;
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +46,30 @@ impl PlannedChange {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[schemars(description = "What the operator must do before `plan.apply` runs the plan.")]
+pub enum Confirmation {
+    #[default]
+    #[schemars(description = "A plain confirm.")]
+    Click,
+    #[schemars(
+        description = "Type `phrase` exactly and pass it to `plan.apply` as `confirmation`. The server compares; a client never does. `plan.apply` enforces it, and refusals; calling the verb directly without `dryRun` does not."
+    )]
+    Typed { phrase: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Why part of a plan cannot be applied. A plan with refusals can be shown but `plan.apply` refuses it."
+)]
+pub struct PlanRefusal {
+    #[schemars(description = "The target the refusal is about.")]
+    pub item: String,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
@@ -72,6 +97,23 @@ pub struct ExecutionPlan {
     pub inputs: JsonAny,
     #[schemars(description = "How to actually apply it.")]
     pub how_to_execute: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Pass to `plan.apply` to run exactly this plan. Absent when the plan was not recorded, e.g. on a nested call."
+    )]
+    pub plan_id: Option<utils::id::Id>,
+    #[serde(default)]
+    pub risk: Risk,
+    #[serde(default)]
+    pub confirmation: Confirmation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Unix milliseconds after which `plan.apply` answers `plan_expired`.")]
+    pub expires_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<PlanRefusal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "The api-surface ops applying the plan may call.")]
+    pub reaches: Vec<String>,
 }
 
 impl ExecutionPlan {
@@ -92,8 +134,25 @@ impl ExecutionPlan {
             changes: Vec::new(),
             detailed: false,
             inputs: utils::scrub::redact_json(inputs.0).into(),
-            how_to_execute: format!("re-invoke {tool} without `dryRun` to apply"),
+            how_to_execute: format!(
+                "pass `planId` to `plan.apply`, or re-invoke {tool} without `dryRun`"
+            ),
+            plan_id: None,
+            risk: Risk::default(),
+            confirmation: Confirmation::default(),
+            expires_at_ms: None,
+            refusals: Vec::new(),
+            reaches: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn refuse(mut self, item: impl Into<String>, reason: impl Into<String>) -> Self {
+        self.refusals.push(PlanRefusal {
+            item: item.into(),
+            reason: reason.into(),
+        });
+        self
     }
 
     #[must_use]

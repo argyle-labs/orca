@@ -54,7 +54,7 @@ pub fn inject_tool_paths(spec: &mut Value) {
     );
 
     let mut surface = Surface::default();
-    surface.add_error_schema();
+    surface.add_contract_schemas();
     for entry in admitted_registrations() {
         let Some(tool) = crate::registry::find(entry.name) else {
             continue;
@@ -67,7 +67,7 @@ pub fn inject_tool_paths(spec: &mut Value) {
                 tag: tag_for(entry.domain, entry.name),
                 args_schema: (entry.args_schema)(),
                 output_schema: (entry.output_schema)(),
-                dry_run: tool.execute_gated() || tool.dry_run_aware(),
+                dry_run: DryRun::of_tool(tool),
                 meta: VerbMeta::of_tool(tool),
                 cli_args: TOOL_CLI_ARGS,
                 responses: TOOL_RESPONSES,
@@ -89,7 +89,7 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
     };
     let mut conflicts = Vec::new();
     let mut surface = Surface::default();
-    surface.add_error_schema();
+    surface.add_contract_schemas();
     let mut path_collisions = std::collections::BTreeSet::new();
     for def in defs {
         let decl = match PluginVerbDecl::parse(def) {
@@ -115,8 +115,7 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
                 tag: tag_for(domain, name),
                 args_schema: decl.input_schema.clone(),
                 output_schema: decl.output_schema.clone().unwrap_or_else(|| json!({})),
-                dry_run: !decl.has(plugin_abi::ToolFlag::Ungated)
-                    || decl.has(plugin_abi::ToolFlag::DryRunAware),
+                dry_run: DryRun::of_decl(&decl),
                 meta,
                 cli_args: TOOL_CLI_ARGS,
                 responses: TOOL_RESPONSES,
@@ -136,6 +135,54 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
     conflicts
 }
 
+#[derive(Debug)]
+pub struct PushStream {
+    pub path: &'static str,
+    pub operation_id: &'static str,
+    pub summary: &'static str,
+    pub role: plugin_abi::ToolRole,
+    pub frame_name: &'static str,
+    pub frame: schemars::Schema,
+}
+
+const EVENTS_EXTENSION: &str = "x-orca-events";
+const SUBSCRIBE_TAG: &str = "subscribe";
+
+pub fn inject_event_streams(spec: &mut Value, streams: Vec<PushStream>) {
+    let Some(obj) = spec.as_object_mut() else {
+        return;
+    };
+    let mut surface = Surface::default();
+    surface.add_contract_schemas();
+    for stream in streams {
+        surface.add_component(stream.frame_name, stream.frame);
+        surface.paths.insert(
+            stream.path.to_owned(),
+            json!({ "get": {
+                "operationId": stream.operation_id,
+                "summary": stream.summary,
+                "description": format!(
+                    "WebSocket upgrade. Every text frame is one `{}`.",
+                    stream.frame_name
+                ),
+                "tags": [SUBSCRIBE_TAG],
+                (crate::verb_meta::ROLE_EXTENSION): stream.role.as_str(),
+                (EVENTS_EXTENSION): { "$ref": component_ref(stream.frame_name) },
+                "responses": {
+                    "101": { "description": "Switching to WebSocket" },
+                    "default": tool_error_response(ERROR_RESPONSE),
+                },
+            }}),
+        );
+    }
+    surface.tags.insert(SUBSCRIBE_TAG.to_owned());
+    let tags = std::mem::take(&mut surface.tags);
+    surface.merge_into(obj, "event stream");
+    merge_tool_tags(obj, &tags, |_| {
+        Some("Server push over WebSocket; `x-orca-events` names the frame schema".to_owned())
+    });
+}
+
 fn admitted_registrations() -> impl Iterator<Item = &'static OpenApiToolRegistration> {
     inventory::iter::<OpenApiToolRegistration>
         .into_iter()
@@ -153,10 +200,47 @@ struct ToolOperation<'a> {
     tag: String,
     args_schema: Value,
     output_schema: Value,
-    dry_run: bool,
+    dry_run: DryRun,
     meta: VerbMeta,
     cli_args: &'a str,
     responses: ResponseText,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DryRun {
+    Unsupported,
+    Plans,
+    Reports,
+}
+
+impl DryRun {
+    fn of_tool(tool: &dyn tool_registry::ErasedTool) -> Self {
+        if tool.execute_gated() {
+            Self::Plans
+        } else if tool.dry_run_aware() {
+            Self::Reports
+        } else {
+            Self::Unsupported
+        }
+    }
+
+    fn of_decl(decl: &PluginVerbDecl) -> Self {
+        if !decl.has(plugin_abi::ToolFlag::Ungated) {
+            Self::Plans
+        } else if decl.has(plugin_abi::ToolFlag::DryRunAware) {
+            Self::Reports
+        } else {
+            Self::Unsupported
+        }
+    }
+
+    const fn extension(self) -> Option<&'static str> {
+        match self {
+            Self::Unsupported => None,
+            Self::Plans => Some("plan"),
+            Self::Reports => Some("report"),
+        }
+    }
 }
 
 struct ResponseText {
@@ -204,14 +288,22 @@ impl Surface {
         (args_schema, output_schema)
     }
 
-    fn add_error_schema(&mut self) {
-        let (error, _) = self.prepare_schemas(
-            serde_json::to_value(schemars::schema_for!(contract::OrcaError))
-                .unwrap_or_else(|_| json!({})),
+    fn add_contract_schemas(&mut self) {
+        self.add_component(ERROR_SCHEMA, schemars::schema_for!(contract::OrcaError));
+        self.add_component(
+            PLAN_SCHEMA,
+            schemars::schema_for!(contract::plan::ExecutionPlan),
+        );
+    }
+
+    fn add_component(&mut self, name: &str, mut schema: schemars::Schema) {
+        schema.remove("title");
+        let (body, _) = self.prepare_schemas(
+            serde_json::to_value(schema).unwrap_or_else(|_| json!({})),
             json!({}),
             "",
         );
-        self.defs.insert(ERROR_SCHEMA.to_owned(), error);
+        self.defs.insert(name.to_owned(), body);
     }
 
     fn add_tool(&mut self, op: ToolOperation<'_>, defs_namespace: &str) {
@@ -227,8 +319,16 @@ impl Surface {
         {
             o.insert("description".to_owned(), json!(op.description));
         }
+        let output_schema = if op.dry_run == DryRun::Plans {
+            json!({ "anyOf": [output_schema, { "$ref": component_ref(PLAN_SCHEMA) }] })
+        } else {
+            output_schema
+        };
         if let Some(o) = post.as_object_mut() {
             o.extend(op.meta.openapi_extensions());
+            if let Some(mode) = op.dry_run.extension() {
+                o.insert(DRY_RUN_EXTENSION.to_owned(), json!(mode));
+            }
             o.insert("tags".to_owned(), json!([op.tag]));
             o.insert(
                 "x-codeSamples".to_owned(),
@@ -249,7 +349,7 @@ impl Surface {
                     "default": tool_error_response(ERROR_RESPONSE),
                 }),
             );
-            if op.dry_run {
+            if op.dry_run != DryRun::Unsupported {
                 o.insert("parameters".to_owned(), json!([dry_run_query_parameter()]));
             }
         }
@@ -366,7 +466,7 @@ pub fn inject_unit_paths(spec: &mut Value) {
     };
 
     let mut surface = Surface::default();
-    surface.add_error_schema();
+    surface.add_contract_schemas();
     let mut path_collisions = std::collections::BTreeSet::new();
 
     for op in ops {
@@ -383,7 +483,11 @@ pub fn inject_unit_paths(spec: &mut Value) {
                 tag: op.kind.clone(),
                 args_schema: op.input_schema,
                 output_schema: op.output_schema,
-                dry_run: crate::unit_surface::unit_dry_run_ok(&op.name),
+                dry_run: if crate::unit_surface::unit_dry_run_ok(&op.name) {
+                    DryRun::Reports
+                } else {
+                    DryRun::Unsupported
+                },
                 meta: VerbMeta::of_surface(&op.name, op.mutates),
                 cli_args: UNIT_CLI_ARGS,
                 responses: UNIT_RESPONSES,
@@ -459,14 +563,20 @@ fn dry_run_query_parameter() -> Value {
 }
 
 const ERROR_SCHEMA: &str = "OrcaError";
+const PLAN_SCHEMA: &str = "ExecutionPlan";
+const DRY_RUN_EXTENSION: &str = "x-orca-dry-run";
 const ERROR_RESPONSE: &str = "The call failed; `kind` sets the status";
+
+fn component_ref(name: &str) -> String {
+    format!("#/components/schemas/{name}")
+}
 
 fn tool_error_response(desc: &str) -> Value {
     json!({
         "description": desc,
         "content": {
             "application/json": {
-                "schema": { "$ref": format!("#/components/schemas/{ERROR_SCHEMA}") }
+                "schema": { "$ref": component_ref(ERROR_SCHEMA) }
             }
         }
     })
@@ -990,11 +1100,14 @@ mod tests {
         assert_eq!(op["description"], "Fetch a widget");
         let body = &op["requestBody"]["content"]["application/json"]["schema"];
         assert!(body["properties"]["id"].is_object());
-        let out = &op["responses"]["200"]["content"]["application/json"]["schema"];
+        let out = &op["responses"]["200"]["content"]["application/json"]["schema"]["anyOf"];
         assert_eq!(
-            out["properties"]["kind"]["$ref"],
+            out[0]["properties"]["kind"]["$ref"],
             "#/components/schemas/gizmo.WidgetKind"
         );
+        assert_eq!(out[1]["$ref"], "#/components/schemas/ExecutionPlan");
+        assert_eq!(op["x-orca-dry-run"], "plan");
+        assert!(spec["components"]["schemas"]["ExecutionPlan"]["properties"]["planId"].is_object());
         assert!(spec["components"]["schemas"]["gizmo.WidgetKind"].is_object());
         assert_eq!(op["parameters"][0]["in"], "query");
         assert_eq!(spec["tags"][0]["name"], "gizmo.widget");
@@ -1005,6 +1118,34 @@ mod tests {
         assert_eq!(op["x-orca-local-only"], true);
         assert_eq!(op["x-orca-second-factor"], false);
         assert_eq!(op["x-orca-sensitive"], false);
+    }
+
+    #[test]
+    fn an_event_stream_declares_its_frame_schema() {
+        #[derive(schemars::JsonSchema)]
+        #[expect(dead_code, reason = "only its schema is under test")]
+        struct GizmoFrame {
+            seq: u64,
+        }
+        let mut spec = json!({ "paths": {} });
+        inject_event_streams(
+            &mut spec,
+            vec![PushStream {
+                path: "/api/subscribe/gizmo",
+                operation_id: "subscribeGizmo",
+                summary: "Gizmo frames",
+                role: plugin_abi::ToolRole::Admin,
+                frame_name: "GizmoFrame",
+                frame: schemars::schema_for!(GizmoFrame),
+            }],
+        );
+        let op = &spec["paths"]["/api/subscribe/gizmo"]["get"];
+        assert_eq!(
+            op["x-orca-events"]["$ref"],
+            "#/components/schemas/GizmoFrame"
+        );
+        assert_eq!(op["x-orca-role"], "admin");
+        assert!(spec["components"]["schemas"]["GizmoFrame"]["properties"]["seq"].is_object());
     }
 
     #[test]
@@ -1041,7 +1182,7 @@ mod tests {
                 tag: "gizmo.widget".to_owned(),
                 args_schema: gizmo_def()["input_schema"].clone(),
                 output_schema: gizmo_def()["output_schema"].clone(),
-                dry_run: true,
+                dry_run: DryRun::Plans,
                 meta: PluginVerbDecl::parse(&gizmo_def()).expect("decl").meta(),
                 cli_args: TOOL_CLI_ARGS,
                 responses: TOOL_RESPONSES,
@@ -1131,7 +1272,7 @@ mod tests {
         assert_eq!(schemas["beta.Error"]["type"], "integer");
         let out = |p: &str| {
             spec["paths"][p]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
-                ["$ref"]
+                ["anyOf"][0]["$ref"]
                 .clone()
         };
         assert_eq!(out("/api/v1/alpha.get"), "#/components/schemas/alpha.Error");
@@ -1167,7 +1308,7 @@ mod tests {
             json!({ "type": "object" })
         );
         assert_eq!(
-            post["responses"]["200"]["content"]["application/json"]["schema"],
+            post["responses"]["200"]["content"]["application/json"]["schema"]["anyOf"][0],
             json!({})
         );
         assert_eq!(spec["paths"].as_object().map(Map::len), Some(1));

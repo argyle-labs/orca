@@ -190,6 +190,9 @@ pub struct HealthReport {
         description = "Headroom of the filesystem hosting `~/.orca`. `None` when the probe fails or no mount matches — a disk probe error never fails the health call, and older decoders ignore the field."
     )]
     pub disk: Option<DiskHealth>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "What on this system needs attention, and the fixes.")]
+    pub remedies: Vec<contract::Remedy>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -314,6 +317,9 @@ pub struct MeshHealthRow {
         description = "Why this system could not be reported on. The sweep continues past it, so one unreachable system never hides the health of the rest."
     )]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "The fixes for `error`, when orca knows them.")]
+    pub remedies: Vec<contract::Remedy>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
@@ -383,6 +389,7 @@ async fn system_health(
                 id: local.machine_id.clone(),
                 health: Some(local),
                 error: None,
+                remedies: Vec::new(),
             }];
             systems.extend(futures::future::join_all(probes).await);
             if let Some(error) = roster_error {
@@ -391,6 +398,7 @@ async fn system_health(
                     id: String::new(),
                     health: None,
                     error: Some(error),
+                    remedies: Vec::new(),
                 });
             }
             Ok(SystemHealthResult::Mesh(Box::new(MeshHealthReport {
@@ -403,14 +411,77 @@ async fn system_health(
 /// A roster row whose id is not a UUID. It cannot be addressed by id, so it is
 /// reported rather than probed.
 fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
+    let error = format!(
+        "not probed: roster row `{id}` is not a UUID, so it cannot be addressed by id; \
+         re-join `{host}` on a UUID identity (docs/fleet-wipe-rejoin-runbook.md)"
+    );
+    let remedy = contract::Remedy::new("system.unaddressable", format!("{host} has no system id"))
+        .cause(error.clone())
+        .action(
+            contract::ManualSteps::new("a system without a UUID identity can only be re-joined")
+                .step(
+                    format!("Re-join {host} on a UUID identity"),
+                    "Follow docs/fleet-wipe-rejoin-runbook.md on that system.",
+                )
+                .file("docs/fleet-wipe-rejoin-runbook.md")
+                .verify("orca system health"),
+        );
     MeshHealthRow {
         host: host.to_owned(),
         id: id.to_owned(),
         health: None,
-        error: Some(format!(
-            "not probed: roster row `{id}` is not a UUID, so it cannot be addressed by id; \
-             re-join `{host}` on a UUID identity (docs/fleet-wipe-rejoin-runbook.md)"
-        )),
+        error: Some(error),
+        remedies: vec![remedy],
+    }
+}
+
+const PEER_AUTOMATIC_REMEDIES: &[&str] = &["system.disk_usage"];
+
+fn peer_health(mut report: HealthReport, id: &SystemId) -> HealthReport {
+    for remedy in &mut report.remedies {
+        remedy.actions.retain_mut(|action| match action {
+            contract::Remediation::Automatic { tool, args } => {
+                let allowed = PEER_AUTOMATIC_REMEDIES.contains(&tool.as_str());
+                if allowed && let Some(obj) = args.0.as_object_mut() {
+                    obj.insert(
+                        dispatch::SYSTEM_ID_KEY.to_owned(),
+                        serde_json::Value::String(id.to_string()),
+                    );
+                }
+                allowed && args.0.is_object()
+            }
+            contract::Remediation::Manual(_) => true,
+        });
+    }
+    report
+}
+
+fn unreachable_row(id: &SystemId, host: &str, error: String) -> MeshHealthRow {
+    let remedy = if utils::reachability::is_asleep(id.as_str()) {
+        contract::Remedy::new("system.asleep", format!("{host} is asleep"))
+            .cause(error.clone())
+            .action(contract::Remediation::Automatic {
+                tool: "system.power.wake".into(),
+                args: serde_json::json!({ "id": id.as_str() }).into(),
+            })
+    } else {
+        contract::Remedy::new("system.unreachable", format!("{host} is not answering"))
+            .cause(error.clone())
+            .action(
+                contract::ManualSteps::new("orca cannot reach the system to repair it")
+                    .step(
+                        format!("Bring {host} back online"),
+                        "Power it on or restore its network; orca reconnects on the next heartbeat.",
+                    )
+                    .verify(format!("orca system health --id {id}")),
+            )
+    };
+    MeshHealthRow {
+        host: host.to_owned(),
+        id: id.to_string(),
+        health: None,
+        error: Some(error),
+        remedies: vec![remedy],
     }
 }
 
@@ -464,16 +535,15 @@ fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     let down_secs = now_ms.saturating_sub(down.down_since_ms) / 1000;
-    Some(MeshHealthRow {
-        host: host.to_owned(),
-        id: id.to_string(),
-        health: None,
-        error: Some(format!(
+    Some(unreachable_row(
+        id,
+        host,
+        format!(
             "not probed: known unreachable for {down_secs}s as of the last heartbeat \
              (route_health cache, {} consecutive failures); live dial skipped",
             down.consecutive_failures
-        )),
-    })
+        ),
+    ))
 }
 
 /// Ask one remote system for its own health, as a row that can never fail the
@@ -503,8 +573,9 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
         Ok(SystemHealthResult::One(h)) => MeshHealthRow {
             host: host.to_owned(),
             id: id.to_string(),
-            health: Some(*h),
+            health: Some(peer_health(*h, id)),
             error: None,
+            remedies: Vec::new(),
         },
         // A mesh-shaped answer from a single-system probe means the peer did not
         // understand the id — reporting it as health would be a guess.
@@ -513,13 +584,9 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
             id: id.to_string(),
             health: None,
             error: Some("system answered with a mesh-wide report to a single-system probe".into()),
+            remedies: Vec::new(),
         },
-        Err(e) => MeshHealthRow {
-            host: host.to_owned(),
-            id: id.to_string(),
-            health: None,
-            error: Some(format!("{e:#}")),
-        },
+        Err(e) => unreachable_row(id, host, format!("{e:#}")),
     }
 }
 
@@ -536,6 +603,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
     let machine_id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
+    let disk = probe_orca_disk(&ctx.config.app_dir);
     Ok(HealthReport {
         healthy: daemon.running,
         version: utils::build_info::version().into(),
@@ -543,8 +611,31 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         machine_id,
         daemon,
         checked_at_ms: utils::time::now_millis_since_epoch(),
-        disk: probe_orca_disk(&ctx.config.app_dir),
+        remedies: disk_remedies(disk.as_ref(), crate::maintenance::disk_thresholds().0),
+        disk,
     })
+}
+
+fn disk_remedies(disk: Option<&DiskHealth>, warn_pct: i64) -> Vec<contract::Remedy> {
+    disk.filter(|d| i64::from(d.used_pct) >= warn_pct)
+        .map(|d| {
+            contract::Remedy::new("system.disk.full", format!("{} is {}% full", d.path, d.used_pct))
+                .cause(format!("{} GB of {} GB free", d.avail_gb, d.total_gb))
+                .action(contract::Remediation::Automatic {
+                    tool: "system.disk_usage".into(),
+                    args: serde_json::json!({ "path": d.path }).into(),
+                })
+                .action(
+                    contract::ManualSteps::new("orca deletes only data it owns")
+                        .step(
+                            format!("Free space on {}", d.path),
+                            "Remove what the disk usage report shows is no longer needed. The remedy clears once the volume is below the warn threshold.",
+                        )
+                        .verify("orca system health"),
+                )
+        })
+        .into_iter()
+        .collect()
 }
 
 /// Resolve headroom for just the filesystem hosting `dir`, picking the
@@ -969,6 +1060,75 @@ mod tests {
         let err = row.error.expect("an error");
         assert!(err.contains("`peer.c56ccc7c2039` is not a UUID"), "{err}");
         assert!(err.contains("re-join `kolvo`"), "{err}");
+        assert_eq!(row.remedies[0].id, "system.unaddressable");
+    }
+
+    #[test]
+    fn an_unreachable_row_offers_a_wake_only_when_the_system_is_asleep() {
+        let id: SystemId = "00000000-0000-0000-0000-0000000051ee".parse().unwrap();
+        let awake = unreachable_row(&id, "nap", "timed out".into());
+        assert_eq!(awake.remedies[0].id, "system.unreachable");
+        assert_eq!(awake.remedies[0].cause.as_deref(), Some("timed out"));
+        utils::reachability::mark_asleep(id.as_str(), std::time::Instant::now());
+        let asleep = unreachable_row(&id, "nap", "asleep".into());
+        utils::reachability::remove(id.as_str());
+        assert_eq!(asleep.remedies[0].id, "system.asleep");
+        assert!(matches!(
+            &asleep.remedies[0].actions[0],
+            contract::Remediation::Automatic { tool, args }
+                if tool == "system.power.wake" && args.0["id"] == id.as_str()
+        ));
+    }
+
+    #[test]
+    fn a_peer_report_keeps_only_allowlisted_automatic_remedies_aimed_at_that_peer() {
+        let id: SystemId = "00000000-0000-0000-0000-0000000beef1".parse().unwrap();
+        let mut report = HealthReport {
+            healthy: true,
+            version: String::new(),
+            display_name: "peer".into(),
+            machine_id: id.to_string(),
+            daemon: DaemonRuntimeStatus::default(),
+            checked_at_ms: 0,
+            disk: None,
+            remedies: Vec::new(),
+        };
+        report.remedies.push(
+            contract::Remedy::new("system.disk.full", "full")
+                .action(contract::Remediation::Automatic {
+                    tool: "system.disk_usage".into(),
+                    args: serde_json::json!({ "path": "/" }).into(),
+                })
+                .action(contract::Remediation::Automatic {
+                    tool: "secrets.detail".into(),
+                    args: serde_json::json!({ "name": "x" }).into(),
+                })
+                .action(contract::ManualSteps::new("why").step("Free space", "detail")),
+        );
+        let report = peer_health(report, &id);
+        let actions = &report.remedies[0].actions;
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(
+            &actions[0],
+            contract::Remediation::Automatic { tool, args }
+                if tool == "system.disk_usage" && args.0["systemId"] == id.as_str()
+        ));
+        assert!(matches!(&actions[1], contract::Remediation::Manual(_)));
+    }
+
+    #[test]
+    fn a_full_disk_carries_its_remedy_and_a_roomy_one_none() {
+        let disk = |used_pct| DiskHealth {
+            path: "/".into(),
+            total_gb: 100,
+            avail_gb: 3,
+            used_pct,
+        };
+        assert!(disk_remedies(Some(&disk(10)), 85).is_empty());
+        assert!(disk_remedies(None, 85).is_empty());
+        let full = disk_remedies(Some(&disk(97)), 85);
+        assert_eq!(full[0].id, "system.disk.full");
+        assert_eq!(full[0].title, "/ is 97% full");
     }
 
     // Serialized against the ORCA_DB_PATH-setting tests (update.rs etc): this

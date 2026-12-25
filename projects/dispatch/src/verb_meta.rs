@@ -95,6 +95,45 @@ impl VerbMeta {
     }
 
     #[must_use]
+    pub fn lookup(name: &str) -> Option<Self> {
+        if let Some(tool) = crate::registry::find(name) {
+            return Some(Self::of_tool(tool));
+        }
+        crate::registry::dynamic_tool_defs()
+            .iter()
+            .filter(|d| d.get("name").and_then(Value::as_str) == Some(name))
+            .find_map(|d| PluginVerbDecl::parse(d).ok())
+            .map(|decl| decl.meta())
+            .or_else(|| {
+                crate::unit_surface::unit_policy(name)
+                    .map(|(_, mutates)| Self::of_surface(name, mutates))
+            })
+    }
+
+    #[must_use]
+    pub fn secret_args_of(name: &str) -> Vec<String> {
+        let schema = crate::registry::find(name).map_or_else(
+            || {
+                crate::registry::dynamic_tool_defs()
+                    .iter()
+                    .filter(|d| d.get("name").and_then(Value::as_str) == Some(name))
+                    .find_map(|d| PluginVerbDecl::parse(d).ok())
+                    .map(|decl| decl.input_schema)
+            },
+            |tool| Some(tool.input_schema()),
+        );
+        schema
+            .as_ref()
+            .and_then(|s| s.get("properties"))
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(_, p)| p.get(contract::SECRET_EXTENSION) == Some(&Value::Bool(true)))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    #[must_use]
     pub fn of_plugin(decl: &PluginVerbDecl) -> Self {
         let policy = PluginToolPolicy::from_flags(decl.role, &decl.flags);
         let mutates = policy.is_execute_gated()

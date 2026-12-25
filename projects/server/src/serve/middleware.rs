@@ -918,6 +918,12 @@ pub(crate) struct GrantedCaller<'a> {
     pub can_mutate: bool,
 }
 
+pub(crate) fn extra_path_role(path: &str) -> Option<&'static str> {
+    EXTRA_PATH_ROLES
+        .iter()
+        .find_map(|&(p, role)| (p == path).then_some(role))
+}
+
 pub(crate) fn check_tool_role(
     path: &str,
     peer_named: bool,
