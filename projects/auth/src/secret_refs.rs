@@ -357,6 +357,56 @@ fn audit_caller(ctx: &contract::ToolCtx) -> String {
         .unwrap_or_else(|| "local".to_owned())
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SecretRefs;
+
+fn is_admin(caller: Option<&contract::CallerIdentity>) -> bool {
+    caller.is_some_and(|c| contract::roles::satisfies(&c.role, "admin"))
+}
+
+fn may_resolve(ctx: &contract::ToolCtx) -> Result<(), contract::OrcaError> {
+    let permitted = if ctx.relayed() {
+        ctx.service::<contract::mesh_relay::CaProven>().is_ok() && is_admin(ctx.verified_caller())
+    } else if let Some(caller) = ctx.verified_caller() {
+        is_admin(Some(caller))
+    } else {
+        ctx.local_transport() && !ctx.unbound() && is_admin(ctx.caller().as_ref())
+    };
+    if permitted {
+        return Ok(());
+    }
+    Err(contract::OrcaError::forbidden(
+        "resolving a secret reference needs an admin caller on this system, or a CA-proven relay of one",
+    )
+    .with_code("secrets.ref_forbidden"))
+}
+
+impl contract::SecretRefResolver for SecretRefs {
+    fn resolve<'a>(
+        &'a self,
+        secret: &'a utils::secret::SecretRef,
+        ctx: &'a contract::ToolCtx,
+    ) -> contract::BoxFuture<'a, anyhow::Result<String>> {
+        Box::pin(async move {
+            let permitted = may_resolve(ctx);
+            tracing::info!(
+                target: "audit",
+                caller = %audit_caller(ctx),
+                secret_ref = %secret,
+                permitted = permitted.is_ok(),
+                "secret ref resolve"
+            );
+            permitted?;
+            let template = if secret.as_str().contains("://") {
+                secret.as_str().to_owned()
+            } else {
+                format!("{{{{ secret \"{}\" }}}}", secret.as_str())
+            };
+            render_template(&template).await
+        })
+    }
+}
+
 pub async fn render_template(template: &str) -> anyhow::Result<String> {
     let schemes = registered_schemes().await;
     let pieces = parse_template(template, &schemes)?;
@@ -942,6 +992,91 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn identity(role: &str) -> contract::CallerIdentity {
+        contract::CallerIdentity {
+            user_id: format!("u_{role}"),
+            username: role.to_owned(),
+            role: role.to_owned(),
+            can_mutate: true,
+        }
+    }
+
+    fn refs_ctx() -> contract::ToolCtx {
+        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()))
+    }
+
+    fn refusal(ctx: &contract::ToolCtx) -> Option<String> {
+        may_resolve(ctx).err().and_then(|e| e.code)
+    }
+
+    #[test]
+    fn a_secret_ref_needs_an_admin_caller() {
+        let mut reader = refs_ctx();
+        reader.set_verified_caller(Some(identity("read")));
+        assert_eq!(refusal(&reader).as_deref(), Some("secrets.ref_forbidden"));
+        let mut admin = refs_ctx();
+        admin.set_verified_caller(Some(identity("admin")));
+        assert!(may_resolve(&admin).is_ok());
+    }
+
+    #[test]
+    fn a_secret_ref_with_no_caller_is_refused_unless_the_local_owner_asks() {
+        assert_eq!(
+            refusal(&refs_ctx()).as_deref(),
+            Some("secrets.ref_forbidden")
+        );
+        let mut unbound = refs_ctx().with_auth(identity("admin"));
+        unbound.set_local_transport(true);
+        unbound.set_unbound(true);
+        assert_eq!(refusal(&unbound).as_deref(), Some("secrets.ref_forbidden"));
+        let mut owner = refs_ctx().with_auth(identity("admin"));
+        owner.set_local_transport(true);
+        assert!(may_resolve(&owner).is_ok());
+    }
+
+    #[test]
+    fn a_relayed_secret_ref_needs_ca_custody() {
+        let mut relayed = refs_ctx();
+        relayed.set_verified_caller(Some(identity("admin")));
+        relayed.register_service(contract::mesh_relay::RelayingPeer("peer-a".into()));
+        assert_eq!(refusal(&relayed).as_deref(), Some("secrets.ref_forbidden"));
+        relayed.register_service(contract::mesh_relay::CaProven);
+        assert!(may_resolve(&relayed).is_ok());
+    }
+
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn every_resolution_attempt_is_audited() {
+        use contract::SecretRefResolver as _;
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let secret = utils::secret::SecretRef::parse("audit.probe.key").unwrap();
+        let mut reader = refs_ctx();
+        reader.set_verified_caller(Some(identity("read")));
+        assert!(SecretRefs.resolve(&secret, &reader).await.is_err());
+        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("secret ref resolve"), "{log}");
+        assert!(log.contains("audit.probe.key"), "{log}");
+        assert!(log.contains("permitted=false"), "{log}");
+    }
 
     const VALUE_A: &str = "value-a-7f3k";
     const VALUE_B: &str = "value-b-9q2m";

@@ -31,7 +31,7 @@ pub enum UpdateRowStatus {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct FleetSystemResult {
     #[schemars(description = "Display hostname of the host.")]

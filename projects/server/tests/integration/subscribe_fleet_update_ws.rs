@@ -107,18 +107,24 @@ async fn fleet_update_ws_round_trips_a_published_event() -> anyhow::Result<()> {
     // Published AFTER the socket connects — the bus has no backfill, so the
     // client would hang forever waiting on anything published earlier.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    mesh::subscribe::publish_fleet_update(mesh::subscribe::FleetUpdateEvent {
-        payload: "test-ws-roundtrip".into(),
-    });
+    mesh::subscribe::publish_fleet_update(mesh::subscribe::FleetUpdateEvent::of(
+        &mesh::subscribe::FleetUpdateFrame::Note {
+            text: "test-ws-roundtrip".into(),
+        },
+    ));
 
     let msg = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
         .await
         .expect("timed out waiting for the published event")
         .expect("stream ended")
         .expect("ws frame ok");
-    assert_eq!(
-        msg,
-        tokio_tungstenite::tungstenite::Message::Text("test-ws-roundtrip".into())
+    let tokio_tungstenite::tungstenite::Message::Text(text) = msg else {
+        panic!("expected a text frame, got {msg:?}");
+    };
+    let frame: mesh::subscribe::FleetUpdateFrame = serde_json::from_str(&text).unwrap();
+    assert!(
+        matches!(&frame, mesh::subscribe::FleetUpdateFrame::Note { text } if text == "test-ws-roundtrip"),
+        "{frame:?}"
     );
 
     drop(ws.close(None).await);
