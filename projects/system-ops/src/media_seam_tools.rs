@@ -3,9 +3,9 @@ use std::sync::Arc;
 use derive_tool::orca_tool;
 use plugin_toolkit::media::{
     self, AddRequest, BlocklistRequest, Collection, CollectionKind, CollectionQuery, CollectionSet,
-    DedupeRequest, ImportRequest, LibraryState, MaintenanceReport, MediaBackend, MediaCapability,
-    MediaError, MediaIdentity, MediaMutation, Metadata, MetadataSet, ParityEntry, ParityRequest,
-    QualityPolicy, ReleaseRef, RenumberRequest, RequestStatus, ScanRequest, Scope,
+    DedupeRequest, ImportRequest, LibraryScanRequest, LibraryState, MaintenanceReport,
+    MediaBackend, MediaCapability, MediaError, MediaIdentity, MediaMutation, Metadata, MetadataSet,
+    ParityEntry, ParityRequest, QualityPolicy, ReleaseRef, RenumberRequest, RequestStatus, Scope,
     SeriesAuditRequest, SeriesGapReport, SkipRequest, WantedSearchRequest,
 };
 use schemars::JsonSchema;
@@ -124,6 +124,14 @@ fn scope(
     })
 }
 
+fn require_backend(backend: Option<&str>, what: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        backend.is_some(),
+        "{what} is backend-local: pass `--backend` to say whose it is"
+    );
+    Ok(())
+}
+
 fn parse_kind(s: &str) -> anyhow::Result<CollectionKind> {
     match s {
         "collection" => Ok(CollectionKind::Collection),
@@ -146,7 +154,7 @@ pub struct MediaScopeArgs {
     #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
     pub backend: Option<String>,
     #[arg(long)]
-    #[orca(description = "Scope to one backend-local library/section.")]
+    #[orca(description = "Scope to one backend-local library/section. Requires `--backend`.")]
     pub library: Option<String>,
     #[arg(long)]
     #[orca(description = "Scope to one filesystem path.")]
@@ -159,6 +167,18 @@ pub struct MediaScopeArgs {
     pub title: Option<String>,
 }
 
+fn local_scope(args: &MediaScopeArgs) -> anyhow::Result<Scope> {
+    if args.library.is_some() {
+        require_backend(args.backend.as_deref(), "`--library`")?;
+    }
+    scope(
+        args.library.clone(),
+        args.path.clone(),
+        &args.ids,
+        args.title.clone(),
+    )
+}
+
 #[orca_tool(
     id = "01a2ae58-9aa9-75a2-b013-7ea72a583e1e",
     domain = "media.library",
@@ -169,8 +189,8 @@ async fn media_library_scan(
     args: MediaScopeArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaFanOut<MediaMutation>> {
-    let req = ScanRequest {
-        scope: scope(args.library, args.path, &args.ids, args.title)?,
+    let req = LibraryScanRequest {
+        scope: local_scope(&args)?,
         dry_run: ctx.dry_run(),
     };
     fan_out!(args, [Scan], |b| b.scan(&req))
@@ -186,7 +206,7 @@ async fn media_library_status(
     args: MediaScopeArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaFanOut<LibraryState>> {
-    let s = scope(args.library, args.path, &args.ids, args.title)?;
+    let s = local_scope(&args)?;
     fan_out!(args, [LibraryState], |b| b.library_state(&s))
 }
 
@@ -201,7 +221,7 @@ async fn media_library_dedupe(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaFanOut<MaintenanceReport>> {
     let req = DedupeRequest {
-        scope: scope(args.library, args.path, &args.ids, args.title)?,
+        scope: local_scope(&args)?,
         dry_run: ctx.dry_run(),
     };
     fan_out!(args, [Dedupe], |b| b.dedupe(&req))
@@ -218,7 +238,9 @@ pub struct MediaCollectionListArgs {
     #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
     pub backend: Option<String>,
     #[arg(long)]
-    #[orca(description = "Return only this backend-local collection. Omit to list.")]
+    #[orca(
+        description = "Return only this backend-local collection; requires `--backend`. Omit to list."
+    )]
     pub collection: Option<String>,
     #[arg(long)]
     #[orca(description = "Only this kind: `collection`, `series` or `readlist`.")]
@@ -235,6 +257,9 @@ async fn media_collection_list(
     args: MediaCollectionListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaFanOut<Vec<Collection>>> {
+    if args.collection.is_some() {
+        require_backend(args.backend.as_deref(), "`--collection`")?;
+    }
     let query = CollectionQuery {
         id: args.collection,
         kind: args.kind.as_deref().map(parse_kind).transpose()?,
@@ -253,7 +278,9 @@ pub struct MediaCollectionSetArgs {
     #[orca(description = "Write only to this backend. Omit to fan out to every capable backend.")]
     pub backend: Option<String>,
     #[arg(long)]
-    #[orca(description = "Backend-local collection to update. Omit to create.")]
+    #[orca(
+        description = "Backend-local collection to update; requires `--backend`. Omit to create."
+    )]
     pub collection: Option<String>,
     #[arg(long)]
     #[orca(description = "Collection display name.")]
@@ -278,6 +305,9 @@ async fn media_collection_set(
     args: MediaCollectionSetArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaFanOut<MediaMutation>> {
+    if args.collection.is_some() {
+        require_backend(args.backend.as_deref(), "`--collection`")?;
+    }
     let items = args
         .member
         .iter()
@@ -502,7 +532,7 @@ pub struct MediaBlocklistArgs {
     #[orca(description = "Title of the item.")]
     pub title: Option<String>,
     #[arg(long)]
-    #[orca(description = "Acquirer-local id of the bad release.")]
+    #[orca(description = "Acquirer-local id of the bad release. Requires `--backend`.")]
     pub release: String,
     #[arg(long)]
     #[orca(description = "Release title, when known.")]
@@ -522,6 +552,7 @@ async fn media_unit_blocklist(
     args: MediaBlocklistArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaFanOut<RequestStatus>> {
+    require_backend(args.backend.as_deref(), "`--release`")?;
     let req = BlocklistRequest {
         identity: identity(&args.ids, args.title)?,
         release: ReleaseRef {
@@ -702,6 +733,25 @@ mod tests {
             Scope::Item(i) if i.external_ids.len() == 1
         ));
         assert!(scope(Some("7".into()), Some("/m".into()), &[], None).is_err());
+    }
+
+    #[test]
+    fn backend_local_ids_need_a_backend() {
+        assert!(require_backend(None, "`--library`").is_err());
+        assert!(require_backend(Some("b"), "`--library`").is_ok());
+        let args = MediaScopeArgs {
+            library: Some("7".into()),
+            ..MediaScopeArgs::default()
+        };
+        assert!(local_scope(&args).is_err());
+        assert_eq!(
+            local_scope(&MediaScopeArgs {
+                backend: Some("b".into()),
+                ..args
+            })
+            .unwrap(),
+            Scope::Library("7".into())
+        );
     }
 
     #[test]

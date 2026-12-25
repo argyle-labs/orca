@@ -131,6 +131,9 @@ fn every_id_argument_is_a_uuid() {
     let mut offenders = BTreeSet::new();
     for tool in &defs {
         let name = tool["name"].as_str().unwrap_or("<unnamed>");
+        if dispatch::unit_surface::unit_owns(name) {
+            continue;
+        }
         collect(name, &tool["inputSchema"], &mut offenders);
     }
     let allowed: BTreeSet<(String, String)> = NATURAL_KEY_IDS

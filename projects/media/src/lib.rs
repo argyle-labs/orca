@@ -18,9 +18,9 @@ pub use reconcile::{
 pub mod seam;
 pub use seam::{
     AddRequest, BlocklistRequest, Collection, CollectionKind, CollectionQuery, CollectionSet,
-    DedupeRequest, ImportRequest, LibraryEntry, LibraryServer, LibraryState, MaintenanceChange,
-    MaintenanceReport, Metadata, MetadataSet, ParityEntry, ParityRequest, QualityPolicy,
-    ReleaseRef, RenumberRequest, RequestState, RequestStatus, Requester, ScanRequest, Scope,
+    DedupeRequest, ImportRequest, LibraryEntry, LibraryScanRequest, LibraryServer, LibraryState,
+    MaintenanceChange, MaintenanceReport, Metadata, MetadataSet, ParityEntry, ParityRequest,
+    QualityPolicy, ReleaseRef, RenumberRequest, RequestState, RequestStatus, Requester, Scope,
     SearchHit, SeriesAuditRequest, SeriesGapReport, SkipRequest, WantedSearchRequest,
     series_audit_from_units,
 };
@@ -788,7 +788,7 @@ pub trait MediaBackend: Send + Sync {
         ))
     }
 
-    async fn scan(&self, _req: &ScanRequest) -> Result<MediaMutation, MediaError> {
+    async fn scan(&self, _req: &LibraryScanRequest) -> Result<MediaMutation, MediaError> {
         Err(MediaError::Unsupported(
             self.name().into(),
             MediaCapability::Scan,
@@ -1267,7 +1267,7 @@ impl MediaBackend for MediaProxy {
         )
         .await
     }
-    async fn scan(&self, req: &ScanRequest) -> Result<MediaMutation, MediaError> {
+    async fn scan(&self, req: &LibraryScanRequest) -> Result<MediaMutation, MediaError> {
         self.call("scan", req).await
     }
     async fn collection_get(&self, query: &CollectionQuery) -> Result<Vec<Collection>, MediaError> {
@@ -1434,7 +1434,7 @@ pub async fn dispatch_op(
             let a: RescanArgs = dec(op, args)?;
             enc(&backend.rescan(&a.target).await.map_err(err)?)
         }
-        "scan" => req!(scan, ScanRequest),
+        "scan" => req!(scan, LibraryScanRequest),
         "collection_get" => req!(collection_get, CollectionQuery),
         "collection_set" => req!(collection_set, CollectionSet),
         "metadata_get" => {
@@ -2024,7 +2024,7 @@ mod seam_verb_tests {
         let checks: Vec<(C, MediaError)> = vec![
             (
                 C::Scan,
-                Bare.scan(&ScanRequest {
+                Bare.scan(&LibraryScanRequest {
                     scope: scope.clone(),
                     dry_run: false,
                 })
@@ -2239,5 +2239,238 @@ mod seam_verb_tests {
             bad.as_str()
                 .is_some_and(|m| m.contains("invalid `skip` args"))
         );
+    }
+
+    #[cfg(feature = "in-process")]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "test thunk records the plugin wire JSON"
+    )]
+    type WireLog = Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>;
+
+    #[cfg(feature = "in-process")]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "test thunk speaks the plugin wire JSON"
+    )]
+    fn wire_proxy(
+        backend: Arc<dyn MediaBackend>,
+        capabilities: Vec<MediaCapability>,
+    ) -> (MediaProxy, WireLog) {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&log);
+        let rt = tokio::runtime::Handle::current();
+        let invoke: InvokeThunk = Arc::new(move |op, args, _| {
+            let args: serde_json::Value = serde_json::from_str(&args).expect("proxy sent JSON");
+            seen.lock()
+                .expect("log lock")
+                .push((op.to_owned(), args.clone()));
+            rt.block_on(dispatch_op(backend.as_ref(), op, args))
+                .map(|v| v.to_string())
+                .map_err(|e| MediaError::Other(e.as_str().unwrap_or_default().to_owned()))
+        });
+        let proxy = MediaProxy {
+            name: "wired".into(),
+            media_type: MediaType::Comics,
+            endpoint: String::new(),
+            capabilities,
+            invoke,
+        };
+        (proxy, log)
+    }
+
+    #[cfg(feature = "in-process")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one call per forwarded verb, checked as a table"
+    )]
+    async fn proxy_forwards_every_new_verb_to_its_dispatch_arm() {
+        let (proxy, log) = wire_proxy(Arc::new(Bare), vec![MediaCapability::SeriesAudit]);
+        let scope = Scope::All;
+        let release = ReleaseRef {
+            id: "r".into(),
+            title: None,
+            source: None,
+        };
+        let errors = vec![
+            (
+                "scan",
+                proxy
+                    .scan(&LibraryScanRequest {
+                        scope: scope.clone(),
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            (
+                "collection_get",
+                proxy
+                    .collection_get(&CollectionQuery::default())
+                    .await
+                    .err(),
+            ),
+            (
+                "collection_set",
+                proxy
+                    .collection_set(&CollectionSet {
+                        collection: Collection {
+                            id: String::new(),
+                            name: "n".into(),
+                            kind: CollectionKind::Readlist,
+                            items: Vec::new(),
+                        },
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            ("metadata_get", proxy.metadata_get(&ident("x")).await.err()),
+            (
+                "metadata_set",
+                proxy
+                    .metadata_set(&MetadataSet {
+                        metadata: Metadata {
+                            identity: ident("x"),
+                            fields: std::collections::BTreeMap::new(),
+                        },
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            ("library_state", proxy.library_state(&scope).await.err()),
+            (
+                "want",
+                proxy
+                    .want(&AddRequest {
+                        identity: ident("x"),
+                        quality: QualityPolicy::default(),
+                        search_now: false,
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            (
+                "skip",
+                proxy
+                    .skip(&SkipRequest {
+                        identity: ident("x"),
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            ("wanted_list", proxy.wanted_list().await.err()),
+            (
+                "wanted_search",
+                proxy
+                    .wanted_search(&WantedSearchRequest {
+                        identities: Vec::new(),
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            (
+                "import_trigger",
+                proxy
+                    .import_trigger(&ImportRequest {
+                        identity: None,
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            (
+                "blocklist",
+                proxy
+                    .blocklist(&BlocklistRequest {
+                        identity: ident("x"),
+                        release,
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            (
+                "dedupe",
+                proxy
+                    .dedupe(&DedupeRequest {
+                        scope: scope.clone(),
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            (
+                "renumber",
+                proxy
+                    .renumber(&RenumberRequest {
+                        series: "s".into(),
+                        dry_run: true,
+                    })
+                    .await
+                    .err(),
+            ),
+            (
+                "parity",
+                proxy.parity(&ParityRequest::default()).await.err(),
+            ),
+            (
+                "series_audit",
+                proxy
+                    .series_audit(&SeriesAuditRequest::default())
+                    .await
+                    .err(),
+            ),
+        ];
+        let log = log.lock().expect("log lock");
+        assert_eq!(log.len(), errors.len());
+        for ((op, e), (sent, args)) in errors.iter().zip(log.iter()) {
+            assert_eq!(op, sent, "proxy op name");
+            let msg = e.as_ref().map_or_else(String::new, ToString::to_string);
+            assert!(
+                msg.contains("capability not supported"),
+                "`{op}` must reach a dispatch arm and the backend default, got `{msg}`"
+            );
+            if let Some(dry) = args.get("dryRun") {
+                assert_eq!(dry, &serde_json::json!(true), "`{op}` carries dry-run");
+            }
+        }
+    }
+
+    #[cfg(feature = "in-process")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn proxy_round_trips_results_and_audits_from_units_when_not_advertised() {
+        let (proxy, log) = wire_proxy(
+            Arc::new(Library),
+            vec![MediaCapability::Units, MediaCapability::Want],
+        );
+        let want = proxy
+            .want(&AddRequest {
+                identity: ident("A3"),
+                quality: QualityPolicy::default(),
+                search_now: false,
+                dry_run: true,
+            })
+            .await
+            .expect("want round-trips");
+        assert_eq!(want.state, RequestState::Unknown);
+
+        let audit = proxy
+            .series_audit(&SeriesAuditRequest::default())
+            .await
+            .expect("audit from units");
+        assert_eq!(audit[0].series, "Alpha");
+        let ops: Vec<String> = log
+            .lock()
+            .expect("log lock")
+            .iter()
+            .map(|(o, _)| o.clone())
+            .collect();
+        assert_eq!(ops, ["want", "units"]);
     }
 }
