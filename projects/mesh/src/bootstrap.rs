@@ -1103,8 +1103,7 @@ mod tests {
 
     // ── envelope sign / verify + fingerprint ─────────────────────────────────
 
-    #[test]
-    fn signed_offer_body_roundtrips_and_fp_is_deterministic() {
+    fn signed_offer_fixture() -> (tempfile::TempDir, utils::pki::BootstrapKey, OfferBody) {
         let dir = tempfile::tempdir().unwrap();
         let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let body = OfferBody {
@@ -1120,6 +1119,12 @@ mod tests {
             code_plain: None,
             inviter_addrs: vec![],
         };
+        (dir, key, body)
+    }
+
+    #[test]
+    fn signed_offer_body_roundtrips_and_fp_is_deterministic() {
+        let (_dir, key, body) = signed_offer_fixture();
         let env = utils::pki::sign_envelope(&key, &body).unwrap();
         let (back, vk): (OfferBody, _) = utils::pki::verify_envelope(&env).unwrap();
         assert_eq!(back.inviter_peer_id, "abc");
@@ -1132,21 +1137,7 @@ mod tests {
 
     #[test]
     fn tampered_envelope_fails_verification() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-        let body = OfferBody {
-            inviter_peer_id: "abc".into(),
-            inviter_hostname: "abc123".into(),
-            inviter_addr: "10.0.0.1".into(),
-            inviter_port: 12002,
-            mesh_ca_cert_pem: String::new(),
-            mesh_id: "p1".into(),
-            code_hash: "h".into(),
-            expires_at: 0,
-            inviter_display_name: None,
-            code_plain: None,
-            inviter_addrs: vec![],
-        };
+        let (_dir, key, body) = signed_offer_fixture();
         let mut env = utils::pki::sign_envelope(&key, &body).unwrap();
         env.payload.push_str("tampered");
         let res: Result<(OfferBody, _)> = utils::pki::verify_envelope(&env);

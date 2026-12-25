@@ -13,59 +13,44 @@ pub struct MappingRow {
     pub enabled: bool,
 }
 
+const SELECT_MAPPING: &str =
+    "SELECT orca_tool, mcp_name, external_tool, match_type, confidence, enabled
+         FROM mcp_tool_mappings";
+
+fn mapping_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MappingRow> {
+    Ok(MappingRow {
+        orca_tool: row.get(0)?,
+        mcp_name: row.get(1)?,
+        external_tool: row.get(2)?,
+        match_type: row.get(3)?,
+        confidence: row.get(4)?,
+        enabled: row.get(5)?,
+    })
+}
+
 pub fn list(conn: &Connection, mcp_name: &str) -> Result<Vec<MappingRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT orca_tool, mcp_name, external_tool, match_type, confidence, enabled
-         FROM mcp_tool_mappings WHERE mcp_name = ?1 ORDER BY orca_tool",
-    )?;
-    let rows = stmt.query_map(rusqlite::params![mcp_name], |row| {
-        Ok(MappingRow {
-            orca_tool: row.get(0)?,
-            mcp_name: row.get(1)?,
-            external_tool: row.get(2)?,
-            match_type: row.get(3)?,
-            confidence: row.get(4)?,
-            enabled: row.get(5)?,
-        })
-    })?;
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT_MAPPING} WHERE mcp_name = ?1 ORDER BY orca_tool"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params![mcp_name], mapping_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
 }
 
 pub fn all(conn: &Connection) -> Result<Vec<MappingRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT orca_tool, mcp_name, external_tool, match_type, confidence, enabled
-         FROM mcp_tool_mappings WHERE enabled = 1 ORDER BY orca_tool",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(MappingRow {
-            orca_tool: row.get(0)?,
-            mcp_name: row.get(1)?,
-            external_tool: row.get(2)?,
-            match_type: row.get(3)?,
-            confidence: row.get(4)?,
-            enabled: row.get(5)?,
-        })
-    })?;
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT_MAPPING} WHERE enabled = 1 ORDER BY orca_tool"
+    ))?;
+    let rows = stmt.query_map([], mapping_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
 }
 
 pub fn lookup(conn: &Connection, orca_tool: &str) -> Result<Option<MappingRow>> {
     conn.query_row(
-        "SELECT orca_tool, mcp_name, external_tool, match_type, confidence, enabled
-         FROM mcp_tool_mappings WHERE orca_tool = ?1 AND enabled = 1",
+        &format!("{SELECT_MAPPING} WHERE orca_tool = ?1 AND enabled = 1"),
         rusqlite::params![orca_tool],
-        |row| {
-            Ok(MappingRow {
-                orca_tool: row.get(0)?,
-                mcp_name: row.get(1)?,
-                external_tool: row.get(2)?,
-                match_type: row.get(3)?,
-                confidence: row.get(4)?,
-                enabled: row.get(5)?,
-            })
-        },
+        mapping_from_row,
     )
     .optional()
     .map_err(Into::into)

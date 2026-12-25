@@ -881,12 +881,8 @@ pub fn process_recovery_outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use container_runtime::{
-        ContainerState, HostObservation, ListFilter, LogTail, RestartPolicy, RuntimeKind,
-        WedgeRecoverer,
-    };
-    use derive::orca_async;
-    use std::sync::Mutex as StdMutex;
+    use crate::fake_runtime::{FakeRuntime, ScriptedRecoverer};
+    use container_runtime::{ContainerState, RestartPolicy, RuntimeKind};
 
     fn sample_container() -> Container {
         Container {
@@ -909,118 +905,27 @@ mod tests {
         }
     }
 
-    /// Mock adapter whose recovery + post-probe outcomes are scripted.
-    struct MockAdapter {
-        kind: RuntimeKind,
-        recover_result: StdMutex<Result<(), AdapterError>>,
-        post_probe: StdMutex<Liveness>,
-        recover_calls: StdMutex<u32>,
-        recoverer_enabled: bool,
-    }
-
-    impl MockAdapter {
-        fn new(recover_result: Result<(), AdapterError>, post_probe: Liveness) -> Self {
-            Self {
-                kind: RuntimeKind::Lxc,
-                recover_result: StdMutex::new(recover_result),
-                post_probe: StdMutex::new(post_probe),
-                recover_calls: StdMutex::new(0),
-                recoverer_enabled: true,
-            }
-        }
-
-        fn without_recoverer() -> Self {
-            Self {
-                kind: RuntimeKind::Lxc,
-                recover_result: StdMutex::new(Ok(())),
-                post_probe: StdMutex::new(Liveness::Wedged),
-                recover_calls: StdMutex::new(0),
-                recoverer_enabled: false,
-            }
-        }
-    }
-
-    #[orca_async]
-    impl RuntimeAdapter for MockAdapter {
-        fn kind(&self) -> RuntimeKind {
-            self.kind
-        }
-
-        async fn list(&self, _filter: &ListFilter) -> Result<Vec<Container>, AdapterError> {
-            Ok(Vec::new())
-        }
-
-        async fn inspect(&self, _id: &str) -> Result<Container, AdapterError> {
-            Ok(sample_container())
-        }
-
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-
-        async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
-            Ok(String::new())
-        }
-
-        async fn observe(&self, _c: &Container) -> HostObservation {
-            HostObservation::default()
-        }
-
-        async fn probe_liveness(&self, _c: &Container) -> Liveness {
-            *self.post_probe.lock().unwrap()
-        }
-
-        fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
-            if self.recoverer_enabled {
-                Some(self)
-            } else {
-                None
-            }
-        }
-    }
-
-    #[orca_async]
-    impl WedgeRecoverer for MockAdapter {
-        async fn attempt_unwedge(&self, _c: &Container) -> Result<(), AdapterError> {
-            *self.recover_calls.lock().unwrap() += 1;
-            self.recover_result
-                .lock()
-                .unwrap()
-                .as_ref()
-                .copied()
-                .map_err(|e| match e {
-                    AdapterError::Refused(s) => AdapterError::Refused(s.clone()),
-                    AdapterError::NotFound(s) => AdapterError::NotFound(s.clone()),
-                    AdapterError::Unavailable(s) => AdapterError::Unavailable(s.clone()),
-                    AdapterError::Malformed(s) => AdapterError::Malformed(s.clone()),
-                    AdapterError::Transport(s) => AdapterError::Transport(s.clone()),
-                })
-        }
+    fn scripted_adapter(recoverer: ScriptedRecoverer, post_probe: Liveness) -> FakeRuntime {
+        FakeRuntime::empty(RuntimeKind::Lxc)
+            .with_liveness(vec![post_probe])
+            .with_recoverer(recoverer)
     }
 
     #[tokio::test]
     async fn attempt_unwedge_succeeds_when_recovery_and_probe_agree() {
-        let adapter = MockAdapter::new(Ok(()), Liveness::Live);
+        let adapter = scripted_adapter(ScriptedRecoverer::succeeding(), Liveness::Live);
         let outcome = attempt_unwedge(&adapter, &sample_container())
             .await
             .unwrap();
         assert!(outcome.recovered);
         assert_eq!(outcome.post_probe, Liveness::Live);
         assert!(outcome.error.is_none());
-        assert_eq!(*adapter.recover_calls.lock().unwrap(), 1);
+        assert_eq!(adapter.recover_calls(), 1);
     }
 
     #[tokio::test]
     async fn attempt_unwedge_returns_not_recovered_when_probe_still_wedged() {
-        let adapter = MockAdapter::new(Ok(()), Liveness::Wedged);
+        let adapter = scripted_adapter(ScriptedRecoverer::succeeding(), Liveness::Wedged);
         let outcome = attempt_unwedge(&adapter, &sample_container())
             .await
             .unwrap();
@@ -1031,8 +936,8 @@ mod tests {
 
     #[tokio::test]
     async fn attempt_unwedge_reports_adapter_error() {
-        let adapter = MockAdapter::new(
-            Err(AdapterError::Refused("forceStop timed out".to_owned())),
+        let adapter = scripted_adapter(
+            ScriptedRecoverer::refusing("forceStop timed out"),
             Liveness::Wedged,
         );
         let outcome = attempt_unwedge(&adapter, &sample_container())
@@ -1044,7 +949,7 @@ mod tests {
 
     #[tokio::test]
     async fn attempt_unwedge_errors_when_adapter_has_no_recoverer() {
-        let adapter = MockAdapter::without_recoverer();
+        let adapter = FakeRuntime::empty(RuntimeKind::Lxc).with_liveness(vec![Liveness::Wedged]);
         let err = attempt_unwedge(&adapter, &sample_container())
             .await
             .unwrap_err();

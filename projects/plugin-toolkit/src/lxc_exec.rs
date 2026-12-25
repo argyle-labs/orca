@@ -169,22 +169,15 @@ mod tests {
 
     #[test]
     fn lxc_exec_runs_over_the_cap() {
-        let sent = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
-        let seen = std::rc::Rc::clone(&sent);
-        let out = crate::capsink::with_cap_sink(
-            Box::new(move |cap: &str, json: &str| {
-                *seen.borrow_mut() = format!("{cap} {json}");
-                Ok(r#"{"success":true,"code":0,"stdout":"{\"success\":true,\"exit_code\":0,\"stdout\":\"hi\",\"stderr\":\"\",\"error\":\"\",\"stdout_b64\":\"aGk=\",\"stderr_b64\":\"\",\"stdout_len\":2,\"stderr_len\":0,\"stdout_truncated\":false,\"stderr_truncated\":false}","stderr":""}"#.into())
-            }),
+        let (out, cap, json) = crate::capsink::record_cap_call(
+            r#"{"success":true,"code":0,"stdout":"{\"success\":true,\"exit_code\":0,\"stdout\":\"hi\",\"stderr\":\"\",\"error\":\"\",\"stdout_b64\":\"aGk=\",\"stderr_b64\":\"\",\"stdout_len\":2,\"stderr_len\":0,\"stdout_truncated\":false,\"stderr_truncated\":false}","stderr":""}"#,
             || crate::reactor::block_on(lxc_exec(7, &["true"])),
         );
         let out = out.unwrap();
         assert!(out.success);
         assert_eq!(out.stdout, "hi");
-        let sent = sent.borrow();
-        let (cap, json) = sent.split_once(' ').unwrap();
         assert_eq!(cap, crate::abi::LXC_EXEC);
-        let op: LxcOp = serde_json::from_str(json).unwrap();
+        let op: LxcOp = serde_json::from_str(&json).unwrap();
         assert_eq!((op.vmid, op.argv), (7, vec!["true".to_owned()]));
     }
 

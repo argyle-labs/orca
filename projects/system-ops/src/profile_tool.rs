@@ -88,23 +88,7 @@ mod tests {
     use super::*;
 
     fn test_ctx() -> contract::ToolCtx {
-        use contract::config::{Config, Model};
-        let dir = std::env::temp_dir().join(format!("orca-profile-ctx-{}", std::process::id()));
-        contract::ToolCtx::new(std::sync::Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: dir.clone(),
-            memory_root: dir.clone(),
-            db_path: dir.join("profile-test.db"),
-            ports: contract::config::Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-            dev_mode: contract::config::DevMode::Off,
-        }))
+        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
     }
 
     #[tokio::test]

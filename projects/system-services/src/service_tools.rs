@@ -1410,25 +1410,7 @@ mod tests {
     // ── async tool handlers (no backend loaded in a unit-test process) ─────────
 
     fn test_ctx() -> contract::ToolCtx {
-        use contract::config::{Config, Model};
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("orca-svc-ctx-{}-{}", std::process::id(), n));
-        contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: dir.clone(),
-            memory_root: dir.clone(),
-            db_path: dir.join("svc-test.db"),
-            ports: contract::config::Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-            dev_mode: contract::config::DevMode::Off,
-        }))
+        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
     }
 
     fn rt() -> tokio::runtime::Runtime {

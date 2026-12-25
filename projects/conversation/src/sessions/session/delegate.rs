@@ -232,32 +232,9 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::context::ProjectContext;
-    use crate::sessions::session::test_config;
-    use ::model::buffer_sink;
-    use contract::config::{Config, Model};
-    use std::sync::{Arc, Mutex};
-
-    async fn test_session() -> (Session, Arc<Mutex<Vec<u8>>>, tempfile::TempDir) {
-        colored::control::set_override(false);
-        let tmp = tempfile::tempdir().unwrap();
-        let config = test_config(tmp.path());
-        let ctx = ProjectContext::default();
-        let (sink, buf) = buffer_sink();
-        let model = Model::LMStudio {
-            id: "test-model".into(),
-            url: String::new(),
-        };
-        let mut session = Session::new_with_output_and_model(config, ctx, sink, Some(model))
-            .await
-            .unwrap();
-        session.log = None;
-        (session, buf, tmp)
-    }
-
-    fn output(buf: &Arc<Mutex<Vec<u8>>>) -> String {
-        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
-    }
+    use crate::sessions::session::{seed_agent_file, session_output, test_session};
+    use contract::config::Config;
+    use std::sync::Mutex;
 
     // ── execute_delegate: required-argument validation ───────────────────────
 
@@ -313,7 +290,7 @@ mod tests {
         let r = s.execute_confirm(serde_json::json!({ "question": "Delete all?" }));
         assert!(!r.is_error);
         assert_eq!(r.content, "yes");
-        let text = output(&buf);
+        let text = session_output(&buf);
         assert!(text.contains("Delete all?"), "echoes question: {text:?}");
         assert!(
             text.contains("(auto-confirmed)"),
@@ -327,7 +304,7 @@ mod tests {
         let r = s.execute_confirm(serde_json::json!({}));
         assert!(!r.is_error);
         assert_eq!(r.content, "yes");
-        assert!(output(&buf).contains("Proceed?"));
+        assert!(session_output(&buf).contains("Proceed?"));
     }
 
     // ── Delegation loop tests (mock backend + seeded agent) ───────────────────
@@ -438,20 +415,11 @@ mod tests {
     }
 
     fn seed_agent(config: &Config, name: &str, tagline: Option<&str>) {
-        let conn = db::open(&config.db_path).unwrap();
-        let mgr = namespace::NamespaceManager::from_config(config);
-        let profile = mgr
-            .create(&conn, contract::config::LOCAL_USER, "test-profile", None)
-            .unwrap();
-        mgr.set_active(&conn, contract::config::LOCAL_USER, &profile.id)
-            .unwrap();
-        let agents_dir = profile.agents_dir();
-        std::fs::create_dir_all(&agents_dir).unwrap();
         let frontmatter = tagline.map_or_else(
             || format!("---\n---\nYou are the {name} specialist.\n"),
             |t| format!("---\ntagline: {t}\n---\nYou are the {name} specialist.\n"),
         );
-        std::fs::write(agents_dir.join(format!("{name}.md")), frontmatter).unwrap();
+        seed_agent_file(config, name, &frontmatter);
     }
 
     #[tokio::test]
@@ -482,7 +450,7 @@ mod tests {
             s.ledger.total_calls > calls_before,
             "delegation must accrue tokens"
         );
-        let text = output(&buf);
+        let text = session_output(&buf);
         assert!(text.contains("@wolf"), "banner names the agent: {text:?}");
         drop(tmp);
     }
@@ -519,7 +487,7 @@ mod tests {
 
         assert!(!r.is_error);
         assert_eq!(r.content, "all clear");
-        let text = output(&buf);
+        let text = session_output(&buf);
         // Dispatch banter uses the agent's own tagline frontmatter.
         assert!(text.contains("Wolf hunts bugs."), "tagline used: {text:?}");
         assert!(text.contains("Orca:"), "orca line present: {text:?}");
@@ -545,7 +513,7 @@ mod tests {
         // 20 rounds each appended "step".
         assert_eq!(r.content, "step".repeat(20));
         assert!(
-            output(&buf).contains("(max rounds reached)"),
+            session_output(&buf).contains("(max rounds reached)"),
             "max-rounds notice emitted"
         );
     }

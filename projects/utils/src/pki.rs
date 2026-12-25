@@ -2085,26 +2085,26 @@ pub fn load_or_init_bootstrap_cert(pki_dir: &Path) -> Result<(String, Zeroizing<
 pub fn pinned_bootstrap_verifier(
     expected_fp: String,
 ) -> Arc<dyn rustls::client::danger::ServerCertVerifier> {
-    Arc::new(PinnedFpVerifier { expected_fp })
+    Arc::new(BootstrapVerifier(PinnedFpVerifier { expected_fp }))
 }
 
 pub fn capturing_bootstrap_verifier(
     captured: Arc<std::sync::Mutex<Option<String>>>,
 ) -> Arc<dyn rustls::client::danger::ServerCertVerifier> {
-    Arc::new(CapturingFpVerifier {
+    Arc::new(BootstrapVerifier(CapturingFpVerifier {
         captured,
         ca_pin: None,
-    })
+    }))
 }
 
 pub fn ca_pinned_capturing_bootstrap_verifier(
     captured: Arc<std::sync::Mutex<Option<String>>>,
     ca_pin: String,
 ) -> Arc<dyn rustls::client::danger::ServerCertVerifier> {
-    Arc::new(CapturingFpVerifier {
+    Arc::new(BootstrapVerifier(CapturingFpVerifier {
         captured,
         ca_pin: Some(ca_pin),
-    })
+    }))
 }
 
 #[must_use]
@@ -2181,7 +2181,18 @@ struct CapturingFpVerifier {
     ca_pin: Option<String>,
 }
 
-impl rustls::client::danger::ServerCertVerifier for CapturingFpVerifier {
+trait BootstrapCertCheck: std::fmt::Debug + Send + Sync {
+    fn check(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+    ) -> std::result::Result<(), rustls::Error>;
+}
+
+#[derive(Debug)]
+struct BootstrapVerifier<C>(C);
+
+impl<C: BootstrapCertCheck> rustls::client::danger::ServerCertVerifier for BootstrapVerifier<C> {
     fn verify_server_cert(
         &self,
         end_entity: &rustls::pki_types::CertificateDer<'_>,
@@ -2190,20 +2201,7 @@ impl rustls::client::danger::ServerCertVerifier for CapturingFpVerifier {
         _ocsp: &[u8],
         _now: rustls::pki_types::UnixTime,
     ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        if let Some(pin) = &self.ca_pin
-            && !intermediates
-                .iter()
-                .any(|c| mesh_ca_pin_der(c.as_ref()) == *pin)
-        {
-            return Err(rustls::Error::General(
-                "inviter's mesh CA does not match the join token".into(),
-            ));
-        }
-        let fp = spki_fingerprint_der(end_entity.as_ref())
-            .map_err(|e| rustls::Error::General(format!("extract SPKI fp from cert: {e}")))?;
-        if let Ok(mut slot) = self.captured.lock() {
-            *slot = Some(fp);
-        }
+        self.0.check(end_entity, intermediates)?;
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
     fn verify_tls12_signature(
@@ -2222,10 +2220,39 @@ impl rustls::client::danger::ServerCertVerifier for CapturingFpVerifier {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        verify_bootstrap_tls13_signature(message, cert, dss)
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &bootstrap_signature_algorithms(),
+        )
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         bootstrap_signature_algorithms().supported_schemes()
+    }
+}
+
+impl BootstrapCertCheck for CapturingFpVerifier {
+    fn check(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+    ) -> std::result::Result<(), rustls::Error> {
+        if let Some(pin) = &self.ca_pin
+            && !intermediates
+                .iter()
+                .any(|c| mesh_ca_pin_der(c.as_ref()) == *pin)
+        {
+            return Err(rustls::Error::General(
+                "inviter's mesh CA does not match the join token".into(),
+            ));
+        }
+        let fp = spki_fingerprint_der(end_entity.as_ref())
+            .map_err(|e| rustls::Error::General(format!("extract SPKI fp from cert: {e}")))?;
+        if let Ok(mut slot) = self.captured.lock() {
+            *slot = Some(fp);
+        }
+        Ok(())
     }
 }
 
@@ -2233,60 +2260,27 @@ fn bootstrap_signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms
     crate::tls::crypto_provider().signature_verification_algorithms
 }
 
-fn verify_bootstrap_tls13_signature(
-    message: &[u8],
-    cert: &rustls::pki_types::CertificateDer<'_>,
-    dss: &rustls::DigitallySignedStruct,
-) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-    rustls::crypto::verify_tls13_signature(message, cert, dss, &bootstrap_signature_algorithms())
-}
-
 #[derive(Debug)]
 struct PinnedFpVerifier {
     expected_fp: String,
 }
 
-impl rustls::client::danger::ServerCertVerifier for PinnedFpVerifier {
-    fn verify_server_cert(
+impl BootstrapCertCheck for PinnedFpVerifier {
+    fn check(
         &self,
         end_entity: &rustls::pki_types::CertificateDer<'_>,
         _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        _server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+    ) -> std::result::Result<(), rustls::Error> {
         let actual = spki_fingerprint_der(end_entity.as_ref())
             .map_err(|e| rustls::Error::General(format!("extract SPKI fp from cert: {e}")))?;
         if actual == self.expected_fp {
-            Ok(rustls::client::danger::ServerCertVerified::assertion())
+            Ok(())
         } else {
             Err(rustls::Error::General(format!(
                 "pinned bootstrap pubkey mismatch: expected {} got {}",
                 self.expected_fp, actual
             )))
         }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _: &[u8],
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::PeerIncompatible(
-            rustls::PeerIncompatible::Tls12NotOfferedOrEnabled,
-        ))
-    }
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        verify_bootstrap_tls13_signature(message, cert, dss)
-    }
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        bootstrap_signature_algorithms().supported_schemes()
     }
 }
 
@@ -3345,17 +3339,19 @@ mod tests {
         assert!(format!("{err}").contains("mesh CA private key"));
     }
 
-    #[test]
-    fn export_and_import_mesh_ca_keypair_round_trip() {
+    fn founder_ca_and_cert_only_dst() -> (tempfile::TempDir, String, String) {
         let src = tempfile::tempdir().unwrap();
         init_mesh_ca(src.path(), "founder").unwrap();
         let (cert_pem, key_pem) = export_mesh_ca_keypair(src.path()).unwrap();
-
-        // Set up a destination that already has the SAME CA cert (typical
-        // post-join state) but no key.
         let dst = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(mesh_dir(dst.path())).unwrap();
         std::fs::write(mesh_ca_cert_path(dst.path()), &cert_pem).unwrap();
+        (dst, cert_pem, key_pem)
+    }
+
+    #[test]
+    fn export_and_import_mesh_ca_keypair_round_trip() {
+        let (dst, cert_pem, key_pem) = founder_ca_and_cert_only_dst();
         assert!(!has_mesh_ca_key(dst.path()));
         import_mesh_ca_keypair(dst.path(), &cert_pem, &key_pem).unwrap();
         assert!(has_mesh_ca_key(dst.path()));
@@ -3363,12 +3359,7 @@ mod tests {
 
     #[test]
     fn import_mesh_ca_keypair_refuses_when_a_key_already_exists() {
-        let src = tempfile::tempdir().unwrap();
-        init_mesh_ca(src.path(), "founder").unwrap();
-        let (cert_pem, key_pem) = export_mesh_ca_keypair(src.path()).unwrap();
-        let dst = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(mesh_dir(dst.path())).unwrap();
-        std::fs::write(mesh_ca_cert_path(dst.path()), &cert_pem).unwrap();
+        let (dst, cert_pem, key_pem) = founder_ca_and_cert_only_dst();
         import_mesh_ca_keypair(dst.path(), &cert_pem, &key_pem).unwrap();
         let err = import_mesh_ca_keypair(dst.path(), &cert_pem, &key_pem).unwrap_err();
         assert!(format!("{err:#}").contains("already holds"), "got: {err:#}");
@@ -4618,12 +4609,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn import_mesh_ca_keypair_refuses_a_symlinked_key_path() {
-        let src = tempfile::tempdir().unwrap();
-        init_mesh_ca(src.path(), "founder").unwrap();
-        let (cert_pem, key_pem) = export_mesh_ca_keypair(src.path()).unwrap();
-        let dst = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(mesh_dir(dst.path())).unwrap();
-        std::fs::write(mesh_ca_cert_path(dst.path()), &cert_pem).unwrap();
+        let (dst, cert_pem, key_pem) = founder_ca_and_cert_only_dst();
         std::os::unix::fs::symlink(dst.path().join("elsewhere"), mesh_ca_key_path(dst.path()))
             .unwrap();
         let err = import_mesh_ca_keypair(dst.path(), &cert_pem, &key_pem).unwrap_err();

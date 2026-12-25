@@ -2852,9 +2852,32 @@ mod tests {
             .unwrap()
     }
 
+    fn default_csp_router() -> Router {
+        let relax = system_lifecycle::csp::Relaxations::default();
+        let csp = middleware::CspPolicies {
+            default: Arc::from(system_lifecycle::csp::strict()),
+            docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
+            relax: Arc::new(relax),
+        };
+        Router::new()
+            .fallback(static_handler)
+            .layer(axum::middleware::from_fn_with_state(
+                csp,
+                middleware::security_headers,
+            ))
+    }
+
+    async fn csp_policy(router: Router, path: &'static str) -> String {
+        use tower::ServiceExt;
+        let resp = router.oneshot(get(path)).await.unwrap();
+        resp.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
     #[tokio::test]
     async fn provider_declared_hashes_widen_only_its_own_pages() {
-        use tower::ServiceExt;
         let declared = "'sha256-RFWPLDbv2BY+rCkDzsE+0fr8ylGr2R2faWMhq4lfEQc='";
         let path = "/__csp_fixture_declared__";
         let provider: Arc<dyn contract::web::WebProvider> = Arc::new(MockProvider {
@@ -2888,29 +2911,8 @@ mod tests {
                 body: b"<html><script>x()</script></html>".to_vec(),
             },
         );
-        let relax = system_lifecycle::csp::Relaxations::default();
-        let csp = middleware::CspPolicies {
-            default: Arc::from(system_lifecycle::csp::strict()),
-            docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
-            relax: Arc::new(relax),
-        };
-        let router =
-            Router::new()
-                .fallback(static_handler)
-                .layer(axum::middleware::from_fn_with_state(
-                    csp,
-                    middleware::security_headers,
-                ));
-        let policy_for = |p: &'static str| {
-            let router = router.clone();
-            async move {
-                let resp = router.oneshot(get(p)).await.unwrap();
-                resp.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
-                    .to_str()
-                    .unwrap()
-                    .to_owned()
-            }
-        };
+        let router = default_csp_router();
+        let policy_for = |p: &'static str| csp_policy(router.clone(), p);
         let policy = policy_for(path).await;
         assert_eq!(
             policy,
@@ -2995,7 +2997,6 @@ mod tests {
 
     #[tokio::test]
     async fn declared_hashes_apply_only_to_html_responses() {
-        use tower::ServiceExt;
         let declared = fake_hash(7);
         let html = "/__csp_fixture_html_charset__";
         let css = "/__csp_fixture_css__";
@@ -3024,29 +3025,8 @@ mod tests {
             });
             contract::web::register_provider(provider).expect("register");
         }
-        let relax = system_lifecycle::csp::Relaxations::default();
-        let csp = middleware::CspPolicies {
-            default: Arc::from(system_lifecycle::csp::strict()),
-            docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
-            relax: Arc::new(relax),
-        };
-        let router =
-            Router::new()
-                .fallback(static_handler)
-                .layer(axum::middleware::from_fn_with_state(
-                    csp,
-                    middleware::security_headers,
-                ));
-        let policy_for = |p: &'static str| {
-            let router = router.clone();
-            async move {
-                let resp = router.oneshot(get(p)).await.unwrap();
-                resp.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
-                    .to_str()
-                    .unwrap()
-                    .to_owned()
-            }
-        };
+        let router = default_csp_router();
+        let policy_for = |p: &'static str| csp_policy(router.clone(), p);
         assert_eq!(
             policy_for(html).await,
             format!(
