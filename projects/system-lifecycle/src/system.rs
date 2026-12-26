@@ -658,10 +658,10 @@ fn scanned_id_remedies() -> Vec<contract::Remedy> {
                 "the mesh rows could not be checked for ids that are not UUIDv7",
             )
             .cause("reading the mesh tables failed; this system's log names the error")
-            .action(contract::Remediation::Automatic {
-                tool: "db.detail".into(),
-                args: serde_json::json!({}).into(),
-            }),
+            .action(system::remediation::database_check(
+                "the mesh tables could not be read",
+                "`orca system health` reports no id-scan problem",
+            )),
         ],
     }
 }

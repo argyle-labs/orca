@@ -39,11 +39,17 @@ fn bind(natural_key: &str, minted: Id) -> Result<Id> {
         return Ok(remember(natural_key, minted));
     }
     match endpoint_db::get(natural_key)? {
-        Some(won) => won
-            .uuid
-            .parse::<Id>()
-            .map(|id| remember(natural_key, id))
-            .map_err(|e| anyhow::anyhow!("unit_identity row for '{natural_key}': {e}")),
+        Some(won) => won.uuid.parse::<Id>().map_or_else(
+            |_| {
+                tracing::warn!(natural_key, "unit identity: stored id is not a UUIDv7");
+                MALFORMED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(natural_key.to_owned());
+                Err(MalformedStoredId.into())
+            },
+            |id| Ok(remember(natural_key, id)),
+        ),
         None => inserted
             .map(|()| minted)
             .map_err(|e| e.context(format!("persist the unit identity for '{natural_key}'"))),
@@ -82,43 +88,69 @@ fn current_db() -> Option<std::path::PathBuf> {
 
 fn remember(natural_key: &str, id: Id) -> Id {
     let db = current_db();
-    if let Some(known) = KNOWN
+    let mut known = KNOWN
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_mut()
-        .filter(|known| known.db == db)
-    {
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if known.as_ref().is_none_or(|k| k.db != db) {
+        match KnownIds::load(db) {
+            Ok(loaded) => *known = Some(loaded),
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "unit identity: warming the id cache failed");
+                return id;
+            }
+        }
+    }
+    if let Some(known) = known.as_mut() {
         known.remember(natural_key, &id);
     }
+    drop(known);
     id
 }
 
 pub fn reload() -> Result<()> {
     let db = current_db();
-    let fresh = KnownIds::load(db)?;
-    *KNOWN
+    let mut known = KNOWN
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fresh);
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *known = Some(KnownIds::load(db)?);
+    drop(known);
     Ok(())
 }
 
 pub fn lookup(natural_key: &str) -> Result<Option<Id>> {
     let db = current_db();
-    if let Some(known) = KNOWN
+    Ok(KNOWN
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .filter(|known| known.db == db)
-    {
-        return Ok(known.get(natural_key));
+        .and_then(|known| known.get(natural_key)))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MalformedStoredId;
+
+impl std::fmt::Display for MalformedStoredId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the stored unit identity is not a UUIDv7")
     }
-    let mut known = KNOWN
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if known.as_ref().is_none_or(|k| k.db != db) {
-        *known = Some(KnownIds::load(db)?);
-    }
-    Ok(known.as_ref().and_then(|k| k.get(natural_key)))
+}
+
+impl std::error::Error for MalformedStoredId {}
+
+static MALFORMED: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
+    std::sync::LazyLock::new(std::sync::Mutex::default);
+
+#[must_use]
+pub fn is_malformed(natural_key: &str) -> bool {
+    MALFORMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(natural_key)
+}
+
+fn retries(e: &anyhow::Error) -> bool {
+    !e.is::<MalformedStoredId>()
 }
 
 static UNMINTED: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
@@ -146,48 +178,69 @@ pub fn queue_adopt(natural_key: &str, reported: &Id) {
         .or_insert_with(|| reported.clone());
 }
 
-fn adopt_queued() -> Result<usize> {
+fn adopt_queued(errors: &mut Vec<anyhow::Error>) -> usize {
     let queued = std::mem::take(
         &mut *UNADOPTED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
     let mut adopted = 0;
-    let mut first_error = None;
     for (key, reported) in queued {
         match bind(&key, reported.clone()) {
             Ok(_) => adopted += 1,
             Err(e) => {
-                queue_adopt(&key, &reported);
-                first_error.get_or_insert(e);
+                if retries(&e) {
+                    queue_adopt(&key, &reported);
+                }
+                errors.push(e);
             }
         }
     }
-    first_error.map_or(Ok(adopted), Err)
+    adopted
 }
 
-pub fn mint_queued() -> Result<usize> {
-    let adopted = adopt_queued()?;
+fn mint_unminted(errors: &mut Vec<anyhow::Error>) -> usize {
     let queued = std::mem::take(
         &mut *UNMINTED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
     let mut minted = 0;
-    let mut first_error = None;
     for key in queued {
         match resolve_or_mint(&key) {
             Ok(_) => minted += 1,
             Err(e) => {
-                UNMINTED
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(key);
-                first_error.get_or_insert(e);
+                if retries(&e) {
+                    UNMINTED
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(key);
+                }
+                errors.push(e);
             }
         }
     }
-    first_error.map_or(Ok(adopted + minted), Err)
+    minted
+}
+
+pub fn mint_queued() -> Result<usize> {
+    let mut errors = Vec::new();
+    let bound = adopt_queued(&mut errors) + mint_unminted(&mut errors);
+    if let Err(e) = reload() {
+        errors.push(e);
+    }
+    if errors.is_empty() {
+        return Ok(bound);
+    }
+    let summary = errors
+        .iter()
+        .map(|e| format!("{e:#}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(anyhow::anyhow!(
+        "unit identity: {} failure(s) while binding queued ids: {summary}",
+        errors.len()
+    ))
 }
 
 #[must_use]
@@ -199,7 +252,7 @@ pub fn spawn_mint_task() -> tokio::task::JoinHandle<()> {
             interval: std::time::Duration::from_mins(1),
         },
         crate::periodic::boxed(|| async move {
-            tokio::task::spawn_blocking(|| mint_queued().and_then(|_| reload())).await??;
+            tokio::task::spawn_blocking(mint_queued).await??;
             Ok(())
         }),
     )
@@ -308,6 +361,32 @@ mod tests {
                 lookup("h\u{1f}/opt/stacks/arr").expect("lookup"),
                 Some(reported),
                 "an id already held is never replaced"
+            );
+        });
+    }
+
+    #[test]
+    fn a_malformed_row_neither_stalls_the_queue_nor_retries_forever() {
+        with_db(|| {
+            endpoint_db::insert(&EndpointRow {
+                name: "h\u{1f}/opt/stacks/bad".to_owned(),
+                uuid: "not-a-uuid".to_owned(),
+                routes: plugin_toolkit::route::Routes::default(),
+                enabled: true,
+            })
+            .expect("insert");
+            queue_adopt("h\u{1f}/opt/stacks/bad", &Id::mint());
+            assert_eq!(lookup_or_queue("cluster:a/lxc/302").expect("queue"), None);
+            assert!(mint_queued().is_err());
+            assert!(is_malformed("h\u{1f}/opt/stacks/bad"));
+            assert!(
+                lookup("cluster:a/lxc/302").expect("lookup").is_some(),
+                "the mint queue drains and the cache reloads despite the adopt failure"
+            );
+            assert_eq!(
+                mint_queued().expect("nothing left"),
+                0,
+                "a malformed row is not re-queued"
             );
         });
     }

@@ -149,6 +149,8 @@ pub enum IdPendingCause {
     StackNotMinted,
     #[schemars(description = "This hub could not read its stored stack ids.")]
     StackIdsUnreadable,
+    #[schemars(description = "This hub's stored id for the stack is not a UUIDv7.")]
+    StackIdMalformed,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -183,29 +185,41 @@ impl NodeIdentity {
     }
 
     fn waiting_on(cause: IdPendingCause) -> Self {
-        let (title, why, tool) = match cause {
+        let reminted = || contract::Remediation::Automatic {
+            tool: "system.topology".to_owned(),
+            args: contract::JsonAny::default(),
+        };
+        let (title, why, action) = match cause {
             IdPendingCause::ClaimNotMinted => (
                 "this entity has no id yet",
                 "the reporting system sent it without a UUIDv7; it mints one on its next claim collection",
-                "system.topology",
+                reminted(),
             ),
             IdPendingCause::StackNotMinted => (
                 "this stack has no id yet",
                 "no system has minted an id for this stack; the reporting system mints one on its next claim collection",
-                "system.topology",
+                reminted(),
             ),
             IdPendingCause::StackIdsUnreadable => (
                 "this stack's id could not be read",
                 "this hub could not read its stored stack ids; its log names the error",
-                "db.detail",
+                system::remediation::database_check(
+                    "the stored stack ids could not be read",
+                    "`orca system topology` shows the stack with an id",
+                ),
+            ),
+            IdPendingCause::StackIdMalformed => (
+                "this stack's stored id is not a UUIDv7",
+                "this hub holds an id for the stack that is not a UUIDv7, so it is neither used nor replaced",
+                system::remediation::database_check(
+                    "a stored stack id is not a UUIDv7",
+                    "`orca system topology` shows the stack with an id",
+                ),
             ),
         };
         let remedy = contract::Remedy::new("topology.id_pending", title)
             .cause(why)
-            .action(contract::Remediation::Automatic {
-                tool: tool.to_owned(),
-                args: contract::JsonAny::default(),
-            });
+            .action(action);
         Self::Pending(IdPending { cause, remedy })
     }
 }
@@ -575,6 +589,9 @@ fn stack_node_id(
 ) -> NodeIdentity {
     match lookup(service_identity) {
         Ok(Some(held)) => NodeIdentity::Assigned(held),
+        Ok(None) if system::unit_identity::is_malformed(service_identity) => {
+            NodeIdentity::waiting_on(IdPendingCause::StackIdMalformed)
+        }
         Ok(None) => minted_ids.get(service_identity).cloned().map_or_else(
             || NodeIdentity::waiting_on(IdPendingCause::StackNotMinted),
             |reported| {
@@ -1751,7 +1768,8 @@ mod tests {
         );
         let json = serde_json::to_string(&unreadable).unwrap();
         assert!(!json.contains("secret db path"), "{json}");
-        assert!(json.contains("\"tool\":\"db.detail\""), "{json}");
+        assert!(json.contains("orca db detail"), "{json}");
+        assert!(!json.contains("\"tool\":\"db.detail\""), "{json}");
         let reported = arr_stack_host(Some("0190aaaa-bbbb-7ccc-8ddd-000000000d13"));
         assert_eq!(
             pending_cause(&arr_stack(&reported, &|_| anyhow::bail!("db down"))),

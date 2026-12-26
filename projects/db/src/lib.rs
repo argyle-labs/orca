@@ -776,13 +776,13 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
                     )
                     .map(drop)
                 };
-                if let Err(e) = execute_atomically(conn, &m.up, record) {
-                    let msg = e.to_string().to_lowercase();
-                    let already_there = tolerates_existing(&m.up)
-                        && (msg.contains("duplicate column") || msg.contains("already exists"));
-                    let nothing_to_rename =
-                        tolerates_missing_table(&m.up) && msg.contains("no such table");
-                    if !(already_there || nothing_to_rename) {
+                let tolerance = Tolerance::declared_by(&m.up).map_err(|refusal| {
+                    anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug)
+                })?;
+                if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
+                    let nothing_to_rename = tolerates_missing_table(&m.up)
+                        && e.to_string().to_lowercase().contains("no such table");
+                    if !nothing_to_rename {
                         return Err(anyhow::anyhow!(
                             "migration {} ({}) failed: {e}",
                             m.version,
@@ -824,7 +824,7 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
                     .map(drop)
                 };
                 if let Some(sql) = &m.down {
-                    execute_atomically(conn, sql, forget)?;
+                    execute_atomically(conn, sql, Tolerance::None, forget)?;
                     tracing::info!("migration reverted: {} {}", m.version, m.slug);
                 } else {
                     tracing::warn!(
@@ -862,9 +862,78 @@ fn manages_its_own_transaction(sql: &str) -> bool {
         .any(|statement| TRANSACTION_CONTROL.contains(&statement.as_str()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tolerance {
+    None,
+    ExistingObjects,
+}
+
+impl Tolerance {
+    fn declared_by(sql: &str) -> std::result::Result<Self, &'static str> {
+        if !tolerates_existing(sql) {
+            return Ok(Self::None);
+        }
+        if manages_its_own_transaction(sql) || sql.to_ascii_uppercase().contains("TRIGGER") {
+            return Err(
+                "declares orca:tolerate-existing but runs its own transaction or a trigger, which cannot be applied statement by statement",
+            );
+        }
+        if !statements(sql)
+            .iter()
+            .any(|statement| creates_one_object(statement))
+        {
+            return Err("declares orca:tolerate-existing but creates no table, index or column");
+        }
+        Ok(Self::ExistingObjects)
+    }
+
+    fn excuses(self, statement: &str, error: &rusqlite::Error) -> bool {
+        let msg = error.to_string().to_lowercase();
+        self == Self::ExistingObjects
+            && creates_one_object(statement)
+            && (msg.contains("duplicate column") || msg.contains("already exists"))
+    }
+}
+
+fn statements(sql: &str) -> Vec<String> {
+    sql.lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn creates_one_object(statement: &str) -> bool {
+    let upper = statement.to_ascii_uppercase();
+    (upper.starts_with("ALTER TABLE") && upper.contains(" ADD COLUMN "))
+        || upper.starts_with("CREATE TABLE")
+        || upper.starts_with("CREATE INDEX")
+        || upper.starts_with("CREATE UNIQUE INDEX")
+}
+
+fn run_statements(conn: &Connection, sql: &str, tolerance: Tolerance) -> rusqlite::Result<()> {
+    if tolerance == Tolerance::None {
+        return conn.execute_batch(sql);
+    }
+    for statement in statements(sql) {
+        match conn.execute_batch(&statement) {
+            Err(e) if tolerance.excuses(&statement, &e) => {
+                tracing::info!(statement = %statement, "migration statement already applied");
+            }
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
 fn execute_atomically(
     conn: &Connection,
     sql: &str,
+    tolerance: Tolerance,
     ledger: impl Fn(&Connection) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<()> {
     if manages_its_own_transaction(sql) {
@@ -872,7 +941,7 @@ fn execute_atomically(
         return ledger(conn);
     }
     conn.execute_batch("SAVEPOINT migration_step")?;
-    match conn.execute_batch(sql).and_then(|()| ledger(conn)) {
+    match run_statements(conn, sql, tolerance).and_then(|()| ledger(conn)) {
         Ok(()) => conn.execute_batch("RELEASE migration_step"),
         Err(e) => {
             conn.execute_batch("ROLLBACK TO migration_step; RELEASE migration_step")?;
@@ -2223,20 +2292,30 @@ mod registry_tests {
         let failed = execute_atomically(
             &conn,
             "CREATE TABLE half_applied (x); CREATE TABLE half_applied (x);",
+            Tolerance::None,
             ledger,
         );
         assert!(failed.is_err());
         assert!(!table_exists(&conn, "half_applied"));
         assert!(!table_exists(&conn, "ledger_written"));
-        let refused = execute_atomically(&conn, "CREATE TABLE schema_only (x);", |c| {
-            c.execute_batch("SELECT * FROM no_such_ledger")
-        });
+        let refused = execute_atomically(
+            &conn,
+            "CREATE TABLE schema_only (x);",
+            Tolerance::None,
+            |c| c.execute_batch("SELECT * FROM no_such_ledger"),
+        );
         assert!(refused.is_err());
         assert!(
             !table_exists(&conn, "schema_only"),
             "a failed ledger write rolls the schema change back"
         );
-        execute_atomically(&conn, "CREATE TABLE whole_applied (x);", ledger).unwrap();
+        execute_atomically(
+            &conn,
+            "CREATE TABLE whole_applied (x);",
+            Tolerance::None,
+            ledger,
+        )
+        .unwrap();
         assert!(table_exists(&conn, "whole_applied"));
         assert!(table_exists(&conn, "ledger_written"));
         for control in [
@@ -2264,6 +2343,64 @@ mod registry_tests {
         assert!(!tolerates_existing(
             "CREATE TABLE t (x);\n-- orca:tolerate-existing"
         ));
+    }
+
+    #[test]
+    fn a_tolerant_migration_skips_only_the_statement_already_applied() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE api_tokens (id TEXT, can_mutate INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE sessions (id TEXT);",
+        )
+        .unwrap();
+        let sql = include_str!("../migrations/20260707000000__auth_can_mutate.up.sql");
+        let tolerance = Tolerance::declared_by(sql).unwrap();
+        execute_atomically(&conn, sql, tolerance, |_| Ok(())).unwrap();
+        let has_column = |table: &str| -> bool {
+            conn.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'can_mutate'"
+                ),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+                == 1
+        };
+        assert!(has_column("api_tokens"));
+        assert!(
+            has_column("sessions"),
+            "the statement after the skipped one still runs"
+        );
+        let refused = execute_atomically(
+            &conn,
+            "-- orca:tolerate-existing\nALTER TABLE sessions ADD COLUMN extra INTEGER;\nINSERT INTO no_such (x) VALUES (1);",
+            Tolerance::ExistingObjects,
+            |_| Ok(()),
+        );
+        assert!(
+            refused.is_err(),
+            "only object-creating statements are excused"
+        );
+    }
+
+    #[test]
+    fn every_tolerant_migration_can_be_applied_statement_by_statement() {
+        for m in discover_migrations() {
+            assert!(
+                Tolerance::declared_by(&m.up).is_ok(),
+                "{} ({})",
+                m.version,
+                m.slug
+            );
+        }
+        assert!(Tolerance::declared_by("-- orca:tolerate-existing\nUPDATE t SET x = 1;").is_err());
+        assert!(
+            Tolerance::declared_by(
+                "-- orca:tolerate-existing\nCREATE TABLE t (x);\nCREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END;"
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -531,12 +531,20 @@ fn classify_discovered(
     }
     let is_self_echo = !own_hostname.is_empty() && d.hostname.to_lowercase() == own_hostname;
     if d.discovery_state == "unclaimed" && !is_self_echo {
+        let Some(id) = peer_id
+            .clone()
+            .or_else(|| d.candidate_id.as_ref().map(ToString::to_string))
+        else {
+            tracing::warn!(
+                pubkey_fp = %d.pubkey_fp,
+                hostname = %d.hostname,
+                "mesh: discovered candidate has no id; it is left out until its daemon reports a candidate id"
+            );
+            return;
+        };
         parts.candidates.push(MeshCandidate {
             pubkey_fp: d.pubkey_fp.clone(),
-            id: peer_id
-                .clone()
-                .or_else(|| d.candidate_id.as_ref().map(ToString::to_string))
-                .unwrap_or_default(),
+            id,
             peer_id,
             hostname: d.hostname.clone(),
             addr: d.addr.clone(),
@@ -5785,6 +5793,34 @@ mod handler_dispatch_tests {
         });
         // No peer_id → the pubkey_fp is used as the stable sort discriminator.
         assert_eq!(member_sort_key(&no_id), (2, "fp-y".to_owned()));
+    }
+
+    #[test]
+    fn a_discovered_row_with_no_id_is_left_out_of_the_candidates() {
+        let row = |candidate_id: Option<utils::id::Id>| MeshDiscoveryRowDto {
+            pubkey_fp: "fp-z".into(),
+            candidate_id,
+            peer_id: None,
+            hostname: "hz".into(),
+            addr: "10.0.0.5".into(),
+            port: 7777,
+            discovery_state: "unclaimed".into(),
+            can_invite: true,
+            first_seen_at: 0,
+            last_seen_at: 0,
+        };
+        let mut parts = SnapshotParts {
+            members: Vec::new(),
+            candidates: Vec::new(),
+            stale: Vec::new(),
+            inbound_offers: Vec::new(),
+        };
+        let active = std::collections::HashSet::new();
+        classify_discovered(&row(None), &active, "", &mut parts);
+        assert!(parts.candidates.is_empty(), "no blank id reaches the wire");
+        let minted = utils::id::Id::mint();
+        classify_discovered(&row(Some(minted.clone())), &active, "", &mut parts);
+        assert_eq!(parts.candidates[0].id, minted.as_str());
     }
 
     // ── mesh_create: per-action required-argument guards (pre-I/O) ─────────────
