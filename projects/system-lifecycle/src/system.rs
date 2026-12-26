@@ -627,19 +627,6 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
     })
 }
 
-type IdScan = Result<Vec<db::mesh::LegacyIdRow>, String>;
-
-static ID_SCAN: std::sync::LazyLock<std::sync::RwLock<Option<IdScan>>> =
-    std::sync::LazyLock::new(std::sync::RwLock::default);
-
-pub fn refresh_id_scan() {
-    let scan = db::pool::with_read_pooled_or_open(db::mesh::list_legacy_id_rows)
-        .map_err(|e| format!("{e:#}"));
-    *ID_SCAN
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scan);
-}
-
 #[must_use]
 pub fn spawn_id_scan_task() -> tokio::task::JoinHandle<()> {
     system::periodic::spawn(
@@ -649,33 +636,32 @@ pub fn spawn_id_scan_task() -> tokio::task::JoinHandle<()> {
             interval: std::time::Duration::from_mins(5),
         },
         system::periodic::boxed(|| async move {
-            tokio::task::spawn_blocking(refresh_id_scan).await?;
+            tokio::task::spawn_blocking(|| {
+                db::pool::with_read_pooled_or_open(|conn| {
+                    db::mesh::rescan_legacy_ids(conn);
+                    Ok(())
+                })
+            })
+            .await??;
             Ok(())
         }),
     )
 }
 
 fn scanned_id_remedies() -> Vec<contract::Remedy> {
-    let cached = ID_SCAN
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let scan = cached.unwrap_or_else(|| {
-        refresh_id_scan();
-        ID_SCAN
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .unwrap_or_else(|| Ok(Vec::new()))
-    });
-    match scan {
-        Ok(rows) => id_remedies(&rows),
-        Err(error) => vec![
+    match db::mesh::cached_legacy_id_scan() {
+        db::mesh::LegacyIdScan::Pending => Vec::new(),
+        db::mesh::LegacyIdScan::Ready(rows) => id_remedies(&rows),
+        db::mesh::LegacyIdScan::Unreadable => vec![
             contract::Remedy::new(
                 "mesh.id_scan",
                 "the mesh rows could not be checked for ids that are not UUIDv7",
             )
-            .cause(error),
+            .cause("reading the mesh tables failed; this system's log names the error")
+            .action(contract::Remediation::Automatic {
+                tool: "db.detail".into(),
+                args: serde_json::json!({}).into(),
+            }),
         ],
     }
 }
@@ -1220,7 +1206,7 @@ mod tests {
             assert_eq!(forgotten, id);
             assert!(
                 forgotten
-                    .parse::<system::system_id::LegacySystemId>()
+                    .parse::<utils::id::Id<system::system_id::LegacySystem>>()
                     .is_ok()
             );
         }
@@ -1248,7 +1234,7 @@ mod tests {
             assert!([upper, braced].contains(&stored.as_str()));
             assert_eq!(
                 stored
-                    .parse::<system::system_id::StoredSystemId>()
+                    .parse::<utils::id::Id<system::system_id::StoredSystem>>()
                     .unwrap()
                     .as_str(),
                 stored

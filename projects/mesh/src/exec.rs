@@ -302,7 +302,7 @@ pub fn discover() -> std::result::Result<Vec<MeshDiscoveryRowDto>, DiscoveryRead
         .into_iter()
         .map(|r| MeshDiscoveryRowDto {
             pubkey_fp: r.pubkey_fp,
-            candidate_id: r.candidate_id,
+            candidate_id: r.candidate_id.parse().ok(),
             peer_id: r.peer_id,
             hostname: r.hostname,
             addr: r.addr,
@@ -488,6 +488,7 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
         if let Err(e) = pdb::write_forget_tombstone(conn, peer_id) {
             tracing::warn!("[mesh] kick tombstone for {peer_id} failed: {e:#}");
         }
+        pdb::rescan_legacy_ids(conn);
         Ok(u32::try_from(removed).unwrap_or(u32::MAX))
     })?;
 
@@ -1710,7 +1711,7 @@ mod tests {
     fn discovery_row_dto_uses_discovery_state_key_and_omits_none_peer_id() {
         let dto = MeshDiscoveryRowDto {
             pubkey_fp: "fp1".into(),
-            candidate_id: utils::id::new(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: None,
             hostname: "host-e".into(),
             addr: "10.0.0.1".into(),
@@ -1730,8 +1731,20 @@ mod tests {
         );
         assert!(!s.contains("peer_id"), "None peer_id omitted: {s}");
         assert!(
-            s.contains(&format!(r#""candidate_id":"{}""#, dto.candidate_id)),
+            s.contains(&format!(
+                r#""candidate_id":"{}""#,
+                dto.candidate_id.as_ref().unwrap()
+            )),
             "{s}"
+        );
+        let legacy = MeshDiscoveryRowDto {
+            candidate_id: None,
+            ..dto
+        };
+        let s = serde_json::to_string(&legacy).unwrap();
+        assert!(
+            !s.contains("candidate_id"),
+            "absent candidate id omitted: {s}"
         );
     }
 

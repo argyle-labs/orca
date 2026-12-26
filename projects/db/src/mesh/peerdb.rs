@@ -135,6 +135,48 @@ pub struct LegacyIdRow {
     pub last_seen_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegacyIdScan {
+    Pending,
+    Ready(Vec<LegacyIdRow>),
+    Unreadable,
+}
+
+struct LegacyIdScanCache {
+    db: Option<std::path::PathBuf>,
+    scan: LegacyIdScan,
+}
+
+static LEGACY_ID_SCAN: std::sync::LazyLock<std::sync::RwLock<Option<LegacyIdScanCache>>> =
+    std::sync::LazyLock::new(std::sync::RwLock::default);
+
+pub fn rescan_legacy_ids(conn: &Connection) {
+    let scan = match list_legacy_id_rows(conn) {
+        Ok(rows) => LegacyIdScan::Ready(rows),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "mesh: scanning for non-UUIDv7 ids failed");
+            LegacyIdScan::Unreadable
+        }
+    };
+    *LEGACY_ID_SCAN
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(LegacyIdScanCache {
+        db: crate::default_db_path().ok(),
+        scan,
+    });
+}
+
+#[must_use]
+pub fn cached_legacy_id_scan() -> LegacyIdScan {
+    let db = crate::default_db_path().ok();
+    LEGACY_ID_SCAN
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|cache| cache.db == db)
+        .map_or(LegacyIdScan::Pending, |cache| cache.scan.clone())
+}
+
 pub fn list_legacy_id_rows(conn: &Connection) -> Result<Vec<LegacyIdRow>> {
     let mut legacy = legacy_id_rows_in(
         conn,
@@ -864,6 +906,7 @@ pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
         )?;
     write_forget_tombstone(&tx, peer_id)?;
     tx.commit()?;
+    rescan_legacy_ids(conn);
     if peer_rows > 0 {
         crate::mesh::roster_written();
     }
@@ -1069,6 +1112,7 @@ pub fn wipe_mesh_membership(conn: &Connection) -> Result<()> {
     tx.execute("DELETE FROM mesh_discovery", [])?;
     tx.execute("DELETE FROM mesh_self", [])?;
     tx.commit()?;
+    rescan_legacy_ids(conn);
     crate::mesh::roster_written();
     Ok(())
 }
@@ -1490,10 +1534,18 @@ mod tests {
         expected.sort_by(|a, b| a.id.cmp(&b.id));
         expected.push(row("mesh_discovery", v5, "old-disc", None, 9));
         assert_eq!(list_legacy_id_rows(&c).unwrap(), expected);
+        assert_eq!(cached_legacy_id_scan(), LegacyIdScan::Pending);
+        rescan_legacy_ids(&c);
+        assert_eq!(cached_legacy_id_scan(), LegacyIdScan::Ready(expected));
         for id in [v4, v5, upper.as_str(), braced.as_str()] {
             assert_eq!(forget_peer(&c, id).unwrap(), 1, "{id}");
         }
         assert!(list_legacy_id_rows(&c).unwrap().is_empty());
+        assert_eq!(
+            cached_legacy_id_scan(),
+            LegacyIdScan::Ready(Vec::new()),
+            "a forget refreshes the cached scan"
+        );
     }
 
     fn active_ids(c: &Connection) -> std::collections::HashSet<String> {

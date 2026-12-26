@@ -1,3 +1,4 @@
+-- orca:tolerate-existing
 DROP TABLE IF EXISTS mesh_promotion_nonces;
 CREATE TABLE IF NOT EXISTS mesh_seen_nonces (
     nonce      TEXT PRIMARY KEY,

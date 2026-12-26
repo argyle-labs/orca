@@ -4,7 +4,11 @@ use utils::id::Id;
 
 /// One `natural_key -> uuidv7` binding. `name` (PK) is the natural key; `uuid`
 /// is the minted canonical identity, stored as its hyphenated string form.
-#[endpoint_resource(plugin = "unit.identity", table = "unit_identities")]
+#[endpoint_resource(
+    plugin = "unit.identity",
+    table = "unit_identities",
+    skip = "create, update, delete"
+)]
 pub struct UnitIdentity {
     pub name: String,
     /// The canonical identity: a uuidv7, hyphenated string form.
@@ -15,12 +19,15 @@ pub struct UnitIdentity {
 /// Resolve `natural_key` to its canonical uuidv7, minting one (time-ordered) on
 /// first sight and persisting the binding so it is stable forever after.
 pub fn resolve_or_mint(natural_key: &str) -> Result<Id> {
+    bind(natural_key, Id::mint())
+}
+
+fn bind(natural_key: &str, minted: Id) -> Result<Id> {
     if let Some(row) = endpoint_db::get(natural_key)?
         && let Ok(existing) = row.uuid.parse::<Id>()
     {
         return Ok(remember(natural_key, existing));
     }
-    let minted = Id::mint();
     let row = EndpointRow {
         name: natural_key.to_owned(),
         uuid: minted.to_string(),
@@ -43,44 +50,75 @@ pub fn resolve_or_mint(natural_key: &str) -> Result<Id> {
     }
 }
 
-type KnownIds = std::collections::HashMap<String, Id>;
+struct KnownIds {
+    db: Option<std::path::PathBuf>,
+    ids: std::collections::HashMap<String, Id>,
+}
+
+impl KnownIds {
+    fn load(db: Option<std::path::PathBuf>) -> Result<Self> {
+        let ids = endpoint_db::list()?
+            .into_iter()
+            .filter_map(|row| Some((row.name, row.uuid.parse::<Id>().ok()?)))
+            .collect();
+        Ok(Self { db, ids })
+    }
+
+    fn get(&self, natural_key: &str) -> Option<Id> {
+        self.ids.get(natural_key).cloned()
+    }
+
+    fn remember(&mut self, natural_key: &str, id: &Id) {
+        self.ids.insert(natural_key.to_owned(), id.clone());
+    }
+}
 
 static KNOWN: std::sync::LazyLock<std::sync::RwLock<Option<KnownIds>>> =
     std::sync::LazyLock::new(std::sync::RwLock::default);
 
+fn current_db() -> Option<std::path::PathBuf> {
+    db::default_db_path().ok()
+}
+
 fn remember(natural_key: &str, id: Id) -> Id {
+    let db = current_db();
     if let Some(known) = KNOWN
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_mut()
+        .filter(|known| known.db == db)
     {
-        known.insert(natural_key.to_owned(), id.clone());
+        known.remember(natural_key, &id);
     }
     id
 }
 
-fn load_known() -> Result<KnownIds> {
-    Ok(endpoint_db::list()?
-        .into_iter()
-        .filter_map(|row| Some((row.name, row.uuid.parse::<Id>().ok()?)))
-        .collect())
+pub fn reload() -> Result<()> {
+    let db = current_db();
+    let fresh = KnownIds::load(db)?;
+    *KNOWN
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fresh);
+    Ok(())
 }
 
 pub fn lookup(natural_key: &str) -> Result<Option<Id>> {
+    let db = current_db();
     if let Some(known) = KNOWN
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
+        .filter(|known| known.db == db)
     {
-        return Ok(known.get(natural_key).cloned());
+        return Ok(known.get(natural_key));
     }
-    let loaded = load_known()?;
-    let found = loaded.get(natural_key).cloned();
-    KNOWN
+    let mut known = KNOWN
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert(loaded);
-    Ok(found)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if known.as_ref().is_none_or(|k| k.db != db) {
+        *known = Some(KnownIds::load(db)?);
+    }
+    Ok(known.as_ref().and_then(|k| k.get(natural_key)))
 }
 
 static UNMINTED: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
@@ -97,7 +135,39 @@ pub fn lookup_or_queue(natural_key: &str) -> Result<Option<Id>> {
     Ok(found)
 }
 
+static UNADOPTED: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<String, Id>>> =
+    std::sync::LazyLock::new(std::sync::Mutex::default);
+
+pub fn queue_adopt(natural_key: &str, reported: &Id) {
+    UNADOPTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(natural_key.to_owned())
+        .or_insert_with(|| reported.clone());
+}
+
+fn adopt_queued() -> Result<usize> {
+    let queued = std::mem::take(
+        &mut *UNADOPTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    let mut adopted = 0;
+    let mut first_error = None;
+    for (key, reported) in queued {
+        match bind(&key, reported.clone()) {
+            Ok(_) => adopted += 1,
+            Err(e) => {
+                queue_adopt(&key, &reported);
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    first_error.map_or(Ok(adopted), Err)
+}
+
 pub fn mint_queued() -> Result<usize> {
+    let adopted = adopt_queued()?;
     let queued = std::mem::take(
         &mut *UNMINTED
             .lock()
@@ -117,7 +187,7 @@ pub fn mint_queued() -> Result<usize> {
             }
         }
     }
-    first_error.map_or(Ok(minted), Err)
+    first_error.map_or(Ok(adopted + minted), Err)
 }
 
 #[must_use]
@@ -129,7 +199,7 @@ pub fn spawn_mint_task() -> tokio::task::JoinHandle<()> {
             interval: std::time::Duration::from_mins(1),
         },
         crate::periodic::boxed(|| async move {
-            tokio::task::spawn_blocking(mint_queued).await??;
+            tokio::task::spawn_blocking(|| mint_queued().and_then(|_| reload())).await??;
             Ok(())
         }),
     )
@@ -219,6 +289,57 @@ mod tests {
             assert!(format!("{err:#}").contains("cluster:a/lxc/202"), "{err:#}");
             assert_eq!(lookup("cluster:a/lxc/202").expect("lookup"), None);
         });
+    }
+
+    #[test]
+    fn a_reported_id_is_adopted_off_the_read_path() {
+        with_db(|| {
+            let reported = Id::mint();
+            queue_adopt("h\u{1f}/opt/stacks/arr", &reported);
+            assert_eq!(stored("h\u{1f}/opt/stacks/arr"), 0);
+            mint_queued().expect("adopt");
+            assert_eq!(
+                lookup("h\u{1f}/opt/stacks/arr").expect("lookup"),
+                Some(reported.clone())
+            );
+            queue_adopt("h\u{1f}/opt/stacks/arr", &Id::mint());
+            mint_queued().expect("adopt again");
+            assert_eq!(
+                lookup("h\u{1f}/opt/stacks/arr").expect("lookup"),
+                Some(reported),
+                "an id already held is never replaced"
+            );
+        });
+    }
+
+    #[test]
+    fn a_write_outside_the_resolver_is_seen_after_a_reload() {
+        with_db(|| {
+            assert_eq!(lookup("cluster:a/lxc/300").expect("lookup"), None);
+            let id = Id::mint();
+            endpoint_db::insert(&EndpointRow {
+                name: "cluster:a/lxc/300".to_owned(),
+                uuid: id.to_string(),
+                routes: plugin_toolkit::route::Routes::default(),
+                enabled: true,
+            })
+            .expect("insert");
+            reload().expect("reload");
+            assert_eq!(lookup("cluster:a/lxc/300").expect("lookup"), Some(id));
+        });
+    }
+
+    #[test]
+    fn the_cache_follows_the_active_database() {
+        let minted = with_db(|| resolve_or_mint("cluster:a/lxc/301").expect("mint"));
+        with_db(|| {
+            assert_eq!(
+                lookup("cluster:a/lxc/301").expect("lookup"),
+                None,
+                "a second database does not see the first one's ids"
+            );
+        });
+        assert!(utils::id::is_uuidv7(minted.as_str()));
     }
 
     #[test]

@@ -533,7 +533,10 @@ fn classify_discovered(
     if d.discovery_state == "unclaimed" && !is_self_echo {
         parts.candidates.push(MeshCandidate {
             pubkey_fp: d.pubkey_fp.clone(),
-            id: peer_id.clone().unwrap_or_else(|| d.candidate_id.clone()),
+            id: peer_id
+                .clone()
+                .or_else(|| d.candidate_id.as_ref().map(ToString::to_string))
+                .unwrap_or_default(),
             peer_id,
             hostname: d.hostname.clone(),
             addr: d.addr.clone(),
@@ -1124,11 +1127,11 @@ pub struct MeshPingOutput {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshDiscoveryRowDto {
     pub pubkey_fp: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "The UUIDv7 this host minted for the discovered candidate when it first saw it; the id to join it by when it advertises none. Empty from a daemon that predates candidate ids."
+        description = "The UUIDv7 this host minted for the discovered candidate when it first saw it; the id to join it by when it advertises none. Absent from a daemon that predates candidate ids."
     )]
-    pub candidate_id: String,
+    pub candidate_id: Option<utils::id::Id>,
     #[serde(
         rename = "id",
         alias = "peer_id",
@@ -1258,12 +1261,12 @@ pub struct MeshDeleteArgs {
     #[orca(
         description = "(kick/forget) System to remove. Accepts an id of any UUID version so rows from before UUIDv7 can still be removed."
     )]
-    pub id: Option<system::system_id::LegacySystemId>,
+    pub id: Option<utils::id::Id<system::system_id::LegacySystem>>,
     #[arg(long)]
     #[orca(
         description = "(forget) A stored id spelled exactly as its row holds it — uppercase, braced, or URN — for a row whose id is not canonical. Use instead of `id`."
     )]
-    pub stored_id: Option<system::system_id::StoredSystemId>,
+    pub stored_id: Option<utils::id::Id<system::system_id::StoredSystem>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -3850,7 +3853,7 @@ mod mesh_tests {
                 }),
                 MeshMember::Discovered(MeshDiscoveryRowDto {
                     pubkey_fp: "fp".into(),
-                    candidate_id: utils::id::new(),
+                    candidate_id: Some(utils::id::Id::mint()),
                     peer_id: Some("p".into()),
                     hostname: "h".into(),
                     addr: "10.0.0.3".into(),
@@ -4024,7 +4027,7 @@ mod mesh_snapshot_tests {
     ) -> MeshMember {
         MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: pubkey_fp.into(),
-            candidate_id: candidate_id(pubkey_fp),
+            candidate_id: candidate_id(pubkey_fp).parse().ok(),
             peer_id: peer_id.map(Into::into),
             hostname: hostname.into(),
             addr: "10.0.0.2".into(),
@@ -4798,7 +4801,7 @@ mod added_coverage {
         });
         let d = MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fpd".into(),
-            candidate_id: utils::id::new(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: None,
             hostname: "h".into(),
             addr: "10.0.0.4".into(),
@@ -4822,7 +4825,7 @@ mod added_coverage {
         // self-echo — an unclaimed discovery becomes a candidate.
         let members = vec![MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
-            candidate_id: utils::id::new(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: Some("x".into()),
             hostname: "anyhost".into(),
             addr: "10.0.0.2".into(),
@@ -4846,7 +4849,7 @@ mod added_coverage {
         // nor a stale row — it silently drops.
         let members = vec![MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
-            candidate_id: utils::id::new(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: None,
             hostname: "host".into(),
             addr: "10.0.0.2".into(),
@@ -5032,7 +5035,7 @@ mod added_coverage {
         assert!(j.contains("\"state\":\"joined\""), "got: {j}");
         let d = serde_json::to_string(&MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
-            candidate_id: utils::id::new(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: None,
             hostname: "h".into(),
             addr: "10.0.0.2".into(),
@@ -5240,7 +5243,7 @@ mod added_coverage {
     fn discovery_list_output_is_transparent_array() {
         let out = MeshDiscoveryListOutput(vec![MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
-            candidate_id: utils::id::new(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: None,
             hostname: "h".into(),
             addr: "1.2.3.4".into(),
@@ -5756,7 +5759,7 @@ mod handler_dispatch_tests {
     fn member_sort_key_discovered_prefers_peer_id_then_falls_back_to_fp() {
         let with_id = MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp-x".into(),
-            candidate_id: utils::id::new(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: Some("disc-id".into()),
             hostname: "hd".into(),
             addr: "10.0.0.3".into(),
@@ -5770,7 +5773,7 @@ mod handler_dispatch_tests {
 
         let no_id = MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp-y".into(),
-            candidate_id: utils::id::new(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: None,
             hostname: "hd".into(),
             addr: "10.0.0.4".into(),
@@ -6716,7 +6719,7 @@ mod rc14_roster_compat_tests {
         let joined = with_trust_wire(vec![joined], legacy).remove(0);
         let discovered = |id: Option<&str>| MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
-            candidate_id: utils::id::new(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: id.map(str::to_owned),
             hostname: "corvo".into(),
             addr: "10.0.0.15".into(),

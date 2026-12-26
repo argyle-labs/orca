@@ -719,9 +719,19 @@ const TOLERATE_MISSING_TABLE: &str = "orca:tolerate-missing-table";
 /// migration, and silently swallowing it fleet-wide would turn a broken
 /// migration into a silently skipped one.
 fn tolerates_missing_table(sql: &str) -> bool {
+    declares(sql, TOLERATE_MISSING_TABLE)
+}
+
+const TOLERATE_EXISTING: &str = "orca:tolerate-existing";
+
+fn tolerates_existing(sql: &str) -> bool {
+    declares(sql, TOLERATE_EXISTING)
+}
+
+fn declares(sql: &str, marker: &str) -> bool {
     sql.lines()
         .take_while(|l| l.trim_start().starts_with("--") || l.trim().is_empty())
-        .any(|l| l.contains(TOLERATE_MISSING_TABLE))
+        .any(|l| l.contains(marker))
 }
 
 /// Apply or revert migrations.
@@ -759,28 +769,28 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
             }
 
             for m in pending {
-                if let Err(e) = execute_atomically(conn, &m.up) {
+                let record = |c: &Connection| {
+                    c.execute(
+                        "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
+                    )
+                    .map(drop)
+                };
+                if let Err(e) = execute_atomically(conn, &m.up, record) {
                     let msg = e.to_string().to_lowercase();
-                    if msg.contains("duplicate column") || msg.contains("already exists") {
-                        // Column/table already present — idempotent, mark as done.
-                    } else if tolerates_missing_table(&m.up) && msg.contains("no such table") {
-                        // A rename-style migration whose source table is absent
-                        // because the baseline already creates the target name.
-                        // Opt-in per migration (see `tolerates_missing_table`):
-                        // "no such table" is a real failure everywhere else.
-                    } else {
+                    let already_there = tolerates_existing(&m.up)
+                        && (msg.contains("duplicate column") || msg.contains("already exists"));
+                    let nothing_to_rename =
+                        tolerates_missing_table(&m.up) && msg.contains("no such table");
+                    if !(already_there || nothing_to_rename) {
                         return Err(anyhow::anyhow!(
                             "migration {} ({}) failed: {e}",
                             m.version,
                             m.slug
                         ));
                     }
+                    record(conn)?;
                 }
-                let now = utils::time::now().unix_seconds();
-                conn.execute(
-                    "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![m.version, m.slug, now],
-                )?;
                 tracing::info!("migration applied: {} {}", m.version, m.slug);
             }
         }
@@ -806,23 +816,24 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
                          version disagree with the tables."
                     );
                 };
-                match &m.down {
-                    Some(sql) => {
-                        execute_atomically(conn, sql)?;
-                        tracing::info!("migration reverted: {} {}", m.version, m.slug);
-                    }
-                    None => {
-                        tracing::warn!(
-                            "{} {}: no down migration — clearing tracking row only",
-                            m.version,
-                            m.slug
-                        );
-                    }
+                let forget = |c: &Connection| {
+                    c.execute(
+                        "DELETE FROM schema_migrations WHERE version = ?1",
+                        rusqlite::params![m.version],
+                    )
+                    .map(drop)
+                };
+                if let Some(sql) = &m.down {
+                    execute_atomically(conn, sql, forget)?;
+                    tracing::info!("migration reverted: {} {}", m.version, m.slug);
+                } else {
+                    tracing::warn!(
+                        "{} {}: no down migration — clearing tracking row only",
+                        m.version,
+                        m.slug
+                    );
+                    forget(conn)?;
                 }
-                conn.execute(
-                    "DELETE FROM schema_migrations WHERE version = ?1",
-                    rusqlite::params![m.version],
-                )?;
             }
         }
     }
@@ -830,20 +841,38 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
     schema_version(conn)
 }
 
+const TRANSACTION_CONTROL: &[&str] = &[
+    "BEGIN",
+    "BEGIN TRANSACTION",
+    "BEGIN DEFERRED",
+    "BEGIN DEFERRED TRANSACTION",
+    "BEGIN IMMEDIATE",
+    "BEGIN IMMEDIATE TRANSACTION",
+    "BEGIN EXCLUSIVE",
+    "BEGIN EXCLUSIVE TRANSACTION",
+    "COMMIT",
+    "COMMIT TRANSACTION",
+    "END TRANSACTION",
+];
+
 fn manages_its_own_transaction(sql: &str) -> bool {
-    sql.lines().map(str::trim).any(|line| {
-        line.eq_ignore_ascii_case("BEGIN;")
-            || line.eq_ignore_ascii_case("COMMIT;")
-            || line.to_ascii_uppercase().starts_with("PRAGMA FOREIGN_KEYS")
-    })
+    sql.lines()
+        .filter_map(|line| line.trim().strip_suffix(';'))
+        .map(|statement| statement.trim().to_ascii_uppercase())
+        .any(|statement| TRANSACTION_CONTROL.contains(&statement.as_str()))
 }
 
-fn execute_atomically(conn: &Connection, sql: &str) -> rusqlite::Result<()> {
+fn execute_atomically(
+    conn: &Connection,
+    sql: &str,
+    ledger: impl Fn(&Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
     if manages_its_own_transaction(sql) {
-        return conn.execute_batch(sql);
+        conn.execute_batch(sql)?;
+        return ledger(conn);
     }
     conn.execute_batch("SAVEPOINT migration_step")?;
-    match conn.execute_batch(sql) {
+    match conn.execute_batch(sql).and_then(|()| ledger(conn)) {
         Ok(()) => conn.execute_batch("RELEASE migration_step"),
         Err(e) => {
             conn.execute_batch("ROLLBACK TO migration_step; RELEASE migration_step")?;
@@ -2174,6 +2203,14 @@ mod registry_tests {
         assert_eq!(fps, ["fp-a", "fp-b", "fp-c"]);
         let restored_ids: Vec<String> = restored.into_iter().map(|(_, id)| id).collect();
         assert_eq!(restored_ids, ids);
+        let carried_minted_at: i64 = conn
+            .query_row(
+                "SELECT minted_at FROM claim_identity WHERE kind = 'candidate' AND native_id = 'fp-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(carried_minted_at, 0, "minted_at survives the round trip");
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert_eq!(candidate_ids(&conn), ids);
     }
@@ -2181,19 +2218,51 @@ mod registry_tests {
     #[test]
     fn a_failing_migration_leaves_no_partial_schema() {
         let conn = test_conn().unwrap();
+        let ledger =
+            |c: &Connection| c.execute_batch("CREATE TABLE IF NOT EXISTS ledger_written (x)");
         let failed = execute_atomically(
             &conn,
             "CREATE TABLE half_applied (x); CREATE TABLE half_applied (x);",
+            ledger,
         );
         assert!(failed.is_err());
         assert!(!table_exists(&conn, "half_applied"));
-        execute_atomically(&conn, "CREATE TABLE whole_applied (x);").unwrap();
+        assert!(!table_exists(&conn, "ledger_written"));
+        let refused = execute_atomically(&conn, "CREATE TABLE schema_only (x);", |c| {
+            c.execute_batch("SELECT * FROM no_such_ledger")
+        });
+        assert!(refused.is_err());
+        assert!(
+            !table_exists(&conn, "schema_only"),
+            "a failed ledger write rolls the schema change back"
+        );
+        execute_atomically(&conn, "CREATE TABLE whole_applied (x);", ledger).unwrap();
         assert!(table_exists(&conn, "whole_applied"));
-        assert!(manages_its_own_transaction(
-            "PRAGMA foreign_keys=OFF;\nBEGIN;"
+        assert!(table_exists(&conn, "ledger_written"));
+        for control in [
+            "PRAGMA foreign_keys=OFF;\nBEGIN;",
+            "BEGIN TRANSACTION;",
+            "begin immediate;",
+            "END TRANSACTION;",
+        ] {
+            assert!(manages_its_own_transaction(control), "{control}");
+        }
+        for wrapped in [
+            "PRAGMA foreign_keys=OFF;\nCREATE TABLE t (x);",
+            "CREATE TRIGGER t AFTER INSERT ON x\n    BEGIN\n    SELECT 1;\n    END;",
+        ] {
+            assert!(!manages_its_own_transaction(wrapped), "{wrapped}");
+        }
+    }
+
+    #[test]
+    fn an_existing_object_fails_a_migration_unless_it_opts_in() {
+        assert!(!tolerates_existing("CREATE TABLE t (x);"));
+        assert!(tolerates_existing(
+            "-- orca:tolerate-existing\nALTER TABLE t ADD COLUMN y;"
         ));
-        assert!(!manages_its_own_transaction(
-            "CREATE TRIGGER t AFTER INSERT ON x\n    BEGIN\n    SELECT 1;\n    END;"
+        assert!(!tolerates_existing(
+            "CREATE TABLE t (x);\n-- orca:tolerate-existing"
         ));
     }
 

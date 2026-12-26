@@ -67,14 +67,8 @@ pub enum NodeSource {
     description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`]."
 )]
 pub struct ClaimNode {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
-        description = "The entity's UUIDv7. A claim node takes the reporter's `TopologyClaim.uuid`; a stack node takes the id this hub already holds for its `service_identity`, else the one the reporter minted. `None` while `idPending` says why."
-    )]
-    pub id: Option<utils::id::Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Set exactly when `id` is `None`: why, and what fixes it.")]
-    pub id_pending: Option<IdPending>,
+    #[serde(flatten)]
+    pub identity: NodeIdentity,
     #[schemars(description = "Display name — guest hostname, container name, or stack name.")]
     pub label: String,
     #[schemars(description = "`\"vm\"`, `\"lxc\"`, `\"container\"`, `\"stack\"`.")]
@@ -157,38 +151,63 @@ pub enum IdPendingCause {
     StackIdsUnreadable,
 }
 
-type NodeIdentity = (Option<utils::id::Id>, Option<IdPending>);
-
-const fn assigned(id: utils::id::Id) -> NodeIdentity {
-    (Some(id), None)
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(
+    description = "A synthesized node's identity: `id` once it has a UUIDv7, else `idPending` with the cause and the fix. Exactly one is present."
+)]
+pub enum NodeIdentity {
+    #[serde(rename = "id")]
+    #[schemars(
+        description = "The entity's UUIDv7. A claim node takes the reporter's `TopologyClaim.uuid`; a stack node takes the id this hub holds for its `service_identity`, else the one the reporter minted."
+    )]
+    Assigned(utils::id::Id),
+    #[serde(rename = "idPending")]
+    Pending(IdPending),
 }
 
-fn pending(cause: IdPendingCause, reporter: &str) -> NodeIdentity {
-    let (title, why, fix) = match cause {
-        IdPendingCause::ClaimNotMinted => (
-            "this entity has no id yet",
-            "the reporting system sent it without a UUIDv7",
-            "it mints one on its next claim collection; update it if it predates UUIDv7 claim ids",
-        ),
-        IdPendingCause::StackNotMinted => (
-            "this stack has no id yet",
-            "no system has minted an id for this stack",
-            "the reporting system mints one on its next claim collection; update it if it predates stack ids",
-        ),
-        IdPendingCause::StackIdsUnreadable => (
-            "this stack's id could not be read",
-            "this hub could not read its stored stack ids; its log names the error",
-            "check this hub's database health",
-        ),
-    };
-    let remedy = contract::Remedy::new("topology.id_pending", title)
-        .cause(why)
-        .action(
-            contract::ManualSteps::new(why)
-                .step(format!("Let {reporter} report again"), fix)
-                .verify("orca system topology"),
-        );
-    (None, Some(IdPending { cause, remedy }))
+impl NodeIdentity {
+    #[must_use]
+    pub const fn id(&self) -> Option<&utils::id::Id> {
+        match self {
+            Self::Assigned(id) => Some(id),
+            Self::Pending(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn pending(&self) -> Option<&IdPending> {
+        match self {
+            Self::Assigned(_) => None,
+            Self::Pending(pending) => Some(pending),
+        }
+    }
+
+    fn waiting_on(cause: IdPendingCause) -> Self {
+        let (title, why, tool) = match cause {
+            IdPendingCause::ClaimNotMinted => (
+                "this entity has no id yet",
+                "the reporting system sent it without a UUIDv7; it mints one on its next claim collection",
+                "system.topology",
+            ),
+            IdPendingCause::StackNotMinted => (
+                "this stack has no id yet",
+                "no system has minted an id for this stack; the reporting system mints one on its next claim collection",
+                "system.topology",
+            ),
+            IdPendingCause::StackIdsUnreadable => (
+                "this stack's id could not be read",
+                "this hub could not read its stored stack ids; its log names the error",
+                "db.detail",
+            ),
+        };
+        let remedy = contract::Remedy::new("topology.id_pending", title)
+            .cause(why)
+            .action(contract::Remediation::Automatic {
+                tool: tool.to_owned(),
+                args: contract::JsonAny::default(),
+            });
+        Self::Pending(IdPending { cause, remedy })
+    }
 }
 
 #[derive::snake_aliases]
@@ -211,7 +230,7 @@ impl InventoryNode {
     pub fn id(&self) -> Option<&str> {
         match &self.source {
             NodeSource::Peer(p) => Some(p.peer_id.as_str()),
-            NodeSource::Claim(c) => c.id.as_ref().map(utils::id::Id::as_str),
+            NodeSource::Claim(c) => c.identity.id().map(utils::id::Id::as_str),
         }
     }
 
@@ -519,12 +538,10 @@ fn synthesize_claim_nodes(
     synthesize_claim_nodes_with(instances, regs, &system::unit_identity::lookup)
 }
 
-type StackIdLookup = dyn Fn(&str) -> Result<Option<utils::id::Id>>;
-
 fn synthesize_claim_nodes_with(
     instances: &[MeshInstance],
     regs: &[contract::service_identity::ServiceRegistration],
-    lookup: &StackIdLookup,
+    lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
 ) -> HashMap<String, Vec<ClaimNode>> {
     let stack_ids = reported_stack_ids(instances);
     let peers = index_peers(instances);
@@ -553,22 +570,21 @@ fn reported_stack_ids(instances: &[MeshInstance]) -> HashMap<String, utils::id::
 
 fn stack_node_id(
     service_identity: &str,
-    reporting_host: &str,
     minted_ids: &HashMap<String, utils::id::Id>,
-    lookup: &StackIdLookup,
+    lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
 ) -> NodeIdentity {
     match lookup(service_identity) {
-        Ok(Some(held)) => assigned(held),
+        Ok(Some(held)) => NodeIdentity::Assigned(held),
         Ok(None) => minted_ids.get(service_identity).cloned().map_or_else(
-            || pending(IdPendingCause::StackNotMinted, reporting_host),
-            assigned,
+            || NodeIdentity::waiting_on(IdPendingCause::StackNotMinted),
+            |reported| {
+                system::unit_identity::queue_adopt(service_identity, &reported);
+                NodeIdentity::Assigned(reported)
+            },
         ),
         Err(e) => {
             tracing::warn!(error = %format!("{e:#}"), "inventory: stored stack ids unreadable");
-            minted_ids.get(service_identity).cloned().map_or_else(
-                || pending(IdPendingCause::StackIdsUnreadable, reporting_host),
-                assigned,
-            )
+            NodeIdentity::waiting_on(IdPendingCause::StackIdsUnreadable)
         }
     }
 }
@@ -674,13 +690,12 @@ fn claim_node(
         .as_ref()
         .map(|r| r.role.clone())
         .or_else(|| c.service_role.clone());
-    let (id, id_pending) = c.uuid.parse().map_or_else(
-        |_| pending(IdPendingCause::ClaimNotMinted, &cand.reporting_host),
-        assigned,
+    let identity = c.uuid.parse().map_or_else(
+        |_| NodeIdentity::waiting_on(IdPendingCause::ClaimNotMinted),
+        NodeIdentity::Assigned,
     );
     let node = ClaimNode {
-        id,
-        id_pending,
+        identity,
         label: c.name.clone(),
         kind: c.kind.clone(),
         provider: c.provider.clone(),
@@ -708,7 +723,7 @@ fn claim_node(
 fn group_stacks(
     nodes: &mut Vec<ClaimNode>,
     reported: &HashMap<String, utils::id::Id>,
-    lookup: &StackIdLookup,
+    lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
 ) {
     // Preserve deterministic first-seen order of stacks by their identity key.
     let mut stack_order: Vec<String> = Vec::new();
@@ -746,11 +761,7 @@ fn group_stacks(
         // (or the bare project name), whichever the service_identity encodes —
         // strip the host-scope prefix and any leading path.
         let label = stack_label(&sid);
-        let reporting_host = members
-            .first()
-            .and_then(|m| m.runs_on.clone())
-            .unwrap_or_else(|| "the reporting system".to_owned());
-        let (id, id_pending) = stack_node_id(&sid, &reporting_host, reported, lookup);
+        let identity = stack_node_id(&sid, reported, lookup);
         // runs_on / provider_instance describe the stack via its members; take
         // them from the first member so the stack parents to the right host.
         let runs_on = members.first().and_then(|m| m.runs_on.clone());
@@ -763,8 +774,7 @@ fn group_stacks(
             .map(|m| m.provider_instance.clone())
             .unwrap_or_default();
         out.push(ClaimNode {
-            id,
-            id_pending,
+            identity,
             label,
             kind: "stack".to_owned(),
             provider,
@@ -1298,7 +1308,7 @@ mod tests {
         assert_eq!(
             child
                 .claim()
-                .and_then(|c| c.id_pending.as_ref())
+                .and_then(|c| c.identity.pending())
                 .map(|p| p.cause),
             Some(IdPendingCause::ClaimNotMinted)
         );
@@ -1597,7 +1607,10 @@ mod tests {
         let kids = claims.get("host").expect("host has claims");
         assert_eq!(kids.len(), 1, "two reps must collapse to one node");
         let node = &kids[0];
-        assert_eq!(node.id.as_deref(), Some(shared_uuid));
+        assert_eq!(
+            node.identity.id().map(utils::id::Id::as_str),
+            Some(shared_uuid)
+        );
         let providers: HashSet<&str> = node
             .controllers
             .iter()
@@ -1673,16 +1686,19 @@ mod tests {
         host
     }
 
-    fn arr_stack(host: &MeshInstance, lookup: &StackIdLookup) -> ClaimNode {
+    fn arr_stack(
+        host: &MeshInstance,
+        lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
+    ) -> ClaimNode {
         let claims = synthesize_claim_nodes_with(std::slice::from_ref(host), &[], lookup);
         let stack = claims["host"][0].clone();
         assert_eq!(stack.kind, "stack");
-        assert_eq!(stack.id.is_none(), stack.id_pending.is_some());
+
         stack
     }
 
     fn pending_cause(stack: &ClaimNode) -> Option<IdPendingCause> {
-        stack.id_pending.as_ref().map(|p| p.cause)
+        stack.identity.pending().map(|p| p.cause)
     }
 
     #[test]
@@ -1690,8 +1706,14 @@ mod tests {
         let reported = "0190aaaa-bbbb-7ccc-8ddd-000000000d10";
         let host = arr_stack_host(Some(reported));
         let first = arr_stack(&host, &|_| Ok(None));
-        assert_eq!(first.id.as_deref(), Some(reported));
-        assert_eq!(arr_stack(&host, &|_| Ok(None)).id, first.id);
+        assert_eq!(
+            first.identity.id().map(utils::id::Id::as_str),
+            Some(reported)
+        );
+        assert_eq!(
+            arr_stack(&host, &|_| Ok(None)).identity.id(),
+            first.identity.id()
+        );
         let json = serde_json::to_string(&first).unwrap();
         assert!(json.contains(&format!("\"id\":\"{reported}\"")), "{json}");
         assert!(!json.contains("idPending"), "{json}");
@@ -1703,7 +1725,10 @@ mod tests {
         let host = arr_stack_host(Some("0190aaaa-bbbb-7ccc-8ddd-000000000d12"));
         let kept = held.clone();
         assert_eq!(
-            arr_stack(&host, &move |_| Ok(Some(kept.clone()))).id,
+            arr_stack(&host, &move |_| Ok(Some(kept.clone())))
+                .identity
+                .id()
+                .cloned(),
             Some(held)
         );
     }
@@ -1716,7 +1741,7 @@ mod tests {
             pending_cause(&unminted),
             Some(IdPendingCause::StackNotMinted)
         );
-        let remedy = &unminted.id_pending.as_ref().unwrap().remedy;
+        let remedy = &unminted.identity.pending().unwrap().remedy;
         assert_eq!(remedy.id, "topology.id_pending");
         assert!(!remedy.actions.is_empty());
         let unreadable = arr_stack(&host, &|_| anyhow::bail!("secret db path"));
@@ -1726,6 +1751,13 @@ mod tests {
         );
         let json = serde_json::to_string(&unreadable).unwrap();
         assert!(!json.contains("secret db path"), "{json}");
+        assert!(json.contains("\"tool\":\"db.detail\""), "{json}");
+        let reported = arr_stack_host(Some("0190aaaa-bbbb-7ccc-8ddd-000000000d13"));
+        assert_eq!(
+            pending_cause(&arr_stack(&reported, &|_| anyhow::bail!("db down"))),
+            Some(IdPendingCause::StackIdsUnreadable),
+            "an unreadable hub id never falls back to the reporter's"
+        );
         assert!(
             json.contains("\"cause\":\"stack_ids_unreadable\""),
             "{json}"
@@ -1756,7 +1788,7 @@ mod tests {
                 system::unit_identity::resolve_or_mint("host1\u{1f}/opt/stacks/arr").unwrap();
             let before = rows();
             let first = arr_stack(&unseen, &system::unit_identity::lookup);
-            assert_eq!(first.id.as_ref(), Some(&minted));
+            assert_eq!(first.identity.id(), Some(&minted));
             let (roots, kids, claims) = build_forest(std::slice::from_ref(&unseen), &[]);
             let tree = bucket_empty(&roots, &kids, &claims);
             assert_eq!(tree[0].roots[0].children[0].id(), Some(minted.as_str()));

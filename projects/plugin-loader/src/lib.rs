@@ -197,54 +197,49 @@ impl DomainConstructor {
 
 /// Domain dispatch table: `domain` → constructor. Domain-agnostic loader seam.
 fn domain_register(domain: &str) -> Option<DomainConstructor> {
-    match domain {
-        DEPLOY_TARGET_DOMAIN => Some(DomainConstructor::DeployTarget),
-        other => plain_domain_register(other).map(DomainConstructor::Plain),
-    }
-}
-
-fn plain_domain_register(domain: &str) -> Option<DomainRegister> {
-    match domain {
-        "storage" => Some(register_storage_backend),
-        "media" => Some(register_media_backend),
-        "guest_mount" => Some(|def, invoke| {
+    let plain: DomainRegister = match domain {
+        DEPLOY_TARGET_DOMAIN => return Some(DomainConstructor::DeployTarget),
+        "storage" => register_storage_backend,
+        "media" => register_media_backend,
+        "guest_mount" => |def, invoke| {
             register_guest_mount_applier(def, invoke);
             Ok(())
-        }),
-        "service" => Some(register_service_backend),
-        "notifications" => Some(register_notify_backend),
-        "cluster_roster" => Some(register_cluster_roster_backend),
-        "topology" => Some(register_topology_backend),
-        "host_facts" => Some(register_host_facts_backend),
-        "secrets_backend" => Some(register_secrets_backend),
-        "service_identity" => Some(register_service_identity_backend),
-        "diagnostics" => Some(register_diagnostics_backend),
-        "permissions" => Some(register_permissions_backend),
-        "notification_source" => Some(register_notification_source_backend),
-        "ups" => Some(register_ups_backend),
-        "tunnel" => Some(register_tunnel_backend),
-        "vpn" => Some(register_vpn_backend),
-        "security" => Some(register_security_backend),
-        "guest_exec" => Some(register_guest_exec_backend),
-        "agents" => Some(|def, invoke| {
+        },
+        "service" => register_service_backend,
+        "notifications" => register_notify_backend,
+        "cluster_roster" => register_cluster_roster_backend,
+        "topology" => register_topology_backend,
+        "host_facts" => register_host_facts_backend,
+        "secrets_backend" => register_secrets_backend,
+        "service_identity" => register_service_identity_backend,
+        "diagnostics" => register_diagnostics_backend,
+        "permissions" => register_permissions_backend,
+        "notification_source" => register_notification_source_backend,
+        "ups" => register_ups_backend,
+        "tunnel" => register_tunnel_backend,
+        "vpn" => register_vpn_backend,
+        "security" => register_security_backend,
+        "guest_exec" => register_guest_exec_backend,
+        "agents" => |def, invoke| {
             register_agent_provider_backend(def, invoke);
             Ok(())
-        }),
-        "container_runtime" => Some(register_container_runtime_backend),
-        "unit" => Some(register_unit_backend),
-        "web" => Some(register_web_backend),
-        "subprocess_env" => Some(register_subprocess_env_backend),
-        "replication" => Some(register_replication_backend),
-        "template_kind" => Some(register_template_kind_backend),
-        "account" => Some(register_account_backend),
+        },
+        "container_runtime" => register_container_runtime_backend,
+        "unit" => register_unit_backend,
+        "web" => register_web_backend,
+        "subprocess_env" => register_subprocess_env_backend,
+        "replication" => register_replication_backend,
+        "template_kind" => register_template_kind_backend,
+        "account" => register_account_backend,
         // Fall through to domains injected by downstream crates (backup KIND /
         // TARGET, contributed by `system` at startup).
         other => EXTRA_DOMAINS
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(other)
-            .map(|(register, _, _)| *register),
-    }
+            .map(|(register, _, _)| *register)?,
+    };
+    Some(DomainConstructor::Plain(plain))
 }
 
 /// Subprocess-env entry: register a plugin-backed
