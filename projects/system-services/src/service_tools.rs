@@ -367,6 +367,30 @@ async fn seal_for_launch(spec: &WorkloadSpec, owner: &str) -> anyhow::Result<Wor
     Ok(spec.seal_secret_files(owner).await?)
 }
 
+async fn launch_or_forget(
+    spec: &WorkloadSpec,
+    key: &str,
+    target: &dyn DeployTarget,
+) -> anyhow::Result<DeployOutcome> {
+    let launched = match spec.validate_for_target(&target.data_roots()) {
+        Ok(()) => {
+            utils::invocation_scope::targeting("deploy_target", key, target.launch(spec)).await
+        }
+        Err(e) => Err(e),
+    };
+    match launched {
+        Ok(outcome) => Ok(outcome),
+        Err(e) => {
+            if spec.declares_secret_files()
+                && let Err(forget) = deploy_target::forget_sealed_secrets(&spec.name).await
+            {
+                tracing::warn!(workload = %spec.name, "forget sealed secrets: {forget}");
+            }
+            Err(e.into())
+        }
+    }
+}
+
 #[orca_tool(
     id = "da671f4d-9949-7bba-aa51-cbfaa837777d",
     domain = "service",
@@ -425,12 +449,10 @@ async fn service_create(
                     let twins = deploy_target::publish::loopback_twins(&spec.ports)?;
                     spec.ports.extend(twins);
                 }
-                let spec = seal_for_launch(&spec, backend.provider()).await?;
-                spec.validate_for_target(&target.data_roots())?;
+                let spec =
+                    seal_for_launch(&spec, backend.owner_plugin().unwrap_or_default()).await?;
                 let key = deploy_target::target_key(&target.id());
-                let mut launched =
-                    utils::invocation_scope::targeting("deploy_target", &key, target.launch(&spec))
-                        .await?;
+                let mut launched = launch_or_forget(&spec, &key, target.as_ref()).await?;
                 if let Some(warning) = unverified {
                     tracing::warn!(host = target.host(), "{warning}");
                     launched.detail = Some(with_warning(launched.detail.take(), &warning));
@@ -925,6 +947,49 @@ mod tests {
             caps: caps.to_vec(),
             endpoint: "",
         })
+    }
+
+    #[derive(Default)]
+    struct ForgetCounter(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl deploy_target::SecretSealer for ForgetCounter {
+        async fn seal(
+            &self,
+            _req: deploy_target::SealRequest<'_>,
+        ) -> Result<(), deploy_target::DeployError> {
+            Ok(())
+        }
+        async fn forget(&self, _workload: &str) -> Result<(), deploy_target::DeployError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn secret_spec() -> WorkloadSpec {
+        WorkloadSpec::new("svc-sealed").with_secret_files(vec![
+            deploy_target::WorkloadSecretFile::new("app.token", "/run/secrets/token"),
+        ])
+    }
+
+    #[tokio::test]
+    async fn a_backend_without_a_loader_bound_owner_cannot_seal() {
+        let counter = Arc::new(ForgetCounter::default());
+        deploy_target::install_secret_sealer(Arc::<ForgetCounter>::clone(&counter));
+        assert!(seal_for_launch(&secret_spec(), "").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_launch_forgets_the_sealed_secrets() {
+        let counter = Arc::new(ForgetCounter::default());
+        deploy_target::install_secret_sealer(Arc::<ForgetCounter>::clone(&counter));
+        let spec = seal_for_launch(&secret_spec(), "app")
+            .await
+            .expect("sealed");
+        let target = fake("node-a", TargetKind::Cli, &[]);
+        assert!(launch_or_forget(&spec, "k", target.as_ref()).await.is_err());
+        assert_eq!(counter.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(spec.ensure_core_sealed().is_err());
     }
 
     fn member(host: &str, aliases: &[&str], is_local: bool) -> MemberNames {
@@ -1507,9 +1572,8 @@ mod tests {
             _runtime: Runtime,
             _instance: &'a str,
             _routes: &'a Routes,
-        ) -> service::BoxFuture<'a, Result<deploy_target::WorkloadSpec, service::ServiceError>>
-        {
-            Box::pin(async move { Ok(deploy_target::WorkloadSpec::new("wl")) })
+        ) -> service::BoxFuture<'a, Result<WorkloadSpec, service::ServiceError>> {
+            Box::pin(async move { Ok(WorkloadSpec::new("wl")) })
         }
         fn backup<'a>(
             &'a self,

@@ -2515,7 +2515,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use wire::framing::{read_frame, write_frame};
-use wire::jsonrpc::{Message, Request, RpcResponse};
+use wire::jsonrpc::Request;
 
 pub const MESH_PING_METHOD: &str = "mesh/ping";
 pub const MESH_DEV_SYNC_METHOD: &str = "mesh/dev-sync";
@@ -3236,23 +3236,26 @@ where
         .await
         .context("write request frame")?;
 
-    let raw = tokio::time::timeout(timeout, read_frame(&mut tls))
-        .await
-        .with_context(|| format!("{method} read timed out"))?
-        .context("read response")?;
-    let msg: Message =
-        serde_json::from_slice(&raw).context("parse response as JSON-RPC Message")?;
-    let resp: RpcResponse = match msg {
-        Message::Response(r) => r,
-        Message::Request(_) | Message::Notification(_) => {
-            anyhow::bail!("unexpected message type in response to {method}")
-        }
-    };
+    let raw = zeroize::Zeroizing::new(
+        tokio::time::timeout(timeout, read_frame(&mut tls))
+            .await
+            .with_context(|| format!("{method} read timed out"))?
+            .context("read response")?,
+    );
+    let resp: TypedResponse<R> =
+        serde_json::from_slice(&raw).with_context(|| format!("parse {method} response"))?;
     if let Some(err) = resp.error {
         return Err(peer_error(host, &err));
     }
-    let result = resp.result.context("peer response had no result")?;
-    serde_json::from_value(result).with_context(|| format!("parse {method} result"))
+    resp.result.context("peer response had no result")
+}
+
+#[derive(Deserialize)]
+struct TypedResponse<R> {
+    #[serde(default = "Option::default")]
+    result: Option<R>,
+    #[serde(default)]
+    error: Option<wire::jsonrpc::ErrorObject>,
 }
 
 #[cfg(test)]

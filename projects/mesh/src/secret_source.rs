@@ -1,5 +1,6 @@
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::refusal::{refuse, refuse_unless};
 use db::mesh as pdb;
+use utils::json::JsonRpcValue;
 use wire::jsonrpc::Request;
 
 pub(crate) const MESH_SECRET_RESOLVE_METHOD: &str = "mesh/secret-resolve";
@@ -28,6 +30,44 @@ impl std::fmt::Debug for SecretResolveResult {
             .finish()
     }
 }
+
+#[derive(Serialize)]
+pub(crate) struct SecretResolveReply<'a> {
+    pub(crate) jsonrpc: &'static str,
+    pub(crate) id: &'a JsonRpcValue,
+    pub(crate) result: SecretResolveResult,
+}
+
+const RESOLVES_PER_WINDOW: u32 = 30;
+const RESOLVE_WINDOW: Duration = Duration::from_mins(1);
+
+struct ResolveBudget {
+    per_window: u32,
+    window: Duration,
+    seen: HashMap<String, (Instant, u32)>,
+}
+
+impl ResolveBudget {
+    fn new(per_window: u32, window: Duration) -> Self {
+        Self {
+            per_window,
+            window,
+            seen: HashMap::new(),
+        }
+    }
+
+    fn admit(&mut self, member: &str, now: Instant) -> bool {
+        let window = self.window;
+        self.seen
+            .retain(|_, (start, _)| now.saturating_duration_since(*start) < window);
+        let (_, count) = self.seen.entry(member.to_owned()).or_insert((now, 0));
+        *count += 1;
+        *count <= self.per_window
+    }
+}
+
+static RESOLVE_BUDGET: LazyLock<Mutex<ResolveBudget>> =
+    LazyLock::new(|| Mutex::new(ResolveBudget::new(RESOLVES_PER_WINDOW, RESOLVE_WINDOW)));
 
 struct MeshSecrets;
 
@@ -97,6 +137,14 @@ pub(crate) async fn handle_secret_resolve(
         None => refuse!("mesh/secret-resolve requires params"),
     };
     let name = params.name;
+    let admitted = RESOLVE_BUDGET
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .admit(peer_cn, Instant::now());
+    if !admitted {
+        tracing::warn!(target: "audit", member = %peer_cn, secret = %name, "mesh secret resolve rate-limited");
+        refuse!("mesh/secret-resolve refused: too many requests");
+    }
     let served = async {
         db::pool::with_pooled_or_open(|conn| admit_secret_resolve(conn, peer_cn, &name))?;
         auth::secrets::get_secret(&name).await
@@ -106,7 +154,7 @@ pub(crate) async fn handle_secret_resolve(
         Ok((_, value)) => {
             tracing::info!(target: "audit", member = %peer_cn, secret = %name, "mesh secret resolve served");
             Ok(SecretResolveResult {
-                value: Zeroizing::new(value.expose_secret().clone()),
+                value: Zeroizing::new(value.into_exposed()),
             })
         }
         Err(e) => {
@@ -165,6 +213,33 @@ mod tests {
         assert!(admit_secret_resolve(&conn, &utils::id::new(), "app.token").is_err());
         pdb::set_secure(&conn, false).unwrap();
         assert!(admit_secret_resolve(&conn, &peer, "app.token").is_err());
+    }
+
+    #[test]
+    fn a_member_over_its_resolve_budget_is_refused_until_the_window_passes() {
+        let mut budget = ResolveBudget::new(2, Duration::from_mins(1));
+        let start = Instant::now();
+        assert!(budget.admit("a", start));
+        assert!(budget.admit("a", start));
+        assert!(!budget.admit("a", start), "third in the window refused");
+        assert!(budget.admit("b", start), "budgets are per member");
+        assert!(budget.admit("a", start + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn the_resolve_reply_round_trips_through_zeroizing_buffers() {
+        let id = JsonRpcValue::from(7);
+        let frame = utils::secret::to_zeroizing_json(&SecretResolveReply {
+            jsonrpc: "2.0",
+            id: &id,
+            result: SecretResolveResult {
+                value: Zeroizing::new("hunter2".into()),
+            },
+        })
+        .unwrap();
+        let parsed: crate::TypedResponse<SecretResolveResult> =
+            serde_json::from_slice(&frame).unwrap();
+        assert_eq!(parsed.result.unwrap().value.as_str(), "hunter2");
     }
 
     #[test]

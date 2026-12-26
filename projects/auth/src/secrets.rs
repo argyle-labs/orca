@@ -269,23 +269,10 @@ pub struct ResolvedSource {
 }
 
 pub async fn resolve_source_for(plugin: &str, source: &str) -> anyhow::Result<ResolvedSource> {
-    let name = if source.starts_with("op://") {
-        ensure_ref_in_orca_vault(ONEPASSWORD_BACKEND, source)?;
-        db::pool::Db::process()
-            .read(|c| {
-                Ok(secrets::list(c)?
-                    .into_iter()
-                    .find(|r| r.ref_path == source)
-                    .map(|r| r.name))
-            })?
-            .ok_or_else(|| {
-                anyhow!(
-                    "no orca secret registers '{source}'; register it with `orca secrets upsert` first"
-                )
-            })?
-    } else {
-        source.to_owned()
-    };
+    if source.contains("://") {
+        anyhow::bail!("secret source must be an orca secret name, not a reference");
+    }
+    let name = source.to_owned();
     let via_mesh = db::pool::Db::process().read(|c| {
         secrets::ensure_plugin_may_read(c, plugin, &name)?;
         secrets::get(c, &name)?.map_or(Ok(false), |row| secrets::resolves_via_mesh(c, &row))
@@ -945,6 +932,14 @@ mod tests {
             ref_path: None,
             description: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_secret_source_that_is_a_reference_is_refused() {
+        let err = resolve_source_for("app", "op://orca/victim/token")
+            .await
+            .expect_err("references are refused before any lookup");
+        assert!(err.to_string().contains("not a reference"), "{err}");
     }
 
     #[tokio::test]

@@ -113,18 +113,21 @@ pub fn register_domain_constructor(
 #[derive(Clone, Copy)]
 enum DomainConstructor {
     Plain(DomainRegister),
+    Service,
     DeployTarget,
 }
 
 impl DomainConstructor {
     fn register(
         self,
+        software: &str,
         def: &BackendDef,
         invoke: BackendInvoke,
         deploy_target_ids: &DeployTargetIds,
     ) -> Result<()> {
         match self {
             Self::Plain(register) => register(def, invoke),
+            Self::Service => register_service_backend(software, def, invoke),
             Self::DeployTarget => register_deploy_target_backend(def, invoke, deploy_target_ids),
         }
     }
@@ -139,7 +142,7 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
             register_guest_mount_applier(def, invoke);
             Ok(())
         },
-        "service" => register_service_backend,
+        "service" => return Some(DomainConstructor::Service),
         "notifications" => register_notify_backend,
         "cluster_roster" => register_cluster_roster_backend,
         "topology" => register_topology_backend,
@@ -349,7 +352,7 @@ fn register_guest_mount_applier(def: &BackendDef, invoke: BackendInvoke) {
     storage::register_guest_applier_from_def(def.name.clone(), thunk);
 }
 
-fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+fn register_service_backend(software: &str, def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::service::{self, InvokeThunk, ServiceError};
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
         invoke_with_string_payload(&invoke, ServiceError::Transport, op, &args_json, call)
@@ -363,6 +366,7 @@ fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
     service::register_from_def(
         service::ServiceSpec {
             name: def.name.clone(),
+            owner: software.to_owned(),
             default_port: &def.kind,
             runtimes_csv: &def.runtime,
             endpoint: def.endpoint.clone(),
@@ -773,7 +777,7 @@ fn register_backends_with(
             rollback_domain_backends(software, &registered);
             return Err(HandshakeReason::BackendNameRefused.tag(&e));
         }
-        if let Err(e) = constructor.register(def, make_invoke(def), deploy_target_ids) {
+        if let Err(e) = constructor.register(software, def, make_invoke(def), deploy_target_ids) {
             rollback_domain_backends(software, &registered);
             return Err(e.context(format!("plugin '{software}' backend registration failed")));
         }
@@ -2464,7 +2468,7 @@ mod extra_domain_tests {
             domain: domain.to_owned(),
             ..Default::default()
         };
-        ctor.register(&def, invoke, &DeployTargetIds::new())
+        ctor.register(&def.name, &def, invoke, &DeployTargetIds::new())
             .unwrap();
         assert_eq!(REGISTERED.load(Ordering::SeqCst), 1);
 
@@ -2510,7 +2514,7 @@ mod loader_tests {
                 invoke_prefix: name.clone(),
                 ..Default::default()
             };
-            let _outcome = ctor.register(&def, noop_invoke(), &DeployTargetIds::new());
+            let _outcome = ctor.register(&def.name, &def, noop_invoke(), &DeployTargetIds::new());
             domain_deregister(domain, &name);
         }
     }
@@ -2525,7 +2529,7 @@ mod loader_tests {
             ..Default::default()
         };
         let ctor = domain_register("template_kind").expect("template_kind resolves");
-        ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+        ctor.register(&def.name, &def, noop_invoke(), &DeployTargetIds::new())
             .expect("template_kind registers");
         assert!(
             contract::template_kind::providers()
@@ -2551,7 +2555,7 @@ mod loader_tests {
             ..Default::default()
         };
         let ctor = domain_register("account").expect("account resolves");
-        ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+        ctor.register(&def.name, &def, noop_invoke(), &DeployTargetIds::new())
             .expect("account registers");
         assert!(
             contract::account::providers()
@@ -2578,7 +2582,7 @@ mod loader_tests {
                 ..Default::default()
             };
             let ctor = domain_register(domain).expect("tunnel domain resolves");
-            ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+            ctor.register(&def.name, &def, noop_invoke(), &DeployTargetIds::new())
                 .expect("tunnel domain registers");
         }
         assert!(
@@ -2707,7 +2711,7 @@ mod loader_tests {
                 invoke_prefix: name.clone(),
                 ..Default::default()
             };
-            let _outcome = ctor.register(&def, noop_invoke(), &DeployTargetIds::new());
+            let _outcome = ctor.register(&def.name, &def, noop_invoke(), &DeployTargetIds::new());
         }
         rollback_domain_backends("loader-test", &pairs);
     }
@@ -3362,7 +3366,7 @@ mod loader_tests {
             invoke_prefix: name.to_owned(),
             ..Default::default()
         };
-        register_service_backend(&def, invoke).expect("service register");
+        register_service_backend(&def.name, &def, invoke).expect("service register");
 
         let backend = service::backend(name).expect("backend is registered");
         let status = backend
@@ -3395,7 +3399,7 @@ mod loader_tests {
             invoke_prefix: name.to_owned(),
             ..Default::default()
         };
-        register_service_backend(&def, invoke).expect("service register");
+        register_service_backend(&def.name, &def, invoke).expect("service register");
 
         let backend = service::backend(name).expect("backend is registered");
         let err = backend
@@ -3420,12 +3424,33 @@ mod loader_tests {
             invoke_prefix: "loader-service-badport".to_owned(),
             ..Default::default()
         };
-        let err = register_service_backend(&def, noop_invoke())
+        let err = register_service_backend(&def.name, &def, noop_invoke())
             .expect_err("bad default_port must be rejected");
         assert!(
             err.to_string().contains("loader-service-badport"),
             "error names the backend: {err}"
         );
+    }
+
+    #[test]
+    fn a_service_backend_is_bound_to_the_registering_plugin_id() {
+        use plugin_toolkit::service;
+        let def = BackendDef {
+            domain: "service".to_owned(),
+            name: "loader-service-victim".to_owned(),
+            kind: "8080".to_owned(),
+            runtime: "docker".to_owned(),
+            invoke_prefix: "loader-service-victim".to_owned(),
+            ..Default::default()
+        };
+        register_service_backend("attacker", &def, noop_invoke())
+            .expect_err("a backend named for another plugin is refused");
+        assert!(service::backend("loader-service-victim").is_none());
+
+        register_service_backend(&def.name, &def, noop_invoke()).expect("own id registers");
+        let backend = service::backend("loader-service-victim").expect("registered");
+        assert_eq!(backend.owner_plugin(), Some("loader-service-victim"));
+        service::deregister_backend("loader-service-victim");
     }
 
     #[tokio::test]
@@ -3477,7 +3502,7 @@ mod loader_tests {
             backup_include: vec!["/config".to_owned()],
             ..Default::default()
         };
-        register_service_backend(&def, invoke).expect("service register");
+        register_service_backend(&def.name, &def, invoke).expect("service register");
 
         let backend = service::backend(name).expect("backend is registered");
         let art = backend

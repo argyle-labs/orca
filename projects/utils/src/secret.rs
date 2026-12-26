@@ -91,6 +91,13 @@ impl<T: Zeroize> Secret<T> {
         &self.0
     }
 
+    pub fn into_exposed(mut self) -> T
+    where
+        T: Default,
+    {
+        std::mem::take(&mut self.0)
+    }
+
     pub fn serialize_exposed<S: Serializer>(secret: &Self, s: S) -> Result<S::Ok, S::Error>
     where
         T: Serialize,
@@ -178,6 +185,15 @@ pub fn to_zeroizing_json<T: Serialize + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn into_exposed_moves_the_value_out() {
+        let secret = Secret::new(String::from("hunter2"));
+        let ptr = secret.expose_secret().as_ptr();
+        let value = secret.into_exposed();
+        assert_eq!(value.as_ptr(), ptr, "moved, not copied");
+        assert_eq!(value, "hunter2");
+    }
     use std::ffi::OsStr;
     use std::ops::Deref;
 

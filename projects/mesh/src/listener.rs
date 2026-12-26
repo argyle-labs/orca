@@ -239,6 +239,13 @@ pub async fn handle_mesh_connection(
         return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id).await;
     }
 
+    if request.method == crate::secret_source::MESH_SECRET_RESOLVE_METHOD {
+        let envelope = secret_resolve_envelope(request, &peer_cn).await?;
+        return write_frame(&mut tls, &envelope)
+            .await
+            .context("write mesh response");
+    }
+
     let response = dispatch(request, &peer_cn).await;
 
     let envelope = serde_json::to_vec(&response).context("serialize mesh response")?;
@@ -246,6 +253,28 @@ pub async fn handle_mesh_connection(
         .await
         .context("write mesh response")?;
     Ok(())
+}
+
+async fn secret_resolve_envelope(request: Request, peer_cn: &str) -> Result<Zeroizing<Vec<u8>>> {
+    let method = crate::secret_source::MESH_SECRET_RESOLVE_METHOD;
+    let id = request.id.clone();
+    let refused = match refuse_inbound(method, request.params.as_ref(), peer_cn) {
+        Some(refusal) => refusal,
+        None => match crate::secret_source::handle_secret_resolve(peer_cn, request).await {
+            Ok(result) => {
+                let reply = crate::secret_source::SecretResolveReply {
+                    jsonrpc: "2.0",
+                    id: &id,
+                    result,
+                };
+                return utils::secret::to_zeroizing_json(&reply).context("serialize mesh response");
+            }
+            Err(e) => peer_facing_error(method, &e),
+        },
+    };
+    Ok(Zeroizing::new(
+        serde_json::to_vec(&RpcResponse::err(id, refused)).context("serialize mesh response")?,
+    ))
 }
 
 fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {
@@ -360,11 +389,6 @@ async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
                 .map(|removed| serde_json::json!({ "rows_removed": removed })),
         ),
         MESH_REFRESH_CERT_METHOD => respond(id, m, handle_refresh_cert(peer_cn, request)),
-        crate::secret_source::MESH_SECRET_RESOLVE_METHOD => respond(
-            id,
-            m,
-            crate::secret_source::handle_secret_resolve(peer_cn, request).await,
-        ),
         other => RpcResponse::err(
             id,
             ErrorObject::method_not_found(&format!("mesh method '{other}' not supported")),

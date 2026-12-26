@@ -176,6 +176,8 @@ secrets.restore
 secrets.upsert
 security.findings.detail
 security.findings.list
+security.hardening.list
+security.hardening.update
 security.scan
 service.create
 service.detail

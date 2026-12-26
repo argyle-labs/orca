@@ -515,7 +515,7 @@ fn exec_secret_op_via(
                     if via_mesh {
                         contract::secrets_backend::resolve_via_mesh(&row.name)
                             .await
-                            .map(|v| v.expose_secret().clone())
+                            .map(utils::secret::Secret::into_exposed)
                     } else {
                         contract::secrets_backend::resolve(&row.backend, &row.ref_path).await
                     }
@@ -556,6 +556,9 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             value,
             description,
         } => {
+            if value.trim_start().starts_with("op://") {
+                anyhow::bail!("secret '{name}': a plugin stores values, not secret references");
+            }
             upsert(conn, name, BACKEND_INLINE, "", description.as_deref())?;
             write_inline_value(conn, name, value)?;
             SecretReply::default()
@@ -617,6 +620,24 @@ mod tests {
             rusqlite::params![id],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_plugin_cannot_store_a_secret_reference() {
+        let conn = test_conn().unwrap();
+        install_plugin(&conn, "app");
+        let err = exec_secret_op(
+            &conn,
+            &Principal::Plugin("app".into()),
+            &plugin_abi::SecretOp::Set {
+                name: "app.token".into(),
+                value: "op://orca/victim/token".into(),
+                description: None,
+            },
+        )
+        .expect_err("reference values are refused");
+        assert!(err.to_string().contains("not secret references"), "{err}");
+        assert!(get(&conn, "app.token").unwrap().is_none());
     }
 
     #[test]

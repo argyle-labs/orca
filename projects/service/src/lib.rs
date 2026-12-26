@@ -163,6 +163,10 @@ fn unimplemented_default(provider: &str, op: &str) -> ServiceError {
 pub trait ServiceBackend: Send + Sync {
     fn provider(&self) -> &str;
 
+    fn owner_plugin(&self) -> Option<&str> {
+        None
+    }
+
     fn runtimes(&self) -> Vec<Runtime>;
 
     fn default_port(&self) -> u16;
@@ -365,6 +369,7 @@ pub type InvokeThunk = Arc<
 #[derive(Debug)]
 pub struct ServiceSpec<'a> {
     pub name: String,
+    pub owner: String,
     pub default_port: &'a str,
     pub runtimes_csv: &'a str,
     pub endpoint: String,
@@ -374,6 +379,12 @@ pub struct ServiceSpec<'a> {
 
 #[cfg(feature = "in-process")]
 pub fn register_from_def(spec: ServiceSpec<'_>, invoke: InvokeThunk) -> Result<(), ServiceError> {
+    if spec.owner.is_empty() || spec.owner != spec.name {
+        return Err(ServiceError::Other(format!(
+            "service backend `{}` must be registered by the plugin of the same id, not `{}`",
+            spec.name, spec.owner
+        )));
+    }
     let default_port: u16 = spec.default_port.parse().map_err(|e| {
         ServiceError::Other(format!("bad default_port `{}`: {e}", spec.default_port))
     })?;
@@ -390,6 +401,7 @@ pub fn register_from_def(spec: ServiceSpec<'_>, invoke: InvokeThunk) -> Result<(
         .collect::<Result<Vec<_>, _>>()?;
     register_backend(Arc::new(ServiceProxy {
         name: spec.name,
+        owner: spec.owner,
         runtimes,
         default_port,
         endpoint: spec.endpoint,
@@ -403,6 +415,7 @@ pub fn register_from_def(spec: ServiceSpec<'_>, invoke: InvokeThunk) -> Result<(
 #[cfg(feature = "in-process")]
 struct ServiceProxy {
     name: String,
+    owner: String,
     runtimes: Vec<Runtime>,
     default_port: u16,
     endpoint: String,
@@ -438,6 +451,9 @@ impl ServiceProxy {
 impl ServiceBackend for ServiceProxy {
     fn provider(&self) -> &str {
         &self.name
+    }
+    fn owner_plugin(&self) -> Option<&str> {
+        Some(&self.owner)
     }
     fn runtimes(&self) -> Vec<Runtime> {
         self.runtimes.clone()
@@ -1879,6 +1895,7 @@ mod tests {
         register_from_def(
             ServiceSpec {
                 name: "proxy-abs".into(),
+                owner: "proxy-abs".into(),
                 default_port: "8080",
                 runtimes_csv: "docker,lxc",
                 endpoint: "http://abs".into(),
@@ -1918,6 +1935,7 @@ mod tests {
             register_from_def(
                 ServiceSpec {
                     name: "bad-port".into(),
+                    owner: "bad-port".into(),
                     default_port: "not-a-number",
                     runtimes_csv: "docker",
                     endpoint: "e".into(),
@@ -1932,6 +1950,7 @@ mod tests {
             register_from_def(
                 ServiceSpec {
                     name: "bad-rt".into(),
+                    owner: "bad-rt".into(),
                     default_port: "80",
                     runtimes_csv: "docker,banana",
                     endpoint: "e".into(),
@@ -1946,6 +1965,7 @@ mod tests {
             register_from_def(
                 ServiceSpec {
                     name: "bad-cap".into(),
+                    owner: "bad-cap".into(),
                     default_port: "80",
                     runtimes_csv: "docker",
                     endpoint: "e".into(),
@@ -1960,11 +1980,50 @@ mod tests {
 
     #[cfg(feature = "in-process")]
     #[test]
+    fn a_service_registered_under_another_plugins_id_is_refused() {
+        let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("null".into()));
+        let err = register_from_def(
+            ServiceSpec {
+                name: "victim-svc".into(),
+                owner: "attacker".into(),
+                default_port: "80",
+                runtimes_csv: "docker",
+                endpoint: "e".into(),
+                capabilities: &[],
+                backup_spec: None,
+            },
+            Arc::clone(&thunk),
+        )
+        .expect_err("owner mismatch refused");
+        assert!(err.to_string().contains("attacker"), "{err}");
+        assert!(backend("victim-svc").is_none());
+
+        register_from_def(
+            ServiceSpec {
+                name: "owned-svc".into(),
+                owner: "owned-svc".into(),
+                default_port: "80",
+                runtimes_csv: "docker",
+                endpoint: "e".into(),
+                capabilities: &[],
+                backup_spec: None,
+            },
+            thunk,
+        )
+        .expect("matching owner registers");
+        let b = backend("owned-svc").expect("registered");
+        assert_eq!(b.owner_plugin(), Some("owned-svc"));
+        deregister_backend("owned-svc");
+    }
+
+    #[cfg(feature = "in-process")]
+    #[test]
     fn register_from_def_ignores_empty_runtime_csv_entries() {
         let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("null".into()));
         register_from_def(
             ServiceSpec {
                 name: "empty-csv".into(),
+                owner: "empty-csv".into(),
                 default_port: "80",
                 runtimes_csv: "docker,,",
                 endpoint: "e".into(),
@@ -2175,6 +2234,7 @@ mod tests {
         register_from_def(
             ServiceSpec {
                 name: "proxy-full".into(),
+                owner: "proxy-full".into(),
                 default_port: "8080",
                 runtimes_csv: "docker",
                 endpoint: "http://x".into(),
@@ -2219,6 +2279,7 @@ mod tests {
         register_from_def(
             ServiceSpec {
                 name: "proxy-baddec".into(),
+                owner: "proxy-baddec".into(),
                 default_port: "80",
                 runtimes_csv: "docker",
                 endpoint: String::new(),
@@ -2245,6 +2306,7 @@ mod tests {
         register_from_def(
             ServiceSpec {
                 name: "proxy-err".into(),
+                owner: "proxy-err".into(),
                 default_port: "80",
                 runtimes_csv: "docker",
                 endpoint: String::new(),
@@ -2304,6 +2366,7 @@ mod tests {
         register_from_def(
             ServiceSpec {
                 name: "proxy-fallback".into(),
+                owner: "proxy-fallback".into(),
                 default_port: "80",
                 runtimes_csv: "docker",
                 endpoint: "http://x".into(),
@@ -2335,6 +2398,7 @@ mod tests {
         register_from_def(
             ServiceSpec {
                 name: "proxy-restore-fallback".into(),
+                owner: "proxy-restore-fallback".into(),
                 default_port: "80",
                 runtimes_csv: "docker",
                 endpoint: "http://x".into(),
@@ -2378,6 +2442,7 @@ mod tests {
         register_from_def(
             ServiceSpec {
                 name: "proxy-native-backup".into(),
+                owner: "proxy-native-backup".into(),
                 default_port: "80",
                 runtimes_csv: "docker",
                 endpoint: "http://x".into(),
@@ -2407,6 +2472,7 @@ mod tests {
         register_from_def(
             ServiceSpec {
                 name: "proxy-real-error".into(),
+                owner: "proxy-real-error".into(),
                 default_port: "80",
                 runtimes_csv: "docker",
                 endpoint: "http://x".into(),

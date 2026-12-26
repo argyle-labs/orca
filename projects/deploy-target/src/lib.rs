@@ -224,7 +224,7 @@ pub struct WorkloadSpec {
     #[schemars(
         description = "Files the primary container reads from orca secrets. Sealed by core before the target sees the spec; never env, never plaintext at rest."
     )]
-    pub secret_files: Vec<SecretFile>,
+    pub secret_files: Vec<WorkloadSecretFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(
         description = "Core-sealed form of every `secret_files` entry across all containers. Filled by core at launch; a declared file with no sealed twin is refused."
@@ -263,19 +263,17 @@ pub struct ContainerSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_as: Option<RunAs>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secret_files: Vec<SecretFile>,
+    pub secret_files: Vec<WorkloadSecretFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(description = "A file materialized inside a container from an orca secret.")]
-pub struct SecretFile {
-    #[schemars(
-        description = "Orca secret name or `op://orca/...` reference the value comes from."
-    )]
+pub struct WorkloadSecretFile {
+    #[schemars(description = "Orca secret name the value comes from; references are refused.")]
     pub secret: String,
     #[schemars(description = "Absolute in-container path of the file.")]
     pub target: String,
-    #[serde(default = "SecretFile::default_mode")]
+    #[serde(default = "WorkloadSecretFile::default_mode")]
     #[schemars(
         description = "File mode. Owner read and optionally group read only (at most 0o440)."
     )]
@@ -285,7 +283,7 @@ pub struct SecretFile {
     pub owner: Option<RunAs>,
 }
 
-impl SecretFile {
+impl WorkloadSecretFile {
     const fn default_mode() -> u32 {
         0o400
     }
@@ -304,6 +302,12 @@ impl SecretFile {
     pub fn validation_error(&self) -> Option<String> {
         if self.secret.trim().is_empty() {
             return Some(format!("secret file {} names no secret", self.target));
+        }
+        if self.secret.contains("://") {
+            return Some(format!(
+                "secret file {}: names a reference; secret files take an orca secret name",
+                self.target
+            ));
         }
         if !self.target.starts_with('/') {
             return Some(format!(
@@ -349,7 +353,7 @@ pub struct SealRequest<'a> {
     pub owner: &'a str,
     pub workload: &'a str,
     pub container: &'a str,
-    pub file: &'a SecretFile,
+    pub file: &'a WorkloadSecretFile,
     pub credential: &'a Path,
 }
 
@@ -407,7 +411,18 @@ pub fn sealed_credential_path(
     ))
 }
 
+static CORE_SEALED: LazyLock<RwLock<std::collections::HashMap<String, Vec<SealedSecret>>>> =
+    LazyLock::new(|| RwLock::new(std::collections::HashMap::new()));
+
+fn forget_core_seal(workload: &str) {
+    CORE_SEALED
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(workload);
+}
+
 pub async fn forget_sealed_secrets(workload: &str) -> Result<(), DeployError> {
+    forget_core_seal(workload);
     match installed_sealer() {
         Some(sealer) => sealer.forget(workload).await,
         None => Ok(()),
@@ -419,7 +434,9 @@ fn is_container_name(name: &str) -> bool {
 }
 
 impl WorkloadSpec {
-    fn declared_secret_files(&self) -> impl Iterator<Item = (&str, &SecretFile, Option<RunAs>)> {
+    fn declared_secret_files(
+        &self,
+    ) -> impl Iterator<Item = (&str, &WorkloadSecretFile, Option<RunAs>)> {
         self.secret_files
             .iter()
             .map(|f| (self.name.as_str(), f, self.run_as))
@@ -459,7 +476,7 @@ impl WorkloadSpec {
         let mut out = self.clone();
         for (container, file, run_as) in self.declared_secret_files() {
             let credential = sealed_credential_path(&root, &self.name, container, &file.target);
-            sealer
+            let outcome = sealer
                 .seal(SealRequest {
                     owner,
                     workload: &self.name,
@@ -467,7 +484,14 @@ impl WorkloadSpec {
                     file,
                     credential: &credential,
                 })
-                .await?;
+                .await;
+            if let Err(e) = outcome {
+                forget_core_seal(&self.name);
+                return Err(match sealer.forget(&self.name).await {
+                    Ok(()) => e,
+                    Err(cleanup) => DeployError::Other(format!("{e}; cleanup failed: {cleanup}")),
+                });
+            }
             out.sealed_secrets.push(SealedSecret {
                 container: container.to_owned(),
                 credential_name: sealed_credential_name(container, &file.target),
@@ -477,7 +501,30 @@ impl WorkloadSpec {
                 owner: file.owner.or(run_as),
             });
         }
+        CORE_SEALED
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(self.name.clone(), out.sealed_secrets.clone());
         Ok(out)
+    }
+
+    pub fn ensure_core_sealed(&self) -> Result<(), DeployError> {
+        if self.sealed_secrets.is_empty() && !self.declares_secret_files() {
+            return Ok(());
+        }
+        let recorded = CORE_SEALED
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.name)
+            .is_some_and(|sealed| *sealed == self.sealed_secrets);
+        if recorded {
+            Ok(())
+        } else {
+            Err(DeployError::Other(format!(
+                "refusing workload {}: its sealed secrets were not sealed by core",
+                self.name
+            )))
+        }
     }
 
     #[must_use]
@@ -542,7 +589,7 @@ impl WorkloadSpec {
             errs.extend(
                 c.ports
                     .iter()
-                    .filter_map(|p| crate::publish::check_publish(p).err())
+                    .filter_map(|p| publish::check_publish(p).err())
                     .map(|e| e.to_string()),
             );
         }
@@ -565,24 +612,58 @@ impl WorkloadSpec {
         errs
     }
 
+    fn plain_text_fields(&self) -> Vec<(String, &str)> {
+        let mut fields = vec![("workload name".to_owned(), self.name.as_str())];
+        fields.extend(self.image.as_deref().map(|i| ("image".to_owned(), i)));
+        fields.extend(
+            self.volumes
+                .iter()
+                .map(|v| ("volume".to_owned(), v.as_str())),
+        );
+        let parts = std::iter::once((
+            self.env.as_slice(),
+            self.mounts.as_slice(),
+            self.ports.as_slice(),
+        ))
+        .chain(
+            self.containers
+                .iter()
+                .map(|c| (c.env.as_slice(), c.mounts.as_slice(), c.ports.as_slice())),
+        );
+        for c in &self.containers {
+            fields.push((format!("container {}", c.name), c.name.as_str()));
+            fields.push((format!("container {} image", c.name), c.image.as_str()));
+        }
+        for (env, mounts, ports) in parts {
+            for e in env {
+                fields.push((format!("env {}", e.key), e.key.as_str()));
+                fields.push((format!("env {}", e.key), e.value.as_str()));
+            }
+            for m in mounts {
+                fields.push((format!("mount {}", m.target), m.source.as_str()));
+                fields.push((format!("mount {}", m.target), m.target.as_str()));
+            }
+            fields.extend(ports.iter().map(|p| ("port".to_owned(), p.as_str())));
+        }
+        fields
+    }
+
     #[must_use]
     pub fn secret_ref_errors(&self, schemes: &[String]) -> Vec<String> {
-        let env = self
-            .env
-            .iter()
-            .chain(self.containers.iter().flat_map(|c| &c.env));
-        env.filter(|e| {
-            schemes
-                .iter()
-                .any(|scheme| e.value.contains(&format!("{scheme}://")))
-        })
-        .map(|e| {
-            format!(
-                "env {} carries a secret reference; declare it as a secret file instead",
-                e.key
-            )
-        })
-        .collect()
+        let mut errs: Vec<String> = self
+            .plain_text_fields()
+            .into_iter()
+            .filter(|(_, text)| {
+                schemes
+                    .iter()
+                    .any(|scheme| text.contains(&format!("{scheme}://")))
+            })
+            .map(|(label, _)| {
+                format!("{label} carries a secret reference; declare it as a secret file instead")
+            })
+            .collect();
+        errs.dedup();
+        errs
     }
 
     #[must_use]
@@ -591,11 +672,10 @@ impl WorkloadSpec {
         for (container, file, run_as) in self.declared_secret_files() {
             errs.extend(file.validation_error());
             let owner_uid = file.owner.or(run_as).map(|o| o.uid);
-            if owner_uid == Some(0) && run_as.is_some_and(|r| r.uid != 0) {
+            if owner_uid == Some(0) && run_as.is_none_or(|r| r.uid != 0) {
                 errs.push(format!(
-                    "secret file {} in {container} is owned by root but the container runs as uid {}",
-                    file.target,
-                    run_as.map_or(0, |r| r.uid)
+                    "secret file {} in {container} is owned by root but the container does not run as root",
+                    file.target
                 ));
             }
         }
@@ -1326,7 +1406,7 @@ impl WorkloadSpec {
     }
 
     #[must_use]
-    pub fn with_secret_files(mut self, secret_files: Vec<SecretFile>) -> Self {
+    pub fn with_secret_files(mut self, secret_files: Vec<WorkloadSecretFile>) -> Self {
         self.secret_files = secret_files;
         self
     }
@@ -1923,6 +2003,7 @@ impl DeployTarget for DeployProxy {
     }
 
     async fn launch(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
+        spec.ensure_core_sealed()?;
         spec.validate_for_target(&self.data_roots)?;
         self.call(OP_LAUNCH, LaunchArgs { spec: spec.clone() })
             .await
@@ -1949,6 +2030,7 @@ impl DeployTarget for DeployProxy {
     }
 
     async fn provision(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
+        spec.ensure_core_sealed()?;
         spec.validate_for_target(&self.data_roots)?;
         self.call(OP_PROVISION, ProvisionArgs { spec: spec.clone() })
             .await
@@ -2038,7 +2120,11 @@ pub async fn dispatch_op(
         }
         OP_DESTROY => {
             let a: WorkloadArg = decode_args(op, args)?;
-            encode_reply(&target.destroy(&a.workload).await.map_err(op_failed)?)
+            let outcome = target.destroy(&a.workload).await.map_err(op_failed)?;
+            forget_sealed_secrets(&a.workload)
+                .await
+                .map_err(op_failed)?;
+            encode_reply(&outcome)
         }
         OP_ADOPT => {
             let a: AdoptArgs = decode_args(op, args)?;
@@ -2601,29 +2687,177 @@ mod tests {
 
     #[test]
     fn secret_files_refuse_loose_modes_and_env_refs() {
-        let ok = SecretFile::new("op://orca/connect/credentials", "/run/secrets/creds.json");
+        let ok = WorkloadSecretFile::new("connect.credentials", "/run/secrets/creds.json");
         assert!(ok.validation_error().is_none());
-        let loose = SecretFile {
+        let loose = WorkloadSecretFile {
             mode: 0o644,
             ..ok.clone()
         };
         assert!(loose.validation_error().is_some());
-        let relative = SecretFile::new("x.y", "creds.json");
+        let relative = WorkloadSecretFile::new("x.y", "creds.json");
         assert!(relative.validation_error().is_some());
         let env_ref =
             WorkloadSpec::new("w").with_env(vec![EnvVar::new("TOKEN", "op://orca/w/token")]);
         assert!(env_ref.validate().is_err());
-        let dotted = SecretFile::new("x.y", "/run/../etc/shadow");
+        let dotted = WorkloadSecretFile::new("x.y", "/run/../etc/shadow");
         assert!(dotted.validation_error().is_some());
         let declared = WorkloadSpec::new("w").with_secret_files(vec![ok.clone()]);
         assert!(declared.validate().is_err(), "unsealed files are refused");
         let root_owned = WorkloadSpec::new("w")
             .with_run_as(RunAs { uid: 999, gid: 999 })
-            .with_secret_files(vec![SecretFile {
+            .with_secret_files(vec![WorkloadSecretFile {
                 owner: Some(RunAs { uid: 0, gid: 0 }),
                 ..ok
             }]);
         assert!(!root_owned.secret_errors().is_empty());
+    }
+
+    #[test]
+    fn a_secret_file_naming_a_reference_is_refused() {
+        let by_ref = WorkloadSecretFile::new("op://orca/victim/token", "/run/secrets/token");
+        assert!(by_ref.validation_error().is_some());
+    }
+
+    #[test]
+    fn a_root_owned_secret_file_needs_a_root_container() {
+        let root = Some(RunAs { uid: 0, gid: 0 });
+        let file = WorkloadSecretFile {
+            owner: root,
+            ..WorkloadSecretFile::new("app.token", "/run/secrets/token")
+        };
+        let unset = WorkloadSpec::new("w").with_secret_files(vec![file.clone()]);
+        assert!(!unset.secret_errors().is_empty());
+        let as_root = WorkloadSpec::new("w")
+            .with_run_as(RunAs { uid: 0, gid: 0 })
+            .with_secret_files(vec![file]);
+        assert!(as_root.secret_errors().is_empty());
+    }
+
+    #[test]
+    fn secret_references_are_refused_in_every_plain_field() {
+        let schemes = ["op".to_owned()];
+        let refs = "op://orca/x/y";
+        let image = WorkloadSpec {
+            image: Some(refs.into()),
+            ..WorkloadSpec::new("w")
+        };
+        let mount = WorkloadSpec::new("w").with_mounts(vec![Mount::bind(refs, "/data")]);
+        let port = WorkloadSpec {
+            ports: vec![refs.into()],
+            ..WorkloadSpec::new("w")
+        };
+        let sidecar = WorkloadSpec::new("w").with_containers(
+            vec![ContainerSpec {
+                name: "side".into(),
+                image: refs.into(),
+                ..ContainerSpec::default()
+            }],
+            Vec::new(),
+        );
+        let key = WorkloadSpec::new("w").with_env(vec![EnvVar::new(refs, "v")]);
+        for spec in [image, mount, port, sidecar, key] {
+            assert!(!spec.secret_ref_errors(&schemes).is_empty(), "{spec:?}");
+        }
+        assert!(
+            WorkloadSpec::new("w")
+                .secret_ref_errors(&schemes)
+                .is_empty()
+        );
+    }
+
+    struct RecordingSealer {
+        fail_on: Option<&'static str>,
+        forgotten: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl SecretSealer for RecordingSealer {
+        async fn seal(&self, req: SealRequest<'_>) -> Result<(), DeployError> {
+            if self.fail_on == Some(req.file.target.as_str()) {
+                return Err(DeployError::Other("seal failed".into()));
+            }
+            Ok(())
+        }
+        async fn forget(&self, workload: &str) -> Result<(), DeployError> {
+            self.forgotten
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(workload.to_owned());
+            Ok(())
+        }
+    }
+
+    fn install_recording(fail_on: Option<&'static str>) -> Arc<RecordingSealer> {
+        let sealer = Arc::new(RecordingSealer {
+            fail_on,
+            forgotten: std::sync::Mutex::new(Vec::new()),
+        });
+        install_secret_sealer(Arc::<RecordingSealer>::clone(&sealer));
+        sealer
+    }
+
+    fn two_secret_spec() -> WorkloadSpec {
+        WorkloadSpec::new("sealed-w").with_secret_files(vec![
+            WorkloadSecretFile::new("app.a", "/run/secrets/a"),
+            WorkloadSecretFile::new("app.b", "/run/secrets/b"),
+        ])
+    }
+
+    #[test]
+    fn hand_written_sealed_secrets_are_refused_on_core_launch_paths() {
+        install_recording(None);
+        let sealed = futures_block(two_secret_spec().seal_secret_files("app")).expect("seal");
+        sealed.ensure_core_sealed().expect("core sealed passes");
+        let mut forged = sealed.clone();
+        forged.sealed_secrets[0].target = "/run/secrets/other".into();
+        assert!(forged.ensure_core_sealed().is_err());
+        let other = WorkloadSpec {
+            name: "other-w".into(),
+            ..sealed.clone()
+        };
+        assert!(
+            other.ensure_core_sealed().is_err(),
+            "a blob sealed for another workload"
+        );
+        assert!(WorkloadSpec::new("plain").ensure_core_sealed().is_ok());
+        futures_block(forget_sealed_secrets("sealed-w")).unwrap();
+        assert!(
+            sealed.ensure_core_sealed().is_err(),
+            "forgotten seals no longer pass"
+        );
+    }
+
+    #[test]
+    fn a_failed_seal_removes_its_partial_blobs() {
+        let sealer = install_recording(Some("/run/secrets/b"));
+        assert!(futures_block(two_secret_spec().seal_secret_files("app")).is_err());
+        assert_eq!(
+            *sealer
+                .forgotten
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            vec!["sealed-w".to_owned()]
+        );
+    }
+
+    #[test]
+    fn destroying_through_the_op_seam_forgets_sealed_secrets() {
+        let sealer = install_recording(None);
+        let spec = futures_block(two_secret_spec().seal_secret_files("app")).expect("seal");
+        futures_block(dispatch_op(
+            &FakeLifecycleFull,
+            OP_DESTROY,
+            serde_json::json!({"workload":"sealed-w"}),
+        ))
+        .expect("destroy");
+        assert!(spec.ensure_core_sealed().is_err());
+        assert_eq!(
+            *sealer
+                .forgotten
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            vec!["sealed-w".to_owned()]
+        );
     }
 
     #[test]
@@ -2646,7 +2880,7 @@ mod tests {
     #[test]
     fn only_core_derived_sealed_credentials_pass() {
         let root = Path::new("/home/orca/credentials");
-        let file = SecretFile::new("app.token", "/run/secrets/token");
+        let file = WorkloadSecretFile::new("app.token", "/run/secrets/token");
         let mut spec = WorkloadSpec::new("w").with_secret_files(vec![file.clone()]);
         let good = SealedSecret {
             container: "w".into(),
