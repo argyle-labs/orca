@@ -60,22 +60,26 @@ Pure, stateless primitives with no workspace dependency. **No tools, no
 tables.** Ids, hashing, encoding, url, slug, home, version math, build info,
 time, shell quoting, paths, atomic writes, touch, secrets wrapper, daemon
 state, shutdown, the reactor and invocation scope, privileged exec, the OS
-process table (`procs`), and the shared `Route`/`Routes` types. Its only
-feature is `test-scope`.
+process table (`procs`), and the shared `Route`/`Routes` types. Features:
+`reactor` (tokio: `reactor`, `privileged`, `time::poll_until`, the async
+invocation scope), `rt` (adds tokio-util: `shutdown`), `state`, and
+`test-scope`.
 
-### `scrub`, `wire`, `pki`, `net`
-Leaf crates split out of `utils`, each depending only on `utils` (and the
-crate named):
-- `scrub` — the one secret keyword list and the text/JSON redactors.
-- `wire` — `json_schema`, `json_validate`, `json_wire`, `jsonrpc`, `framing`, `yaml`.
-- `pki` (+ `derive`) — CA and cert issuance, signed envelopes, `mesh_compat`,
-  and `tls` (the rustls crypto provider and config builders).
-- `net` (+ `scrub`, `pki`) — the `http` client, `tls_pin`, `probe_error`, and
-  `route_probe`.
+### `tls`, `scrub`, `wire`, `pki`, `net`
+Leaf crates below the domains:
+- `tls` (rustls only) — the orca crypto provider and the client/server config
+  builders.
+- `scrub` (`utils`) — the one secret keyword list and the text/JSON redactors.
+- `wire` (`utils`) — `json_schema`, `json_validate`, `json_wire`, `jsonrpc`;
+  `framing` (tokio) and `yaml` (serde_yaml) behind features of the same name.
+- `pki` (`utils`, `derive`, `tls`) — CA and cert issuance, signed envelopes,
+  and `mesh_compat`.
+- `net` (`utils`, `scrub`, `tls`) — the `http` client, `tls_pin`,
+  `probe_error`, and `route_probe`.
 
-Domain modules that used to live in `utils` sit with their owner:
-`contract::refusal`, `deploy_target::publish` (`RoutesPublish` extends
-`Routes`), `storage::{capacity_trend, mount_audit}`, `files::config_format`,
+Domain modules live with their owner: `contract::refusal`,
+`deploy_target::publish` (`RoutesPublish` extends `Routes`),
+`storage::{capacity_trend, mount_audit}`, `files::config_format`,
 `system::{config_parse_log, schedule, mesh_status, user}`, `model::search`,
 `db::reachability`.
 
@@ -235,11 +239,13 @@ background agent-job management. **Seam:** agent tool providers.
 
 ### `files`  🔌 seam
 Thin fs tool surface: `fs.{list,read,tree,search,stat}` + the embedded vault.
-(Its pure helpers moved down to `utils`.) **Seam:** file / vault providers.
+Owns `config_format`, the managed-config parse check. **Seam:** file / vault
+providers.
 
 ### `specs`  🔌 seam  *(⟵ `spec`, slimmed)*
 The spec **registry**: OpenAPI/GraphQL specs as first-class managed objects +
-`spec.*` tools. Uses the parsers/clients that now live in `utils`. **Seam:**
+`spec.*` tools. Parses and calls specs through the `openapi` and `graphql`
+crates. **Seam:**
 spec providers.
 
 ### `notifications`  🔌 seam
@@ -363,14 +369,15 @@ notifications, mcp, media.
 ### Dissolutions / merges / renames
 - **Dissolved:** the mesh crate → `systems` (a peer is another system); `namespace` →
   generic seam in `contracts` (sharing → `authorization`, membership per-crate);
-  `dispatch` routing → `utils`, its role table → `identities`; `macros`
+  `dispatch`'s role table → `identities`; `macros`
   (`derive` + `macro-runtime`) → `sdk`; `dev` → `sdk`.
 - **Merges:** `service` + `deploy-target` + `containers` → `deployments`;
   `agents` + `conversation` → `agents`; `config_store` + `config-source` →
   `configs`; `plugin-abi` + `plugin-proto` + `plugin-toolkit` +
   `plugin-toolkit-build` → `sdk`; `plugin-loader` + `runtime` → `plugins`;
   `orca-inventory` + `inventory-tests` → `topology`. **Spec split:** OpenAPI/
-  GraphQL parsers/clients → `utils`; the `spec` registry + tools → `specs`.
+  GraphQL parsers/clients stay in `openapi`/`graphql`; the `spec` registry +
+  tools → `specs`.
 - **Renames:** `db` → `database`; `contract` → `contracts`; `inventory` →
   `topology`; `model` → `models`.
 - **Data moves:** `SystemInfoReport` mesh fields
@@ -383,8 +390,7 @@ notifications, mcp, media.
 
 1. **Db data-access seam + reader-pool concurrency fix** — ✅ merged, PR #436.
 2. **Foundation renames/folds** — `db`→`database`, `contract`→`contracts`;
-   `dispatch` + files-helpers + spec-parsers → `utils`; `macros`/`dev`
-   → `sdk`.
+   `macros`/`dev` → `sdk`.
 3. **IAM triad** — split `auth` → `identities` / `authentication` /
    `authorization`; re-home `claim_identity` to `identities`.
 4. **hosts + systems** — carve `hosts`; ✅ the mesh crate folded into the systems domain

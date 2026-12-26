@@ -19,7 +19,7 @@ pub mod types;
 /// Install ring as the rustls process-default crypto provider.
 ///
 pub fn ensure_crypto_provider() {
-    pki::tls::ensure_crypto_provider();
+    tls::ensure_crypto_provider();
 }
 
 pub use backend::{

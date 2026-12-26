@@ -1810,7 +1810,7 @@ mod tests {
     }
 
     fn join_fixture() -> (tempfile::TempDir, tempfile::TempDir) {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
         drop(set_home(home.path()));
         drop(system::host_identity::init(home.path()));
@@ -2296,7 +2296,7 @@ mod tests {
     #[tokio::test]
     async fn tracked_dial_refuses_a_peer_answering_with_another_identity() {
         // Fails only when another test already installed one.
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
@@ -2381,7 +2381,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn rejoin_drops_local_membership_then_joins_through_the_holder() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         drop(system::host_identity::init(home.path()));
@@ -2447,7 +2447,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn replicate_ca_key_refuses_another_identity_before_sending_the_key() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();

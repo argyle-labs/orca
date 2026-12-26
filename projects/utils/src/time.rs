@@ -6,7 +6,9 @@ use ::time::format_description::well_known::{Iso8601, Rfc3339};
 use ::time::{Date, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+#[cfg(feature = "reactor")]
 mod poll;
+#[cfg(feature = "reactor")]
 pub use poll::{Deadline, Polled, Probe, poll_until};
 
 /// Seconds since the Unix epoch as i64, saturating to 0 on the
@@ -50,19 +52,7 @@ impl Timestamp {
     }
 
     #[must_use]
-    pub const fn to_chrono(&self) -> Option<chrono::DateTime<chrono::Utc>> {
-        chrono::DateTime::from_timestamp(self.0.unix_timestamp(), self.0.nanosecond())
-    }
-
-    #[must_use]
-    pub fn from_chrono(dt: chrono::DateTime<chrono::Utc>) -> Option<Self> {
-        Self::from_unix_nanos(
-            i128::from(dt.timestamp()) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos()),
-        )
-    }
-
-    #[must_use]
-    fn from_unix_nanos(nanos: i128) -> Option<Self> {
+    pub fn from_unix_nanos(nanos: i128) -> Option<Self> {
         OffsetDateTime::from_unix_timestamp_nanos(nanos)
             .ok()
             .map(Self)
@@ -110,6 +100,11 @@ impl Timestamp {
     #[must_use]
     pub const fn unix_seconds(&self) -> i64 {
         self.0.unix_timestamp()
+    }
+
+    #[must_use]
+    pub const fn subsec_nanos(&self) -> u32 {
+        self.0.nanosecond()
     }
 
     /// Milliseconds since the Unix epoch.

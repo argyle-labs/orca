@@ -1,3 +1,4 @@
+#[cfg(feature = "reactor")]
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -125,6 +126,7 @@ impl CoreVerbKey {
         verb.with_call(call_chain, call_budget)
     }
 
+    #[cfg(feature = "reactor")]
     pub async fn scope<F: Future>(&self, verb: CoreVerb, f: F) -> F::Output {
         CORE_VERB.scope(verb, f).await
     }
@@ -135,6 +137,7 @@ impl DaemonKey {
         (!DAEMON_KEY_CLAIMED.swap(true, Ordering::SeqCst)).then_some(Self(Unique))
     }
 
+    #[cfg(feature = "reactor")]
     pub async fn scope<F: Future>(&self, f: F) -> F::Output {
         daemon_task(f).await
     }
@@ -203,16 +206,26 @@ pub struct BackendCall(Call);
 
 #[derive(Debug, Clone)]
 enum Call {
+    #[cfg(feature = "reactor")]
     Verb { verb: CoreVerb, targeted: bool },
+    #[cfg(feature = "reactor")]
     Daemon,
 }
 
 impl BackendCall {
+    #[cfg(feature = "reactor")]
     #[must_use]
     pub const fn targeted(&self) -> bool {
         matches!(self.0, Call::Verb { targeted: true, .. })
     }
 
+    #[cfg(not(feature = "reactor"))]
+    #[must_use]
+    pub const fn targeted(&self) -> bool {
+        match self.0 {}
+    }
+
+    #[cfg(feature = "reactor")]
     #[must_use]
     pub const fn verb(&self) -> Option<&CoreVerb> {
         match &self.0 {
@@ -221,9 +234,22 @@ impl BackendCall {
         }
     }
 
+    #[cfg(not(feature = "reactor"))]
+    #[must_use]
+    pub const fn verb(&self) -> Option<&CoreVerb> {
+        match self.0 {}
+    }
+
+    #[cfg(feature = "reactor")]
     #[must_use]
     pub const fn is_daemon(&self) -> bool {
         matches!(self.0, Call::Daemon)
+    }
+
+    #[cfg(not(feature = "reactor"))]
+    #[must_use]
+    pub const fn is_daemon(&self) -> bool {
+        match self.0 {}
     }
 }
 
@@ -232,20 +258,24 @@ pub fn backend_key(domain: &str, name: &str) -> String {
     format!("{domain}/{name}")
 }
 
+#[cfg(feature = "reactor")]
 tokio::task_local! {
     static CORE_VERB: CoreVerb;
     static TARGET: String;
     static DAEMON_TASK: ();
 }
 
+#[cfg(feature = "reactor")]
 pub fn current_core_verb() -> Option<CoreVerb> {
     CORE_VERB.try_with(Clone::clone).ok()
 }
 
+#[cfg(feature = "reactor")]
 pub async fn targeting<F: Future>(domain: &str, name: &str, f: F) -> F::Output {
     TARGET.scope(backend_key(domain, name), f).await
 }
 
+#[cfg(feature = "reactor")]
 #[must_use]
 pub fn capture(domain: &str, name: &str) -> Option<BackendCall> {
     let Some(verb) = current_core_verb() else {
@@ -256,20 +286,29 @@ pub fn capture(domain: &str, name: &str) -> Option<BackendCall> {
     Some(BackendCall(Call::Verb { verb, targeted }))
 }
 
+#[cfg(feature = "reactor")]
 pub(crate) async fn daemon_task<F: Future>(f: F) -> F::Output {
     DAEMON_TASK.scope((), f).await
 }
 
+#[cfg(feature = "reactor")]
 #[must_use]
 pub fn in_daemon_task() -> bool {
     DAEMON_TASK.try_with(|()| ()).is_ok()
 }
 
+#[cfg(feature = "reactor")]
 pub(crate) fn sync_daemon_task<R>(f: impl FnOnce() -> R) -> R {
     DAEMON_TASK.sync_scope((), f)
 }
 
-#[cfg(any(test, feature = "test-scope"))]
+#[cfg(not(feature = "reactor"))]
+#[must_use]
+pub const fn capture(_domain: &str, _name: &str) -> Option<BackendCall> {
+    None
+}
+
+#[cfg(all(feature = "reactor", any(test, feature = "test-scope")))]
 pub mod testing {
     use super::{CORE_VERB, CoreVerb, TARGET, VerbCaller, VerbGates, backend_key};
     use std::future::Future;
@@ -307,7 +346,7 @@ pub mod testing {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reactor"))]
 mod tests {
     use super::testing::{sync_core_verb, sync_targeting};
     use super::*;

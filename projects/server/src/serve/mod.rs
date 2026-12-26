@@ -600,7 +600,7 @@ fn rest_server_config(pki_dir: &std::path::Path) -> Result<rustls::ServerConfig>
     let bundle = pki::load_server(pki_dir).context("load REST TLS bundle")?;
     let certified = pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
         .context("build rustls config from core server cert + key")?;
-    let mut config = pki::tls::server_config(pki::tls::TlsVersions::Tls13)?
+    let mut config = tls::server_config(tls::TlsVersions::Tls13)?
         .with_no_client_auth()
         .with_cert_resolver(pki::single_cert_resolver(certified));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -3435,7 +3435,7 @@ mod tests {
             .iter()
             .map(|g| g.name())
             .collect();
-        let orca: Vec<_> = pki::tls::crypto_provider()
+        let orca: Vec<_> = tls::crypto_provider()
             .kx_groups
             .iter()
             .map(|g| g.name())
@@ -3456,7 +3456,7 @@ mod tests {
             roots.add(der).unwrap();
         }
         let client_cfg =
-            rustls::ClientConfig::builder_with_provider(Arc::new(pki::tls::crypto_provider()))
+            rustls::ClientConfig::builder_with_provider(Arc::new(tls::crypto_provider()))
                 .with_protocol_versions(&[&rustls::version::TLS12])
                 .unwrap()
                 .with_root_certificates(roots)

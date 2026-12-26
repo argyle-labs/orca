@@ -126,7 +126,6 @@ impl Response {
 pub enum Message {
     Response(Response),
     Notification(Notification),
-    // A request from the server back to the plugin is possible in future; ignore for now.
     Request(Request),
 }
 

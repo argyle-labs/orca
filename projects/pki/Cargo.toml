@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 utils = { workspace = true }
+tls = { workspace = true }
 derive = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

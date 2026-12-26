@@ -1,7 +1,3 @@
-//! Length-prefixed framing for JSON-RPC messages over a stream transport.
-//!
-//! Wire format: 4-byte big-endian u32 length followed by exactly that many UTF-8 bytes.
-
 use anyhow::{Result, ensure};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -50,7 +46,6 @@ mod tests {
         let msg = b"hello world";
         let mut buf: Vec<u8> = Vec::new();
         write_frame(&mut buf, msg).await.unwrap();
-        // buf = [0,0,0,11] ++ "hello world"
         assert_eq!(buf.len(), 4 + msg.len());
         let got = read_frame(&mut buf.as_slice()).await.unwrap();
         assert_eq!(got, msg);
@@ -66,7 +61,6 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_oversized_frame() {
-        // Craft a header claiming MAX_FRAME + 1 bytes
         let big = (MAX_FRAME + 1).to_be_bytes();
         let err = read_frame(&mut big.as_slice()).await;
         assert!(err.is_err());

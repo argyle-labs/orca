@@ -10,6 +10,7 @@ name = "db_remote"
 path = "src/lib.rs"
 
 [dependencies]
+tls = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 db = { workspace = true, default-features = true }
@@ -21,10 +22,10 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tokio-postgres = { workspace = true }
 toml = { workspace = true }
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 pki = { workspace = true }
 rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }

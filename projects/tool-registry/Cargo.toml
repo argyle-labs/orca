@@ -25,12 +25,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
 tracing = { workspace = true }
-utils = { workspace = true, features = ["cli"] }
+utils = { workspace = true }
 scrub = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["full"] }
 
 [lints]
 workspace = true

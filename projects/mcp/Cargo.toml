@@ -20,12 +20,11 @@ serde_json = { workspace = true }
 
 utils = { workspace = true }
 net = { workspace = true }
-pki = { workspace = true }
-wire = { workspace = true }
+wire = { workspace = true, features = ["framing"] }
 db = { workspace = true, default-features = true }
 anyhow = { workspace = true }
 rusqlite = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 futures-util = { workspace = true }
 tracing = { workspace = true }
 clap = { workspace = true }
@@ -35,4 +34,5 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 workspace = true
 
 [dev-dependencies]
+tls = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }

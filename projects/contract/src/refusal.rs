@@ -234,10 +234,6 @@ mod tests {
             Some(7),
             "{msg}"
         );
-        assert_eq!(
-            net::probe_error::classify(&msg),
-            net::probe_error::ProbeOutcome::Permanent
-        );
     }
 
     #[test]

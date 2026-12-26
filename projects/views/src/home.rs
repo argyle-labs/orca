@@ -3,7 +3,7 @@ use contract::{JsonAny, ToolCtx};
 use derive_tool::orca_tool;
 use media::{MediaProvider, SignInStep};
 use system_services::service_instance::ServiceInstanceView;
-use utils::NoArgs;
+use tool_registry::NoArgs;
 use utils::route::{RouteKind, RouteReach};
 
 use crate::actions::{Offered, offer};

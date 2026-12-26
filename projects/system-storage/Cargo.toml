@@ -21,8 +21,8 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true }
-wire = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
+wire = { workspace = true, features = ["yaml"] }
 scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
@@ -34,7 +34,7 @@ container-runtime = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 sysinfo = { workspace = true }
@@ -49,7 +49,7 @@ mesh = { workspace = true }
 system = { workspace = true, features = ["test-util"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["full"] }
 serial_test = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
 

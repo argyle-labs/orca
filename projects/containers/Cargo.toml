@@ -16,7 +16,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 # Light core only (`utils::{atomic,time}` — the sole modules this crate uses).
 # `utils`' default feature is `full`, which pulls yaml/toml/xml/git/pki/reqwest.
@@ -50,7 +50,7 @@ clap = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 serial_test = { workspace = true }
 tempfile = { workspace = true }
 

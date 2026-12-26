@@ -341,23 +341,11 @@ pub mod service {
     pub use ::service::*;
 }
 
-// ── Light utility seams, re-exported from `utils` ─────────────────────────
-//
-// `plugin_toolkit` is the single gateway, and the ONLY crate that re-exports.
-// These are orca's OWN abstractions (`utils::{hash,id,url}`) — NOT third-party
-// crates — so re-exporting is correct: it single-sources each seam instead of
-// duplicating its body here (which would let `plugin_toolkit::url::join` and
-// `utils::url::join` drift apart). The `utils` dep is the tree-shaken light
-// core (default-features off → no contract/dispatch/tokio/glob), so even the
-// thinnest plugin stays thin. Plugins reach `plugin_toolkit::{hash,id,url}`;
-// the backing libs (sha2/uuid/urlencoding) never surface.
-
 #[cfg(feature = "xml")]
 pub use ::roxmltree;
 pub use ::scrub;
 pub use ::scrub::{EXCERPT_CHARS, Scrubber, excerpt};
-pub use ::storage::capacity_trend;
-pub use ::storage::mount_audit;
+pub use ::storage::{capacity_trend, mount_audit};
 /// Crash-safe file primitives — see [`utils::atomic`]. Atomic mode-aware
 /// writes, checksum sidecars, verified private copies, capped regular-file
 /// reads. Re-exported so plugins stop carrying their own copies of the

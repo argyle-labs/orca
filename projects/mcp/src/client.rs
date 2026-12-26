@@ -2147,7 +2147,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sse_connect_handshake_and_call_tool() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let (base, handle) = spawn_sse_server(true).await;
         let cfg = McpServerConfig {
             command: base.clone(),
@@ -2196,7 +2196,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sse_connect_fails_on_unhealthy_server() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let (base, handle) = spawn_sse_server(false).await;
         let cfg = McpServerConfig {
             command: base,
@@ -2221,7 +2221,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_uses_fallback_url_when_primary_unreachable() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let (good, handle) = spawn_sse_server(true).await;
         // A port we never bind — connection refused, so the primary candidate errors.
         let cfg = McpServerConfig {
@@ -2244,7 +2244,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_returns_last_error_when_all_urls_fail() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let cfg = McpServerConfig {
             command: "http://127.0.0.1:1".to_owned(),
             args: vec![],

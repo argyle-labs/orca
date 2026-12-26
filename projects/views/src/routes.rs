@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use contract::ToolCtx;
 use derive_tool::orca_tool;
 use system_services::service_instance::ServiceInstanceView;
-use utils::NoArgs;
+use tool_registry::NoArgs;
 use utils::route::{Route, RouteKind};
 
 use crate::args::EntityArgs;

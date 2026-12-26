@@ -10,6 +10,7 @@ name = "mesh"
 path = "src/lib.rs"
 
 [dependencies]
+tls = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
@@ -21,9 +22,9 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true }
+utils = { workspace = true, features = ["rt"] }
 pki = { workspace = true }
-wire = { workspace = true }
+wire = { workspace = true, features = ["framing"] }
 scrub = { workspace = true }
 wol = { workspace = true }
 files = { workspace = true }
@@ -44,7 +45,7 @@ rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 if-addrs = { workspace = true }
@@ -62,7 +63,7 @@ zbus = { workspace = true }
 system = { workspace = true, features = ["test-util"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["full"] }
 serial_test = { workspace = true }
 rcgen = { workspace = true }
 ed25519-dalek = { workspace = true }

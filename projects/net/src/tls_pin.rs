@@ -144,8 +144,8 @@ impl ServerCertVerifier for PinVerifier {
 }
 
 pub fn pinned_client_config(pin: Fingerprint) -> Result<rustls::ClientConfig, rustls::Error> {
-    let verifier = Arc::new(PinVerifier::new(pin, &pki::tls::crypto_provider()));
-    Ok(pki::tls::client_config(pki::tls::TlsVersions::Tls12And13)?
+    let verifier = Arc::new(PinVerifier::new(pin, &tls::crypto_provider()));
+    Ok(tls::client_config(tls::TlsVersions::Tls12And13)?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth())
@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn verifier_accepts_only_the_pinned_certificate() -> anyhow::Result<()> {
         let der = self_signed()?;
-        let provider = pki::tls::crypto_provider();
+        let provider = tls::crypto_provider();
         let v = PinVerifier::new(Fingerprint::of_der(&der), &provider);
         assert!(verify(&v, &der).is_ok());
         let err = verify(&v, &self_signed()?).unwrap_err();

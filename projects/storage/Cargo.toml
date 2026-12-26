@@ -39,11 +39,11 @@ schemars = { workspace = true }
 # synchronous, so the async StorageProxy offloads it to the blocking pool,
 # bounded by the caller's timeout. In-process only (host-side proxy) — a thin
 # subprocess plugin links no tokio.
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt"], optional = true }
 
 [dev-dependencies]
 # The test suite (gated to `in-process`) drives async via `#[tokio::test]`.
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["full"] }
 
 [lints]
 workspace = true

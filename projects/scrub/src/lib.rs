@@ -1,46 +1,3 @@
-//! Secret scrubbing — the single source of truth for "what looks like a
-//! secret" anywhere in the stack.
-//!
-//! This lives in `utils` (the dependency-free leaf) rather than in
-//! `plugin_toolkit` so that *everything* can reach it: `contract::plan` redacts
-//! dry-run inputs with it, the daemon's log sink scrubs lines with it, tool-call
-//! results are redacted with it, and plugins get it through the toolkit's
-//! re-export.
-//!
-//! ## One vocabulary
-//!
-//! Every surface decides whether a name is secret through [`is_sensitive_key`],
-//! backed by one table of whole-key, word and fragment entries, and substitutes
-//! one marker, [`REDACTED`].
-//!
-//! ## Redactors
-//!
-//! - [`redact_json`] / [`redact_json_in_place`] — structured, recursive over
-//!   `serde_json::Value`; every value under a sensitive key is replaced (plan
-//!   inputs, tool args).
-//! - [`redact_result`] / [`redact_result_in_place`] — structured, for tool-call
-//!   results: only string values under sensitive keys are replaced, objects and
-//!   arrays are walked, numbers and booleans survive, so the result keeps its
-//!   shape. String values that are credential URIs or secret paths are replaced
-//!   whole; every other string goes through [`redact_text`]. Needs `scrub_text`.
-//! - [`scrub_line`] — the one text scrubber (needs `scrub_text`). Rewrites only
-//!   the secret span of: JSON `"key": "value"` pairs, `NAME=value`,
-//!   `--flag value` and `key: value` with a sensitive name, `Authorization` /
-//!   `X-Api-Key` / `PVEAPIToken` headers, URI userinfo (`scheme://u:p@h` and
-//!   bare `u:p@h`), webhook URLs, single-line PEM private keys, and well-known
-//!   token shapes (GitHub, `sk-`, AWS `AKIA`/`ASIA`, Slack, JWT).
-//! - [`redact_text`] — [`scrub_line`] over multi-line text, plus PEM private key
-//!   blocks that span lines.
-//!
-//! ## Deliberate over-redaction
-//!
-//! The bias is toward redacting. Known false positives we accept: `notify`'s
-//! dedupe `key`, and `storage.share`'s `credential` (a *reference* to a secret,
-//! not the secret). Losing those from a plan is cosmetic; leaking an API key is
-//! not. What we deliberately do NOT redact is key *names* that merely contain
-//! "key" (`credKey`, `dataKey`, `admin_pubkey`, `hasKey`) — redacting identifiers
-//! makes a plan unreadable without protecting anything.
-
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
@@ -1597,10 +1554,6 @@ mod tests {
 
         #[test]
         fn percent_encoded_ampersand_terminates_the_value() {
-            // A literal `&` stops the bare key=value match (the `[^...&]`
-            // exclusion), but its percent-encoded form `%26` is three plain
-            // characters to the regex — without also stopping at a bare `%`,
-            // the greedy value run swallows past it into the next field.
             let out = assert_scrubbed("token=ab%2Fcd%3Def%26next=1", "cd");
             assert!(!out.contains("ef"), "{out}");
             assert!(out.contains("%26next=1"), "{out}");
@@ -1608,9 +1561,6 @@ mod tests {
 
         #[test]
         fn a_bare_percent_that_is_not_an_encoded_ampersand_does_not_truncate_the_value() {
-            // Only %26 (encoded `&`) should stop the match early; any other
-            // `%` — hex-looking or not — is part of the secret and must still
-            // be fully redacted.
             for (line, leak) in [
                 ("password=P@ss%word!", "word!"),
                 ("token=50%offcoupon", "offcoupon"),

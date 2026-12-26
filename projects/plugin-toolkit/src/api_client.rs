@@ -142,7 +142,7 @@ impl ApiClientBuilder {
         // copy of rustls' statics: the host's install never reaches the
         // plugin's provider slot. Install one here, idempotently, so every
         // plugin building a client through this toolkit is self-sufficient.
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let Self {
             headers,
             insecure,
@@ -406,7 +406,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn install_crypto() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
     }
 
     #[test]

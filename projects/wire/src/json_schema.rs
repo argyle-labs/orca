@@ -1,15 +1,3 @@
-//! Typed JSON Schema model.
-//!
-//! Replaces `serde_json::Value` in every tool Args/Output that carries a
-//! JSON Schema document (MCP `inputSchema`, plugin tool schemas, spec
-//! registry payloads). Per `feedback_no_any_no_offloads.md`, no surface may
-//! leak `Value` / `any` / `unknown`; this module is the typed substitute.
-//!
-//! Scope: JSON Schema 2020-12 vocabulary with draft-07 carve-outs commonly
-//! emitted by MCP servers. Vendor extensions (any unrecognized keyword) are
-//! captured into the typed `extensions` map — recursively typed, never
-//! `Value`. Boolean shorthand schemas (`true`/`false`) are first-class.
-
 use schemars::JsonSchema;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -141,17 +129,15 @@ pub enum JsonLiteral {
     description = "A JSON Schema object. Every keyword is optional; unknown keywords are captured into `extensions` (typed, recursive — never `Value`)."
 )]
 pub struct SchemaObject {
-    // ── Core / identification ────────────────────────────────────────────
-    pub schema_uri: Option<String>,                     // $schema
-    pub id: Option<String>,                             // $id
-    pub anchor: Option<String>,                         // $anchor
-    pub reference: Option<String>,                      // $ref
-    pub dynamic_ref: Option<String>,                    // $dynamicRef
-    pub defs: Option<BTreeMap<String, JsonSchemaNode>>, // $defs
-    pub definitions: Option<BTreeMap<String, JsonSchemaNode>>, // draft-07
-    pub comment: Option<String>,                        // $comment
+    pub schema_uri: Option<String>,
+    pub id: Option<String>,
+    pub anchor: Option<String>,
+    pub reference: Option<String>,
+    pub dynamic_ref: Option<String>,
+    pub defs: Option<BTreeMap<String, JsonSchemaNode>>,
+    pub definitions: Option<BTreeMap<String, JsonSchemaNode>>,
+    pub comment: Option<String>,
 
-    // ── Annotations ──────────────────────────────────────────────────────
     pub title: Option<String>,
     pub description: Option<String>,
     pub default: Option<JsonLiteral>,
@@ -160,12 +146,10 @@ pub struct SchemaObject {
     pub write_only: Option<bool>,
     pub examples: Option<Vec<JsonLiteral>>,
 
-    // ── Validation: any-type ─────────────────────────────────────────────
     pub r#type: Option<SchemaType>,
     pub r#enum: Option<Vec<JsonLiteral>>,
     pub r#const: Option<JsonLiteral>,
 
-    // ── String ───────────────────────────────────────────────────────────
     pub min_length: Option<u64>,
     pub max_length: Option<u64>,
     pub pattern: Option<String>,
@@ -173,14 +157,12 @@ pub struct SchemaObject {
     pub content_encoding: Option<String>,
     pub content_media_type: Option<String>,
 
-    // ── Numeric ──────────────────────────────────────────────────────────
     pub multiple_of: Option<f64>,
     pub minimum: Option<f64>,
     pub maximum: Option<f64>,
     pub exclusive_minimum: Option<ExclusiveLimit>,
     pub exclusive_maximum: Option<ExclusiveLimit>,
 
-    // ── Object ───────────────────────────────────────────────────────────
     pub properties: Option<BTreeMap<String, JsonSchemaNode>>,
     pub pattern_properties: Option<BTreeMap<String, JsonSchemaNode>>,
     pub additional_properties: Option<AdditionalProperties>,
@@ -193,7 +175,6 @@ pub struct SchemaObject {
     pub dependent_schemas: Option<BTreeMap<String, JsonSchemaNode>>,
     pub dependencies: Option<BTreeMap<String, Dependency>>, // draft-07
 
-    // ── Array ────────────────────────────────────────────────────────────
     pub items: Option<Items>,
     pub prefix_items: Option<Vec<JsonSchemaNode>>,
     pub contains: Option<Box<JsonSchemaNode>>,
@@ -204,27 +185,20 @@ pub struct SchemaObject {
     pub unique_items: Option<bool>,
     pub unevaluated_items: Option<AdditionalProperties>,
 
-    // ── Composition ──────────────────────────────────────────────────────
     pub all_of: Option<Vec<JsonSchemaNode>>,
     pub any_of: Option<Vec<JsonSchemaNode>>,
     pub one_of: Option<Vec<JsonSchemaNode>>,
     pub not: Option<Box<JsonSchemaNode>>,
 
-    // ── Conditional ──────────────────────────────────────────────────────
     pub r#if: Option<Box<JsonSchemaNode>>,
     pub then: Option<Box<JsonSchemaNode>>,
     pub r#else: Option<Box<JsonSchemaNode>>,
 
-    // ── Vendor / unknown ─────────────────────────────────────────────────
     #[schemars(
         description = "Keywords not in the modeled vocabulary. Each value is itself a typed `JsonSchemaNode` if it parses as a schema, or wrapped as a single- member `enum` of one `JsonLiteral`. Never `Value`."
     )]
     pub extensions: BTreeMap<String, JsonSchemaNode>,
 }
-
-// ── Hand-rolled serde so every known keyword maps to its canonical JSON
-//    name and unknown keys flow into `extensions`. `#[serde(flatten)]` is
-//    forbidden by the HARD RULE, so we do the field routing manually.
 
 #[cfg(test)]
 const KNOWN_KEYS: &[&str] = &[

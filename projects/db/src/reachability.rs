@@ -279,12 +279,6 @@ pub fn retain_only<S: std::hash::BuildHasher>(active_peer_ids: &HashSet<String, 
     }
 }
 
-// ── Catch-up hook (down→up) ────────────────────────────────────────────────
-// The seam that lets a down→up transition detected in `db` (replicate.pull)
-// trigger a forced catch-up sync + roster resync that lives in `mesh`/`server`,
-// without `db` depending on `mesh`. `server` registers the closure at startup;
-// any loop that sees `became_reachable` calls `notify_reachable`.
-
 type ReachableHook = Box<dyn Fn(&str) + Send + Sync>;
 
 fn hook() -> &'static RwLock<Option<ReachableHook>> {
@@ -376,9 +370,7 @@ mod tests {
         let now = Instant::now();
         let out = record_probe(&p, false, now);
         assert!(!out.became_reachable && !out.became_dormant);
-        // Inside the first 60s window the fast loops skip it.
         assert!(!should_dial(&p, now + Duration::from_secs(1)));
-        // After the window elapses the retry probe is allowed.
         assert!(should_dial(&p, now + BACKOFF_BASE + Duration::from_secs(1)));
         let snap = reachability(&p).unwrap();
         assert!(snap.suppressed() && !snap.dormant());
@@ -409,8 +401,6 @@ mod tests {
             "saturated streak should become dormant"
         );
         assert!(reachability(&p).unwrap().dormant());
-        // Dormant AlwaysOn: not dialed on the fast pass, but the slow heartbeat
-        // fires once BACKOFF_MAX has elapsed since the transition.
         assert!(!should_dial(&p, now + Duration::from_secs(1)));
         assert!(should_dial(&p, now + BACKOFF_MAX + Duration::from_secs(1)));
     }
@@ -425,7 +415,6 @@ mod tests {
             let _outcome = record_probe(&p, false, now);
         }
         assert!(reachability(&p).unwrap().dormant());
-        // Even long after BACKOFF_MAX, a Wakeable dormant peer is left alone.
         assert!(!should_dial(&p, now + BACKOFF_MAX * 10));
     }
 
@@ -440,7 +429,6 @@ mod tests {
             out.became_reachable,
             "recovery must flag the catch-up trigger"
         );
-        // A second success is steady-state, not a transition.
         let out2 = record_probe(&p, true, now + Duration::from_secs(10));
         assert!(!out2.became_reachable);
         assert!(should_dial(&p, now + Duration::from_secs(10)));

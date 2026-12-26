@@ -23,11 +23,14 @@ impl Schedule {
 
     /// The next firing strictly after `after`, or `None` if the schedule has no
     /// further occurrences.
+    #[must_use]
     pub fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
-        self.0
-            .find_next_occurrence(&after.to_chrono()?, false)
-            .ok()
-            .and_then(Timestamp::from_chrono)
+        let after = chrono::DateTime::from_timestamp(after.unix_seconds(), after.subsec_nanos())?;
+        let next = self.0.find_next_occurrence(&after, false).ok()?;
+        Timestamp::from_unix_nanos(
+            i128::from(next.timestamp()) * 1_000_000_000
+                + i128::from(next.timestamp_subsec_nanos()),
+        )
     }
 
     /// The next firing strictly after the current instant.

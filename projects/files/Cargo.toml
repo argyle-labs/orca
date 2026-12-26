@@ -18,7 +18,7 @@ db = { workspace = true, default-features = true }
 utils = { workspace = true }
 toml = { workspace = true }
 roxmltree = { workspace = true }
-serde_yaml = { workspace = true }
+wire = { workspace = true, features = ["yaml"] }
 
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -30,7 +30,7 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 clap = { workspace = true }
 
 # Embedded docs

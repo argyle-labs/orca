@@ -326,7 +326,8 @@ pub async fn health_gate(
             Err(e) => {
                 streak = 0;
                 let msg = e.to_string();
-                if net::probe_error::classify(&msg) == net::probe_error::ProbeOutcome::Permanent {
+                if net::probe_error::classify(&msg) == net::probe_error::ProbeErrorClass::Permanent
+                {
                     return Err(format!(
                         "health-gate cannot verify {target}: {msg} (unretryable)"
                     ));

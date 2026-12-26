@@ -3304,7 +3304,7 @@ pub(crate) fn mesh_client_tls(bundle: &pki::NodeBundle) -> Result<ClientConfig> 
     let certified = pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
         .context("build mesh client TLS config")?;
     let roots = pki::ca_root_store(&bundle.ca_cert_pem)?;
-    Ok(pki::tls::client_config(pki::tls::TlsVersions::Tls13)?
+    Ok(tls::client_config(tls::TlsVersions::Tls13)?
         .with_root_certificates(roots)
         .with_client_cert_resolver(pki::single_cert_resolver(certified)))
 }
@@ -3312,7 +3312,7 @@ pub(crate) fn mesh_client_tls(bundle: &pki::NodeBundle) -> Result<ClientConfig> 
 pub(crate) fn bootstrap_client_tls(
     verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
 ) -> Result<ClientConfig> {
-    Ok(pki::tls::client_config(pki::tls::TlsVersions::Tls13)?
+    Ok(tls::client_config(tls::TlsVersions::Tls13)?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth())

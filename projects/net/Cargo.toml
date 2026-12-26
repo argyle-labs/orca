@@ -12,21 +12,22 @@ path = "src/lib.rs"
 [dependencies]
 utils = { workspace = true }
 scrub = { workspace = true }
-pki = { workspace = true }
+tls = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }
 rand = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt", "net", "sync", "time", "macros", "io-util"] }
 reqwest = { workspace = true }
 futures-util = { workspace = true }
 rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+pki = { workspace = true }
+tokio = { workspace = true, features = ["full", "test-util"] }
 wiremock = { workspace = true }
 
 [lints]

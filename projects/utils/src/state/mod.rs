@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::time::Timestamp;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 /// Current operating mode of the `orca` process that owns the port.
 #[derive(Copy, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -116,7 +115,9 @@ pub fn clear() -> Result<()> {
 }
 
 /// Poll state file until mode matches or timeout elapses.
+#[cfg(feature = "reactor")]
 pub async fn wait_for_mode(target: DaemonMode, timeout_secs: u64) -> Result<()> {
+    use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         if let Ok(Some(s)) = read()

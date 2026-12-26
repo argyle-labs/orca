@@ -362,7 +362,7 @@ args = ["server.js"]
 
     #[test]
     fn sync_pushes_each_and_marks_synced() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -395,7 +395,7 @@ args = ["server.js"]
 
     #[test]
     fn sync_token_from_mcp_env_when_not_stored() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -448,7 +448,7 @@ PLUGIN_TOKEN = "env-secret"
 
     #[test]
     fn sync_reports_failure_without_mark() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()

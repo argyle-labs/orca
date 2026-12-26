@@ -61,7 +61,8 @@ pub fn validate(fmt: ConfigFormat, bytes: &[u8]) -> Result<()> {
             serde_json::from_slice::<serde::de::IgnoredAny>(bytes).map(|_| ())?;
         }
         ConfigFormat::Yaml => {
-            serde_yaml::from_slice::<serde::de::IgnoredAny>(bytes).map(|_| ())?;
+            let text = as_text(fmt, bytes)?;
+            wire::yaml::from_str::<serde::de::IgnoredAny>(text).map(|_| ())?;
         }
         ConfigFormat::Toml => {
             let text = as_text(fmt, bytes)?;

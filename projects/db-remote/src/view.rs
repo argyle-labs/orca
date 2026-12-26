@@ -317,7 +317,7 @@ async fn mysql_ssl_opts(cfg: &DbConfig) -> anyhow::Result<Option<mysql_async::Ss
             return Ok(None);
         }
     };
-    pki::tls::ensure_crypto_provider();
+    tls::ensure_crypto_provider();
     Ok(Some(ssl))
 }
 
@@ -417,7 +417,7 @@ async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Resul
 }
 
 async fn postgres_tls(cfg: &DbConfig) -> anyhow::Result<Option<rustls::ClientConfig>> {
-    let builder = pki::tls::client_config(pki::tls::TlsVersions::Tls12And13)?;
+    let builder = tls::client_config(tls::TlsVersions::Tls12And13)?;
     Ok(Some(match &cfg.tls {
         DbTls::Verify => builder
             .with_platform_verifier()

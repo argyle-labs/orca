@@ -40,6 +40,7 @@ workspace-members = [
     "orca-service",
     "orca-storage",
     "orca-thin-plugin-fixture",
+    "orca-tls",
     "orca-tool-registry",
     "orca-utils",
     "orca-verb-shape",

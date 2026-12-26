@@ -16,9 +16,11 @@ pub mod json;
 pub mod marker;
 pub mod op_wire;
 pub mod path;
+#[cfg(feature = "reactor")]
 pub mod privileged;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod procs;
+#[cfg(feature = "reactor")]
 pub mod reactor;
 /// Ordered endpoint reachability paths — the ONE shared `Route` type used by
 /// mesh (contract/db/mesh) and plugins alike. No scalar URL/host fields anywhere.
@@ -27,6 +29,7 @@ pub mod secret;
 pub mod shared_buffer;
 /// Shell argument quoting.
 pub mod shell;
+#[cfg(feature = "rt")]
 pub mod shutdown;
 pub mod slug;
 pub mod state;
@@ -40,18 +43,3 @@ pub const TEST_SCOPE: bool = cfg!(feature = "test-scope");
 
 #[cfg(all(feature = "test-scope", not(debug_assertions)))]
 compile_error!("orca-utils `test-scope` is test-only and must not reach an optimized build");
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    serde::Serialize,
-    serde::Deserialize,
-    schemars::JsonSchema,
-)]
-#[cfg_attr(feature = "cli", derive(clap::Args))]
-#[serde(deny_unknown_fields)]
-pub struct NoArgs {}

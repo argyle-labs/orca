@@ -5,12 +5,6 @@ publish = ["gitea"]
 edition.workspace = true
 license.workspace = true
 
-# Generic GraphQL client integration. Stateless: every call carries the
-# endpoint, headers, query, and variables. Bug fixes to GraphQL transport
-# land here once and propagate to every consumer (specs/Shopify proxy,
-# unraid, future Sonarr/Radarr clients). Composes with utils::http
-# underneath.
-
 [lib]
 name = "graphql"
 path = "src/lib.rs"
@@ -19,10 +13,6 @@ path = "src/lib.rs"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-# Only `utils::http` is used here. Taking `utils`' defaults re-enabled
-# `config_format` for the WHOLE graph via feature unification, so every
-# graphql-shaped plugin (unraid) linked an XML parser and a TOML parser — the
-# same trap as #606/#628, one crate downstream.
 utils = { workspace = true }
 net = { workspace = true, optional = true }
 anyhow = { workspace = true }
@@ -43,7 +33,7 @@ http = ["dep:net"]
 introspection = ["dep:graphql-parser", "dep:utoipa"]
 
 [dev-dependencies]
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 wiremock = { workspace = true }
 tempfile = { workspace = true }
 

@@ -572,7 +572,7 @@ async fn connect(req: WsOpen, max_message: usize) -> Result<WebSocketStream<Box<
 
 fn tls_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>> {
     use rustls_platform_verifier::BuilderVerifierExt;
-    let builder = pki::tls::client_config(pki::tls::TlsVersions::Tls12And13)
+    let builder = tls::client_config(tls::TlsVersions::Tls12And13)
         .map_err(|e| anyhow!("ws.open: TLS versions: {e}"))?;
     let config = if insecure {
         builder
@@ -627,7 +627,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyCert {
 }
 
 fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
-    pki::tls::crypto_provider().signature_verification_algorithms
+    tls::crypto_provider().signature_verification_algorithms
 }
 
 enum Flow {
@@ -816,7 +816,7 @@ mod tests {
     }
 
     fn tls_acceptor(impostor: bool) -> tokio_rustls::TlsAcceptor {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let (cert, cert_key) = pki::self_signed_cert(vec!["localhost".into()]).unwrap();
         let signing_key = if impostor {
             pki::KeyPair::generate_p256().unwrap()
@@ -825,12 +825,12 @@ mod tests {
         };
         let key = rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der().to_vec())
             .unwrap();
-        let signer = pki::tls::crypto_provider()
+        let signer = tls::crypto_provider()
             .key_provider
             .load_private_key(key)
             .unwrap();
         let ck = rustls::sign::CertifiedKey::new(vec![cert], signer);
-        let config = pki::tls::server_config(pki::tls::TlsVersions::Tls12And13)
+        let config = tls::server_config(tls::TlsVersions::Tls12And13)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(FixedCert(Arc::new(ck))));

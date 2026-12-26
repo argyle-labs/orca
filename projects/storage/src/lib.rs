@@ -1001,11 +1001,11 @@ impl StorageBackend for StorageProxy {
     }
 
     async fn list_shares(&self) -> Result<Vec<Share>, StorageError> {
-        self.call("list_shares", NoArgs {}).await
+        self.call("list_shares", EmptyArgs {}).await
     }
 
     async fn list_exports(&self) -> Result<Vec<ExportEntry>, StorageError> {
-        self.call("list_exports", NoArgs {}).await
+        self.call("list_exports", EmptyArgs {}).await
     }
 
     async fn upsert_export(&self, entry: &ExportEntry) -> Result<ExportEntry, StorageError> {
@@ -1086,7 +1086,8 @@ impl StorageBackend for StorageProxy {
 // `invoke` arm deserializes against the same shape — no opaque `Value`.
 
 #[cfg(feature = "in-process")]
-use utils::NoArgs;
+#[derive(Serialize)]
+struct EmptyArgs {}
 
 #[derive(Serialize, Deserialize)]
 struct MountArgs {
@@ -1330,7 +1331,6 @@ mod tests {
         let nas = FakeNas {
             name: "nas-d".into(),
         };
-        // list_shares: NoArgs in, Vec<Share> out.
         let out = dispatch_op(&nas, "list_shares", serde_json::json!({}))
             .await
             .expect("list_shares dispatch");

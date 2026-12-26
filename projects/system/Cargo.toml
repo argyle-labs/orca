@@ -26,10 +26,11 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true }
+utils = { workspace = true, features = ["rt"] }
 net = { workspace = true }
 scrub = { workspace = true }
 croner = { workspace = true }
+chrono = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
@@ -38,7 +39,7 @@ secrets = { workspace = true }
 rusqlite = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 sysinfo = { workspace = true }
@@ -62,7 +63,7 @@ rustix = { workspace = true, features = ["process"] }
 [dev-dependencies]
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["full"] }
 wiremock = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
 # A hook test drives libc fork/dup2/waitpid directly.

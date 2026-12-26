@@ -20,7 +20,7 @@ derive = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
 scrub = { workspace = true }
 files = { workspace = true }
@@ -31,7 +31,7 @@ url = { workspace = true }
 rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 minisign-verify = { workspace = true }
@@ -46,7 +46,7 @@ system = { workspace = true, features = ["test-util"] }
 plugin-loader = { workspace = true, features = ["testing"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["full"] }
 wiremock = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
 libc = { workspace = true }

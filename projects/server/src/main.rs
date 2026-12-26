@@ -420,7 +420,7 @@ fn prompt(text: &str) -> Result<()> {
 }
 
 fn main() -> Result<std::process::ExitCode> {
-    pki::tls::ensure_crypto_provider();
+    tls::ensure_crypto_provider();
     utils::capabilities::clear_inherited_ambient();
     match run() {
         Ok(()) => Ok(std::process::ExitCode::SUCCESS),

@@ -47,9 +47,7 @@ containers = ["dep:container-runtime"]
 notify = ["dep:notifications"]
 graphql = ["dep:graphql", "dep:graphql_client"]
 openapi = ["dep:openapi", "dep:progenitor-client", "dep:regress", "dep:bytes"]
-# HTTP transport facade (api_client/http modules + address reachability),
-# backed by reqwest + the utils http stack.
-http = ["dep:net", "dep:pki", "graphql?/http", "dep:reqwest", "dep:http"]
+http = ["dep:net", "dep:tls", "graphql?/http", "dep:reqwest", "dep:http"]
 # Socket.IO client transport (plugin_toolkit::socketio) for socket-only services
 # like dockge. Agnostic async client; the plugin owns its event vocabulary.
 socketio = ["in-process", "dep:rust_socketio", "dep:native-tls"]
@@ -98,7 +96,7 @@ thiserror = { workspace = true }
 # The shared plugin reactor + the reactor-bound seams (`process`/`io`/`time`)
 # are always compiled, so tokio is a hard dep. Every dynamic plugin links it;
 # a purely-synchronous plugin pays only an idle current-thread runtime.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "process", "io-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync"] }
 tracing = { workspace = true }
 tikv-jemallocator = { workspace = true, optional = true }
 # Reactor-free `block_on` for the thin (`in-process`-off) `serve.rs` socket loop:
@@ -140,15 +138,12 @@ macro-runtime = { workspace = true, optional = true }
 notifications = { workspace = true, optional = true }
 container-runtime = { workspace = true, optional = true }
 # Runtime primitives — plugins reach these through the toolkit, never directly.
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 wire = { workspace = true }
 scrub = { workspace = true }
 net = { workspace = true, optional = true }
-pki = { workspace = true, optional = true }
+tls = { workspace = true, optional = true }
 roxmltree = { workspace = true, optional = true }
-# `default-features = false` drops graphql's `shopify` feature, and with it
-# reqwest + toml. A plugin using the generic GraphQL client (unraid) goes
-# through delegated `utils::http`; only daemon-side `spec` proxies Shopify.
 graphql = { workspace = true, optional = true }
 openapi = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["cookies", "multipart"], optional = true }
@@ -190,7 +185,7 @@ rustix = { workspace = true, features = ["thread"] }
 [dev-dependencies]
 # Rotation tests write real files and must not touch the operator's state dir.
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 wiremock = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
 

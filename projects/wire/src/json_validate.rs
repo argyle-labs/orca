@@ -197,7 +197,6 @@ fn single_type_matches(value: &JsonSchemaDoc, t: &str) -> bool {
         "string" => value.is_string(),
         "boolean" => value.is_boolean(),
         "null" => value.is_null(),
-        // JSON has no integer type; accept any number with an integral value.
         "integer" => {
             value.as_i64().is_some()
                 || value.as_u64().is_some()
@@ -281,8 +280,6 @@ mod tests {
 
     #[test]
     fn lenient_on_unknown_extra_fields_by_default() {
-        // No additionalProperties → extra response fields are accepted (real
-        // appliances return undocumented keys).
         let s = json!({ "type": "object", "properties": { "a": { "type": "string" } } });
         assert!(validate(&json!({ "a": "x", "extra": 99 }), &s, &no_defs()).is_ok());
     }
@@ -347,12 +344,10 @@ mod tests {
 
     #[test]
     fn one_of_wants_exactly_one() {
-        let s = json!({ "oneOf": [ { "type": "string" }, { "type": "integer" } ] });
-        assert!(validate(&json!("x"), &s, &no_defs()).is_ok());
-        // A plain integer matches "integer" only.
-        assert!(validate(&json!(3), &s, &no_defs()).is_ok());
-        // Matches neither ⇒ error.
-        assert!(validate(&json!(true), &s, &no_defs()).is_err());
+        let s = json!({ "oneOf": [ { "type": "number" }, { "type": "integer" } ] });
+        assert!(validate(&json!(3.5), &s, &no_defs()).is_ok());
+        assert!(validate(&json!(3), &s, &no_defs()).is_err());
+        assert!(validate(&json!("x"), &s, &no_defs()).is_err());
     }
 
     #[test]
@@ -389,14 +384,11 @@ mod tests {
 
     #[test]
     fn non_object_non_bool_schema_accepts() {
-        // A schema that isn't an object/bool (e.g. a bare string) accepts anything.
         assert!(validate(&json!(1), &json!("weird"), &no_defs()).is_ok());
     }
 
     #[test]
     fn type_keyword_non_string_non_array_accepts_any() {
-        // A malformed `type` (neither string nor array) hits the permissive arm
-        // of type_matches and never rejects.
         let s = json!({ "type": 5 });
         assert!(validate(&json!("anything"), &s, &no_defs()).is_ok());
         assert!(validate(&json!(42), &s, &no_defs()).is_ok());
@@ -404,7 +396,6 @@ mod tests {
 
     #[test]
     fn resolve_ref_by_qualified_tail_segment() {
-        // A fully-qualified pointer resolves by its leaf name against the pool.
         let defs = json!({ "Widget": { "type": "string" } });
         let s = json!({ "$ref": "#/$defs/Widget" });
         assert!(validate(&json!("ok"), &s, &defs).is_ok());

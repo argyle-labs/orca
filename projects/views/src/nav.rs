@@ -1,5 +1,5 @@
 use derive_tool::orca_tool;
-use utils::NoArgs;
+use tool_registry::NoArgs;
 
 use crate::args::NavSearchArgs;
 use crate::build::{target, txt};

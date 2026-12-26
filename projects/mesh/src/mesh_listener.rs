@@ -151,7 +151,7 @@ pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
 
     let client_cert_verifier = Arc::new(HotReloadClientVerifier::new(pki_dir)?);
 
-    let server_config = pki::tls::server_config(pki::tls::TlsVersions::Tls13)?
+    let server_config = tls::server_config(tls::TlsVersions::Tls13)?
         .with_client_cert_verifier(client_cert_verifier)
         .with_cert_resolver(resolver);
 
@@ -329,7 +329,7 @@ impl HotReloadClientVerifier {
         }
         let v = WebPkiClientVerifier::builder_with_provider(
             Arc::new(roots),
-            Arc::new(pki::tls::crypto_provider()),
+            Arc::new(tls::crypto_provider()),
         )
         .allow_unauthenticated()
         .build()
@@ -408,7 +408,7 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
         // returns post-pair, and the actual client-cert / signature checks
         // still flow through `current()` in `verify_client_cert` and
         // `verify_tls1{2,3}_signature`.
-        pki::tls::crypto_provider()
+        tls::crypto_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -446,7 +446,7 @@ mod tests {
     /// completes once the in-flight connection task itself finishes.
     #[tokio::test]
     async fn in_flight_connection_drains_through_tracker() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
 
         let pki = tempfile::tempdir().expect("tempdir");
         let acceptor = build_acceptor(pki.path()).expect("acceptor");
@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn supported_verify_schemes_pre_pair_does_not_panic() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let pki = tempfile::tempdir().expect("tempdir");
         // No mesh CA written → inner verifier is `NoClientAuth`.
         let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
@@ -506,7 +506,7 @@ mod tests {
     }
 
     fn install_provider() {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
     }
 
     #[test]

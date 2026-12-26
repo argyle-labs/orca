@@ -9,17 +9,21 @@ license.workspace = true
 name = "wire"
 path = "src/lib.rs"
 
+[features]
+yaml = ["dep:serde_yaml"]
+framing = ["dep:tokio"]
+
 [dependencies]
 utils = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = { workspace = true }
+serde_yaml = { workspace = true, optional = true }
 schemars = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync"], optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 
 [lints]
 workspace = true

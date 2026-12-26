@@ -66,8 +66,6 @@ pub enum HttpError {
     },
 }
 
-// reqwest's Display/Debug embed the full request URL, query string included;
-// callers put API keys in query params, so the URL is stripped at conversion.
 impl From<reqwest::Error> for HttpError {
     fn from(e: reqwest::Error) -> Self {
         if let Some(pin) = crate::tls_pin::PinMismatch::find(&e).map(ToString::to_string) {
@@ -111,8 +109,6 @@ fn timed_out(connect: bool, after_ms: Option<u64>) -> String {
     )
 }
 
-// reqwest's own Display is a generic "error sending request"; the refused /
-// DNS / TLS detail lives in the source chain, which carries no URL.
 fn cause_chain(e: &reqwest::Error) -> String {
     let mut parts = vec![e.to_string()];
     let mut src = std::error::Error::source(e);
@@ -250,7 +246,7 @@ impl ClientBuilder {
 
     #[must_use]
     pub fn build(self) -> Client {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         Client {
             inner: Arc::new(Inner {
                 config: self.config,
@@ -280,7 +276,7 @@ pub fn shared() -> &'static Client {
 impl Client {
     #[must_use]
     pub fn new() -> Self {
-        pki::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         Self::default()
     }
 
@@ -612,13 +608,9 @@ impl Inner {
     fn build_pool(&self, tls: Tls) -> Built {
         let cfg = &self.config;
         let built = std::panic::catch_unwind(|| {
-            pki::tls::ensure_crypto_provider();
+            tls::ensure_crypto_provider();
             let mut b = reqwest::Client::builder()
-                // Redirects are followed in `RequestBuilder::dispatch`.
                 .redirect(reqwest::redirect::Policy::none())
-                // Idle-pool bounds keep a daemon that fans out to many distinct
-                // hostnames (mesh peers, plugin upstreams) from accumulating
-                // unbounded idle pools.
                 .pool_max_idle_per_host(cfg.pool_max_idle_per_host)
                 .pool_idle_timeout(cfg.pool_idle_timeout)
                 .connect_timeout(cfg.connect_timeout);
@@ -1462,7 +1454,6 @@ mod tests {
         assert!(pending, "first caller is mid-build");
         drop(first);
         gate.send(()).unwrap();
-        // A restarted build then finds the gate closed and runs at once, so `builds == 1` fails fast.
         drop(gate);
         let (a, b) = tokio::join!(client.pool(false, None), client.pool(false, None));
         a.unwrap();
@@ -2120,7 +2111,6 @@ mod tests {
             body: ResponseBody::Text { text: long },
         };
         let s = r.summary();
-        // 256 chars + the ellipsis.
         assert!(s.ends_with('…'));
         assert_eq!(s.chars().count(), 257);
     }
@@ -2475,7 +2465,7 @@ mod pin_tests {
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der().to_vec()),
         );
-        let cfg = pki::tls::server_config(pki::tls::TlsVersions::Tls12And13)?
+        let cfg = tls::server_config(tls::TlsVersions::Tls12And13)?
             .with_no_client_auth()
             .with_single_cert(vec![der], key)?;
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));

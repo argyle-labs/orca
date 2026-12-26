@@ -86,9 +86,6 @@ pub fn is_sni_refusal(err: &str) -> bool {
         || e.contains("unrecognized name")
         || e.contains("unrecognized_name")
         || e.contains("handshake failure");
-    // "not valid for name" is the cert half. Pinned to the name mismatch, not to
-    // certificate errors generally: an UnknownIssuer is a real CA mismatch and
-    // retrying under another name would only hide it.
     let cert_lacks_the_name = e.contains("not valid for name");
     refused_the_name || cert_lacks_the_name
 }
@@ -103,10 +100,8 @@ mod tests {
         assert!(accepts_server_sni("pod.orca.local"));
         assert!(accepts_bootstrap_sni(crate::MESH_BOOTSTRAP_SAN));
         assert!(accepts_bootstrap_sni("pod-bootstrap.orca.local"));
-        // An unrelated name is still refused — accepting both is not accepting any.
         assert!(!accepts_server_sni("example.com"));
         assert!(!accepts_bootstrap_sni("example.com"));
-        // The two surfaces stay distinct; one must never answer the other's name.
         assert!(!accepts_server_sni(crate::MESH_BOOTSTRAP_SAN));
         assert!(!accepts_bootstrap_sni(crate::MESH_SERVER_SAN));
     }
@@ -115,13 +110,11 @@ mod tests {
     fn only_a_name_refusal_earns_a_second_dial() {
         assert!(is_sni_refusal("received fatal alert: AccessDenied"));
         assert!(is_sni_refusal("tlsv1 alert access denied"));
-        // every host upgraded, every server cert still pre-rename.
         assert!(is_sni_refusal(
             "TLS handshake (is the peer's mesh CA the same as ours?): invalid peer \
              certificate: certificate not valid for name \"mesh.orca.local\"; \
              certificate is only valid for DnsName(\"pod.orca.local\")"
         ));
-        // A down host, or a real CA mismatch, must not be dialed twice.
         assert!(!is_sni_refusal(
             "connect 10.0.0.1:12002: Operation timed out"
         ));
@@ -131,9 +124,6 @@ mod tests {
 
     #[test]
     fn certs_carry_the_legacy_names_so_old_peers_can_validate_them() {
-        // Issuance must stay dual-named for as long as the listener answers
-        // both: a cert carrying only the current name would be rejected by the
-        // very peers this module exists to keep reachable.
         assert!(legacy_server_sans().contains(&"pod.orca.local".to_owned()));
         assert!(legacy_bootstrap_sans().contains(&"pod-bootstrap.orca.local".to_owned()));
         assert!(legacy_client_sans("host-a").contains(&"host-a.pod.orca.local".to_owned()));

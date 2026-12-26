@@ -160,6 +160,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "asn1-rs"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8"
+dependencies = [
+ "asn1-rs-derive",
+ "asn1-rs-impl",
+ "displaydoc",
+ "nom",
+ "num-traits",
+ "rusticata-macros",
+ "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
+name = "asn1-rs-derive"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "synstructure",
+]
+
+[[package]]
+name = "asn1-rs-impl"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "assert-json-diff"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -244,6 +283,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
 dependencies = [
  "aws-lc-sys",
+ "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -1175,6 +1215,20 @@ dependencies = [
  "flagset",
  "pem-rfc7468",
  "zeroize",
+]
+
+[[package]]
+name = "der-parser"
+version = "10.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6"
+dependencies = [
+ "asn1-rs",
+ "displaydoc",
+ "nom",
+ "num-bigint",
+ "num-traits",
+ "rusticata-macros",
 ]
 
 [[package]]
@@ -3334,6 +3388,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "minimal-lexical"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
 name = "minisign-verify"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3536,6 +3596,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nom"
+version = "7.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
+dependencies = [
+ "memchr",
+ "minimal-lexical",
+]
+
+[[package]]
 name = "notify"
 version = "8.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3697,6 +3767,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "oid-registry"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
+dependencies = [
+ "asn1-rs",
 ]
 
 [[package]]
@@ -3956,7 +4035,6 @@ dependencies = [
  "include_dir",
  "orca-derive",
  "orca-env",
- "orca-net",
  "orca-scrub",
  "orca-utils",
  "schemars 1.2.1",
@@ -4020,6 +4098,7 @@ dependencies = [
  "orca-pki",
  "orca-plugin-abi",
  "orca-replicate",
+ "orca-tls",
  "orca-utils",
  "reqwest 0.13.5",
  "rusqlite",
@@ -4046,6 +4125,7 @@ dependencies = [
  "orca-derive",
  "orca-macro-runtime",
  "orca-pki",
+ "orca-tls",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4205,6 +4285,7 @@ dependencies = [
  "orca-derive-tool",
  "orca-macro-runtime",
  "orca-utils",
+ "orca-wire",
  "orca-workspace-hack",
  "regex",
  "roxmltree 0.20.0",
@@ -4214,7 +4295,6 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
- "serde_yaml",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4386,7 +4466,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-net",
- "orca-pki",
+ "orca-tls",
  "orca-utils",
  "orca-wire",
  "orca-workspace-hack",
@@ -4440,6 +4520,7 @@ dependencies = [
  "orca-plugin-toolkit",
  "orca-scrub",
  "orca-system",
+ "orca-tls",
  "orca-utils",
  "orca-wire",
  "orca-wol",
@@ -4480,7 +4561,7 @@ dependencies = [
  "orca-files",
  "orca-macro-runtime",
  "orca-net",
- "orca-pki",
+ "orca-tls",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4521,6 +4602,7 @@ dependencies = [
  "futures-util",
  "orca-pki",
  "orca-scrub",
+ "orca-tls",
  "orca-utils",
  "rand 0.10.5",
  "reqwest 0.13.5",
@@ -4545,7 +4627,7 @@ dependencies = [
  "orca-db",
  "orca-derive",
  "orca-macro-runtime",
- "orca-pki",
+ "orca-tls",
  "orca-utils",
  "rusqlite",
  "rustls-platform-verifier",
@@ -4589,6 +4671,7 @@ dependencies = [
  "ed25519-dalek",
  "libc",
  "orca-derive",
+ "orca-tls",
  "orca-utils",
  "pem",
  "rand 0.10.5",
@@ -4636,6 +4719,7 @@ dependencies = [
  "orca-scrub",
  "orca-secrets",
  "orca-spec",
+ "orca-tls",
  "orca-utils",
  "orca-verb-shape",
  "orca-wire",
@@ -4695,13 +4779,13 @@ dependencies = [
  "orca-net",
  "orca-notifications",
  "orca-openapi",
- "orca-pki",
  "orca-plugin-abi",
  "orca-plugin-proto",
  "orca-scrub",
  "orca-secrets",
  "orca-service",
  "orca-storage",
+ "orca-tls",
  "orca-tool-registry",
  "orca-utils",
  "orca-wire",
@@ -4905,6 +4989,7 @@ dependencies = [
  "orca-system-plugins",
  "orca-system-services",
  "orca-system-storage",
+ "orca-tls",
  "orca-utils",
  "orca-views",
  "orca-wire",
@@ -4999,6 +5084,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chrono",
  "clap",
  "croner",
  "if-addrs",
@@ -5232,6 +5318,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-tls"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "rcgen",
+ "rustls",
+]
+
+[[package]]
 name = "orca-tool-registry"
 version = "0.2.1-rc.21"
 dependencies = [
@@ -5258,8 +5353,6 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "chrono",
- "clap",
  "libc",
  "nix",
  "rustix",
@@ -5353,6 +5446,7 @@ name = "orca-workspace-hack"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "base64 0.23.1",
  "bitflags 2.13.2",
  "cc",
  "chrono",
@@ -5369,7 +5463,9 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures-channel",
+ "futures-core",
  "futures-io",
+ "futures-sink",
  "futures-util",
  "getrandom 0.4.4",
  "hashbrown 0.17.2",
@@ -5394,6 +5490,7 @@ dependencies = [
  "phf_shared",
  "proc-macro2",
  "quote",
+ "rcgen",
  "regex-automata",
  "regex-syntax",
  "reqwest 0.13.5",
@@ -6184,9 +6281,11 @@ version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
+ "aws-lc-rs",
  "pem",
  "rustls-pki-types",
  "time",
+ "x509-parser",
  "yasna",
 ]
 
@@ -6424,7 +6523,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -6602,6 +6701,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusticata-macros"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
+dependencies = [
+ "nom",
+]
+
+[[package]]
 name = "rustix"
 version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6694,7 +6802,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -8603,6 +8711,12 @@ checksum = "e9df2af067a7953e9c3831320f35c1cc0600c30d44d9f7a12b01db1cd88d6b47"
 
 [[package]]
 name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
+
+[[package]]
+name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
@@ -9315,6 +9429,24 @@ dependencies = [
  "der",
  "spki",
  "tls_codec",
+]
+
+[[package]]
+name = "x509-parser"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
+dependencies = [
+ "asn1-rs",
+ "aws-lc-rs",
+ "data-encoding",
+ "der-parser",
+ "lazy_static",
+ "nom",
+ "oid-registry",
+ "rusticata-macros",
+ "thiserror 2.0.21",
+ "time",
 ]
 
 [[package]]

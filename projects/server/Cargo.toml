@@ -23,6 +23,7 @@ default = []
 # Off by default; pulls ~10 MB of typst + font crates into the binary.
 pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-assets"]
 [dependencies]
+tls = { workspace = true }
 # Global allocator — jemalloc. Chosen over mimalloc for its decay-based purge:
 # a background thread returns freed pages to the OS, bounding daemon RSS under
 # the bursty JSON/serde churn of periodic drivers (mimalloc held pages far
@@ -30,10 +31,10 @@ pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-assets"]
 tikv-jemallocator = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "jemalloc-stats"] }
 # Workspace crates
-utils = { workspace = true }
+utils = { workspace = true, features = ["rt"] }
 net = { workspace = true }
 pki = { workspace = true }
-wire = { workspace = true }
+wire = { workspace = true, features = ["framing"] }
 dispatch = { workspace = true, default-features = true, features = ["server"] }
 plugin-loader = { workspace = true }
 derive = { workspace = true }
@@ -83,7 +84,7 @@ conversation = { workspace = true }
 clap = { workspace = true, features = ["default"] }
 
 # Async runtime
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true }
 futures-util = { workspace = true }
 

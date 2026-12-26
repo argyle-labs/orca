@@ -66,9 +66,12 @@ mod tests {
     }
 
     fn tls13_server() -> anyhow::Result<(ServerConfig, CertificateDer<'static>)> {
-        let (cert, key) = crate::self_signed_cert(vec![HOST.to_owned()])?;
-        let key =
-            PrivateKeyDer::try_from(key.serialize_der().to_vec()).map_err(anyhow::Error::msg)?;
+        let key = rcgen::KeyPair::generate()?;
+        let cert = rcgen::CertificateParams::new(vec![HOST.to_owned()])?
+            .self_signed(&key)?
+            .der()
+            .clone();
+        let key = PrivateKeyDer::try_from(key.serialize_der()).map_err(anyhow::Error::msg)?;
         let config = server_config(TlsVersions::Tls13)?
             .with_no_client_auth()
             .with_single_cert(vec![cert.clone()], key)?;

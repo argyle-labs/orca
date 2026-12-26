@@ -11,7 +11,7 @@ use rollout::tools::{PlanSummary, ReleaseWatch, RolloutListOutput};
 use serde::Serialize;
 use system_ops::notify_tools::NotificationView;
 use system_plugins::plugin_manager::{PluginListRow, PluginLoadStatus};
-use utils::NoArgs;
+use tool_registry::NoArgs;
 
 use crate::args::PluginNameArgs;
 use crate::build::{

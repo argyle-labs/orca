@@ -10,13 +10,12 @@ name = "utils"
 path = "src/lib.rs"
 
 [features]
-cli = ["dep:clap"]
-test-scope = []
+reactor = ["dep:tokio"]
+rt = ["reactor", "dep:tokio-util"]
+test-scope = ["reactor"]
 
 [dependencies]
 anyhow = { workspace = true }
-clap = { workspace = true, optional = true }
-chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -25,8 +24,8 @@ tracing = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true }
 urlencoding = { workspace = true }
-tokio = { workspace = true }
-tokio-util = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "process", "io-util"], optional = true }
+tokio-util = { workspace = true, features = ["rt"], optional = true }
 time = { workspace = true, features = ["formatting", "parsing", "large-dates"] }
 base64 = { workspace = true }
 schemars = { workspace = true }
@@ -45,7 +44,7 @@ rustix = { workspace = true, features = ["thread", "param", "event"] }
 
 [dev-dependencies]
 static_assertions = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 tempfile = { workspace = true }
 
 [lints]

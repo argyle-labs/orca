@@ -30,7 +30,7 @@ derive-support = { workspace = true }
 environment = { workspace = true }
 serde_json = { workspace = true }
 utils = { workspace = true }
-wire = { workspace = true }
+wire = { workspace = true, features = ["yaml"] }
 openapi = { workspace = true }
 openapiv3 = { workspace = true }
 progenitor = { workspace = true }
