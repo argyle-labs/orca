@@ -54,15 +54,7 @@ impl ApiClientBuilder {
         user: impl AsRef<str>,
         password: &::utils::secret::Secret<String>,
     ) -> Result<Self> {
-        let user = user.as_ref();
-        if user.contains(':') {
-            bail!("basic auth user-id must not contain ':'");
-        }
-        let creds = ::utils::secret::Secret::new(format!("{user}:{}", password.expose_secret()));
-        let value = ::utils::secret::Secret::new(format!(
-            "Basic {}",
-            ::utils::encoding::base64_encode(creds.expose_secret().as_bytes())
-        ));
+        let value = crate::basic_auth::header_value(user.as_ref(), password)?;
         self.header("authorization", value.expose_secret())
     }
 

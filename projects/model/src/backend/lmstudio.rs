@@ -1,13 +1,13 @@
 use super::openai_compat::{
-    ChatChunk, ModelList, OpenAiEndpoint, ToolAccumulator, apply_finish_reason, apply_usage,
-    open_chat_stream, take_sse_payloads,
+    ChatChunk, ModelList, OpenAiEndpoint, ServerEndpoint, ToolAccumulator, apply_finish_reason,
+    apply_usage, open_chat_stream, take_sse_payloads,
 };
 use super::{BoxFuture, ModelBackend, OutputSink, sink_write, sink_writeln};
 use crate::types::BackendResponse;
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use futures_util::StreamExt;
-use net::http::{Client, StreamResponse};
+use net::http::StreamResponse;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -17,24 +17,20 @@ const FIRST_CHUNK_HINT_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub struct LMStudioBackend {
-    client: Client,
-    base_url: String,
-    model: String,
+    endpoint: ServerEndpoint,
 }
 
 impl LMStudioBackend {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
-        crate::ensure_crypto_provider();
         Self {
-            client: net::http::shared().clone(),
-            base_url: base_url.into(),
-            model: model.into(),
+            endpoint: ServerEndpoint::new(base_url, model),
         }
     }
 
     pub async fn list_models(&self) -> Result<Vec<String>> {
-        let url = utils::url::join(&self.base_url, "v1/models");
+        let url = utils::url::join(&self.endpoint.base_url, "v1/models");
         let resp = self
+            .endpoint
             .client
             .get(&url)
             .send()
@@ -51,7 +47,7 @@ impl ModelBackend for LMStudioBackend {
     }
 
     fn model_id(&self) -> &str {
-        &self.model
+        &self.endpoint.model
     }
 
     fn supports_tools(&self) -> bool {
@@ -67,9 +63,9 @@ impl ModelBackend for LMStudioBackend {
         Box::pin(async move {
             let response = open_chat_stream(
                 OpenAiEndpoint {
-                    client: &self.client,
-                    base_url: &self.base_url,
-                    model: &self.model,
+                    client: &self.endpoint.client,
+                    base_url: &self.endpoint.base_url,
+                    model: &self.endpoint.model,
                     label: "LM Studio",
                 },
                 prompt,
@@ -86,13 +82,13 @@ impl ModelBackend for LMStudioBackend {
                     bail!(
                         "model not available: {} — it may require more memory than is currently free. \
                        Try unloading other models first.",
-                        self.model
+                        self.endpoint.model
                     );
                 }
                 bail!("LM Studio error {status}: {text}");
             }
 
-            parse_lmstudio_stream(response, cancel, output, &self.model).await
+            parse_lmstudio_stream(response, cancel, output, &self.endpoint.model).await
         })
     }
 }
@@ -213,15 +209,15 @@ mod tests {
     #[test]
     fn new_stores_base_url_and_model() {
         let b = LMStudioBackend::new("http://localhost:1234", "qwen3-8b");
-        assert_eq!(b.base_url, "http://localhost:1234");
-        assert_eq!(b.model, "qwen3-8b");
+        assert_eq!(b.endpoint.base_url, "http://localhost:1234");
+        assert_eq!(b.endpoint.model, "qwen3-8b");
     }
 
     #[test]
     fn new_accepts_owned_strings() {
         let b = LMStudioBackend::new(String::from("http://host:1/"), String::from("phi"));
-        assert_eq!(b.base_url, "http://host:1/");
-        assert_eq!(b.model, "phi");
+        assert_eq!(b.endpoint.base_url, "http://host:1/");
+        assert_eq!(b.endpoint.model, "phi");
     }
 
     #[test]

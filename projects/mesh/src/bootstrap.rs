@@ -1851,19 +1851,7 @@ mod tests {
             .unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                let conn = db::open_default().unwrap();
-                pdb::upsert_peer(
-                    &conn,
-                    pdb::PeerEndpoint {
-                        peer_id: JOINER_UUID,
-                        hostname: "Joiner",
-                        addr: "192.0.2.87",
-                        port: 12002,
-                    },
-                    Some(&fp),
-                    "",
-                )
-                .unwrap();
+                seed_joiner_peer(&fp);
 
                 let res = handle_refresh_cert_bootstrap(&env, system::host_identity::machine_id())
                     .unwrap();
@@ -1872,6 +1860,22 @@ mod tests {
                 assert!(res.ca.contains("BEGIN CERTIFICATE"));
             }));
         });
+    }
+
+    fn seed_joiner_peer(fp: &str) {
+        let conn = db::open_default().unwrap();
+        pdb::upsert_peer(
+            &conn,
+            pdb::PeerEndpoint {
+                peer_id: JOINER_UUID,
+                hostname: "Joiner",
+                addr: "192.0.2.87",
+                port: 12002,
+            },
+            Some(fp),
+            "",
+        )
+        .unwrap();
     }
 
     fn bound_bootstrap_refresh(
@@ -1910,19 +1914,7 @@ mod tests {
             let envs = env(&key);
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                let conn = db::open_default().unwrap();
-                pdb::upsert_peer(
-                    &conn,
-                    pdb::PeerEndpoint {
-                        peer_id: JOINER_UUID,
-                        hostname: "Joiner",
-                        addr: "192.0.2.87",
-                        port: 12002,
-                    },
-                    Some(&fp),
-                    "",
-                )
-                .unwrap();
+                seed_joiner_peer(&fp);
                 envs.iter()
                     .map(|e| handle_refresh_cert_bootstrap(e, system::host_identity::machine_id()))
                     .collect()

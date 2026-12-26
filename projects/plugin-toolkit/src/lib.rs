@@ -5,6 +5,8 @@ pub mod api;
 pub mod api_client;
 #[cfg(feature = "tools")]
 pub mod authz;
+#[cfg(any(feature = "http", feature = "delegated-http"))]
+mod basic_auth;
 pub mod capsink;
 pub mod client;
 #[cfg(feature = "endpoints")]

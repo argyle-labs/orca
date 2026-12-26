@@ -1,12 +1,12 @@
 use super::openai_compat::{
-    ChatChunk, ModelList, OpenAiEndpoint, ToolAccumulator, apply_finish_reason, apply_usage,
-    drain_sse, open_chat_stream,
+    ChatChunk, ModelList, OpenAiEndpoint, ServerEndpoint, ToolAccumulator, apply_finish_reason,
+    apply_usage, drain_sse, open_chat_stream,
 };
 use super::{BoxFuture, ModelBackend, OutputSink, sink_write, sink_writeln};
 use crate::types::BackendResponse;
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
-use net::http::{Client, StreamResponse};
+use net::http::StreamResponse;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
@@ -24,24 +24,19 @@ struct TagEntry {
 
 #[derive(Debug)]
 pub struct OllamaBackend {
-    client: Client,
-    base_url: String,
-    model: String,
+    endpoint: ServerEndpoint,
 }
 
 impl OllamaBackend {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
-        crate::ensure_crypto_provider();
         Self {
-            client: net::http::shared().clone(),
-            base_url: base_url.into(),
-            model: model.into(),
+            endpoint: ServerEndpoint::new(base_url, model),
         }
     }
 
     pub async fn list_models(&self) -> Result<Vec<String>> {
-        let url = utils::url::join(&self.base_url, "api/tags");
-        let tags_failure = match self.client.get(&url).send().await {
+        let url = utils::url::join(&self.endpoint.base_url, "api/tags");
+        let tags_failure = match self.endpoint.client.get(&url).send().await {
             Ok(resp) => match resp.json::<Tags>() {
                 Ok(Tags {
                     models: Some(models),
@@ -52,10 +47,16 @@ impl OllamaBackend {
             Err(e) => e.to_string(),
         };
 
-        let url = utils::url::join(&self.base_url, "v1/models");
-        let resp = self.client.get(&url).send().await.with_context(|| {
-            format!("Ollama /v1/models unreachable (and /api/tags: {tags_failure})")
-        })?;
+        let url = utils::url::join(&self.endpoint.base_url, "v1/models");
+        let resp = self
+            .endpoint
+            .client
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| {
+                format!("Ollama /v1/models unreachable (and /api/tags: {tags_failure})")
+            })?;
         Ok(resp.json::<ModelList>()?.ids())
     }
 }
@@ -66,7 +67,7 @@ impl ModelBackend for OllamaBackend {
     }
 
     fn model_id(&self) -> &str {
-        &self.model
+        &self.endpoint.model
     }
 
     fn supports_tools(&self) -> bool {
@@ -82,9 +83,9 @@ impl ModelBackend for OllamaBackend {
         Box::pin(async move {
             let response = open_chat_stream(
                 OpenAiEndpoint {
-                    client: &self.client,
-                    base_url: &self.base_url,
-                    model: &self.model,
+                    client: &self.endpoint.client,
+                    base_url: &self.endpoint.base_url,
+                    model: &self.endpoint.model,
                     label: "Ollama",
                 },
                 prompt,
@@ -250,15 +251,15 @@ mod tests {
     #[test]
     fn new_stores_base_url_and_model() {
         let b = OllamaBackend::new("http://localhost:11434", "qwen3:8b");
-        assert_eq!(b.base_url, "http://localhost:11434");
-        assert_eq!(b.model, "qwen3:8b");
+        assert_eq!(b.endpoint.base_url, "http://localhost:11434");
+        assert_eq!(b.endpoint.model, "qwen3:8b");
     }
 
     #[test]
     fn new_accepts_owned_strings() {
         let b = OllamaBackend::new(String::from("http://host:1/"), String::from("llama3"));
-        assert_eq!(b.base_url, "http://host:1/");
-        assert_eq!(b.model, "llama3");
+        assert_eq!(b.endpoint.base_url, "http://host:1/");
+        assert_eq!(b.endpoint.model, "llama3");
     }
 
     #[test]

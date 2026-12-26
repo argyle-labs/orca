@@ -741,27 +741,30 @@ mod tests {
         });
     }
 
+    fn seed_unreachable_peer(fp: &str) {
+        let conn = db::open_default().unwrap();
+        let peer_id = utils::id::new();
+        pdb::upsert_peer(
+            &conn,
+            pdb::PeerEndpoint {
+                peer_id: &peer_id,
+                hostname: "peer-host",
+                addr: "127.0.0.1",
+                port: 1,
+            },
+            Some(fp),
+            "",
+        )
+        .unwrap();
+    }
+
     #[test]
     #[serial_test::serial(env)]
     fn refresh_via_peer_mtls_attempts_dial_then_bails_when_unreachable() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
-            let conn = db::open_default().unwrap();
-            let peer_id = utils::id::new();
-            pdb::upsert_peer(
-                &conn,
-                pdb::PeerEndpoint {
-                    peer_id: &peer_id,
-                    hostname: "peer-host",
-                    addr: "127.0.0.1",
-                    port: 1,
-                },
-                Some("fp-1"),
-                "",
-            )
-            .unwrap();
-            drop(conn);
+            seed_unreachable_peer("fp-1");
             let err = refresh_via_peer_mtls(test_policy()).await.unwrap_err();
             assert!(
                 err.to_string()
@@ -822,21 +825,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
-            let conn = db::open_default().unwrap();
-            let peer_id = utils::id::new();
-            pdb::upsert_peer(
-                &conn,
-                pdb::PeerEndpoint {
-                    peer_id: &peer_id,
-                    hostname: "peer-host",
-                    addr: "127.0.0.1",
-                    port: 1,
-                },
-                Some("boot-fp-1"),
-                "",
-            )
-            .unwrap();
-            drop(conn);
+            seed_unreachable_peer("boot-fp-1");
             let err = refresh_via_peer_bootstrap(test_policy()).await.unwrap_err();
             assert!(
                 err.to_string()

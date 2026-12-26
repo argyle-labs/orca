@@ -867,6 +867,26 @@ mod tests {
         assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"error":"nope"}"#);
     }
 
+    async fn assert_session_issued(resp: Response, username: &str, role: &str) {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let set_cookie = resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        assert!(
+            set_cookie.starts_with(&format!("{SESSION_COOKIE}=")),
+            "cookie missing: {set_cookie}"
+        );
+        let body = body_string(resp).await;
+        assert!(
+            body.contains(&format!(r#""username":"{username}""#)),
+            "body={body}"
+        );
+        assert!(body.contains(&format!(r#""role":"{role}""#)), "body={body}");
+    }
+
     async fn body_string(resp: Response) -> String {
         let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
@@ -1238,20 +1258,7 @@ mod tests {
             .await
         })
         .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        let set_cookie = resp
-            .headers()
-            .get(header::SET_COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        assert!(
-            set_cookie.starts_with(&format!("{SESSION_COOKIE}=")),
-            "cookie missing: {set_cookie}"
-        );
-        let body = body_string(resp).await;
-        assert!(body.contains(r#""username":"alice""#), "body={body}");
-        assert!(body.contains(r#""role":"admin""#), "body={body}");
+        assert_session_issued(resp, "alice", "admin").await;
         std::fs::remove_file(cleanup).ok();
     }
 
@@ -1355,20 +1362,7 @@ mod tests {
             .await
         })
         .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        let set_cookie = resp
-            .headers()
-            .get(header::SET_COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        assert!(
-            set_cookie.starts_with(&format!("{SESSION_COOKIE}=")),
-            "cookie missing: {set_cookie}"
-        );
-        let body = body_string(resp).await;
-        assert!(body.contains(r#""username":"carol""#), "body={body}");
-        assert!(body.contains(r#""role":"member""#), "body={body}");
+        assert_session_issued(resp, "carol", "member").await;
         std::fs::remove_file(cleanup).ok();
     }
 

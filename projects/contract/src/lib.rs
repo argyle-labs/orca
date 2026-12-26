@@ -214,6 +214,8 @@ pub use guest_exec::{ExecOutput, ExecRequest, GuestExec, GuestRef, WriteFileRequ
 
 pub mod health;
 
+#[cfg(feature = "in-process")]
+mod backend_thunk;
 pub mod notification_source;
 
 pub mod permissions;

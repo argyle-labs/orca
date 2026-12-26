@@ -72,6 +72,43 @@ fn deregister_kind(kind: &str) {
     provider::deregister_provider(kind);
 }
 
+fn call_sync<A: Serialize, T: for<'de> Deserialize<'de>>(
+    domain: &str,
+    kind: &str,
+    invoke: &BackendInvoke,
+    op: &str,
+    args: &A,
+) -> Result<T> {
+    let label = domain.replace('_', " ");
+    let args = serde_json::to_value(args).unwrap_or_default();
+    let call = utils::invocation_scope::capture(domain, kind);
+    let out = invoke(op, args, call).map_err(|e| anyhow!("{label} '{kind}' {op} failed: {e}"))?;
+    serde_json::from_value(out)
+        .map_err(|e| anyhow!("{label} '{kind}' {op} returned invalid JSON: {e}"))
+}
+
+fn call_async<A: Serialize, T: for<'de> Deserialize<'de> + Send + 'static>(
+    domain: &'static str,
+    kind: &str,
+    invoke: &BackendInvoke,
+    op: &'static str,
+    args: &A,
+) -> BoxFuture<'static, Result<T>> {
+    let args = serde_json::to_value(args).unwrap_or_default();
+    let invoke = Arc::clone(invoke);
+    let kind = kind.to_owned();
+    Box::pin(async move {
+        let label = domain.replace('_', " ");
+        let call = utils::invocation_scope::capture(domain, &kind);
+        let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
+            .await
+            .map_err(|e| anyhow!("{label} '{kind}' {op} task panicked: {e}"))?
+            .map_err(|e| anyhow!("{label} '{kind}' {op} failed: {e}"))?;
+        serde_json::from_value(out)
+            .map_err(|e| anyhow!("{label} '{kind}' {op} returned invalid JSON: {e}"))
+    })
+}
+
 struct BackupKindProxy {
     kind: String,
     title: String,
@@ -85,16 +122,7 @@ impl BackupKindProxy {
         op: &str,
         args: &A,
     ) -> Result<T> {
-        let args = serde_json::to_value(args).unwrap_or_default();
-        let call = utils::invocation_scope::capture("backup_kind", &self.kind);
-        let out = (self.invoke)(op, args, call)
-            .map_err(|e| anyhow!("backup kind '{}' {op} failed: {e}", self.kind))?;
-        serde_json::from_value(out).map_err(|e| {
-            anyhow!(
-                "backup kind '{}' {op} returned invalid JSON: {e}",
-                self.kind
-            )
-        })
+        call_sync("backup_kind", &self.kind, &self.invoke, op, args)
     }
 
     fn call_async<A: Serialize, T: for<'de> Deserialize<'de> + Send + 'static>(
@@ -102,18 +130,7 @@ impl BackupKindProxy {
         op: &'static str,
         args: &A,
     ) -> BoxFuture<'_, Result<T>> {
-        let args = serde_json::to_value(args).unwrap_or_default();
-        let invoke = Arc::clone(&self.invoke);
-        let kind = self.kind.clone();
-        Box::pin(async move {
-            let call = utils::invocation_scope::capture("backup_kind", &kind);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow!("backup kind '{kind}' {op} task panicked: {e}"))?
-                .map_err(|e| anyhow!("backup kind '{kind}' {op} failed: {e}"))?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow!("backup kind '{kind}' {op} returned invalid JSON: {e}"))
-        })
+        call_async("backup_kind", &self.kind, &self.invoke, op, args)
     }
 
     fn call_async_unit<A: Serialize>(
@@ -121,17 +138,14 @@ impl BackupKindProxy {
         op: &'static str,
         args: &A,
     ) -> BoxFuture<'_, Result<()>> {
-        let args = serde_json::to_value(args).unwrap_or_default();
-        let invoke = Arc::clone(&self.invoke);
-        let kind = self.kind.clone();
-        Box::pin(async move {
-            let call = utils::invocation_scope::capture("backup_kind", &kind);
-            tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow!("backup kind '{kind}' {op} task panicked: {e}"))?
-                .map_err(|e| anyhow!("backup kind '{kind}' {op} failed: {e}"))?;
-            Ok(())
-        })
+        let pending = call_async::<_, serde::de::IgnoredAny>(
+            "backup_kind",
+            &self.kind,
+            &self.invoke,
+            op,
+            args,
+        );
+        Box::pin(async move { pending.await.map(drop) })
     }
 }
 
@@ -232,16 +246,7 @@ impl BackupTargetProxy {
         op: &str,
         args: &A,
     ) -> Result<T> {
-        let args = serde_json::to_value(args).unwrap_or_default();
-        let call = utils::invocation_scope::capture("backup_target", &self.kind);
-        let out = (self.invoke)(op, args, call)
-            .map_err(|e| anyhow!("backup target '{}' {op} failed: {e}", self.kind))?;
-        serde_json::from_value(out).map_err(|e| {
-            anyhow!(
-                "backup target '{}' {op} returned invalid JSON: {e}",
-                self.kind
-            )
-        })
+        call_sync("backup_target", &self.kind, &self.invoke, op, args)
     }
 
     fn call_async<A: Serialize, T: for<'de> Deserialize<'de> + Send + 'static>(
@@ -249,18 +254,7 @@ impl BackupTargetProxy {
         op: &'static str,
         args: &A,
     ) -> BoxFuture<'_, Result<T>> {
-        let args = serde_json::to_value(args).unwrap_or_default();
-        let invoke = Arc::clone(&self.invoke);
-        let kind = self.kind.clone();
-        Box::pin(async move {
-            let call = utils::invocation_scope::capture("backup_target", &kind);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow!("backup target '{kind}' {op} task panicked: {e}"))?
-                .map_err(|e| anyhow!("backup target '{kind}' {op} failed: {e}"))?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow!("backup target '{kind}' {op} returned invalid JSON: {e}"))
-        })
+        call_async("backup_target", &self.kind, &self.invoke, op, args)
     }
 
     fn call_async_unit<A: Serialize>(
@@ -268,17 +262,14 @@ impl BackupTargetProxy {
         op: &'static str,
         args: &A,
     ) -> BoxFuture<'_, Result<()>> {
-        let args = serde_json::to_value(args).unwrap_or_default();
-        let invoke = Arc::clone(&self.invoke);
-        let kind = self.kind.clone();
-        Box::pin(async move {
-            let call = utils::invocation_scope::capture("backup_target", &kind);
-            tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow!("backup target '{kind}' {op} task panicked: {e}"))?
-                .map_err(|e| anyhow!("backup target '{kind}' {op} failed: {e}"))?;
-            Ok(())
-        })
+        let pending = call_async::<_, serde::de::IgnoredAny>(
+            "backup_target",
+            &self.kind,
+            &self.invoke,
+            op,
+            args,
+        );
+        Box::pin(async move { pending.await.map(drop) })
     }
 }
 

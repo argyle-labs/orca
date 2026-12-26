@@ -12,6 +12,24 @@ pub(super) struct OpenAiEndpoint<'a> {
     pub label: &'a str,
 }
 
+#[derive(Debug)]
+pub(super) struct ServerEndpoint {
+    pub client: net::http::Client,
+    pub base_url: String,
+    pub model: String,
+}
+
+impl ServerEndpoint {
+    pub(super) fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
+        crate::ensure_crypto_provider();
+        Self {
+            client: net::http::shared().clone(),
+            base_url: base_url.into(),
+            model: model.into(),
+        }
+    }
+}
+
 pub(super) async fn open_chat_stream(
     endpoint: OpenAiEndpoint<'_>,
     prompt: super::Prompt<'_>,

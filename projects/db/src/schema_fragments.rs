@@ -361,8 +361,7 @@ mod tests {
         migrate_mounts_to_id_pk(&conn, new_sql).unwrap();
     }
 
-    #[test]
-    fn apply_fragments_reconciles_mounts_columns_even_when_fragment_not_iterated() {
+    fn legacy_mounts_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         crate::register_sql_functions(&conn).unwrap();
         conn.execute_batch(
@@ -374,6 +373,12 @@ mod tests {
                 updated_at INTEGER NOT NULL DEFAULT 0, UNIQUE(host, name));",
         )
         .unwrap();
+        conn
+    }
+
+    #[test]
+    fn apply_fragments_reconciles_mounts_columns_even_when_fragment_not_iterated() {
+        let conn = legacy_mounts_db();
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
              VALUES ('id-existing','data','s1','node-11','/mnt/data','[]',1,100)",
@@ -400,17 +405,7 @@ mod tests {
 
     #[test]
     fn apply_fragments_retires_dead_mounts_routes_and_adds_multi_mounted() {
-        let conn = Connection::open_in_memory().unwrap();
-        crate::register_sql_functions(&conn).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE mounts (\
-                id TEXT PRIMARY KEY, name TEXT NOT NULL, share_id TEXT NOT NULL, host TEXT NOT NULL, \
-                target TEXT NOT NULL, remount_policy TEXT, routes TEXT NOT NULL DEFAULT '[]', \
-                enabled INTEGER NOT NULL DEFAULT 1, \
-                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')), \
-                updated_at INTEGER NOT NULL DEFAULT 0, UNIQUE(host, name));",
-        )
-        .unwrap();
+        let conn = legacy_mounts_db();
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
              VALUES ('id-1','data','s1','node-11','/mnt/data','[{\"kind\":\"lan_v4\",\"value\":\"10.0.0.1\"}]',1,100)",

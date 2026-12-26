@@ -1,10 +1,7 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
-#[cfg(feature = "in-process")]
-use utils::json::JsonRpcValue;
-
 use anyhow::Result;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use crate::BoxFuture;
 
@@ -115,16 +112,7 @@ pub fn deregister_source(name: &str) -> bool {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const POLL_OP: &str = "poll";
 pub const DISMISS_OP: &str = "dismiss_at_source";
