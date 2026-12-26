@@ -5,15 +5,17 @@ use utils::json::JsonRpcValue;
 use anyhow::{Result, anyhow};
 use plugin_toolkit::abi::{
     AgentRegistration, DbOp, HttpRequest, HttpResponse, HttpStreamChunk, HttpStreamRequest,
-    SecretOp, WsClose, WsOpen, WsRecv, WsSend,
+    SecretOp, SecretReply, WsClose, WsOpen, WsRecv, WsSend,
 };
 use plugin_toolkit::serde_json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::Instrument;
 
+pub const SECRET_OP: &str = "secret.op";
+
 pub const CAPABILITIES: &[&str] = &[
     "db.op",
-    "secret.op",
+    SECRET_OP,
     "http.request",
     "http.stream",
     "ws.open",
@@ -218,7 +220,6 @@ async fn reserve_plugin_body_budget(
 pub fn handle_cap(cap: &str, args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
     match cap {
         "db.op" => cap_db_op(args, principal),
-        "secret.op" => cap_secret_op(args, principal),
         "http.request" => cap_http_request(args, principal),
         "ws.open" => {
             let req: WsOpen = serde_json::from_value(args)
@@ -256,12 +257,10 @@ fn cap_db_op(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
     Ok(serde_json::to_value(reply)?)
 }
 
-fn cap_secret_op(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
+pub fn secret_op_reply(args: JsonRpcValue, principal: &str) -> Result<SecretReply> {
     let op: SecretOp =
         serde_json::from_value(args).map_err(|e| anyhow!("secret.op: bad op payload: {e}"))?;
-    let reply =
-        secrets::exec_secret_op_pooled(&secrets::Principal::Plugin(principal.to_owned()), &op)?;
-    Ok(serde_json::to_value(reply)?)
+    secrets::exec_secret_op_pooled(&secrets::Principal::Plugin(principal.to_owned()), &op)
 }
 
 fn request_pin(req: &HttpRequest) -> Result<Option<net::tls_pin::Fingerprint>> {
@@ -707,8 +706,7 @@ mod tests {
     fn secret_op_refuses_foreign_name() {
         let dir = tempfile::tempdir().unwrap();
         let err = db::with_thread_db_path(&dir.path().join("secret-op.db"), || {
-            handle_cap_full(
-                "secret.op",
+            secret_op_reply(
                 serde_json::to_value(SecretOp::Get {
                     name: "jellyfin.api_key".into(),
                 })
@@ -746,7 +744,7 @@ mod tests {
 
     #[test]
     fn secret_op_rejects_malformed_payload() {
-        let err = handle_cap_full("secret.op", json!({"not": "a valid op"}), "p")
+        let err = secret_op_reply(json!({"not": "a valid op"}), "p")
             .unwrap_err()
             .to_string();
         assert!(err.contains("secret.op: bad op payload"), "got: {err}");

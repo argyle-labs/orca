@@ -255,9 +255,7 @@ pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Se
         _ if db::pool::Db::process().read(|c| secrets::resolves_via_mesh(c, &row))? => {
             contract::secrets_backend::resolve_via_mesh(&row.name).await?
         }
-        _ => utils::secret::Secret::new(
-            contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
-        ),
+        _ => contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
     };
     Ok((row.backend, value))
 }
@@ -1129,7 +1127,10 @@ mod tests {
             fn name(&self) -> &'static str {
                 "upsert-test-backend"
             }
-            async fn resolve(&self, _ref_path: &str) -> anyhow::Result<String> {
+            async fn resolve(
+                &self,
+                _ref_path: &str,
+            ) -> anyhow::Result<utils::secret::Secret<String>> {
                 anyhow::bail!("unused")
             }
         }
@@ -1178,8 +1179,8 @@ mod tests {
                 "auth-test-readonly"
             }
         }
-        async fn resolve(&self, _ref_path: &str) -> anyhow::Result<String> {
-            Ok(String::new())
+        async fn resolve(&self, _ref_path: &str) -> anyhow::Result<utils::secret::Secret<String>> {
+            Ok(utils::secret::Secret::new(String::new()))
         }
         async fn capabilities(&self) -> contract::secrets_backend::BackendCapabilities {
             self.caps.clone()

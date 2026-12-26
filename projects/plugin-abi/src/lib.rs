@@ -1,5 +1,7 @@
 use schemars::{JsonSchema, Schema};
 
+pub mod secret;
+
 fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -307,8 +309,11 @@ impl SecretOp {
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct SecretReply {
-    #[serde(deserialize_with = "present")]
-    pub value: Option<String>,
+    #[serde(
+        deserialize_with = "present",
+        serialize_with = "secret::serialize_exposed"
+    )]
+    pub value: Option<secret::Secret<String>>,
     pub found: bool,
 }
 

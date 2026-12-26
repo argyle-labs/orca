@@ -4618,6 +4618,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -5284,6 +5285,7 @@ dependencies = [
  "base64 0.23.1",
  "libc",
  "nix",
+ "orca-plugin-abi",
  "rustix",
  "schemars 1.2.1",
  "serde",

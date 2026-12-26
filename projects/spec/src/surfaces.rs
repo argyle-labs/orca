@@ -645,7 +645,7 @@ impl ResolvedCall<'_> {
             &base,
             &self.args,
             openapi::surface::RequestCredentials {
-                secret: secret.as_deref(),
+                secret: secret.as_ref().map(|s| s.expose_secret().as_str()),
                 columns: &target.columns,
             },
         )?;
@@ -667,7 +667,10 @@ impl ResolvedCall<'_> {
             return Err(UpstreamError {
                 tool: self.op.tool.clone(),
                 status: resp.status,
-                body: scrub_body(&resp.body, secret.as_deref()),
+                body: scrub_body(
+                    &resp.body,
+                    secret.as_ref().map(|s| s.expose_secret().as_str()),
+                ),
             }
             .into());
         }

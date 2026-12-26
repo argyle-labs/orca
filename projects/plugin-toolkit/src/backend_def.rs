@@ -796,9 +796,11 @@ mod tests {
         let proxy = lookup_target(&id).expect("registered target is retrievable");
         assert!(proxy.supports(DeployCapability::Launch));
 
-        let spec = WorkloadSpec::new("web");
-        let launched =
-            crate::reactor::block_on(async { proxy.launch(&spec).await }).expect("launch");
+        let launched = crate::reactor::block_on(async {
+            let sealed = WorkloadSpec::new("web").seal_secret_files("p").await?;
+            proxy.launch_sealed(&sealed).await
+        })
+        .expect("launch");
         assert_eq!(launched.workload, "web");
         assert_eq!(launched.id.as_deref(), Some("42"));
         assert_eq!(launched.state.as_deref(), Some("running"));
@@ -910,9 +912,11 @@ mod tests {
         assert_eq!(p.cores, 4);
         assert_eq!(p.memory_mb, 8192);
 
-        let spec = WorkloadSpec::new("ct");
-        let launched =
-            crate::reactor::block_on(async { proxy.launch(&spec).await }).expect("launch");
+        let launched = crate::reactor::block_on(async {
+            let sealed = WorkloadSpec::new("ct").seal_secret_files("p").await?;
+            proxy.launch_sealed(&sealed).await
+        })
+        .expect("launch");
         assert_eq!(launched.detail.as_deref(), Some("node=pve cores=4"));
 
         assert!(deploy_target::deregister_target(&id));

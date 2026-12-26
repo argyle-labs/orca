@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -38,36 +38,61 @@ pub(crate) struct SecretResolveReply<'a> {
     pub(crate) result: SecretResolveResult,
 }
 
-const RESOLVES_PER_WINDOW: u32 = 30;
+const RESOLVES_PER_MEMBER: usize = 30;
+const RESOLVES_PER_HOST: usize = 120;
 const RESOLVE_WINDOW: Duration = Duration::from_mins(1);
 
 struct ResolveBudget {
-    per_window: u32,
+    per_member: usize,
+    per_host: usize,
     window: Duration,
-    seen: HashMap<String, (Instant, u32)>,
+    host: VecDeque<Instant>,
+    members: HashMap<String, VecDeque<Instant>>,
 }
 
 impl ResolveBudget {
-    fn new(per_window: u32, window: Duration) -> Self {
+    fn new(per_member: usize, per_host: usize, window: Duration) -> Self {
         Self {
-            per_window,
+            per_member,
+            per_host,
             window,
-            seen: HashMap::new(),
+            host: VecDeque::new(),
+            members: HashMap::new(),
         }
     }
 
     fn admit(&mut self, member: &str, now: Instant) -> bool {
         let window = self.window;
-        self.seen
-            .retain(|_, (start, _)| now.saturating_duration_since(*start) < window);
-        let (_, count) = self.seen.entry(member.to_owned()).or_insert((now, 0));
-        *count += 1;
-        *count <= self.per_window
+        let expired = |at: &Instant| now.saturating_duration_since(*at) >= window;
+        while self.host.front().is_some_and(expired) {
+            self.host.pop_front();
+        }
+        self.members.retain(|_, seen| {
+            while seen.front().is_some_and(expired) {
+                seen.pop_front();
+            }
+            !seen.is_empty()
+        });
+        let seen = self.members.get(member).map_or(0, VecDeque::len);
+        if seen >= self.per_member || self.host.len() >= self.per_host {
+            return false;
+        }
+        self.host.push_back(now);
+        self.members
+            .entry(member.to_owned())
+            .or_default()
+            .push_back(now);
+        true
     }
 }
 
-static RESOLVE_BUDGET: LazyLock<Mutex<ResolveBudget>> =
-    LazyLock::new(|| Mutex::new(ResolveBudget::new(RESOLVES_PER_WINDOW, RESOLVE_WINDOW)));
+static RESOLVE_BUDGET: LazyLock<Mutex<ResolveBudget>> = LazyLock::new(|| {
+    Mutex::new(ResolveBudget::new(
+        RESOLVES_PER_MEMBER,
+        RESOLVES_PER_HOST,
+        RESOLVE_WINDOW,
+    ))
+});
 
 struct MeshSecrets;
 
@@ -137,38 +162,46 @@ pub(crate) async fn handle_secret_resolve(
         None => refuse!("mesh/secret-resolve requires params"),
     };
     let name = params.name;
-    let admitted = RESOLVE_BUDGET
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .admit(peer_cn, Instant::now());
-    if !admitted {
-        tracing::warn!(target: "audit", member = %peer_cn, secret = %name, "mesh secret resolve rate-limited");
-        refuse!("mesh/secret-resolve refused: too many requests");
-    }
     let served = async {
-        db::pool::with_pooled_or_open(|conn| admit_secret_resolve(conn, peer_cn, &name))?;
+        db::pool::with_pooled_or_open(|conn| {
+            admit_secret_resolve(conn, &RESOLVE_BUDGET, peer_cn, &name, Instant::now())
+        })?;
         auth::secrets::get_secret(&name).await
     }
     .await;
     match served {
         Ok((_, value)) => {
-            tracing::info!(target: "audit", member = %peer_cn, secret = %name, "mesh secret resolve served");
+            tracing::info!(target: "audit", member = %peer_cn, secret = ?name, "mesh secret resolve served");
             Ok(SecretResolveResult {
                 value: Zeroizing::new(value.into_exposed()),
             })
         }
         Err(e) => {
-            tracing::warn!(target: "audit", member = %peer_cn, secret = %name, error = %format!("{e:#}"), "mesh secret resolve refused");
+            tracing::warn!(target: "audit", member = %peer_cn, secret = ?name, error = %format!("{e:#}"), "mesh secret resolve refused");
             refuse!("mesh/secret-resolve refused")
         }
     }
 }
 
-fn admit_secret_resolve(conn: &rusqlite::Connection, peer_cn: &str, name: &str) -> Result<()> {
+fn admit_secret_resolve(
+    conn: &rusqlite::Connection,
+    budget: &Mutex<ResolveBudget>,
+    peer_cn: &str,
+    name: &str,
+    now: Instant,
+) -> Result<()> {
     refuse_unless!(
         pdb::is_active_member(conn, peer_cn)?,
         "mesh/secret-resolve refused: peer {peer_cn} is not a verified member of this mesh"
     );
+    let admitted = budget
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .admit(peer_cn, now);
+    if !admitted {
+        tracing::warn!(target: "audit", member = %peer_cn, secret = ?name, "mesh secret resolve rate-limited");
+        refuse!("mesh/secret-resolve refused: too many requests");
+    }
     refuse_unless!(
         db::mesh::get_secure(conn)?,
         "mesh/secret-resolve refused: an insecure member never serves secret values"
@@ -202,28 +235,70 @@ mod tests {
         secrets::upsert(conn, "app.token", "inline", "", None).unwrap();
     }
 
-    #[test]
-    fn a_member_needs_a_grant_and_a_secure_responder() {
-        let conn = test_conn().unwrap();
-        let peer = utils::id::new();
-        seed(&conn, &peer, true);
-        assert!(admit_secret_resolve(&conn, &peer, "app.token").is_err());
-        secrets::grant(&conn, &secrets::member_holder(&peer), "app.token", "t").unwrap();
-        admit_secret_resolve(&conn, &peer, "app.token").unwrap();
-        assert!(admit_secret_resolve(&conn, &utils::id::new(), "app.token").is_err());
-        pdb::set_secure(&conn, false).unwrap();
-        assert!(admit_secret_resolve(&conn, &peer, "app.token").is_err());
+    fn roomy() -> Mutex<ResolveBudget> {
+        Mutex::new(ResolveBudget::new(100, 100, Duration::from_mins(1)))
     }
 
     #[test]
-    fn a_member_over_its_resolve_budget_is_refused_until_the_window_passes() {
-        let mut budget = ResolveBudget::new(2, Duration::from_mins(1));
+    fn a_member_needs_a_grant_and_a_secure_responder() {
+        let conn = test_conn().unwrap();
+        let budget = roomy();
+        let now = Instant::now();
+        let peer = utils::id::new();
+        seed(&conn, &peer, true);
+        assert!(admit_secret_resolve(&conn, &budget, &peer, "app.token", now).is_err());
+        secrets::grant(&conn, &secrets::member_holder(&peer), "app.token", "t").unwrap();
+        admit_secret_resolve(&conn, &budget, &peer, "app.token", now).unwrap();
+        assert!(admit_secret_resolve(&conn, &budget, &utils::id::new(), "app.token", now).is_err());
+        pdb::set_secure(&conn, false).unwrap();
+        assert!(admit_secret_resolve(&conn, &budget, &peer, "app.token", now).is_err());
+    }
+
+    #[test]
+    fn a_non_member_never_spends_the_resolve_budget() {
+        let conn = test_conn().unwrap();
+        let budget = Mutex::new(ResolveBudget::new(1, 1, Duration::from_mins(1)));
+        let now = Instant::now();
+        let peer = utils::id::new();
+        seed(&conn, &peer, true);
+        secrets::grant(&conn, &secrets::member_holder(&peer), "app.token", "t").unwrap();
+        for _ in 0..5 {
+            assert!(
+                admit_secret_resolve(&conn, &budget, &utils::id::new(), "app.token", now).is_err()
+            );
+        }
+        admit_secret_resolve(&conn, &budget, &peer, "app.token", now)
+            .expect("the member's budget is untouched");
+    }
+
+    #[test]
+    fn the_resolve_window_slides_so_a_boundary_burst_is_refused() {
+        let mut budget = ResolveBudget::new(2, 100, Duration::from_mins(1));
         let start = Instant::now();
         assert!(budget.admit("a", start));
-        assert!(budget.admit("a", start));
-        assert!(!budget.admit("a", start), "third in the window refused");
+        assert!(budget.admit("a", start + Duration::from_secs(50)));
+        assert!(!budget.admit("a", start + Duration::from_secs(55)));
         assert!(budget.admit("b", start), "budgets are per member");
-        assert!(budget.admit("a", start + Duration::from_secs(61)));
+        let after_first = start + Duration::from_secs(61);
+        assert!(budget.admit("a", after_first), "the first request aged out");
+        assert!(
+            !budget.admit("a", after_first),
+            "the request at 50s is still inside the window"
+        );
+    }
+
+    #[test]
+    fn many_members_together_hit_the_host_ceiling() {
+        let mut budget = ResolveBudget::new(5, 3, Duration::from_mins(1));
+        let now = Instant::now();
+        assert!(budget.admit("a", now));
+        assert!(budget.admit("b", now));
+        assert!(budget.admit("c", now));
+        assert!(
+            !budget.admit("d", now),
+            "a fresh member is still over the host ceiling"
+        );
+        assert!(budget.admit("d", now + Duration::from_mins(1)));
     }
 
     #[test]

@@ -296,7 +296,7 @@ impl Renderer {
                 let backend = contract::secrets_backend::find_by_scheme(scheme).await?;
                 let name = backend.name().to_owned();
                 self.authorize(&name, path).await?;
-                Ok(Secret::new(backend.resolve(path).await?))
+                backend.resolve(path).await
             }
         }
     }
@@ -1079,9 +1079,9 @@ mod tests {
         fn name(&self) -> &str {
             BACKEND
         }
-        async fn resolve(&self, ref_path: &str) -> anyhow::Result<String> {
+        async fn resolve(&self, ref_path: &str) -> anyhow::Result<Secret<String>> {
             self.calls.lock().unwrap().push(ref_path.to_owned());
-            Ok(format!("{VALUE_B}:{ref_path}"))
+            Ok(Secret::new(format!("{VALUE_B}:{ref_path}")))
         }
         async fn item(&self, ref_path: &str) -> anyhow::Result<BTreeMap<String, String>> {
             Ok(BTreeMap::from([

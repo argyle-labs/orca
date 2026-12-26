@@ -503,9 +503,17 @@ fn exec_secret_op_via(
     op: &plugin_abi::SecretOp,
     with_conn: impl FnOnce(&dyn Fn(&Connection) -> Result<Prepared>) -> Result<Prepared>,
 ) -> Result<plugin_abi::SecretReply> {
+    let schemes = match op {
+        plugin_abi::SecretOp::Set { .. } => utils::reactor::off_async_worker(|| {
+            utils::reactor::block_on(contract::secrets_backend::reference_schemes())
+        }),
+        plugin_abi::SecretOp::Get { .. }
+        | plugin_abi::SecretOp::Exists { .. }
+        | plugin_abi::SecretOp::Delete { .. } => Vec::new(),
+    };
     let prepared = with_conn(&|conn| {
         authorize(conn, principal, op)?;
-        prepare_secret_op(conn, op)
+        prepare_secret_op(conn, op, &schemes)
     })?;
     match prepared {
         Prepared::Reply(reply) => Ok(reply),
@@ -513,9 +521,7 @@ fn exec_secret_op_via(
             let value = utils::reactor::off_async_worker(|| {
                 utils::reactor::block_on(async {
                     if via_mesh {
-                        contract::secrets_backend::resolve_via_mesh(&row.name)
-                            .await
-                            .map(utils::secret::Secret::into_exposed)
+                        contract::secrets_backend::resolve_via_mesh(&row.name).await
                     } else {
                         contract::secrets_backend::resolve(&row.backend, &row.ref_path).await
                     }
@@ -532,7 +538,11 @@ fn exec_secret_op_via(
     }
 }
 
-fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Prepared> {
+fn prepare_secret_op(
+    conn: &Connection,
+    op: &plugin_abi::SecretOp,
+    schemes: &[String],
+) -> Result<Prepared> {
     use plugin_abi::{SecretOp, SecretReply};
     let reply = match op {
         SecretOp::Get { name } => {
@@ -547,7 +557,7 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
                 anyhow::anyhow!("inline secret '{}' has no stored value", row.name)
             })?;
             SecretReply {
-                value: Some(value),
+                value: Some(utils::secret::Secret::new(value)),
                 found: true,
             }
         }
@@ -556,7 +566,7 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             value,
             description,
         } => {
-            if value.trim_start().starts_with("op://") {
+            if utils::secret::carries_secret_reference(value, schemes) {
                 anyhow::bail!("secret '{name}': a plugin stores values, not secret references");
             }
             upsert(conn, name, BACKEND_INLINE, "", description.as_deref())?;
@@ -640,6 +650,44 @@ mod tests {
         assert!(get(&conn, "app.token").unwrap().is_none());
     }
 
+    struct SchemedBackend;
+
+    #[async_trait::async_trait]
+    impl contract::secrets_backend::SecretsBackend for SchemedBackend {
+        fn name(&self) -> &'static str {
+            "schemed-set"
+        }
+
+        async fn resolve(&self, _ref_path: &str) -> Result<utils::secret::Secret<String>> {
+            Err(anyhow::anyhow!("unused"))
+        }
+
+        async fn schemes(&self) -> Vec<String> {
+            vec!["vaultset".into()]
+        }
+    }
+
+    #[test]
+    fn a_plugin_cannot_store_a_reference_under_any_registered_scheme() {
+        contract::secrets_backend::register_provider(std::sync::Arc::new(SchemedBackend)).ok();
+        let conn = test_conn().unwrap();
+        install_plugin(&conn, "app");
+        for value in ["vaultset://kv/victim", "op://orca/victim/token"] {
+            let err = exec_secret_op(
+                &conn,
+                &Principal::Plugin("app".into()),
+                &plugin_abi::SecretOp::Set {
+                    name: "app.token".into(),
+                    value: value.into(),
+                    description: None,
+                },
+            )
+            .expect_err("reference values are refused");
+            assert!(err.to_string().contains("not secret references"), "{err}");
+        }
+        assert!(get(&conn, "app.token").unwrap().is_none());
+    }
+
     #[test]
     fn insecure_member_holds_and_resolves_its_own_plugins_secrets() {
         let conn = test_conn().unwrap();
@@ -655,7 +703,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(reply.value.as_deref(), Some("k"));
+        assert_eq!(
+            reply.value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("k")
+        );
     }
 
     #[test]
@@ -868,7 +919,10 @@ mod tests {
         assert!(exec_secret_op(&conn, &holder, &op).is_err());
         assert!(grant_checked(&conn, "mylar", "gitea.api.token", "alice").unwrap());
         let reply = exec_secret_op(&conn, &holder, &op).unwrap();
-        assert_eq!(reply.value.as_deref(), Some("tok"));
+        assert_eq!(
+            reply.value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("tok")
+        );
         assert_eq!(list_grants(&conn).unwrap()[0].granted_by, "alice");
         assert!(revoke(&conn, "mylar", "gitea.api.token").unwrap());
         assert!(exec_secret_op(&conn, &holder, &op).is_err());
@@ -882,9 +936,9 @@ mod tests {
             "fake-959"
         }
 
-        async fn resolve(&self, ref_path: &str) -> Result<String> {
+        async fn resolve(&self, ref_path: &str) -> Result<utils::secret::Secret<String>> {
             match ref_path {
-                "fake://vault/item/credential" => Ok("resolved".into()),
+                "fake://vault/item/credential" => Ok(utils::secret::Secret::new("resolved".into())),
                 _ => Err(anyhow::anyhow!("unknown ref")),
             }
         }
@@ -909,7 +963,10 @@ mod tests {
         assert!(exec_secret_op(&conn, &holder, &op).is_err());
         assert!(grant_checked(&conn, "proxmox", "pve.token", "a").unwrap());
         let reply = exec_secret_op(&conn, &holder, &op).unwrap();
-        assert_eq!(reply.value.as_deref(), Some("resolved"));
+        assert_eq!(
+            reply.value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("resolved")
+        );
         assert!(reply.found);
         assert_eq!(read_inline_value(&conn, "pve.token").unwrap(), None);
     }
@@ -953,7 +1010,10 @@ mod tests {
             name: "c.tok".into(),
         };
         let reply = exec_secret_op(&conn, &Principal::Core, &op).unwrap();
-        assert_eq!(reply.value.as_deref(), Some("resolved"));
+        assert_eq!(
+            reply.value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("resolved")
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -972,7 +1032,10 @@ mod tests {
             name: "d.tok".into(),
         };
         let reply = exec_secret_op(&conn, &Principal::Core, &op).unwrap();
-        assert_eq!(reply.value.as_deref(), Some("resolved"));
+        assert_eq!(
+            reply.value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("resolved")
+        );
     }
 
     static ONE_CONN: std::sync::LazyLock<std::sync::Mutex<Connection>> =
@@ -986,9 +1049,9 @@ mod tests {
             "callback-db"
         }
 
-        async fn resolve(&self, _ref_path: &str) -> Result<String> {
+        async fn resolve(&self, _ref_path: &str) -> Result<utils::secret::Secret<String>> {
             let conn = ONE_CONN.lock().unwrap();
-            Ok(list(&conn)?.len().to_string())
+            Ok(utils::secret::Secret::new(list(&conn)?.len().to_string()))
         }
     }
 
@@ -1015,7 +1078,10 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("resolve deadlocked holding the connection")
             .unwrap();
-        assert_eq!(value.as_deref(), Some("1"));
+        assert_eq!(
+            value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("1")
+        );
     }
 
     #[test]
@@ -1166,7 +1232,10 @@ mod tests {
         let conn = test_conn().unwrap();
         seed(&conn, "s3.main.key", "v");
         let r = exec_secret_op(&conn, &plugin("s3"), &get_op("s3.main.key")).unwrap();
-        assert_eq!(r.value.as_deref(), Some("v"));
+        assert_eq!(
+            r.value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("v")
+        );
     }
 
     #[test]
@@ -1175,7 +1244,10 @@ mod tests {
         seed(&conn, "gitea.token", "t");
         assert!(grant(&conn, "zot", "gitea.token", "operator").unwrap());
         let r = exec_secret_op(&conn, &plugin("zot"), &get_op("gitea.token")).unwrap();
-        assert_eq!(r.value.as_deref(), Some("t"));
+        assert_eq!(
+            r.value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("t")
+        );
         let del = plugin_abi::SecretOp::Delete {
             name: "gitea.token".to_owned(),
         };
@@ -1223,7 +1295,10 @@ mod tests {
         let conn = test_conn().unwrap();
         seed(&conn, "gitea.token", "t");
         let r = exec_secret_op(&conn, &Principal::Core, &get_op("gitea.token")).unwrap();
-        assert_eq!(r.value.as_deref(), Some("t"));
+        assert_eq!(
+            r.value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("t")
+        );
     }
 
     #[test]

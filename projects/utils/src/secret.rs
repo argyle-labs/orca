@@ -1,8 +1,9 @@
 use std::fmt;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize, Serializer};
-use zeroize::Zeroize;
+use serde::{Deserialize, Serialize};
+
+pub use plugin_abi::secret::{Exposable, Secret, serialize_exposed};
 
 #[derive(Serialize, JsonSchema, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(transparent)]
@@ -74,89 +75,17 @@ fn is_canonical(s: &str) -> bool {
     scheme_ref || (s.split('.').count() >= 2 && s.split('.').all(is_name_segment))
 }
 
+#[must_use]
+pub fn carries_secret_reference(text: &str, schemes: &[String]) -> bool {
+    schemes
+        .iter()
+        .any(|scheme| text.contains(&format!("{scheme}://")))
+}
+
 fn is_legacy(s: &str) -> bool {
     is_name_segment(s)
         || s.strip_prefix("secret:")
             .is_some_and(|rest| is_canonical(rest) || is_name_segment(rest))
-}
-
-pub struct Secret<T: Zeroize>(T);
-
-impl<T: Zeroize> Secret<T> {
-    pub const fn new(value: T) -> Self {
-        Self(value)
-    }
-
-    pub const fn expose_secret(&self) -> &T {
-        &self.0
-    }
-
-    pub fn into_exposed(mut self) -> T
-    where
-        T: Default,
-    {
-        std::mem::take(&mut self.0)
-    }
-
-    pub fn serialize_exposed<S: Serializer>(secret: &Self, s: S) -> Result<S::Ok, S::Error>
-    where
-        T: Serialize,
-    {
-        secret.0.serialize(s)
-    }
-}
-
-pub trait Exposable {
-    fn serialize_revealed<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error>;
-}
-
-impl<T: Zeroize + Serialize> Exposable for Secret<T> {
-    fn serialize_revealed<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(s)
-    }
-}
-
-impl<E: Exposable> Exposable for Option<E> {
-    fn serialize_revealed<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Some(inner) => inner.serialize_revealed(s),
-            None => s.serialize_none(),
-        }
-    }
-}
-
-pub fn serialize_exposed<E: Exposable, S: Serializer>(value: &E, s: S) -> Result<S::Ok, S::Error> {
-    value.serialize_revealed(s)
-}
-
-impl<T: Zeroize> From<T> for Secret<T> {
-    fn from(value: T) -> Self {
-        Self(value)
-    }
-}
-
-impl<T: Zeroize + Clone> Clone for Secret<T> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<T: Zeroize> Drop for Secret<T> {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-impl<T: Zeroize> fmt::Debug for Secret<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
-    }
-}
-
-impl<'de, T: Zeroize + Deserialize<'de>> Deserialize<'de> for Secret<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        T::deserialize(d).map(Self)
-    }
 }
 
 struct ByteCount(usize);
@@ -185,6 +114,8 @@ pub fn to_zeroizing_json<T: Serialize + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::ops::Deref;
 
     #[test]
     fn into_exposed_moves_the_value_out() {
@@ -194,8 +125,6 @@ mod tests {
         assert_eq!(value.as_ptr(), ptr, "moved, not copied");
         assert_eq!(value, "hunter2");
     }
-    use std::ffi::OsStr;
-    use std::ops::Deref;
 
     static_assertions::assert_not_impl_any!(
         Secret<String>: Deref,
@@ -264,6 +193,18 @@ mod tests {
         for bad in ["", " ", "a b", "secret:"] {
             assert!(SecretRef::from_stored(bad).is_err());
         }
+    }
+
+    #[test]
+    fn a_reference_under_any_listed_scheme_is_detected() {
+        let schemes = ["op".to_owned(), "vault".to_owned()];
+        assert!(carries_secret_reference("op://a/b", &schemes));
+        assert!(carries_secret_reference(" x vault://kv/a", &schemes));
+        assert!(!carries_secret_reference(
+            "onepassword://a/b",
+            &schemes[..1]
+        ));
+        assert!(!carries_secret_reference("hunter2", &schemes));
     }
 
     #[test]

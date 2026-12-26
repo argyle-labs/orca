@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 schemars = { workspace = true }
 serde = { workspace = true }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true

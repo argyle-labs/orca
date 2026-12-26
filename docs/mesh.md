@@ -350,6 +350,21 @@ fingerprints and pairing-code hashes.
   re-issuing for the same key never repeats a serial.
 * Signing refuses a CA key that does not match the CA certificate.
 
+### Secret values in memory
+
+A resolved secret value lives in a `Secret<String>`, which zeroizes on drop
+and never prints. Every secrets backend returns one from `resolve`, and the
+`secret.op` reply a plugin receives carries one. Core writes that reply to the
+plugin socket from one exactly-sized zeroized buffer (`to_zeroizing_json`), and
+`mesh/secret-resolve` does the same for the value a secure member serves.
+
+Accepted residuals, which zeroizing cannot reach:
+
+* serde_json's scratch buffer: a JSON string with escapes is unescaped into a
+  scratch buffer that is freed without zeroizing.
+* rustls record buffers: TLS plaintext and ciphertext records holding a mesh
+  reply are freed without zeroizing.
+
 ### Trust anchors at pairing time
 
 The joiner has no CA when it accepts its first offer. Trust is anchored

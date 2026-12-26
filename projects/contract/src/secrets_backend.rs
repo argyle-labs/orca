@@ -9,7 +9,7 @@ use anyhow::Result;
 pub trait SecretsBackend: Send + Sync {
     fn name(&self) -> &str;
 
-    async fn resolve(&self, ref_path: &str) -> Result<String>;
+    async fn resolve(&self, ref_path: &str) -> Result<utils::secret::Secret<String>>;
 
     async fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities::read_only()
@@ -171,7 +171,7 @@ pub async fn resolve_via_mesh(name: &str) -> Result<utils::secret::Secret<String
     source.resolve_owned(name).await
 }
 
-pub async fn resolve(backend_kind: &str, ref_path: &str) -> Result<String> {
+pub async fn resolve(backend_kind: &str, ref_path: &str) -> Result<utils::secret::Secret<String>> {
     find(backend_kind)?.resolve(ref_path).await
 }
 
@@ -230,6 +230,15 @@ pub async fn registered_schemes() -> Vec<(String, String)> {
         }
     }
     out
+}
+
+pub async fn reference_schemes() -> Vec<String> {
+    registered_schemes()
+        .await
+        .into_iter()
+        .map(|(scheme, _)| scheme)
+        .chain(std::iter::once("op".to_owned()))
+        .collect()
 }
 
 pub async fn find_by_scheme(scheme: &str) -> Result<Arc<dyn SecretsBackend>> {
@@ -308,7 +317,7 @@ pub async fn dispatch_op(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| op_error("resolve args missing string field 'ref_path'"))?;
             let value = backend.resolve(ref_path).await.map_err(op_failed)?;
-            encode_reply(&value)
+            encode_reply(value.expose_secret())
         }
         CAPABILITIES_OP => {
             let mut caps = backend.capabilities().await;
@@ -377,14 +386,13 @@ impl SecretsBackend for SecretsBackendProxy {
         &self.name
     }
 
-    async fn resolve(&self, ref_path: &str) -> Result<String> {
+    async fn resolve(&self, ref_path: &str) -> Result<utils::secret::Secret<String>> {
         let out = self
             .call(RESOLVE_OP, serde_json::json!({ "ref_path": ref_path }))
             .await?;
-        let value: String = serde_json::from_value(out).map_err(|e| {
+        serde_json::from_value(out).map_err(|e| {
             anyhow::anyhow!("secrets_backend '{}' returned invalid JSON: {e}", self.name)
-        })?;
-        Ok(value)
+        })
     }
 
     async fn capabilities(&self) -> BackendCapabilities {
@@ -485,8 +493,10 @@ mod tests {
         fn name(&self) -> &str {
             self.name
         }
-        async fn resolve(&self, _ref_path: &str) -> Result<String> {
-            Ok(self.value.lock().unwrap().0.clone())
+        async fn resolve(&self, _ref_path: &str) -> Result<utils::secret::Secret<String>> {
+            Ok(utils::secret::Secret::new(
+                self.value.lock().unwrap().0.clone(),
+            ))
         }
         async fn capabilities(&self) -> BackendCapabilities {
             self.caps.clone()
@@ -514,8 +524,8 @@ mod tests {
         fn name(&self) -> &'static str {
             "contract-test-readonly"
         }
-        async fn resolve(&self, _ref_path: &str) -> Result<String> {
-            Ok("v".into())
+        async fn resolve(&self, _ref_path: &str) -> Result<utils::secret::Secret<String>> {
+            Ok(utils::secret::Secret::new("v".into()))
         }
     }
 
@@ -524,9 +534,9 @@ mod tests {
         let kind = "contract-test-writable";
         register_provider(Fake::new(kind, BackendCapabilities::writable())).unwrap();
         put(kind, "r", "new").await.unwrap();
-        assert_eq!(resolve(kind, "r").await.unwrap(), "new");
+        assert_eq!(resolve(kind, "r").await.unwrap().expose_secret(), "new");
         restore_previous(kind, "r").await.unwrap();
-        assert_eq!(resolve(kind, "r").await.unwrap(), "old");
+        assert_eq!(resolve(kind, "r").await.unwrap().expose_secret(), "old");
         assert!(deregister_provider(kind));
     }
 
@@ -596,8 +606,8 @@ mod tests {
         fn name(&self) -> &'static str {
             "contract-test-item"
         }
-        async fn resolve(&self, _ref_path: &str) -> Result<String> {
-            Ok("v".into())
+        async fn resolve(&self, _ref_path: &str) -> Result<utils::secret::Secret<String>> {
+            Ok(utils::secret::Secret::new("v".into()))
         }
         async fn item(&self, ref_path: &str) -> Result<BTreeMap<String, String>> {
             Ok(BTreeMap::from([("path".to_owned(), ref_path.to_owned())]))
@@ -651,8 +661,8 @@ mod tests {
         fn name(&self) -> &'static str {
             "contract-test-https"
         }
-        async fn resolve(&self, _ref_path: &str) -> Result<String> {
-            Ok("v".into())
+        async fn resolve(&self, _ref_path: &str) -> Result<utils::secret::Secret<String>> {
+            Ok(utils::secret::Secret::new("v".into()))
         }
         async fn schemes(&self) -> Vec<String> {
             vec!["https".into(), "contract-test-https-ok".into()]

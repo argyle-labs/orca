@@ -60,10 +60,12 @@ fn ensure_under_root(root: &Path, credential: &Path) -> Result<(), DeployError> 
         .strip_prefix(root)
         .map_err(|_| refuse("credential path is outside the credentials root"))?;
     let normal = rel.components().all(|c| matches!(c, Component::Normal(_)));
-    if normal && rel.components().count() == 2 {
+    if normal && rel.components().count() == 3 {
         Ok(())
     } else {
-        Err(refuse("credential path is not root/<workload>/<file>"))
+        Err(refuse(
+            "credential path is not root/<workload>/<launch>/<file>",
+        ))
     }
 }
 
@@ -150,16 +152,31 @@ impl deploy_target::SecretSealer for SystemdCredsSealer {
         .map_err(refuse)?
     }
 
-    async fn forget(&self, workload: &str) -> Result<(), DeployError> {
-        let Some(root) = deploy_target::credentials_root() else {
-            return Ok(());
-        };
-        let dir = deploy_target::sealed_credential_dir(&root, workload);
-        match tokio::fs::remove_dir_all(&dir).await {
+    async fn remove(&self, dir: &Path) -> Result<(), DeployError> {
+        match tokio::fs::remove_dir_all(dir).await {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(refuse(format!("remove {}: {e}", dir.display()))),
         }
+    }
+
+    async fn retain_only(&self, workload_dir: &Path, keep: &Path) -> Result<(), DeployError> {
+        let mut entries = match tokio::fs::read_dir(workload_dir).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(refuse(format!("read {}: {e}", workload_dir.display()))),
+        };
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|e| refuse(format!("read {}: {e}", workload_dir.display())))?
+        {
+            let path = entry.path();
+            if path != keep {
+                self.remove(&path).await?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -178,16 +195,18 @@ mod tests {
     #[test]
     fn credentials_stay_one_directory_below_the_root() {
         let root = Path::new("/home/orca/credentials");
-        ensure_under_root(root, &root.join("w-abc/orca-x.cred")).unwrap();
+        ensure_under_root(root, &root.join("w-abc/g-1/orca-x.cred")).unwrap();
         for bad in [
             "/etc/shadow",
-            "/home/orca/credentials/../x/y.cred",
-            "/home/orca/credentials/a/b/c.cred",
-            "/home/orca/credentials/x.cred",
+            "/home/orca/credentials/../x/y/z.cred",
+            "/home/orca/credentials/a/b/c/d.cred",
+            "/home/orca/credentials/a/x.cred",
         ] {
             assert!(ensure_under_root(root, Path::new(bad)).is_err(), "{bad}");
         }
-        let derived = deploy_target::sealed_credential_path(root, "../../etc", "..", "/t");
+        let launch =
+            deploy_target::sealed_launch_dir(root, "..", "../../etc", &utils::id::Id::mint());
+        let derived = deploy_target::sealed_credential_path(&launch, "..", "/t");
         ensure_under_root(root, &derived).unwrap();
     }
 }

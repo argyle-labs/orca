@@ -6,7 +6,6 @@ use contract::config::OrcaEnv;
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use utils::secret::Secret;
 
 use crate::authority::Approver;
 use crate::git::{Git, RepoCredential};
@@ -45,11 +44,11 @@ pub fn credential(conn: &Connection, repo: &ConfigRepo) -> Result<Option<RepoCre
     )?;
     let token = reply
         .value
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.expose_secret().is_empty())
         .with_context(|| format!("the config repo credential `{name}` has no value"))?;
     Ok(Some(RepoCredential {
         username: repo.credential_username.clone(),
-        token: Secret::new(token),
+        token,
     }))
 }
 

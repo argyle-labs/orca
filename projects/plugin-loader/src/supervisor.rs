@@ -160,6 +160,15 @@ pub fn invoke_on<S: Read + Write>(
                 cap,
                 args,
                 ..
+            } if cap == capability::SECRET_OP => {
+                answer_secret_op(stream, cap_id, args, caller.principal)
+                    .with_context(|| format!("answering capability '{cap}'"))?;
+            }
+            Frame::Cap {
+                id: cap_id,
+                cap,
+                args,
+                ..
             } => {
                 let reply = cap_reply(cap_id, run_cap(&cap, args, caller))?;
                 write_frame(stream, &reply)
@@ -273,6 +282,50 @@ fn run_cap(cap: &str, args: JsonRpcValue, caller: CapCaller<'_>) -> Result<JsonR
     } else {
         capability::handle_cap(cap, args, principal)
     }
+}
+
+#[derive(plugin_toolkit::serde::Serialize)]
+#[serde(crate = "plugin_toolkit::serde", tag = "kind", rename = "cap_result")]
+struct SecretCapResult<'a> {
+    id: u64,
+    ok: bool,
+    value: &'a plugin_toolkit::abi::SecretReply,
+    error: Option<&'static str>,
+    error_kind: Option<&'static str>,
+}
+
+fn answer_secret_op<S: Write>(
+    stream: &mut S,
+    cap_id: u64,
+    args: JsonRpcValue,
+    principal: &str,
+) -> Result<()> {
+    match capability::secret_op_reply(args, principal) {
+        Ok(reply) => write_secret_reply(stream, cap_id, &reply),
+        Err(e) => Ok(write_frame(stream, &cap_reply(cap_id, Err(e))?)?),
+    }
+}
+
+fn write_secret_reply<S: Write>(
+    stream: &mut S,
+    cap_id: u64,
+    reply: &plugin_toolkit::abi::SecretReply,
+) -> Result<()> {
+    let body = utils::secret::to_zeroizing_json(&SecretCapResult {
+        id: cap_id,
+        ok: true,
+        value: reply,
+        error: None,
+        error_kind: None,
+    })?;
+    let len = u32::try_from(body.len())
+        .ok()
+        .filter(|len| *len <= plugin_proto::MAX_FRAME_BYTES)
+        .ok_or_else(|| anyhow!("secret.op reply exceeds the frame limit"))?;
+    stream.write_all(&len.to_le_bytes())?;
+    stream.write_all(&body)?;
+    stream.flush()?;
+    Ok(())
 }
 
 fn cap_reply(cap_id: u64, result: Result<JsonRpcValue>) -> Result<Frame> {
@@ -941,6 +994,44 @@ fn check_peer_pid(peer_pid: i32, child_pid: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_reply_frame_is_written_from_one_zeroizing_buffer_and_decodes() {
+        let mut wire = Vec::new();
+        write_secret_reply(
+            &mut wire,
+            9,
+            &plugin_toolkit::abi::SecretReply {
+                value: Some(utils::secret::Secret::new("hunter2".into())),
+                found: true,
+            },
+        )
+        .unwrap();
+        let Some(Frame::CapResult { id, ok, value, .. }) =
+            read_frame(&mut std::io::Cursor::new(wire)).unwrap()
+        else {
+            panic!("not a cap result");
+        };
+        assert_eq!((id, ok), (9, true));
+        let reply: plugin_toolkit::abi::SecretReply = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            reply.value.as_ref().map(|v| v.expose_secret().as_str()),
+            Some("hunter2")
+        );
+    }
+
+    #[test]
+    fn a_refused_secret_op_answers_with_a_failed_cap_result() {
+        let mut wire = Vec::new();
+        answer_secret_op(&mut wire, 4, serde_json::json!({"not": "an op"}), "p").unwrap();
+        let Some(Frame::CapResult { id, ok, error, .. }) =
+            read_frame(&mut std::io::Cursor::new(wire)).unwrap()
+        else {
+            panic!("not a cap result");
+        };
+        assert_eq!((id, ok), (4, false));
+        assert!(error.unwrap_or_default().contains("bad op payload"));
+    }
 
     const TEST_IDLE: Duration = Duration::from_mins(5);
     use plugin_proto::session::serve;

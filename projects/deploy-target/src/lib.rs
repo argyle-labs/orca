@@ -360,7 +360,8 @@ pub struct SealRequest<'a> {
 #[async_trait]
 pub trait SecretSealer: Send + Sync {
     async fn seal(&self, req: SealRequest<'_>) -> Result<(), DeployError>;
-    async fn forget(&self, workload: &str) -> Result<(), DeployError>;
+    async fn remove(&self, dir: &Path) -> Result<(), DeployError>;
+    async fn retain_only(&self, workload_dir: &Path, keep: &Path) -> Result<(), DeployError>;
 }
 
 static SEALER: RwLock<Option<Arc<dyn SecretSealer>>> = RwLock::new(None);
@@ -389,8 +390,13 @@ fn short_digest(parts: &[&str]) -> String {
 }
 
 #[must_use]
-pub fn sealed_credential_dir(root: &Path, workload: &str) -> PathBuf {
-    root.join(format!("w-{}", short_digest(&[workload])))
+pub fn sealed_credential_dir(root: &Path, owner: &str, workload: &str) -> PathBuf {
+    root.join(format!("w-{}", short_digest(&[owner, workload])))
+}
+
+#[must_use]
+pub fn sealed_launch_dir(root: &Path, owner: &str, workload: &str, launch: &Id) -> PathBuf {
+    sealed_credential_dir(root, owner, workload).join(format!("g-{launch}"))
 }
 
 #[must_use]
@@ -399,33 +405,171 @@ pub fn sealed_credential_name(container: &str, target: &str) -> String {
 }
 
 #[must_use]
-pub fn sealed_credential_path(
-    root: &Path,
-    workload: &str,
-    container: &str,
-    target: &str,
-) -> PathBuf {
-    sealed_credential_dir(root, workload).join(format!(
+pub fn sealed_credential_path(launch_dir: &Path, container: &str, target: &str) -> PathBuf {
+    launch_dir.join(format!(
         "{}.cred",
         sealed_credential_name(container, target)
     ))
 }
 
-static CORE_SEALED: LazyLock<RwLock<std::collections::HashMap<String, Vec<SealedSecret>>>> =
-    LazyLock::new(|| RwLock::new(std::collections::HashMap::new()));
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CoreSeal {
+    launch: Id,
+    digest: String,
+}
 
-fn forget_core_seal(workload: &str) {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SealHolder {
+    owner: String,
+    workload: String,
+}
+
+impl SealHolder {
+    fn new(owner: &str, workload: &str) -> Self {
+        Self {
+            owner: owner.to_owned(),
+            workload: workload.to_owned(),
+        }
+    }
+}
+
+static CORE_SEALED: LazyLock<RwLock<std::collections::HashMap<SealHolder, CoreSeal>>> =
+    LazyLock::new(|| RwLock::new(std::collections::HashMap::new()));
+fn core_owner_of(workload: &str) -> Option<String> {
+    CORE_SEALED
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keys()
+        .find(|holder| holder.workload == workload)
+        .map(|holder| holder.owner.clone())
+}
+
+pub async fn forget_sealed_secrets(owner: &str, workload: &str) -> Result<(), DeployError> {
     CORE_SEALED
         .write()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(workload);
+        .remove(&SealHolder::new(owner, workload));
+    match (installed_sealer(), credentials_root()) {
+        (Some(sealer), Some(root)) => {
+            sealer
+                .remove(&sealed_credential_dir(&root, owner, workload))
+                .await
+        }
+        _ => Ok(()),
+    }
 }
 
-pub async fn forget_sealed_secrets(workload: &str) -> Result<(), DeployError> {
-    forget_core_seal(workload);
-    match installed_sealer() {
-        Some(sealer) => sealer.forget(workload).await,
+async fn forget_destroyed(workload: &str) -> Result<(), DeployError> {
+    match core_owner_of(workload) {
+        Some(owner) => forget_sealed_secrets(&owner, workload).await,
         None => Ok(()),
+    }
+}
+
+fn spec_digest(spec: &WorkloadSpec) -> Result<String, DeployError> {
+    serde_json::to_vec(spec)
+        .map(|bytes| utils::hash::sha256_hex(&bytes))
+        .map_err(|e| DeployError::Other(format!("encode workload {}: {e}", spec.name)))
+}
+
+#[derive(Debug)]
+pub struct SealedWorkload {
+    spec: WorkloadSpec,
+    owner: String,
+    launch: Id,
+    digest: String,
+}
+
+impl SealedWorkload {
+    #[must_use]
+    pub const fn spec(&self) -> &WorkloadSpec {
+        &self.spec
+    }
+
+    #[must_use]
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    fn refuse(&self, why: &str) -> DeployError {
+        DeployError::Other(format!("refusing workload {}: {why}", self.spec.name))
+    }
+
+    pub fn ensure_core_sealed(&self) -> Result<(), DeployError> {
+        if spec_digest(&self.spec)? != self.digest {
+            return Err(self.refuse("its spec changed after core sealed it"));
+        }
+        match core_owner_of(&self.spec.name) {
+            Some(holder) if holder != self.owner => Err(self.refuse(&format!(
+                "the name is held by plugin `{holder}`, not `{}`",
+                self.owner
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    pub async fn commit(&self) -> Result<(), DeployError> {
+        self.ensure_core_sealed()?;
+        CORE_SEALED
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                SealHolder::new(&self.owner, &self.spec.name),
+                CoreSeal {
+                    launch: self.launch.clone(),
+                    digest: self.digest.clone(),
+                },
+            );
+        match (installed_sealer(), credentials_root()) {
+            (Some(sealer), Some(root)) => {
+                sealer
+                    .retain_only(
+                        &sealed_credential_dir(&root, &self.owner, &self.spec.name),
+                        &sealed_launch_dir(&root, &self.owner, &self.spec.name, &self.launch),
+                    )
+                    .await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub async fn abandon(&self) -> Result<(), DeployError> {
+        if !self.spec.declares_secret_files() {
+            return Ok(());
+        }
+        match (installed_sealer(), credentials_root()) {
+            (Some(sealer), Some(root)) => {
+                sealer
+                    .remove(&sealed_launch_dir(
+                        &root,
+                        &self.owner,
+                        &self.spec.name,
+                        &self.launch,
+                    ))
+                    .await
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn sealed_launch_dir_of<'a>(root: &Path, credential: &'a Path) -> Option<&'a Path> {
+    let rel = credential.strip_prefix(root).ok()?;
+    let parts: Vec<&str> = rel
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(part) => part.to_str(),
+            std::path::Component::Prefix(_)
+            | std::path::Component::RootDir
+            | std::path::Component::CurDir
+            | std::path::Component::ParentDir => None,
+        })
+        .collect::<Option<_>>()?;
+    match parts.as_slice() {
+        [workload, launch, _] if workload.starts_with("w-") && launch.starts_with("g-") => {
+            credential.parent()
+        }
+        _ => None,
     }
 }
 
@@ -452,14 +596,25 @@ impl WorkloadSpec {
         self.declared_secret_files().next().is_some()
     }
 
-    pub async fn seal_secret_files(&self, owner: &str) -> Result<Self, DeployError> {
+    pub async fn seal_secret_files(&self, owner: &str) -> Result<SealedWorkload, DeployError> {
         let refuse =
             |why: String| DeployError::Other(format!("refusing workload {}: {why}", self.name));
         if !self.sealed_secrets.is_empty() {
             return Err(refuse("`sealed_secrets` is filled by core only".into()));
         }
+        if let Some(holder) = core_owner_of(&self.name).filter(|holder| holder != owner) {
+            return Err(refuse(format!(
+                "the name is held by plugin `{holder}`, not `{owner}`"
+            )));
+        }
+        let launch = Id::mint();
         if !self.declares_secret_files() {
-            return Ok(self.clone());
+            return Ok(SealedWorkload {
+                digest: spec_digest(self)?,
+                spec: self.clone(),
+                owner: owner.to_owned(),
+                launch,
+            });
         }
         if owner.trim().is_empty() {
             return Err(refuse("secret files need a known owning plugin".into()));
@@ -473,9 +628,10 @@ impl WorkloadSpec {
             refuse("it declares secret files and this host has no sealed secret delivery".into())
         })?;
         let root = credentials_root().ok_or_else(|| refuse("orca home is unknown".into()))?;
+        let dir = sealed_launch_dir(&root, owner, &self.name, &launch);
         let mut out = self.clone();
         for (container, file, run_as) in self.declared_secret_files() {
-            let credential = sealed_credential_path(&root, &self.name, container, &file.target);
+            let credential = sealed_credential_path(&dir, container, &file.target);
             let outcome = sealer
                 .seal(SealRequest {
                     owner,
@@ -486,8 +642,7 @@ impl WorkloadSpec {
                 })
                 .await;
             if let Err(e) = outcome {
-                forget_core_seal(&self.name);
-                return Err(match sealer.forget(&self.name).await {
+                return Err(match sealer.remove(&dir).await {
                     Ok(()) => e,
                     Err(cleanup) => DeployError::Other(format!("{e}; cleanup failed: {cleanup}")),
                 });
@@ -501,30 +656,12 @@ impl WorkloadSpec {
                 owner: file.owner.or(run_as),
             });
         }
-        CORE_SEALED
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.name.clone(), out.sealed_secrets.clone());
-        Ok(out)
-    }
-
-    pub fn ensure_core_sealed(&self) -> Result<(), DeployError> {
-        if self.sealed_secrets.is_empty() && !self.declares_secret_files() {
-            return Ok(());
-        }
-        let recorded = CORE_SEALED
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&self.name)
-            .is_some_and(|sealed| *sealed == self.sealed_secrets);
-        if recorded {
-            Ok(())
-        } else {
-            Err(DeployError::Other(format!(
-                "refusing workload {}: its sealed secrets were not sealed by core",
-                self.name
-            )))
-        }
+        Ok(SealedWorkload {
+            digest: spec_digest(&out)?,
+            spec: out,
+            owner: owner.to_owned(),
+            launch,
+        })
     }
 
     #[must_use]
@@ -544,8 +681,15 @@ impl WorkloadSpec {
         if declared.len() != self.sealed_secrets.len() {
             errs.push("sealed secrets do not match the declared secret files".into());
         }
+        let launch_dir = self
+            .sealed_secrets
+            .first()
+            .and_then(|s| sealed_launch_dir_of(root, Path::new(&s.credential)));
+        let Some(launch_dir) = launch_dir else {
+            return vec!["sealed credentials are not under a core launch directory".into()];
+        };
         for (container, file, run_as) in declared {
-            let expected = sealed_credential_path(root, &self.name, container, &file.target);
+            let expected = sealed_credential_path(launch_dir, container, &file.target);
             let matched = self.sealed_secrets.iter().any(|s| {
                 s.container == container
                     && s.target == file.target
@@ -653,11 +797,7 @@ impl WorkloadSpec {
         let mut errs: Vec<String> = self
             .plain_text_fields()
             .into_iter()
-            .filter(|(_, text)| {
-                schemes
-                    .iter()
-                    .any(|scheme| text.contains(&format!("{scheme}://")))
-            })
+            .filter(|(_, text)| utils::secret::carries_secret_reference(text, schemes))
             .map(|(label, _)| {
                 format!("{label} carries a secret reference; declare it as a secret file instead")
             })
@@ -1646,6 +1786,17 @@ pub trait DeployTarget: Send + Sync {
         ))
     }
 
+    async fn launch_sealed(&self, workload: &SealedWorkload) -> Result<DeployOutcome, DeployError> {
+        self.launch(workload.spec()).await
+    }
+
+    async fn provision_sealed(
+        &self,
+        workload: &SealedWorkload,
+    ) -> Result<DeployOutcome, DeployError> {
+        self.provision(workload.spec()).await
+    }
+
     async fn stop(&self, _workload: &str) -> Result<DeployOutcome, DeployError> {
         Err(DeployError::Unsupported(
             self.id().describe(),
@@ -1954,9 +2105,23 @@ struct DeployProxy {
 }
 
 #[cfg(feature = "in-process")]
+fn unsealed(spec: &WorkloadSpec) -> DeployError {
+    DeployError::Other(format!(
+        "refusing workload {}: core places only workloads it sealed",
+        spec.name
+    ))
+}
+
+#[cfg(feature = "in-process")]
 impl DeployProxy {
     fn target_key(&self) -> String {
         target_key(&DeployTarget::id(self))
+    }
+
+    fn checked_sealed(&self, workload: &SealedWorkload) -> Result<WorkloadSpec, DeployError> {
+        workload.ensure_core_sealed()?;
+        workload.spec().validate_for_target(&self.data_roots)?;
+        Ok(workload.spec().clone())
     }
 
     async fn call<A, R>(&self, op: &'static str, args: A) -> Result<R, DeployError>
@@ -2003,10 +2168,17 @@ impl DeployTarget for DeployProxy {
     }
 
     async fn launch(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
-        spec.ensure_core_sealed()?;
-        spec.validate_for_target(&self.data_roots)?;
-        self.call(OP_LAUNCH, LaunchArgs { spec: spec.clone() })
-            .await
+        Err(unsealed(spec))
+    }
+
+    async fn launch_sealed(&self, workload: &SealedWorkload) -> Result<DeployOutcome, DeployError> {
+        self.call(
+            OP_LAUNCH,
+            LaunchArgs {
+                spec: self.checked_sealed(workload)?,
+            },
+        )
+        .await
     }
 
     async fn stop(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
@@ -2030,10 +2202,20 @@ impl DeployTarget for DeployProxy {
     }
 
     async fn provision(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
-        spec.ensure_core_sealed()?;
-        spec.validate_for_target(&self.data_roots)?;
-        self.call(OP_PROVISION, ProvisionArgs { spec: spec.clone() })
-            .await
+        Err(unsealed(spec))
+    }
+
+    async fn provision_sealed(
+        &self,
+        workload: &SealedWorkload,
+    ) -> Result<DeployOutcome, DeployError> {
+        self.call(
+            OP_PROVISION,
+            ProvisionArgs {
+                spec: self.checked_sealed(workload)?,
+            },
+        )
+        .await
     }
 
     async fn destroy(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
@@ -2045,7 +2227,7 @@ impl DeployTarget for DeployProxy {
                 },
             )
             .await?;
-        forget_sealed_secrets(workload).await?;
+        forget_destroyed(workload).await?;
         Ok(outcome)
     }
 
@@ -2120,11 +2302,7 @@ pub async fn dispatch_op(
         }
         OP_DESTROY => {
             let a: WorkloadArg = decode_args(op, args)?;
-            let outcome = target.destroy(&a.workload).await.map_err(op_failed)?;
-            forget_sealed_secrets(&a.workload)
-                .await
-                .map_err(op_failed)?;
-            encode_reply(&outcome)
+            encode_reply(&target.destroy(&a.workload).await.map_err(op_failed)?)
         }
         OP_ADOPT => {
             let a: AdoptArgs = decode_args(op, args)?;
@@ -2765,9 +2943,27 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
     struct RecordingSealer {
         fail_on: Option<&'static str>,
-        forgotten: std::sync::Mutex<Vec<String>>,
+        removed: std::sync::Mutex<Vec<PathBuf>>,
+        retained: std::sync::Mutex<Vec<(PathBuf, PathBuf)>>,
+    }
+
+    impl RecordingSealer {
+        fn removed(&self) -> Vec<PathBuf> {
+            self.removed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+
+        fn retained(&self) -> Vec<(PathBuf, PathBuf)> {
+            self.retained
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
     }
 
     #[async_trait]
@@ -2778,11 +2974,18 @@ mod tests {
             }
             Ok(())
         }
-        async fn forget(&self, workload: &str) -> Result<(), DeployError> {
-            self.forgotten
+        async fn remove(&self, dir: &Path) -> Result<(), DeployError> {
+            self.removed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(workload.to_owned());
+                .push(dir.to_path_buf());
+            Ok(())
+        }
+        async fn retain_only(&self, workload_dir: &Path, keep: &Path) -> Result<(), DeployError> {
+            self.retained
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((workload_dir.to_path_buf(), keep.to_path_buf()));
             Ok(())
         }
     }
@@ -2790,7 +2993,7 @@ mod tests {
     fn install_recording(fail_on: Option<&'static str>) -> Arc<RecordingSealer> {
         let sealer = Arc::new(RecordingSealer {
             fail_on,
-            forgotten: std::sync::Mutex::new(Vec::new()),
+            ..RecordingSealer::default()
         });
         install_secret_sealer(Arc::<RecordingSealer>::clone(&sealer));
         sealer
@@ -2803,60 +3006,145 @@ mod tests {
         ])
     }
 
-    #[test]
-    fn hand_written_sealed_secrets_are_refused_on_core_launch_paths() {
-        install_recording(None);
-        let sealed = futures_block(two_secret_spec().seal_secret_files("app")).expect("seal");
-        sealed.ensure_core_sealed().expect("core sealed passes");
-        let mut forged = sealed.clone();
-        forged.sealed_secrets[0].target = "/run/secrets/other".into();
-        assert!(forged.ensure_core_sealed().is_err());
-        let other = WorkloadSpec {
-            name: "other-w".into(),
-            ..sealed.clone()
+    fn launch_dir_of(sealed: &SealedWorkload) -> PathBuf {
+        PathBuf::from(&sealed.spec().sealed_secrets[0].credential)
+            .parent()
+            .expect("launch dir")
+            .to_path_buf()
+    }
+
+    fn recorded_launch(owner: &str, workload: &str) -> Option<Id> {
+        CORE_SEALED
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&SealHolder::new(owner, workload))
+            .map(|seal| seal.launch.clone())
+    }
+
+    struct ProxyCalls(std::sync::Mutex<Vec<String>>);
+
+    fn recording_proxy() -> (DeployProxy, Arc<ProxyCalls>) {
+        let calls = Arc::new(ProxyCalls(std::sync::Mutex::new(Vec::new())));
+        let seen = Arc::clone(&calls);
+        let invoke: InvokeThunk = Arc::new(move |op: &str, _args: String, _call| {
+            seen.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(op.to_owned());
+            serde_json::to_string(&DeployOutcome::in_state("sealed-w", "running"))
+                .map_err(|e| DeployError::Other(e.to_string()))
+        });
+        let proxy = DeployProxy {
+            host: "host-s".into(),
+            runtime: Runtime::Podman,
+            kind: TargetKind::Quadlet,
+            endpoint: "quadlet:host-s".into(),
+            capabilities: vec![DeployCapability::Launch, DeployCapability::Destroy],
+            provisioning: None,
+            data_roots: Vec::new(),
+            invoke,
         };
+        (proxy, calls)
+    }
+
+    #[test]
+    fn a_caller_built_spec_cannot_be_launched_or_provisioned_through_core() {
+        install_recording(None);
+        let (proxy, calls) = recording_proxy();
+        let sealed = futures_block(two_secret_spec().seal_secret_files("app")).expect("seal");
+        let forged = sealed.spec().clone();
+        assert!(utils::reactor::block_on(proxy.launch(&forged)).is_err());
+        assert!(utils::reactor::block_on(proxy.provision(&forged)).is_err());
         assert!(
-            other.ensure_core_sealed().is_err(),
-            "a blob sealed for another workload"
+            calls
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty(),
+            "a hand-built spec never reaches the plugin"
         );
-        assert!(WorkloadSpec::new("plain").ensure_core_sealed().is_ok());
-        futures_block(forget_sealed_secrets("sealed-w")).unwrap();
-        assert!(
-            sealed.ensure_core_sealed().is_err(),
-            "forgotten seals no longer pass"
+        utils::reactor::block_on(proxy.launch_sealed(&sealed)).expect("core-sealed launch");
+        assert_eq!(
+            *calls.0.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![OP_LAUNCH.to_owned()]
         );
     }
 
     #[test]
-    fn a_failed_seal_removes_its_partial_blobs() {
+    fn another_plugin_cannot_overwrite_or_forget_a_sealed_workload() {
+        install_recording(None);
+        let mine = futures_block(two_secret_spec().seal_secret_files("app")).expect("seal");
+        futures_block(mine.commit()).expect("commit");
+        let err = futures_block(two_secret_spec().seal_secret_files("evil"))
+            .expect_err("the name belongs to app");
+        assert!(err.to_string().contains("held by plugin `app`"), "{err}");
+        futures_block(forget_sealed_secrets("evil", "sealed-w")).unwrap();
+        assert_eq!(
+            recorded_launch("app", "sealed-w").as_ref(),
+            Some(&mine.launch)
+        );
+        mine.ensure_core_sealed().expect("still app's seal");
+        let root = Path::new("/home/orca/credentials");
+        assert_ne!(
+            sealed_credential_dir(root, "app", "sealed-w"),
+            sealed_credential_dir(root, "evil", "sealed-w")
+        );
+    }
+
+    #[test]
+    fn a_failed_redeploy_keeps_the_live_secrets_and_record() {
+        let sealer = install_recording(None);
+        let live = futures_block(two_secret_spec().seal_secret_files("app")).expect("seal");
+        futures_block(live.commit()).expect("commit");
+        let next = futures_block(two_secret_spec().seal_secret_files("app")).expect("reseal");
+        assert_ne!(launch_dir_of(&live), launch_dir_of(&next));
+        futures_block(next.abandon()).expect("abandon");
+        assert_eq!(sealer.removed(), vec![launch_dir_of(&next)]);
+        assert_eq!(
+            recorded_launch("app", "sealed-w").as_ref(),
+            Some(&live.launch)
+        );
+        futures_block(next.commit()).expect("commit the redeploy");
+        let workload_dir = launch_dir_of(&next)
+            .parent()
+            .expect("workload dir")
+            .to_path_buf();
+        assert_eq!(
+            sealer.retained().last(),
+            Some(&(workload_dir, launch_dir_of(&next)))
+        );
+        assert_eq!(
+            recorded_launch("app", "sealed-w").as_ref(),
+            Some(&next.launch)
+        );
+    }
+
+    #[test]
+    fn a_failed_seal_removes_only_its_own_launch_dir() {
         let sealer = install_recording(Some("/run/secrets/b"));
         assert!(futures_block(two_secret_spec().seal_secret_files("app")).is_err());
+        let removed = sealer.removed();
+        assert_eq!(removed.len(), 1);
+        let root = credentials_root().expect("orca home");
         assert_eq!(
-            *sealer
-                .forgotten
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-            vec!["sealed-w".to_owned()]
+            removed[0].parent(),
+            Some(sealed_credential_dir(&root, "app", "sealed-w").as_path())
         );
+        assert_eq!(recorded_launch("app", "sealed-w"), None);
     }
 
     #[test]
-    fn destroying_through_the_op_seam_forgets_sealed_secrets() {
-        let sealer = install_recording(None);
-        let spec = futures_block(two_secret_spec().seal_secret_files("app")).expect("seal");
-        futures_block(dispatch_op(
-            &FakeLifecycleFull,
-            OP_DESTROY,
-            serde_json::json!({"workload":"sealed-w"}),
-        ))
-        .expect("destroy");
-        assert!(spec.ensure_core_sealed().is_err());
+    fn destroying_through_core_forgets_the_owners_sealed_secrets() {
+        let recorder = install_recording(None);
+        let (proxy, _calls) = recording_proxy();
+        let workload = futures_block(two_secret_spec().seal_secret_files("app")).expect("seal");
+        futures_block(workload.commit()).expect("commit");
+        utils::reactor::block_on(proxy.destroy("sealed-w")).expect("destroy");
+        assert_eq!(recorded_launch("app", "sealed-w"), None);
+        let root = credentials_root().expect("orca home");
         assert_eq!(
-            *sealer
-                .forgotten
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-            vec!["sealed-w".to_owned()]
+            recorder.removed(),
+            vec![sealed_credential_dir(&root, "app", "sealed-w")]
         );
     }
 
@@ -2882,10 +3170,11 @@ mod tests {
         let root = Path::new("/home/orca/credentials");
         let file = WorkloadSecretFile::new("app.token", "/run/secrets/token");
         let mut spec = WorkloadSpec::new("w").with_secret_files(vec![file.clone()]);
+        let launch_dir = sealed_launch_dir(root, "app", "w", &Id::mint());
         let good = SealedSecret {
             container: "w".into(),
             credential_name: sealed_credential_name("w", &file.target),
-            credential: sealed_credential_path(root, "w", "w", &file.target)
+            credential: sealed_credential_path(&launch_dir, "w", &file.target)
                 .display()
                 .to_string(),
             target: file.target.clone(),
@@ -2894,12 +3183,18 @@ mod tests {
         };
         spec.sealed_secrets = vec![good.clone()];
         assert_eq!(spec.sealed_errors(Some(root)), Vec::<String>::new());
-        spec.sealed_secrets = vec![SealedSecret {
-            credential: "/home/orca/credentials/other/x.cred".into(),
-            ..good
-        }];
-        assert!(!spec.sealed_errors(Some(root)).is_empty());
-        assert!(sealed_credential_dir(root, "../../etc").starts_with(root));
+        for bad in [
+            "/home/orca/credentials/other/x.cred",
+            "/home/orca/credentials/w-a/g-b/other.cred",
+            "/etc/w-a/g-b/x.cred",
+        ] {
+            spec.sealed_secrets = vec![SealedSecret {
+                credential: bad.into(),
+                ..good.clone()
+            }];
+            assert!(!spec.sealed_errors(Some(root)).is_empty(), "{bad}");
+        }
+        assert!(sealed_credential_dir(root, "app", "../../etc").starts_with(root));
     }
 
     #[test]

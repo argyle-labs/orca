@@ -3317,7 +3317,7 @@ mod loader_tests {
         let value = contract::secrets_backend::resolve(kind, "op://vault/item")
             .await
             .expect("resolve succeeds");
-        assert_eq!(value, "resolved-secret");
+        assert_eq!(value.expose_secret(), "resolved-secret");
 
         domain_deregister("secrets_backend", kind);
         let miss = contract::secrets_backend::resolve(kind, "op://vault/item").await;

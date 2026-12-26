@@ -35,8 +35,7 @@ pub fn get(name: &str) -> Result<Option<Secret<String>>> {
     Ok(secret_op(&SecretOp::Get {
         name: name.to_owned(),
     })?
-    .value
-    .map(Secret::new))
+    .value)
 }
 
 pub fn get_required(name: &str) -> Result<Secret<String>> {

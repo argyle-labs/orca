@@ -300,7 +300,7 @@ pub fn webhook_key(secret: &SecretRef, fetch: SecretFetch<'_>) -> Result<Option<
     let reply = fetch(&plugin_abi::SecretOp::Get {
         name: secret.as_str().to_owned(),
     })?;
-    let key = reply.value.filter(|v| !v.is_empty()).map(Secret::new);
+    let key = reply.value.filter(|v| !v.expose_secret().is_empty());
     *KEY.lock().unwrap_or_else(PoisonError::into_inner) = Some(WebhookKey {
         secret: secret.clone(),
         key: key.clone(),

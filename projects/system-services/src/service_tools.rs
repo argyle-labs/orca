@@ -1,7 +1,7 @@
 use derive_tool::orca_tool;
 use plugin_toolkit::deploy_target::{
-    self, DeployCapability, DeployOutcome, DeployTarget, Runtime, TargetKind, WorkloadSpec,
-    publish::RoutesPublish,
+    self, DeployCapability, DeployOutcome, DeployTarget, Runtime, SealedWorkload, TargetKind,
+    WorkloadSpec, publish::RoutesPublish,
 };
 use plugin_toolkit::service::{
     self, BackupArtifact, Route, Routes, ServiceProvider, ServiceStatus, parse_runtime,
@@ -353,13 +353,8 @@ pub enum ServiceCreateOutput {
     Backup(BackupOutput),
 }
 
-async fn seal_for_launch(spec: &WorkloadSpec, owner: &str) -> anyhow::Result<WorkloadSpec> {
-    let schemes: Vec<String> = contract::secrets_backend::registered_schemes()
-        .await
-        .into_iter()
-        .map(|(scheme, _)| scheme)
-        .chain(std::iter::once("op".to_owned()))
-        .collect();
+async fn seal_for_launch(spec: &WorkloadSpec, owner: &str) -> anyhow::Result<SealedWorkload> {
+    let schemes = contract::secrets_backend::reference_schemes().await;
     let ref_errors = spec.secret_ref_errors(&schemes);
     if !ref_errors.is_empty() {
         anyhow::bail!("refusing workload {}: {}", spec.name, ref_errors.join("; "));
@@ -367,24 +362,26 @@ async fn seal_for_launch(spec: &WorkloadSpec, owner: &str) -> anyhow::Result<Wor
     Ok(spec.seal_secret_files(owner).await?)
 }
 
-async fn launch_or_forget(
-    spec: &WorkloadSpec,
+async fn launch_or_abandon(
+    sealed: &SealedWorkload,
     key: &str,
     target: &dyn DeployTarget,
 ) -> anyhow::Result<DeployOutcome> {
-    let launched = match spec.validate_for_target(&target.data_roots()) {
+    let launched = match sealed.spec().validate_for_target(&target.data_roots()) {
         Ok(()) => {
-            utils::invocation_scope::targeting("deploy_target", key, target.launch(spec)).await
+            utils::invocation_scope::targeting("deploy_target", key, target.launch_sealed(sealed))
+                .await
         }
         Err(e) => Err(e),
     };
     match launched {
-        Ok(outcome) => Ok(outcome),
+        Ok(outcome) => {
+            sealed.commit().await?;
+            Ok(outcome)
+        }
         Err(e) => {
-            if spec.declares_secret_files()
-                && let Err(forget) = deploy_target::forget_sealed_secrets(&spec.name).await
-            {
-                tracing::warn!(workload = %spec.name, "forget sealed secrets: {forget}");
+            if let Err(abandon) = sealed.abandon().await {
+                tracing::warn!(workload = %sealed.spec().name, "abandon staged secrets: {abandon}");
             }
             Err(e.into())
         }
@@ -452,7 +449,7 @@ async fn service_create(
                 let spec =
                     seal_for_launch(&spec, backend.owner_plugin().unwrap_or_default()).await?;
                 let key = deploy_target::target_key(&target.id());
-                let mut launched = launch_or_forget(&spec, &key, target.as_ref()).await?;
+                let mut launched = launch_or_abandon(&spec, &key, target.as_ref()).await?;
                 if let Some(warning) = unverified {
                     tracing::warn!(host = target.host(), "{warning}");
                     launched.detail = Some(with_warning(launched.detail.take(), &warning));
@@ -950,18 +947,25 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct ForgetCounter(std::sync::atomic::AtomicUsize);
+    struct RemoveCounter(std::sync::atomic::AtomicUsize);
 
     #[async_trait::async_trait]
-    impl deploy_target::SecretSealer for ForgetCounter {
+    impl deploy_target::SecretSealer for RemoveCounter {
         async fn seal(
             &self,
             _req: deploy_target::SealRequest<'_>,
         ) -> Result<(), deploy_target::DeployError> {
             Ok(())
         }
-        async fn forget(&self, _workload: &str) -> Result<(), deploy_target::DeployError> {
+        async fn remove(&self, _dir: &std::path::Path) -> Result<(), deploy_target::DeployError> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        async fn retain_only(
+            &self,
+            _workload_dir: &std::path::Path,
+            _keep: &std::path::Path,
+        ) -> Result<(), deploy_target::DeployError> {
             Ok(())
         }
     }
@@ -972,24 +976,64 @@ mod tests {
         ])
     }
 
+    fn install_counter() -> Arc<RemoveCounter> {
+        let counter = Arc::new(RemoveCounter::default());
+        deploy_target::install_secret_sealer(Arc::<RemoveCounter>::clone(&counter));
+        counter
+    }
+
     #[tokio::test]
     async fn a_backend_without_a_loader_bound_owner_cannot_seal() {
-        let counter = Arc::new(ForgetCounter::default());
-        deploy_target::install_secret_sealer(Arc::<ForgetCounter>::clone(&counter));
+        install_counter();
         assert!(seal_for_launch(&secret_spec(), "").await.is_err());
     }
 
     #[tokio::test]
-    async fn a_failed_launch_forgets_the_sealed_secrets() {
-        let counter = Arc::new(ForgetCounter::default());
-        deploy_target::install_secret_sealer(Arc::<ForgetCounter>::clone(&counter));
-        let spec = seal_for_launch(&secret_spec(), "app")
+    async fn a_failed_launch_removes_only_its_staged_secrets() {
+        let counter = install_counter();
+        let sealed = seal_for_launch(&secret_spec(), "app")
             .await
             .expect("sealed");
         let target = fake("node-a", TargetKind::Cli, &[]);
-        assert!(launch_or_forget(&spec, "k", target.as_ref()).await.is_err());
+        assert!(
+            launch_or_abandon(&sealed, "k", target.as_ref())
+                .await
+                .is_err()
+        );
         assert_eq!(counter.0.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(spec.ensure_core_sealed().is_err());
+        assert!(
+            seal_for_launch(&secret_spec(), "other").await.is_ok(),
+            "a failed launch records no owner"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_workload_name_held_by_another_service_backend_is_refused() {
+        install_counter();
+        let held = seal_for_launch(&secret_spec(), "app")
+            .await
+            .expect("sealed");
+        held.commit().await.expect("commit");
+        let err = seal_for_launch(&secret_spec(), "other")
+            .await
+            .expect_err("app holds the name");
+        assert!(
+            format!("{err:#}").contains("held by plugin `app`"),
+            "{err:#}"
+        );
+        let plain = seal_for_launch(&WorkloadSpec::new("svc-sealed"), "other").await;
+        assert!(plain.is_err(), "the name is held even without secret files");
+    }
+
+    #[tokio::test]
+    async fn a_reference_under_any_registered_scheme_is_refused_before_sealing() {
+        install_counter();
+        let spec = WorkloadSpec::new("svc-ref").with_env(vec![deploy_target::EnvVar::new(
+            "TOKEN",
+            "op://orca/victim/token",
+        )]);
+        let err = seal_for_launch(&spec, "app").await.expect_err("refused");
+        assert!(format!("{err:#}").contains("secret reference"), "{err:#}");
     }
 
     fn member(host: &str, aliases: &[&str], is_local: bool) -> MemberNames {
