@@ -53,6 +53,7 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 rustix = { version = "1", features = ["fs", "process", "system"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
+schemars = { version = "1", features = ["uuid1"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", features = ["alloc"] }
@@ -78,7 +79,7 @@ tracing = { version = "0.1", features = ["log"] }
 tracing-core = { version = "0.1" }
 unic-langid-impl = { version = "0.9", default-features = false, features = ["serde"] }
 url = { version = "2", features = ["serde"] }
-uuid = { version = "1", features = ["v4", "v7"] }
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
 winnow = { version = "1" }
 yoke = { version = "0.8", features = ["derive"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
@@ -130,6 +131,7 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 rustix = { version = "1", features = ["fs", "process", "system"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
+schemars = { version = "1", features = ["uuid1"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", features = ["alloc"] }
@@ -155,7 +157,7 @@ tracing = { version = "0.1", features = ["log"] }
 tracing-core = { version = "0.1" }
 unic-langid-impl = { version = "0.9", default-features = false, features = ["serde"] }
 url = { version = "2", features = ["serde"] }
-uuid = { version = "1", features = ["v4", "v7"] }
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
 winnow = { version = "1" }
 yoke = { version = "0.8", features = ["derive"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
@@ -175,7 +177,6 @@ simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tokio = { version = "1", default-features = false, features = ["tracing"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }
-uuid = { version = "1", default-features = false, features = ["serde"] }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 cc = { version = "1", default-features = false, features = ["parallel"] }
@@ -190,7 +191,6 @@ simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tokio = { version = "1", default-features = false, features = ["tracing"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }
-uuid = { version = "1", default-features = false, features = ["serde"] }
 
 [target.aarch64-apple-darwin.dependencies]
 errno = { version = "0.3" }

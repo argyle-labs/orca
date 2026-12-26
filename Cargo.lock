@@ -5287,6 +5287,7 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-webpki",
+ "schemars 1.2.1",
  "semver",
  "serde",
  "serde_core",
