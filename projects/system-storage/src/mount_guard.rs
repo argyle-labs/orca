@@ -364,7 +364,7 @@ impl GuardView {
                 && self
                     .lingering_ops
                     .get(held)
-                    .is_some_and(|ops| ops.iter().all(|o| *o == AttemptOp::Mount))
+                    .is_some_and(|ops| ops.iter().all(|o| *o != AttemptOp::Unmount))
         };
         let blocks = |held: &str| covers(held, &target) && !is_remedy(held);
         if let Some(stuck) = self.wedged.iter().find_map(|(h, s)| blocks(h).then_some(s)) {
@@ -835,6 +835,25 @@ mod tests {
             vec![started(a.leader.pgid, 100)]
         });
         assert!(view.admits_op("/mnt/a", AttemptOp::Unmount).is_err());
+        let mut daemon = AttemptLedger::default();
+        daemon.record(
+            "/mnt/a",
+            AttemptOp::Daemon,
+            Leader {
+                start_time: Some(100),
+                ..leader(100)
+            },
+            u64::MAX,
+        );
+        let view = observe(&mut daemon, 10, BOOT, |a| {
+            vec![Process {
+                start_time: Some(100),
+                ..proc_in(a.leader.pgid, 'D')
+            }]
+        });
+        assert!(view.is_wedged("/mnt/a"));
+        assert!(view.admits("/mnt/a/b").is_err());
+        assert_eq!(view.admits_op("/mnt/a", AttemptOp::Unmount), Ok(()));
     }
 
     #[test]
