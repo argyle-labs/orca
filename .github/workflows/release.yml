@@ -263,6 +263,8 @@ jobs:
         run: |
           set -euo pipefail
           npm ci
+          npm run build:committed
+          git diff --exit-code -- .
           npm version --no-git-tag-version "${TAG#v}"
           npm config set //gitea.scottkey.me/api/packages/argyle-labs/npm/:_authToken "$NPM_TOKEN"
           npm publish --tag "$(case "$TAG" in *-*) echo next ;; *) echo latest ;; esac)"

@@ -4,7 +4,7 @@ import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classify, commentLines, langForPath } from "./comment-lexers.ts";
-import { capture, takeValue } from "./parse.ts";
+import { takeValue } from "./parse.ts";
 
 export { classify, commentLines } from "./comment-lexers.ts";
 
@@ -120,9 +120,10 @@ export class ExceptionBudget {
     return [...this.remaining]
       .filter(([, left]) => left > 0)
       .map(([key, left]) => {
-        const fields = key.split("\t");
-        const path = capture(fields, 0);
-        const hash = capture(fields, 1);
+        const [path, hash] = key.split("\t");
+        if (path === undefined || hash === undefined) {
+          throw new Error(`comments: malformed exception key ${key}`);
+        }
         const listed = this.listed.get(key) ?? 0;
         return `${path}: exception ${hash} is listed ${listed} times but used ${listed - left}`;
       });

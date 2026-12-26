@@ -119,7 +119,7 @@ function seamViolations(edges: Edge[], layers: Map<string, number>, seams: Set<s
     .map((edge) => `seam ${edge.from} -> ${edge.to}`);
 }
 
-function required(map: Map<string, number>, key: string): number {
+function tarjanIndex(map: Map<string, number>, key: string): number {
   const value = map.get(key);
   if (value === undefined) throw new Error(`missing tarjan index for ${key}`);
   return value;
@@ -132,8 +132,8 @@ function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): strin
   const stack: string[] = [];
   const components: string[][] = [];
   let counter = 0;
-  const indexOf = (node: string): number => required(index, node);
-  const lowOf = (node: string): number => required(lowLink, node);
+  const indexOf = (node: string): number => tarjanIndex(index, node);
+  const lowOf = (node: string): number => tarjanIndex(lowLink, node);
   const connect = (node: string): void => {
     index.set(node, counter);
     lowLink.set(node, counter);

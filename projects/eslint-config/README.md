@@ -20,7 +20,7 @@ export default defineConfig(argyleConfig({ tsconfigRootDir: import.meta.dirname,
 { "extends": "@argyle-labs/eslint-config/tsconfig.json" }
 ```
 
-Peer dependencies use caret ranges; `index.ts` is the source; `npm run build` emits the committed `index.js` and `index.d.ts`, and `orca-lint` fails when they drift.
+Peer dependencies use caret ranges. `index.ts` is the source. `npm run build:committed` emits the committed `index.js` and `index.d.ts`, and `orca-lint` fails when they drift.
 
 ## Publishing
 
