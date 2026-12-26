@@ -1157,6 +1157,12 @@ pub fn verify_sha256(data: &[u8], expected: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn decode_verified_asset(asset_b64: &str, expected_sha256: &str) -> Result<Vec<u8>> {
+    let bytes = utils::encoding::base64_decode(asset_b64).context("base64 decode")?;
+    verify_sha256(&bytes, expected_sha256).context("sha256 verify")?;
+    Ok(bytes)
+}
+
 /// Guard: bail if `checksum_url` is empty (refuse unverifiable install).
 pub fn require_checksum_url(version: &str, checksum_url: &str) -> Result<()> {
     if checksum_url.is_empty() {

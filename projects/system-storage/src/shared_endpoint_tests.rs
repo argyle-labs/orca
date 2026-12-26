@@ -138,23 +138,7 @@ mod secretprov {
         use plugin_toolkit::secrets;
 
         fn ctx() -> contract::ToolCtx {
-            use contract::config::{Config, Model};
-            let dir = std::env::temp_dir().join(format!("orca-secretprov-{}", std::process::id()));
-            contract::ToolCtx::new(std::sync::Arc::new(Config {
-                anthropic_api_key: None,
-                lmstudio_url: String::new(),
-                ollama_url: String::new(),
-                default_model: Model::LMStudio {
-                    id: String::new(),
-                    url: String::new(),
-                },
-                app_dir: dir.clone(),
-                memory_root: dir.clone(),
-                db_path: dir.join("t.db"),
-                ports: contract::config::Ports::default(),
-                env: contract::config::OrcaEnv::default(),
-                dev_mode: contract::config::DevMode::Off,
-            }))
+            contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
         }
 
         fn rt() -> tokio::runtime::Runtime {

@@ -30,14 +30,7 @@ pub struct Caps<'a, S: std::io::Read + std::io::Write> {
 }
 
 impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
-    /// Tell the host this invoke is still alive, resetting its idle timeout.
-    pub fn heartbeat(&mut self) -> Result<(), String> {
-        write_frame(self.stream, &Frame::heartbeat()).map_err(|e| format!("heartbeat: {e}"))
-    }
-
-    /// Request a host capability and block until its result. `Err` carries the
-    /// daemon's error message (or a session error rendered as a string).
-    pub fn call(&mut self, cap: &str, args: Value) -> Result<Value, String> {
+    fn send_cap(&mut self, cap: &str, args: Value) -> Result<u64, String> {
         let id = *self.next_id;
         *self.next_id = self.next_id.wrapping_add(1);
         write_frame(
@@ -50,6 +43,15 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
             },
         )
         .map_err(|e| format!("capability {cap}: send failed: {e}"))?;
+        Ok(id)
+    }
+
+    pub fn heartbeat(&mut self) -> Result<(), String> {
+        write_frame(self.stream, &Frame::heartbeat()).map_err(|e| format!("heartbeat: {e}"))
+    }
+
+    pub fn call(&mut self, cap: &str, args: Value) -> Result<Value, String> {
+        let id = self.send_cap(cap, args)?;
         loop {
             match read_frame(self.stream).map_err(|e| format!("capability {cap}: {e}"))? {
                 Some(Frame::CapResult {
@@ -92,18 +94,7 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
         args: Value,
         mut on_chunk: impl FnMut(u64, Value) -> Result<(), String>,
     ) -> Result<(), String> {
-        let id = *self.next_id;
-        *self.next_id = self.next_id.wrapping_add(1);
-        write_frame(
-            self.stream,
-            &Frame::Cap {
-                id,
-                cap: cap.to_owned(),
-                args,
-                invoke: Some(self.invoke),
-            },
-        )
-        .map_err(|e| format!("capability {cap}: send failed: {e}"))?;
+        let id = self.send_cap(cap, args)?;
         loop {
             match read_frame(self.stream).map_err(|e| format!("capability {cap}: {e}"))? {
                 Some(Frame::CapStreamChunk { id: rid, seq, data }) if rid == id => {

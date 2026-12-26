@@ -1789,17 +1789,13 @@ async fn delegate_plugin_fetch(
                 continue;
             }
         };
-        let bytes = match utils::encoding::base64_decode(&out.asset_b64) {
+        let bytes = match system::update::decode_verified_asset(&out.asset_b64, &out.sha256) {
             Ok(b) => b,
             Err(e) => {
-                errs.push(format!("{}: base64 decode: {e}", peer.peer_hostname));
+                errs.push(format!("{}: {e:#}", peer.peer_hostname));
                 continue;
             }
         };
-        if let Err(e) = system::update::verify_sha256(&bytes, &out.sha256) {
-            errs.push(format!("{}: sha256 verify: {e}", peer.peer_hostname));
-            continue;
-        }
         if let Err(e) = crate::plugin_fetch::check_signature(
             &entry.target_software,
             &bytes,
@@ -2627,43 +2623,36 @@ mod tests {
         ctx
     }
 
-    #[tokio::test]
-    async fn sideload_refuses_reserved_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
+    async fn sideload_refusal(tmp: &tempfile::TempDir, ctx: &ToolCtx, name: &str) -> String {
         let bin = tmp.path().join("komga-main.bin");
         std::fs::write(&bin, b"").unwrap();
         let args = PluginInstallArgs {
             file: Some(bin.display().to_string()),
-            name: Some("secrets".to_owned()),
+            name: Some(name.to_owned()),
             ..Default::default()
         };
-        let err = plugin_install(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("reserved"),
-            "unexpected: {err:#}"
-        );
+        format!("{:#}", plugin_install(args, ctx).await.unwrap_err())
+    }
+
+    #[tokio::test]
+    async fn sideload_refuses_reserved_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = guard_ctx(&tmp);
+        let err = sideload_refusal(&tmp, &ctx, "secrets").await;
+        assert!(err.contains("reserved"), "unexpected: {err}");
     }
 
     #[tokio::test]
     async fn sideload_refuses_malformed_name_before_probe_or_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        // An empty file: reaching a probe/spawn would fail differently.
-        let bin = tmp.path().join("komga-main.bin");
-        std::fs::write(&bin, b"").unwrap();
         for name in [
             "model.0190f2c4-7b1e-7c3a-9a8e-1d2c3b4a5f6e",
             "../x",
             "Komga",
         ] {
-            let args = PluginInstallArgs {
-                file: Some(bin.display().to_string()),
-                name: Some(name.to_owned()),
-                ..Default::default()
-            };
-            let err = plugin_install(args, &ctx).await.unwrap_err();
-            assert!(format!("{err:#}").contains("must match"), "{name}: {err:#}");
+            let err = sideload_refusal(&tmp, &ctx, name).await;
+            assert!(err.contains("must match"), "{name}: {err}");
         }
         assert!(
             !install_dir_in(tmp.path())
@@ -2681,17 +2670,10 @@ mod tests {
         let dir = install_dir_in(tmp.path());
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(install_filename("komga")), b"").unwrap();
-        let bin = tmp.path().join("komga-main.bin");
-        std::fs::write(&bin, b"").unwrap();
-        let args = PluginInstallArgs {
-            file: Some(bin.display().to_string()),
-            name: Some("komga".to_owned()),
-            ..Default::default()
-        };
-        let err = plugin_install(args, &ctx).await.unwrap_err();
+        let err = sideload_refusal(&tmp, &ctx, "komga").await;
         assert!(
-            format!("{err:#}").contains("already installed; pass --replace"),
-            "unexpected: {err:#}"
+            err.contains("already installed; pass --replace"),
+            "unexpected: {err}"
         );
         check_sideload_name(&install_dir_in(tmp.path()), "komga", true)
             .expect("replace allows overwrite");
@@ -3364,18 +3346,8 @@ mod tests {
                     [],
                 )
                 .unwrap();
-            let bin = tmp.path().join("komga-main.bin");
-            std::fs::write(&bin, b"").unwrap();
-            let args = PluginInstallArgs {
-                file: Some(bin.display().to_string()),
-                name: Some("komga".to_owned()),
-                ..Default::default()
-            };
-            let err = plugin_install(args, &ctx).await.unwrap_err();
-            assert!(
-                format!("{err:#}").contains("undotted secret"),
-                "unexpected: {err:#}"
-            );
+            let err = sideload_refusal(&tmp, &ctx, "komga").await;
+            assert!(err.contains("undotted secret"), "unexpected: {err}");
             assert!(
                 !install_dir_in(tmp.path())
                     .join(install_filename("komga"))

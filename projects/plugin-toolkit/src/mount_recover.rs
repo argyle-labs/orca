@@ -63,6 +63,23 @@ pub(crate) fn classify_stat_failure(stderr: &str) -> String {
     }
 }
 
+async fn stat_in_consumer(stat: Command, timeout: Duration) -> Result<ConsumerProbe, RecoverError> {
+    match crate::time::timeout(timeout, stat.output()).await {
+        None => Ok(ConsumerProbe::Stale),
+        Some(Err(e)) => Err(RecoverError::Io(e)),
+        Some(Ok(out)) if out.status.success => Ok(ConsumerProbe::Ok),
+        Some(Ok(out)) => {
+            if classify_stat_failure(&String::from_utf8_lossy(&out.stderr)) == "stale" {
+                Ok(ConsumerProbe::Stale)
+            } else {
+                Err(RecoverError::Io(std::io::Error::other(
+                    String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                )))
+            }
+        }
+    }
+}
+
 /// Does a host path fall under one of the watched prefixes? `/foo` matches `/foo`
 /// and `/foo/...` but not `/foobar`. An empty watch set matches everything.
 #[must_use]
@@ -766,29 +783,16 @@ impl ContainerRuntime for DockerCli {
         path: &str,
         timeout: Duration,
     ) -> Result<ConsumerProbe, RecoverError> {
-        let fut = Command::host("docker")?
-            .arg("exec")
-            .arg(id)
-            .arg("stat")
-            .arg("--")
-            .arg(path)
-            .output();
-        match crate::time::timeout(timeout, fut).await {
-            // In-container `stat` hung past the budget → stale (same rule as the
-            // host probe's timeout→stale).
-            None => Ok(ConsumerProbe::Stale),
-            Some(Err(e)) => Err(RecoverError::Io(e)),
-            Some(Ok(out)) if out.status.success => Ok(ConsumerProbe::Ok),
-            Some(Ok(out)) => {
-                if classify_stat_failure(&String::from_utf8_lossy(&out.stderr)) == "stale" {
-                    Ok(ConsumerProbe::Stale)
-                } else {
-                    Err(RecoverError::Io(std::io::Error::other(
-                        String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-                    )))
-                }
-            }
-        }
+        stat_in_consumer(
+            Command::host("docker")?
+                .arg("exec")
+                .arg(id)
+                .arg("stat")
+                .arg("--")
+                .arg(path),
+            timeout,
+        )
+        .await
     }
 
     async fn restart(&self, id: &str) -> Result<(), RecoverError> {
@@ -974,30 +978,17 @@ impl ContainerRuntime for PctCli {
         path: &str,
         timeout: Duration,
     ) -> Result<ConsumerProbe, RecoverError> {
-        let fut = Command::host("pct")?
-            .arg("exec")
-            .arg(id)
-            .arg("--")
-            .arg("stat")
-            .arg("--")
-            .arg(path)
-            .output();
-        match crate::time::timeout(timeout, fut).await {
-            // In-guest `stat` hung past the budget → stale (same rule as the host
-            // probe's timeout→stale).
-            None => Ok(ConsumerProbe::Stale),
-            Some(Err(e)) => Err(RecoverError::Io(e)),
-            Some(Ok(out)) if out.status.success => Ok(ConsumerProbe::Ok),
-            Some(Ok(out)) => {
-                if classify_stat_failure(&String::from_utf8_lossy(&out.stderr)) == "stale" {
-                    Ok(ConsumerProbe::Stale)
-                } else {
-                    Err(RecoverError::Io(std::io::Error::other(
-                        String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-                    )))
-                }
-            }
-        }
+        stat_in_consumer(
+            Command::host("pct")?
+                .arg("exec")
+                .arg(id)
+                .arg("--")
+                .arg("stat")
+                .arg("--")
+                .arg(path),
+            timeout,
+        )
+        .await
     }
 
     async fn restart(&self, id: &str) -> Result<(), RecoverError> {

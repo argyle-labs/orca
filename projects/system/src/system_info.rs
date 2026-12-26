@@ -494,6 +494,39 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+fn drm_card_devices(vendor: &str) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name().and_then(|n| n.to_str())?.to_owned();
+            if !name.starts_with("card") || name.contains('-') {
+                return None;
+            }
+            let dev = path.join("device");
+            let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
+            vendor_id
+                .trim()
+                .eq_ignore_ascii_case(vendor)
+                .then_some((name, dev))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn drm_card_display_name(dev: &Path, vendor_label: &str, card: &str) -> String {
+    let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
+    if card_name.trim().is_empty() {
+        format!("{vendor_label} GPU ({card})")
+    } else {
+        card_name.trim().to_owned()
+    }
+}
+
 /// Read AMD GPU info from sysfs under `/sys/class/drm/card*/device/`.
 #[cfg(not(target_os = "linux"))]
 const fn collect_amd_gpus() -> Vec<GpuInfo> {
@@ -502,50 +535,27 @@ const fn collect_amd_gpus() -> Vec<GpuInfo> {
 
 #[cfg(target_os = "linux")]
 fn collect_amd_gpus() -> Vec<GpuInfo> {
-    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-        return vec![];
+    let read_mib = |dev: &Path, file: &str| -> Option<u64> {
+        std::fs::read_to_string(dev.join(file))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|b| b / 1024 / 1024)
     };
-    let mut gpus = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !name.starts_with("card") || name.contains('-') {
-            continue;
-        }
-        let dev = path.join("device");
-        let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
-        if !vendor_id.trim().eq_ignore_ascii_case("0x1002") {
-            continue;
-        }
-        let busy: Option<f32> = std::fs::read_to_string(dev.join("gpu_busy_percent"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok());
-        let vram_total: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_total"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|b| b / 1024 / 1024);
-        let vram_used: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_used"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|b| b / 1024 / 1024);
-        let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
-        let display_name = if card_name.trim().is_empty() {
-            format!("AMD GPU ({name})")
-        } else {
-            card_name.trim().to_owned()
-        };
-        gpus.push(GpuInfo {
-            name: display_name,
+    drm_card_devices("0x1002")
+        .into_iter()
+        .map(|(name, dev)| GpuInfo {
+            name: drm_card_display_name(&dev, "AMD", &name),
             vendor: "amd".to_owned(),
-            vram_total_mb: vram_total,
-            vram_used_mb: vram_used,
-            utilization_percent: busy,
+            vram_total_mb: read_mib(&dev, "mem_info_vram_total"),
+            vram_used_mb: read_mib(&dev, "mem_info_vram_used"),
+            utilization_percent: std::fs::read_to_string(dev.join("gpu_busy_percent"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok()),
             temperature_c: None,
             driver_status: Some("ok".to_owned()),
             driver_install_hint: None,
-        });
-    }
-    gpus
+        })
+        .collect()
 }
 
 /// Read Intel GPU info from sysfs under `/sys/class/drm/card*/device/`.
@@ -558,29 +568,10 @@ const fn collect_intel_gpus() -> Vec<GpuInfo> {
 
 #[cfg(target_os = "linux")]
 fn collect_intel_gpus() -> Vec<GpuInfo> {
-    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-        return vec![];
-    };
-    let mut gpus = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !name.starts_with("card") || name.contains('-') {
-            continue;
-        }
-        let dev = path.join("device");
-        let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
-        if !vendor_id.trim().eq_ignore_ascii_case("0x8086") {
-            continue;
-        }
-        let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
-        let display_name = if card_name.trim().is_empty() {
-            format!("Intel GPU ({name})")
-        } else {
-            card_name.trim().to_owned()
-        };
-        gpus.push(GpuInfo {
-            name: display_name,
+    drm_card_devices("0x8086")
+        .into_iter()
+        .map(|(name, dev)| GpuInfo {
+            name: drm_card_display_name(&dev, "Intel", &name),
             vendor: "intel".to_owned(),
             vram_total_mb: None,
             vram_used_mb: None,
@@ -588,9 +579,8 @@ fn collect_intel_gpus() -> Vec<GpuInfo> {
             temperature_c: None,
             driver_status: Some("no_metrics".to_owned()),
             driver_install_hint: Some("intel-gpu-tools".to_owned()),
-        });
-    }
-    gpus
+        })
+        .collect()
 }
 
 const MIB: u64 = 1024 * 1024;
