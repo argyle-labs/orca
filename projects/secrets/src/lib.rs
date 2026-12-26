@@ -115,9 +115,16 @@ fn owned_by_this_member(
         return Ok(false);
     }
     Ok(
-        installed_plugins_dir.is_some_and(|dir| dir.join(plugin).is_file())
+        installed_plugins_dir.is_some_and(|dir| signed_install(dir, plugin))
             || manifest_plugin_enabled(conn, plugin)?,
     )
+}
+
+fn signed_install(installed_plugins_dir: &std::path::Path, plugin: &str) -> bool {
+    installed_plugins_dir.join(plugin).is_file()
+        && installed_plugins_dir
+            .join(format!("{plugin}.minisig"))
+            .is_file()
 }
 
 fn manifest_plugin_enabled(conn: &Connection, plugin: &str) -> Result<bool> {
@@ -649,7 +656,13 @@ mod tests {
         join_with_tier(&conn, false);
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lidarr"), b"bin").unwrap();
+        assert!(
+            !owned_by_this_member(&conn, "lidarr.lidarr.api_key", Some(dir.path())).unwrap(),
+            "an unsigned install owns nothing"
+        );
+        std::fs::write(dir.path().join("lidarr.minisig"), b"sig").unwrap();
         assert!(owned_by_this_member(&conn, "lidarr.lidarr.api_key", Some(dir.path())).unwrap());
+        std::fs::write(dir.path().join("sonarr.minisig"), b"sig").unwrap();
         assert!(!owned_by_this_member(&conn, "sonarr.sonarr.api_key", Some(dir.path())).unwrap());
         assert!(!owned_by_this_member(&conn, "lidarr.lidarr.api_key", None).unwrap());
     }
@@ -974,7 +987,7 @@ mod tests {
         assert!(grant_checked(&conn, "mylar", "anthropic_api_key", "a").unwrap());
         assert!(delete(&conn, "anthropic_api_key").unwrap());
         upsert(&conn, "anthropic_api_key", "inline", "", None).unwrap();
-        assert!(list_grants(&conn).unwrap().is_empty());
+        assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
     }
 
     #[test]
@@ -988,7 +1001,7 @@ mod tests {
         assert!(grant_checked(&conn, "mylar", "gitea.*", "a").is_err());
         assert!(grant_checked(&conn, "mylar", "gitea.%", "a").is_err());
         assert!(grant_checked(&conn, "mylar", "", "a").is_err());
-        assert!(list_grants(&conn).unwrap().is_empty());
+        assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
     }
 
     #[test]
@@ -1075,11 +1088,13 @@ mod tests {
         // `github_token` (no dots) must not be misread as a github instance.
         upsert(&conn, "github_token", "inline", "", None).unwrap();
         write_inline_value(&conn, "github_token", "tok").unwrap();
-        assert!(list_provider_instances(&conn, "github").unwrap().is_empty());
-        assert!(
-            list_provider_instances(&conn, "github_token")
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            list_provider_instances(&conn, "github").unwrap(),
+            Vec::<ProviderInstance>::new()
+        );
+        assert_eq!(
+            list_provider_instances(&conn, "github_token").unwrap(),
+            Vec::<ProviderInstance>::new()
         );
     }
 
@@ -1159,7 +1174,7 @@ mod tests {
         seed(&conn, "gitea.token", "t");
         grant(&conn, "zot", "gitea.token", "operator").unwrap();
         assert!(revoke(&conn, "zot", "gitea.token").unwrap());
-        assert!(list_grants(&conn).unwrap().is_empty());
+        assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
         assert!(denied(exec_secret_op(
             &conn,
             &plugin("zot"),

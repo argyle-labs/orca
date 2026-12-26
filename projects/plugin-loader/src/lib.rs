@@ -2486,7 +2486,7 @@ mod surface_tests {
         let foreign =
             openapi::surface::ApiSurface::parse(&surface_json("bad", "elsewhere")).unwrap();
         assert!(register_surfaces("rollp", &[good.clone(), foreign]).is_err());
-        assert!(spec::surfaces::deregister("rollp").is_empty());
+        assert_eq!(spec::surfaces::deregister("rollp"), Vec::<String>::new());
         register_surfaces("rollp", &[good]).unwrap();
         assert_eq!(spec::surfaces::deregister("rollp").len(), 2);
     }

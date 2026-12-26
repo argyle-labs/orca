@@ -1733,7 +1733,7 @@ mod tests {
 
     #[test]
     fn plugin_verb_domains_from_empty_is_empty() {
-        assert!(plugin_verb_domains_from(&[]).is_empty());
+        assert_eq!(plugin_verb_domains_from(&[]), Vec::<String>::new());
     }
 
     #[test]

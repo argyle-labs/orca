@@ -2141,7 +2141,7 @@ mod tests {
         ];
         let (by_id, conflicts) = index_ids(&tools);
         assert_eq!(by_id.len(), 2);
-        assert!(conflicts.is_empty());
+        assert_eq!(conflicts, Vec::<String>::new());
     }
 
     #[test]

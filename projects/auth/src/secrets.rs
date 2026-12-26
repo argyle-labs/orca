@@ -489,7 +489,10 @@ async fn secret_detail(
 /// The `secrets.upsert` write path. Validates the backend + required fields,
 /// then upserts the metadata row and (for `inline`) the encrypted value.
 /// Idempotent create-or-replace (HTTP PUT semantics).
-pub(crate) async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<SecretMutationReport> {
+pub(crate) async fn write_secret(
+    args: SecretWriteArgs,
+    registry: BackendRegistry<'_>,
+) -> anyhow::Result<SecretMutationReport> {
     // Field-based, backend-agnostic validation: `inline` stores a value locally;
     // every other backend is resolved by a registered `secrets_backend` plugin
     // from its `ref_path`, so we don't gate on a known-backends list here.
@@ -505,6 +508,7 @@ pub(crate) async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<Secret
         }
     } else if let Some(ref_path) = &args.ref_path {
         ensure_ref_in_orca_vault(&args.backend, ref_path)?;
+        registry.ensure_registered(&args.backend).await?;
     } else {
         bail!(
             "`ref_path` is required for backend={} (e.g. 'op://orca/Item/field')",
@@ -552,19 +556,18 @@ async fn secret_upsert(
     args: SecretWriteArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretMutationReport> {
-    ensure_backend_on_host(
-        &args.backend,
-        &tool_registry::cli::DaemonEndpoint::for_ctx(ctx),
-    )
-    .await?;
-    write_secret(args).await
+    let daemon = tool_registry::cli::DaemonEndpoint::for_ctx(ctx);
+    write_secret(args, BackendRegistry::for_this_process(&daemon)).await
 }
 
 const ONEPASSWORD_BACKEND: &str = "onepassword";
 const ORCA_VAULT_REF_PREFIX: &str = "op://orca/";
 
 fn ensure_ref_in_orca_vault(backend: &str, ref_path: &str) -> anyhow::Result<()> {
-    if backend == ONEPASSWORD_BACKEND && !ref_path.starts_with(ORCA_VAULT_REF_PREFIX) {
+    let in_orca_vault = ref_path
+        .strip_prefix(ORCA_VAULT_REF_PREFIX)
+        .is_some_and(|item_and_field| !item_and_field.is_empty());
+    if backend == ONEPASSWORD_BACKEND && !in_orca_vault {
         return Err(contract::OrcaError::invalid(format!(
             "1Password refs must live in the `orca` vault ({ORCA_VAULT_REF_PREFIX}<item>/<field>); got '{ref_path}'"
         ))
@@ -573,31 +576,51 @@ fn ensure_ref_in_orca_vault(backend: &str, ref_path: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-async fn ensure_backend_on_host(
-    backend: &str,
-    daemon: &tool_registry::cli::DaemonEndpoint,
-) -> anyhow::Result<()> {
-    let in_process = secrets::ensure_backend_registered(backend);
-    if in_process.is_ok() {
-        return in_process;
+#[derive(Clone, Copy)]
+pub(crate) enum BackendRegistry<'a> {
+    ThisProcess,
+    LocalDaemon(&'a tool_registry::cli::DaemonEndpoint),
+}
+
+impl<'a> BackendRegistry<'a> {
+    pub(crate) fn for_this_process(daemon: &'a tool_registry::cli::DaemonEndpoint) -> Self {
+        let serving = crate::loopback_token::get().is_some();
+        if serving || !daemon.reachable() {
+            Self::ThisProcess
+        } else {
+            Self::LocalDaemon(daemon)
+        }
     }
-    let Some(client) = tool_registry::cli::daemon_client().filter(|_| daemon.reachable()) else {
-        return in_process;
-    };
-    let listed = client
-        .post_tool(
-            daemon,
-            <SecretBackendList as contract::OrcaToolDef>::NAME,
-            serde_json::to_value(SecretBackendListArgs {})?,
-            None,
-        )
-        .await?;
-    let report: SecretBackendListReport = serde_json::from_value(listed)
-        .map_err(|e| anyhow!("decode daemon secrets backends: {e}"))?;
+
+    async fn ensure_registered(self, backend: &str) -> anyhow::Result<()> {
+        let in_process = secrets::ensure_backend_registered(backend);
+        let Self::LocalDaemon(daemon) = self else {
+            return in_process;
+        };
+        if in_process.is_ok() {
+            return in_process;
+        }
+        let client = tool_registry::cli::daemon_client()
+            .ok_or_else(|| anyhow!("no daemon client installed to list secrets backends"))?;
+        let listed = client
+            .post_tool(
+                daemon,
+                <SecretBackendList as contract::OrcaToolDef>::NAME,
+                serde_json::to_value(SecretBackendListArgs {})?,
+                None,
+            )
+            .await?;
+        let report: SecretBackendListReport = serde_json::from_value(listed)
+            .map_err(|e| anyhow!("decode daemon secrets backends: {e}"))?;
+        ensure_listed(backend, &report)
+    }
+}
+
+fn ensure_listed(backend: &str, report: &SecretBackendListReport) -> anyhow::Result<()> {
     if report.backends.iter().any(|b| b.backend == backend) {
         return Ok(());
     }
-    let registered: Vec<String> = report.backends.into_iter().map(|b| b.backend).collect();
+    let registered: Vec<&str> = report.backends.iter().map(|b| b.backend.as_str()).collect();
     bail!(
         "secrets backend '{backend}' is not registered on this host; registered: {}",
         registered.join(", ")
@@ -1037,7 +1060,8 @@ mod tests {
 
     #[tokio::test]
     async fn write_rejects_value_stdin_from_a_stdinless_surface() {
-        let Err(err) = write_secret(inline_args(None, true)).await else {
+        let Err(err) = write_secret(inline_args(None, true), BackendRegistry::ThisProcess).await
+        else {
             panic!("value_stdin must be rejected off the CLI");
         };
         assert!(
@@ -1056,11 +1080,41 @@ mod tests {
             ref_path: Some("op://Homelab/jomfhaddllyuwp2yiibfsn4eba/api key".into()),
             description: None,
         };
-        let Err(err) = write_secret(args).await else {
+        let Err(err) = write_secret(args, BackendRegistry::ThisProcess).await else {
             panic!("a ref outside the orca vault must be refused");
         };
         assert!(err.to_string().contains("`orca` vault"), "{err}");
         assert!(ensure_ref_in_orca_vault("onepassword", "op://orca/lidarr/api key").is_ok());
+    }
+
+    #[test]
+    fn onepassword_refs_must_name_the_orca_vault_exactly() {
+        for near_miss in [
+            "op://orca-evil/x/y",
+            "op://ORCA/x/y",
+            "op://orca",
+            "op://orca/",
+            " op://orca/x/y",
+        ] {
+            assert!(
+                ensure_ref_in_orca_vault("onepassword", near_miss).is_err(),
+                "{near_miss}"
+            );
+        }
+        assert!(ensure_ref_in_orca_vault("vault", "kv/orca").is_ok());
+    }
+
+    #[test]
+    fn a_backend_the_daemon_lists_is_accepted() {
+        let report = SecretBackendListReport {
+            backends: vec![SecretBackendEntry {
+                backend: "onepassword".into(),
+                capabilities: contract::secrets_backend::BackendCapabilities::writable(),
+            }],
+        };
+        assert!(ensure_listed("onepassword", &report).is_ok());
+        let err = ensure_listed("bitwarden", &report).unwrap_err().to_string();
+        assert!(err.contains("registered: onepassword"), "{err}");
     }
 
     #[tokio::test]
@@ -1073,10 +1127,7 @@ mod tests {
             ref_path: Some("x://y".into()),
             description: None,
         };
-        let daemon = tool_registry::cli::DaemonEndpoint::for_ctx(&contract::ToolCtx::new(
-            std::sync::Arc::new(contract::config::Config::sandboxed()),
-        ));
-        let Err(err) = ensure_backend_on_host(&args.backend, &daemon).await else {
+        let Err(err) = write_secret(args, BackendRegistry::ThisProcess).await else {
             panic!("unregistered backend must be rejected");
         };
         let err = err.to_string();
@@ -1098,14 +1149,17 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             contract::secrets_backend::register_provider(std::sync::Arc::new(Upsertable)).unwrap();
-            let report = write_secret(SecretWriteArgs {
-                name: "gh".into(),
-                backend: "upsert-test-backend".into(),
-                value: None,
-                value_stdin: false,
-                ref_path: Some("op://Personal/orca-gh/token".into()),
-                description: None,
-            })
+            let report = write_secret(
+                SecretWriteArgs {
+                    name: "gh".into(),
+                    backend: "upsert-test-backend".into(),
+                    value: None,
+                    value_stdin: false,
+                    ref_path: Some("op://Personal/orca-gh/token".into()),
+                    description: None,
+                },
+                BackendRegistry::ThisProcess,
+            )
             .await
             .expect("external-backend upsert succeeds");
             assert_eq!(report.backend, "upsert-test-backend");
@@ -1182,9 +1236,12 @@ mod tests {
     }
 
     async fn inline_put_and_restore_round_trip() {
-        write_secret(inline_args(Some("one"), false))
-            .await
-            .expect("seed inline");
+        write_secret(
+            inline_args(Some("one"), false),
+            BackendRegistry::ThisProcess,
+        )
+        .await
+        .expect("seed inline");
         assert_eq!(put_secret("s", "two").await.unwrap(), "inline");
         assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "two");
         restore_secret("s").await.unwrap();
@@ -1192,9 +1249,12 @@ mod tests {
         assert!(restore_secret("s").await.is_err());
         assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "one");
         put_secret("s", "two").await.unwrap();
-        write_secret(inline_args(Some("three"), false))
-            .await
-            .expect("re-upsert inline");
+        write_secret(
+            inline_args(Some("three"), false),
+            BackendRegistry::ThisProcess,
+        )
+        .await
+        .expect("re-upsert inline");
         assert!(restore_secret("s").await.is_err());
         assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "three");
         assert!(put_secret("s", "").await.is_err());
@@ -1216,14 +1276,17 @@ mod tests {
         ))
         .unwrap();
         for (name, backend) in [("w", "auth-test-writable"), ("r", "auth-test-readonly")] {
-            write_secret(SecretWriteArgs {
-                name: name.into(),
-                backend: backend.into(),
-                value: None,
-                value_stdin: false,
-                ref_path: Some(format!("op://v/{name}/password")),
-                description: None,
-            })
+            write_secret(
+                SecretWriteArgs {
+                    name: name.into(),
+                    backend: backend.into(),
+                    value: None,
+                    value_stdin: false,
+                    ref_path: Some(format!("op://v/{name}/password")),
+                    description: None,
+                },
+                BackendRegistry::ThisProcess,
+            )
             .await
             .expect("seed external");
         }
@@ -1237,14 +1300,17 @@ mod tests {
         let err = restore_secret("w").await.unwrap_err().to_string();
         assert!(err.contains("no previous value"), "{err}");
         put_secret("w", "again").await.unwrap();
-        write_secret(SecretWriteArgs {
-            name: "w".into(),
-            backend: "auth-test-writable".into(),
-            value: None,
-            value_stdin: false,
-            ref_path: Some("op://v/w/password".into()),
-            description: None,
-        })
+        write_secret(
+            SecretWriteArgs {
+                name: "w".into(),
+                backend: "auth-test-writable".into(),
+                value: None,
+                value_stdin: false,
+                ref_path: Some("op://v/w/password".into()),
+                description: None,
+            },
+            BackendRegistry::ThisProcess,
+        )
         .await
         .expect("re-upsert external");
         assert!(restore_secret("w").await.is_err());

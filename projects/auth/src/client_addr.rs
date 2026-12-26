@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn entries_are_addresses_or_cidr_ranges_and_one_bad_entry_refuses_all() {
-        assert!(TrustedProxies::parse("").unwrap().0.is_empty());
+        assert_eq!(TrustedProxies::parse("").unwrap().0.len(), 0);
         assert_eq!(proxies("10.0.0.1, 10.0.4.0/24 ,2001:db8::/32").0.len(), 3);
         for bad in [
             "10.0.0.1,nope",

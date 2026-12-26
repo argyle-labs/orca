@@ -1310,7 +1310,7 @@ mod tests {
             .unwrap();
             assert!(created.token.starts_with("orca_"), "{}", created.token);
             assert_eq!(created.name, "ci-runner");
-            assert!(!created.id.is_empty());
+            assert_ne!(created.id, "");
 
             // It now shows up in the list with the fields we set.
             let listed = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
