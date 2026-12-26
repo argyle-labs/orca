@@ -480,6 +480,10 @@ pub async fn dispatch_unit<S: std::hash::BuildHasher + Sync>(
     if !routes.contains(&name) {
         return None;
     }
+    let ctx = match ctx_with_peer(matches, ctx) {
+        Ok(ctx) => ctx,
+        Err(e) => return Some(Err(e)),
+    };
     let args = match build_unit_args(op_sub, input_schemas.get(&name)) {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
@@ -849,6 +853,10 @@ pub async fn dispatch_plugin_verb<S: std::hash::BuildHasher + Sync>(
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };
+    let ctx = match ctx_with_peer(matches, ctx) {
+        Ok(ctx) => ctx,
+        Err(e) => return Some(Err(e)),
+    };
     Some(run_unit(&name, args, &ctx).await)
 }
 
@@ -856,17 +864,7 @@ pub async fn dispatch_plugin_verb<S: std::hash::BuildHasher + Sync>(
 // as unit ops (typed at the contract layer; forwarded as JSON here).
 async fn run_diag(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
     let out = if let Some(peer) = ctx.peer() {
-        ctx.service::<Arc<dyn RemoteExec>>()?
-            .exec(
-                peer,
-                name,
-                args,
-                contract::RemoteCallOrigin {
-                    caller: ctx.relay_caller(),
-                    correlation_id: ctx.correlation_id().map(str::to_owned),
-                },
-            )
-            .await?
+        exec_on_peer(peer, name, args, ctx).await?
     } else if DaemonEndpoint::for_ctx(ctx).reachable() {
         post_daemon_raw(name, &args, ctx).await?
     } else {
@@ -877,6 +875,25 @@ async fn run_diag(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
     };
     say_out(&crate::value_to_text(&out))?;
     Ok(())
+}
+
+async fn exec_on_peer(
+    peer: &str,
+    name: &str,
+    args: JsonRpcValue,
+    ctx: &ToolCtx,
+) -> Result<JsonRpcValue> {
+    ctx.service::<Arc<dyn RemoteExec>>()?
+        .exec(
+            peer,
+            name,
+            args,
+            contract::RemoteCallOrigin {
+                caller: ctx.relay_caller(),
+                correlation_id: ctx.correlation_id().map(str::to_owned),
+            },
+        )
+        .await
 }
 
 /// The `--system-id <uuid>` flag on unit and plugin verb leaves; carried to
@@ -934,7 +951,9 @@ async fn run_unit(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
     if routed && ctx.peer().is_some() {
         anyhow::bail!("conflicting routing target: use --system-id alone");
     }
-    let out = if DaemonEndpoint::for_ctx(ctx).reachable() {
+    let out = if let Some(peer) = ctx.peer() {
+        exec_on_peer(peer, name, args, ctx).await?
+    } else if DaemonEndpoint::for_ctx(ctx).reachable() {
         post_daemon_raw(name, &args, ctx).await?
     } else if routed {
         anyhow::bail!("--system-id needs the local daemon, which is not reachable");
@@ -2112,6 +2131,56 @@ mod tests {
         assert_eq!(
             *rec.0.lock().unwrap(),
             vec![("host-x".to_owned(), "diagnostics.repair".to_owned())]
+        );
+    }
+
+    #[test]
+    fn dispatch_plugin_verb_with_peer_routes_remote() {
+        let cmd = with_peer_flag(
+            Command::new("orca").subcommand(
+                Command::new("stack")
+                    .subcommand_required(true)
+                    .subcommand(unit_op_leaf("backup")),
+            ),
+        );
+        let m = cmd.get_matches_from(["orca", "stack", "backup", "--peer", "freyr"]);
+        let (rec, ctx) = peer_ctx();
+        block_on(dispatch_plugin_verb(
+            &m,
+            ctx,
+            &["stack".to_owned()],
+            &HashMap::new(),
+        ))
+        .expect("Some")
+        .unwrap();
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![("freyr".to_owned(), "stack.backup".to_owned())]
+        );
+    }
+
+    #[test]
+    fn dispatch_unit_with_peer_routes_remote() {
+        let cmd = with_peer_flag(
+            Command::new("orca").subcommand(
+                Command::new("vm")
+                    .subcommand_required(true)
+                    .subcommand(unit_op_leaf("start")),
+            ),
+        );
+        let m = cmd.get_matches_from(["orca", "vm", "start", "--peer", "host-z"]);
+        let (rec, ctx) = peer_ctx();
+        block_on(dispatch_unit(
+            &m,
+            ctx,
+            &["vm.start".to_owned()],
+            &HashMap::new(),
+        ))
+        .expect("Some")
+        .unwrap();
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![("host-z".to_owned(), "vm.start".to_owned())]
         );
     }
 
