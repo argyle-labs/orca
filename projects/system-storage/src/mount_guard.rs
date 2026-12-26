@@ -962,7 +962,7 @@ mod tests {
         };
         assert_eq!(
             steps.steps[0].command.as_deref(),
-            Some("/usr/bin/umount -l -- /mnt/backups")
+            Some("/usr/bin/umount --no-canonicalize -l -- /mnt/backups")
         );
         assert_eq!(steps.steps[1].title, "Reboot in a maintenance window");
     }

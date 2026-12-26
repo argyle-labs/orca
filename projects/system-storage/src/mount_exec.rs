@@ -134,7 +134,8 @@ pub struct MountRunner {
     pub bin_dir: Option<PathBuf>,
     pub trusted_owner: u32,
     pub mount_roots: Vec<PathBuf>,
-    pub s3_owner: Option<ServiceOwner>,
+    pub s3_owner: Result<Option<ServiceOwner>, String>,
+    lingering: std::sync::Mutex<Vec<Attempt>>,
     pub timeout: Duration,
     pub kill_grace: Duration,
     pub ledger_path: PathBuf,
@@ -167,7 +168,8 @@ impl MountRunner {
             bin_dir: None,
             trusted_owner: 0,
             mount_roots: host_mount_roots().map_err(std::io::Error::other)?,
-            s3_owner: host_s3_owner().map_err(std::io::Error::other)?,
+            s3_owner: host_s3_owner(),
+            lingering: std::sync::Mutex::default(),
             timeout: MOUNT_EXEC_TIMEOUT,
             kill_grace: KILL_GRACE,
             ledger_path: crate::mount_guard::host_ledger_path(),
@@ -261,10 +263,6 @@ impl MountRunner {
         .await
     }
 
-    async fn verify_target(&self, target: &str) -> Result<(), String> {
-        self.inspect(target, verify_target).await
-    }
-
     pub async fn mount(&self, req: &MountReq) -> Result<(), MountError> {
         req.check_secret_file()?;
         let plan = MountPlan::resolve(
@@ -273,12 +271,23 @@ impl MountRunner {
             &self.drivers,
             &RootGrants {
                 credential: req.secret_file.as_ref().map(|sf| sf.contents.as_str()),
-                service_owner: self.s3_owner,
+                service_owner: self.s3_owner.as_ref().ok().copied().flatten(),
             },
         )
-        .map_err(|e| format!("refusing to mount {}: {e}", req.target))?;
+        .map_err(|e| match &self.s3_owner {
+            Err(why) if e == plugin_toolkit::storage::S3_OWNER_MISSING => {
+                format!("refusing to mount {}: {e} ({why})", req.target)
+            }
+            _ => format!("refusing to mount {}: {e}", req.target),
+        })?;
         self.mount_root(&req.target)?;
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
+        let mounted = self.mount_locked(req, &plan).await;
+        self.release_after_helpers_exit(lock);
+        mounted
+    }
+
+    async fn mount_locked(&self, req: &MountReq, plan: &MountPlan) -> Result<(), MountError> {
         if self.admit(&req.target).await? == Admission::Served {
             return Ok(());
         }
@@ -335,10 +344,38 @@ impl MountRunner {
 
     pub async fn umount(&self, target: &str) -> Result<(), MountError> {
         self.mount_root(target)?;
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
+        let unmounted = self.umount_locked(target).await;
+        self.release_after_helpers_exit(lock);
+        unmounted
+    }
+
+    async fn umount_locked(&self, target: &str) -> Result<(), MountError> {
         self.admit(target).await?;
         self.check_target_dirs(target, false).await?;
         self.umount_admitted(target).await
+    }
+
+    fn release_after_helpers_exit(&self, lock: std::fs::File) {
+        let survivors = std::mem::take(
+            &mut *self
+                .lingering
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if survivors.is_empty() {
+            return;
+        }
+        let members = self.members;
+        tokio::spawn(async move {
+            while survivors
+                .iter()
+                .any(|a| members(a).iter().any(|p| !p.has_exited()))
+            {
+                tokio::time::sleep(DAEMON_POLL).await;
+            }
+            drop(lock);
+        });
     }
 
     async fn umount_admitted(&self, target: &str) -> Result<(), MountError> {
@@ -484,7 +521,11 @@ impl MountRunner {
         helpers: &[String],
     ) -> Result<(tokio::process::Child, u32, uuid::Uuid), String> {
         let output = op != AttemptOp::Daemon;
-        self.verify_target(target).await?;
+        if op == AttemptOp::Unmount {
+            self.inspect(target, verify_unmount_target).await?;
+        } else {
+            self.inspect(target, verify_target).await?;
+        }
         let program = self.program(call)?;
         let shown = program.display().to_string();
         let piped = || {
@@ -597,12 +638,18 @@ impl MountRunner {
                 tokio::task::spawn_blocking(move || utils::procs::wait_exit(pgid, grace)).await;
         }
         let mut ledger = AttemptLedger::load(&self.ledger_path);
-        let lingering = ledger
+        let survivor = ledger
             .attempts
             .iter()
-            .find(|a| a.id == id)
-            .is_some_and(|a| (self.members)(a).iter().any(|p| !p.has_exited()));
-        if !lingering {
+            .find(|a| a.id == id && (self.members)(a).iter().any(|p| !p.has_exited()))
+            .cloned();
+        let lingering = survivor.is_some();
+        if let Some(attempt) = survivor {
+            self.lingering
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(attempt);
+        } else {
             ledger.forget(id);
         }
         if let Err(e) = self.save(&ledger) {
@@ -882,10 +929,10 @@ fn remote_root(path: &Path) -> String {
     )
 }
 
-#[cfg(target_os = "linux")]
-fn verify_target(root: &Path, target: &Path) -> Result<(), String> {
-    use rustix::fs::{Mode, OFlags, ResolveFlags};
-    let refused = |e: rustix::io::Errno| format!("refused mount target {}: {e}", target.display());
+fn split_target<'a>(
+    root: &Path,
+    target: &'a Path,
+) -> Result<(&'a Path, &'a std::ffi::OsStr), String> {
     let rel = target
         .strip_prefix(root)
         .map_err(|_| format!("{} is outside {}", target.display(), root.display()))?;
@@ -896,40 +943,99 @@ fn verify_target(root: &Path, target: &Path) -> Result<(), String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    Ok((parent, name))
+}
+
+fn refused_target(target: &Path, e: rustix::io::Errno) -> String {
+    format!("refused mount target {}: {e}", target.display())
+}
+
+#[cfg(target_os = "linux")]
+fn open_parent(root: &Path, target: &Path) -> Result<rustix::fd::OwnedFd, String> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags};
+    let (parent, _) = split_target(root, target)?;
     let dir = rustix::fs::open(
         root,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|e| format!("open {}: {e}", root.display()))?;
-    let parent = rustix::fs::openat2(
+    rustix::fs::openat2(
         &dir,
         parent,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV | ResolveFlags::BENEATH,
     )
-    .map_err(refused)?;
-    rustix::fs::openat(
-        &parent,
-        name,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map(drop)
-    .map_err(refused)
+    .map_err(|e| refused_target(target, e))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn verify_target(_root: &Path, target: &Path) -> Result<(), String> {
+fn open_parent(root: &Path, target: &Path) -> Result<rustix::fd::OwnedFd, String> {
     use rustix::fs::{Mode, OFlags};
+    split_target(root, target)?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("refused mount target {}", target.display()))?;
     rustix::fs::open(
-        target,
+        parent,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
+    .map_err(|e| refused_target(target, e))
+}
+
+fn verify_target(root: &Path, target: &Path) -> Result<(), String> {
+    use rustix::fs::{Mode, OFlags};
+    let parent = open_parent(root, target)?;
+    let (_, name) = split_target(root, target)?;
+    #[cfg(target_os = "linux")]
+    let flags = OFlags::PATH;
+    #[cfg(not(target_os = "linux"))]
+    let flags = OFlags::RDONLY;
+    rustix::fs::openat(
+        &parent,
+        name,
+        flags | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
     .map(drop)
-    .map_err(|e| format!("refused mount target {}: {e}", target.display()))
+    .map_err(|e| refused_target(target, e))
+}
+
+#[cfg(target_os = "linux")]
+fn verify_unmount_target(root: &Path, target: &Path) -> Result<(), String> {
+    use rustix::fs::{AtFlags, FileType, StatxFlags};
+    let parent = open_parent(root, target)?;
+    let (_, name) = split_target(root, target)?;
+    let stat = rustix::fs::statx(
+        &parent,
+        name,
+        AtFlags::SYMLINK_NOFOLLOW | AtFlags::STATX_DONT_SYNC,
+        StatxFlags::TYPE,
+    )
+    .map_err(|e| refused_target(target, e))?;
+    if FileType::from_raw_mode(u32::from(stat.stx_mode)) == FileType::Symlink {
+        return Err(format!(
+            "refused mount target through symlink {}",
+            target.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verify_unmount_target(root: &Path, target: &Path) -> Result<(), String> {
+    let parent = open_parent(root, target)?;
+    let (_, name) = split_target(root, target)?;
+    match rustix::fs::readlinkat(&parent, name, Vec::new()) {
+        Err(rustix::io::Errno::INVAL) => Ok(()),
+        Ok(_) => Err(format!(
+            "refused mount target through symlink {}",
+            target.display()
+        )),
+        Err(e) => Err(refused_target(target, e)),
+    }
 }
 
 fn group_id(pgid: u32) -> Option<rustix::process::Pid> {
@@ -981,10 +1087,11 @@ impl MountRunner {
             bin_dir: Some(root.join("bin")),
             trusted_owner: rustix::process::getuid().as_raw(),
             mount_roots: vec![root.to_path_buf()],
-            s3_owner: Some(ServiceOwner {
+            s3_owner: Ok(Some(ServiceOwner {
                 uid: 1000,
                 gid: 1000,
-            }),
+            })),
+            lingering: std::sync::Mutex::default(),
             timeout: Duration::from_secs(1),
             kill_grace: Duration::from_millis(200),
             ledger_path: root.join("run").join("mount-attempts.json"),
@@ -1249,15 +1356,13 @@ mod tests {
         let err = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
         assert!(err.contains("survived and is tracked as stuck"), "{err}");
         std::fs::remove_dir_all(rig.target()).unwrap();
-        let again = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
-        assert!(again.starts_with("wedged:"), "{again}");
-        let release = rig
-            .runner
-            .umount(&rig.target())
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(release.starts_with("wedged:"), "{release}");
+        let again = rig.runner.mount(&rig.req()).await.unwrap_err();
+        assert!(matches!(again, MountError::Busy(_)), "{again}");
+        let release = rig.runner.umount(&rig.target()).await.unwrap_err();
+        assert!(matches!(release, MountError::Busy(_)), "{release}");
+        let mut ledger = AttemptLedger::load(&rig.runner.ledger_path);
+        let view = observe(&mut ledger, unix_now(), RIG_BOOT, unkillable);
+        assert!(view.admits(&rig.target()).is_err());
         assert_eq!(rig.calls(), 1);
         assert!(
             !Path::new(&rig.target()).exists(),
@@ -1829,6 +1934,28 @@ mod tests {
         assert!(err.starts_with("refused mount target"), "{err}");
     }
 
+    #[test]
+    fn unmount_checks_the_target_name_without_opening_it() {
+        let dir = rig_dir();
+        let target = dir.path().join("not-a-dir");
+        std::fs::write(&target, "").unwrap();
+        assert!(verify_target(dir.path(), &target).is_err());
+        assert_eq!(verify_unmount_target(dir.path(), &target), Ok(()));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        assert!(verify_unmount_target(dir.path(), &link).is_err());
+        assert!(verify_unmount_target(dir.path(), &dir.path().join("absent")).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_malformed_s3_owner_refuses_only_s3() {
+        let mut rig = Rig::new("exit 0", crate::mount_guard::group_of);
+        rig.runner.s3_owner = Err("refused service owner \"x\"".to_owned());
+        let err = rig.runner.mount(&rig.s3()).await.unwrap_err().to_string();
+        assert!(err.contains("refused service owner"), "{err}");
+        rig.runner.mount(&rig.req()).await.unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn real_util_linux_unmounts_a_bind_mount_under_the_root() {
         if !cfg!(target_os = "linux") || !rustix::process::geteuid().is_root() {
@@ -1913,7 +2040,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn an_s3_mount_without_a_service_owner_is_refused() {
         let mut rig = Rig::new("exit 0", crate::mount_guard::group_of);
-        rig.runner.s3_owner = None;
+        rig.runner.s3_owner = Ok(None);
         let err = rig.runner.mount(&rig.s3()).await.unwrap_err().to_string();
         assert!(
             err.contains(plugin_toolkit::storage::S3_OWNER_MISSING),
