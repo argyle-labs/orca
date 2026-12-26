@@ -139,6 +139,7 @@ impl Harness {
             RequiredAuthority::Billable,
         )?;
         secrets::upsert(&conn, "node-1.dns.token", "inline", "", None)?;
+        config_source::repo::save(&conn, &repo)?;
         Ok(Self {
             dir,
             work,
@@ -225,6 +226,7 @@ impl Harness {
         reviewed: Option<&str>,
         dry_run: bool,
     ) -> anyhow::Result<RunReport> {
+        config_source::repo::save(&self.conn, &self.repo)?;
         let git = self.git();
         let head = git.pull()?;
         sync::run_head(
@@ -1432,21 +1434,12 @@ fn switching_the_branch_holds_its_first_apply() {
 fn fleet_documents_are_read_from_the_applied_commit_with_admin_authority() {
     let mut h = Harness::new().unwrap();
     h.bootstrap().unwrap();
-    let policy = "config/_fleet/rollout.toml";
-    let read = |h: &Harness| {
-        config_source::fleet_docs::applied_document(
-            &h.conn,
-            &h.git(),
-            h.repo.require_signed,
-            "rollout.toml",
-        )
-    };
-    h.write(policy, "applied = 1\n").unwrap();
+    h.write(POLICY, "applied = 1\n").unwrap();
     h.commit("unsigned policy only", &[]).unwrap();
-    assert_eq!(h.sync().unwrap().outcome, RunOutcome::UpToDate);
-    assert_eq!(read(&h).unwrap().text, "applied = 1\n");
+    assert_eq!(h.sync().unwrap().outcome, RunOutcome::Applied);
+    assert_eq!(read_policy(&h).unwrap(), "applied = 1\n");
 
-    h.write(policy, "applied = 2\n").unwrap();
+    h.write(POLICY, "applied = 2\n").unwrap();
     h.write(
         &format!("{HOST_DIR}/cloud.toml"),
         "[[cloud_instance]]\nname = \"node-9\"\n",
@@ -1456,13 +1449,13 @@ fn fleet_documents_are_read_from_the_applied_commit_with_admin_authority() {
         .unwrap();
     assert_eq!(h.sync().unwrap().outcome, RunOutcome::Held);
     assert_eq!(
-        read(&h).unwrap().text,
+        read_policy(&h).unwrap(),
         "applied = 1\n",
         "a head that is not applied is never read"
     );
 
     h.repo.require_signed = true;
-    let err = read(&h).unwrap_err().to_string();
+    let err = read_policy(&h).unwrap_err().to_string();
     assert!(err.contains("carries no `admin` authority"), "{err}");
 }
 
@@ -1555,21 +1548,13 @@ fn an_approved_plan_never_authorizes_the_fleet_documents_its_commit_changed() {
     let mut h = Harness::new().unwrap();
     h.bootstrap().unwrap();
     h.repo.require_signed = true;
-    h.write("config/_fleet/rollout.toml", "applied = 1\n")
-        .unwrap();
+    h.write(POLICY, "applied = 1\n").unwrap();
     add_node_9(&h).unwrap();
     h.commit("unsigned policy and a billable change", &[])
         .unwrap();
     assert_eq!(h.sync().unwrap().outcome, RunOutcome::Held);
     assert_eq!(h.approve().unwrap().outcome, RunOutcome::Applied);
-    let err = config_source::fleet_docs::applied_document(
-        &h.conn,
-        &h.git(),
-        h.repo.require_signed,
-        "rollout.toml",
-    )
-    .unwrap_err()
-    .to_string();
+    let err = read_policy(&h).unwrap_err().to_string();
     assert!(err.contains("carries no `admin` authority"), "{err}");
 }
 
@@ -1673,7 +1658,7 @@ fn revoking_a_signer_between_plan_and_apply_moves_the_plan() {
 }
 
 #[test]
-fn a_plan_that_keeps_moving_is_audited_but_never_refused() {
+fn a_plan_that_keeps_moving_is_audited_and_retried_below_the_cap() {
     let h = Harness::new().unwrap();
     h.bootstrap().unwrap();
     h.write(
@@ -1735,32 +1720,170 @@ fn an_approvers_dry_run_reports_the_hold_instead_of_failing() {
 }
 
 #[test]
-fn junk_from_a_shared_address_never_blocks_an_authentic_delivery() {
-    let mut throttle = Throttle::default();
+fn an_address_that_spent_its_budget_on_junk_waits_out_the_window() {
+    let throttle = std::sync::Mutex::new(Throttle::default());
     let proxy = "192.0.2.80";
     let now = Instant::now();
-    let junk = || WebhookVerdict::Refused("the delivery signature does not match".to_owned());
-    for _ in 0..watcher::DELIVERIES_PER_WINDOW * 2 {
-        throttle.screen(proxy, junk(), now);
+    let junk = || {
+        Ok(WebhookVerdict::Refused(
+            "the delivery signature does not match".to_owned(),
+        ))
+    };
+    for _ in 0..watcher::DELIVERIES_PER_WINDOW {
+        watcher::screened(&throttle, proxy, now, junk, |_| Ok(false)).unwrap();
     }
     let push = WebhookVerdict::Accepted(AcceptedPush {
         delivery: "d-1".to_owned(),
         reference: "refs/heads/main".to_owned(),
         commit: "1".to_owned(),
     });
-    assert_eq!(throttle.screen(proxy, push.clone(), now), push);
-    assert!(matches!(
-        throttle.screen(proxy, junk(), now),
-        WebhookVerdict::Refused(m) if m.contains("too many failed")
-    ));
+    let checked = std::cell::Cell::new(false);
+    let blocked = watcher::screened(
+        &throttle,
+        proxy,
+        now,
+        || {
+            checked.set(true);
+            Ok(push.clone())
+        },
+        |_| Ok(false),
+    )
+    .unwrap();
+    assert!(matches!(blocked, WebhookVerdict::Refused(m) if m.contains("too many failed")));
+    assert!(!checked.get(), "no check runs past the address budget");
+    let later = now + watcher::THROTTLE_WINDOW;
+    let admitted =
+        watcher::screened(&throttle, proxy, later, || Ok(push.clone()), |_| Ok(false)).unwrap();
+    assert_eq!(admitted, push);
 }
 
 #[test]
-fn a_full_throttle_evicts_its_oldest_address_rather_than_refuse() {
+fn a_full_throttle_admits_an_unknown_address_through_its_overflow_bucket() {
     let mut throttle = Throttle::default();
     let now = Instant::now();
     for i in 0..watcher::TRACKED_ADDRESSES {
         assert!(throttle.admit(&format!("10.1.{}.{}", i / 256, i % 256), now));
     }
     assert!(throttle.admit("192.0.2.90", now + Duration::from_secs(1)));
+}
+
+const POLICY: &str = "config/_fleet/rollout.toml";
+
+fn read_policy(h: &Harness) -> anyhow::Result<String> {
+    Ok(config_source::fleet_docs::applied_document(
+        &h.conn,
+        &h.git(),
+        h.repo.require_signed,
+        "rollout.toml",
+    )?
+    .text)
+}
+
+#[test]
+fn a_merge_that_restores_an_older_fleet_document_is_held() {
+    let h = Harness::new().unwrap();
+    h.bootstrap().unwrap();
+    h.write(POLICY, "applied = 1\n").unwrap();
+    h.commit("policy v1", &[]).unwrap();
+    assert_eq!(h.sync().unwrap().outcome, RunOutcome::Applied);
+    let v1 = h.sh(&["rev-parse", "HEAD"]).unwrap();
+    h.write(POLICY, "applied = 2\n").unwrap();
+    h.commit("policy v2", &[]).unwrap();
+    assert_eq!(h.sync().unwrap().outcome, RunOutcome::Applied);
+    let v2 = h.sh(&["rev-parse", "HEAD"]).unwrap();
+    h.sh(&["checkout", "--quiet", "--detach", &v1]).unwrap();
+    h.sh(&["merge", "--quiet", "-s", "ours", "-m", "restore v1", &v2])
+        .unwrap();
+    h.sh(&["push", "--quiet", "origin", "HEAD:main"]).unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    let fleet = report
+        .plan
+        .changes
+        .iter()
+        .find(|c| c.path == POLICY)
+        .unwrap();
+    assert_eq!(fleet.action, ChangeAction::Update);
+    assert!(!fleet.authorized);
+    assert_eq!(report.plan.needs, Some(RequiredAuthority::Billable));
+    assert_eq!(store::applied_commit(&h.conn).unwrap(), Some(v2));
+    assert_eq!(read_policy(&h).unwrap(), "applied = 2\n");
+}
+
+#[test]
+fn an_invalid_object_in_history_never_blocks_attributing_another() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.bootstrap().unwrap();
+    add_node_9(&h).unwrap();
+    let mystery = format!("{HOST_DIR}/mystery.toml");
+    h.write(&mystery, "[[mystery]]\nname = \"unknown-noun\"\n")
+        .unwrap();
+    h.signed_commit("signed node-9 next to an unregistered noun")
+        .unwrap();
+    let signed = h.sh(&["rev-parse", "HEAD"]).unwrap();
+    std::fs::remove_file(h.work.join(&mystery)).unwrap();
+    h.commit("unsigned removal of the unregistered noun", &[])
+        .unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Applied, "{report:?}");
+    let node = report
+        .plan
+        .changes
+        .iter()
+        .find(|c| c.key.name == "node-9")
+        .unwrap();
+    assert!(node.attributed);
+    assert_eq!(node.introduced_by, signed);
+}
+
+fn prepared_node_9(h: &Harness) -> anyhow::Result<(String, pipeline::PreparedRun)> {
+    add_node_9(h)?;
+    h.commit("add node-9", &[])?;
+    let git = h.git();
+    let head = git.pull()?;
+    let prepared = pipeline::prepare(&h.conn, &git, &request(&head, true))?;
+    Ok((head, prepared))
+}
+
+#[test]
+fn a_plan_never_finishes_once_the_repo_setting_is_gone() {
+    let h = Harness::new().unwrap();
+    h.bootstrap().unwrap();
+    let (head, prepared) = prepared_node_9(&h).unwrap();
+    db::settings::delete(&h.conn, config_source::repo::SETTING).unwrap();
+    assert!(
+        pipeline::finish(&h.conn, &prepared, &request(&head, true))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_plan_never_finishes_once_the_repo_url_moved() {
+    let h = Harness::new().unwrap();
+    h.bootstrap().unwrap();
+    let (head, prepared) = prepared_node_9(&h).unwrap();
+    let mut moved = h.repo.clone();
+    moved.url = "https://git.example.net/ops/other.git".to_owned();
+    config_source::repo::save(&h.conn, &moved).unwrap();
+    assert!(
+        pipeline::finish(&h.conn, &prepared, &request(&head, true))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_transient_failure_is_refused_once_it_repeats_to_the_cap() {
+    let h = Harness::new().unwrap();
+    let e = anyhow::Error::new(config_source::git::GitExhausted(
+        "git fetch failed: killed by a signal".to_owned(),
+    ));
+    for _ in 1..pipeline::REFUSED_AFTER {
+        sync::settle_failure(&h.conn, "c-signal", "test", &e).unwrap();
+        assert!(!sync::settled(&h.conn, "c-signal").unwrap());
+    }
+    sync::settle_failure(&h.conn, "c-signal", "test", &e).unwrap();
+    assert!(sync::settled(&h.conn, "c-signal").unwrap());
 }
