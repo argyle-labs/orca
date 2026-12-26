@@ -23,6 +23,7 @@ pub mod jsonrpc;
 pub mod marker;
 pub mod mesh_compat;
 pub mod mesh_status;
+pub mod op_wire;
 pub mod path;
 /// Where a workload's published ports may bind.
 pub mod publish;
