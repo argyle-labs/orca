@@ -56,6 +56,7 @@ pub async fn resync() -> Result<()> {
     let active: std::collections::HashSet<String> =
         plans.iter().map(|(p, _)| p.peer_id.clone()).collect();
     crate::route_health::retain_peers(&active);
+    dispatch::peer_tools::retain(&active);
 
     for (src, targets) in plans {
         // Skip a source the shared reachability source of truth says not to dial
@@ -63,6 +64,7 @@ pub async fn resync() -> Result<()> {
         // swept every 60s tick. This is the same authority replicate.pull and the
         // liveness refresher honour.
         if !utils::reachability::should_dial(&src.peer_id, Instant::now()) {
+            dispatch::peer_tools::forget(&src.peer_id);
             tracing::debug!(
                 "[roster-sync] {} suppressed by reachability backoff",
                 src.peer_hostname
@@ -73,7 +75,8 @@ pub async fn resync() -> Result<()> {
         // each per-address outcome into the route-health cache (this is the
         // reused 60s heartbeat — no separate prober).
         match fetch_roster_multi(&src.peer_id, &targets).await {
-            Ok(out) => {
+            Ok(mut out) => {
+                record_plugin_tools(&src.peer_id, &mut out);
                 // If this loop observed the down→up transition, fire the catch-up
                 // hook (see replicate_engine for the "whichever sees it first"
                 // rationale).
@@ -97,6 +100,7 @@ pub async fn resync() -> Result<()> {
                 }
             }
             Err(e) => {
+                dispatch::peer_tools::forget(&src.peer_id);
                 let _outcome =
                     utils::reachability::record_probe(&src.peer_id, false, Instant::now());
                 let fails = utils::reachability::reachability(&src.peer_id)
@@ -159,6 +163,15 @@ async fn notify_stale_routes(own_peer_id: &str, src: &pdb::PeerRow) {
             src.peer_hostname, stale.addr, stale.minutes_down
         );
     }
+}
+
+fn record_plugin_tools(source_id: &str, roster: &mut [MeshPeerDto]) {
+    let tools = roster
+        .iter_mut()
+        .find(|m| m.local && m.peer_id == source_id)
+        .map(|m| std::mem::take(&mut m.plugin_tools))
+        .unwrap_or_default();
+    dispatch::peer_tools::record(source_id, tools);
 }
 
 fn is_usable_source(p: &pdb::PeerRow, own_peer_id: &str) -> bool {
@@ -377,7 +390,37 @@ mod tests {
             asleep: false,
             system: None,
             pubkey_fp: None,
+            plugin_tools: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_heartbeat_caches_only_the_sources_own_plugin_tools() {
+        let source = "0190a1b2-0000-7000-8000-0000000000b1";
+        let other = "0190a1b2-0000-7000-8000-0000000000b2";
+        let tool = |name: &str| dispatch::peer_tools::PeerPluginTool {
+            id: None,
+            name: name.into(),
+            description: String::new(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            role: serde_json::from_value(serde_json::json!("admin")).unwrap(),
+        };
+        let mut own = entry(source, "active", true);
+        own.plugin_tools = vec![tool("heartbeat.own")];
+        let mut relayed = entry(other, "active", false);
+        relayed.plugin_tools = vec![tool("heartbeat.relayed")];
+        let mut roster = vec![own, relayed];
+
+        record_plugin_tools(source, &mut roster);
+        assert_eq!(
+            dispatch::peer_tools::owners("heartbeat.own"),
+            vec![source.to_owned()]
+        );
+        assert!(dispatch::peer_tools::owners("heartbeat.relayed").is_empty());
+        assert!(roster[0].plugin_tools.is_empty());
+
+        record_plugin_tools(source, &mut [entry(source, "active", true)]);
+        assert!(dispatch::peer_tools::owners("heartbeat.own").is_empty());
     }
 
     // ── is_usable_source ─────────────────────────────────────────────────────

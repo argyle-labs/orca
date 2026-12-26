@@ -136,6 +136,11 @@ pub struct MeshPeerDto {
         description = "The system announced it is asleep. Nothing contacts it until it wakes, so `reachable` is left unset rather than reported as a failure."
     )]
     pub asleep: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Plugin tools loaded on this system. Only the responder's own row carries them; peers cache them so every member lists and routes them."
+    )]
+    pub plugin_tools: Vec<dispatch::peer_tools::PeerPluginTool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1567,6 +1572,7 @@ mod dto_conversions {
                 asleep: false,
                 system: None,
                 pubkey_fp: p.pubkey_fp,
+                plugin_tools: Vec::new(),
             }
         }
     }
@@ -2046,6 +2052,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
             asleep: false,
             system: None,
             pubkey_fp: None,
+            plugin_tools: Vec::new(),
         };
         instances.push(build_instance(&synthetic, true, now_secs));
     }
@@ -3832,6 +3839,7 @@ mod mesh_tests {
                         ..Default::default()
                     }),
                     pubkey_fp: Some("fp".into()),
+                    plugin_tools: Vec::new(),
                 })),
                 MeshMember::Handshaking(MeshPendingOfferDto {
                     offer_id: "o".into(),
@@ -3980,6 +3988,7 @@ mod mesh_snapshot_tests {
             asleep: false,
             system: None,
             pubkey_fp: None,
+            plugin_tools: Vec::new(),
         }
     }
 
@@ -5720,6 +5729,7 @@ mod handler_dispatch_tests {
             asleep: false,
             system: None,
             pubkey_fp: None,
+            plugin_tools: Vec::new(),
         }));
         assert_eq!(member_sort_key(&j), (0, "peer-j".to_owned()));
 
