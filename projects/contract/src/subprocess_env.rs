@@ -13,9 +13,9 @@
 //! environment. Core stays domain-agnostic, exactly the way the
 //! `topology` / `storage` / `web` domains already work.
 
-use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
+use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 use schemars::JsonSchema;

@@ -29,6 +29,7 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 #[cfg(feature = "in-process")]
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+use utils::op_wire::{decode_args, encode_reply, op_failed};
 // Subprocess backup is an in-process capability; a thin plugin links no
 // `tokio::process`. See the `in-process` feature.
 #[cfg(feature = "in-process")]
@@ -739,53 +740,51 @@ pub async fn dispatch_op(
     op: &str,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, serde_json::Value> {
-    fn enc<T: Serialize>(value: &T) -> Result<serde_json::Value, serde_json::Value> {
-        serde_json::to_value(value)
-            .map_err(|e| serde_json::Value::String(format!("failed to encode result: {e}")))
-    }
-    fn dec<T: serde::de::DeserializeOwned>(
-        op: &str,
-        args: serde_json::Value,
-    ) -> Result<T, serde_json::Value> {
-        serde_json::from_value(args)
-            .map_err(|e| serde_json::Value::String(format!("invalid `{op}` args: {e}")))
-    }
-    fn err<E: std::fmt::Display>(e: E) -> serde_json::Value {
-        serde_json::Value::String(e.to_string())
-    }
-
     match op {
         "workload_spec" => {
-            let a: RuntimeArgs = dec(op, args)?;
-            enc(&backend
-                .workload_spec(a.runtime, &a.instance, &a.routes)
-                .await
-                .map_err(err)?)
+            let a: RuntimeArgs = decode_args(op, args)?;
+            encode_reply(
+                &backend
+                    .workload_spec(a.runtime, &a.instance, &a.routes)
+                    .await
+                    .map_err(op_failed)?,
+            )
         }
         "backup" => {
-            let a: BackupArgs = dec(op, args)?;
-            enc(&backend
-                .backup(&a.instance, a.runtime, a.method.as_deref())
-                .await
-                .map_err(err)?)
+            let a: BackupArgs = decode_args(op, args)?;
+            encode_reply(
+                &backend
+                    .backup(&a.instance, a.runtime, a.method.as_deref())
+                    .await
+                    .map_err(op_failed)?,
+            )
         }
         "restore" => {
-            let a: RestoreArgs = dec(op, args)?;
-            enc(&backend
-                .restore(&a.instance, a.runtime, a.method.as_deref(), &a.from)
-                .await
-                .map_err(err)?)
+            let a: RestoreArgs = decode_args(op, args)?;
+            encode_reply(
+                &backend
+                    .restore(&a.instance, a.runtime, a.method.as_deref(), &a.from)
+                    .await
+                    .map_err(op_failed)?,
+            )
         }
         "configure" => {
-            let a: ConfigureArgs = dec(op, args)?;
-            enc(&backend
-                .configure(&a.instance, &a.routes, &a.config)
-                .await
-                .map_err(err)?)
+            let a: ConfigureArgs = decode_args(op, args)?;
+            encode_reply(
+                &backend
+                    .configure(&a.instance, &a.routes, &a.config)
+                    .await
+                    .map_err(op_failed)?,
+            )
         }
         "status" => {
-            let a: ReachArgs = dec(op, args)?;
-            enc(&backend.status(&a.instance, &a.routes).await.map_err(err)?)
+            let a: ReachArgs = decode_args(op, args)?;
+            encode_reply(
+                &backend
+                    .status(&a.instance, &a.routes)
+                    .await
+                    .map_err(op_failed)?,
+            )
         }
         other => Err(serde_json::Value::String(format!(
             "backend has no operation '{other}'"
@@ -2179,7 +2178,7 @@ mod tests {
             .await
             .expect_err("bad args")
             .to_string();
-        assert!(e.contains("invalid `status` args"), "{e}");
+        assert!(e.contains("decode status args"), "{e}");
     }
 
     // ── register_from_def proxy path ─────────────────────────────────────

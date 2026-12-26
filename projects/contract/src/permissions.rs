@@ -13,9 +13,9 @@
 //! plugin, via the [`register_from_def`] JSON proxy the plugin-loader installs
 //! for `domain = "permissions"` — the same shape the `diagnostics` domain uses.
 
-use crate::op_wire::{encode_reply, op_error};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
+use utils::op_wire::{encode_reply, op_error};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
