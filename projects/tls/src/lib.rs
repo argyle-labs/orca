@@ -65,13 +65,45 @@ mod tests {
         kind: Option<HandshakeKind>,
     }
 
+    struct TestKey {
+        pkcs8: Vec<u8>,
+        pair: ::aws_lc_rs::signature::Ed25519KeyPair,
+    }
+
+    impl rcgen::PublicKeyData for TestKey {
+        fn der_bytes(&self) -> &[u8] {
+            ::aws_lc_rs::signature::KeyPair::public_key(&self.pair).as_ref()
+        }
+
+        fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+            &rcgen::PKCS_ED25519
+        }
+    }
+
+    impl rcgen::SigningKey for TestKey {
+        fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+            Ok(self.pair.sign(msg).as_ref().to_vec())
+        }
+    }
+
+    fn test_key() -> anyhow::Result<TestKey> {
+        let pkcs8 = ::aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(
+            &::aws_lc_rs::rand::SystemRandom::new(),
+        )
+        .map_err(|_| anyhow::anyhow!("generate ed25519 key"))?
+        .as_ref()
+        .to_vec();
+        let pair = ::aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(&pkcs8)
+            .map_err(|_| anyhow::anyhow!("load ed25519 key"))?;
+        Ok(TestKey { pkcs8, pair })
+    }
+
     fn tls13_server() -> anyhow::Result<(ServerConfig, CertificateDer<'static>)> {
-        let key = rcgen::KeyPair::generate()?;
-        let cert = rcgen::CertificateParams::new(vec![HOST.to_owned()])?
-            .self_signed(&key)?
-            .der()
-            .clone();
-        let key = PrivateKeyDer::try_from(key.serialize_der()).map_err(anyhow::Error::msg)?;
+        let key = test_key()?;
+        let mut params = rcgen::CertificateParams::new(vec![HOST.to_owned()])?;
+        params.serial_number = Some(rcgen::SerialNumber::from(vec![1]));
+        let cert = params.self_signed(&key)?.der().clone();
+        let key = PrivateKeyDer::try_from(key.pkcs8).map_err(anyhow::Error::msg)?;
         let config = server_config(TlsVersions::Tls13)?
             .with_no_client_auth()
             .with_single_cert(vec![cert.clone()], key)?;
