@@ -4,6 +4,8 @@ pub mod managed_mounts;
 pub mod mount_converge;
 pub mod mount_diagnostics;
 pub mod mount_exec;
+pub mod mount_guard;
+pub mod mount_managers;
 pub mod mounts;
 pub mod replication;
 pub mod share_permissions;

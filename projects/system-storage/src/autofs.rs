@@ -498,14 +498,24 @@ async fn apply_writes(writes: &[FileWrite], init: AutofsInit) -> PrivilegedResul
     res
 }
 
+fn host_runner() -> Result<crate::mount_exec::MountRunner, String> {
+    crate::mount_exec::MountRunner::host().map_err(|e| e.to_string())
+}
+
 async fn release_mounts(targets: &[String]) -> PrivilegedResult {
     let mut res = PrivilegedResult::default();
+    let runner = host_runner();
     for t in targets {
-        match force_unmount(t).await {
+        let released = match &runner {
+            Ok(r) => r.umount(t).await,
+            Err(e) => Err(e.clone()),
+        };
+        match released {
             Ok(()) => res.changed.push(t.clone()),
             Err(e) => res.errors.push(format!("release {t}: {e}")),
         }
     }
+    crate::mount_exec::reap_exited_children();
     res
 }
 
@@ -514,14 +524,20 @@ async fn mount_all(
     keep_secret_files: &[String],
 ) -> PrivilegedResult {
     let mut res = PrivilegedResult::default();
+    let runner = host_runner();
     for m in mounts {
-        match crate::mount_exec::run_mount(m).await {
+        let mounted = match &runner {
+            Ok(r) => r.mount(m).await,
+            Err(e) => m.check_secret_file().and_then(|()| Err(e.clone())),
+        };
+        match mounted {
             Ok(()) => res.changed.push(m.target.clone()),
             Err(e) => res
                 .errors
                 .push(format!("mount {} from {}: {e}", m.target, m.source)),
         }
     }
+    crate::mount_exec::reap_exited_children();
     reap_orphan_secret_files(keep_secret_files, &mut res).await;
     res
 }
@@ -989,20 +1005,6 @@ pub async fn recover(targets: &[String], health_timeout: Duration) -> RecoverOut
 
     out.no_stale_found = out.recovered.is_empty() && out.still_stale.is_empty();
     out
-}
-
-async fn force_unmount(target: &str) -> Result<(), String> {
-    let out = utils::privileged::host_command("umount")
-        .map_err(|e| e.to_string())?
-        .args(["-lf", "--", target])
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
-    }
 }
 
 #[cfg(test)]
@@ -2379,14 +2381,5 @@ mod tests {
     fn owner_repair_refuses_a_path_outside_a_managed_share() {
         assert!(!is_allowed_share_path("/etc"));
         assert!(!is_allowed_share_path("/mnt/user"));
-    }
-
-    #[tokio::test]
-    async fn force_unmount_never_spawns_umount_under_test() {
-        let err = force_unmount("/orca/not/mounted/xyz").await.unwrap_err();
-        assert!(
-            err.contains("refusing to run host-mutating `umount`"),
-            "{err}"
-        );
     }
 }
