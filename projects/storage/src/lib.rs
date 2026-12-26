@@ -1001,11 +1001,11 @@ impl StorageBackend for StorageProxy {
     }
 
     async fn list_shares(&self) -> Result<Vec<Share>, StorageError> {
-        self.call("list_shares", EmptyArgs {}).await
+        self.call("list_shares", wire::json_wire::NoArgs {}).await
     }
 
     async fn list_exports(&self) -> Result<Vec<ExportEntry>, StorageError> {
-        self.call("list_exports", EmptyArgs {}).await
+        self.call("list_exports", wire::json_wire::NoArgs {}).await
     }
 
     async fn upsert_export(&self, entry: &ExportEntry) -> Result<ExportEntry, StorageError> {
@@ -1079,15 +1079,6 @@ impl StorageBackend for StorageProxy {
         .await
     }
 }
-
-// ── Proxy wire-args ───────────────────────────────────────────────────────
-// Typed args objects each proxied op serializes across the FFI invoke boundary.
-// Defined (not `json!`'d) so the wire contract is explicit and a plugin's
-// `invoke` arm deserializes against the same shape — no opaque `Value`.
-
-#[cfg(feature = "in-process")]
-#[derive(Serialize)]
-struct EmptyArgs {}
 
 #[derive(Serialize, Deserialize)]
 struct MountArgs {

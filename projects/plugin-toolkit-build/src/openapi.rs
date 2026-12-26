@@ -42,10 +42,7 @@ pub fn generate_all(specs_dir: impl AsRef<Path>, plugin_tag: &str) -> Result<()>
 /// vendored spec. Both default off, so [`generate_all`] is the zero-quirk path.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CodegenOptions<'a> {
-    /// Fully-qualified path to a plugin `fn(serde_json::Value) -> Option<serde_json::Value>`
-    /// that peels each response body before the typed types deserialize it (e.g.
-    /// Proxmox's `{"data": …}` envelope). See [`generate_all_with_options`].
-    pub unwrapper: Option<&'a str>,
+    pub envelope_key: Option<&'a str>,
     /// Anchor `::plugin_toolkit::serde_ext::{bool_lenient, opt_bool_lenient}` on
     /// every generated `bool` / `Option<bool>` field, so booleans documented as
     /// such but serialized as integer `0`/`1` (Proxmox VE) still deserialize.
@@ -57,20 +54,6 @@ pub struct CodegenOptions<'a> {
     pub lenient_numbers: bool,
 }
 
-/// Like [`generate_all`], but applies the [`CodegenOptions`] wire-adaptation
-/// quirks — for APIs whose live wire body diverges from the vendored spec.
-///
-/// - `unwrapper`: rather than bake one envelope convention into core, the plugin
-///   exposes *how it unwraps* — a `fn(serde_json::Value) -> Option<serde_json::Value>`
-///   whose path the injected `exec` hook hands to
-///   [`plugin_toolkit::api_client::exec_with_unwrapper`]. Peels Proxmox's
-///   `{"data": …}` (and any single- or multi-key envelope) at the transport
-///   layer so the generated types stay the plain inner shape.
-/// - `lenient_booleans`: keep fields the docs declare `boolean` typed as `bool`
-///   while still accepting the integer `0`/`1` many APIs actually serialize.
-///
-/// Both leave the generated types matching the documented schema; only the
-/// deserialize/transport seam adapts. No plugin call site touches either quirk.
 pub fn generate_all_with_options(
     specs_dir: impl AsRef<Path>,
     plugin_tag: &str,
@@ -267,8 +250,8 @@ pub(crate) fn codegen_one(
         ))?;
     }
     let src = rewrite_codegen_paths(&prettyplease::unparse(&ast));
-    Ok(match options.unwrapper {
-        Some(path) => inject_exec_unwrapper(src, path, plugin_tag, flavor)?,
+    Ok(match options.envelope_key {
+        Some(key) => inject_exec_unwrapper(src, key, plugin_tag, flavor)?,
         None => src,
     })
 }
@@ -430,24 +413,9 @@ fn has_deserialize_with(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-/// Rewire the generated client's `exec` hook to a plugin-supplied unwrapper.
-///
-/// progenitor emits an empty default `impl ClientHooks<()> for &Client {}`,
-/// whose default `exec` just runs the request unchanged. When the plugin
-/// declares an unwrapper we replace that empty impl with an `exec` override that
-/// routes every response through
-/// [`plugin_toolkit::api_client::exec_with_unwrapper`], handing it the plugin's
-/// `unwrapper_path` — a pure `fn(serde_json::Value) -> Option<serde_json::Value>`
-/// that peels the body (Proxmox's `{"data": …}`, etc.) before the typed types
-/// deserialize it. A client with no declared unwrapper keeps the empty default,
-/// so bodies pass through untouched — "if a client has an unwrapper use it,
-/// otherwise don't." String-level rather than AST: the emitted impl is a fixed,
-/// argument-free token sequence, so an exact-text swap is unambiguous. The
-/// override names only `::plugin_toolkit::*` paths plus the trait items the
-/// generated file already `use`s, so progenitor stays fully behind the toolkit.
 fn inject_exec_unwrapper(
     src: String,
-    unwrapper_path: &str,
+    envelope_key: &str,
     plugin_tag: &str,
     flavor: &str,
 ) -> Result<String> {
@@ -458,7 +426,7 @@ fn inject_exec_unwrapper(
          request: ::plugin_toolkit::reqwest::Request,\n        \
          _info: &OperationInfo,\n    ) -> \
          ::plugin_toolkit::reqwest::Result<::plugin_toolkit::reqwest::Response> {{\n        \
-         ::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, {unwrapper_path}).await\n    }}\n}}"
+         ::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, {envelope_key:?}).await\n    }}\n}}"
     );
     if let Some((before, after)) = src.split_once(EMPTY_IMPL) {
         Ok(format!("{before}{override_impl}{after}"))
@@ -986,13 +954,13 @@ mod tests {
     #[test]
     fn inject_exec_unwrapper_replaces_the_empty_impl() {
         let src = "before\nimpl ClientHooks<()> for &Client {}\nafter".to_owned();
-        let out = inject_exec_unwrapper(src, "my::unwrap", "tag", "flav").unwrap();
+        let out = inject_exec_unwrapper(src, "data", "tag", "flav").unwrap();
         assert!(out.contains("before\n"));
         assert!(out.contains("after"));
         // The empty impl body is gone, replaced by the override wired to the path.
         assert!(!out.contains("impl ClientHooks<()> for &Client {}"));
         assert!(out.contains(
-            "::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, my::unwrap)"
+            "::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, \"data\")"
         ));
     }
 
@@ -1026,7 +994,7 @@ mod tests {
     #[test]
     fn codegen_one_with_unwrapper_injects_exec_override() {
         let opts = CodegenOptions {
-            unwrapper: Some("my::unwrap_fn"),
+            envelope_key: Some("data"),
             ..Default::default()
         };
         let out = codegen_one(MINIMAL_30, "flav", "tag", None, opts).expect("codegen");
@@ -1034,7 +1002,7 @@ mod tests {
         assert!(!out.contains("impl ClientHooks<()> for &Client {}"));
         assert!(
             out.contains(
-                "::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, my::unwrap_fn)"
+                "::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, \"data\")"
             ),
             "exec override missing: {out}"
         );
@@ -1204,7 +1172,7 @@ mod tests {
     #[test]
     fn inject_exec_unwrapper_returns_src_when_impl_absent() {
         let src = "no matching impl here".to_owned();
-        let out = inject_exec_unwrapper(src.clone(), "my::unwrap", "tag", "flav").unwrap();
+        let out = inject_exec_unwrapper(src.clone(), "data", "tag", "flav").unwrap();
         assert_eq!(out, src);
     }
 }

@@ -268,6 +268,14 @@ impl ClientBuilder {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the network seam: the one place an HTTP client is built"
+)]
+pub fn reqwest_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+}
+
 pub fn shared() -> &'static Client {
     static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(Client::new)
@@ -601,15 +609,11 @@ impl Inner {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the network seam: the one place an HTTP client is built"
-    )]
     fn build_pool(&self, tls: Tls) -> Built {
         let cfg = &self.config;
         let built = std::panic::catch_unwind(|| {
             tls::ensure_crypto_provider();
-            let mut b = reqwest::Client::builder()
+            let mut b = reqwest_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .pool_max_idle_per_host(cfg.pool_max_idle_per_host)
                 .pool_idle_timeout(cfg.pool_idle_timeout)

@@ -21,7 +21,7 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 pki = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }

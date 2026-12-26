@@ -258,19 +258,16 @@ fn classify_key_check_error(e: rusqlite::Error) -> anyhow::Error {
     anyhow::Error::new(e).context("failed to read database after applying key")
 }
 
-#[cfg(any(test, feature = "test-util"))]
 thread_local! {
     static OPENS_ON_THIS_THREAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(any(test, feature = "test-util"))]
 #[must_use]
 pub fn opens_on_this_thread() -> usize {
     OPENS_ON_THIS_THREAD.with(std::cell::Cell::get)
 }
 
 fn count_open() {
-    #[cfg(any(test, feature = "test-util"))]
     OPENS_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
 }
 

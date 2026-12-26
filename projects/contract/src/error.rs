@@ -74,12 +74,14 @@ impl ErrorKind {
 pub struct OrcaError {
     pub kind: ErrorKind,
     pub message: String,
-    /// Stable error code for client matching (e.g. `"secrets.backend_missing"`).
-    /// `kind` is the broad bucket; `code` is the specific reason.
+    #[schemars(
+        description = "Stable error code for client matching (e.g. `\"secrets.backend_missing\"`). `kind` is the broad bucket; `code` is the specific reason."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    /// Caller-correlatable context (request id, tool name) — populated by
-    /// the surface layer (axum middleware / cli wrapper / mcp handler).
+    #[schemars(
+        description = "Caller-correlatable context (request id, tool name) — populated by the surface layer (axum middleware / cli wrapper / mcp handler)."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,8 +89,9 @@ pub struct OrcaError {
         description = "The argument the failure is about, as a dotted path into the request body, when there is one."
     )]
     pub field: Option<String>,
-    /// How to unblock the failure, when the tool knows. Carried intact
-    /// through REST, MCP, and plugin transport rather than flattened to text.
+    #[schemars(
+        description = "How to unblock the failure, when the tool knows. Carried intact through REST, MCP, and plugin transport rather than flattened to text."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remediation: Option<Box<crate::remediation::Remediation>>,
 }

@@ -23,7 +23,7 @@ tracing = { workspace = true }
 # `containers` is a dependency of `plugin-toolkit`, so taking defaults here made
 # every THIN plugin link an XML parser (roxmltree, via `config_format`) plus the
 # http/git stacks — breaking the plugins-stay-thin rule from a transitive default.
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 deploy-target = { workspace = true }
 
 # `#[orca_tool]` machinery.

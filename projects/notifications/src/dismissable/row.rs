@@ -23,12 +23,14 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-/// Severity ladder. Ordered so `>= Error` is meaningful for audience routing.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
-#[schemars(rename = "NotificationSeverity")]
+#[schemars(
+    rename = "NotificationSeverity",
+    description = "Severity ladder. Ordered so `>= Error` is meaningful for audience routing."
+)]
 pub enum Severity {
     Info,
     Warn,
@@ -86,16 +88,15 @@ impl Audience {
     }
 }
 
-/// Lifecycle state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
-#[schemars(rename = "NotificationState")]
+#[schemars(rename = "NotificationState", description = "Lifecycle state.")]
 pub enum State {
-    /// Live and (if user-audience) shown to the user.
+    #[schemars(description = "Live and (if user-audience) shown to the user.")]
     Active,
-    /// User dismissed it. A later re-raise reactivates it.
+    #[schemars(description = "User dismissed it. A later re-raise reactivates it.")]
     Dismissed,
-    /// "Ignore permanently" — a later re-raise is a no-op.
+    #[schemars(description = "\"Ignore permanently\" — a later re-raise is a no-op.")]
     Suppressed,
 }
 

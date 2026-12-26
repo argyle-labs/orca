@@ -33,7 +33,6 @@ pub static DISPATCHER: tool_registry::ToolDispatcher = tool_registry::ToolDispat
     tool_manifest_json,
 };
 
-#[cfg(feature = "in-process")]
 pub use registry::init;
 #[cfg(feature = "core")]
 pub use registry::run_on_system;

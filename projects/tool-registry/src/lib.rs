@@ -17,20 +17,7 @@ pub use erased::{invalid_message, test_ctx};
 use contract::config::DevMode;
 use contract::roles::satisfies;
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    serde::Serialize,
-    serde::Deserialize,
-    schemars::JsonSchema,
-    clap::Args,
-)]
-#[serde(deny_unknown_fields)]
-pub struct NoArgs {}
+pub use wire::json_wire::NoArgs;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ToolRegistration {

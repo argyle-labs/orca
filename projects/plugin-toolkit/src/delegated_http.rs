@@ -871,7 +871,8 @@ pub mod api_client {
     use super::header::{HeaderMap, HeaderName, HeaderValue};
     use super::reqwest::{Client, Request, Response, Result};
     use ::anyhow::{Context, Result as AnyResult};
-    use utils::json::UpstreamJson;
+    use ::serde_json::value::RawValue;
+    use ::std::collections::HashMap;
 
     #[derive(Debug, Default)]
     pub struct ApiClientBuilder {
@@ -961,21 +962,15 @@ pub mod api_client {
     /// Execute a request, optionally peeling a JSON envelope (`{"data": …}`),
     /// over the capability. The delegated counterpart of the real
     /// `exec_with_unwrapper`: same signature, but the transport is orca's.
-    pub fn exec_with_unwrapper<F>(
+    pub fn exec_with_unwrapper(
         client: &Client,
         request: Request,
-        unwrap: F,
-    ) -> impl ::std::future::Future<Output = Result<Response>>
-    where
-        F: FnOnce(UpstreamJson) -> Option<UpstreamJson>,
-    {
-        ::std::future::ready(exec_unwrapped(client, request, unwrap))
+        key: &str,
+    ) -> impl ::std::future::Future<Output = Result<Response>> {
+        ::std::future::ready(exec_unwrapped(client, request, key))
     }
 
-    fn exec_unwrapped<F>(client: &Client, request: Request, unwrap: F) -> Result<Response>
-    where
-        F: FnOnce(UpstreamJson) -> Option<UpstreamJson>,
-    {
+    fn exec_unwrapped(client: &Client, request: Request, key: &str) -> Result<Response> {
         let resp = client.perform(request)?;
         let (status, mut headers, body) = resp.into_parts_pub();
         let is_json = headers
@@ -985,17 +980,18 @@ pub mod api_client {
         if !status.is_success() || !is_json {
             return Ok(Response::from_parts(status, headers, body));
         }
-        let unwrapped = ::serde_json::from_slice::<UpstreamJson>(&body)
+        let Some(inner) = ::serde_json::from_slice::<HashMap<String, Box<RawValue>>>(&body)
             .ok()
-            .and_then(unwrap)
-            .and_then(|inner| ::serde_json::to_vec(&inner).ok());
-        match unwrapped {
-            Some(b) => {
-                headers.remove(super::header::CONTENT_LENGTH);
-                Ok(Response::from_parts(status, headers, b))
-            }
-            None => Ok(Response::from_parts(status, headers, body)),
-        }
+            .and_then(|mut envelope| envelope.remove(key))
+        else {
+            return Ok(Response::from_parts(status, headers, body));
+        };
+        headers.remove(super::header::CONTENT_LENGTH);
+        Ok(Response::from_parts(
+            status,
+            headers,
+            inner.get().as_bytes().to_vec(),
+        ))
     }
 }
 

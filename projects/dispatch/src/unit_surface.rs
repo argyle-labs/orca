@@ -683,19 +683,10 @@ async fn target_id(spec: &OpSpec, args: &Value, resolve_wait: Duration) -> Resul
     }
 }
 
-#[cfg(feature = "in-process")]
 async fn bounded<T>(wait: Duration, fut: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(wait, fut)
         .await
         .map_err(|_| anyhow::anyhow!("timed out after {wait:?}"))?
-}
-
-#[cfg(not(feature = "in-process"))]
-async fn bounded<T>(
-    _wait: Duration,
-    fut: impl std::future::Future<Output = Result<T>>,
-) -> Result<T> {
-    fut.await
 }
 
 const MAX_LIST_PAGES: usize = 1000;

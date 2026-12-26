@@ -5072,6 +5072,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "orca-derive",
  "orca-utils",
+ "orca-wire",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -5340,6 +5341,7 @@ dependencies = [
  "orca-plugin-abi",
  "orca-scrub",
  "orca-utils",
+ "orca-wire",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -5425,6 +5427,7 @@ name = "orca-wire"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "clap",
  "orca-utils",
  "schemars 1.2.1",
  "serde",

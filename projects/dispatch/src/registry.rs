@@ -133,7 +133,6 @@ pub fn set_dynamic_dispatch(invoke: Box<DynamicInvoker>, defs: Box<DynamicDefs>)
     }
 }
 
-#[cfg(feature = "in-process")]
 async fn dynamic_dispatch(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Result<Value>> {
     let invoker = DYNAMIC_INVOKER.get()?;
     let (owned, args, ctx) = (name.to_owned(), args.clone(), ctx.clone());
@@ -149,13 +148,6 @@ async fn dynamic_dispatch(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Res
     }
 }
 
-/// Without `in-process` no host installs an invoker, so nothing to bound.
-#[cfg(not(feature = "in-process"))]
-async fn dynamic_dispatch(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Result<Value>> {
-    DYNAMIC_INVOKER.get().and_then(|f| f(name, args, ctx))
-}
-
-#[cfg(feature = "in-process")]
 fn invoke_permits(threads: std::num::NonZeroUsize) -> Arc<tokio::sync::Semaphore> {
     static PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
     Arc::clone(PERMITS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(threads.get()))))
@@ -164,7 +156,6 @@ fn invoke_permits(threads: std::num::NonZeroUsize) -> Arc<tokio::sync::Semaphore
 /// Run blocking `f` on its own thread, holding a permit from `permits` for the
 /// thread's whole life so a hung call keeps counting against the cap. Only the
 /// wait for a permit is bounded, by `permit_wait`.
-#[cfg(feature = "in-process")]
 async fn run_off_worker<T: Send + 'static>(
     permits: Arc<tokio::sync::Semaphore>,
     permit_wait: Duration,
@@ -506,15 +497,12 @@ pub(crate) fn dispatch_boxed<'a>(
 }
 
 pub(crate) fn init_dispatcher() -> Result<()> {
-    #[cfg(feature = "in-process")]
     init()?;
     Ok(())
 }
 
-#[cfg(feature = "in-process")]
 static CORE_VERB_KEY: OnceLock<contract::invocation_scope::CoreVerbKey> = OnceLock::new();
 
-#[cfg(feature = "in-process")]
 pub fn init() -> std::result::Result<(), contract::invocation_scope::KeyStolen> {
     // Serializes check-then-claim so concurrent callers can't both see an empty
     // cell and have the loser's `claim()` report the key as stolen.

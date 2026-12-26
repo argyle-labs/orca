@@ -343,9 +343,14 @@ pub mod service {
 
 #[cfg(feature = "xml")]
 pub use ::roxmltree;
+
 pub use ::scrub;
 pub use ::scrub::{EXCERPT_CHARS, Scrubber, excerpt};
+
 pub use ::storage::{capacity_trend, mount_audit};
+
+pub use ::wire::json_wire;
+
 /// Crash-safe file primitives — see [`utils::atomic`]. Atomic mode-aware
 /// writes, checksum sidecars, verified private copies, capped regular-file
 /// reads. Re-exported so plugins stop carrying their own copies of the
@@ -376,7 +381,6 @@ pub use ::utils::touch;
 pub use ::utils::url;
 /// Version-string parsing and comparison — see [`utils::version`].
 pub use ::utils::version;
-pub use ::wire::json_wire;
 
 #[cfg(test)]
 mod gateway_reexport_tests {

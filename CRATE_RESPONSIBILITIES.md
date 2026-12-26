@@ -53,7 +53,7 @@ one crate allowed to depend on every domain, because nothing depends on it.
 
 ---
 
-## Foundation (4) — pure, everything depends on them
+## Foundation (6) — pure, everything depends on them
 
 ### `utils`
 Pure, stateless primitives with no workspace dependency. **No tools, no
@@ -61,9 +61,9 @@ tables.** Ids, hashing, encoding, url, slug, home, version math, build info,
 time, shell quoting, paths, atomic writes, touch, secrets wrapper, daemon
 state, shutdown, the reactor and invocation scope, privileged exec, the OS
 process table (`procs`), and the shared `Route`/`Routes` types. Features:
-`reactor` (tokio: `reactor`, `privileged`, `time::poll_until`, the async
-invocation scope), `rt` (adds tokio-util: `shutdown`), `state`, and
-`test-scope`.
+`reactor` (tokio: `reactor`, `privileged`, `time::poll_until`,
+`state::wait_for_mode`, the async invocation scope), `rt` (adds tokio-util:
+`shutdown`), and `test-scope`.
 
 ### `tls`, `scrub`, `wire`, `pki`, `net`
 Leaf crates below the domains:
@@ -180,7 +180,7 @@ A managed orca node: the hardware snapshot, local lifecycle (install / update /
 daemon / remediation / diagnostics), **and the mesh** — peers are just other
 systems: discovery, pairing, trust, mTLS, cert-rotation, exec, and roster +
 status replication (the dissolved mesh crate). Internal. **`systems` must stand
-alone** — peer-consuming logic that used to reach into a mesh-store is elevated
+alone** — peer-consuming logic lives
 here rather than depended on downward. Home of the deferred anti-entropy /
 gossip backstop idea (see Messaging).
 

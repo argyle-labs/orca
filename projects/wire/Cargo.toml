@@ -12,10 +12,12 @@ path = "src/lib.rs"
 [features]
 yaml = ["dep:serde_yaml"]
 framing = ["dep:tokio"]
+cli = ["dep:clap"]
 
 [dependencies]
 utils = { workspace = true }
 anyhow = { workspace = true }
+clap = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true, optional = true }

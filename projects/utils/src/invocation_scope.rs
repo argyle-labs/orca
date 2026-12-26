@@ -201,31 +201,24 @@ impl CoreVerb {
     }
 }
 
+#[cfg(feature = "reactor")]
 #[derive(Debug, Clone)]
 pub struct BackendCall(Call);
 
+#[cfg(feature = "reactor")]
 #[derive(Debug, Clone)]
 enum Call {
-    #[cfg(feature = "reactor")]
     Verb { verb: CoreVerb, targeted: bool },
-    #[cfg(feature = "reactor")]
     Daemon,
 }
 
+#[cfg(feature = "reactor")]
 impl BackendCall {
-    #[cfg(feature = "reactor")]
     #[must_use]
     pub const fn targeted(&self) -> bool {
         matches!(self.0, Call::Verb { targeted: true, .. })
     }
 
-    #[cfg(not(feature = "reactor"))]
-    #[must_use]
-    pub const fn targeted(&self) -> bool {
-        match self.0 {}
-    }
-
-    #[cfg(feature = "reactor")]
     #[must_use]
     pub const fn verb(&self) -> Option<&CoreVerb> {
         match &self.0 {
@@ -234,22 +227,9 @@ impl BackendCall {
         }
     }
 
-    #[cfg(not(feature = "reactor"))]
-    #[must_use]
-    pub const fn verb(&self) -> Option<&CoreVerb> {
-        match self.0 {}
-    }
-
-    #[cfg(feature = "reactor")]
     #[must_use]
     pub const fn is_daemon(&self) -> bool {
         matches!(self.0, Call::Daemon)
-    }
-
-    #[cfg(not(feature = "reactor"))]
-    #[must_use]
-    pub const fn is_daemon(&self) -> bool {
-        match self.0 {}
     }
 }
 
@@ -300,12 +280,6 @@ pub fn in_daemon_task() -> bool {
 #[cfg(feature = "reactor")]
 pub(crate) fn sync_daemon_task<R>(f: impl FnOnce() -> R) -> R {
     DAEMON_TASK.sync_scope((), f)
-}
-
-#[cfg(not(feature = "reactor"))]
-#[must_use]
-pub const fn capture(_domain: &str, _name: &str) -> Option<BackendCall> {
-    None
 }
 
 #[cfg(all(feature = "reactor", any(test, feature = "test-scope")))]

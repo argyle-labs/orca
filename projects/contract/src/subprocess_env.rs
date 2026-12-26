@@ -83,6 +83,7 @@ pub fn collect() -> Vec<(String, String)> {
 
 // ── Host-side loaded-plugin proxy ─────────────────────────────────────────
 
+#[cfg(feature = "in-process")]
 /// The synchronous invoke thunk a plugin's env provider is driven through
 /// across the FFI / socket boundary (same shape the loader uses for every
 /// domain backend): `(op, args) -> Result<result, error>`, all `serde_json::Value`.
@@ -114,6 +115,7 @@ pub fn dispatch_op(
     }
 }
 
+#[cfg(feature = "in-process")]
 /// Install a plugin-backed env provider (called by the plugin-loader for
 /// `domain = "subprocess_env"`).
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
@@ -121,11 +123,13 @@ pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "in-process")]
 struct EnvProviderProxy {
     name: String,
     invoke: InvokeThunk,
 }
 
+#[cfg(feature = "in-process")]
 impl EnvProvider for EnvProviderProxy {
     fn name(&self) -> &str {
         &self.name

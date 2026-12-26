@@ -1,41 +1,11 @@
-//! Composable builder for the `reqwest::Client` that plugins inject into
-//! their progenitor-generated typed clients.
-//!
-//! Every codegen plugin needs the same wire-layer recipe: a base
-//! reqwest::Client carrying auth headers by default, with optional
-//! self-signed-cert acceptance (homelab) and shared timeouts. Centralising
-//! it here pays off the moment a second plugin lands on this pattern
-//! (proxmox was first; *arr is next) — bug fixes and TLS defaults
-//! propagate from one place, and plugin authors stop touching reqwest.
-//!
-//! Usage from a plugin:
-//!
-//! ```no_run
-//! # use plugin_toolkit::api_client::ApiClientBuilder;
-//! # mod generated { pub struct Client; impl Client {
-//! #     pub fn new_with_client(_: &str, _: plugin_toolkit::reqwest::Client) -> Self { Client }
-//! # } }
-//! # struct Cfg { insecure: bool }
-//! # fn client(cfg: Cfg, base_url: String, tid: &str, tsec: &str) -> anyhow::Result<generated::Client> {
-//! let http = ApiClientBuilder::new()
-//!     .header("authorization", format!("PVEAPIToken={tid}={tsec}"))?
-//!     .insecure(cfg.insecure)
-//!     .build()?;
-//! # Ok(
-//! generated::Client::new_with_client(&base_url, http)
-//! # )
-//! # }
-//! ```
-//!
-//! Sensitive header values are flagged with `set_sensitive(true)` so a
-//! stray reqwest debug print can't leak them.
-
 use crate::logging::Redacted;
 use anyhow::{Context, Result, bail};
 use reqwest::{
     Client, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
+use serde_json::value::RawValue;
+use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -71,6 +41,7 @@ impl Default for ApiClientBuilder {
 
 impl ApiClientBuilder {
     /// New builder with no headers, TLS verification on, default timeout.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -114,21 +85,24 @@ impl ApiClientBuilder {
 
     /// Skip TLS certificate verification. Required for homelab Proxmox
     /// nodes and any other endpoint behind a self-signed cert.
-    pub fn insecure(mut self, on: bool) -> Self {
+    #[must_use]
+    pub const fn insecure(mut self, on: bool) -> Self {
         self.insecure = on;
         self
     }
 
     /// Override the connect+request timeout. Defaults to
     /// `DEFAULT_TIMEOUT_SECS`.
-    pub fn timeout(mut self, dur: Duration) -> Self {
+    #[must_use]
+    pub const fn timeout(mut self, dur: Duration) -> Self {
         self.timeout = dur;
         self
     }
 
     /// Persist cookies across requests. Required for session-cookie
     /// auth flows (e.g. *arr `/login` form post).
-    pub fn cookie_store(mut self, on: bool) -> Self {
+    #[must_use]
+    pub const fn cookie_store(mut self, on: bool) -> Self {
         self.cookie_store = on;
         self
     }
@@ -149,7 +123,7 @@ impl ApiClientBuilder {
             timeout,
             cookie_store,
         } = self;
-        Client::builder()
+        net::http::reqwest_builder()
             .default_headers(headers)
             .danger_accept_invalid_certs(insecure)
             .connect_timeout(timeout)
@@ -181,10 +155,10 @@ fn retry_policy() -> reqwest::retry::Builder {
                     | reqwest::Method::DELETE
                     | reqwest::Method::OPTIONS
             );
-            let transient = match rr.status() {
-                Some(s) => matches!(s.as_u16(), 429 | 502 | 503 | 504),
-                None => rr.error().is_some(),
-            };
+            let transient = rr.status().map_or_else(
+                || rr.error().is_some(),
+                |s| matches!(s.as_u16(), 429 | 502 | 503 | 504),
+            );
             if idempotent && transient {
                 rr.retryable()
             } else {
@@ -195,32 +169,11 @@ fn retry_policy() -> reqwest::retry::Builder {
 
 // ── Response envelope unwrapping ─────────────────────────────────────────────
 
-/// A `ClientHooks::exec` implementation that transparently strips a JSON
-/// response envelope before the progenitor client deserializes the body.
-///
-/// Many appliance APIs wrap every payload in a single-key object — Proxmox VE
-/// answers `{"data": <payload>}` for *every* endpoint, so the OpenAPI schema
-/// (which describes only the inner `<payload>`) never matches the wire body and
-/// deserialization fails. Rather than modelling the envelope in each spec and
-/// forcing `.data` at every call site, plugins opt in at codegen time
-/// (`plugin_toolkit_build::openapi::generate_all_unwrapping`) and the generated
-/// client routes `exec` through here. The generated types stay the plain inner
-/// shape and no plugin code touches the envelope.
-///
-/// Defensive by construction: only a **successful**, **JSON**, **object** body
-/// that actually carries `key` is unwrapped. Errors, non-JSON, arrays, and
-/// bodies missing the key pass through byte-for-byte, so error extraction still
-/// sees the upstream envelope.
-pub async fn exec_with_unwrapper<F>(
+pub async fn exec_with_unwrapper(
     client: &Client,
     request: reqwest::Request,
-    unwrap: F,
-) -> reqwest::Result<reqwest::Response>
-where
-    F: FnOnce(serde_json::Value) -> Option<serde_json::Value>,
-{
-    // Strip the URL from transport errors: generated clients may carry API keys
-    // in the query string, and reqwest's error Display prints the full URL.
+    key: &str,
+) -> reqwest::Result<reqwest::Response> {
     let resp = client
         .execute(request)
         .await
@@ -239,58 +192,24 @@ where
     let mut headers = resp.headers().clone();
     let body = resp.bytes().await.map_err(reqwest::Error::without_url)?;
 
-    let unwrapped: Option<Vec<u8>> = serde_json::from_slice::<serde_json::Value>(&body)
+    let Some(inner) = serde_json::from_slice::<HashMap<String, Box<RawValue>>>(&body)
         .ok()
-        .and_then(unwrap)
-        .and_then(|inner| serde_json::to_vec(&inner).ok());
-
-    let new_body = match unwrapped {
-        Some(b) => b,
-        None => return Ok(rebuild(status, headers, body.to_vec())),
+        .and_then(|mut envelope| envelope.remove(key))
+    else {
+        return Ok(rebuild(status, headers, body.to_vec()));
     };
-    // The rewritten body has a different length; drop the stale Content-Length
-    // so the rebuilt response is self-consistent.
     headers.remove(reqwest::header::CONTENT_LENGTH);
-    Ok(rebuild(status, headers, new_body))
-}
-
-/// Convenience [`exec_with_unwrapper`] for the common `{ "<key>": <inner> }`
-/// envelope (Proxmox VE's `{"data": …}`, many others). A plugin that peels a
-/// single top-level key hands codegen a one-line unwrapper:
-///
-/// ```
-/// pub async fn unwrap_data(
-///     client: &::plugin_toolkit::reqwest::Client,
-///     request: ::plugin_toolkit::reqwest::Request,
-/// ) -> ::plugin_toolkit::reqwest::Result<::plugin_toolkit::reqwest::Response> {
-///     ::plugin_toolkit::api_client::exec_unwrap_envelope(client, request, "data").await
-/// }
-/// ```
-pub async fn exec_unwrap_envelope(
-    client: &Client,
-    request: reqwest::Request,
-    key: &str,
-) -> reqwest::Result<reqwest::Response> {
-    exec_with_unwrapper(client, request, |v| match v {
-        serde_json::Value::Object(mut m) => m.remove(key),
-        _ => None,
-    })
-    .await
+    Ok(rebuild(status, headers, inner.get().as_bytes().to_vec()))
 }
 
 /// Reassemble a `reqwest::Response` from parts + an owned body. Used only by
 /// [`exec_with_unwrapper`]; the progenitor client reads status, headers, and
 /// bytes, so dropping the original URL/extensions is immaterial.
 fn rebuild(status: reqwest::StatusCode, headers: HeaderMap, body: Vec<u8>) -> reqwest::Response {
-    let mut builder = http::Response::builder().status(status);
-    if let Some(dst) = builder.headers_mut() {
-        *dst = headers;
-    }
-    reqwest::Response::from(
-        builder
-            .body(body)
-            .expect("status + validated headers form a valid response"),
-    )
+    let mut resp = http::Response::new(body);
+    *resp.status_mut() = status;
+    *resp.headers_mut() = headers;
+    reqwest::Response::from(resp)
 }
 
 // ── Credentials ────────────────────────────────────────────────────────────
@@ -301,10 +220,12 @@ fn rebuild(status: reqwest::StatusCode, headers: HeaderMap, body: Vec<u8>) -> re
 pub struct ApiKey(Redacted<String>);
 
 impl ApiKey {
-    pub fn new(key: String) -> Self {
+    #[must_use]
+    pub const fn new(key: String) -> Self {
         Self(Redacted::new(key))
     }
 
+    #[must_use]
     pub fn expose(&self) -> &str {
         self.0.expose()
     }
@@ -324,13 +245,15 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    pub fn new(username: String, password: String) -> Self {
+    #[must_use]
+    pub const fn new(username: String, password: String) -> Self {
         Self {
             username,
             password: Redacted::new(password),
         }
     }
 
+    #[must_use]
     pub fn expose_password(&self) -> &str {
         self.password.expose()
     }
@@ -347,28 +270,23 @@ impl fmt::Debug for Credentials {
 
 // ── Multipart form login ───────────────────────────────────────────────────
 
-/// Opaque result of a successful password login. Holds the underlying
-/// `reqwest::Client` whose cookie jar now carries the session cookie.
-/// Hand `into_inner()` to a progenitor-generated `Client::new_with_client`
-/// to make authenticated calls.
+#[derive(Debug)]
 pub struct LoginSession {
     client: Client,
 }
 
 impl LoginSession {
+    #[must_use]
     pub fn into_inner(self) -> Client {
         self.client
     }
 
-    pub fn client(&self) -> &Client {
+    #[must_use]
+    pub const fn client(&self) -> &Client {
         &self.client
     }
 }
 
-/// Post `username` + `password` (+ `rememberMe=on`) as `multipart/form-data`
-/// to `<base_url>/<login_path>`. Mirrors the *arr web-UI login wire format.
-/// On 2xx or 3xx, returns a [`LoginSession`] whose client carries the
-/// session cookie.
 pub async fn multipart_form_login(
     base_url: &str,
     login_path: &str,
@@ -380,7 +298,7 @@ pub async fn multipart_form_login(
         .context("invalid base_url")?;
     let form = reqwest::multipart::Form::new()
         .text("username", creds.username.clone())
-        .text("password", creds.expose_password().to_string())
+        .text("password", creds.expose_password().to_owned())
         .text("rememberMe", "on");
     let resp = client
         .post(url)
@@ -393,7 +311,7 @@ pub async fn multipart_form_login(
         bail!(
             "login failed: HTTP {} from /{login_path} (body bytes: {})",
             status,
-            resp.bytes().await.map(|b| b.len()).unwrap_or(0)
+            resp.bytes().await.map_or(0, |b| b.len())
         );
     }
     Ok(LoginSession { client })
@@ -469,9 +387,8 @@ mod tests {
             .await;
         let client = ApiClientBuilder::new().build().unwrap();
         let req = client.get(format!("{}/v", server.uri())).build().unwrap();
-        let resp = exec_unwrap_envelope(&client, req, "data").await.unwrap();
-        let body: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(body, serde_json::json!({"version": "9.1.9"}));
+        let resp = exec_with_unwrapper(&client, req, "data").await.unwrap();
+        assert_eq!(resp.text().await.unwrap(), r#"{"version":"9.1.9"}"#);
     }
 
     #[tokio::test]
@@ -490,9 +407,8 @@ mod tests {
             .get(format!("{}/list", server.uri()))
             .build()
             .unwrap();
-        let resp = exec_unwrap_envelope(&client, req, "data").await.unwrap();
-        let body: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(body, serde_json::json!([1, 2, 3]));
+        let resp = exec_with_unwrapper(&client, req, "data").await.unwrap();
+        assert_eq!(resp.text().await.unwrap(), "[1,2,3]");
     }
 
     #[tokio::test]
@@ -508,9 +424,8 @@ mod tests {
             .await;
         let client = ApiClientBuilder::new().build().unwrap();
         let req = client.get(format!("{}/raw", server.uri())).build().unwrap();
-        let resp = exec_unwrap_envelope(&client, req, "data").await.unwrap();
-        let body: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(body, serde_json::json!({"version": "1.0"}));
+        let resp = exec_with_unwrapper(&client, req, "data").await.unwrap();
+        assert_eq!(resp.text().await.unwrap(), r#"{"version":"1.0"}"#);
     }
 
     #[tokio::test]
@@ -526,10 +441,9 @@ mod tests {
             .await;
         let client = ApiClientBuilder::new().build().unwrap();
         let req = client.get(format!("{}/err", server.uri())).build().unwrap();
-        let resp = exec_unwrap_envelope(&client, req, "data").await.unwrap();
+        let resp = exec_with_unwrapper(&client, req, "data").await.unwrap();
         assert_eq!(resp.status(), 500);
-        let body: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(body, serde_json::json!({"data": "ignored"}));
+        assert_eq!(resp.text().await.unwrap(), r#"{"data":"ignored"}"#);
     }
 
     #[tokio::test]
@@ -600,7 +514,7 @@ mod tests {
             .await;
 
         let builder = ApiClientBuilder::new()
-            .basic("alice", &::utils::secret::Secret::new("s3cret".to_string()))
+            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))
             .unwrap();
         let dbg = format!("{builder:?}");
         assert!(
@@ -620,7 +534,7 @@ mod tests {
     fn basic_rejects_colon_in_user() {
         assert!(
             ApiClientBuilder::new()
-                .basic("al:ice", &::utils::secret::Secret::new("p".to_string()))
+                .basic("al:ice", &::utils::secret::Secret::new("p".to_owned()))
                 .is_err()
         );
     }
@@ -630,7 +544,7 @@ mod tests {
         let b = ApiClientBuilder::new()
             .bearer("tok-xyz")
             .unwrap()
-            .basic("alice", &::utils::secret::Secret::new("s3cret".to_string()))
+            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))
             .unwrap();
         assert_eq!(b.headers.get_all("authorization").iter().count(), 1);
         assert_eq!(b.headers["authorization"], "Basic YWxpY2U6czNjcmV0");

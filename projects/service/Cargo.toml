@@ -46,7 +46,7 @@ contract = { workspace = true }
 # The first-class `Route`/`Routes` reachability primitive on `Endpoint`
 # (no scalar base_url). `route` is a dependency-free leaf module of utils, so
 # default-features off keeps the thin profile from pulling http/git/tokio.
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 serde = { workspace = true }
 derive = { workspace = true }
 serde_json = { workspace = true }
