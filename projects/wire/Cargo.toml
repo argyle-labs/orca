@@ -22,10 +22,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true, optional = true }
 schemars = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "sync"], optional = true }
+tokio = { workspace = true, features = ["sync", "io-util"], optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["full", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

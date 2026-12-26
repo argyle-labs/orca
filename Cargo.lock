@@ -5490,6 +5490,7 @@ dependencies = [
  "num-traits",
  "objc2-core-foundation",
  "once_cell",
+ "parking_lot",
  "percent-encoding",
  "phf",
  "phf_shared",

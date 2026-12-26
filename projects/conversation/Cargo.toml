@@ -27,7 +27,7 @@ futures-util = { workspace = true }
 ratatui = { workspace = true }
 rustyline = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "signal"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 unicode-width = { workspace = true }
@@ -35,6 +35,7 @@ agents = { workspace = true, default-features = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["time"] }
 tempfile = { workspace = true }
 db = { workspace = true, default-features = true }
 namespace = { workspace = true }

@@ -19,7 +19,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }
 rand = { workspace = true }
-tokio = { workspace = true, features = ["rt", "net", "sync", "time", "macros", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 reqwest = { workspace = true, features = ["cookies"] }
 futures-util = { workspace = true }
 hyper = { workspace = true }
@@ -28,7 +28,7 @@ tokio-rustls = { workspace = true }
 
 [dev-dependencies]
 pki = { workspace = true }
-tokio = { workspace = true, features = ["full", "test-util"] }
+tokio = { workspace = true, features = ["macros", "io-util", "net", "test-util"] }
 wiremock = { workspace = true }
 
 [lints]

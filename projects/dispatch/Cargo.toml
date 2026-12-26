@@ -38,7 +38,7 @@ clap = { workspace = true }
 
 [dev-dependencies]
 tool-registry = { workspace = true, features = ["testing"] }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 async-trait = { workspace = true }
 orca-dispatch = { path = ".", features = ["core"] }
 

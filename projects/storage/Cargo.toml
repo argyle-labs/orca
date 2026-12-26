@@ -22,10 +22,10 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 schemars = { workspace = true }
 wire = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["rt"], optional = true }
+tokio = { workspace = true, features = ["macros", "rt"], optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

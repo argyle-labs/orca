@@ -34,7 +34,7 @@ container-runtime = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "fs", "io-util", "process"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 sysinfo = { workspace = true }
@@ -49,9 +49,9 @@ mesh = { workspace = true }
 system = { workspace = true, features = ["test-util"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 serial_test = { workspace = true }
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

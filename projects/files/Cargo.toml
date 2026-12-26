@@ -28,7 +28,7 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["sync"] }
 clap = { workspace = true }
 
 rust-embed = { workspace = true }
@@ -49,7 +49,8 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 workspace = true
 
 [dev-dependencies]
-db = { workspace = true, default-features = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+db = { workspace = true, features = ["test-util"] }
 
 [package.metadata.cargo-machete]
 ignored = ["macro-runtime"]

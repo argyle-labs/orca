@@ -19,7 +19,7 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 dispatch = { workspace = true, default-features = true }
 contract = { workspace = true, default-features = true }
 clap = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 inventory = { workspace = true }
 tool-registry = { workspace = true }
 anyhow = { workspace = true }

@@ -31,7 +31,7 @@ url = { workspace = true }
 rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros", "rt", "time", "io-util", "process"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 minisign-verify = { workspace = true }
@@ -46,9 +46,9 @@ system = { workspace = true, features = ["test-util"] }
 plugin-loader = { workspace = true, features = ["testing"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 wiremock = { workspace = true }
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 libc = { workspace = true }
 
 [lints]

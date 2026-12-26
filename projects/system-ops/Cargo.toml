@@ -31,7 +31,7 @@ url = { workspace = true }
 anyhow = { workspace = true }
 num-traits = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["rt", "fs"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 sha2 = { workspace = true }
@@ -47,8 +47,8 @@ system = { workspace = true, features = ["test-util"] }
 plugin-loader = { workspace = true, features = ["testing"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
-db = { workspace = true, default-features = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["macros"] }
+db = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

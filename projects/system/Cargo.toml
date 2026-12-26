@@ -36,7 +36,7 @@ secrets = { workspace = true }
 rusqlite = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros", "rt", "time", "process"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 sysinfo = { workspace = true }
@@ -53,9 +53,9 @@ rustix = { workspace = true, features = ["process"] }
 [dev-dependencies]
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 wiremock = { workspace = true }
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 libc = { workspace = true }
 
 [lints]

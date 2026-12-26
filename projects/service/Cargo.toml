@@ -32,7 +32,7 @@ tokio = { workspace = true, features = ["rt", "process"], optional = true }
 tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros"] }
 tempfile = { workspace = true }
 
 [lints]

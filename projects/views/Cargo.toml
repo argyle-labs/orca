@@ -19,7 +19,7 @@ db = { workspace = true, default-features = true }
 inventory = { workspace = true }
 macro-runtime = { workspace = true }
 rusqlite = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }

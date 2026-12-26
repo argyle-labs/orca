@@ -45,7 +45,7 @@ rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "net"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 if-addrs = { workspace = true }
@@ -63,11 +63,11 @@ zbus = { workspace = true }
 system = { workspace = true, features = ["test-util"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["test-util"] }
 serial_test = { workspace = true }
 rcgen = { workspace = true }
 ed25519-dalek = { workspace = true }
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 libc = { workspace = true }
 
 [lints]

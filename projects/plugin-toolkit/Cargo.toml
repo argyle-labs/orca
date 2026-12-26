@@ -50,7 +50,7 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "process"] }
 tracing = { workspace = true }
 tikv-jemallocator = { workspace = true, optional = true }
 derive = { workspace = true }
@@ -108,7 +108,7 @@ rustix = { workspace = true, features = ["thread"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["full", "test-util"] }
+tokio = { workspace = true, features = ["net", "test-util"] }
 wiremock = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
 

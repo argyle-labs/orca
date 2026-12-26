@@ -44,7 +44,7 @@ reqwest = { workspace = true, optional = true }
 
 moka = { workspace = true }
 
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 libsqlite3-sys = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
@@ -54,7 +54,7 @@ tls = { workspace = true }
 tempfile = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
 wiremock = { workspace = true }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [[example]]
 name = "db_bench"
