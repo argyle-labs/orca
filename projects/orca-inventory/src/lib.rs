@@ -1,34 +1,9 @@
-//! Server-side mesh topology aggregator. `system.topology` returns a nested
-//! cluster → roots → recursive nodes structure the systems UI renders as
-//! visually-contained parent cards wrapping child cards. The topology is a
-//! POD-level concept (the mesh of systems and the services they hold); the
-//! node model is deliberately composable UPWARD so a future `network` parent
-//! (routers/firewalls above the mesh) can wrap these clusters without a rework.
-//!
-//! - Parent inference by MAC-claim matching (`system.claims[].macs`
-//!   intersected with `system.interfaces[].mac`).
-//! - `system.parent_peer_id` overrides MAC inference when set and the
-//!   referenced peer exists.
-//! - Non-peer entities (guest VMs/LXCs, containers, compose stacks that don't
-//!   run orca) render as synthesized [`ClaimNode`] leaves under their host —
-//!   see [`synthesize_claim_nodes`]. Parented by `TopologyClaim.runs_on` when
-//!   the provider reports it, else the reporting peer.
-//! - Cluster bucketing using `contract::ClusterRoster` (today populated by
-//!   the proxmox plugin).
-//! - Local row first among roots; siblings alphabetic by hostname.
-//! - Server returns the full tree every render; expansion is client-local.
-//!
-//! Per-node drill-down comes from the level-specific detail verbs
-//! (`system.detail`, `service.status`); `network.topology_view` sits above.
-
 use anyhow::Result;
 use derive_tool::orca_tool;
 use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-
-// ── Output shapes ───────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct MeshTopologyOutput {
@@ -67,10 +42,8 @@ pub enum NodeSource {
     description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`]."
 )]
 pub struct ClaimNode {
-    #[schemars(
-        description = "Synthetic stable id: `claim:{provider}:{provider_instance}:{kind}:{native_id}`."
-    )]
-    pub id: String,
+    #[serde(flatten)]
+    pub identity: NodeIdentity,
     #[schemars(description = "Display name — guest hostname, container name, or stack name.")]
     pub label: String,
     #[schemars(description = "`\"vm\"`, `\"lxc\"`, `\"container\"`, `\"stack\"`.")]
@@ -134,6 +107,98 @@ pub struct ClaimNode {
     pub children: Vec<Self>,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "A node whose UUIDv7 is not assigned yet.")]
+pub struct IdPending {
+    pub cause: IdPendingCause,
+    pub remedy: contract::Remedy,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+#[schemars(description = "Why a node has no UUIDv7 yet.")]
+pub enum IdPendingCause {
+    #[schemars(description = "The reporting peer sent the claim without a valid UUIDv7.")]
+    ClaimNotMinted,
+    #[schemars(description = "No peer has minted this stack's id yet.")]
+    StackNotMinted,
+    #[schemars(description = "This hub could not read its stored stack ids.")]
+    StackIdsUnreadable,
+    #[schemars(description = "This hub's stored id for the stack is not a UUIDv7.")]
+    StackIdMalformed,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(
+    description = "A synthesized node's identity: `id` once it has a UUIDv7, else `idPending` with the cause and the fix. Exactly one is present."
+)]
+pub enum NodeIdentity {
+    #[serde(rename = "id")]
+    #[schemars(
+        description = "The entity's UUIDv7. A claim node takes the reporter's `TopologyClaim.uuid`; a stack node takes the id this hub holds for its `service_identity`, else the one the reporter minted."
+    )]
+    Assigned(utils::id::Id),
+    #[serde(rename = "idPending")]
+    Pending(IdPending),
+}
+
+impl NodeIdentity {
+    #[must_use]
+    pub const fn id(&self) -> Option<&utils::id::Id> {
+        match self {
+            Self::Assigned(id) => Some(id),
+            Self::Pending(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn pending(&self) -> Option<&IdPending> {
+        match self {
+            Self::Assigned(_) => None,
+            Self::Pending(pending) => Some(pending),
+        }
+    }
+
+    fn waiting_on(cause: IdPendingCause) -> Self {
+        let reminted = || contract::Remediation::Automatic {
+            tool: "system.topology".to_owned(),
+            args: contract::JsonAny::default(),
+        };
+        let (title, why, action) = match cause {
+            IdPendingCause::ClaimNotMinted => (
+                "this entity has no id yet",
+                "the reporting system sent it without a UUIDv7; it mints one on its next claim collection",
+                reminted(),
+            ),
+            IdPendingCause::StackNotMinted => (
+                "this stack has no id yet",
+                "no system has minted an id for this stack; the reporting system mints one on its next claim collection",
+                reminted(),
+            ),
+            IdPendingCause::StackIdsUnreadable => (
+                "this stack's id could not be read",
+                "this hub could not read its stored stack ids; its log names the error",
+                system::remediation::database_check(
+                    "the stored stack ids could not be read",
+                    "`orca system topology` shows the stack with an id",
+                ),
+            ),
+            IdPendingCause::StackIdMalformed => (
+                "this stack's stored id is not a UUIDv7",
+                "this hub holds an id for the stack that is not a UUIDv7, so it is neither used nor replaced",
+                system::remediation::database_check(
+                    "a stored stack id is not a UUIDv7",
+                    "`orca system topology` shows the stack with an id",
+                ),
+            ),
+        };
+        let remedy = contract::Remedy::new("topology.id_pending", title)
+            .cause(why)
+            .action(action);
+        Self::Pending(IdPending { cause, remedy })
+    }
+}
+
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -149,16 +214,82 @@ pub struct Controller {
     pub native_id: String,
 }
 
-impl InventoryNode {
+#[derive(
+    Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadKind {
+    Vm,
+    Lxc,
+    Container,
+    Stack,
+}
+
+impl WorkloadKind {
+    const ALL: [Self; 4] = [Self::Vm, Self::Lxc, Self::Container, Self::Stack];
+
     #[must_use]
-    pub fn id(&self) -> &str {
-        match &self.source {
-            NodeSource::Peer(p) => p.peer_id.as_str(),
-            NodeSource::Claim(c) => c.id.as_str(),
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Vm => "vm",
+            Self::Lxc => "lxc",
+            Self::Container => "container",
+            Self::Stack => "stack",
         }
     }
 
-    /// The peer, if this node is an orca peer.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Vm => "VM",
+            Self::Lxc => "LXC",
+            Self::Container => "Container",
+            Self::Stack => "Stack",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Running,
+    Stopped,
+}
+
+impl RunState {
+    const REPORTED_AS: [(&'static str, Self); 3] = [
+        ("running", Self::Running),
+        ("stopped", Self::Stopped),
+        ("exited", Self::Stopped),
+    ];
+}
+
+impl ClaimNode {
+    #[must_use]
+    pub fn workload_kind(&self) -> Option<WorkloadKind> {
+        WorkloadKind::ALL
+            .into_iter()
+            .find(|k| k.as_str() == self.kind)
+    }
+
+    #[must_use]
+    pub fn run_state(&self) -> Option<RunState> {
+        let reported = self.state.as_deref()?;
+        RunState::REPORTED_AS
+            .into_iter()
+            .find_map(|(raw, state)| (raw == reported).then_some(state))
+    }
+}
+
+impl InventoryNode {
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        match &self.source {
+            NodeSource::Peer(p) => Some(p.peer_id.as_str()),
+            NodeSource::Claim(c) => c.identity.id().map(utils::id::Id::as_str),
+        }
+    }
+
     #[must_use]
     pub fn peer(&self) -> Option<&MeshInstance> {
         match &self.source {
@@ -167,7 +298,6 @@ impl InventoryNode {
         }
     }
 
-    /// The claim, if this node is a synthesized non-peer entity.
     #[must_use]
     pub fn claim(&self) -> Option<&ClaimNode> {
         match &self.source {
@@ -189,23 +319,21 @@ pub struct ClusterSummary {
     pub total: u32,
 }
 
-// ── Args ────────────────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[orca(description = "`system.topology` takes no args — it aggregates the whole fleet.")]
 #[derive(Debug, Clone, Copy)]
 pub struct SystemTopologyArgs {}
 
-// ── Tool ────────────────────────────────────────────────────────────────────
-
-/// The recursive fleet topology tree. Invoked by `system.topology`.
 async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutput> {
     let instances_out = collect_mesh_instances().await?;
     let instances = instances_out.members;
 
     let clusters = match ctx.service::<std::sync::Arc<dyn contract::ClusterRoster>>() {
-        Ok(svc) => svc.list_clusters().await?,
+        Ok(svc) => svc.list_clusters().await.unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "cluster roster not answered yet; grouping by self-report");
+            Vec::new()
+        }),
         Err(_) => Vec::new(),
     };
     let mut cluster_by_peer = match_clusters_instances(&instances, &clusters);
@@ -240,12 +368,6 @@ async fn system_topology(
     mesh_topology_view(ctx).await
 }
 
-// ── Algorithm ───────────────────────────────────────────────────────────────
-
-/// Fold each peer's self-reported `system.cluster` into the peer→cluster map.
-/// The local `ClusterRoster` (when a provider is loaded) wins; self-report
-/// fills the gaps — so a daemon with no proxmox plugin (e.g. a laptop) still
-/// groups PVE peers by the cluster name they each gossip in their snapshot.
 fn augment_clusters_from_system(
     instances: &[MeshInstance],
     cluster_by_peer: &mut BTreeMap<String, String>,
@@ -293,27 +415,16 @@ fn build_cluster_summaries(clusters: &[contract::ClusterEntry]) -> HashMap<Strin
     out
 }
 
-/// Roots (sorted: local first, then alphabetic), a `peer_id -> sorted peer
-/// children` map, and a `peer_id -> sorted claim-node children` map.
 type Forest = (
     Vec<MeshInstance>,
     HashMap<String, Vec<MeshInstance>>,
     HashMap<String, Vec<ClaimNode>>,
 );
 
-/// Build the parent-inference forest.
-/// Presentation-boundary canonical peer identity: the bare uuidv7, stripped of
-/// the legacy `peer.` secure-registration prefix. Per the uuidv7 identity rule a
-/// peer has exactly ONE id; the secure/insecure registration form is a separate
-/// concern the transport/PKI layer owns (and `MeshInstance::secure` already
-/// carries), never part of the identity the inventory + topology views expose.
 fn canonical_peer_id(id: &str) -> &str {
     id.strip_prefix("peer.").unwrap_or(id)
 }
 
-/// Normalize a peer-instance list for the view layer: rewrite each `peer_id`
-/// (and any `system.parent_peer_id`) to its canonical bare uuidv7, and collapse
-/// secure/insecure twins of the same peer to a single instance (keep first).
 fn canonicalize_instances(instances: &[MeshInstance]) -> Vec<MeshInstance> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -341,8 +452,8 @@ fn canonicalize_instances(instances: &[MeshInstance]) -> Vec<MeshInstance> {
 
 fn redact_secret_labels(claim: &mut contract::TopologyClaim) {
     for (k, v) in &mut claim.labels {
-        if utils::scrub::is_secret(k, v) {
-            utils::scrub::REDACTED.clone_into(v);
+        if scrub::is_secret(k, v) {
+            scrub::REDACTED.clone_into(v);
         }
     }
 }
@@ -434,31 +545,19 @@ struct PeerIndex {
     by_key: HashMap<String, String>,
 }
 
-/// Turn each host's unmatched `system.claims[]` into non-peer child nodes.
-///
-/// A claim whose MACs resolve to an existing orca peer is skipped — that
-/// guest already renders as a real peer node (e.g. an Alpine VM running the
-/// daemon). Everything else (guests/containers/stacks that don't run orca)
-/// becomes a synthetic [`ClaimNode`] parented to a peer:
-///
-/// - by `runs_on` → the peer whose hostname matches, when the provider
-///   reported it (needed for cluster-shared sources like proxmox pmxcfs,
-///   where every cluster peer reports every guest);
-/// - otherwise → the reporting peer (correct for single-host providers).
-///
-/// Claims are deduped by `(provider, provider_instance, kind, native_id)`,
-/// preferring the copy that carries `runs_on`, then the lexicographically
-/// smallest reporting hostname (deterministic across a cluster).
-///
-/// Each synthesized node is then correlated against `regs`: a runtime
-/// [`contract::service_identity::ServiceRegistration`] joins to the node when
-/// its `host` resolves to the node's parent peer (or the claim reports that
-/// host directly) and its `port` matches one of the claim's endpoints. A match
-/// sets `service`/`service_role` (registration wins over the provider hint).
 fn synthesize_claim_nodes(
     instances: &[MeshInstance],
     regs: &[contract::service_identity::ServiceRegistration],
 ) -> HashMap<String, Vec<ClaimNode>> {
+    synthesize_claim_nodes_with(instances, regs, &system::unit_identity::lookup)
+}
+
+fn synthesize_claim_nodes_with(
+    instances: &[MeshInstance],
+    regs: &[contract::service_identity::ServiceRegistration],
+    lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
+) -> HashMap<String, Vec<ClaimNode>> {
+    let stack_ids = reported_stack_ids(instances);
     let peers = index_peers(instances);
     let mut out: HashMap<String, Vec<ClaimNode>> = HashMap::new();
     for cand in choose_claims(instances, &peers.macs).into_values() {
@@ -469,9 +568,42 @@ fn synthesize_claim_nodes(
         consolidate_controllers(v);
     }
     for v in out.values_mut() {
-        group_stacks(v);
+        group_stacks(v, &stack_ids, lookup);
     }
     out
+}
+
+fn reported_stack_ids(instances: &[MeshInstance]) -> HashMap<String, utils::id::Id> {
+    instances
+        .iter()
+        .filter_map(|inst| inst.system.as_ref())
+        .flat_map(|sys| sys.claims.iter().flatten())
+        .filter_map(|c| Some((c.stack_key()?.to_owned(), c.stack_uuid.clone()?)))
+        .collect()
+}
+
+fn stack_node_id(
+    service_identity: &str,
+    minted_ids: &HashMap<String, utils::id::Id>,
+    lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
+) -> NodeIdentity {
+    match lookup(service_identity) {
+        Ok(Some(held)) => NodeIdentity::Assigned(held),
+        Ok(None) if system::unit_identity::is_malformed(service_identity) => {
+            NodeIdentity::waiting_on(IdPendingCause::StackIdMalformed)
+        }
+        Ok(None) => minted_ids.get(service_identity).cloned().map_or_else(
+            || NodeIdentity::waiting_on(IdPendingCause::StackNotMinted),
+            |reported| {
+                system::unit_identity::queue_adopt(service_identity, &reported);
+                NodeIdentity::Assigned(reported)
+            },
+        ),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "inventory: stored stack ids unreadable");
+            NodeIdentity::waiting_on(IdPendingCause::StackIdsUnreadable)
+        }
+    }
 }
 
 fn index_peers(instances: &[MeshInstance]) -> PeerIndex {
@@ -575,16 +707,12 @@ fn claim_node(
         .as_ref()
         .map(|r| r.role.clone())
         .or_else(|| c.service_role.clone());
-    let node_id = if c.uuid.is_empty() {
-        format!(
-            "claim:{}:{}:{}:{}",
-            c.provider, c.provider_instance, c.kind, c.id
-        )
-    } else {
-        c.uuid.clone()
-    };
+    let identity = c.uuid.parse().map_or_else(
+        |_| NodeIdentity::waiting_on(IdPendingCause::ClaimNotMinted),
+        NodeIdentity::Assigned,
+    );
     let node = ClaimNode {
-        id: node_id,
+        identity,
         label: c.name.clone(),
         kind: c.kind.clone(),
         provider: c.provider.clone(),
@@ -609,21 +737,25 @@ fn claim_node(
     (parent, node)
 }
 
-fn group_stacks(nodes: &mut Vec<ClaimNode>) {
-    // Preserve deterministic first-seen order of stacks by their identity key.
+fn group_stacks(
+    nodes: &mut Vec<ClaimNode>,
+    reported: &HashMap<String, utils::id::Id>,
+    lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
+) {
     let mut stack_order: Vec<String> = Vec::new();
     let mut stacks: HashMap<String, Vec<ClaimNode>> = HashMap::new();
     let mut passthrough: Vec<ClaimNode> = Vec::new();
 
     for n in nodes.drain(..) {
-        match (n.kind.as_str(), n.service_identity.clone()) {
-            ("container", Some(sid)) if !sid.is_empty() => {
+        match contract::topology::stack_key(&n.kind, n.service_identity.as_deref()) {
+            Some(sid) => {
+                let sid = sid.to_owned();
                 if !stacks.contains_key(&sid) {
                     stack_order.push(sid.clone());
                 }
                 stacks.entry(sid).or_default().push(n);
             }
-            _ => passthrough.push(n),
+            None => passthrough.push(n),
         }
     }
 
@@ -631,8 +763,6 @@ fn group_stacks(nodes: &mut Vec<ClaimNode>) {
     for sid in stack_order {
         let mut members = stacks.remove(&sid).unwrap_or_default();
         members.sort_by_key(|a| a.label.to_lowercase());
-        // Union every member's control pathways onto the stack node so callers
-        // can tell which providers manage the stack as a whole.
         let mut controllers: Vec<Controller> = Vec::new();
         for m in &members {
             for c in &m.controllers {
@@ -641,24 +771,8 @@ fn group_stacks(nodes: &mut Vec<ClaimNode>) {
                 }
             }
         }
-        // Stack display name: the last path segment of the compose working dir
-        // (or the bare project name), whichever the service_identity encodes —
-        // strip the host-scope prefix and any leading path.
         let label = stack_label(&sid);
-        // Identity: pure uuidv7 minted from the descriptive service_identity
-        // key; deterministic string fallback when the registry DB is absent.
-        let stack_id = match system::unit_identity::resolve_or_mint(&sid) {
-            Ok(uuid) => uuid.to_string(),
-            Err(e) => {
-                tracing::warn!(
-                    service_identity = %sid, error = %e,
-                    "inventory: stack-id mint deferred; using fallback key",
-                );
-                format!("stack:{sid}")
-            }
-        };
-        // runs_on / provider_instance describe the stack via its members; take
-        // them from the first member so the stack parents to the right host.
+        let identity = stack_node_id(&sid, reported, lookup);
         let runs_on = members.first().and_then(|m| m.runs_on.clone());
         let provider = members
             .first()
@@ -669,7 +783,7 @@ fn group_stacks(nodes: &mut Vec<ClaimNode>) {
             .map(|m| m.provider_instance.clone())
             .unwrap_or_default();
         out.push(ClaimNode {
-            id: stack_id,
+            identity,
             label,
             kind: "stack".to_owned(),
             provider,
@@ -692,9 +806,6 @@ fn group_stacks(nodes: &mut Vec<ClaimNode>) {
     *nodes = out;
 }
 
-/// Human label for a synthesized stack from its `service_identity` key. The key
-/// is `"<host>\u{1f}<signal>"` where signal is a compose working dir or project
-/// name; the label is the final path segment of the signal.
 fn stack_label(service_identity: &str) -> String {
     let signal = service_identity
         .split('\u{1f}')
@@ -709,28 +820,10 @@ fn stack_label(service_identity: &str) -> String {
         .to_owned()
 }
 
-/// Container names compared for cross-provider identity: case-folded, with the
-/// leading `/` docker sometimes prefixes stripped.
 fn norm_container_name(s: &str) -> String {
     s.trim_start_matches('/').to_lowercase()
 }
 
-/// The real-world-entity identity key for cross-provider merging, scoped to one
-/// host (this runs per-parent). Two claims that resolve to the SAME key denote
-/// the SAME physical/logical thing seen by different providers/instances and
-/// MUST collapse to one node — NOT stay separate because their
-/// `provider_instance` differs (that produced the fleet's double-counted guests:
-/// each emitted every running guest, minting distinct uuids). Identity is the
-/// entity, never the reporter.
-///
-/// - `container` → normalized container name (docker socket, dockge, and the
-///   unraid GraphQL collector all agree on the name; the container id is not
-///   exposed by every provider, the name is the reliable cross-provider join).
-/// - `vm`/`lxc` → the provider-native id (the PVE vmid is cluster-unique and
-///   identical across every reader), falling back to the normalized name for a
-///   provider that can't supply an id.
-/// - everything else (`stack`, …) → `None`: not a shared-control atom, passes
-///   through untouched.
 fn entity_merge_key(n: &ClaimNode) -> Option<String> {
     match n.kind.as_str() {
         "container" => Some(format!("container\u{1}{}", norm_container_name(&n.label))),
@@ -740,24 +833,12 @@ fn entity_merge_key(n: &ClaimNode) -> Option<String> {
             } else {
                 n.native_id.to_lowercase()
             };
-            // Group vm+lxc together under one guest namespace: a single PVE vmid
-            // is one guest regardless of how a reader typed it.
             Some(format!("guest\u{1}{ident}"))
         }
         _ => None,
     }
 }
 
-/// Merge nodes that denote the SAME real entity across providers/instances,
-/// unioning their control pathways and facets. Covers containers (docker /
-/// dockge / unraid) AND guests (vm/lxc reported by both the pmxcfs conf-reader
-/// and the proxmox API). `stack` and other non-atoms pass through untouched.
-///
-/// Deterministic: the representative is the node with the smallest
-/// `(provider, provider_instance)`; every descriptive facet the rep lacks is
-/// filled from a sibling, list facets (addresses/endpoints/labels) are unioned,
-/// run-state prefers `running` (a live reader beats a config-only reader), and
-/// `controllers` preserve every reporting pathway.
 fn consolidate_controllers(nodes: &mut Vec<ClaimNode>) {
     let mut groups: BTreeMap<String, Vec<ClaimNode>> = BTreeMap::new();
     let mut passthrough: Vec<ClaimNode> = Vec::new();
@@ -788,8 +869,6 @@ fn consolidate_controllers(nodes: &mut Vec<ClaimNode>) {
                 rep.service.clone_from(&m.service);
                 rep.service_role = m.service_role.clone().or_else(|| rep.service_role.clone());
             }
-            // Run-state: a live reader (`running`) wins over a config-only
-            // reader that reports nothing/`unknown`, whichever order they merge.
             if (m.state.as_deref() == Some("running") || rep.state.is_none())
                 && let Some(s) = m.state.clone()
             {
@@ -804,9 +883,6 @@ fn consolidate_controllers(nodes: &mut Vec<ClaimNode>) {
             if rep.runs_on.is_none() && m.runs_on.is_some() {
                 rep.runs_on.clone_from(&m.runs_on);
             }
-            // Union list facets so one provider's routes and another's
-            // ports/labels/icons all survive on the single unified node.
-            // `Routes::push` dedups by (kind, value), so no explicit guard.
             for a in &m.routes {
                 rep.routes.push(a.clone());
             }
@@ -827,8 +903,6 @@ fn consolidate_controllers(nodes: &mut Vec<ClaimNode>) {
     *nodes = merged;
 }
 
-/// Recursively materialize a node and its descendants. `visited` guards
-/// against cycles (shouldn't happen with current inference rules).
 fn build_node(
     inst: &MeshInstance,
     children_of: &HashMap<String, Vec<MeshInstance>>,
@@ -845,27 +919,17 @@ fn build_node(
             children.push(build_node(k, children_of, claim_children, visited));
         }
     }
-    // Non-peer claim entities render as children after the peer children. A
-    // `stack` claim carries its container children nested; materialize them so
-    // the tree shows host → stack → containers.
     if let Some(claims) = claim_children.get(&inst.peer_id) {
         for c in claims {
             children.push(claim_to_node(c));
         }
     }
-    // The inventory graph carries identity + lean topology facts only; the fat
-    // host snapshot + time-series are explicit drill-in calls
-    // (`system.info.detail` / `system.history`), never bundled here.
     InventoryNode {
         source: NodeSource::Peer(Box::new(inst.clone())),
         children,
     }
 }
 
-/// Materialize a [`ClaimNode`] (and any nested stack children) into an
-/// [`InventoryNode`]. A stack node's `children` become nested inventory nodes;
-/// the stack node itself keeps an empty `children` vec on the `ClaimNode` copy
-/// stored in `source` so the nested containers aren't duplicated on the wire.
 fn claim_to_node(c: &ClaimNode) -> InventoryNode {
     let mut bare = c.clone();
     let nested = std::mem::take(&mut bare.children);
@@ -875,9 +939,6 @@ fn claim_to_node(c: &ClaimNode) -> InventoryNode {
     }
 }
 
-/// Bucket roots by cluster. Named clusters alphabetical; ungrouped bucket
-/// (None) trails. When no clusters are configured, returns a single
-/// ungrouped bucket holding every root.
 fn bucket_roots(
     roots: &[MeshInstance],
     children_of: &HashMap<String, Vec<MeshInstance>>,
@@ -887,11 +948,6 @@ fn bucket_roots(
 ) -> Vec<InventoryCluster> {
     let mut visited: HashSet<String> = HashSet::new();
 
-    // Only fall back to a single ungrouped bucket when there is NO cluster
-    // signal at all — neither a roster summary nor a self-reported
-    // `system.cluster`. Summaries may be empty while peers still self-report
-    // a cluster name (mesh vantage without the proxmox plugin); those still
-    // group, with `summary: None`.
     if cluster_by_peer.is_empty() {
         let nodes: Vec<InventoryNode> = roots
             .iter()
@@ -940,13 +996,6 @@ fn bucket_roots(
     out
 }
 
-// Per-node drill-down (former `inventory.detail`) is retired: the mesh topology
-// tree (`system.topology`) carries structure, and per-node richness comes from the
-// level-specific detail verbs (`system.detail`, `service.status`).
-
-/// Index a materialized tree by node id and record each node's parent id. Kept
-/// for the topology-structure test below; the parent-inference forest it walks
-/// still powers `system.topology`.
 #[cfg(test)]
 fn index_tree(
     node: &InventoryNode,
@@ -954,7 +1003,7 @@ fn index_tree(
     by_id: &mut HashMap<String, InventoryNode>,
     parent_of: &mut HashMap<String, String>,
 ) {
-    let id = node.id().to_owned();
+    let id = node.id().unwrap_or_default().to_owned();
     if let Some(p) = parent {
         parent_of.insert(id.clone(), p.to_owned());
     }
@@ -963,8 +1012,6 @@ fn index_tree(
     }
     by_id.insert(id, node.clone());
 }
-
-// ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -976,9 +1023,6 @@ mod tests {
         TopologyFacts::default()
     }
 
-    /// The inventory graph carries the lean topology facts (identity + topology)
-    /// verbatim — the fat host snapshot and time-series never ride the tree;
-    /// they are explicit `system.info.detail` / `system.history` drill-ins.
     #[test]
     fn build_node_carries_lean_topology_facts() {
         let mut fat = inst("p1", "system", "host1");
@@ -1051,7 +1095,6 @@ mod tests {
         i
     }
 
-    /// Push a fully-specified claim (no MAC → never matches a peer) onto a peer.
     struct ClaimSpec<'a> {
         kind: &'a str,
         native_id: &'a str,
@@ -1098,7 +1141,7 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(out[0].name.is_none());
         assert_eq!(out[0].roots.len(), 1);
-        assert_eq!(out[0].roots[0].id(), "only");
+        assert_eq!(out[0].roots[0].id(), Some("only"));
         assert!(out[0].roots[0].children.is_empty());
     }
 
@@ -1113,10 +1156,10 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].roots.len(), 1);
         let root = &out[0].roots[0];
-        assert_eq!(root.id(), "host");
+        assert_eq!(root.id(), Some("host"));
         assert_eq!(root.children.len(), 2);
-        assert_eq!(root.children[0].id(), "ka");
-        assert_eq!(root.children[1].id(), "kb");
+        assert_eq!(root.children[0].id(), Some("ka"));
+        assert_eq!(root.children[1].id(), Some("kb"));
     }
 
     #[test]
@@ -1127,9 +1170,9 @@ mod tests {
         let (roots, kids, claims) = build_forest(&[a, local, m], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 3);
-        assert_eq!(out[0].roots[0].id(), "z");
-        assert_eq!(out[0].roots[1].id(), "a");
-        assert_eq!(out[0].roots[2].id(), "m");
+        assert_eq!(out[0].roots[0].id(), Some("z"));
+        assert_eq!(out[0].roots[1].id(), Some("a"));
+        assert_eq!(out[0].roots[2].id(), Some("m"));
     }
 
     #[test]
@@ -1139,26 +1182,31 @@ mod tests {
         let (roots, kids, claims) = build_forest(&[host, guest], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 1);
-        assert_eq!(out[0].roots[0].id(), "host");
+        assert_eq!(out[0].roots[0].id(), Some("host"));
         assert_eq!(out[0].roots[0].children.len(), 1);
-        assert_eq!(out[0].roots[0].children[0].id(), "guest");
+        assert_eq!(out[0].roots[0].children[0].id(), Some("guest"));
     }
 
     #[test]
     fn parent_peer_id_override_takes_precedence_over_mac() {
-        // Two potential hosts; child has MAC matching host_a's claim, but
-        // parent_peer_id pins to host_b.
         let host_a = with_claim_mac(inst("host_a", "local", "ahost"), "aa:bb:cc:dd:ee:01");
         let host_b = inst("host_b", "system", "bhost");
         let mut guest = with_iface_mac(inst("guest", "system", "guest"), "aa:bb:cc:dd:ee:01");
         guest.system.as_mut().unwrap().parent_peer_id = Some("host_b".into());
         let (roots, kids, claims) = build_forest(&[host_a, host_b, guest], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
-        // Two roots: host_a and host_b. guest nests under host_b.
-        let root_b = out[0].roots.iter().find(|n| n.id() == "host_b").unwrap();
+        let root_b = out[0]
+            .roots
+            .iter()
+            .find(|n| n.id() == Some("host_b"))
+            .unwrap();
         assert_eq!(root_b.children.len(), 1);
-        assert_eq!(root_b.children[0].id(), "guest");
-        let root_a = out[0].roots.iter().find(|n| n.id() == "host_a").unwrap();
+        assert_eq!(root_b.children[0].id(), Some("guest"));
+        let root_a = out[0]
+            .roots
+            .iter()
+            .find(|n| n.id() == Some("host_a"))
+            .unwrap();
         assert!(root_a.children.is_empty());
     }
 
@@ -1169,12 +1217,11 @@ mod tests {
         let (roots, kids, claims) = build_forest(&[orphan], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 1);
-        assert_eq!(out[0].roots[0].id(), "orphan");
+        assert_eq!(out[0].roots[0].id(), Some("orphan"));
     }
 
     #[test]
     fn nonpeer_claim_renders_as_leaf_child() {
-        // A host reports a guest that does not run orca → synthetic leaf node.
         let host = with_claim(
             inst("host", "local", "host"),
             &ClaimSpec {
@@ -1189,10 +1236,16 @@ mod tests {
         let (roots, kids, claims) = build_forest(&[host], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         let root = &out[0].roots[0];
-        assert_eq!(root.id(), "host");
+        assert_eq!(root.id(), Some("host"));
         assert_eq!(root.children.len(), 1);
         let child = &root.children[0];
-        assert_eq!(child.id(), "claim:proxmox:local:lxc:113");
+        assert_eq!(
+            child
+                .claim()
+                .and_then(|c| c.identity.pending())
+                .map(|p| p.cause),
+            Some(IdPendingCause::ClaimNotMinted)
+        );
         let c = child.claim().expect("claim node");
         assert_eq!(c.label, "jellyfin");
         assert_eq!(c.kind, "lxc");
@@ -1200,7 +1253,6 @@ mod tests {
         assert!(child.peer().is_none());
     }
 
-    /// Push a claim carrying a published endpoint (for correlation tests).
     fn with_claim_endpoint(
         mut i: MeshInstance,
         kind: &str,
@@ -1258,9 +1310,9 @@ mod tests {
             assert_eq!(labels["app"], "media");
             assert_eq!(
                 labels["traefik.http.middlewares.a.basicauth.users"],
-                utils::scrub::REDACTED
+                scrub::REDACTED
             );
-            assert_eq!(labels["notify.url"], utils::scrub::REDACTED);
+            assert_eq!(labels["notify.url"], scrub::REDACTED);
         }
     }
 
@@ -1312,13 +1364,16 @@ mod tests {
 
     #[test]
     fn detail_traversal_yields_ancestors_and_descendants() {
-        let host = with_claim_endpoint(
+        let claim_id = "0190aaaa-bbbb-7ccc-8ddd-000000000c01";
+        let mut host = with_claim_endpoint(
             inst("host", "local", "node-12"),
             "container",
             "abc123",
             "sonarr",
             8989,
         );
+        let claims = host.system.as_mut().unwrap().claims.as_mut().unwrap();
+        claim_id.clone_into(&mut claims.last_mut().unwrap().uuid);
         let (roots, children_of, claim_children) = build_forest(&[host], &[]);
         let mut by_id = HashMap::new();
         let mut parent_of = HashMap::new();
@@ -1327,34 +1382,27 @@ mod tests {
             let tree = build_node(root, &children_of, &claim_children, &mut visited);
             index_tree(&tree, None, &mut by_id, &mut parent_of);
         }
-        let claim_id = "claim:docker:local:container:abc123";
-        // The claim node's parent is the host peer.
         assert_eq!(parent_of.get(claim_id).map(String::as_str), Some("host"));
-        // Host has the claim as a descendant; host itself has no parent (root).
         assert!(!parent_of.contains_key("host"));
         let host_node = &by_id["host"];
         assert_eq!(host_node.children.len(), 1);
-        assert_eq!(host_node.children[0].id(), claim_id);
+        assert_eq!(host_node.children[0].id(), Some(claim_id));
     }
 
     #[test]
     fn claim_matching_a_peer_is_not_duplicated() {
-        // host claims MAC ee:01; guest peer owns ee:01 → guest renders as a
-        // real peer child, and the claim must NOT also synthesize a leaf.
         let host = with_claim_mac(inst("host", "local", "host"), "aa:bb:cc:dd:ee:01");
         let guest = with_iface_mac(inst("guest", "system", "guest"), "AA:BB:CC:DD:EE:01");
         let (roots, kids, claims) = build_forest(&[host, guest], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         let root = &out[0].roots[0];
         assert_eq!(root.children.len(), 1);
-        assert_eq!(root.children[0].id(), "guest");
+        assert_eq!(root.children[0].id(), Some("guest"));
         assert!(root.children[0].peer().is_some());
     }
 
     #[test]
     fn runs_on_parents_claim_to_matching_peer() {
-        // Two cluster peers both report the same guest (cluster-shared config);
-        // runs_on pins it to the peer whose hostname matches.
         let a = with_claim(
             inst("a", "local", "alpha"),
             &ClaimSpec {
@@ -1369,19 +1417,18 @@ mod tests {
         let b = inst("b", "system", "beta");
         let (roots, kids, claims) = build_forest(&[a, b], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
-        let root_a = out[0].roots.iter().find(|n| n.id() == "a").unwrap();
-        let root_b = out[0].roots.iter().find(|n| n.id() == "b").unwrap();
-        // parented to beta (b) via runs_on, not to the reporting peer alpha (a).
+        let root_a = out[0].roots.iter().find(|n| n.id() == Some("a")).unwrap();
+        let root_b = out[0].roots.iter().find(|n| n.id() == Some("b")).unwrap();
         assert!(root_a.children.is_empty());
         assert_eq!(root_b.children.len(), 1);
-        assert_eq!(root_b.children[0].id(), "claim:proxmox:local:vm:200");
+        assert_eq!(
+            root_b.children[0].claim().map(|c| c.native_id.as_str()),
+            Some("200")
+        );
     }
 
     #[test]
     fn cluster_shared_claim_deduped_across_reporting_peers() {
-        // Three cluster peers each report the SAME guest (shared pmxcfs), all
-        // runs_on=None → one synthetic node total, deterministically under the
-        // lexicographically-smallest reporting hostname.
         let mk = |peer: &str, host: &str| {
             with_claim(
                 inst(peer, "system", host),
@@ -1406,10 +1453,12 @@ mod tests {
             .map(|r| r.children.iter().filter(|c| c.claim().is_some()).count())
             .sum();
         assert_eq!(total_claims, 1);
-        // under "alpha" (p1), the smallest reporting hostname.
-        let root_a = out[0].roots.iter().find(|n| n.id() == "p1").unwrap();
+        let root_a = out[0].roots.iter().find(|n| n.id() == Some("p1")).unwrap();
         assert_eq!(root_a.children.len(), 1);
-        assert_eq!(root_a.children[0].id(), "claim:proxmox:local:lxc:110");
+        assert_eq!(
+            root_a.children[0].claim().map(|c| c.native_id.as_str()),
+            Some("110")
+        );
     }
 
     #[derive(Clone, Copy)]
@@ -1448,9 +1497,6 @@ mod tests {
         i
     }
 
-    /// (a) The same logical container reported by two providers (docker socket
-    /// AND dockge) carries ONE shared uuidv7. It must collapse to a single node
-    /// whose `controllers` enumerate both pathways — never two parallel nodes.
     #[test]
     fn two_container_reps_same_uuid_collapse_to_one() {
         let shared_uuid = "0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee";
@@ -1480,7 +1526,10 @@ mod tests {
         let kids = claims.get("host").expect("host has claims");
         assert_eq!(kids.len(), 1, "two reps must collapse to one node");
         let node = &kids[0];
-        assert_eq!(node.id, shared_uuid);
+        assert_eq!(
+            node.identity.id().map(utils::id::Id::as_str),
+            Some(shared_uuid)
+        );
         let providers: HashSet<&str> = node
             .controllers
             .iter()
@@ -1490,10 +1539,6 @@ mod tests {
         assert!(providers.contains("dockge"), "both pathways preserved");
     }
 
-    /// (b) Two container claims sharing a `service_identity` nest under ONE
-    /// synthesized `stack` node — docker and dockge claims dedup onto the same
-    /// stack. (No identity-registry DB in a test process, so the stack id falls
-    /// back to the deterministic `stack:<sid>` key; nesting still holds.)
     #[test]
     fn two_claims_sharing_service_identity_nest_under_one_stack() {
         let sid = "host1\u{1f}/opt/stacks/arr";
@@ -1519,19 +1564,152 @@ mod tests {
                 service_identity: Some(sid),
             },
         );
-        let claims = synthesize_claim_nodes(&[host], &[]);
+        let claims = synthesize_claim_nodes_with(&[host], &[], &|_| Ok(None));
         let kids = claims.get("host").expect("host has claims");
-        // Exactly one top-level node under the host: the stack.
         assert_eq!(kids.len(), 1, "both containers roll up into one stack");
         let stack = &kids[0];
         assert_eq!(stack.kind, "stack");
         assert_eq!(stack.service_identity.as_deref(), Some(sid));
         assert_eq!(stack.label, "arr");
-        // Both containers nested under it.
         assert_eq!(stack.children.len(), 2);
         let names: HashSet<&str> = stack.children.iter().map(|c| c.label.as_str()).collect();
         assert!(names.contains("sonarr"));
         assert!(names.contains("radarr"));
+    }
+
+    fn arr_stack_host(stack_uuid: Option<&str>) -> MeshInstance {
+        let sid = "host1\u{1f}/opt/stacks/arr";
+        let mut host = inst("host", "local", "host");
+        for (native_id, uuid) in [
+            ("aaa", "0190aaaa-bbbb-7ccc-8ddd-000000000d01"),
+            ("bbb", "0190aaaa-bbbb-7ccc-8ddd-000000000d02"),
+        ] {
+            host = with_container_claim(
+                host,
+                ContainerClaim {
+                    native_id,
+                    name: native_id,
+                    provider: "docker",
+                    instance: "local",
+                    uuid,
+                    service_identity: Some(sid),
+                },
+            );
+            let claims = host.system.as_mut().unwrap().claims.as_mut().unwrap();
+            claims.last_mut().unwrap().stack_uuid = stack_uuid.map(|u| u.parse().unwrap());
+        }
+        host
+    }
+
+    fn arr_stack(
+        host: &MeshInstance,
+        lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
+    ) -> ClaimNode {
+        let claims = synthesize_claim_nodes_with(std::slice::from_ref(host), &[], lookup);
+        let stack = claims["host"][0].clone();
+        assert_eq!(stack.kind, "stack");
+
+        stack
+    }
+
+    fn pending_cause(stack: &ClaimNode) -> Option<IdPendingCause> {
+        stack.identity.pending().map(|p| p.cause)
+    }
+
+    #[test]
+    fn a_stack_takes_the_id_its_reporter_minted_on_every_call() {
+        let reported = "0190aaaa-bbbb-7ccc-8ddd-000000000d10";
+        let host = arr_stack_host(Some(reported));
+        let first = arr_stack(&host, &|_| Ok(None));
+        assert_eq!(
+            first.identity.id().map(utils::id::Id::as_str),
+            Some(reported)
+        );
+        assert_eq!(
+            arr_stack(&host, &|_| Ok(None)).identity.id(),
+            first.identity.id()
+        );
+        let json = serde_json::to_string(&first).unwrap();
+        assert!(json.contains(&format!("\"id\":\"{reported}\"")), "{json}");
+        assert!(!json.contains("idPending"), "{json}");
+    }
+
+    #[test]
+    fn a_stack_keeps_the_id_this_hub_already_holds() {
+        let held: utils::id::Id = "0190aaaa-bbbb-7ccc-8ddd-000000000d11".parse().unwrap();
+        let host = arr_stack_host(Some("0190aaaa-bbbb-7ccc-8ddd-000000000d12"));
+        let kept = held.clone();
+        assert_eq!(
+            arr_stack(&host, &move |_| Ok(Some(kept.clone())))
+                .identity
+                .id()
+                .cloned(),
+            Some(held)
+        );
+    }
+
+    #[test]
+    fn an_unminted_stack_id_is_pending_with_a_typed_cause_and_remedy() {
+        let host = arr_stack_host(None);
+        let unminted = arr_stack(&host, &|_| Ok(None));
+        assert_eq!(
+            pending_cause(&unminted),
+            Some(IdPendingCause::StackNotMinted)
+        );
+        let remedy = &unminted.identity.pending().unwrap().remedy;
+        assert_eq!(remedy.id, "topology.id_pending");
+        assert!(!remedy.actions.is_empty());
+        let unreadable = arr_stack(&host, &|_| anyhow::bail!("secret db path"));
+        assert_eq!(
+            pending_cause(&unreadable),
+            Some(IdPendingCause::StackIdsUnreadable)
+        );
+        let json = serde_json::to_string(&unreadable).unwrap();
+        assert!(!json.contains("secret db path"), "{json}");
+        assert!(json.contains("orca db detail"), "{json}");
+        assert!(!json.contains("\"tool\":\"db.detail\""), "{json}");
+        let reported = arr_stack_host(Some("0190aaaa-bbbb-7ccc-8ddd-000000000d13"));
+        assert_eq!(
+            pending_cause(&arr_stack(&reported, &|_| anyhow::bail!("db down"))),
+            Some(IdPendingCause::StackIdsUnreadable),
+            "an unreadable hub id never falls back to the reporter's"
+        );
+        assert!(
+            json.contains("\"cause\":\"stack_ids_unreadable\""),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn topology_reads_stack_ids_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("orca.db"), || {
+            let conn = db::open_default().unwrap();
+            db::schema_fragments::apply_fragments(&conn).unwrap();
+            let rows = || -> i64 {
+                conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM unit_identities) + (SELECT COUNT(*) FROM claim_identity)",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            let unseen = arr_stack_host(None);
+            assert_eq!(
+                pending_cause(&arr_stack(&unseen, &system::unit_identity::lookup)),
+                Some(IdPendingCause::StackNotMinted)
+            );
+            assert_eq!(rows(), 0);
+            let minted =
+                system::unit_identity::resolve_or_mint("host1\u{1f}/opt/stacks/arr").unwrap();
+            let before = rows();
+            let first = arr_stack(&unseen, &system::unit_identity::lookup);
+            assert_eq!(first.identity.id(), Some(&minted));
+            let (roots, kids, claims) = build_forest(std::slice::from_ref(&unseen), &[]);
+            let tree = bucket_empty(&roots, &kids, &claims);
+            assert_eq!(tree[0].roots[0].children[0].id(), Some(minted.as_str()));
+            assert_eq!(rows(), before);
+        });
     }
 
     #[test]
@@ -1554,14 +1732,12 @@ mod tests {
         assert!(kids[0].children.is_empty());
     }
 
-    /// Set `routes` on the most recently pushed claim of a peer.
     fn with_claim_routes(mut i: MeshInstance, routes: contract::topology::Routes) -> MeshInstance {
         let claims = i.system.as_mut().unwrap().claims.as_mut().unwrap();
         claims.last_mut().unwrap().routes = routes;
         i
     }
 
-    /// Set `state` on the most recently pushed claim of a peer.
     fn with_claim_state(mut i: MeshInstance, state: &str) -> MeshInstance {
         let claims = i.system.as_mut().unwrap().claims.as_mut().unwrap();
         claims.last_mut().unwrap().state = Some(state.to_owned());
@@ -1570,9 +1746,6 @@ mod tests {
 
     #[test]
     fn same_container_across_providers_merges_control_pathways() {
-        // One host reports the same container name via docker AND unraid
-        // (leading-slash and case variants) → one node carrying both control
-        // pathways, so a caller can see it is controllable over "both".
         let host = with_claim(
             inst("host", "local", "host"),
             &ClaimSpec {
@@ -1613,10 +1786,6 @@ mod tests {
 
     #[test]
     fn proxmox_guest_reported_by_two_readers_dedups_to_one() {
-        // The fleet double-count: the built-in pmxcfs conf-reader (instance
-        // "local", NO runtime state) and the proxmox plugin API (instance
-        // They must collapse to ONE node keyed on the entity (vmid), carrying
-        // BOTH control pathways, with run-state resolved to `running`.
         let host = with_claim(
             inst("node-14", "local", "node-14"),
             &ClaimSpec {
@@ -1659,7 +1828,6 @@ mod tests {
 
     #[test]
     fn distinct_guests_on_same_host_stay_separate() {
-        // Different vmids are different guests — must NOT merge.
         let host = with_claim(
             inst("node-14", "local", "node-14"),
             &ClaimSpec {
@@ -1720,8 +1888,6 @@ mod tests {
 
     #[test]
     fn claim_routes_survive_into_synthesis_and_surface() {
-        // A topology claim route is the schemeless mesh form tagged with its
-        // provider source.
         let route = contract::topology::Route {
             source: Some("provider".into()),
             ..contract::topology::Route::mesh("lan_v4", "10.0.0.5", None)
@@ -1739,19 +1905,17 @@ mod tests {
         );
         let host = with_claim_routes(host, contract::topology::Routes::from(vec![route.clone()]));
 
-        // Synthesis: the ClaimNode carries the route.
         let nodes = synthesize_claim_nodes(std::slice::from_ref(&host), &[]);
         let cnode = &nodes["host"][0];
         assert_eq!(cnode.routes.len(), 1);
         assert_eq!(cnode.routes[0], route);
 
-        // Surface: the materialized forest node carries the route too.
         let (roots, kids, claims) = build_forest(&[host], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         let snode = out[0].roots[0]
             .children
             .iter()
-            .find(|n| n.id() == "claim:docker:local:container:abc123")
+            .find(|n| n.claim().is_some_and(|c| c.native_id == "abc123"))
             .expect("claim surface node");
         let c = snode.claim().expect("claim node");
         assert_eq!(c.routes.len(), 1);
@@ -1770,12 +1934,10 @@ mod tests {
 
     #[test]
     fn self_reported_cluster_groups_without_roster() {
-        // No ClusterRoster (empty summaries), but peers gossip system.cluster —
-        // the mesh-vantage path a laptop with no proxmox plugin relies on.
         let insts = vec![
             with_cluster(inst("a", "local", "alpha"), "ygg"),
             with_cluster(inst("b", "system", "beta"), "ygg"),
-            inst("c", "system", "gamma"), // standalone, no cluster
+            inst("c", "system", "gamma"),
         ];
         let (roots, kids, claims) = build_forest(&insts, &[]);
         let mut cbp = BTreeMap::new();
@@ -1786,15 +1948,14 @@ mod tests {
             .find(|c| c.name.as_deref() == Some("ygg"))
             .unwrap();
         assert_eq!(ygg.roots.len(), 2);
-        assert!(ygg.summary.is_none()); // no roster → no summary, still grouped
+        assert!(ygg.summary.is_none());
         let ungrouped = out.iter().find(|c| c.name.is_none()).unwrap();
         assert_eq!(ungrouped.roots.len(), 1);
-        assert_eq!(ungrouped.roots[0].id(), "c");
+        assert_eq!(ungrouped.roots[0].id(), Some("c"));
     }
 
     #[test]
     fn roster_cluster_wins_over_self_report() {
-        // When both exist, the roster mapping takes precedence.
         let insts = vec![with_cluster(inst("a", "local", "alpha"), "self-name")];
         let mut cbp = BTreeMap::new();
         cbp.insert("a".to_owned(), "roster-name".to_owned());
@@ -1811,8 +1972,6 @@ mod tests {
         assert!(out[0].roots.is_empty());
     }
 
-    // ── canonical peer id (task #17) ─────────────────────────────────────────
-
     #[test]
     fn virtualized_appliance_nests_under_its_hypervisor() {
         let node_13 = with_claim_mac(
@@ -1825,19 +1984,21 @@ mod tests {
         );
         let (roots, kids, claims) = build_forest(&[node_13, nas_12], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
-        let node_13_root = out[0].roots.iter().find(|n| n.id() == "node-13").unwrap();
+        let node_13_root = out[0]
+            .roots
+            .iter()
+            .find(|n| n.id() == Some("node-13"))
+            .unwrap();
         assert_eq!(
             node_13_root.children.len(),
             1,
             "the virtualized unraid nests"
         );
-        assert_eq!(node_13_root.children[0].id(), "nas-12");
+        assert_eq!(node_13_root.children[0].id(), Some("nas-12"));
     }
 
     #[test]
     fn real_vm_still_nests_under_hypervisor() {
-        // The guard must not over-root: a real VM (kvm, no appliance
-        // system_type) with a matching MAC still nests.
         let node_13 = with_claim_mac(
             with_system_type(inst("node-13", "system", "node-13"), "proxmox-ve"),
             "aa:bb:cc:dd:ee:02",
@@ -1846,15 +2007,17 @@ mod tests {
         node_11.system.as_mut().unwrap().virtualization = Some("kvm".into());
         let (roots, kids, claims) = build_forest(&[node_13, node_11], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
-        let node_13_root = out[0].roots.iter().find(|n| n.id() == "node-13").unwrap();
+        let node_13_root = out[0]
+            .roots
+            .iter()
+            .find(|n| n.id() == Some("node-13"))
+            .unwrap();
         assert_eq!(node_13_root.children.len(), 1, "the vm nests");
-        assert_eq!(node_13_root.children[0].id(), "node-11");
+        assert_eq!(node_13_root.children[0].id(), Some("node-11"));
     }
 
     #[test]
     fn peer_prefix_stripped_and_twins_collapse() {
-        // One peer registered twice — secure `peer.<uuid>` + bare `<uuid>` —
-        // must collapse to a single node keyed by the canonical bare uuid.
         let secure = inst("019e7105-abc", "system", "node-13");
         let bare = inst("019e7105-abc", "system", "node-13");
         let (roots, kids, claims) = build_forest(&[secure, bare], &[]);
@@ -1862,16 +2025,16 @@ mod tests {
         assert_eq!(out[0].roots.len(), 1, "secure/insecure twins collapse");
         assert_eq!(
             out[0].roots[0].id(),
-            "019e7105-abc",
+            Some("019e7105-abc"),
             "identity is the bare uuidv7, never the peer.-prefixed form"
         );
     }
 
     #[test]
     fn clusters_named_alphabetic_then_ungrouped_last() {
-        let a = inst("a", "system", "a"); // ungrouped
-        let b = inst("b", "system", "b"); // cluster "zeta"
-        let c = inst("c", "system", "c"); // cluster "alpha"
+        let a = inst("a", "system", "a");
+        let b = inst("b", "system", "b");
+        let c = inst("c", "system", "c");
         let mut cluster_by_peer = BTreeMap::new();
         cluster_by_peer.insert("b".to_owned(), "zeta".to_owned());
         cluster_by_peer.insert("c".to_owned(), "alpha".to_owned());
@@ -1899,10 +2062,10 @@ mod tests {
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].name.as_deref(), Some("alpha"));
         assert_eq!(out[0].roots.len(), 1);
-        assert_eq!(out[0].roots[0].id(), "c");
+        assert_eq!(out[0].roots[0].id(), Some("c"));
         assert_eq!(out[1].name.as_deref(), Some("zeta"));
-        assert_eq!(out[1].roots[0].id(), "b");
+        assert_eq!(out[1].roots[0].id(), Some("b"));
         assert!(out[2].name.is_none());
-        assert_eq!(out[2].roots[0].id(), "a");
+        assert_eq!(out[2].roots[0].id(), Some("a"));
     }
 }

@@ -1,58 +1,18 @@
-//! Generic service domain. One model, one adapter trait, one registry — many
-//! service backends (audiobookshelf, immich, opnsense, ollama, …).
-//!
-//! orca does not care *what* a service is; it cares that it can be deployed,
-//! backed up, restored, configured, and queried. A plugin contributes a
-//! [`ServiceBackend`]; the generic `service.*` tools take the service name as a
-//! parameter and iterate the registered backends rather than naming any service
-//! by type. This keeps the fleet's API surface at ~8 tools total instead of
-//! N-per-plugin.
-//!
-//! **Composition, not duplication.** A service is *software*; a
-//! [`deploy_target`](::deploy_target) is a *place to run software*
-//! `(host, runtime, kind)`. The two never overlap: a backend describes its
-//! workload as a runtime-agnostic [`WorkloadSpec`] (via [`ServiceBackend::workload_spec`])
-//! and the generic `service.deploy` tool hands that spec to a registered deploy
-//! target's `launch`. service therefore drives no `pct`/`docker` itself —
-//! placement mechanics live once, in `deploy-target`. What service owns that
-//! deploy-target cannot is the app-level lifecycle: backup, restore, configure,
-//! status — all of which need service-specific knowledge.
-//!
-//! Mirrors the `storage`/`deploy-target` plug-in shape: a trait + a
-//! process-global registry, plus a JSON-proxy FFI boundary (`ServiceProxy` /
-//! [`dispatch_op`]) with a single wire contract.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
-// Used only by `stamp()` in the in-process subprocess backup path.
 #[cfg(feature = "in-process")]
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-use utils::op_wire::{decode_args, encode_reply, op_failed};
-// Subprocess backup is an in-process capability; a thin plugin links no
-// `tokio::process`. See the `in-process` feature.
 #[cfg(feature = "in-process")]
 use tokio::process::Command;
+use utils::op_wire::{decode_args, encode_reply, op_failed};
 
-/// Object-safe async return type — the canonical hand-desugared `BoxFuture` from
-/// `contract` (one definition workspace-wide; no `async_trait` macro). Re-exported
-/// so existing `service::BoxFuture` paths keep working.
 pub use contract::BoxFuture;
 
-// The runtime axis + the portable workload descriptor are owned by
-// deploy-target; service reuses them rather than redefining a parallel
-// `Modality` enum (the duplication this domain was refactored to avoid).
-// `Mount`/`EnvVar` come with it: they are `WorkloadSpec`'s own field types, so
-// without them a backend can name the struct but cannot populate it.
 pub use deploy_target::{EnvVar, Mount, Runtime, WorkloadSpec};
 
-// The first-class reachability primitive — the same ordered `Routes` peers and
-// plugin endpoints use, re-exported so a backend reasons over `ep.routes`
-// without a second import path.
 pub use utils::route::{Route, Routes};
-
-// ── Model ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -110,18 +70,6 @@ pub fn runtime_str(r: Runtime) -> String {
         .unwrap_or_default()
 }
 
-// There is deliberately NO `Endpoint` type here. What used to be one conflated
-// three unrelated things: an instance HANDLE (`name`), its ADDRESS (`routes`),
-// and backup selection inputs (`runtime`, `backup_method`) — plus a `token` and
-// `target_host` that no backend ever read. Every `ServiceBackend` method now
-// takes exactly what it uses, so a signature states its own requirements and
-// reachability is the ordered `Routes` set and nothing else (#615).
-// `Routes::primary_url` / `Routes::publish_port` carry the two conveniences the
-// old type provided.
-
-// Sent daemon -> plugin on restore and persisted as a backup sidecar. Wire
-// stays snake_case until every service plugin is re-released. camelCase is
-// accepted.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[schemars(
@@ -195,14 +143,11 @@ pub enum ServiceError {
 }
 
 impl ServiceError {
-    /// A backend op that is scaffolded but not yet implemented. The generated
-    /// plugin skeletons return this until the service-specific logic lands.
     #[must_use]
     pub fn unimplemented(op: &str) -> Self {
         Self::Other(format!("`{op}` not yet implemented"))
     }
 
-    // String match, not variant match: crossing the subprocess wire re-wraps this as `Transport`.
     #[cfg(feature = "in-process")]
     fn is_unimplemented_for(&self, op: &str) -> bool {
         let msg = self.to_string();
@@ -211,33 +156,17 @@ impl ServiceError {
     }
 }
 
-// ── Adapter trait ────────────────────────────────────────────────────────────
-
-/// One service integration. A backend plugin implements this; the generic
-/// `service.*` tools drive it. Lifecycle methods default to "unimplemented" so
-/// a scaffold compiles and a partial backend only overrides what it supports.
-///
-/// A backend never places its own workload — [`workload_spec`](Self::workload_spec)
-/// returns a runtime-agnostic [`WorkloadSpec`] and the `service.deploy` tool
-/// hands it to a deploy target. The backend owns only what is service-specific:
-/// the spec, plus `backup`/`restore`/`configure`/`status`.
 fn unimplemented_default(provider: &str, op: &str) -> ServiceError {
     ServiceError::unimplemented(&format!("{provider}.{op}"))
 }
 
 pub trait ServiceBackend: Send + Sync {
-    /// Provider name (`"audiobookshelf"`). Unique across the registry.
     fn provider(&self) -> &str;
 
-    /// Runtimes this software supports being placed on. Empty for device/host
-    /// services (mikrotik, a host UPS daemon) that aren't container/VM workloads.
     fn runtimes(&self) -> Vec<Runtime>;
 
-    /// Default service port.
     fn default_port(&self) -> u16;
 
-    /// Lifecycle ops this backend actually implements. Defaults to the full set;
-    /// override to narrow (e.g. a device-only backend drops `Deploy`).
     fn capabilities(&self) -> Vec<ServiceCapability> {
         vec![
             ServiceCapability::Deploy,
@@ -248,33 +177,18 @@ pub trait ServiceBackend: Send + Sync {
         ]
     }
 
-    /// Non-secret endpoint string for display. Empty when the provider has no
-    /// single fixed endpoint.
     fn endpoint(&self) -> String {
         String::new()
     }
 
-    /// In-workload paths holding config/data that `backup`/`restore` snapshot
-    /// (e.g. `["/config"]`). This is the ONLY thing a backend declares for
-    /// backup — the generic, runtime-agnostic `backup`/`restore` below tar these
-    /// paths whether the instance is a container, LXC, or VM. Empty = the
-    /// generic backup is unavailable and a backend must override `backup`.
     fn data_paths(&self) -> Vec<String> {
         Vec::new()
     }
 
-    /// This backend's minimal, restore-sufficient state as the shared unit-surface
-    /// [`BackupSpec`]. Defaults to a paths spec over [`Self::data_paths`], so a
-    /// backend that declares `data_paths` also declares a coherent spec for free;
-    /// a backend with a non-filesystem backup (DB dump) overrides this to describe
-    /// what it actually captures. This is the service-domain half of wiring
-    /// `BackupSpec` through every managed unit (docker/proxmox declare theirs on
-    /// the `KindDeclaration`).
     fn backup_spec(&self) -> contract::backup::BackupSpec {
         contract::backup::BackupSpec::paths(self.data_paths())
     }
 
-    /// Self-report for `service.list` — never restated in a hand-written literal.
     fn descriptor(&self) -> ServiceProvider {
         ServiceProvider {
             name: self.provider().to_owned(),
@@ -285,9 +199,6 @@ pub trait ServiceBackend: Send + Sync {
         }
     }
 
-    /// Produce the runtime-agnostic workload descriptor for placement on a
-    /// deploy target. This is the ONLY deploy-related thing a backend does — the
-    /// `service.deploy` tool resolves a target and calls its `launch(spec)`.
     fn workload_spec<'a>(
         &'a self,
         _runtime: Runtime,
@@ -298,16 +209,6 @@ pub trait ServiceBackend: Send + Sync {
         Box::pin(async move { Err(err) })
     }
 
-    /// Generic, runtime-agnostic backup. Tars the backend's `data_paths` inside
-    /// the running instance regardless of whether it is a container, LXC, or VM.
-    /// A backend gets working backup for free by declaring `data_paths` — it
-    /// overrides this only for non-filesystem backup (e.g. a DB dump).
-    ///
-    /// In-process only: the generic implementation drives the subprocess-backed
-    /// [`BackupMethod`] registry (`tar`/`pbs`), which requires `tokio::process`.
-    /// On the thin profile that capability is a compile-time absence, so the
-    /// default degrades to `unimplemented` — a thin backend that needs backup
-    /// overrides this, and the daemon (in-process) provides the generic path.
     #[cfg(feature = "in-process")]
     fn backup<'a>(
         &'a self,
@@ -335,8 +236,6 @@ pub trait ServiceBackend: Send + Sync {
         })
     }
 
-    /// Thin profile: the subprocess backup capability is not linked, so the
-    /// generic implementation is absent. Overriding backends still work.
     #[cfg(not(feature = "in-process"))]
     fn backup<'a>(
         &'a self,
@@ -348,8 +247,6 @@ pub trait ServiceBackend: Send + Sync {
         Box::pin(async move { Err(err) })
     }
 
-    /// Generic, runtime-agnostic restore — inverse of [`backup`](Self::backup).
-    /// In-process only, for the same reason as [`backup`](Self::backup).
     #[cfg(feature = "in-process")]
     fn restore<'a>(
         &'a self,
@@ -379,7 +276,6 @@ pub trait ServiceBackend: Send + Sync {
         })
     }
 
-    /// Thin profile: subprocess restore capability absent — see [`backup`](Self::backup).
     #[cfg(not(feature = "in-process"))]
     fn restore<'a>(
         &'a self,
@@ -412,12 +308,9 @@ pub trait ServiceBackend: Send + Sync {
     }
 }
 
-// ── Registry ─────────────────────────────────────────────────────────────────
-
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ServiceBackend>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register (or replace, by provider name) a service backend.
 pub fn register_backend(backend: Arc<dyn ServiceBackend>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = backend.provider().to_owned();
@@ -451,13 +344,10 @@ pub fn deregister_backend(name: &str) -> bool {
     before != g.len()
 }
 
-/// Descriptor rows for every registered provider — the `service.list` view.
 #[must_use]
 pub fn providers() -> Vec<ServiceProvider> {
     backends().iter().map(|b| b.descriptor()).collect()
 }
-
-// ── Host-side loaded-plugin JSON proxy ───────────────────────────────────────
 
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
@@ -510,9 +400,6 @@ pub fn register_from_def(spec: ServiceSpec<'_>, invoke: InvokeThunk) -> Result<(
     Ok(())
 }
 
-/// A [`ServiceBackend`] backed by a subprocess plugin reached over the JSON-proxy
-/// wire. Each method serializes args, offloads the sync thunk to
-/// `spawn_blocking`, and deserializes the result.
 #[cfg(feature = "in-process")]
 struct ServiceProxy {
     name: String,
@@ -689,10 +576,6 @@ impl ServiceBackend for ServiceProxy {
     }
 }
 
-// ── Proxy wire-args ──────────────────────────────────────────────────────────
-// Typed args each proxied op serializes across the FFI boundary. Defined (not
-// `json!`'d) so both halves deserialize against the same shape.
-
 #[derive(Serialize, Deserialize)]
 struct RuntimeArgs {
     runtime: Runtime,
@@ -700,15 +583,12 @@ struct RuntimeArgs {
     routes: Routes,
 }
 
-/// Ops that REACH the instance carry its handle and its address, nothing else.
 #[derive(Serialize, Deserialize)]
 struct ReachArgs {
     instance: String,
     routes: Routes,
 }
 
-/// Ops that act on the instance's STORAGE carry no routes — a backup does not
-/// dial the service, it operates on the runtime handle.
 #[derive(Serialize, Deserialize)]
 struct BackupArgs {
     instance: String,
@@ -792,41 +672,16 @@ pub async fn dispatch_op(
     }
 }
 
-// ── Pluggable backup methods (in-process capability) ─────────────────────────
-// "service.backup, that's it": the caller never cares about the runtime OR the
-// backup tooling. A backend only declares `data_paths`; a pluggable
-// `BackupMethod` does the work. Built-ins: `tar` (container/LXC file snapshot)
-// and `pbs` (Proxmox Backup Server). A Proxmox LXC/VM with PBS available routes
-// to `pbs` automatically. Plugins (e.g. restic/borg) register more methods.
-//
-// This whole surface drives subprocesses via `tokio::process`, so it is a
-// CAPABILITY gated to `in-process` — exactly like `http`/`db`. A thin plugin
-// links none of it (compile-time absence, not a runtime panic); it reaches
-// backup through a host round-trip, and the trait's thin `backup`/`restore`
-// defaults degrade to `unimplemented`.
-
 #[cfg(feature = "in-process")]
 const IN_GUEST_TARBALL: &str = "/tmp/orca-backup.tar.gz";
 
-/// Everything a [`BackupMethod`] needs about the instance being backed up.
 #[cfg(feature = "in-process")]
 #[derive(Debug)]
 pub struct BackupContext<'a> {
     pub runtime: Runtime,
-    /// The instance HANDLE: the container name for docker/podman, the `vmid`
-    /// for lxc. This is the only thing a backup method ever read off the old
-    /// `Endpoint`.
     pub instance: &'a str,
     pub provider: &'a str,
     pub data_paths: &'a [String],
-    /// Sub-paths under `data_paths` that are NOT state: caches, thumbnails,
-    /// regenerable models, logs, `.git` trees that duplicate a remote.
-    ///
-    /// Carried here because the contract has always had it
-    /// (`BackupSpec::exclude`) and the methods never saw it — `BackupContext`
-    /// was built from `data_paths()` alone, so the exclusions were dropped one
-    /// layer above every method that could have honored them. That omission is
-    /// most of the size problem in #613: radarr 1.9G→145M, calibre-web
     pub exclude: &'a [String],
     pub env: &'a BackupEnv,
 }
@@ -902,16 +757,12 @@ impl BackupEnv {
     }
 }
 
-/// A pluggable backup implementation. `tar` and `pbs` ship built-in; a plugin
-/// registers others (restic, borg, …) via [`register_method`].
 #[cfg(feature = "in-process")]
 pub trait BackupMethod: Send + Sync {
     fn name(&self) -> &str;
     fn encrypts(&self) -> bool {
         false
     }
-    /// Whether this method can back up the given runtime in the current env
-    /// (e.g. `pbs` only when PBS is configured + the runtime is Proxmox-native).
     fn supports(&self, _runtime: Runtime) -> bool {
         true
     }
@@ -932,8 +783,6 @@ static METHODS: LazyLock<RwLock<Vec<Arc<dyn BackupMethod>>>> = LazyLock::new(|| 
     RwLock::new(methods)
 });
 
-/// Register a backup method (or replace one with the same name). Plugins call
-/// this at load to add restic/borg/etc.
 #[cfg(feature = "in-process")]
 pub fn register_method(method: Arc<dyn BackupMethod>) {
     let mut g = METHODS.write().unwrap_or_else(PoisonError::into_inner);
@@ -955,7 +804,6 @@ pub fn backup_method(name: &str) -> Option<Arc<dyn BackupMethod>> {
         .cloned()
 }
 
-/// Names of every registered backup method.
 #[cfg(feature = "in-process")]
 pub fn methods() -> Vec<String> {
     METHODS
@@ -1000,8 +848,6 @@ struct BackupFallbackCtx<'a> {
     runtimes: &'a [Runtime],
 }
 
-// Paths come from spec.include, not data_paths directly — exclude lives only on the
-// spec, and building from the bare path list silently dropped it once already (#613).
 #[cfg(feature = "in-process")]
 async fn generic_backup(
     ctx: BackupFallbackCtx<'_>,
@@ -1089,9 +935,6 @@ fn stamp() -> String {
         .map_or_else(|_| "0".to_owned(), |d| d.as_secs().to_string())
 }
 
-/// `tar` method: snapshot `data_paths` inside the running instance and pull the
-/// tarball to the host. Container runtimes use `<bin> exec`/`cp`; LXC uses
-/// `pct exec`/`pull`. No generic path for a bare VM.
 #[cfg(feature = "in-process")]
 struct TarMethod;
 
@@ -1106,17 +949,6 @@ impl TarMethod {
         }
     }
 
-    /// Unpack the backup tarball into a temporary directory on the HOST.
-    ///
-    /// The extract has to happen somewhere a stopped container can be fed
-    /// from, and `<bin> exec` is not available once the unit is down. The
-    /// directory is removed when the returned handle drops, including on the
-    /// error paths — a restore that fails should not also leave a full copy of
-    /// the unit's data in the host's temp space.
-    ///
-    /// Requires `tar` on the HOST. The backup side only ever needed tar inside
-    /// the guest, so this is a new requirement and is reported as a clear
-    /// refusal rather than a confusing spawn failure.
     async fn stage(env: &BackupEnv, tarball: &str) -> Result<tempfile::TempDir, ServiceError> {
         if !env.has("tar") {
             return Err(ServiceError::Unsupported(
@@ -1139,9 +971,6 @@ impl TarMethod {
             ],
         )
         .await
-        // The commonest cause is no room for the UNCOMPRESSED payload, which
-        // tar reports as a write error naming neither the cause nor the
-        // filesystem. Say where it was unpacking.
         .map_err(|e| {
             ServiceError::Other(format!(
                 "unpacking `{tarball}` into `{}` failed: {e}. If the host's temp \
@@ -1153,11 +982,6 @@ impl TarMethod {
         Ok(dir)
     }
 
-    /// The in-guest `tar` command line.
-    ///
-    /// Pure, so the exclusions and the quoting are assertable. `--exclude`
-    /// precedes the path operands because GNU tar applies it to operands that
-    /// FOLLOW it; trailing excludes parse fine and match nothing.
     fn tar_cmd(paths: &[String], exclude: &[String]) -> String {
         let mut cmd = format!("tar czf {IN_GUEST_TARBALL}");
         for e in exclude.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
@@ -1274,11 +1098,6 @@ impl BackupMethod for TarMethod {
             })?;
             let handle = &ctx.instance;
             if ctx.runtime == Runtime::Lxc {
-                // An LXC necessarily stays UP: `pct push` and `pct exec` both
-                // require a running container, so there is no quiesced form of
-                // this transport. Restoring into a live guest risks the same
-                // write-back corruption as everywhere else — the honest thing
-                // is that this path cannot avoid it, not that it is safe.
                 let extract = format!("tar xzf {IN_GUEST_TARBALL} -C /");
                 ctx.env
                     .run(
@@ -1307,15 +1126,6 @@ impl BackupMethod for TarMethod {
                 return Ok(());
             }
 
-            // Container runtimes CAN be quiesced, so they are. The old path
-            // `cp`-ed the tarball in and `exec`-ed tar INSIDE a running unit:
-            // the service wrote back over what had just been restored from its
-            // own in-memory state, and the restore reported success either way
-            // (#676).
-            //
-            // `exec` cannot run in a stopped container, so the extract moves
-            // HOST-side and the contents are copied in — both of which work on
-            // a stopped container.
             let staging = Self::stage(ctx.env, &from.path).await?;
             quiesce(ctx.env, bin, handle).await?;
             let restored = ctx
@@ -1341,22 +1151,12 @@ async fn quiesce(env: &BackupEnv, bin: &str, instance: &str) -> Result<(), Servi
         .await
 }
 
-/// Start it again.
 #[cfg(feature = "in-process")]
 async fn unquiesce(env: &BackupEnv, bin: &str, instance: &str) -> Result<(), ServiceError> {
     env.run(bin, &["start".to_owned(), instance.to_owned()])
         .await
 }
 
-/// Combine a restore outcome with the restart that followed it.
-///
-/// The restart is attempted WHETHER OR NOT the restore succeeded — leaving a
-/// service stopped after a failed restore is its own outage, and a failed
-/// restore is exactly when an operator most needs the old version back up.
-///
-/// Both failures are reported together. Collapsing them loses the distinction
-/// that decides what to do next: data restored but service down is a start
-/// command away, data not restored and service down is a different emergency.
 #[cfg(feature = "in-process")]
 fn settle(
     what: &str,
@@ -1381,11 +1181,6 @@ fn settle(
     }
 }
 
-/// `pbs` method: Proxmox Backup Server. A Proxmox **LXC/VM** is backed up
-/// natively with `vzdump --storage <pbs>` (whole-guest, to the PBS-backed
-/// storage). A container/host filesystem is backed up with
-/// `proxmox-backup-client` (file-level, using `PBS_REPOSITORY`/`PBS_PASSWORD`).
-/// Selected automatically for Proxmox guests when [`pbs_available`] is true.
 #[cfg(feature = "in-process")]
 struct PbsMethod;
 
@@ -1395,16 +1190,6 @@ impl PbsMethod {
         env.pbs_storage.clone().unwrap_or_else(|| "pbs".to_owned())
     }
 
-    /// The PBS backup group this unit's snapshots belong in.
-    ///
-    /// app can be restored without touching its neighbours. Without
-    /// `--backup-id` every snapshot on a host lands in that host's default
-    /// group, which is how a dozen containers end up sharing one undivided
-    /// history that cannot be pruned or restored per-app (#613 gap 3).
-    ///
-    /// Sanitized to PBS's id charset (alphanumerics, `-`, `_`, `.`): a
-    /// provider or instance carrying a `/` or a space would otherwise be
-    /// rejected by the server after the backup has already been read.
     fn backup_id(provider: &str, instance: &str) -> String {
         let raw = if instance.trim().is_empty() {
             provider.to_owned()
@@ -1422,8 +1207,6 @@ impl PbsMethod {
                 }
             })
             .collect();
-        // Collapse runs introduced by the mapping, and never lead or trail
-        // with a separator — `--backup-id -foo-` is refused by the server.
         let mut out = String::with_capacity(cleaned.len());
         for c in cleaned.chars() {
             if c == '-' && out.ends_with('-') {
@@ -1439,46 +1222,16 @@ impl PbsMethod {
         }
     }
 
-    /// Container image carrying `proxmox-backup-client`, for hosts that cannot
-    /// install it. Debian-based per the fleet image policy — the client is a
-    /// glibc Debian package and that is precisely the constraint being worked
-    /// around.
     fn client_image(env: &BackupEnv) -> String {
         env.pbs_client_image
             .clone()
             .unwrap_or_else(|| "debian:bookworm-slim".to_owned())
     }
 
-    /// Container runtime to borrow when the client is not installed, or `None`
-    /// when there is none to borrow.
     fn container_runtime(env: &BackupEnv) -> Option<&'static str> {
         ["docker", "podman"].into_iter().find(|bin| env.has(bin))
     }
 
-    /// Wrap a `proxmox-backup-client` invocation in a throwaway container.
-    ///
-    /// `libc.so.6`, `ld-linux-x86-64.so.2` and `libapt-pkg.so.7.0`, so there is
-    /// no musl build and `gcompat` cannot bridge it (#613 gap 2). Those three
-    /// hosts are exactly where the per-container app data lives, so without
-    /// this the file-level path is unusable on every host that needs it.
-    ///
-    /// All three are docker hosts, so the client runs in a container there
-    /// instead — an implementation detail of this primitive, not a separate
-    /// system.
-    ///
-    /// Two choices worth stating:
-    ///
-    /// - Each source is mounted at **the same path inside the container**, so
-    ///   the archive specs (`config.pxar:/config`) and every `--exclude` are
-    ///   byte-identical whether or not the client is containerized. A path that
-    ///   meant one thing installed and another containerized would make the
-    ///   excludes silently stop matching.
-    /// - Mounts are **read-only**, and the secrets ride as `-e NAME` with no
-    ///   value — docker inherits them from this process's environment, so
-    ///   `PBS_PASSWORD` never appears in argv where `ps` can read it.
-    ///
-    /// The runtime binary is NOT a parameter: docker and podman take the same
-    /// `run` arguments, so the vector depends only on what is being run.
     fn containerize(
         env: &BackupEnv,
         image: &str,
@@ -1488,11 +1241,6 @@ impl PbsMethod {
         Self::containerize_with(env, image, paths, client_args, true)
     }
 
-    /// As [`Self::containerize`], but the mounts are WRITABLE.
-    ///
-    /// For restore, where the target is the thing being written. Backup mounts
-    /// read-only on purpose; reusing that here would fail every write with a
-    /// permission error that reads like a PBS fault.
     fn containerize_writable(
         env: &BackupEnv,
         image: &str,
@@ -1509,13 +1257,7 @@ impl PbsMethod {
         client_args: &[String],
         read_only: bool,
     ) -> Vec<String> {
-        let mut args = vec![
-            "run".to_owned(),
-            "--rm".to_owned(),
-            // No TTY, no stdin: this is a batch job, and an interactive client
-            // waiting on a prompt would hang the backup rather than fail it.
-            "-i".to_owned(),
-        ];
+        let mut args = vec!["run".to_owned(), "--rm".to_owned(), "-i".to_owned()];
         for p in paths.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
             args.push("-v".to_owned());
             args.push(if read_only {
@@ -1534,22 +1276,11 @@ impl PbsMethod {
         args
     }
 
-    /// The snapshot a restore reads, from the artifact a backup wrote.
-    ///
-    /// `backup` records `pbs:host/<backup-id>`; PBS addresses a snapshot as
-    /// `<type>/<id>/<time>`. With no recorded time this resolves to the group's
-    /// newest, which is what "restore this unit" means in the absence of a
-    /// chosen point.
-    ///
-    /// Returns `None` for an artifact this method did not write — a `tar`
-    /// artifact names a tarball on disk, and feeding that to the PBS client
-    /// would produce a confusing client-side error instead of a clear refusal.
     fn snapshot_from(artifact_path: &str, timestamp: &str) -> Option<String> {
         let group = artifact_path.strip_prefix("pbs:")?.trim();
         if group.is_empty() {
             return None;
         }
-        // Already fully qualified (three segments): take it as given.
         if group.matches('/').count() >= 2 {
             return Some(group.to_owned());
         }
@@ -1560,16 +1291,6 @@ impl PbsMethod {
         Some(format!("{group}/{t}"))
     }
 
-    /// Restore every declared path from one snapshot.
-    ///
-    /// Sequential and fail-fast: paths are restored one archive at a time, and
-    /// the first failure stops the rest. Carrying on would leave the unit with
-    /// some paths at the restored version and some at the current one — a
-    /// state that is neither, and that nothing records.
-    ///
-    /// Routes through the same installed-or-containerized decision the backup
-    /// does, so a host that can back up can also restore. The two diverging
-    /// would mean a host quietly able to write backups it cannot read.
     async fn restore_paths(snapshot: &str, ctx: &BackupContext<'_>) -> Result<(), ServiceError> {
         for path in ctx.data_paths {
             let args = Self::restore_args(snapshot, path);
@@ -1595,12 +1316,6 @@ impl PbsMethod {
         Ok(())
     }
 
-    /// Argument vector for a file-level `proxmox-backup-client restore`.
-    ///
-    /// One invocation per archive, because `restore` takes exactly one. The
-    /// archive name is derived from the path the SAME way `backup_args`
-    /// derives it, so a path backed up as `config.pxar` is looked for under
-    /// that name and not a second spelling of it.
     fn restore_args(snapshot: &str, path: &str) -> Vec<String> {
         let archive = path.trim_matches('/').replace('/', "_");
         vec![
@@ -1611,12 +1326,6 @@ impl PbsMethod {
         ]
     }
 
-    /// Argument vector for a file-level `proxmox-backup-client backup`.
-    ///
-    /// Pure, so the arguments are ASSERTABLE. They were inline before, which
-    /// meant the only thing a test could observe was that the binary is absent
-    /// in CI — a test that passes identically whether or not the excludes and
-    /// the backup id are there at all.
     fn backup_args(
         provider: &str,
         instance: &str,
@@ -1628,14 +1337,10 @@ impl PbsMethod {
             let archive = p.trim_matches('/').replace('/', "_");
             args.push(format!("{archive}.pxar:{p}"));
         }
-        // Excludes BEFORE the group flags, each as its own `--exclude`: the
-        // client takes the flag repeatedly, and joining them into one value
-        // silently matches nothing.
         for e in exclude.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
             args.push("--exclude".to_owned());
             args.push(e.to_owned());
         }
-        // `host` is the type for a filesystem backup that is not a PVE guest.
         args.push("--backup-type".to_owned());
         args.push("host".to_owned());
         args.push("--backup-id".to_owned());
@@ -1643,12 +1348,6 @@ impl PbsMethod {
         args
     }
 
-    /// Argument vector for a whole-guest `vzdump`.
-    ///
-    /// Excludes are honored here too. vzdump spells them `--exclude-path`, and
-    /// a path the caller wrote for the file-level client is the same path an
-    /// operator means for a guest — translating rather than ignoring keeps one
-    /// spec meaningful across both branches.
     fn vzdump_args(vmid: &str, storage: &str, exclude: &[String]) -> Vec<String> {
         let mut args = vec![
             vmid.to_owned(),
@@ -1724,7 +1423,6 @@ impl BackupMethod for PbsMethod {
         Box::pin(async move {
             let stamp = stamp();
             match ctx.runtime {
-                // Whole-guest backup to a PBS-backed storage on the Proxmox node.
                 Runtime::Lxc | Runtime::Vm => {
                     let storage = Self::pbs_storage(ctx.env);
                     ctx.env
@@ -1753,12 +1451,6 @@ impl BackupMethod for PbsMethod {
     ) -> BoxFuture<'a, Result<(), ServiceError>> {
         Box::pin(async move {
             match ctx.runtime {
-                // Whole-guest restore (`pct restore` / `qmrestore`) DESTROYS the
-                // existing guest and needs a target vmid nobody has stated. It
-                // also restores from the whole-guest images #613 gap 1 says
-                // should not be taken in the first place, so building it here
-                // would deepen the thing that is being removed. Refused, with
-                // the command to run by hand.
                 Runtime::Lxc | Runtime::Vm => Err(ServiceError::Unsupported(
                     "restore".to_owned(),
                     format!(
@@ -1792,16 +1484,8 @@ impl BackupMethod for PbsMethod {
                         )
                     })?;
 
-                    // STOP FIRST. Restoring into a running service lets it
-                    // write back over what was just restored from its own
-                    // in-memory state: the restore reports success and the data
-                    // is a mix of both. A SQLite database is the usual
-                    // casualty (#613 gap 5).
                     quiesce(ctx.env, bin, ctx.instance).await?;
                     let restored = Self::restore_paths(&snapshot, &ctx).await;
-                    // Attempted whether or not the restore worked: a failed
-                    // restore is exactly when the old version needs to be back
-                    // up, and leaving it stopped is its own outage.
                     let restarted = unquiesce(ctx.env, bin, ctx.instance).await;
                     settle(ctx.provider, ctx.instance, restored, restarted)
                 }
@@ -1871,8 +1555,6 @@ mod tests {
         assert_eq!(s.strategies, vec![BackupStrategy::Paths]);
     }
 
-    // Owned by the in-process profile: `#[tokio::test]` needs the reactor. The
-    // plain `#[test]`s below stay on both profiles (they touch no tokio).
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn dispatch_routes_status_and_unimplemented() {
@@ -1888,7 +1570,6 @@ mod tests {
         .expect("status ok");
         assert_eq!(out["healthy"], serde_json::json!(true));
 
-        // workload_spec uses the trait default → unimplemented error value.
         let err = dispatch_op(
             &f,
             "workload_spec",
@@ -1930,8 +1611,6 @@ mod tests {
         assert!(e.to_string().contains("unknown runtime `banana`"), "{e}");
     }
 
-    // ── ServiceCapability ────────────────────────────────────────────────
-
     #[test]
     fn service_capability_as_str_and_parse_round_trip() {
         for c in [
@@ -1954,8 +1633,6 @@ mod tests {
             "{e}"
         );
     }
-
-    // ── ServiceError ─────────────────────────────────────────────────────
 
     #[test]
     fn service_error_unimplemented_message() {
@@ -1992,8 +1669,6 @@ mod tests {
         assert_eq!(ServiceError::Other("x".into()).to_string(), "x");
     }
 
-    // ── Trait defaults + descriptor ──────────────────────────────────────
-
     #[test]
     fn default_capabilities_is_full_set() {
         let f = Fake { name: "f".into() };
@@ -2007,7 +1682,6 @@ mod tests {
                 ServiceCapability::Status,
             ]
         );
-        // Default endpoint is empty for a backend that doesn't override it.
         assert_eq!(f.endpoint(), "");
         assert!(f.data_paths().is_empty());
     }
@@ -2023,11 +1697,6 @@ mod tests {
         assert_eq!(d.capabilities.len(), 5);
     }
 
-    // ── Model serde ──────────────────────────────────────────────────────
-
-    // #615: reachability is the ordered route set and nothing else. The two
-    // derived reads the old `Endpoint` provided now live on `Routes`, where they
-    // were always pure functions of the routes anyway.
     #[test]
     fn routes_carry_the_address_and_the_two_reads_derived_from_it() {
         let routes = Routes::from(vec![Route::new("lan_v4", "http", "h", Some(4533))]);
@@ -2037,14 +1706,10 @@ mod tests {
         assert_eq!(back.primary_url(), "http://h:4533");
         assert_eq!(back.publish_port(0), 4533);
 
-        // No route at all is addressable-as-nothing, not a panic, and the
-        // caller's own default port stands.
         let none = Routes::new();
         assert_eq!(none.primary_url(), "");
         assert_eq!(none.publish_port(8080), 8080);
 
-        // `publish_port` reads the LOCAL bind specifically: a reach-only route
-        // must not be mistaken for the host bind.
         let reach_only = Routes::from(vec![Route::new("fqdn", "https", "x.example", Some(443))]);
         assert_eq!(reach_only.publish_port(8080), 8080);
         assert_eq!(reach_only.primary_url(), "https://x.example:443");
@@ -2070,8 +1735,6 @@ mod tests {
         assert_eq!(a.checksum, "");
     }
 
-    // ── Registry ─────────────────────────────────────────────────────────
-
     #[test]
     fn backend_lookup_and_providers_reflect_registry() {
         register_backend(Arc::new(Fake {
@@ -2085,10 +1748,6 @@ mod tests {
         assert!(!deregister_backend("reg-look"));
     }
 
-    // ── dispatch_op: full op coverage ────────────────────────────────────
-
-    // A backend that implements the lifecycle ops so dispatch's success paths
-    // (workload_spec/configure/backup) are exercised, not just the defaults.
     struct FullBackend;
     impl ServiceBackend for FullBackend {
         fn provider(&self) -> &'static str {
@@ -2143,7 +1802,6 @@ mod tests {
     #[tokio::test]
     async fn dispatch_routes_configure_and_surfaces_backend_error() {
         let b = FullBackend;
-        // Success path.
         dispatch_op(
             &b,
             "configure",
@@ -2152,7 +1810,6 @@ mod tests {
         .await
         .expect("configure ok");
 
-        // Backend-returned error is surfaced as an error value.
         let e = dispatch_op(
             &b,
             "configure",
@@ -2173,8 +1830,6 @@ mod tests {
         let e = dispatch_op(&f, "backup", serde_json::json!({"instance":"x"}))
             .await
             .expect_err("backup needs runtime or unimpl");
-        // Fake declares runtimes, so the generic backup proceeds to method
-        // selection; either way the op errored deterministically (no panic).
         assert!(!e.to_string().is_empty());
 
         let e = dispatch_op(
@@ -2199,8 +1854,6 @@ mod tests {
             .to_string();
         assert!(e.contains("decode status args"), "{e}");
     }
-
-    // ── register_from_def proxy path ─────────────────────────────────────
 
     #[cfg(feature = "in-process")]
     #[tokio::test]
@@ -2261,7 +1914,6 @@ mod tests {
     #[test]
     fn register_from_def_rejects_bad_port_runtime_and_capability() {
         let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("null".into()));
-        // Bad port.
         assert!(
             register_from_def(
                 ServiceSpec {
@@ -2276,7 +1928,6 @@ mod tests {
             )
             .is_err()
         );
-        // Bad runtime.
         assert!(
             register_from_def(
                 ServiceSpec {
@@ -2291,7 +1942,6 @@ mod tests {
             )
             .is_err()
         );
-        // Bad capability.
         assert!(
             register_from_def(
                 ServiceSpec {
@@ -2329,8 +1979,6 @@ mod tests {
         deregister_backend("empty-csv");
     }
 
-    // ── Backup method registry ───────────────────────────────────────────
-
     #[cfg(feature = "in-process")]
     #[test]
     fn builtin_backup_methods_present() {
@@ -2360,9 +2008,7 @@ mod tests {
     fn pbs_method_name_supports_and_storage() {
         let pbs = PbsMethod;
         assert_eq!(pbs.name(), "pbs");
-        // supports() mirrors pbs_available(); both read the same env, so they agree.
         assert_eq!(pbs.supports(Runtime::Lxc), pbs_available());
-        // pbs_storage falls back to "pbs" unless ORCA_PBS_STORAGE is set.
         assert_eq!(PbsMethod::pbs_storage(&BackupEnv::default()), "pbs");
     }
 
@@ -2372,7 +2018,6 @@ mod tests {
         let env = BackupEnv::default();
         let tar = TarMethod;
         let instance = "inst";
-        // Empty data_paths → clear guidance error, before any subprocess.
         let e = tar
             .backup(BackupContext {
                 runtime: Runtime::Docker,
@@ -2386,7 +2031,6 @@ mod tests {
             .expect_err("no data_paths");
         assert!(e.to_string().contains("no data_paths"), "{e}");
 
-        // A bare VM has no generic tar CLI → Unsupported, before any subprocess.
         let paths = ["/config".to_owned()];
         let e = tar
             .backup(BackupContext {
@@ -2426,12 +2070,9 @@ mod tests {
         assert!(matches!(e, ServiceError::Unsupported(_, _)), "{e}");
     }
 
-    // ── select_method ────────────────────────────────────────────────────
-
     #[cfg(feature = "in-process")]
     #[test]
     fn select_method_honors_explicit_choice() {
-        // A registered custom method chosen explicitly by the endpoint wins.
         struct Restic;
         impl BackupMethod for Restic {
             fn name(&self) -> &'static str {
@@ -2462,7 +2103,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn select_method_defaults_to_tar_for_containers() {
-        // Docker/Podman are never PBS-native, so they always route to tar.
         assert_eq!(select_method(None, Runtime::Docker).unwrap().name(), "tar");
         assert_eq!(select_method(None, Runtime::Podman).unwrap().name(), "tar");
     }
@@ -2470,8 +2110,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn select_method_falls_back_to_tar_when_choice_unregistered() {
-        // An explicit but unknown method name doesn't match; falls to the auto
-        // choice (tar for a container).
         let method = Some("ghost");
         assert_eq!(
             select_method(method, Runtime::Docker).unwrap().name(),
@@ -2506,18 +2144,12 @@ mod tests {
         assert_eq!(methods().iter().filter(|n| *n == "dup-method").count(), 1);
     }
 
-    // ── Proxy op success paths (workload_spec / backup / restore) ─────────
-    // The existing register_from_def test exercises status + configure. These
-    // fill the remaining proxied ops by round-tripping their typed wire-args
-    // through a fake thunk (no subprocess, no real plugin).
-
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn proxy_workload_spec_backup_and_restore_round_trip() {
         let thunk: InvokeThunk = Arc::new(|op: &str, args_json: String, _call| match op {
             "workload_spec" => {
                 let a: RuntimeArgs = serde_json::from_str(&args_json).unwrap();
-                // Echo the runtime + instance name back through the WorkloadSpec.
                 let spec = WorkloadSpec::new(format!("{}-{}", a.instance, runtime_str(a.runtime)));
                 Ok(serde_json::to_string(&spec).unwrap())
             }
@@ -2580,8 +2212,6 @@ mod tests {
         assert!(deregister_backend("proxy-full"));
     }
 
-    // Proxy decode failure: a thunk that returns non-JSON surfaces a decode
-    // error naming the op, rather than panicking.
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn proxy_reports_decode_error_on_bad_thunk_output() {
@@ -2607,8 +2237,6 @@ mod tests {
         deregister_backend("proxy-baddec");
     }
 
-    // Proxy error propagation: a thunk that returns Err bubbles the backend
-    // error through the `??` in `call`.
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn proxy_propagates_thunk_error() {
@@ -2799,10 +2427,6 @@ mod tests {
         deregister_backend("proxy-real-error");
     }
 
-    // ── PbsMethod file-backup guard ──────────────────────────────────────
-    // A container/host pbs file backup with no data_paths errors before any
-    // subprocess — the deterministic, no-exec branch of PbsMethod::backup.
-
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn pbs_file_backup_rejects_empty_data_paths() {
@@ -2828,8 +2452,6 @@ mod tests {
         }
     }
 
-    // ── stamp() ──────────────────────────────────────────────────────────
-
     #[cfg(feature = "in-process")]
     #[test]
     fn stamp_is_nonempty_numeric() {
@@ -2837,8 +2459,6 @@ mod tests {
         assert!(!s.is_empty());
         assert!(s.chars().all(|c| c.is_ascii_digit()), "{s}");
     }
-
-    // ── Additional serde shapes (assert on serialized strings) ───────────
 
     #[test]
     fn service_capability_serializes_snake_case() {
@@ -2875,7 +2495,6 @@ mod tests {
         );
     }
 
-    // ── run() / run_program(): the subprocess primitive ──────────────────
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn run_succeeds_on_zero_exit() {
@@ -2907,7 +2526,6 @@ mod tests {
         assert!(e.to_string().contains("spawn"), "{e}");
     }
 
-    // ── TarMethod: command-construction branches (both runtimes) ──────────
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn tar_backup_builds_and_runs_both_runtime_branches() {
@@ -2931,11 +2549,6 @@ mod tests {
         }
     }
 
-    /// A fake `docker`/`tar` on a controlled PATH that logs every invocation.
-    ///
-    /// Returns `(dir, logfile)`. `tar` succeeds (so staging works); `docker`
-    /// succeeds for stop/start and fails otherwise, which exercises the
-    /// restart-anyway path without needing a container runtime.
     #[cfg(feature = "in-process")]
     fn fake_cli(copy_succeeds: bool) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2970,11 +2583,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn a_container_tar_restore_stops_the_unit_before_writing_to_it() {
-        // #676: the old path `cp`-ed the tarball in and `exec`-ed tar INSIDE a
-        // running unit, so the service wrote back over what had just been
-        // restored from its own in-memory state — and reported success.
-        //
-        // The ORDER is the correctness, so the order is what is asserted.
         let (dir, log) = fake_cli(true);
         let env = BackupEnv {
             path: Some(dir.path().into()),
@@ -3011,8 +2619,6 @@ mod tests {
         assert!(stop < copy, "must STOP before writing: {lines:?}");
         assert!(copy < start, "must restart AFTER writing: {lines:?}");
         assert!(stage < copy, "staging precedes the copy: {lines:?}");
-        // `exec` cannot run in a stopped container, and relying on it is what
-        // forced the old path to leave the unit up.
         assert!(
             !lines.iter().any(|l| l.starts_with("docker exec")),
             "a quiesced restore must not exec inside the unit: {lines:?}"
@@ -3022,9 +2628,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn the_copy_takes_the_staging_directory_contents_not_the_directory() {
-        // `docker cp <dir> c:/` puts the staging dir itself at `/` under its
-        // temp name and SUCCEEDS, restoring nothing. The trailing `/.` is what
-        // copies the contents, and nothing else would catch its loss.
         let (dir, log) = fake_cli(true);
         let env = BackupEnv {
             path: Some(dir.path().into()),
@@ -3096,9 +2699,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn an_lxc_restore_stays_on_its_live_transport() {
-        // `pct push`/`pct exec` both require the container UP, so there is no
-        // quiesced form of this transport. It must NOT be stopped — doing so
-        // breaks the very commands the path depends on.
         let dir = tempfile::tempdir().expect("tempdir");
         let log = dir.path().join("calls.log");
         let pct = dir.path().join("pct");
@@ -3152,8 +2752,6 @@ mod tests {
         );
         let ex = cmd.find("--exclude=").expect("exclude present");
         let first_path = cmd.find("'/config'").expect("path present");
-        // GNU tar applies --exclude to operands that FOLLOW it. Trailing
-        // excludes parse without complaint and match nothing.
         assert!(ex < first_path, "{cmd}");
         assert!(cmd.contains("--exclude='/config/cache'"), "{cmd}");
     }
@@ -3163,26 +2761,13 @@ mod tests {
     fn tar_quotes_paths_so_a_space_cannot_split_one_in_two() {
         let cmd = TarMethod::tar_cmd(&["/mnt/My Data".to_owned()], &[]);
         assert!(cmd.contains("'/mnt/My Data'"), "{cmd}");
-        // An embedded quote must not end the quoting and let the rest of the
-        // path be read as shell.
         let nasty = TarMethod::tar_cmd(&["/a'b".to_owned()], &[]);
         assert!(nasty.contains(r"'/a'\''b'"), "{nasty}");
     }
 
-    // ── #613: the arguments themselves, not just "the binary is absent" ───
-    //
-    // These assert the argv. The pre-existing branch tests below can only
-    // observe that `vzdump`/`proxmox-backup-client` are missing in CI, which
-    // they do whether or not the excludes and the backup id are passed at
-    // all — they passed throughout the period the excludes were dropped.
-
-    // ── #613 gap 5: restore ──────────────────────────────────────────────
-
     #[cfg(feature = "in-process")]
     #[test]
     fn a_restore_reads_back_exactly_what_the_backup_wrote() {
-        // The archive name must be derived the SAME way on both sides. A
-        // second spelling means a restore that cannot find its own backup.
         let backup = PbsMethod::backup_args("abs", "node-12", &["/config".to_owned()], &[]);
         let archive = backup
             .iter()
@@ -3196,25 +2781,20 @@ mod tests {
         assert_eq!(restore[2], archive, "backup wrote `{archive}`");
         assert_eq!(restore[0], "restore");
         assert_eq!(restore[1], "host/abs-node-12/latest");
-        // Restored back to the path it came from.
         assert_eq!(restore[3], "/config");
     }
 
     #[cfg(feature = "in-process")]
     #[test]
     fn a_snapshot_resolves_from_the_artifact_a_backup_recorded() {
-        // What `backup` actually writes into the artifact.
         assert_eq!(
             PbsMethod::snapshot_from("pbs:host/abs-node-12", "1759300000").as_deref(),
             Some("host/abs-node-12/1759300000")
         );
-        // No recorded time: the group's newest, which is what "restore this
-        // unit" means with no chosen point.
         assert_eq!(
             PbsMethod::snapshot_from("pbs:host/abs-node-12", "").as_deref(),
             Some("host/abs-node-12/latest")
         );
-        // Already fully qualified — taken as given, not re-suffixed.
         assert_eq!(
             PbsMethod::snapshot_from("pbs:host/abs-node-12/2026-10-01T00:00:00Z", "99").as_deref(),
             Some("host/abs-node-12/2026-10-01T00:00:00Z")
@@ -3224,9 +2804,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn a_foreign_artifact_is_refused_not_guessed_at() {
-        // A `tar` artifact names a tarball on disk. Handing that to the PBS
-        // client yields a confusing client-side error instead of a clear
-        // refusal, and there is no sense in which it could succeed.
         assert_eq!(
             PbsMethod::snapshot_from("/var/tmp/orca-backups/abs-cont-123.tar.gz", "1"),
             None
@@ -3238,8 +2815,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn a_restore_target_is_mounted_writable_unlike_a_backup_source() {
-        // Backup mounts read-only on purpose. Reusing that for restore fails
-        // every write with a permission error that reads like a PBS fault.
         let w = PbsMethod::containerize_writable(
             &BackupEnv::default(),
             "img",
@@ -3252,7 +2827,6 @@ mod tests {
             "{w:?}"
         );
         assert!(!w.iter().any(|a| a.ends_with(":ro")), "{w:?}");
-        // And the backup path is unchanged — still read-only.
         let r = PbsMethod::containerize(
             &BackupEnv::default(),
             "img",
@@ -3272,21 +2846,17 @@ mod tests {
         let t = || ServiceError::Transport("boom".into());
         let r = || ServiceError::Transport("no start".into());
 
-        // Restored, service down: one command from fine. Say so.
         let e = settle("abs", "cont", Ok(()), Err(r())).unwrap_err();
         let m = e.to_string();
         assert!(m.contains("RESTORED"), "{m}");
         assert!(m.contains("start the service"), "{m}");
 
-        // Restore failed but the service came back on its old data: bad, not
-        // an emergency.
         let m = settle("abs", "cont", Err(t()), Ok(()))
             .unwrap_err()
             .to_string();
         assert!(m.contains("restore FAILED"), "{m}");
         assert!(m.contains("previous data"), "{m}");
 
-        // Both failed: the distinction that decides what to do next.
         let m = settle("abs", "cont", Err(t()), Err(r()))
             .unwrap_err()
             .to_string();
@@ -3300,9 +2870,6 @@ mod tests {
     #[tokio::test]
     async fn a_whole_guest_restore_is_refused_with_the_command_to_run() {
         let env = BackupEnv::default();
-        // `pct restore`/`qmrestore` destroy and recreate the guest, and the
-        // target vmid is not implied by anything here. Guessing it is the one
-        // unrecoverable mistake this verb could make.
         for rt in [Runtime::Lxc, Runtime::Vm] {
             let e = PbsMethod
                 .restore(
@@ -3328,13 +2895,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn a_restore_stops_the_unit_before_touching_its_files() {
-        // The ordering IS the correctness here: restoring into a running
-        // service lets it write back over what was just restored from its own
-        // in-memory state, and the restore reports success either way.
-        //
-        // A fake container CLI logs every invocation, so the sequence is
-        // observable. It exits 0 for stop/start and non-zero otherwise, so the
-        // restore step fails — which also exercises the restart-anyway path.
         let dir = tempfile::tempdir().expect("tempdir");
         let log = dir.path().join("calls.log");
         let fake = dir.path().join("docker");
@@ -3386,21 +2946,13 @@ mod tests {
             lines.last().is_some_and(|l| l.starts_with("start sonarr")),
             "the unit must be restarted even though the restore failed: {lines:?}"
         );
-        // And the failure says the data was not restored, so nobody reads a
-        // restarted service as a successful restore.
         let m = e.to_string();
         assert!(m.contains("restore FAILED"), "{m}");
     }
 
-    // ── #613 gap 2: the client cannot exist on the hosts that need it ────
-
     #[cfg(feature = "in-process")]
     #[test]
     fn the_containerized_client_runs_the_identical_client_argv() {
-        // The point of the wrapper is that it changes WHERE the client runs
-        // and nothing about WHAT it runs. If the two argvs ever diverge, the
-        // excludes and the backup id silently apply on one host and not
-        // another, which is worse than the client being missing.
         let client = PbsMethod::backup_args(
             "radarr",
             "node-12",
@@ -3435,13 +2987,10 @@ mod tests {
             .filter(|(i, _)| *i > 0 && wrapped[i - 1] == "-v")
             .map(|(_, v)| v)
             .collect();
-        // Same path inside as out: an archive spec of `config.pxar:/config`
-        // has to resolve to the same bytes either way.
         assert_eq!(
             mounts,
             vec!["/config:/config:ro", "/opt/halvor:/opt/halvor:ro"]
         );
-        // A backup has no business being able to write to its sources.
         assert!(mounts.iter().all(|m| m.ends_with(":ro")), "{mounts:?}");
     }
 
@@ -3496,9 +3045,7 @@ mod tests {
         let wrapped =
             PbsMethod::containerize(&BackupEnv::default(), "img", &[], &["backup".to_owned()]);
         assert_eq!(wrapped[0], "run");
-        // Without --rm a nightly backup leaves 365 dead containers a year.
         assert!(wrapped.contains(&"--rm".to_owned()), "{wrapped:?}");
-        // No TTY: a client that stops to prompt must fail the backup, not hang it.
         assert!(wrapped.contains(&"-i".to_owned()), "{wrapped:?}");
         assert!(!wrapped.contains(&"-t".to_owned()), "{wrapped:?}");
     }
@@ -3506,8 +3053,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn the_image_is_overridable_and_defaults_to_debian() {
-        // The client is a glibc Debian package — that constraint is the whole
-        // reason this path exists, so the default base cannot be Alpine.
         assert!(PbsMethod::client_image(&BackupEnv::default()).starts_with("debian:"));
         let env = BackupEnv {
             pbs_client_image: Some("my/pbs:1".to_owned()),
@@ -3529,8 +3074,6 @@ mod tests {
                 "/config/logs".to_owned(),
             ],
         );
-        // One `--exclude` per path. Joining them into a single value matches
-        // nothing and silently backs up the lot — the 1.9G-vs-145M case.
         let flags: Vec<&String> = args
             .iter()
             .enumerate()
@@ -3553,11 +3096,8 @@ mod tests {
                 .position(|a| a == flag)
                 .map(|i| args[i + 1].clone())
         };
-        // Without these every container on a host shares one undivided
-        // history that cannot be pruned or restored per-app.
         assert_eq!(at("--backup-type").as_deref(), Some("host"));
         assert_eq!(at("--backup-id").as_deref(), Some("radarr-node-12"));
-        // The archive spec is still first and still correct.
         assert_eq!(args[0], "backup");
         assert_eq!(args[1], "config.pxar:/config");
     }
@@ -3565,18 +3105,13 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn a_backup_id_is_always_something_pbs_will_accept() {
-        // A provider or instance with a slash or a space would be rejected by
-        // the server AFTER the data has been read — an expensive way to fail.
         assert_eq!(
             PbsMethod::backup_id("immich/db", "node-11 stack"),
             "immich-db-node-11-stack"
         );
-        // No leading, trailing, or doubled separators.
         assert_eq!(PbsMethod::backup_id("/weird/", "//x//"), "weird-x");
-        // An empty instance is the provider alone, not a dangling separator.
         assert_eq!(PbsMethod::backup_id("radarr", ""), "radarr");
         assert_eq!(PbsMethod::backup_id("radarr", "   "), "radarr");
-        // Never empty: an empty `--backup-id` is refused.
         assert_eq!(PbsMethod::backup_id("///", ""), "orca");
     }
 
@@ -3589,8 +3124,6 @@ mod tests {
             args.windows(2)
                 .any(|w| w[0] == "--storage" && w[1] == "pbs")
         );
-        // vzdump spells it `--exclude-path`; one spec must mean the same thing
-        // on both branches or an operator's exclusions apply only sometimes.
         assert!(
             args.windows(2)
                 .any(|w| w[0] == "--exclude-path" && w[1] == "/var/lib/docker"),
@@ -3601,8 +3134,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn empty_and_blank_excludes_are_dropped_not_passed_through() {
-        // A blank `--exclude ""` is not a no-op to the client; it is an
-        // argument it has to interpret.
         let args = PbsMethod::backup_args(
             "p",
             "i",
@@ -3648,9 +3179,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn a_backends_declared_excludes_reach_the_method() {
-        // The regression this closes: the generic path built its context from
-        // `data_paths()`, so a backend could declare excludes in its spec and
-        // watch them vanish one layer above every method.
         use contract::backup::{BackupSpec, BackupStrategy};
         struct Picky;
         impl ServiceBackend for Picky {
@@ -3686,7 +3214,6 @@ mod tests {
         );
     }
 
-    // ── PbsMethod: whole-guest + file-backup command branches ─────────────
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn pbs_backup_guest_branch_runs_vzdump() {
@@ -3712,12 +3239,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn pbs_file_backup_branch_runs_backup_client() {
-        // PATH is emptied so the outcome does not depend on what happens to be
-        // installed on the machine running the suite. Previously this asserted
-        // `Transport` and passed for DIFFERENT reasons in different places: on
-        // a dev box with docker it exercised the containerized path, in CI it
-        // exercised the missing-binary path. That divergence is what let a
-        // behaviour change land green locally and red in CI.
         let empty = tempfile::tempdir().expect("tempdir");
         let env = BackupEnv {
             path: Some(empty.path().into()),
@@ -3737,10 +3258,7 @@ mod tests {
             })
             .await
             .expect_err("neither client nor container runtime on PATH");
-        // Cannot be done here at all — not an attempt that failed.
         assert!(matches!(e, ServiceError::Unsupported(..)), "{e}");
-        // And it must say WHY, since "not supported" alone sends an operator
-        // looking at the wrong thing.
         let msg = e.to_string();
         assert!(msg.contains("proxmox-backup-client"), "{msg}");
         assert!(msg.contains("musl"), "{msg}");
@@ -3749,9 +3267,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn the_container_runtime_is_used_when_the_client_is_absent() {
-        // A PATH holding a container runtime and NO client: the exact shape of
-        // surfaces as a Transport error — which is the evidence that the
-        // containerized path was taken rather than refused.
         let dir = tempfile::tempdir().expect("tempdir");
         let fake = dir.path().join("docker");
         std::fs::write(&fake, "#!/bin/sh\nexit 7\n").expect("write fake docker");
@@ -3784,10 +3299,6 @@ mod tests {
         );
     }
 
-    // ── Trait-default lifecycle ops on a minimal backend ─────────────────
-    // A backend that overrides nothing beyond the three required methods:
-    // its generic backup/restore hit the "no runtime" guard, and
-    // configure/status/workload_spec fall through to the unimplemented default.
     struct Minimal;
     impl ServiceBackend for Minimal {
         fn provider(&self) -> &'static str {
@@ -3804,8 +3315,6 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn generic_backup_errors_without_a_runtime() {
-        // No declared runtimes and no endpoint.runtime → the generic backup
-        // has nothing to back up against.
         let e = Minimal
             .backup("main", None, None)
             .await
@@ -3856,13 +3365,9 @@ mod tests {
         assert_eq!(e.to_string(), "`minimal.workload_spec` not yet implemented");
     }
 
-    // The endpoint.runtime overrides the backend's (empty) runtime list, so the
-    // generic backup proceeds to method selection even for a Minimal backend.
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn generic_backup_uses_the_runtime_override_it_is_given() {
-        // Minimal declares no data_paths → tar method rejects with a clear error
-        // before any subprocess.
         let e = Minimal
             .backup("orca-cov-absent", Some(Runtime::Docker), None)
             .await

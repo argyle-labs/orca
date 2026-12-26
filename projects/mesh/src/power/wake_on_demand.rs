@@ -13,8 +13,6 @@ use crate::power_state::{self, PeerAsleep, WakeTarget};
 const AWAKE_POLL: Duration = Duration::from_secs(1);
 const LEASE_CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How this member reaches another: the magic packet, the keep-awake lease
-/// call, and the address work is sent to.
 pub trait MemberLink: Send + Sync + 'static {
     fn send_wake(&self, peer_id: &str, target: &WakeTarget) -> Result<()>;
     fn keep_awake<'a>(&'a self, peer_id: &'a str, params: LeaseParams)
@@ -62,8 +60,6 @@ fn in_flight() -> &'static Mutex<HashMap<String, InFlight>> {
 
 static NEXT_WAKE: AtomicU64 = AtomicU64::new(1);
 
-/// Counts one waiter on a wake; the last to finish or be cancelled clears it,
-/// so a later request starts a fresh wake.
 struct Waiter {
     peer_id: String,
     id: u64,
@@ -85,15 +81,13 @@ impl Drop for Waiter {
     }
 }
 
-/// Return once `peer_id` is awake. A sleeping member that did not opt in to
-/// `action` is refused with [`PeerAsleep`], exactly as any dial to it is.
 pub async fn ensure_awake(
     link: Arc<dyn MemberLink>,
     peer_id: &str,
     action: &str,
     wait: Duration,
 ) -> Result<()> {
-    if !utils::reachability::is_asleep(peer_id) {
+    if !db::reachability::is_asleep(peer_id) {
         return Ok(());
     }
     let Some(target) =
@@ -142,7 +136,7 @@ async fn wake_once(
         })?;
     tracing::info!("[power] woke system {peer_id} for work; waiting up to {wait:?}");
     let deadline = tokio::time::Instant::now() + wait;
-    while utils::reachability::is_asleep(&peer_id) {
+    while db::reachability::is_asleep(&peer_id) {
         let now = tokio::time::Instant::now();
         if now >= deadline {
             return Err(WakeError::TimedOut {
@@ -155,7 +149,6 @@ async fn wake_once(
     Ok(())
 }
 
-/// A lease keeping a member awake, renewed until dropped and then released.
 #[must_use = "the member may sleep as soon as the lease drops"]
 pub struct RemoteKeepAwake {
     link: Arc<dyn MemberLink>,
@@ -218,8 +211,6 @@ impl Drop for RemoteKeepAwake {
     }
 }
 
-/// A member too old to know the lease still serves the work; it just may
-/// sleep on its own idle timer, so a failed lease call only warns.
 async fn send_lease(link: &dyn MemberLink, peer_id: &str, params: LeaseParams) {
     match tokio::time::timeout(LEASE_CALL_TIMEOUT, link.keep_awake(peer_id, params)).await {
         Ok(Ok(())) => {}
@@ -228,7 +219,6 @@ async fn send_lease(link: &dyn MemberLink, peer_id: &str, params: LeaseParams) {
     }
 }
 
-/// An endpoint on a member, awake and held awake while this value lives.
 #[derive(Debug)]
 pub struct MemberWork {
     pub base_url: String,
@@ -278,7 +268,6 @@ fn base_url(host: &str, port: u16, path: &str) -> String {
     }
 }
 
-/// Reaches members over this host's LAN and the mesh listener.
 #[derive(Debug, Clone, Copy)]
 pub struct MeshLink;
 
@@ -332,8 +321,6 @@ impl MemberLink for MeshLink {
     }
 }
 
-/// Model traffic leaves this host only for a member's RFC 1918 or ULA address,
-/// preferring the one the mesh itself last reached it on over those it claims.
 fn private_address(reached: Option<String>, targets: Vec<String>) -> Option<String> {
     reached.into_iter().chain(targets).find(|t| is_private(t))
 }
@@ -346,8 +333,6 @@ fn is_private(addr: &str) -> bool {
     }
 }
 
-/// Open a model server on a member, waking it if its policy allows `model`
-/// work, for as long as the result lives.
 pub async fn open_model_server(peer_id: &str, port: u16, path: &str) -> Result<MemberWork> {
     let wait = super::policy::resolve()?.config.wake_wait();
     let request = WorkRequest {
@@ -374,7 +359,6 @@ mod tests {
     struct FakeLink {
         wakes: Mutex<u32>,
         leases: Mutex<Vec<LeaseParams>>,
-        /// Leases are applied as the target would apply them.
         caller_id: String,
     }
 
@@ -423,7 +407,7 @@ mod tests {
         let peer = peer.to_owned();
         tokio::spawn(async move {
             tokio::time::sleep(after).await;
-            let _was_asleep = utils::reachability::mark_awake(&peer, Instant::now());
+            let _was_asleep = db::reachability::mark_awake(&peer, Instant::now());
         });
     }
 
@@ -467,7 +451,7 @@ mod tests {
             let work = open_model(&link, &peer).await.unwrap();
             assert_eq!(work.base_url, "http://10.0.0.9:11434");
             assert_eq!(*link.wakes.lock().unwrap(), 1);
-            assert!(!utils::reachability::is_asleep(&peer));
+            assert!(!db::reachability::is_asleep(&peer));
         });
     }
 

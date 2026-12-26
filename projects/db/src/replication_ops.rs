@@ -1,39 +1,7 @@
-//! Command-log delete for LWW mesh replication.
-//!
-//! The mesh replicates by **state gossip**: each entity exports its full row
-//! set and peers merge last-write-wins (see [`crate::replicate`]). That model
-//! has no way to express *absence* — a hard `DELETE` simply makes a row stop
-//! appearing in our export, so any peer that still holds it re-gossips it back
-//! and the row **resurrects**. That was the rc.26 bug.
-//!
-//! This module adds the missing piece: an **operation log**. A delete is not
-//! just a local `DELETE`; it also appends a durable `delete` op that itself
-//! replicates. Peers replay the op and physically remove their own copy, and
-//! our own merge re-applies pending deletes so a stale peer row cannot
-//! resurrect within a single sync. The domain row is **genuinely gone** — no
-//! `deleted` column, no read-time filtering, no lingering secrets.
-//!
-//! Ordering is a single uniform millisecond clock ([`utils::time::now_millis_since_epoch`]),
-//! so delete-vs-recreate races resolve without comparing each entity's
-//! heterogeneous `lww` column: the op-log is the ordering authority. A
-//! re-create supersedes a prior delete by writing a newer `upsert` op (which
-//! replicates and out-votes the delete), so "delete then re-add the same key"
-//! works across the fleet.
-//!
-//! The log is **self-describing** — each op carries the entity's table name,
-//! its natural-key column, and the key value — so the receiver applies deletes
-//! generically without any per-entity code. It is compacted by [`reap`] once
-//! ops age past the anti-entropy horizon: a peer offline longer than that
-//! re-bootstraps from a full snapshot anyway, so "delete means delete" holds
-//! for the data *and*, eventually, for the death record itself.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use utils::json::ReplicaJson;
 
-/// Replicated-entity name for the op-log itself. Merged before every domain
-/// entity (see [`crate::replicate::merge_bundle`]) so pending deletes are known
-/// before rows land.
 pub const ENTITY: &str = "replication_ops";
 
 const LEGACY_ENTITIES: &[(&str, &str)] = &[
@@ -66,10 +34,6 @@ fn canonical_entity(entity: &str) -> &str {
 
 pub const DEFAULT_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
-/// True iff `ident` is a bare SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`). The
-/// entity/key-column names come from trusted registration code, never user
-/// input, but [`apply_pending_deletes`] interpolates them into SQL (identifiers
-/// can't be bound), so we validate defensively before ever building a statement.
 fn is_ident(ident: &str) -> bool {
     let mut chars = ident.chars();
     match chars.next() {
@@ -175,7 +139,6 @@ pub fn note_write(
     key_val: &str,
     stamp_ms: i64,
 ) -> Result<()> {
-    // Fast path: only supersede when a delete tombstone is actually present.
     let has_delete: bool = conn
         .query_row(
             "SELECT 1 FROM replication_ops WHERE entity = ?1 AND key_val = ?2 AND op = 'delete'",
@@ -306,22 +269,11 @@ pub fn reap(conn: &Connection, now_ms: i64, ttl_ms: i64) -> Result<usize> {
         "DELETE FROM replication_ops WHERE stamp_ms < ?1",
         params![cutoff],
     )?;
-    // Reaping changes this entity's rows, so the memoized content-root is now
-    // stale. Invalidate it (local GC only — do NOT notify_write / push: every
-    // host reaps the same horizon independently). Without this the divergence
-    // check could read a stale root and mis-report in_sync.
     if n > 0 {
         crate::replicate::invalidate_root(ENTITY);
     }
     Ok(n)
 }
-
-// ── Mesh replication of the op-log itself ────────────────────────────────────
-//
-// The op-log rides the SAME bundle transport as every other entity: it exports
-// all ops and merges them LWW on (stamp_ms, op_id). That is how a delete
-// authored on host A reaches host B — B merges the op, then apply_pending_deletes
-// removes B's copy of the row. Registered via inventory like config_rows.
 
 fn replicate_export(conn: &Connection) -> Result<ReplicaJson> {
     let mut stmt = conn.prepare(
@@ -596,7 +548,6 @@ mod tests {
     fn note_write_supersedes_a_delete_so_recreate_survives() {
         let conn = test_conn().unwrap();
         note_delete(&conn, "users", "username_lower", "scott", 1000).unwrap();
-        // Re-create at a later stamp → upsert op supersedes the delete.
         note_write(&conn, "users", "username_lower", "scott", 2000).unwrap();
         let op: String = conn
             .query_row(
@@ -606,7 +557,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(op, "upsert", "re-create must flip the tombstone to upsert");
-        // A live row for the key is now NOT pending deletion.
         crate::testing::insert_user(&conn, "u2", "scott", "admin", "t");
         apply_pending_deletes(&conn).unwrap();
         let n: i64 = conn
@@ -630,9 +580,8 @@ mod tests {
         let src = test_conn().unwrap();
         note_delete(&src, "config_rows", "id", "a@h", 5000).unwrap();
         let dst = test_conn().unwrap();
-        // Newer local upsert must not be regressed by an older delete op.
         note_delete(&dst, "config_rows", "id", "a@h", 1000).unwrap();
-        note_write(&dst, "config_rows", "id", "a@h", 9000).unwrap(); // supersede → upsert@9000
+        note_write(&dst, "config_rows", "id", "a@h", 9000).unwrap();
         let bundle = replicate_export(&src).unwrap();
         replicate_merge(&dst, bundle).unwrap();
         let (op, stamp): (String, i64) = dst
@@ -845,14 +794,10 @@ mod tests {
     fn is_deleted_honors_ttl_and_supersession() {
         let conn = test_conn().unwrap();
         note_delete(&conn, "mesh_peers", "peer_id", "p1", 1_000).unwrap();
-        // Active within the window.
         assert!(is_deleted(&conn, "mesh_peers", "p1", 1_000, 500).unwrap());
-        // Past the TTL horizon → no longer suppressed.
         assert!(!is_deleted(&conn, "mesh_peers", "p1", 2_000, 500).unwrap());
-        // A superseding upsert flips the op away from `delete`.
         note_write(&conn, "mesh_peers", "peer_id", "p1", 3_000).unwrap();
         assert!(!is_deleted(&conn, "mesh_peers", "p1", 3_000, 1_000_000).unwrap());
-        // Unknown key is never deleted.
         assert!(!is_deleted(&conn, "mesh_peers", "other", 1_000, 500).unwrap());
     }
 
@@ -872,14 +817,12 @@ mod tests {
     #[test]
     fn apply_skips_non_identifier_entity() {
         let conn = test_conn().unwrap();
-        // Hand-craft a hostile op row; apply must skip it, not build unsafe SQL.
         conn.execute(
             "INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms)
              VALUES ('op1', 'users; DROP TABLE users', 'id', 'x', 'delete', 'h', 1)",
             [],
         )
         .unwrap();
-        // Must not error or drop the table.
         apply_pending_deletes(&conn).unwrap();
         let ok: i64 = conn
             .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))

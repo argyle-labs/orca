@@ -20,7 +20,6 @@ from datetime import datetime, timezone
 
 BRAIN = Path.home() / "brain" / "ai" / "claude" / "memory"
 
-# Domain classification by path segment keywords
 DOMAIN_RULES = [
     (["auth", "middleware", "session", "oauth", "redirect", "token"], "auth"),
     (["db", "database", "migrat", "schema", "kysely"], "database"),
@@ -81,7 +80,6 @@ def parse_existing_paths(registry_content: str) -> set[str]:
         line = line.strip()
         if line.startswith("#") or line.startswith("---") or not line:
             continue
-        # Path is everything before the first [ or —
         m = re.match(r"^([^\[\—]+)", line)
         if m:
             paths.add(m.group(1).strip())
@@ -93,7 +91,6 @@ def add_paths_to_registry(registry_path: Path, new_paths: list[str], project_roo
     content = registry_path.read_text()
     existing = parse_existing_paths(content)
 
-    # Group new paths by domain
     by_domain: dict[str, list[str]] = {}
     for p in new_paths:
         rel = p[len(project_root):].lstrip("/") if p.startswith(project_root) else p
@@ -103,12 +100,11 @@ def add_paths_to_registry(registry_path: Path, new_paths: list[str], project_roo
         by_domain.setdefault(domain, []).append((p, rel))
 
     if not by_domain:
-        return  # Nothing new
+        return
 
     lines = content.splitlines()
 
     for domain, path_pairs in by_domain.items():
-        # Find the domain section header
         section_line = None
         for i, line in enumerate(lines):
             if line.strip() == f"# {domain}":
@@ -122,14 +118,12 @@ def add_paths_to_registry(registry_path: Path, new_paths: list[str], project_roo
             entries.append(f"{rel_path}{hash_str}")
 
         if section_line is not None:
-            # Insert after the section header (find end of section)
             insert_at = section_line + 1
             while insert_at < len(lines) and not lines[insert_at].startswith("#"):
                 insert_at += 1
             for i, entry in enumerate(entries):
                 lines.insert(insert_at + i, entry)
         else:
-            # Append new section at end
             lines.append("")
             lines.append(f"# {domain}")
             lines.extend(entries)
@@ -150,11 +144,9 @@ def main():
     tool_response = data.get("tool_response", "")
     search_path = tool_input.get("path", "") or os.getcwd()
 
-    # Parse file paths from response
     if isinstance(tool_response, list):
         paths = [str(p) for p in tool_response if p]
     elif isinstance(tool_response, str):
-        # Could be newline-separated or JSON array embedded in string
         try:
             parsed = json.loads(tool_response)
             paths = parsed if isinstance(parsed, list) else [tool_response]
@@ -168,9 +160,8 @@ def main():
 
     registry_path, project_root = find_registry(search_path)
     if not registry_path:
-        sys.exit(0)  # Project not indexed yet — skip silently
+        sys.exit(0)
 
-    # Only cache non-directory file paths
     file_paths = [p for p in paths if os.path.isfile(p) or not os.path.exists(p)]
 
     add_paths_to_registry(registry_path, file_paths, project_root)

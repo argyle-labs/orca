@@ -1,5 +1,3 @@
-//! Profile credentials — encrypted KV store scoped to a profile.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 

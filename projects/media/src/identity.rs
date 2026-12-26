@@ -1,53 +1,22 @@
-//! Identity resolution — the canonical external-id taxonomy that makes
-//! [`crate::merge_units`] actually converge.
-//!
-//! `merge_units` folds partial units by shared [`ExternalId`]s. That only works
-//! if two backends reporting the *same* work emit the *same* `(source, id)`.
-//! In practice they don't: one server says `imdb`/`tt0133093`, another says
-//! `IMDB`/`0133093`; one reports an ISBN-13 with hyphens, another the bare
-//! digits; Plex/Jellyfin/ABS expose ids as URI guids (`imdb://tt…`,
-//! `plex://movie/…`, `com.plexapp.agents.imdb://tt…?lang=en`). Without a
-//! normalization seam, units fragment onto the `(type, title, year)` fallback.
-//!
-//! This module defines:
-//! * [`IdSource`] — the canonical namespace enum, its aliases, and which media
-//!   types each is valid for.
-//! * [`normalize_id`] / [`canonical_external_id`] — turn a raw `(source, id)`
-//!   pair a backend scraped from metadata into a canonical, matchable
-//!   [`ExternalId`].
-//! * [`parse_guid`] — the resolution helper backends call on the guid strings
-//!   Plex/Jellyfin/ABS hand out.
-//! * [`MediaIdentity::primary_external_id`] — pick the best id by per-type
-//!   source priority (for display and as a stable unit key).
-
 use crate::{ExternalId, MediaIdentity, MediaType};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IdSource {
-    /// The Movie Database — movies + tv.
     Tmdb,
     Imdb,
     Tvdb,
     MusicBrainz,
-    /// International Standard Book Number — ebooks + audiobooks. Normalized to
-    /// ISBN-13 digits with no separators.
     Isbn,
-    /// Amazon Standard Identification Number (Audible/Kindle) — audiobooks + ebooks.
     Asin,
-    /// Goodreads book id — ebooks + audiobooks.
     Goodreads,
-    /// Hardcover book id — ebooks + audiobooks.
     Hardcover,
-    /// Open Library id (`OL…M/W`) — ebooks.
     OpenLibrary,
     ComicVineVolume,
-    /// Podcast Index feed id — podcasts.
     PodcastIndex,
 }
 
 impl IdSource {
-    /// The one canonical wire string for this source. Aliases collapse to it.
     #[must_use]
     pub const fn canonical(self) -> &'static str {
         match self {
@@ -65,13 +34,8 @@ impl IdSource {
         }
     }
 
-    /// Parse a raw source string (case-insensitive, alias-aware) into a known
-    /// namespace. Returns `None` for sources we don't model — callers keep the
-    /// raw string as a passthrough key rather than dropping the id.
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
-        // Lowercase + strip a trailing `id`/`_id` and any `://` scheme tail so
-        // `TMDB`, `tmdbId`, and `tmdb://` all land on the same namespace.
         let s = raw.trim().to_ascii_lowercase();
         let s = s.split_once("://").map_or(s.as_str(), |(head, _)| head);
         let s = s
@@ -97,8 +61,6 @@ impl IdSource {
         }
     }
 
-    /// Whether this namespace is meaningful for `ty`. Used to reject a scraped id
-    /// attached to the wrong type (an ISBN on a movie is a bug, not a match key).
     #[must_use]
     pub const fn valid_for(self, ty: MediaType) -> bool {
         use MediaType::{Audiobooks, Comics, Ebooks, Movies, Music, Podcasts, Tv};
@@ -110,7 +72,6 @@ impl IdSource {
             Self::Isbn | Self::Goodreads | Self::Hardcover => {
                 matches!(ty, Ebooks | Audiobooks)
             }
-            // Audible ASINs are audiobooks; Kindle ASINs are ebooks.
             Self::Asin => matches!(ty, Audiobooks | Ebooks),
             Self::OpenLibrary => matches!(ty, Ebooks | Audiobooks),
             Self::ComicVineVolume => matches!(ty, Comics),
@@ -118,9 +79,6 @@ impl IdSource {
         }
     }
 
-    /// Merge-priority for this source within `ty` — lower is more authoritative,
-    /// so [`MediaIdentity::primary_external_id`] and the matrix pick a stable
-    /// canonical key. Unlisted sources sort last.
     #[must_use]
     pub const fn priority_for(self, ty: MediaType) -> u8 {
         use MediaType::{Audiobooks, Comics, Ebooks, Movies, Music, Podcasts, Tv};
@@ -142,14 +100,11 @@ impl IdSource {
     }
 }
 
-/// Normalize an id *value* for a known source so equal works produce equal
-/// strings. Unknown sources are lowercased/trimmed as a best effort.
 #[must_use]
 pub fn normalize_id(source: Option<IdSource>, raw: &str) -> String {
     let raw = raw.trim();
     match source {
         Some(IdSource::Imdb) => {
-            // Bare digits or `tt`-prefixed → canonical `tt` + digits.
             let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
             if digits.is_empty() {
                 raw.to_ascii_lowercase()
@@ -158,12 +113,9 @@ pub fn normalize_id(source: Option<IdSource>, raw: &str) -> String {
             }
         }
         Some(IdSource::Isbn) => normalize_isbn(raw),
-        // ASIN / OpenLibrary are case-sensitive alphanumerics — uppercase ASIN,
-        // keep OpenLibrary as-is but stripped.
         Some(IdSource::Asin) => raw.to_ascii_uppercase(),
         Some(IdSource::OpenLibrary) => raw.trim().to_owned(),
         Some(IdSource::ComicVineVolume) if let Ok(id) = comicvine_volume_id(raw) => id,
-        // Numeric/opaque ids: strip surrounding noise, drop a trailing query.
         Some(_) => raw
             .split(['?', '#'])
             .next()
@@ -215,16 +167,12 @@ pub fn parse_guid(guid: &str) -> Option<ExternalId> {
         return canonical_external_id("comicvine", &id, None);
     }
     let (scheme, rest) = g.split_once("://")?;
-    // Legacy Plex agent guids: `com.plexapp.agents.<src>`.
     let scheme = scheme
         .rsplit_once('.')
         .map_or(scheme, |(_, tail)| tail)
         .trim();
-    // Strip a query/fragment and any path tail after the id.
     let id = rest.split(['?', '#']).next().unwrap_or(rest);
     let id = id.split('/').next_back().unwrap_or(id);
-    // Only surface guids that map to a known cross-backend namespace; a
-    // server-local scheme (plex/jellyfin/local) is not a merge key.
     IdSource::parse(scheme)?;
     canonical_external_id(scheme, id, None)
 }
@@ -297,8 +245,6 @@ fn is_comicvine_url(s: &str) -> bool {
     host == COMICVINE_HOST || host.starts_with(&format!("{COMICVINE_HOST}/"))
 }
 
-// Commas are legal in a URL query or fragment, so once a URL reaches `?`/`#` only
-// another URL ends it; a trailing id-shaped item there is ambiguous and rejected.
 fn split_comicvine_list(s: &str) -> Result<Vec<&str>, ComicVineIdError> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -335,9 +281,6 @@ fn split_comicvine_list(s: &str) -> Result<Vec<&str>, ComicVineIdError> {
     Ok(out)
 }
 
-/// Normalize an ISBN to bare ISBN-13 digits (converting a valid ISBN-10 by
-/// re-prefixing `978` + recomputing the check digit). Falls back to the stripped
-/// input when it isn't a recognizable ISBN-10/13.
 fn normalize_isbn(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -350,12 +293,10 @@ fn normalize_isbn(raw: &str) -> String {
     }
 }
 
-/// Convert a 10-char ISBN-10 (last char may be `X`) to ISBN-13 digits.
 fn isbn10_to_13(isbn10: &str) -> Option<String> {
     if isbn10.len() != 10 {
         return None;
     }
-    // First 9 must be digits (the 10th is the ISBN-10 check we discard).
     let core: String = isbn10.chars().take(9).collect();
     if !core.chars().all(|c| c.is_ascii_digit()) {
         return None;
@@ -374,10 +315,6 @@ fn isbn10_to_13(isbn10: &str) -> Option<String> {
 }
 
 impl MediaIdentity {
-    /// Attach a raw `(source, id)` pair, canonicalizing and de-duplicating it.
-    /// The builder backends use while assembling their partial unit view — it
-    /// keeps every id matchable without each backend re-implementing
-    /// normalization. Ids invalid for `media_type` are silently skipped.
     #[must_use]
     pub fn with_external_id(mut self, source: &str, id: &str, media_type: MediaType) -> Self {
         if let Some(ext) = canonical_external_id(source, id, Some(media_type))
@@ -388,9 +325,6 @@ impl MediaIdentity {
         self
     }
 
-    /// The most authoritative external id for `media_type`, by source priority
-    /// (see [`IdSource::priority_for`]). A stable display/merge key when several
-    /// ids are present. `None` when the identity carries no external ids.
     #[must_use]
     pub fn primary_external_id(&self, media_type: MediaType) -> Option<&ExternalId> {
         self.external_ids.iter().min_by_key(|e| {
@@ -432,7 +366,6 @@ mod tests {
 
     #[test]
     fn isbn10_and_13_and_hyphenated_agree() {
-        // 0-306-40615-2 (ISBN-10) ⇔ 978-0-306-40615-7 (ISBN-13).
         let a = canonical_external_id("isbn", "0-306-40615-2", None).unwrap();
         let b = canonical_external_id("ISBN13", "9780306406157", None).unwrap();
         assert_eq!(a.id, "9780306406157");
@@ -453,13 +386,11 @@ mod tests {
             parse_guid("tt0133093"),
             canonical_external_id("imdb", "tt0133093", None)
         );
-        // Server-local surrogate — not a cross-backend key.
         assert_eq!(parse_guid("plex://movie/5d776b59"), None);
     }
 
     #[test]
     fn wrong_type_id_is_rejected() {
-        // An ISBN on a movie is a mis-scrape, not a merge key.
         assert_eq!(
             canonical_external_id("isbn", "9780306406157", Some(MediaType::Movies)),
             None
@@ -476,7 +407,6 @@ mod tests {
         }
         .with_external_id("imdb", "tt0133093", MediaType::Movies)
         .with_external_id("tmdb", "603", MediaType::Movies);
-        // tmdb outranks imdb for movies.
         assert_eq!(
             id.primary_external_id(MediaType::Movies).unwrap().source,
             "tmdb"

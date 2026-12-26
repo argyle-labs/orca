@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-#
-# Install orca on an Unraid host via the plugin manager, without relying on a
-# public release URL. Cross-compiles the Linux binary, builds a local-flavored
-# .plg whose binary `<URL>` is a `file://` path on the Unraid box, scp's both
-# files to /boot/config/plugins/orca/, then triggers `plugin install` over ssh
-# so Unraid's plugin manager owns lifecycle (start/stop/upgrade/remove).
-#
-# Bootstraps the private-repo case for [[project-unraid-plugin-install-blocked-on-graphql]].
-# Once Slice B / public-release path lands, the URL-driven plugin manager flow
-# replaces this; until then this is how alpha + echo get .plg coverage.
-#
-# Required env: nothing. Assumes ssh root@<host> works (standard Unraid).
 
 set -euo pipefail
 
@@ -76,11 +64,6 @@ cp "$BIN_SRC" "$OUT/orca"
 
 # Build a local-flavored .plg: binary URL points at the path on the Unraid box
 # where we'll scp the binary BEFORE invoking `plugin install`. The plugin
-# manager reads the file://, verifies the MD5, and runs the install script.
-# Use the host-native orca binary (PATH or ~/.local/bin) to run `system build`
-# — the cross-compiled Linux binary at $BIN_SRC can't execute on macOS, but
-# the .plg generator only needs to hash + template-write, so any host binary
-# works.
 LOCAL_BIN_PATH="/boot/config/plugins/orca/bin/orca"
 HOST_ORCA="$CARGO_TARGET/$HOST_TRIPLE/$PROFILE/orca"
 [ -x "$HOST_ORCA" ] || { echo "host orca build output missing: $HOST_ORCA" >&2; exit 1; }
@@ -97,18 +80,10 @@ PLG="$OUT/orca.plg"
 [ -f "$PLG" ] || { echo "plg missing: $PLG" >&2; exit 1; }
 
 echo "→ stop running orca daemon on $HOST (Text file busy guard)"
-# Without this, restaging the binary fails with EBUSY because the running
-# daemon binary is the supervisor target. Idempotent — no-op when nothing
-# is running. Uses the plugin's rc.orca init script (event-driven plugin).
 ssh "root@$HOST" "/etc/rc.d/rc.orca stop 2>/dev/null || true; \
   pkill -x orca 2>/dev/null || true"
 
 echo "→ stage .plg + remove any prior install on $HOST"
-# Stage the .plg in /tmp so it survives `plugin remove` (which moves
-# /boot/config/plugins/orca.plg to plugins-removed/ AND our remove script
-# does `rm -rf /boot/config/plugins/orca`). Removing FIRST, then scp'ing
-# the binary, ensures the binary file:// URL is still present when
-# `plugin install` runs.
 scp "$PLG" "root@$HOST:/tmp/orca.plg"
 ssh "root@$HOST" "plugin remove orca.plg 2>/dev/null || true"
 

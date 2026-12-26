@@ -1,16 +1,5 @@
-//! Pure backend-descriptor builders that build a
-//! [`BackendDef`](crate::abi::BackendDef) from a plugin's contract declarations,
-//! with no reactor or transport dependency.
-//!
-//! A subprocess plugin advertises its `unit` / `topology` / `host_facts` /
-//! `service_identity` backends by walking its contract declarations and
-//! assembling a `BackendDef` — these builders do exactly that, so they are gated
-//! on `tools` alone and link neither tokio nor any transport.
-
 use serde_json as sj;
 
-/// `backends()` payload for a plugin contributing no domain backend (a pure
-/// tool-surface plugin): the empty array the loader also synthesizes.
 pub const EMPTY_BACKENDS: &str = "[]";
 
 pub const EMPTY_SCHEMAS: &str = "null";
@@ -29,13 +18,6 @@ pub fn backends_json(defs: &[crate::abi::BackendDef]) -> String {
     sj::to_string(defs).unwrap_or_else(|_| "[]".to_owned())
 }
 
-/// Derive a [`BackendDef`](crate::abi::BackendDef) from a live media backend.
-///
-/// The descriptor orca registers is exactly the backend's own
-/// [`provider`](crate::media::MediaBackend::provider): the media *type* rides
-/// `kind`, and the role markers (`downloaded_by`/`served_by`) plus verbs ride
-/// `capabilities` — none restated in a drift-prone literal. The media domain
-/// carries no discrete runtime/mount axes, so only the generic ones are set.
 pub fn media_backend_def(
     backend: &dyn crate::media::MediaBackend,
     invoke_prefix: &str,
@@ -57,14 +39,6 @@ pub fn media_backend_def(
     }
 }
 
-/// Derive a [`BackendDef`](crate::abi::BackendDef) from a live storage backend.
-///
-/// The descriptor orca's loader registers is *exactly* the backend's own
-/// [`provider`](crate::storage::StorageBackend::provider) — kind, endpoint and
-/// capabilities all come from the trait, so a backend plugin never restates
-/// them in a hand-written literal that can drift. `..Default::default()` keeps
-/// the literal forward-compatible with new `BackendDef` axes (e.g. the
-/// deploy-target `runtime` field).
 pub fn storage_backend_def(
     backend: &dyn crate::storage::StorageBackend,
     invoke_prefix: &str,
@@ -113,13 +87,6 @@ pub fn storage_backend_def(
     }
 }
 
-/// Derive a [`BackendDef`](crate::abi::BackendDef) from a live service backend.
-///
-/// The descriptor orca registers is exactly the backend's own
-/// [`descriptor`](crate::service::ServiceBackend::descriptor) — modalities,
-/// port, endpoint and capabilities all come from the trait, never restated in a
-/// drift-prone literal. The service domain reuses `BackendDef`'s generic axes:
-/// `kind` carries the default port, `runtime` the supported-modality CSV.
 pub fn service_backend_def(
     backend: &dyn crate::service::ServiceBackend,
     invoke_prefix: &str,
@@ -135,7 +102,6 @@ pub fn service_backend_def(
         .iter()
         .map(|c| c.as_str().to_owned())
         .collect();
-    // Via backup_spec, not data_paths directly — exclude lives only on the spec.
     let backup_spec = backend.backup_spec();
 
     crate::abi::BackendDef {
@@ -153,16 +119,6 @@ pub fn service_backend_def(
     }
 }
 
-/// Build the `replication`-domain [`BackendDef`](crate::abi::BackendDef) a plugin
-/// advertises so orca registers its [`ReplicationStatusProvider`](crate::storage::ReplicationStatusProvider).
-///
-/// The domain routes `{invoke_prefix}.{STATUS_OP}`
-/// ([`STATUS_OP`](crate::storage::replication_status::STATUS_OP)) back to the
-/// plugin, so a plugin lights replication-health up by (1) exposing a `status`
-/// op that returns a JSON [`ReplicationStatus`](crate::storage::ReplicationStatus)
-/// and (2) advertising this def. `name` is the provider name a relationship's
-/// `provider` field carries (`syncthing`); the provider has no discrete
-/// capability/kind axes, so only `name`/`invoke_prefix` are set.
 #[must_use]
 pub fn replication_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
@@ -173,10 +129,6 @@ pub fn replication_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::B
     }
 }
 
-/// Six-verb name a declared [`Verb`](crate::contract::unit::Verb) advertises as
-/// a `unit`-domain capability. Kept here (not on `Verb`) so the wire-facing
-/// capability CSV lives at the export seam, next to the other `*_backend_def`
-/// helpers, rather than leaking a display concern into the contract enum.
 const fn verb_capability(verb: contract::unit::Verb) -> &'static str {
     use crate::contract::unit::Verb;
     match verb {
@@ -189,15 +141,6 @@ const fn verb_capability(verb: contract::unit::Verb) -> &'static str {
     }
 }
 
-/// Derive a [`BackendDef`](crate::abi::BackendDef) from a live
-/// [`UnitProvider`](crate::contract::unit::UnitProvider).
-///
-/// The descriptor orca's loader registers is *exactly* what the provider
-/// declares: `name` is the provider name, the declared kinds ride the generic
-/// `runtime` axis as a CSV, and the union of declared verbs (deduped, sorted)
-/// rides `capabilities`. Nothing is restated in a drift-prone literal in the
-/// plugin's `registration.rs` — add a kind or a verb to the provider and the
-/// registered backend follows automatically.
 pub fn unit_backend_def(
     provider: &dyn contract::unit::UnitProvider,
     invoke_prefix: &str,
@@ -227,15 +170,6 @@ pub fn unit_backend_def(
     }
 }
 
-/// Build the `topology`-domain [`BackendDef`](crate::abi::BackendDef) a plugin
-/// advertises so orca merges its `TopologyClaim`s into the fleet graph.
-///
-/// The topology domain routes `{invoke_prefix}.collect_claims`
-/// ([`COLLECT_OP`](crate::contract::topology::COLLECT_OP)) back to the plugin,
-/// so a plugin lights topology up by (1) exposing a `collect_claims` op that
-/// returns `Vec<TopologyClaim>` JSON and (2) advertising this def. Standardized
-/// here so dockge / unraid stop hand-writing the literal (and stop forgetting
-/// to register it at all).
 #[must_use]
 pub fn topology_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
@@ -250,8 +184,6 @@ pub fn topology_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::Back
     }
 }
 
-/// Build the `tunnel`-domain [`BackendDef`](crate::abi::BackendDef) for a
-/// firewall-side provider; ops route as `tunnel.__backend.{name}.{op}`.
 #[must_use]
 pub fn tunnel_backend_def(name: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
@@ -262,8 +194,6 @@ pub fn tunnel_backend_def(name: &str) -> crate::abi::BackendDef {
     }
 }
 
-/// Build the `vpn`-domain [`BackendDef`](crate::abi::BackendDef) for
-/// a VPN-side provider; ops route as `vpn.__backend.{name}.{op}`.
 #[must_use]
 pub fn vpn_backend_def(name: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
@@ -310,14 +240,6 @@ pub fn secrets_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::Backe
     }
 }
 
-/// Build the `service_identity`-domain [`BackendDef`](crate::abi::BackendDef) a
-/// plugin advertises so orca correlates its runtime service registrations to the
-/// containers/guests they run on.
-///
-/// The domain routes `{invoke_prefix}.list_registrations`
-/// ([`LIST_OP`](crate::contract::service_identity::LIST_OP)) back to the plugin,
-/// so a plugin lights service-identity up by (1) exposing a `list_registrations`
-/// op that returns `Vec<ServiceRegistration>` JSON and (2) advertising this def.
 #[must_use]
 pub fn service_identity_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
@@ -382,23 +304,6 @@ pub fn backup_target_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi:
     }
 }
 
-/// Derive the `deploy_target`-domain [`BackendDef`](crate::abi::BackendDef) from
-/// a live [`DeployTarget`](crate::deploy_target::DeployTarget).
-///
-/// The descriptor orca's loader registers is *exactly* what the target declares —
-/// its three independent identity axes (`host` × `runtime` × `kind`) plus the
-/// capabilities it advertises, none restated in a drift-prone literal. The
-/// deploy domain maps onto `BackendDef`'s generic axes: `name` carries the `host`
-/// (the loader keys its unload on the backend name, which for this domain is the
-/// host), `runtime` and `kind` carry the discrete management axes as their own
-/// strings, and `capabilities` carries the launch/stop/restart/… CSV. The
-/// loader's `register_deploy_target_backend` reads these back and parses each
-/// string into the domain enum, so a typo surfaces at load, not first use.
-///
-/// A plugin lights a deploy target up by (1) exposing the proxied ops
-/// ([`OP_LAUNCH`](crate::deploy_target::OP_LAUNCH) / `OP_STOP` / `OP_RESTART`)
-/// through [`deploy_target::dispatch_op`](crate::deploy_target::dispatch_op) and
-/// (2) advertising this def.
 pub fn deploy_backend_def(
     target: &dyn crate::deploy_target::DeployTarget,
     invoke_prefix: &str,
@@ -467,7 +372,6 @@ mod tests {
             indexes: vec![],
         };
         let json = schemas_json("proxmox", vec![table]);
-        // Round-trips into the same SchemaDecl shape `serve()` parses.
         let decl: crate::abi::SchemaDecl =
             serde_json::from_str(&json).expect("schemas_json is a valid SchemaDecl");
         assert_eq!(decl.namespace, "proxmox");
@@ -506,7 +410,6 @@ mod tests {
                     backup_spec: None,
                     verbs: vec![VerbDecl::list(), VerbDecl::detail()],
                 },
-                // Second kind repeats `list` — the capability CSV must dedup it.
                 KindDeclaration {
                     kind: "container".into(),
                     backup_spec: None,
@@ -528,9 +431,7 @@ mod tests {
         assert_eq!(def.domain, "unit");
         assert_eq!(def.name, "demo");
         assert_eq!(def.invoke_prefix, "demo.__unit");
-        // Declared kinds ride the runtime axis, in declaration order.
         assert_eq!(def.runtime, "stack,container");
-        // Verbs are the deduped, sorted union across kinds.
         assert_eq!(def.capabilities, vec!["detail", "list"]);
     }
 
@@ -554,8 +455,6 @@ mod tests {
         );
     }
 
-    // ── EMPTY_BACKENDS constant ────────────────────────────────────────────────
-
     #[test]
     fn empty_backends_is_an_empty_json_array() {
         assert_eq!(EMPTY_BACKENDS, "[]");
@@ -563,8 +462,6 @@ mod tests {
             serde_json::from_str(EMPTY_BACKENDS).expect("EMPTY_BACKENDS parses");
         assert!(v.is_empty());
     }
-
-    // ── string-only domain builders + their _json wrappers ─────────────────────
 
     #[test]
     fn topology_backends_json_wraps_the_def() {
@@ -616,7 +513,6 @@ mod tests {
     fn backup_kind_backend_def_sets_name_equal_kind_and_four_ops() {
         let def = backup_kind_backend_def("vm", "proxmox.__backup_kind.vm");
         assert_eq!(def.domain, "backup_kind");
-        // INVARIANT: name == kind for backup backends.
         assert_eq!(def.name, "vm");
         assert_eq!(def.kind, "vm");
         assert_eq!(def.invoke_prefix, "proxmox.__backup_kind.vm");
@@ -663,8 +559,6 @@ mod tests {
         assert!(json.contains("\"domain\":\"backup_target\""));
         assert!(json.contains("\"name\":\"nfs\""));
     }
-
-    // ── storage_backend_def (derived from a live StorageBackend) ───────────────
 
     use crate::storage::{MountStyle, StorageBackend, StorageCapability, StorageKind};
 
@@ -717,8 +611,6 @@ mod tests {
         assert!(json.contains("\"mount_style\":\"kernel_mount\""));
     }
 
-    // ── service_backend_def (derived from a live ServiceBackend) ───────────────
-
     use crate::service::{Runtime as SvcRuntime, ServiceBackend, ServiceCapability};
 
     struct MockService;
@@ -746,9 +638,7 @@ mod tests {
         let def = service_backend_def(&MockService, "abs.__service");
         assert_eq!(def.domain, "service");
         assert_eq!(def.name, "audiobookshelf");
-        // kind carries the default port as a string.
         assert_eq!(def.kind, "13378");
-        // runtime carries the supported-modality CSV.
         assert_eq!(def.runtime, "docker,lxc");
         assert_eq!(def.endpoint, "http://abs:13378");
         assert_eq!(def.capabilities, vec!["deploy", "status"]);
@@ -796,17 +686,11 @@ mod tests {
         );
     }
 
-    // ── deploy_target ────────────────────────────────────────────────────────
-
     use crate::deploy_target::{
         DeployCapability, DeployError, DeployOutcome, DeployTarget, Runtime, TargetKind,
         WorkloadSpec,
     };
 
-    // A plugin-side deploy target. `async_trait` is banned in orca's own code,
-    // but `DeployTarget` is an existing `#[async_trait]` trait in the deploy
-    // crate; a plugin implements it, so the test does too (hand-rolling the
-    // boxed-future impl would not exercise the real seam).
     struct MockDeploy;
 
     #[crate::async_trait::async_trait]
@@ -845,7 +729,6 @@ mod tests {
     fn deploy_backend_def_is_derived_from_the_target() {
         let def = deploy_backend_def(&MockDeploy, "dockge.__deploy.host-d");
         assert_eq!(def.domain, "deploy_target");
-        // host rides `name` (the loader keys unload on it).
         assert_eq!(def.name, "host-d");
         assert_eq!(def.runtime, "docker");
         assert_eq!(def.kind, "dockge");
@@ -858,13 +741,6 @@ mod tests {
         assert!(json.contains("\"runtime\":\"docker\""));
     }
 
-    // Full round-trip: build the def from the target, hand it to the loader's
-    // `register_from_def` with a thunk that routes bare ops back through the
-    // plugin-side `dispatch_op`, then drive launch/stop/restart on the registered
-    // proxy — exactly the path the loader wires for a loaded subprocess plugin.
-    // The thunk drives `dispatch_op` on a tokio-free poll loop (the mock's
-    // futures are ready immediately) so no runtime is nested inside the proxy's
-    // `spawn_blocking`.
     #[cfg(feature = "in-process")]
     fn register_bridged(
         def: &crate::abi::BackendDef,
@@ -887,6 +763,7 @@ mod tests {
             }
         });
         register_from_def(
+            ::utils::id::Id::mint(),
             deploy_target::BackendSpec {
                 host: def.name.clone(),
                 runtime: &def.runtime,
@@ -935,10 +812,6 @@ mod tests {
         assert!(deploy_target::deregister_target(&id));
     }
 
-    // A proxmox LXC target that carries a typed provisioning profile and reads
-    // it back at launch — proving the target's own config reaches the launch
-    // path. Its `launch` embeds the node + cores it provisions against into the
-    // outcome detail so a test can observe the config was consulted.
     struct MockProxmox {
         provisioning: crate::deploy_target::ProvisioningConfig,
     }
@@ -995,18 +868,12 @@ mod tests {
         assert_eq!(def.kind, "proxmox");
         assert_eq!(def.provisioning, Some(sample_proxmox_provisioning()));
 
-        // The typed profile survives the JSON round-trip the loader carries it
-        // over — no opaque blob, no dropped fields.
         let json = backends_json(&[deploy_backend_def(&target, "proxmox.__deploy.host-e")]);
         assert!(json.contains("\"proxmox\""));
         assert!(json.contains("\"node\":\"pve\""));
         assert!(json.contains("\"cores\":4"));
     }
 
-    // Full seam: build the def (provisioning rides `BackendDef`), register it
-    // through the loader path, then confirm the registered proxy advertises the
-    // profile AND that launching drives the target's own config into the outcome
-    // — the target-carries-params contract end to end.
     #[cfg(feature = "in-process")]
     #[test]
     fn provisioning_survives_registration_and_reaches_launch() {
@@ -1036,7 +903,6 @@ mod tests {
         };
         let proxy = lookup_target(&id).expect("registered target is retrievable");
 
-        // The profile is retrievable off the registered proxy…
         let ProvisioningConfig::Proxmox(p) =
             proxy.provisioning().expect("proxy advertises provisioning");
         assert_eq!(p.node, "pve");
@@ -1044,7 +910,6 @@ mod tests {
         assert_eq!(p.cores, 4);
         assert_eq!(p.memory_mb, 8192);
 
-        // …and it reaches the launch path: the target consulted its own config.
         let spec = WorkloadSpec::new("ct");
         let launched =
             crate::reactor::block_on(async { proxy.launch(&spec).await }).expect("launch");

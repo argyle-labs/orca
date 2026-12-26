@@ -18,8 +18,6 @@ pub const CONFIG_KEY: &str = "storage.quota.config";
 pub const CONFIG_NOUN: &str = "storage.quota";
 pub const CI_RUNNER_CLASS: &str = "ci-runner";
 pub const OPT_IN_MARKER: &str = ".orca-quota-ok";
-/// Settings rows from the retired maintenance runner-cache trim. Read only as a
-/// migration alias: a host that set them gets an equivalent `ci-cache` budget.
 const LEGACY_RUNNER_CACHE_DIR_KEY: &str = "ci.runner.cache.dir";
 const LEGACY_RUNNER_CACHE_CAP_KEY: &str = "ci.runner.cache.cap_gb";
 const LEGACY_RUNNER_CACHE_DEFAULT_CAP_GB: u64 = 10;
@@ -33,7 +31,6 @@ const TICK_INTERVAL: Duration = Duration::from_mins(30);
 const LIST_TTL: Duration = Duration::from_mins(1);
 const WALK_WORKERS: usize = 4;
 const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock", ".orca-in-use"];
-/// Deep enough for `<workspace>/target/<triple>/<profile>/.cargo-lock`.
 const LOCK_PROBE_DEPTH: usize = 3;
 const ACT_CACHE_BLOBS: &str = "cache";
 const RUNNER_STATE_FILES: &[&str] = &["bolt.db"];
@@ -414,10 +411,6 @@ fn is_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-/// Matches sccache's disk cache layout (mozilla/sccache `src/cache/disk.rs`,
-/// `src/lru_disk_cache/mod.rs`): entries at `<k0>/<k1>/<key>`, plus a top-level
-/// `CACHEDIR.TAG`, `.sccachetmp*` temp files, and a `preprocessor/` dir. Any other
-/// entry, or an empty root, refuses.
 fn is_sccache_layout(root: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(root) else {
         return false;
@@ -712,8 +705,6 @@ fn stale_uploads(uploads: &Path) -> Vec<PathBuf> {
 
 type VolumeOf<'a> = &'a mut dyn FnMut(&Path) -> Option<(String, Volume)>;
 
-/// Looks up each path's own volume with one statvfs, remembering it per
-/// device so a scan never enumerates every mount (network mounts stall that).
 #[cfg(unix)]
 fn local_volumes() -> impl FnMut(&Path) -> Option<(String, Volume)> {
     let mut by_device: HashMap<u64, (String, Volume)> = HashMap::new();
@@ -1382,9 +1373,6 @@ mod fd_remove {
         }
         lock_tree(&ufd, LOCK_PROBE_DEPTH, &mut guards)?;
         let no_new_leases = hold_unleased()?;
-        // Renaming under the locks means a cargo that starts afterwards
-        // recreates the unit under its own name instead of building into the
-        // tree being deleted.
         let tomb = CString::new(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::now_v7()))
             .map_err(|_| refuse("tombstone name is not a path"))?;
         renameat(&rfd, name, &rfd, tomb.as_c_str()).map_err(io)?;
@@ -1400,7 +1388,6 @@ mod fd_remove {
         unlinkat(&rfd, tomb.as_c_str(), AtFlags::REMOVEDIR).map_err(io)
     }
 
-    /// Finishes deleting tombstones a prior eviction left behind in `root`.
     pub(super) fn remove_tombstones(root: &Path, root_id: FileId) -> Vec<(PathBuf, RemoveResult)> {
         let refused = |why| {
             let (outcome, why) = refuse(why);
@@ -1425,7 +1412,6 @@ mod fd_remove {
             .collect()
     }
 
-    /// `None` when the entry is not a tombstone directory this run can claim.
     fn remove_tombstone(rfd: &OwnedFd, name: &CStr) -> Option<RemoveResult> {
         let (st, sid) = stat_at(rfd, name).ok()?;
         if !is_dir(&st) {
@@ -1435,7 +1421,6 @@ mod fd_remove {
         if id_fd(&tfd).ok() != Some(sid) {
             return None;
         }
-        // A build may still hold a lock inside a tombstone renamed under it.
         let mut guards = Vec::new();
         let mut freed = 0;
         Some(
@@ -1653,7 +1638,6 @@ fn apply(
         .collect()
 }
 
-/// Wall-clock seconds, so lease expiry and item ages move with clock changes.
 pub(crate) fn now_unix() -> anyhow::Result<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1673,8 +1657,6 @@ fn parse_stored(scope: &str, raw: &str, local: &str) -> anyhow::Result<QuotaConf
     Ok(cfg)
 }
 
-/// The `member` field budgets carried before member scoping moved to the
-/// `member:<id>` layer, read in step with `QuotaConfig::budgets`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct LegacyBudgetMembers {
@@ -1687,9 +1669,6 @@ struct LegacyBudgetMember {
     member: Option<String>,
 }
 
-/// Ignoring the field would widen such a budget to every member, so a budget
-/// naming another member is discarded; one naming this member applies as if it
-/// sat in the `member:<id>` layer. Either way a warning asks for a rewrite.
 fn drop_legacy_budget_members(
     cfg: &mut QuotaConfig,
     legacy: &LegacyBudgetMembers,
@@ -1716,8 +1695,6 @@ fn drop_legacy_budget_members(
     );
 }
 
-/// Runner-owned build-cache dirs, derived from the runner's config and the CI
-/// actions' own paths.
 #[derive(Debug, Default)]
 struct RunnerPaths {
     slot_root: Option<PathBuf>,
@@ -1740,7 +1717,6 @@ impl RunnerPaths {
         }
     }
 
-    /// On macOS the runner is the operator's own user, so `$HOME` is its home.
     fn local(home: Option<&Path>) -> Self {
         let runner_home = crate::ci_runner::runner_home().or_else(|| home.map(Path::to_path_buf));
         Self::derive(files::ops::orca_home().as_deref(), runner_home.as_deref())
@@ -1782,14 +1758,11 @@ fn ci_runner_default(paths: &RunnerPaths) -> QuotaConfig {
         budgets,
         build_cache_keep_bytes: Some(20 * GIB),
         prune_dangling_images: Some(true),
-        // Runner caches are rebuildable and every eviction is audited and reported.
         auto_apply: Some(true),
         ..QuotaConfig::default()
     }
 }
 
-/// `ci-cache` layer for a `ci.runner.cache.dir` row: LRU by size over the blob
-/// shards only. The root still needs the opt-in marker and a non-refused base.
 fn legacy_runner_cache_layer(dir: &str, cap_gb: u64) -> QuotaConfig {
     let dir = Path::new(dir);
     QuotaConfig {
@@ -1870,8 +1843,6 @@ fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
     let mut acc = iter.next()?.1.clone();
     for (name, l) in iter {
         acc.enabled = l.enabled.or(acc.enabled);
-        // The migrated runner-cache row adds its base; it must not drop the
-        // class default's slot and sccache bases.
         if name == LEGACY_RUNNER_CACHE_DIR_KEY {
             for b in &l.bases {
                 if !acc.bases.contains(b) {
@@ -2100,8 +2071,6 @@ async fn storage_quota_list(
     }
 }
 
-/// Non-admins see how many bytes each class uses and how full each volume is;
-/// every other field is left at its empty value.
 fn without_policy(out: StorageQuotaListOutput) -> StorageQuotaListOutput {
     StorageQuotaListOutput {
         configured: false,
@@ -2319,7 +2288,6 @@ async fn prune_dangling_images(
     out
 }
 
-/// Where enforce keeps its cross-process lock and the leases it honours.
 struct EnforceState {
     lock_dir: PathBuf,
     leases: LeaseStore,
@@ -2468,7 +2436,7 @@ fn log_enforce_outcome(out: &StorageQuotaEnforceOutput) {
                 .map(|m| format!(": {m}"))
                 .unwrap_or_default()
         );
-        tracing::info!("{}", utils::scrub::scrub_line(&line));
+        tracing::info!("{}", scrub::scrub_line(&line));
     }
     for s in &out.floor_shortfalls {
         let line = format!(
@@ -2477,13 +2445,13 @@ fn log_enforce_outcome(out: &StorageQuotaEnforceOutput) {
             s.need_bytes / 1_048_576,
             s.reachable_bytes / 1_048_576
         );
-        tracing::warn!("{}", utils::scrub::scrub_line(&line));
+        tracing::warn!("{}", scrub::scrub_line(&line));
     }
     for b in &out.build_cache {
         let runtime = b.runtime.as_deref().unwrap_or("-");
         if let Some(e) = &b.error {
             let line = format!("[storage.quota] {runtime} build cache prune failed: {e}");
-            tracing::warn!("{}", utils::scrub::scrub_line(&line));
+            tracing::warn!("{}", scrub::scrub_line(&line));
         } else {
             let line = format!(
                 "[storage.quota] {runtime} build cache pruned to {} MiB ({} item(s), {} MiB reclaimed)",
@@ -2491,30 +2459,30 @@ fn log_enforce_outcome(out: &StorageQuotaEnforceOutput) {
                 b.items.len(),
                 b.reclaimed_bytes / 1_048_576
             );
-            tracing::info!("{}", utils::scrub::scrub_line(&line));
+            tracing::info!("{}", scrub::scrub_line(&line));
         }
     }
     for d in &out.dangling_images {
         let runtime = d.runtime.as_deref().unwrap_or("-");
         if let Some(e) = &d.error {
             let line = format!("[storage.quota] {runtime} dangling image prune failed: {e}");
-            tracing::warn!("{}", utils::scrub::scrub_line(&line));
+            tracing::warn!("{}", scrub::scrub_line(&line));
         } else {
             let line = format!(
                 "[storage.quota] {runtime} dangling images pruned ({} item(s), {} MiB reclaimed)",
                 d.items.len(),
                 d.reclaimed_bytes / 1_048_576
             );
-            tracing::info!("{}", utils::scrub::scrub_line(&line));
+            tracing::info!("{}", scrub::scrub_line(&line));
         }
     }
     for r in &out.refused_bases {
         let line = format!("[storage.quota] base {} refused: {}", r.path, r.reason);
-        tracing::warn!("{}", utils::scrub::scrub_line(&line));
+        tracing::warn!("{}", scrub::scrub_line(&line));
     }
     for r in &out.refused_roots {
         let line = format!("[storage.quota] root {} refused: {}", r.path, r.reason);
-        tracing::warn!("{}", utils::scrub::scrub_line(&line));
+        tracing::warn!("{}", scrub::scrub_line(&line));
     }
 }
 
@@ -2580,7 +2548,7 @@ async fn notify_enforce_outcome(out: &StorageQuotaEnforceOutput) {
     } else {
         Severity::Info
     };
-    let body = utils::scrub::scrub_line(&format!(
+    let body = scrub::scrub_line(&format!(
         "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) or root(s) refused{}{}{}.",
         out.freed_bytes / 1_048_576,
         suffix_when(&refusals, " "),
@@ -2651,9 +2619,6 @@ fn reveal_refusal_in_dev(err: anyhow::Error, dev_mode: contract::config::DevMode
     }
 }
 
-/// Host-independent checks for a fleet or class base: existence and the
-/// per-host allowances are only knowable on each member, so those are left to
-/// enforce.
 fn check_base_structure(base: &str, home: Option<&Path>) -> Result<(), &'static str> {
     let path = PathBuf::from(utils::path::expand_tilde(base));
     if !path.is_absolute() {
@@ -2783,9 +2748,6 @@ pub(crate) fn max_lease_secs(home: Option<&Path>) -> anyhow::Result<u64> {
     Ok(configured.unwrap_or(crate::storage_lease::DEFAULT_MAX_LEASE_SECS))
 }
 
-/// Bases and the roots of classes the janitor evicts from. A lease at or
-/// above one would switch the janitor off; a root it never evicts from (a VM
-/// disk image) can be leased.
 fn janitor_roots_of(cfg: &QuotaConfig, bases: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
     let mut roots = bases.to_vec();
     for b in cfg.budgets.iter().filter(|b| b.class.rebuildable()) {
@@ -2824,8 +2786,6 @@ async fn janitor_tick(home: Option<PathBuf>) -> anyhow::Result<()> {
 
 static LAST_PROPOSED_PLAN: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
-/// Returns a dry-run output and its planned items only when they differ from
-/// the last proposal, so a standing plan notifies grant holders once.
 async fn janitor_pass<F, Fut>(
     cfg: QuotaConfig,
     enforce: F,
@@ -2888,7 +2848,7 @@ async fn propose(out: &StorageQuotaEnforceOutput, items: &[String]) {
             .iter()
             .map(|d| d.reclaimed_bytes)
             .sum::<u64>();
-    let body = utils::scrub::scrub_line(&format!(
+    let body = scrub::scrub_line(&format!(
         "Storage janitor on {host} proposes removing {} item(s), freeing about {} MiB; nothing was deleted. Review with `storage.quota.enforce --dry-run`, apply with `storage.quota.enforce`.",
         items.len(),
         reclaimable / 1_048_576,
@@ -3626,7 +3586,7 @@ mod tests {
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
         let (state_dir, leases) = own_store();
         let expired = crate::storage_lease::Lease {
-            id: uuid::Uuid::now_v7(),
+            id: utils::id::Id::mint(),
             path: root.display().to_string(),
             holder: "job".into(),
             expires_unix: now_unix().unwrap() - 1,

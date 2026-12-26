@@ -2,16 +2,11 @@ use anyhow::{Result, bail};
 use rusqlite::Connection;
 use std::fmt::Write as _;
 
-// The declared-schema descriptors are pure serde types in the ABI contract crate
-// so a thin (rusqlite-free) plugin can build them; `db` owns the engine that
-// turns them into real SQL tables. Aliased to the names this module already used.
 pub use plugin_abi::{
     ColumnConstraints, ColumnDef as ColumnSpec, IndexDef as IndexSpec, SchemaDecl,
     TableDef as TableSchema,
 };
 
-/// What a single [`apply`] did — surfaced so the loader can log exactly which
-/// tables/columns/indexes a plugin's registration created or converged.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MigrationReport {
     pub physical_table: String,
@@ -32,9 +27,6 @@ pub fn validate_ident(kind: &str, s: &str) -> Result<()> {
     Ok(())
 }
 
-/// A namespace/table segment of a `plug__<ns>__<table>` name. `__` is the
-/// separator, so allowing it inside a segment would let `(a__b, c)` and
-/// `(a, b__c)` alias the same physical table.
 pub fn validate_segment(kind: &str, s: &str) -> Result<()> {
     validate_ident(kind, s)?;
     if s.contains("__") {
@@ -99,10 +91,7 @@ fn physical_index_name(namespace: &str, table: &str, index: &str) -> Result<Stri
     Ok(format!("plug__{namespace}__{table}__{index}"))
 }
 
-/// Columns currently present on `physical` (name → declared type), via
-/// `PRAGMA table_info`. Empty when the table does not exist.
 fn existing_columns(conn: &Connection, physical: &str) -> Result<Vec<(String, String)>> {
-    // `physical` is a validated, derived identifier — safe to interpolate.
     let mut stmt = conn.prepare(&format!("PRAGMA table_info(\"{physical}\")"))?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -165,9 +154,6 @@ fn is_numeric_literal(d: &str) -> bool {
         && exponent.is_none_or(|e| !e.is_empty() && digits(e))
 }
 
-/// Materialize / converge one plugin-declared table. Idempotent: re-applying an
-/// unchanged schema is a no-op; applying an evolved schema adds only what is
-/// new. Never drops or retypes — a conflicting retype is refused.
 fn apply(conn: &Connection, namespace: &str, schema: &TableSchema) -> Result<MigrationReport> {
     let physical = physical_table_name(namespace, &schema.table)?;
     if schema.columns.is_empty() {
@@ -181,7 +167,6 @@ fn apply(conn: &Connection, namespace: &str, schema: &TableSchema) -> Result<Mig
 
     let existing = existing_columns(conn, &physical)?;
     if existing.is_empty() {
-        // Fresh create.
         let cols = schema
             .columns
             .iter()
@@ -191,12 +176,9 @@ fn apply(conn: &Connection, namespace: &str, schema: &TableSchema) -> Result<Mig
         conn.execute_batch(&format!("CREATE TABLE \"{physical}\" ({cols})"))?;
         report.created_table = true;
     } else {
-        // Diff against the live table.
         for c in &schema.columns {
             validate_ident("column", &c.name)?;
             if let Some((_, live_type)) = existing.iter().find(|(n, _)| n == &c.name) {
-                // Present already — refuse a conflicting retype rather than
-                // rebuild and risk data. Same affinity → fine.
                 if !live_type.eq_ignore_ascii_case(&c.sql_type) {
                     bail!(
                         "column `{}.{}` is {live_type} on disk but declared {}; \
@@ -208,7 +190,6 @@ fn apply(conn: &Connection, namespace: &str, schema: &TableSchema) -> Result<Mig
                 }
                 continue;
             }
-            // New column → additive ADD COLUMN. A NOT NULL add needs a default.
             if c.constraints.not_null && c.default.is_none() {
                 bail!(
                     "new column `{}.{}` is NOT NULL but has no default; \
@@ -225,7 +206,6 @@ fn apply(conn: &Connection, namespace: &str, schema: &TableSchema) -> Result<Mig
         }
     }
 
-    // Indexes — additive, idempotent.
     for idx in &schema.indexes {
         let phys_idx = physical_index_name(namespace, &schema.table, &idx.name)?;
         if idx.columns.is_empty() {
@@ -353,10 +333,9 @@ mod tests {
     fn physical_name_is_namespaced_and_isolating() {
         let n = physical_table_name("mcp", "servers").unwrap();
         assert_eq!(n, "plug__mcp__servers");
-        // A plugin cannot escape into a core table name.
         assert!(physical_table_name("mcp", "plugins; DROP TABLE x").is_err());
         assert!(physical_table_name("../core", "servers").is_err());
-        assert!(physical_table_name("MCP", "servers").is_err()); // uppercase rejected
+        assert!(physical_table_name("MCP", "servers").is_err());
     }
 
     #[test]
@@ -372,12 +351,10 @@ mod tests {
         )
         .unwrap();
 
-        // Re-apply unchanged → no-op (no new columns).
         let again = apply(&c, "mcp", &schema_v1()).unwrap();
         assert!(!again.created_table);
         assert!(again.added_columns.is_empty());
 
-        // Evolve: add a nullable column + a new column with a default.
         let mut v2 = schema_v1();
         v2.columns.push(ColumnSpec {
             name: "label".into(),
@@ -402,7 +379,6 @@ mod tests {
         let mig = apply(&c, "mcp", &v2).unwrap();
         assert_eq!(mig.added_columns, vec!["label", "enabled"]);
 
-        // Existing row survived and the defaulted column backfilled.
         let (url, enabled): (String, i64) = c
             .query_row(
                 "SELECT url, enabled FROM \"plug__mcp__servers\" WHERE id='a'",
@@ -490,7 +466,7 @@ mod tests {
         let c = conn();
         apply(&c, "mcp", &schema_v1()).unwrap();
         let mut retype = schema_v1();
-        retype.columns[1].sql_type = "INTEGER".into(); // url TEXT -> INTEGER
+        retype.columns[1].sql_type = "INTEGER".into();
         let err = apply(&c, "mcp", &retype).unwrap_err();
         assert!(err.to_string().contains("destructive retype"));
     }
@@ -500,7 +476,6 @@ mod tests {
         let c = conn();
         apply(&c, "mcp", &schema_v1()).unwrap();
         apply(&c, "docker", &schema_v1()).unwrap();
-        // Distinct physical tables; data does not bleed across.
         c.execute(
             "INSERT INTO \"plug__mcp__servers\" (id, url) VALUES ('m', 'mcp')",
             [],
@@ -634,23 +609,8 @@ mod tests {
     }
 }
 
-// ── Runtime CRUD: the plugin's whole DB surface, run on core's connection ─────
-//
-// `exec_db_op` is what the loader binds into each plugin's `set_host` channel:
-// the plugin never opens a connection, it sends a typed [`DbOp`] and core runs
-// it here on its single pooled connection. Table + every identifier are
-// validated and the table is resolved to `plug__<namespace>__<table>`, so a
-// plugin can only ever touch its own namespace. This replaces the old
-// per-plugin `runtime::open_db()` second connection that raced the daemon's on
-// the WAL/shm index (SQLITE_IOERR_SHMOPEN 5898).
-
 use plugin_abi::{DbOp, DbReply, DbRow, DbValue};
 
-/// Resolve the physical table an op targets. A non-empty `namespace` is the
-/// isolated plugin-declared case (`plug__<ns>__<table>`). An EMPTY namespace
-/// means a core-migrated registry table the plugin owns by name (e.g.
-/// `proxmox_endpoints` from `endpoint_resource!`): the literal name is used,
-/// still validated against the strict identifier allow-list so it can't inject.
 fn resolve_op_table(namespace: &str, table: &str) -> Result<String> {
     if namespace.is_empty() {
         validate_ident("table", table)?;
@@ -683,7 +643,6 @@ fn from_sql(v: rusqlite::types::ValueRef<'_>) -> DbValue {
     }
 }
 
-/// Run a prepared SELECT and collect every row into a typed [`DbRow`].
 fn collect_rows<P: rusqlite::Params>(
     stmt: &mut rusqlite::Statement<'_>,
     params: P,
@@ -710,17 +669,6 @@ const fn sql_type_for(v: &DbValue) -> &'static str {
     }
 }
 
-/// Auto-materialize (and additively evolve) the physical table for a write, so a
-/// plugin never declares, creates, or SQLs a table — core owns all DDL. On the
-/// first write the table is created with one column per row key (storage class
-/// inferred from the value); on later writes any new row key is added as a
-/// nullable column (additive only — never drops or retypes).
-///
-/// The primary key is the conventional `name` column when present (every
-/// `endpoint_resource!` registry keys on it, and `INSERT OR REPLACE` upserts
-/// need a PK to converge), else the first column. Every identifier is validated
-/// before it reaches the derived DDL, so this can never carry injected SQL — the
-/// plugin supplies typed data, not schema.
 fn ensure_table_for_row(
     conn: &Connection,
     physical: &str,
@@ -790,10 +738,6 @@ fn write_row(
     if row.is_empty() {
         bail!("write to `{table}` has no columns");
     }
-    // Core owns every table. A plugin never ships DDL — it just writes rows, and
-    // core materializes (and additively evolves) the backing table from them.
-    // Core-migrated tables (empty namespace) have a fixed schema; plugins never
-    // get to evolve it.
     ensure_table_for_row(conn, &physical, row, !namespace.is_empty())?;
     let mut cols = Vec::new();
     let mut placeholders = Vec::new();
@@ -815,9 +759,6 @@ fn write_row(
         placeholders.join(", ")
     );
     let n = conn.execute(&sql, rusqlite::params_from_iter(vals.iter()))?;
-    // Re-creating a previously-deleted key on a replicated endpoint table:
-    // supersede any command-log delete op so the row is not swept on the next
-    // sync (no-op when no tombstone op exists — keeps the log sparse).
     if n > 0
         && crate::replicate::is_registered(&physical)
         && let Some(pk_col) = table_pk_col(conn, &physical)
@@ -832,11 +773,6 @@ fn write_row(
     {
         tracing::warn!("[replication_ops] note_write {physical} failed: {e}");
     }
-    // Origin write to a replicated table: invalidate the content-root memo for
-    // this entity and wake push-on-write. Without this, the memoized root stays
-    // stale and the divergence check reports in_sync while the change never
-    // propagates (silent missed-sync). The op-log `note_write` above only
-    // touches the `replication_ops` entity, not this endpoint's own root.
     if n > 0
         && let Some(entity) = crate::replicate::registered_entity(&physical)
     {
@@ -881,9 +817,6 @@ fn update_row(
         sets.join(", ")
     );
     let n = conn.execute(&sql, rusqlite::params_from_iter(vals.iter()))?;
-    // Origin update to a replicated table — invalidate the content-root memo +
-    // wake push-on-write (this path previously did neither, the most severe of
-    // the memo-staleness gaps).
     if n > 0
         && let Some(entity) = crate::replicate::registered_entity(&physical)
     {
@@ -895,9 +828,6 @@ fn update_row(
     })
 }
 
-/// A `DbValue` rendered as the natural-key string the command-log stores.
-/// Endpoint PKs are TEXT; the numeric/bool cases keep it total. Null/Blob keys
-/// are not meaningful natural keys, so they yield `None` (op not recorded).
 fn dbvalue_to_key(v: &DbValue) -> Option<String> {
     match v {
         DbValue::Text(s) => Some(s.clone()),
@@ -908,9 +838,6 @@ fn dbvalue_to_key(v: &DbValue) -> Option<String> {
     }
 }
 
-/// The single-column primary key of `physical`, if it has one. Used to key a
-/// command-log op for a replicated endpoint write. `physical` is already a
-/// validated identifier (via [`resolve_op_table`]).
 fn table_pk_col(conn: &Connection, physical: &str) -> Option<String> {
     conn.query_row(
         &format!("SELECT name FROM pragma_table_info('{physical}') WHERE pk = 1 LIMIT 1"),
@@ -1014,8 +941,6 @@ mod exec_db_op_tests {
     use super::*;
     use plugin_abi::{DbOp, DbValue};
 
-    // A registry-style table like `endpoint_resource!` creates (empty namespace
-    // = literal table name, the core-migrated case).
     fn setup() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
@@ -1041,9 +966,6 @@ mod exec_db_op_tests {
         m
     }
 
-    // The shared, core-migrated `endpoints` table (mirrors apply_schema). The
-    // derive's shared mode writes provider-tagged rows here and scopes reads to
-    // its own provider client-side.
     fn setup_endpoints() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
@@ -1075,8 +997,6 @@ mod exec_db_op_tests {
         m
     }
 
-    // Shared-mode insert lands a provider-tagged row in `endpoints` keyed by its
-    // minted id, and it round-trips on List.
     #[test]
     fn shared_endpoints_insert_lands_provider_tagged_row() {
         let conn = setup_endpoints();
@@ -1108,8 +1028,6 @@ mod exec_db_op_tests {
         );
     }
 
-    // Two providers with the SAME endpoint name coexist as distinct rows — the
-    // whole point of the (provider, name) uniqueness + shared table.
     #[test]
     fn shared_endpoints_two_providers_same_name_coexist() {
         let conn = setup_endpoints();
@@ -1142,8 +1060,6 @@ mod exec_db_op_tests {
         assert_eq!(l.rows.len(), 2, "same name under two providers = two rows");
     }
 
-    // Update and Delete key by the minted `id` PK (not name), which is how the
-    // derive's shared-mode CRUD resolves rows.
     #[test]
     fn shared_endpoints_update_and_delete_by_id() {
         let conn = setup_endpoints();
@@ -1195,16 +1111,11 @@ mod exec_db_op_tests {
         assert_eq!(d.affected, 1);
     }
 
-    // Core owns table creation for a plugin's own namespace: the plugin never
-    // ships DDL — the first Insert materializes the table, and Upsert converges
-    // on the conventional `name` primary key.
     #[test]
     fn insert_auto_materializes_table_and_upsert_converges_on_name_pk() {
-        // Fresh db, table NOT pre-created (unlike `setup`).
         let conn = Connection::open_in_memory().unwrap();
         let table = "endpoints".to_owned();
 
-        // First insert creates the table from the row shape.
         let r = exec_db_op(
             &conn,
             &DbOp::Insert {
@@ -1216,8 +1127,6 @@ mod exec_db_op_tests {
         .unwrap();
         assert_eq!(r.affected, 1);
 
-        // `name` was made the primary key → INSERT OR REPLACE upsert converges
-        // in place instead of duplicating.
         exec_db_op(
             &conn,
             &DbOp::Upsert {
@@ -1238,7 +1147,6 @@ mod exec_db_op_tests {
         assert_eq!(l.rows.len(), 1, "upsert must converge on the name PK");
         assert_eq!(l.rows[0].get("insecure"), Some(&DbValue::Int(0)));
 
-        // A later write carrying a new column additively evolves the table.
         let mut evolved = row("node-14", "https://10.0.0.8:8006", true);
         evolved.insert("token_id".into(), DbValue::Text("root@pam!orca".into()));
         exec_db_op(
@@ -1266,8 +1174,6 @@ mod exec_db_op_tests {
         );
     }
 
-    // Core-migrated tables (empty namespace) are never created or altered by a
-    // plugin write: unknown columns and missing tables are errors.
     #[test]
     fn core_table_write_runs_no_ddl() {
         let conn = setup();
@@ -1301,12 +1207,8 @@ mod exec_db_op_tests {
         );
     }
 
-    // Read-side mirror of the auto-materialize contract: List/Get against a
-    // table that has never been written must return [] with no error (core owns
-    // the table; a plugin may read an endpoint table before its first write).
     #[test]
     fn list_and_get_on_missing_table_return_empty() {
-        // Fresh db, table NOT pre-created (unlike `setup`).
         let conn = Connection::open_in_memory().unwrap();
         let table = "proxmox_endpoints".to_owned();
 
@@ -1421,10 +1323,6 @@ mod exec_db_op_tests {
         assert_eq!(list_endpoints(&conn).rows.len(), 1);
     }
 
-    // Regression guard: a write to a mesh-replicated table via the generic CRUD
-    // path MUST fire notify_write for that entity, so the content-root memo is
-    // invalidated and push-on-write wakes. Before this fix the endpoint write
-    // path notified nothing → the memo went stale → silent missed-sync.
     #[test]
     fn write_to_registered_table_notifies_its_entity() {
         let mut rx = crate::replicate::subscribe();
@@ -1458,8 +1356,6 @@ mod exec_db_op_tests {
         );
     }
 
-    // The converse: a write to a NON-replicated table must NOT notify (it would
-    // wake push-on-write for nothing and churn the mesh).
     #[test]
     fn write_to_unregistered_table_does_not_notify() {
         let mut rx = crate::replicate::subscribe();
@@ -1484,7 +1380,6 @@ mod exec_db_op_tests {
     #[test]
     fn rejects_injection_and_bad_identifiers() {
         let conn = setup();
-        // A table name that isn't a plain identifier must be refused, not run.
         let bad = exec_db_op(
             &conn,
             &DbOp::List {

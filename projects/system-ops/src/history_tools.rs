@@ -1,12 +1,3 @@
-//! `system.history` — cursor-paginated read of this host's `system` metrics
-//! time-series from the encrypted history subsystem (`db::metrics`).
-//!
-//! This is the on-demand companion to the now-lean `system.detail`: the history
-//! ring lives here, not embedded in the detail snapshot. Peer-dispatchable, so
-//! `system history --peer <host>` reads a remote host's series over the mesh.
-//! It is the template for future `<domain>.history` verbs, all thin projections
-//! over the one generic subsystem.
-
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

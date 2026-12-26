@@ -11,8 +11,6 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-// ── Decision-table types ──────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
@@ -147,9 +145,6 @@ pub struct StartFailure {
     pub message: String,
 }
 
-// ── Typed event payloads ─────────────────────────────────────────────────
-
-/// `containers.started` — info severity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartedPayload {
     pub host: String,
@@ -157,21 +152,10 @@ pub struct StartedPayload {
     pub container_id: String,
     pub container_name: String,
     pub restart_policy: RestartPolicy,
-    /// Populated when the container exited non-zero before the start.
     pub exit_code: Option<i32>,
-    /// True when this start was classified tentative (exited non-zero)
-    /// and went through the breaker.
-    ///
-    /// **Docker-only today.** The LXC adapter does not surface an
-    /// `exit_code`, so the tentative gate (`exit_code != Some(0)`) is
-    /// always false for LXC and this field never goes true on that path.
-    /// Tracked as #11 in [[project-breaker-followup-6-bear-punch-list]];
-    /// a future fix may compute it from the breaker arming gate so it
-    /// has meaning for runtimes without exit codes.
     pub tentative: bool,
 }
 
-/// `containers.skipped_policy` — debug severity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkippedPolicyPayload {
     pub host: String,
@@ -182,7 +166,6 @@ pub struct SkippedPolicyPayload {
     pub state: ContainerState,
 }
 
-/// `containers.skipped_label` — debug severity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkippedLabelPayload {
     pub host: String,
@@ -192,7 +175,6 @@ pub struct SkippedLabelPayload {
     pub reason: SkipLabelReason,
 }
 
-/// `containers.start_blocked_stale_mount` — warn severity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StaleMountBlockedPayload {
     pub host: String,
@@ -211,13 +193,10 @@ pub struct HeldPendingBreakerPayload {
     pub container_id: String,
     pub container_name: String,
     pub exit_code: Option<i32>,
-    /// Closed enum of trip reasons from the breaker classifier.
     pub hold_reason: HoldReason,
     #[serde(default)]
     pub currently_running: bool,
 }
-
-// ── Mount probe ───────────────────────────────────────────────────────────
 
 #[cfg(target_os = "linux")]
 pub const ESTALE_RAW: i32 = 116;
@@ -225,29 +204,16 @@ pub const ESTALE_RAW: i32 = 116;
 pub const ESTALE_RAW: i32 = 70;
 
 pub trait MountProbe: Send + Sync {
-    /// Probe `source`. Returns
-    /// [`MountProbeResult::Stale`] when the OS reports ESTALE,
-    /// [`MountProbeResult::Ok`] when metadata succeeded, and
-    /// [`MountProbeResult::OtherError`] for any other I/O error
-    /// (permission, timeout, …). The reconciler treats `OtherError`
-    /// as *not* a stale block — those errors are noted but the start
-    /// proceeds, mirroring §2.1's "only ESTALE gates auto-start".
     fn probe(&self, source: &std::path::Path) -> MountProbeResult;
 }
 
-/// Probe outcome. Closed enum — no `Other(String)` blob.
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
 pub enum MountProbeResult {
-    /// Source resolves; the bind is healthy.
     Ok,
-    /// Source returned ESTALE — blocks the start.
     Stale,
-    /// Source returned a non-ESTALE error. Recorded but does not
-    /// block.
     OtherError { os_error: Option<i32> },
 }
 
-/// Default probe: `std::fs::metadata` with ESTALE classification.
 #[derive(Debug, Clone, Copy)]
 pub struct RealMountProbe;
 
@@ -267,23 +233,10 @@ impl MountProbe for RealMountProbe {
     }
 }
 
-// ── Reconciler entry points ───────────────────────────────────────────────
-
-/// Inputs for a reconcile pass. Pulled into a struct so the public
-/// surface stays one function-call wide as the C-series grows.
 pub struct ReconcileInput<'a> {
     pub adapters: Vec<Arc<dyn RuntimeAdapter>>,
     pub probe: &'a dyn MountProbe,
     pub dispatcher: Option<&'a Dispatcher>,
-    /// Persistence boundary for the crashloop circuit breaker. The
-    /// reconciler consults this on every tentative start (exited non-
-    /// zero) to decide whether to proceed or short-circuit to
-    /// [`ReconcileAction::HeldPendingBreaker`].
-    ///
-    /// The tool-surface entry points wire in a process-local
-    /// [`MemoryStore`] until the plugin-namespaced db primitive
-    /// (`project_sdk_plugin_namespaced_db`) lands and a `FileStore` or
-    /// db-backed impl takes its place.
     pub breaker_store: &'a dyn BreakerStore,
     pub dry_run: bool,
 }
@@ -298,9 +251,6 @@ impl std::fmt::Debug for ReconcileInput<'_> {
     }
 }
 
-/// One reconcile pass. Walks every adapter, classifies every container
-/// per the decision table, executes the action (when not dry), and
-/// emits typed events through the dispatcher when one is supplied.
 pub async fn reconcile(input: ReconcileInput<'_>) -> ReconcileOutput {
     let mut pass = Pass {
         input: &input,
@@ -479,18 +429,6 @@ fn superseded_row(container: &Container, live_id: &str) -> ReconcileRow {
     }
 }
 
-// ── Wedge integration ─────────────────────────────────────────────────────
-
-/// One wedge tick for one Running container. Loads the prior record,
-/// runs `process_liveness_observation`, dispatches the emitted
-/// `WedgeEvent`s, applies the `NextAction`. On `AttemptRecovery` calls
-/// `wedge::attempt_unwedge` and chains `process_recovery_outcome`,
-/// dispatching its events and applying its action too.
-///
-/// Storage errors log + return (safety-net, not a critical path —
-/// same posture the breaker takes). Dispatcher errors are absorbed
-/// inside `emit_wedge_event`; one failed backend doesn't stop the
-/// rest of the loop.
 async fn handle_wedge_observation(
     adapter: &dyn RuntimeAdapter,
     container: &Container,
@@ -586,10 +524,6 @@ fn warn_wedge(container: &Container, what: &str, error: &dyn std::fmt::Display) 
     );
 }
 
-/// Map a `WedgeEvent` to a typed `notifications::Event` and emit it.
-/// Severity grades: `Detected`/`RecoveryAttempted` = Warn,
-/// `RecoverySucceeded`/`Recovered` = Info, `RecoveryFailed` = Warn,
-/// `Unrecoverable` = Error (page-an-operator).
 async fn emit_wedge_event(dispatcher: Option<&Dispatcher>, ev: &crate::wedge::WedgeEvent) {
     use crate::wedge::WedgeEvent as W;
     let Some(d) = dispatcher else {
@@ -658,11 +592,6 @@ async fn emit_wedge_event(dispatcher: Option<&Dispatcher>, ev: &crate::wedge::We
     let event = Event::new(EventClass::Alert, severity, title, "reconciler:containers")
         .with_host(host)
         .with_body(render_wedge_body(ev));
-    // Wedge events are Warn/Error-severity alerts (recovery failed,
-    // unrecoverable); if a backend can't deliver one, log it rather than
-    // silently drop — the operator would otherwise never learn the alert was
-    // lost. `emit` never fails as a whole (one backend's failure doesn't sink
-    // the others), so inspect the per-backend outcomes.
     for outcome in d.emit(&event).await {
         if let Err(e) = outcome.result {
             tracing::warn!(
@@ -746,10 +675,6 @@ fn render_wedge_body(ev: &crate::wedge::WedgeEvent) -> String {
     }
 }
 
-/// Pick the right `WedgeStore` for the reconciler: `FileStore` rooted
-/// at `<orca_home>/containers/wedge_state.json` when
-/// [`crate::wedge::FileStore::default_path`] resolves, otherwise a
-/// process-local `MemoryStore`. Mirrors [`default_breaker_store`].
 fn default_wedge_store() -> Box<dyn crate::wedge::WedgeStore> {
     if let Some(dir) = crate::wedge::FileStore::default_path() {
         Box::new(crate::wedge::FileStore::new(&dir))
@@ -777,10 +702,6 @@ fn compose_successor<'a>(c: &Container, peers: &'a [Container]) -> Option<&'a Co
     })
 }
 
-/// Pure classification of one container against the decision table.
-/// Label overrides win, then policy, then state. The optimistic
-/// `Started` stamp is downgraded by [`run_start_pipeline`] if the
-/// stale-mount gate or breaker say so.
 fn classify(c: &Container) -> ReconcileRow {
     let header = |action: ReconcileAction, reason: ReconcileReason| ReconcileRow {
         host: c.host.clone(),
@@ -791,7 +712,6 @@ fn classify(c: &Container) -> ReconcileRow {
         reason,
     };
 
-    // Label overrides — checked first.
     if c.has_label("orca.skip", "true") {
         return header(
             ReconcileAction::SkippedLabel,
@@ -809,9 +729,6 @@ fn classify(c: &Container) -> ReconcileRow {
         );
     }
 
-    // Anything not desired-running per policy → either SkippedPolicy
-    // (if it isn't already running) or NoOp (if it is — operator may
-    // have started it manually).
     if !c.restart_policy.desires_running() {
         match c.state {
             ContainerState::Running
@@ -837,7 +754,6 @@ fn classify(c: &Container) -> ReconcileRow {
         }
     }
 
-    // Desired-running. Decide based on observed state.
     match c.state {
         ContainerState::Running
         | ContainerState::Starting
@@ -851,9 +767,6 @@ fn classify(c: &Container) -> ReconcileRow {
             header(ReconcileAction::Started, ReconcileReason::StartedClean)
         }
         ContainerState::Exited => {
-            // Clean exit (code 0 or missing) — auto-start clean.
-            // Non-zero exit — tentative; breaker check happens in the
-            // pipeline.
             let exit = c.exit_code;
             if matches!(exit, None | Some(0)) {
                 header(ReconcileAction::Started, ReconcileReason::StartedClean)
@@ -867,9 +780,6 @@ fn classify(c: &Container) -> ReconcileRow {
     }
 }
 
-/// Execute the start side: probe binds for ESTALE, ask the breaker
-/// (if tentative), call `adapter.start()` unless dry. Returns the
-/// final (possibly downgraded) row.
 async fn run_start_pipeline(
     adapter: &dyn RuntimeAdapter,
     container: &Container,
@@ -903,15 +813,9 @@ async fn run_start_pipeline(
     let should_arm = !dry_run && (tentative || breaker::arm_on_every_start(container.runtime));
 
     if should_arm
-        && arm_and_dispatch_hold(
-            adapter,
-            container,
-            breaker_store,
-            dispatcher,
-            /* initiating_start */ true,
-        )
-        .await
-        .is_some()
+        && arm_and_dispatch_hold(adapter, container, breaker_store, dispatcher, true)
+            .await
+            .is_some()
     {
         return container_row(
             container,
@@ -955,16 +859,6 @@ async fn run_start_pipeline(
     container_row(container, ReconcileAction::Started, reason)
 }
 
-/// Arm the breaker + handle a `Hold` by emitting a notification with
-/// per-hold suppression. Shared between the start-pipeline (where Hold
-/// returns a `HeldPendingBreaker` row) and the observe-only path
-/// (where Hold just notifies — a currently-running container can't be
-/// unwound, but the operator should know the next start will block).
-///
-/// Returns `Some(reason)` on Hold, `None` on Proceed or a recoverable
-/// store error. Storage errors degrade to Proceed per
-/// [[feedback-no-hiding-errors]] — refusing to act because the breaker
-/// store hiccuped would itself be a new class of outage.
 async fn arm_and_dispatch_hold(
     adapter: &dyn RuntimeAdapter,
     container: &Container,
@@ -1001,15 +895,8 @@ async fn arm_and_dispatch_hold(
         return None;
     };
 
-    // Suppress repeat notifications for the same hold. `notified_at` rides
-    // back on the decision so we don't re-`load()` the record we just
-    // wrote — set by `mark_notified` on a prior tick, cleared by `unhold`.
     let already_notified = notified_at.is_some();
     if !already_notified {
-        // The observe-only call site passes `initiating_start=false` (the
-        // container is currently running; the hold takes effect on the
-        // next start). The start-pipeline passes `true` (the hold blocked
-        // an in-flight start). That 1:1 maps to `currently_running`.
         let currently_running = !initiating_start;
         let outcomes =
             emit_held_pending_breaker(dispatcher, container, &reason, currently_running).await;
@@ -1033,15 +920,6 @@ async fn arm_and_dispatch_hold(
     }
     Some(reason)
 }
-
-// ── Event emission helpers ───────────────────────────────────────────────
-//
-// Each helper translates a typed payload into an `Event` body and
-// dispatches it. The dispatcher's job is backend routing; ours is
-// payload shape. We render the typed payload into the `body` field as
-// human-readable text plus stuff the payload into the event's `source`
-// + `host` + `title` slots so downstream backends can render it
-// however they want.
 
 async fn emit_started(dispatcher: Option<&Dispatcher>, container: &Container, tentative: bool) {
     let Some(d) = dispatcher else { return };
@@ -1075,10 +953,6 @@ async fn emit_skipped_policy(dispatcher: Option<&Dispatcher>, container: &Contai
         restart_policy: container.restart_policy,
         state: container.state,
     };
-    // Lifecycle + Info because there is no `Debug` severity on the
-    // notifications ladder yet; debug-equivalent semantics are
-    // expressed via class. Routing config filters these out by
-    // default — see notifications.md §9.3.
     let event = Event::new(
         EventClass::Lifecycle,
         Severity::Info,
@@ -1150,10 +1024,6 @@ async fn emit_stale_mount_blocked(
     let _outcomes = d.emit(&event).await;
 }
 
-/// Returns the dispatcher outcomes so the caller can decide whether
-/// to stamp `notified_at` (only when at least one backend accepted
-/// the event). Returns an empty Vec when there is no dispatcher — no
-/// attempt, no stamp.
 async fn emit_held_pending_breaker(
     dispatcher: Option<&Dispatcher>,
     container: &Container,
@@ -1274,8 +1144,6 @@ fn render_held_pending_breaker_body(p: &HeldPendingBreakerPayload) -> String {
     )
 }
 
-// ── Tool surface: container.update{action=reconcile|reconcile_dry|unhold|unwedge} ──
-
 #[derive::orca_struct(args, crate = ::macro_runtime)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1370,11 +1238,6 @@ async fn container_update(
         }
         ContainerUpdateAction::Unwedge => {
             let (host, runtime_s, container_id) = require_record_keys(&args, "unwedge")?;
-            // `--host` names the system the wedged container is ON. Recovery
-            // drives that host's runtime adapter, so it has to RUN there.
-            // Running it here against local adapters would recover some other
-            // machine's container, or nothing at all, and report the named
-            // host either way — a claim about a host we never touched.
             if let crate::owner::Answers::Owner(peer) =
                 crate::owner::resolve_system(host, ctx).await?
             {
@@ -1388,7 +1251,6 @@ async fn container_update(
                 .ok_or_else(|| {
                     anyhow::anyhow!("no adapter registered for runtime `{}`", runtime.as_str())
                 })?;
-            // Fetch the container so the recovery call has the typed row.
             let container = adapter
                 .inspect(container_id)
                 .await
@@ -1409,12 +1271,6 @@ async fn container_update(
     }
 }
 
-/// Run `container.update` at the system that owns the record.
-///
-/// A MUTATION, so a transport failure is never softened into a local attempt:
-/// that is precisely how an action aimed at one host lands on another. The
-/// error says the call did not complete; it does NOT say nothing happened,
-/// because a lost reply and an undelivered call look identical from here.
 pub(crate) async fn tell_owner_update(
     peer: &str,
     args: &ContainerUpdateArgs,
@@ -1440,8 +1296,6 @@ pub(crate) async fn tell_owner_update(
     Ok(serde_json::from_value(value)?)
 }
 
-/// The breaker keys on `(host, runtime, container_id)`; unhold/unwedge require
-/// all three so the operator names exactly the record they act on.
 fn require_record_keys<'a>(
     args: &'a ContainerUpdateArgs,
     action: &str,
@@ -1541,8 +1395,6 @@ fn filtered_adapters(runtime: Option<&str>) -> Vec<Arc<dyn RuntimeAdapter>> {
     }
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1556,9 +1408,6 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
 
-    // ── Test helpers ─────────────────────────────────────────────────
-
-    /// Probe that returns canned answers per source.
     struct FakeMountProbe {
         answers: HashMap<PathBuf, MountProbeResult>,
         default: MountProbeResult,
@@ -1643,11 +1492,6 @@ mod tests {
         assert_eq!(out.rows.len(), 1, "expected one row, got {:?}", out.rows);
         &out.rows[0]
     }
-
-    // ── Decision table ───────────────────────────────────────────────
-    //
-    // The decision table, expanded to every restart_policy × state × label combination
-    // the reconciler can encounter.
 
     #[tokio::test]
     async fn unless_stopped_created_starts() {
@@ -1744,14 +1588,11 @@ mod tests {
                 exit_code: Some(137)
             }
         );
-        // C3 stub breaker always Proceeds → start is executed.
         assert_eq!(a.started_ids(), vec!["id-c1"]);
     }
 
     #[tokio::test]
     async fn always_exited_no_exit_code_treated_as_clean() {
-        // Defensive: an adapter that doesn't surface exit_code (e.g.
-        // lxc adapter today) must not get classified tentative.
         let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
@@ -1886,11 +1727,8 @@ mod tests {
         }
     }
 
-    // ── Label overrides ──────────────────────────────────────────────
-
     #[tokio::test]
     async fn skip_label_beats_unless_stopped_and_running_state() {
-        // orca.skip wins over policy AND over state.
         let cases = vec![
             ContainerState::Created,
             ContainerState::Exited,
@@ -1947,7 +1785,6 @@ mod tests {
 
     #[tokio::test]
     async fn skip_label_takes_precedence_over_heal_manual() {
-        // Both labels present — Skip wins (checked first).
         let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
@@ -1969,7 +1806,6 @@ mod tests {
 
     #[tokio::test]
     async fn orca_skip_false_does_not_skip() {
-        // Only the exact value `true` qualifies.
         let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
@@ -1983,8 +1819,6 @@ mod tests {
         let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
     }
-
-    // ── Stale-mount gate ────────────────────────────────────────────
 
     #[tokio::test]
     async fn stale_bind_mount_blocks_start_and_records_sources() {
@@ -2085,13 +1919,8 @@ mod tests {
 
     #[tokio::test]
     async fn real_mount_probe_classifies_estale_via_raw_os_error() {
-        // We can't easily produce a real ESTALE on a regular fs, but
-        // we can prove the constant matches the libc value via a
-        // platform-conditional check.
         #[cfg(target_os = "linux")]
         assert_eq!(ESTALE_RAW, 116);
-        // And we can prove a non-existent path goes through the
-        // OtherError branch (it'll be ENOENT, not ESTALE).
         let probe = RealMountProbe;
         match probe.probe(Path::new("/definitely/not/here/orca-test")) {
             MountProbeResult::OtherError { os_error } => {
@@ -2160,8 +1989,6 @@ mod tests {
         const { assert!(<ContainerUpdate as contract::OrcaToolDef>::EXECUTE_GATED) };
     }
 
-    // ── Dry-run ─────────────────────────────────────────────────────
-
     #[tokio::test]
     async fn dry_run_produces_plan_without_starting() {
         let a = Arc::new(FakeRuntime::new(
@@ -2193,9 +2020,7 @@ mod tests {
         let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), true).await;
         assert!(out.dry_run);
         assert_eq!(out.rows.len(), 3);
-        // No starts attempted in dry mode.
         assert!(a.started_ids().is_empty());
-        // Plan structure still says what would happen.
         let by_name: HashMap<_, _> = out
             .rows
             .iter()
@@ -2224,8 +2049,6 @@ mod tests {
         assert_eq!(one_row(&out).action, ReconcileAction::BlockedStaleMount);
         assert!(a.started_ids().is_empty());
     }
-
-    // ── Adapter failures ────────────────────────────────────────────
 
     #[tokio::test]
     async fn list_failure_does_not_abort_other_adapters() {
@@ -2286,12 +2109,9 @@ mod tests {
         assert_eq!(out.rows.len(), 2);
         assert_eq!(out.start_errors.len(), 1);
         assert_eq!(out.start_errors[0].id, "id-bad");
-        // Good row went through.
         assert_eq!(a.started_ids(), vec!["id-good"]);
     }
 
-    /// Records every dispatched event so a test can assert which
-    /// notifications actually fired.
     struct RecordingBackend {
         captured: Mutex<Vec<notifications::Event>>,
     }
@@ -2312,9 +2132,6 @@ mod tests {
 
     #[tokio::test]
     async fn failed_start_does_not_emit_started_notification() {
-        // A failed `adapter.start()` must be recorded in `start_errors`
-        // without firing the `containers.started` success notification —
-        // otherwise operators are told a container started when it didn't.
         struct Forward(Arc<RecordingBackend>);
         #[orca_async]
         impl Backend for Forward {
@@ -2353,15 +2170,12 @@ mod tests {
             .filter(|e| e.title.starts_with("containers.started"))
             .map(|e| e.title.clone())
             .collect();
-        // Exactly one started notification — for the container that started.
         assert_eq!(
             started,
             vec!["containers.started: good".to_owned()],
             "only the successful start should notify"
         );
     }
-
-    // ── Output shape ────────────────────────────────────────────────
 
     #[tokio::test]
     async fn rows_sorted_by_host_then_name() {
@@ -2409,16 +2223,6 @@ mod tests {
         );
     }
 
-    // ── Breaker wiring (C4) ─────────────────────────────────────────
-    //
-    // The Proceed path is covered by `unless_stopped_exited_nonzero_
-    // tentative_proceeds` above (fresh store → no trip → start). These
-    // tests cover the Hold path: short-circuit + typed notification +
-    // reason round-trip into the rendered body. We pre-seed a
-    // `BreakerRecord` with `status=Held` rather than driving the
-    // classifier — `arm()` shortcuts on a sticky hold (breaker.rs:500),
-    // which is exactly the production behaviour after a previous trip.
-
     use crate::breaker::{BreakerRecord, BreakerStatus, HoldReason};
     use notifications::{Backend, BackendError, Dispatcher, Event, MessageRef};
 
@@ -2440,9 +2244,6 @@ mod tests {
         }
     }
 
-    /// Pre-seed a `MemoryStore` with a stuck-Held record matching
-    /// `container`. `arm()` will short-circuit to `Hold { reason }` on
-    /// the next tick without re-running the classifier.
     fn seed_held(store: &MemoryStore, container: &Container, reason: HoldReason) {
         let mut record = BreakerRecord::fresh(&container.host, container.runtime, &container.id);
         record.status = BreakerStatus::Held;
@@ -2567,8 +2368,6 @@ mod tests {
         );
     }
 
-    // ── mark_notified suppression ────────────────────────────────────
-
     struct FailingBackend;
     #[orca_async]
     impl Backend for FailingBackend {
@@ -2629,9 +2428,7 @@ mod tests {
             captured: Arc::clone(&captured),
         }));
 
-        // Tick 1: emits + stamps notified_at.
         run_once_with(&adapter, &store, Some(&dispatcher)).await;
-        // Tick 2: notified_at is set → must skip emission.
         run_once_with(&adapter, &store, Some(&dispatcher)).await;
 
         let events = captured.lock().expect("mutex").clone();
@@ -2650,15 +2447,11 @@ mod tests {
             captured: Arc::clone(&captured),
         }));
 
-        // Tick 1: emits once, stamps notified_at.
         run_once_with(&adapter, &store, Some(&dispatcher)).await;
         assert_eq!(captured.lock().expect("mutex").len(), 1);
 
-        // Operator clears the hold.
         breaker::unhold(&store, &container.host, container.runtime, &container.id).expect("unhold");
 
-        // Re-seed the same trip — emulates the next reconciler tick
-        // tripping the breaker again.
         seed_held(
             &store,
             &container,
@@ -2668,7 +2461,6 @@ mod tests {
             },
         );
 
-        // Tick 2: notified_at was cleared by unhold → emit again.
         run_once_with(&adapter, &store, Some(&dispatcher)).await;
         assert_eq!(
             captured.lock().expect("mutex").len(),
@@ -2680,10 +2472,8 @@ mod tests {
     #[tokio::test]
     async fn failed_dispatch_does_not_stamp_notified_so_next_tick_retries() {
         let (adapter, store, container) = held_fixture("loop3");
-        // First dispatcher: only a failing backend → no successful emit.
         let failing = Dispatcher::new().with_backend(Box::new(FailingBackend));
 
-        // Tick 1: emit attempted, all backends fail → notified_at stays None.
         run_once_with(&adapter, &store, Some(&failing)).await;
         let record_after_tick1 = store
             .load(&container.host, container.runtime, &container.id)
@@ -2694,8 +2484,6 @@ mod tests {
             "failed dispatch must not stamp notified_at"
         );
 
-        // Tick 2: now with a capturing dispatcher → must emit (the
-        // retry the dispatch-failure semantic exists for).
         let captured: Arc<Mutex<Vec<Event>>> = Arc::new(Mutex::new(Vec::new()));
         let ok = Dispatcher::new().with_backend(Box::new(CapturingBackend {
             captured: Arc::clone(&captured),
@@ -2715,8 +2503,6 @@ mod tests {
             "successful dispatch must stamp notified_at"
         );
     }
-
-    // ── containers.unhold ────────────────────────────────────────────
 
     #[test]
     fn parse_runtime_kind_accepts_canonical_names() {
@@ -2743,28 +2529,6 @@ mod tests {
         );
     }
 
-    // ── LXC every-tick observation ───────────────────────────────────
-    //
-    // C4-followup #5 (project_session_handoff_2026_06_13_breaker_followups):
-    // LXC adapters surface `exit_code: None`, which means the docker-
-    // style `Exited && exit_code != 0` gate would never fire and all the
-    // breaker plumbing (journal tail, cross-tick state) would sit
-    // dormant. These tests pin the corrected behavior:
-    //
-    // 1. Running LXC with auto-restart → NoOp row, but the breaker is
-    //    armed observe-only so `last_observed_state` is captured for the
-    //    next tick.
-    // 2. Exited → Running across two ticks counts as one `recent_starts`
-    //    entry, contributed by `fold_lxc`'s transition detection. The
-    //    arm-time push is suppressed for LXC; without that suppression
-    //    the count would be 2.
-    // 3. Observe-only ticks must not touch `last_orca_start_at` — that
-    //    timestamp anchors the docker fast-reexit classifier and would
-    //    misbehave if observation moved it.
-    // 4. A first-contact LXC start (no persisted prev state) must not
-    //    double-count itself: arm doesn't push, fold has no prev → 0.
-    // 5. Journal failures observed while running must trip the breaker.
-
     fn mk_lxc(name: &str, state: ContainerState, policy: RestartPolicy) -> Container {
         Container {
             id: format!("id-{name}"),
@@ -2781,8 +2545,6 @@ mod tests {
             started_at: None,
             finished_at: None,
             restart_count: 0,
-            // LXC adapters don't surface exit_code; this is the gap that
-            // the runtime-dispatched arming gate exists to handle.
             exit_code: None,
             startup: None,
         }
@@ -2806,17 +2568,12 @@ mod tests {
 
     #[tokio::test]
     async fn lxc_running_noop_arms_breaker_and_persists_observed_state() {
-        // Running LXC with an auto-restart policy. classify() → NoOp,
-        // but the dispatch loop's NoOp arm should still call the breaker
-        // observe-only so the cross-tick state is laid down for the
-        // next tick's fold_lxc.
         let c = mk_lxc("ct100", ContainerState::Running, RestartPolicy::Always);
         let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
         let out = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
         assert_eq!(one_row(&out).action, ReconcileAction::NoOp);
-        // Adapter.start was never called — observation must not start.
         assert!(adapter.started_ids().is_empty(), "must not start a Running");
 
         let r = store
@@ -2829,11 +2586,6 @@ mod tests {
 
     #[tokio::test]
     async fn docker_running_noop_does_not_arm_breaker() {
-        // Docker container at Running with auto-restart. classify() →
-        // NoOp. The observe-only arm path is gated to runtimes for which
-        // `arm_on_every_start` is true (LXC today); docker must NOT arm
-        // here — the breaker is only engaged on tentative starts via
-        // `run_start_pipeline`.
         let c = mk(
             "dk1",
             RestartPolicy::Always,
@@ -2857,9 +2609,6 @@ mod tests {
 
     #[tokio::test]
     async fn lxc_running_noop_dry_run_skips_arm() {
-        // Dry-run must leave the breaker store untouched on the
-        // observe-only path, just like it leaves the start-pipeline arm
-        // untouched. Mirror of the existing dry-run start-pipeline guard.
         let c = mk_lxc("ct200", ContainerState::Running, RestartPolicy::Always);
         let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
@@ -2885,10 +2634,6 @@ mod tests {
 
     #[tokio::test]
     async fn lxc_noop_held_emits_once_then_suppresses() {
-        // Seeded Hold on a Running LXC. The observe-only NoOp branch
-        // arms the breaker, sees the sticky Hold, dispatches the
-        // notification, stamps `notified_at`. The second tick sees the
-        // sticky Hold with `notified_at` populated and must NOT re-emit.
         let c = mk_lxc("ct201", ContainerState::Running, RestartPolicy::Always);
         let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
@@ -2906,7 +2651,6 @@ mod tests {
             captured: Arc::clone(&captured),
         }));
 
-        // Tick 1: emit + stamp.
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeRuntime>::clone(&adapter)];
         let _output = reconcile(ReconcileInput {
             adapters: adapters.clone(),
@@ -2916,7 +2660,6 @@ mod tests {
             breaker_store: &store,
         })
         .await;
-        // Tick 2: suppress.
         let _output = reconcile(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
@@ -2936,15 +2679,6 @@ mod tests {
 
     #[tokio::test]
     async fn lxc_exited_then_running_transition_counted_once_via_fold_lxc() {
-        // Two ticks, same container, state changes between them.
-        // Tick 1: Exited → run_start_pipeline arms with
-        //   initiating_start=true. No prev state, fold sees no
-        //   transition, arm suppresses its LXC push → recent_starts == 0.
-        // Tick 2: Running → NoOp arms observe-only. fold_lxc reads
-        //   persisted prev=Exited from the record overlay, sees
-        //   Exited→Running, pushes once → recent_starts == 1.
-        // The single push proves we count exactly one start despite
-        // arm firing twice across the transition.
         let c = mk_lxc(
             "ct101",
             ContainerState::Exited,
@@ -2981,11 +2715,6 @@ mod tests {
 
     #[tokio::test]
     async fn lxc_observe_only_preserves_last_orca_start_at() {
-        // Pre-seed a record with last_orca_start_at set. Reconcile a
-        // running LXC — observe-only path. The timestamp must survive:
-        // moving it would invalidate the docker fast-reexit anchor (LXC
-        // doesn't use it today, but the invariant must hold for the
-        // shared arm() impl regardless of runtime).
         let c = mk_lxc("ct102", ContainerState::Running, RestartPolicy::Always);
         let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
@@ -3009,11 +2738,6 @@ mod tests {
 
     #[tokio::test]
     async fn lxc_initiating_start_does_not_push_recent_starts() {
-        // Regression: pre-#5 arm() unconditionally pushed recent_starts
-        // on Proceed. For LXC that double-counts with fold_lxc's
-        // next-tick transition push. First-contact LXC start with no
-        // prev state must produce zero pushes — the next tick's
-        // transition is the canonical source of "we started."
         let c = mk_lxc("ct103", ContainerState::Exited, RestartPolicy::Always);
         let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
@@ -3029,8 +2753,6 @@ mod tests {
             "LXC arm must not push recent_starts (fold_lxc owns the count): got {:?}",
             r.recent_starts
         );
-        // But last_orca_start_at SHOULD be set — that's the
-        // initiating_start=true signal.
         assert!(
             r.last_orca_start_at.is_some(),
             "initiating_start=true must stamp last_orca_start_at"
@@ -3039,24 +2761,15 @@ mod tests {
 
     #[tokio::test]
     async fn lxc_journal_failures_during_running_trip_breaker() {
-        // Per breaker::LXC_JOURNAL_FAILURE_THRESHOLD = 3, more than 3
-        // "failed to start" / "exited with status" lines in the
-        // observed journal tail trips the breaker. Surface this through
-        // the reconciler's observe-only NoOp arm — a running container
-        // whose journal shows recent flap should be held.
         let c = mk_lxc("ct104", ContainerState::Running, RestartPolicy::Always);
         let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         adapter.set_observation(crate::HostObservation {
-            // 4 failure lines — strictly greater than the threshold of 3.
             lxc_journal_tail: Some(["Failed to start pve-container@104.service"; 4].join("\n")),
             lxc_previous_state: None,
         });
         let store = MemoryStore::new();
 
         let out = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
-        // Row stays NoOp — the container is currently running and the
-        // observe-only branch doesn't unwind that. The hold is
-        // surfaced via the persisted breaker state and the notification.
         assert_eq!(one_row(&out).action, ReconcileAction::NoOp);
 
         let r = store
@@ -3070,17 +2783,8 @@ mod tests {
         ));
     }
 
-    // ── Wedge integration (handle_wedge_observation) ─────────────────
-    //
-    // These drive the reconciler's wedge glue directly with in-memory
-    // fakes — no real container runtime, no filesystem. `wedge.rs` owns
-    // the pure state-machine tests; here we pin that the reconciler
-    // applies the returned `NextAction` (save / delete / attempt) and
-    // dispatches the emitted `WedgeEvent`s.
-
     use crate::wedge::{WedgeError, WedgeRecord, WedgeStore};
 
-    /// In-memory `WedgeStore` with fault-injection toggles.
     type WedgeKey = (String, RuntimeKind, String);
 
     struct FakeWedgeStore {
@@ -3248,8 +2952,6 @@ mod tests {
 
     #[tokio::test]
     async fn wedge_attempt_recovery_success_deletes_record() {
-        // Prior at the arm threshold-1; this tick pushes it to 2 → attempt.
-        // Recoverer succeeds and the post-probe reports Live → Delete.
         let adapter = wedge_adapter(
             vec![crate::Liveness::Wedged, crate::Liveness::Live],
             Some(ScriptedRecoverer::succeeding()),
@@ -3314,8 +3016,6 @@ mod tests {
 
     #[tokio::test]
     async fn wedge_final_failed_attempt_escalates_unrecoverable() {
-        // recovery_attempts already at MAX-1; the failing attempt this
-        // tick pushes to MAX → escalate + Unrecoverable on the same tick.
         let adapter = wedge_adapter(
             vec![crate::Liveness::Wedged, crate::Liveness::Wedged],
             Some(ScriptedRecoverer::refusing("recovery call failed")),
@@ -3351,8 +3051,6 @@ mod tests {
 
     #[tokio::test]
     async fn wedge_spontaneous_recovery_after_attempt_emits_recovered() {
-        // Live observation with a prior that already made an attempt →
-        // Recovered (spontaneous) event + Delete.
         let adapter = wedge_adapter(vec![crate::Liveness::Live], None);
         let c = wedge_container("wspont");
         let store = FakeWedgeStore::new();
@@ -3391,8 +3089,6 @@ mod tests {
 
     #[tokio::test]
     async fn wedge_store_save_error_is_swallowed() {
-        // Save failure on the Save branch is a logged non-fatal — the
-        // call must return cleanly, leaving the store empty.
         let adapter = wedge_adapter(vec![crate::Liveness::Wedged], None);
         let c = wedge_container("wsaveerr");
         let store = FakeWedgeStore {
@@ -3403,8 +3099,6 @@ mod tests {
         handle_wedge_observation(&adapter, &c, &store, None).await;
         assert_eq!(store.count(), 0, "save error leaves nothing persisted");
     }
-
-    // ── Wedge event rendering + severity mapping ─────────────────────
 
     fn every_wedge_event() -> Vec<crate::wedge::WedgeEvent> {
         use crate::wedge::WedgeEvent as W;
@@ -3503,13 +3197,10 @@ mod tests {
 
     #[tokio::test]
     async fn emit_wedge_event_without_dispatcher_is_noop() {
-        // No dispatcher → early return, no panic.
         for ev in every_wedge_event() {
             emit_wedge_event(None, &ev).await;
         }
     }
-
-    // ── Body renderers (started / skipped / stale / held) ────────────
 
     #[test]
     fn render_started_body_clean_and_tentative() {
@@ -3661,8 +3352,6 @@ mod tests {
         assert!(journal.contains("lxc journal: 4"));
     }
 
-    // ── emit_* helpers with a dispatcher ─────────────────────────────
-
     #[tokio::test]
     async fn emit_helpers_dispatch_expected_titles() {
         let c = mk(
@@ -3706,9 +3395,6 @@ mod tests {
 
     #[tokio::test]
     async fn emit_skipped_label_defaults_to_skip_on_wrong_reason() {
-        // Defensive branch: a row whose reason isn't LabelOverride must
-        // still emit (falling back to the Skip label text) rather than
-        // panic.
         let c = mk(
             "wrongreason",
             RestartPolicy::UnlessStopped,
@@ -3755,8 +3441,6 @@ mod tests {
         .await;
         assert!(outcomes.is_empty(), "no dispatcher → no outcomes");
     }
-
-    // ── Serde shapes ─────────────────────────────────────────────────
 
     #[test]
     fn reconcile_action_serializes_snake_case() {
@@ -3980,8 +3664,6 @@ mod tests {
         assert!(args.container_id.is_none());
     }
 
-    // ── Tool-surface helpers ─────────────────────────────────────────
-
     #[test]
     fn require_record_keys_accepts_all_three() {
         let args = ContainerUpdateArgs {
@@ -4026,9 +3708,6 @@ mod tests {
 
     #[test]
     fn filtered_adapters_applies_runtime_filter() {
-        // The global registry is empty in unit tests; both arms must
-        // return a (possibly empty) vec without panicking, and the
-        // filter arm must not error on an unknown name.
         let all = filtered_adapters(None);
         let docker = filtered_adapters(Some("docker"));
         let bogus = filtered_adapters(Some("nope"));
@@ -4041,15 +3720,6 @@ mod tests {
         let _breaker = default_breaker_store();
         let _wedge = default_wedge_store();
     }
-
-    // ── container_update tool handler ────────────────────────────────
-    //
-    // Drive the `container.update` handler body directly. The global
-    // adapter registry is empty in unit tests, so `reconcile` produces
-    // an empty plan and `unwedge` can't find an adapter — that's exactly
-    // the surface we want to pin (arg validation + action dispatch +
-    // empty-registry behaviour) without a live runtime or touching the
-    // real breaker/wedge state files.
 
     fn test_ctx() -> contract::ToolCtx {
         use contract::config::{Config, Model};
@@ -4155,9 +3825,6 @@ mod tests {
 
     #[tokio::test]
     async fn unwedging_another_systems_container_runs_at_that_system() {
-        // The bug this closes: `--host` named the record, but recovery drove
-        // whatever adapters happened to be registered HERE, then reported the
-        // named host — a claim about a machine we never touched.
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut ctx = test_ctx();
         ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(crate::tests::SpyMesh {
@@ -4194,8 +3861,6 @@ mod tests {
             vec![("mid-node-12".to_owned(), "container.update".to_owned())],
             "unwedge must be dispatched to the owning system"
         );
-        // A failed mutation must never read as "nothing happened" — a lost
-        // reply and an undelivered call are indistinguishable from here.
         assert!(err.to_string().contains("UNKNOWN"), "{err}");
     }
 
@@ -4238,8 +3903,6 @@ mod tests {
             "expected no-adapter error, got: {err}"
         );
     }
-
-    // ── Wedge pre-attempt save failure ───────────────────────────────
 
     #[tokio::test]
     async fn wedge_attempt_recovery_pre_save_error_aborts_before_unwedge() {

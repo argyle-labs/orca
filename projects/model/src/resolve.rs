@@ -8,14 +8,8 @@ const KEY_AGENT_MODEL_SUFFIX: &str = ".model_id";
 
 #[derive(Debug, Clone)]
 pub enum Resolution {
-    /// Run the agent locally (LM Studio / Ollama). Hard-fail if the
-    /// endpoint is unreachable — no fallback.
     Local(Model),
-    /// Run against the Anthropic API server-side. Only emitted when an
-    /// API key is stored for the chosen model row.
     ServerClaude(Model),
-    /// Tell the caller (a Claude Code session) to run the agent itself.
-    /// Emitted for the `claude-code` provider.
     DelegateToClaudeCode,
 }
 
@@ -23,7 +17,6 @@ fn agent_pin_key(agent: &str) -> String {
     format!("{KEY_AGENT_MODEL_PREFIX}{agent}{KEY_AGENT_MODEL_SUFFIX}")
 }
 
-/// Set / clear the model an agent uses. `None` clears the pin.
 pub fn set_agent_model(agent: &str, model_id: Option<&str>) -> Result<()> {
     let conn = db::open_default()?;
     let key = agent_pin_key(agent);
@@ -38,8 +31,6 @@ pub fn get_agent_model(agent: &str) -> Result<Option<String>> {
     db::settings::get(&conn, &agent_pin_key(agent))
 }
 
-/// Look up the model row that should handle this agent. Per-agent pin
-/// wins; otherwise the global `is_default` row.
 pub fn lookup_model_for_agent(agent: &str) -> Result<db::models::Model> {
     let conn = db::open_default()?;
     if let Some(pin) = db::settings::get(&conn, &agent_pin_key(agent))? {
@@ -51,7 +42,6 @@ pub fn lookup_model_for_agent(agent: &str) -> Result<db::models::Model> {
         .context("no default model installed — run `model.create --is-default ...` to install one")
 }
 
-/// Decide how to dispatch an agent invocation.
 pub fn resolve(agent: &str, _config: &Config) -> Result<Resolution> {
     let row = lookup_model_for_agent(agent)?;
     if !row.enabled {
@@ -63,8 +53,6 @@ pub fn resolve(agent: &str, _config: &Config) -> Result<Resolution> {
     decide(&row)
 }
 
-/// Pure dispatch — reads only the supplied row (and the secret for the
-/// anthropic case). Exposed for tests.
 pub fn decide(row: &db::models::Model) -> Result<Resolution> {
     match row.provider.as_str() {
         "lmstudio" => {
@@ -105,15 +93,6 @@ pub fn decide(row: &db::models::Model) -> Result<Resolution> {
     }
 }
 
-/// Resolve which model to use for an interactive session.
-///
-/// Priority:
-///   1. Explicit `default_model` in config (legacy override — phased out
-///      once all callers use the model registry).
-///   2. Global default row from `db::models`.
-///   3. Live discovery via lmstudio/ollama if nothing is installed.
-///
-/// Hard-fail: if nothing is available, return an error.
 pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Model> {
     match &config.default_model {
         Model::Claude(id) if !id.is_empty() => return Ok(Model::Claude(id.clone())),
@@ -151,7 +130,6 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
     }
 }
 
-/// Estimate the context window in tokens for a model.
 #[must_use]
 pub fn estimate_context_window(model: &Model) -> usize {
     use crate::discovery::classify_model;

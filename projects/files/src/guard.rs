@@ -1,20 +1,10 @@
-//! Key-material denylist for every `files.*` verb.
-//!
-//! `files.read` is a `read`-role tool that takes any absolute path, so without
-//! this a read token could pull `.db_key` (which decrypts orca.db), the mesh
-//! PKI, or the daemon user's SSH keys.
-
 use anyhow::Result;
 use std::path::{Component, Path, PathBuf};
 
-/// Symlink hops followed before a path is treated as a loop and refused.
 const MAX_LINK_HOPS: usize = 40;
 
-/// Directories under the daemon user's home that hold private keys.
 const HOME_KEY_DIRS: &[&str] = &[".ssh", ".gnupg"];
 
-/// System directories that hold private keys. The `/etc/orca` pair mirrors
-/// `storage::SECRET_FILE_DIR` / `LEGACY_SECRET_FILE_DIR` (mount credentials).
 const SYSTEM_KEY_DIRS: &[&str] = &[
     "/etc/orca/secret-files",
     "/etc/orca/smb-creds",
@@ -29,18 +19,27 @@ fn denied_dirs(state: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
     if let Some(home) = home {
         dirs.extend(HOME_KEY_DIRS.iter().map(|d| home.join(d)));
     }
-    // Resolved the same way as the request, so a symlinked home or `/etc`
-    // (macOS `/etc` → `/private/etc`) still compares equal.
     dirs.iter().filter_map(|d| resolve_real(d, 0)).collect()
 }
 
-/// Refuse `path` when it resolves — through symlinks and `..` — to a denied
-/// directory or anything beneath it.
 pub fn deny_key_material(path: &Path, config: &contract::config::Config) -> Result<()> {
     deny_key_material_in(
         path,
         &denied_dirs(Some(config.app_dir.clone()), config.env.home.clone()),
     )
+}
+
+pub fn deny_key_material_beneath(
+    path: &Path,
+    allowed: &Path,
+    config: &contract::config::Config,
+) -> Result<()> {
+    let inside = match (resolve_real(path, 0), resolve_real(allowed, 0)) {
+        (Some(real), Some(allowed)) => path_under(&real, &allowed),
+        _ => false,
+    };
+    let state = (!inside).then(|| config.app_dir.clone());
+    deny_key_material_in(path, &denied_dirs(state, config.env.home.clone()))
 }
 
 fn deny_key_material_in(path: &Path, denied: &[PathBuf]) -> Result<()> {
@@ -50,7 +49,6 @@ fn deny_key_material_in(path: &Path, denied: &[PathBuf]) -> Result<()> {
             path.display()
         ))
     };
-    // `/.vol/<dev>/<ino>` opens any file by id, past every path comparison.
     if cfg!(target_os = "macos") && path.starts_with("/.vol") {
         return Err(refused().into());
     }
@@ -66,9 +64,6 @@ fn deny_key_material_in(path: &Path, denied: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// `path` equals or is beneath `dir`. Case-folded on macOS, whose default
-/// filesystems are case-insensitive, so `~/.GNUPG/x` cannot slip past
-/// `~/.gnupg` before either exists.
 fn path_under(path: &Path, dir: &Path) -> bool {
     if cfg!(target_os = "macos") {
         let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
@@ -78,12 +73,6 @@ fn path_under(path: &Path, dir: &Path) -> bool {
     }
 }
 
-/// The same check by `(st_dev, st_ino)`, which catches a second spelling of
-/// one directory that string comparison misses — the macOS firmlink
-/// `/System/Volumes/Data/Users/...` for `/Users/...`. Each denied dir is
-/// anchored at its deepest existing ancestor plus the not-yet-existing tail,
-/// and `path` is refused when one of its existing ancestors is that anchor
-/// and the rest of `path` falls under the tail.
 #[cfg(unix)]
 fn under_by_identity(path: &Path, denied: &[PathBuf]) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -113,10 +102,6 @@ fn under_by_identity(_path: &Path, _denied: &[PathBuf]) -> bool {
     false
 }
 
-/// The path the OS would open for `path`, whether or not it exists yet.
-/// Existing prefixes are canonicalized so `..` pops the real parent, and a
-/// dangling symlink is followed to where a write would create its target.
-/// `None` on a symlink loop.
 fn resolve_real(path: &Path, hops: usize) -> Option<PathBuf> {
     if hops > MAX_LINK_HOPS {
         return None;
@@ -293,8 +278,6 @@ mod tests {
         assert_refused(&a);
     }
 
-    /// The firmlink spelling of `p` on macOS (`/System/Volumes/Data/...`),
-    /// when the volume layout has one.
     fn data_volume_alias(p: &Path) -> Option<PathBuf> {
         let real = p.canonicalize().ok()?;
         let alias = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").ok()?);
@@ -311,7 +294,6 @@ mod tests {
             sb.assert_refused(&alias);
         }
         if let Some(alias) = data_volume_alias(&test_home()) {
-            // Whether or not these dirs exist yet.
             assert_refused(&alias.join(".ssh").join("id_ed25519"));
             assert_refused(&alias.join(".gnupg").join("private-keys-v1.d"));
         }

@@ -10,107 +10,29 @@ name = "utils"
 path = "src/lib.rs"
 
 [features]
-default = ["full"]
-full = ["user", "http", "pki", "yaml", "schedule", "state", "rt", "search", "config_format", "scrub_text"]
-scrub_text = ["dep:regex-lite"]
-# `utils::state` — daemon state file (async poll helper). Pulls tokio via `rt`.
-# NOTE: no longer pulls `contract` — `state_path()` inlines the `$ORCA_HOME`
-# resolution so `utils` stays a dependency-free leaf (see route module rationale).
-state = ["rt"]
-# `utils::framing` + `utils::shutdown` — async runtime helpers (tokio).
+reactor = ["dep:tokio"]
 rt = ["reactor", "dep:tokio-util"]
-# `utils::reactor` — the shared runtime and its sync→async `block_on` bridge.
-reactor = ["clock"]
-clock = ["dep:tokio"]
-# `utils::invocation_scope::testing` — sync scope setters for other crates' tests.
 test-scope = ["reactor"]
-# `utils::search` — glob matching.
-search = ["dep:glob"]
-# `utils::config_format` — parse-check managed config files. Pulls the toml and
-# xml parsers and reuses the gated yaml one; off for thin consumers that never
-# write config.
-config_format = ["yaml", "dep:toml", "xml"]
-xml = ["dep:roxmltree"]
-# `utils::yaml` — YAML deserialization (serde_yaml, unmaintained → confined here
-# so it can be swapped with zero call-site churn). Off unless a consumer parses
-# YAML.
-yaml = ["dep:serde_yaml"]
-schedule = ["dep:croner", "dep:chrono"]
-user = []
-# `utils::http` — reqwest client + rustls TLS. Pulls `rt` for tokio: the module
-# is async and `tokio-rustls` needs it, so `http` alone failed to compile until
-# now — latent because every consumer took `full`, which enables `rt` anyway.
-http = ["rt", "scrub_text", "tls", "dep:url", "dep:reqwest", "dep:futures-util", "dep:rustls-pemfile", "dep:tokio-rustls"]
-# `utils::pki` — X.509 + key generation.
-pki = ["tls", "dep:rcgen", "dep:aws-lc-rs", "dep:pem", "dep:ed25519-dalek", "dep:x509-cert", "dep:rustls-pemfile"]
-tls = ["dep:rustls"]
 
 [dependencies]
-# `utils` links NO intra-repo crate — it is the dependency-free leaf. The light
-# core (id/url/encoding/hash/time/path/route/…) is what `plugin_toolkit` re-exports
-# to plugins, and what `contract`/`db`/`system` depend on for the shared `Route` type,
-# without any cycle. See [[plugins-stay-thin]].
-
-# Standard
 anyhow = { workspace = true }
-thiserror = { workspace = true }
-chrono = { workspace = true, optional = true }
 serde = { workspace = true }
-derive = { workspace = true }
 serde_json = { workspace = true }
-url = { workspace = true, optional = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 tracing = { workspace = true }
 tempfile = { workspace = true }
-# ID generation (id module) — orca-owned `utils::id`, hides the UUID lib.
 uuid = { workspace = true }
-# URL percent-encoding (url module) — orca-owned `utils::url`, hides the lib.
 urlencoding = { workspace = true }
-# YAML (yaml module) — gated by the `yaml` feature.
-serde_yaml = { workspace = true, optional = true }
-# Cron (schedule module) — gated by the `schedule` feature.
-croner = { workspace = true, optional = true }
-# TOML + XML (config_format module) — gated by the `config_format` feature.
-toml = { workspace = true, optional = true }
-roxmltree = { workspace = true, optional = true }
-
-# Async (framing/shutdown/state) — gated behind the `rt` feature.
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "io-util", "process"], optional = true }
 tokio-util = { workspace = true, features = ["rt"], optional = true }
-
-# HTTP/TLS (http module) — gated by the `http` / `pki` features.
-reqwest = { workspace = true, optional = true }
-futures-util = { workspace = true, optional = true }
-rustls = { workspace = true, optional = true }
-rustls-pemfile = { workspace = true, optional = true }
-tokio-rustls = { workspace = true, optional = true }
-rcgen = { workspace = true, optional = true }
-aws-lc-rs = { workspace = true, optional = true }
-pem = { workspace = true, optional = true }
-ed25519-dalek = { workspace = true, optional = true }
-# rand / time / base64 are small and shared by light modules (json_schema,
-# state), so they stay always-on rather than gate behind pki.
-rand = { workspace = true }
 time = { workspace = true, features = ["formatting", "parsing", "large-dates"] }
 base64 = { workspace = true }
-x509-cert = { workspace = true, optional = true }
-
-# Regex (scrub::scrub_line) — gated behind the `scrub_text` feature.
-regex-lite = { workspace = true, optional = true }
-
-# Glob (search module) — gated behind the `search` feature.
-glob = { workspace = true, optional = true }
-
-# JSON Schema model (json_schema module)
 schemars = { workspace = true }
 zeroize = { workspace = true }
 
-# Always-on for unix: `atomic` (light core) needs O_NOFOLLOW|O_NONBLOCK, which
-# std does not expose. Tiny and already in every build's tree.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-nix = { workspace = true, features = ["user"] }
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -122,10 +44,7 @@ rustix = { workspace = true, features = ["thread", "param", "event"] }
 
 [dev-dependencies]
 static_assertions = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
-tempfile = { workspace = true }
-wiremock = { workspace = true }
-tracing-subscriber = { workspace = true }
+tokio = { workspace = true, features = ["sync", "test-util"] }
 
 [lints]
 workspace = true

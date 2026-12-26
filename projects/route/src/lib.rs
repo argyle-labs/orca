@@ -6,10 +6,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use utils::BoxFuture;
-/// The first-class reachability primitive a realizer acts on.
 pub use utils::route::{Route, Routes};
-
-// ── Model ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[schemars(
@@ -55,7 +52,6 @@ pub struct RouteCapabilities {
 }
 
 impl RouteCapabilities {
-    /// Whether some registered realizer can realize `kind` right now.
     #[must_use]
     pub fn supports(&self, kind: &str) -> bool {
         self.kinds.contains_key(kind)
@@ -64,8 +60,6 @@ impl RouteCapabilities {
 
 #[derive(Debug, Error)]
 pub enum RouteError {
-    /// No registered realizer offers the capability for this route kind. A call
-    /// to realize an unavailable capability is a refusal, never a silent success.
     #[error("no provider offers the `{0}` route-registration capability")]
     Unavailable(String),
     #[error("transport error: {0}")]
@@ -74,41 +68,27 @@ pub enum RouteError {
     Other(String),
 }
 
-// ── Adapter trait ────────────────────────────────────────────────────────────
-
 pub trait RouteRealizer: Send + Sync {
-    /// Provider name (`"caddy"`, `"adguard"`, `"opnsense"`). Unique in the registry.
     fn provider(&self) -> &str;
 
-    /// The route kinds this realizer can realize (`"fqdn"`, `"lan_v4"`, …). Drives
-    /// capability discovery. A realizer whose selection depends on more than kind
-    /// also overrides [`handles`](Self::handles).
     fn kinds(&self) -> Vec<String>;
 
-    /// Whether this realizer will act on `route`. Defaults to kind membership
-    /// against [`kinds`](Self::kinds); override for finer selection.
     fn handles(&self, route: &Route) -> bool {
         self.kinds().iter().any(|k| k == &route.kind)
     }
 
-    /// Realize `route` toward `target` idempotently — the same call re-run is a
-    /// no-op, so a periodic reconcile heals drift.
     fn realize<'a>(
         &'a self,
         route: &'a Route,
         target: &'a RealizeTarget,
     ) -> BoxFuture<'a, Result<(), RouteError>>;
 
-    /// Withdraw a previously realized `route` idempotently (absent = success).
     fn withdraw<'a>(&'a self, route: &'a Route) -> BoxFuture<'a, Result<(), RouteError>>;
 }
-
-// ── Registry ─────────────────────────────────────────────────────────────────
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn RouteRealizer>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register (or replace, by provider name) a route realizer.
 pub fn register_realizer(realizer: Arc<dyn RouteRealizer>) {
     let mut g = GLOBAL
         .write()
@@ -121,7 +101,6 @@ pub fn register_realizer(realizer: Arc<dyn RouteRealizer>) {
     }
 }
 
-/// Every registered realizer.
 pub fn realizers() -> Vec<Arc<dyn RouteRealizer>> {
     GLOBAL
         .read()
@@ -129,7 +108,6 @@ pub fn realizers() -> Vec<Arc<dyn RouteRealizer>> {
         .clone()
 }
 
-/// Remove a realizer by provider name. Returns whether one was removed.
 pub fn deregister_realizer(name: &str) -> bool {
     let mut g = GLOBAL
         .write()
@@ -139,9 +117,6 @@ pub fn deregister_realizer(name: &str) -> bool {
     before != g.len()
 }
 
-/// The route kinds realizable right now, mapped to the providers backing each —
-/// derived live from the registry. The dynamic capability surface a caller reads
-/// before calling [`register`].
 #[must_use]
 pub fn capabilities() -> RouteCapabilities {
     let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -157,13 +132,6 @@ pub fn capabilities() -> RouteCapabilities {
     RouteCapabilities { kinds }
 }
 
-/// Realize `route` toward `target` across every registered realizer that
-/// [`handles`](RouteRealizer::handles) it, in ONE pass.
-///
-/// Honest availability: when NO realizer handles the route's kind this returns
-/// [`RouteError::Unavailable`] — a call to an absent capability must not succeed.
-/// When at least one handles it, every match runs and its result is collected;
-/// a single provider's failure is reported in its [`RealizeOutcome`], not fatal.
 pub async fn register(
     route: &Route,
     target: &RealizeTarget,
@@ -175,8 +143,6 @@ pub async fn register(
     Ok(out)
 }
 
-/// Withdraw `route` across every realizer that handles it — inverse of
-/// [`register`], same one-pass fan-out and same honest-availability refusal.
 pub async fn withdraw(route: &Route) -> Result<Vec<RealizeOutcome>, RouteError> {
     let mut out = Vec::new();
     for r in realizers_handling(route)? {
@@ -212,8 +178,6 @@ mod tests {
     use super::*;
     use tokio::sync::Mutex;
 
-    // The registry is process-global; serialize the tests that mutate it and
-    // start each from a clean slate so parallel runs don't cross-contaminate.
     static LOCK: Mutex<()> = Mutex::const_new(());
 
     async fn isolate() -> tokio::sync::MutexGuard<'static, ()> {
@@ -224,7 +188,6 @@ mod tests {
         g
     }
 
-    /// A test realizer that handles the given kinds and records or fails calls.
     struct MockRealizer {
         name: &'static str,
         kinds: Vec<String>,
@@ -267,8 +230,6 @@ mod tests {
         }
     }
 
-    // Each test uses distinct provider names so the process-global registry does
-    // not cross-contaminate (tests share one registry).
     fn fqdn(host: &str) -> Route {
         Route::new("fqdn", "https", host, None)
     }
@@ -293,8 +254,6 @@ mod tests {
     #[tokio::test]
     async fn unavailable_capability_is_a_refusal_not_a_silent_success() {
         let _g = isolate().await;
-        // No realizer handles `lan_v4` here → register must ERROR, not return an
-        // empty successful fan-out.
         register_realizer(MockRealizer::arc("caddy-b", &["fqdn"], false));
         let err = register(
             &Route::new("lan_v4", "http", "10.0.0.5", Some(80)),

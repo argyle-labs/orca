@@ -1,7 +1,3 @@
-//! `agent.run` tool — one-shot agent execution. Drives the resolver
-//! (`model::resolve`) and runs a `Session` or returns a delegation envelope.
-//! Moved from `server::mcp::handlers::run`.
-
 use crate::sessions::context::ProjectContext;
 use crate::sessions::session::Session;
 use anyhow::Result;

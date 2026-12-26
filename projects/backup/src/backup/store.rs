@@ -31,14 +31,11 @@ pub struct PruneReport {
 }
 
 impl PruneReport {
-    /// True only when every selected backup was actually removed.
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.failures.is_empty() && self.removed.len() == self.selected
     }
 
-    /// `selected N, removed M` — the reconciliation the issue asks for, in the
-    /// one line an operator reads.
     #[must_use]
     pub fn summary(&self) -> String {
         format!("selected {}, removed {}", self.selected, self.removed.len())
@@ -47,34 +44,28 @@ impl PruneReport {
 
 const MANIFEST: &str = "manifest.json";
 const PAYLOAD: &str = "payload";
-/// Entries with this prefix are store/plugin bookkeeping, never backups.
 const RESERVED_PREFIX: &str = ".orca-";
 const MANIFEST_TMP: &str = ".orca-manifest.json.tmp";
-/// Matches the target plugins' acquisition limit on the same lock.
 const LOCK_TIMEOUT: Duration = Duration::from_mins(10);
 const LOCK_POLL: Duration = Duration::from_millis(250);
 
-/// A filesystem-backed store of dated backups.
 #[derive(Debug, Clone)]
 pub struct BackupStore {
     root: PathBuf,
     shared: bool,
 }
 
-/// A complete backup and the slot dir its manifest was found in.
 struct Located {
     rec: BackupRecord,
     slot: PathBuf,
 }
 
-/// An exclusive hold on a store's [`STAGE_LOCK_FILE`]; released on drop.
 #[derive(Debug)]
 pub struct StageLock {
     _file: fs::File,
 }
 
 impl BackupStore {
-    /// A store rooted at `root`. The directory is created lazily on first write.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
@@ -82,15 +73,12 @@ impl BackupStore {
         }
     }
 
-    /// Mark the store as a pool several hosts write: new slot ids carry this
-    /// host's name so concurrent writers never collide on an id.
     #[must_use]
     pub const fn shared(mut self, shared: bool) -> Self {
         self.shared = shared;
         self
     }
 
-    /// The default store: `<orca state dir>/backups` (`~/.orca/backups`).
     pub fn default_store() -> Result<Self> {
         let root = contract::config::state_dir()
             .context("resolve orca state dir for default backup store")?
@@ -98,15 +86,11 @@ impl BackupStore {
         Ok(Self::new(root))
     }
 
-    /// The store's root directory.
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Take the exclusive stage lock, waiting up to ten minutes. Hold it for the
-    /// whole of any mutation of the tree: a target plugin reconciling the same
-    /// root with its remote takes it too.
     pub async fn lock_async(&self) -> Result<StageLock> {
         self.lock_within(LOCK_TIMEOUT).await
     }
@@ -161,7 +145,6 @@ impl BackupStore {
         };
         let coll_dir = self.collection_dir(collection);
 
-        // Disambiguate collisions within the same second.
         let mut id = base.clone();
         let mut n = 1u32;
         while coll_dir.join(&id).exists() {
@@ -193,22 +176,15 @@ impl BackupStore {
             .collect())
     }
 
-    /// Matching complete backups with their slot dirs, newest first.
     fn located(&self, domain: Option<&str>, instance: Option<&str>) -> Result<Vec<Located>> {
         let mut out = self.all_located()?;
         out.retain(|l| {
             domain.is_none_or(|k| l.rec.kind == k) && instance.is_none_or(|i| l.rec.instance == i)
         });
-        // The id stamp sorts chronologically, across writers too.
         out.sort_by(|a, b| b.rec.id.cmp(&a.rec.id));
         Ok(out)
     }
 
-    /// Every complete backup in the store, in arbitrary order, walking the whole
-    /// tree for `manifest.json` files so any provider layout is matched. A dir
-    /// holding a manifest is a slot and is not descended further. An unreadable
-    /// root is an error; any other unreadable entry or invalid manifest is
-    /// skipped with a warning so one bad slot cannot hide the rest.
     fn all_located(&self) -> Result<Vec<Located>> {
         let mut out = Vec::new();
         let mut stack = vec![self.root.clone()];
@@ -241,8 +217,6 @@ impl BackupStore {
                 let Ok(ft) = entry.file_type() else {
                     continue;
                 };
-                // DirEntry::file_type does not follow symlinks, so a link can
-                // never lead the walk (or a prune) outside the root.
                 if ft.is_dir() && name != PAYLOAD {
                     subdirs.push(entry.path());
                 } else if ft.is_file() && name == MANIFEST {
@@ -254,7 +228,6 @@ impl BackupStore {
                     Ok(l) => out.push(l),
                     Err(e) => tracing::warn!("[backup] skipping {}: {e:#}", path.display()),
                 },
-                // A manifest at the root would make the root itself a slot.
                 Some(path) => {
                     tracing::warn!(
                         "[backup] ignoring manifest at store root {}",
@@ -268,7 +241,6 @@ impl BackupStore {
         Ok(out)
     }
 
-    /// Resolve a selector to a concrete record for `(domain, instance)`.
     pub fn resolve(
         &self,
         domain: &str,
@@ -288,8 +260,6 @@ impl BackupStore {
         }
     }
 
-    /// Delete the backup identified by `rec` (its whole slot dir). The slot is
-    /// re-located in this store by identity; `rec.path` is never trusted.
     pub fn remove(&self, rec: &BackupRecord) -> Result<()> {
         let found = self
             .located(Some(&rec.kind), Some(&rec.instance))?
@@ -301,17 +271,6 @@ impl BackupStore {
         }
     }
 
-    /// Can this store actually delete from `dir`?
-    ///
-    /// The real fault was an identity mismatch — PBS running as `uid=34(backup)`
-    /// against files owned `99:100` on the NAS — which surfaced only as a
-    /// per-snapshot failure at prune time, long after the datastore was
-    /// configured and trusted. Probing is a create-then-rename-then-delete in
-    /// the directory itself, because that is exactly the permission a prune
-    /// needs and the only way to know is to try it.
-    ///
-    /// `Ok(())` means a prune here can succeed; the error names the directory
-    /// and the reason, suitable to fail a configure with.
     pub fn check_prunable(dir: &Path) -> Result<()> {
         if !dir.exists() {
             return Ok(());
@@ -343,15 +302,6 @@ impl BackupStore {
         })
     }
 
-    /// Apply `retention` to `(domain, instance)`, deleting the backups that fall
-    /// outside the policy. Returns intent AND outcome — see [`PruneReport`].
-    ///
-    /// The full PBS/vzdump `prune-backups` model: every set axis independently
-    /// selects survivors, and a backup kept by ANY axis survives (union) —
-    /// `keep_last` keeps the N newest overall; each calendar axis
-    /// (`keep_hourly`/`daily`/`weekly`/`monthly`/`yearly`) keeps the newest one
-    /// backup in each of its most-recent N periods. An unbounded policy (no axis
-    /// set) prunes nothing.
     pub fn prune(
         &self,
         domain: &str,
@@ -361,7 +311,7 @@ impl BackupStore {
         if retention.is_unbounded() {
             return Ok(PruneReport::default());
         }
-        let located = self.located(Some(domain), Some(instance))?; // newest first
+        let located = self.located(Some(domain), Some(instance))?;
         let records: Vec<&BackupRecord> = located.iter().map(|l| &l.rec).collect();
         let keep = retained(&records, retention);
 
@@ -371,9 +321,6 @@ impl BackupStore {
                 continue;
             }
             report.selected += 1;
-            // Preflight once, on the first selection: an identity that cannot
-            // unlink here fails every backup for one reason, and saying it once
-            // in the store's own terms beats N identical per-snapshot errors.
             if let Some(parent) = l.slot.parent()
                 && report.removed.is_empty()
                 && report.failures.is_empty()
@@ -386,9 +333,6 @@ impl BackupStore {
                 });
                 continue;
             }
-            // Attempt EVERY selected record. Bailing on the first failure used
-            // to leave the rest untried, so one unwritable snapshot hid however
-            // many would have succeeded (#610).
             match remove_slot(&l.slot, &l.rec.id) {
                 Ok(()) => report.removed.push(l.rec.clone()),
                 Err(e) => report.failures.push(PruneFailure {
@@ -402,15 +346,6 @@ impl BackupStore {
     }
 }
 
-/// Remove one slot dir.
-///
-/// Takes the slot out of the store with a RENAME first, then deletes it.
-/// `remove_dir_all` walks top-down: on a store whose parent directory refuses
-/// the unlink it happily deletes the manifest and payload and only then fails to
-/// remove the slot itself. The backup is destroyed, yet the prune reports it as
-/// not removed — the inverse of #610's lie, and the one that loses data. A
-/// rename needs exactly the same parent-directory write permission as the final
-/// unlink, so a store we cannot prune fails here having changed nothing at all.
 fn open_stage_lock(root: &Path, path: &Path) -> Result<fs::File> {
     fs::create_dir_all(root)
         .with_context(|| format!("create backup store root {}", root.display()))?;
@@ -435,7 +370,6 @@ fn remove_slot(dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The writer identity stamped on every backup this host commits.
 pub(crate) fn local_writer() -> BackupWriter {
     BackupWriter {
         host: system::host_identity::hostname().to_owned(),
@@ -445,8 +379,6 @@ pub(crate) fn local_writer() -> BackupWriter {
     }
 }
 
-/// A hostname reduced to an id-safe segment: lowercase ASCII alphanumerics,
-/// anything else collapsed to `-`.
 fn id_host_segment(host: &str) -> String {
     let mut out = String::new();
     for c in host.chars() {
@@ -464,8 +396,6 @@ fn id_host_segment(host: &str) -> String {
     }
 }
 
-/// A slot id must be one plain path component that cannot name a reserved or
-/// traversal entry.
 fn validate_id(id: &str) -> Result<()> {
     if id.is_empty() || id.len() > 255 {
         bail!("invalid backup id length");
@@ -476,9 +406,6 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Make one layout segment safe as a single path component: strip path
-/// separators and `.`/`..` traversal so a provider-declared layout can never
-/// escape the store root. Empty/degenerate segments collapse to `_`.
 fn sanitize_segment(seg: &str) -> String {
     let cleaned: String = seg
         .trim()
@@ -503,14 +430,11 @@ pub struct BackupSlot {
 }
 
 impl BackupSlot {
-    /// The directory the provider writes payload files into.
     #[must_use]
     pub fn payload_dir(&self) -> &Path {
         &self.payload
     }
 
-    /// Finalize: measure the payload, atomically write `manifest.json`, and
-    /// return the record. `checksum`/`note` are provider-supplied metadata.
     pub fn commit(self, checksum: Option<String>, note: Option<String>) -> Result<BackupRecord> {
         let (size_bytes, file_count) = dir_size(&self.payload)?;
         let mut rec = BackupRecord {
@@ -532,8 +456,6 @@ impl BackupSlot {
         Ok(rec)
     }
 
-    /// Discard the slot (e.g. the provider's snapshot failed): remove its dir so
-    /// no half-written backup lingers.
     pub fn abort(self) -> Result<()> {
         if self.dir.exists() {
             fs::remove_dir_all(&self.dir)
@@ -543,8 +465,6 @@ impl BackupSlot {
     }
 }
 
-/// Write `<dir>/manifest.json` so a reader (or a concurrent reconcile) sees
-/// either no manifest or the whole one: temp file, fsync, rename, fsync dir.
 fn write_atomic(dir: &Path, json: &str) -> Result<()> {
     let tmp = dir.join(MANIFEST_TMP);
     let manifest = dir.join(MANIFEST);
@@ -556,18 +476,12 @@ fn write_atomic(dir: &Path, json: &str) -> Result<()> {
     drop(f);
     fs::rename(&tmp, &manifest)
         .with_context(|| format!("commit manifest {}", manifest.display()))?;
-    // Network filesystems may refuse a directory fsync; the rename is already
-    // visible, this only hardens it against a local crash.
     if let Ok(d) = fs::File::open(dir) {
         drop(d.sync_all());
     }
     Ok(())
 }
 
-/// The record indices `retention` keeps, given `records` newest-first. The
-/// count and calendar axes union — a record kept by ANY of them survives — and
-/// `max_total_bytes` then caps the result, trimming oldest until it fits. When
-/// the size cap is the only bound, it keeps the newest backups that fit.
 fn retained(records: &[&BackupRecord], retention: &Retention) -> HashSet<usize> {
     let has_count_axis = retention.keep_last.is_some()
         || retention.keep_hourly.is_some()
@@ -578,11 +492,9 @@ fn retained(records: &[&BackupRecord], retention: &Retention) -> HashSet<usize> 
 
     let mut keep = HashSet::new();
     if has_count_axis {
-        // keep_last: the N newest overall, regardless of period.
         if let Some(n) = retention.keep_last {
             keep.extend(0..records.len().min(usize::try_from(n).unwrap_or(usize::MAX)));
         }
-        // Calendar axes: the newest backup in each of the N most-recent periods.
         keep_per_bucket(
             records,
             retention.keep_hourly,
@@ -609,12 +521,9 @@ fn retained(records: &[&BackupRecord], retention: &Retention) -> HashSet<usize> 
             &mut keep,
         );
     } else {
-        // Size cap alone: every backup is a candidate; the cap below trims it.
         keep.extend(0..records.len());
     }
 
-    // Size cap: walk the kept records newest-first and drop the oldest that push
-    // the total past the budget. The newest kept backup always survives.
     if let Some(cap) = retention.max_total_bytes {
         let mut total: u64 = 0;
         let mut first = true;
@@ -634,9 +543,6 @@ fn retained(records: &[&BackupRecord], retention: &Retention) -> HashSet<usize> 
     keep
 }
 
-/// For one calendar axis: keep the newest record in each of the `n` most-recent
-/// distinct periods (period key from `bucket`). `records` MUST be newest-first,
-/// so the first record seen for a period is that period's newest.
 fn keep_per_bucket(
     records: &[&BackupRecord],
     n: Option<u32>,
@@ -647,25 +553,23 @@ fn keep_per_bucket(
     if n == 0 {
         return;
     }
-    let mut periods: Vec<String> = Vec::new(); // distinct periods, newest-first
+    let mut periods: Vec<String> = Vec::new();
     for (i, rec) in records.iter().enumerate() {
         let Some(ts) = Timestamp::from_unix_millis(rec.created_ms) else {
             continue;
         };
         let key = bucket(&ts);
         if periods.contains(&key) {
-            continue; // an older backup in a period we already kept the newest of
+            continue;
         }
         if periods.len() >= usize::try_from(n).unwrap_or(usize::MAX) {
-            break; // the N most-recent periods are full; everything else is older
+            break;
         }
         periods.push(key);
         keep.insert(i);
     }
 }
 
-/// Load a manifest found at `path`. The slot is the manifest's dir and the
-/// payload dir is derived from it; the record's own `path` is discarded.
 fn load_manifest(path: &Path) -> Result<Located> {
     let slot = path
         .parent()
@@ -688,8 +592,6 @@ fn load_manifest(path: &Path) -> Result<Located> {
     Ok(Located { rec, slot })
 }
 
-/// Total byte size and file count under `dir`, walked recursively. Symlinks are
-/// counted by their own metadata (not followed) so a link can't inflate or loop.
 fn dir_size(dir: &Path) -> Result<(u64, u64)> {
     let mut bytes = 0u64;
     let mut count = 0u64;
@@ -720,12 +622,10 @@ mod tests {
         (tmp, store)
     }
 
-    /// The default `[kind, instance]` collection layout used by most tests.
     fn coll(domain: &str, instance: &str) -> Vec<String> {
         vec![domain.to_owned(), instance.to_owned()]
     }
 
-    /// Write one backup with `body` as the payload's `data.txt`, return its record.
     fn write_backup(store: &BackupStore, domain: &str, instance: &str, body: &str) -> BackupRecord {
         let slot = store
             .new_slot(&coll(domain, instance), domain, instance)
@@ -742,7 +642,6 @@ mod tests {
         fs::write(slot.payload_dir().join("d.txt"), "x").unwrap();
         let rec = slot.commit(None, None).unwrap();
 
-        // Physically filed under the layout…
         assert!(
             store
                 .root()
@@ -751,11 +650,9 @@ mod tests {
                 .join(MANIFEST)
                 .exists()
         );
-        // …yet found by IDENTITY, not directory names.
         let by_identity = store.list(Some("host"), Some("kolvo")).unwrap();
         assert_eq!(by_identity.len(), 1);
         assert_eq!(by_identity[0].id, rec.id);
-        // A directory-name segment is not an identity: listing by it finds nothing.
         assert!(
             store
                 .list(Some("host"), Some("labeled"))
@@ -763,7 +660,6 @@ mod tests {
                 .is_empty()
         );
 
-        // resolve + prune also work off identity/record path.
         assert_eq!(
             store
                 .resolve("host", "kolvo", &BackupSelector::Latest)
@@ -779,7 +675,6 @@ mod tests {
         assert!(store.list(Some("host"), Some("kolvo")).unwrap().is_empty());
     }
 
-    /// Write a raw manifest file into `<root>/<rel>/manifest.json`.
     fn plant(store: &BackupStore, rel: &str, json: &str) -> PathBuf {
         let dir = store.root().join(rel);
         fs::create_dir_all(dir.join(PAYLOAD)).unwrap();
@@ -823,7 +718,6 @@ mod tests {
             "the claimed path is untouched"
         );
 
-        // `remove` likewise re-locates by identity instead of using rec.path.
         let slot = plant(
             &store,
             "host/default/20260102-000000",
@@ -840,17 +734,13 @@ mod tests {
     fn invalid_manifests_are_skipped_without_failing_the_listing() {
         let (_tmp, store) = store();
         let good = write_backup(&store, "host", "default", "ok");
-        // id does not match its slot dir.
         plant(
             &store,
             "host/default/20260101-000000",
             &manifest_json("20260101-000001", ""),
         );
-        // id with a separator / traversal.
         plant(&store, "host/default/x", &manifest_json("../x", ""));
-        // unparsable.
         plant(&store, "host/default/20260103-000000", "{not json");
-        // manifest at the root would make the root a slot.
         fs::write(store.root().join(MANIFEST), manifest_json("backups", "")).unwrap();
 
         let listed = store.list(None, None).unwrap();
@@ -963,7 +853,6 @@ mod tests {
         assert_eq!(sanitize_segment("."), "_");
         assert_eq!(sanitize_segment(""), "_");
         assert_eq!(sanitize_segment("a/b"), "a_b");
-        // A malicious layout segment cannot escape the store root.
         let (_tmp, store) = store();
         let evil = vec!["..".to_owned(), "..".to_owned(), "etc".to_owned()];
         let slot = store.new_slot(&evil, "host", "default").unwrap();
@@ -989,7 +878,7 @@ mod tests {
         assert_eq!(rec.kind, "host");
         assert_eq!(rec.instance, "default");
         assert_eq!(rec.file_count, 2);
-        assert_eq!(rec.size_bytes, 11); // "hello" + "world!"
+        assert_eq!(rec.size_bytes, 11);
         assert_eq!(rec.checksum.as_deref(), Some("sha256:x"));
         assert!(Path::new(&rec.path).join("a.txt").exists());
         assert!(
@@ -1019,31 +908,26 @@ mod tests {
     fn list_is_newest_first_and_skips_incomplete() {
         let (_tmp, store) = store();
         let r1 = write_backup(&store, "host", "default", "one");
-        // Force distinct, later ids so ordering is deterministic regardless of clock.
         let r2 = BackupRecord {
             system: String::new(),
             id: "29990101-000000".into(),
             ..write_backup(&store, "host", "default", "two")
         };
-        // Re-commit r2 under the forced id by moving the dir.
         let old = store
             .root()
             .join("host/default")
             .join(&store.list(Some("host"), Some("default")).unwrap()[0].id);
         let newdir = store.root().join("host/default").join(&r2.id);
         fs::rename(&old, &newdir).unwrap();
-        // Fix the manifest's id to match its new location.
         let mut rec: BackupRecord =
             serde_json::from_str(&fs::read_to_string(newdir.join(MANIFEST)).unwrap()).unwrap();
         rec.id = r2.id;
         fs::write(newdir.join(MANIFEST), serde_json::to_string(&rec).unwrap()).unwrap();
 
-        // An incomplete slot (no manifest) must be invisible.
         let incomplete = store
             .new_slot(&coll("host", "default"), "host", "default")
             .unwrap();
         fs::write(incomplete.payload_dir().join("z"), "z").unwrap();
-        // (do not commit)
 
         let listed = store.list(Some("host"), Some("default")).unwrap();
         assert_eq!(listed.len(), 2, "incomplete slot excluded");
@@ -1110,7 +994,6 @@ mod tests {
     #[test]
     fn prune_keep_last_removes_oldest() {
         let (_tmp, store) = store();
-        // Create 5 backups with forced ascending ids.
         for i in 0..5 {
             let dir = store
                 .root()
@@ -1159,13 +1042,6 @@ mod tests {
         }
     }
 
-    /// Can this environment actually deny THIS process an unlink via mode bits?
-    ///
-    /// Measured, not inferred: make a directory unwritable and try to create in
-    /// it. Root ignores mode bits entirely — which is how both permission tests
-    /// below passed locally and failed in CI, where the suite runs as root — and
-    /// some filesystems do not enforce them either. Asking the filesystem covers
-    /// every such case without encoding a guess about the runner.
     fn denial_is_enforceable() -> bool {
         #[cfg(unix)]
         {
@@ -1203,10 +1079,6 @@ mod tests {
         }
     }
 
-    // #610, as pure logic: the property that makes a no-op prune visible is that
-    // intent and outcome are carried separately and compared. This holds on every
-    // platform and every uid, so the invariant stays covered where the
-    // permission-based tests below cannot run.
     #[test]
     fn a_prune_report_is_complete_only_when_outcome_matches_intent() {
         let mut report = PruneReport::default();
@@ -1226,8 +1098,6 @@ mod tests {
         });
         assert!(!report.is_complete());
 
-        // Even with the count satisfied, a recorded failure keeps it incomplete —
-        // a partial success must not round up to success.
         report.failures.clear();
         report.removed = vec![
             sample_record("20260101-000000"),
@@ -1243,9 +1113,6 @@ mod tests {
         assert!(!report.is_complete());
     }
 
-    // #610: a prune that selects work and removes nothing must be a failure, not
-    // a warning. The live shape was 107 snapshots selected, 0 removed, reported
-    // as "WARNINGS: 9" — indistinguishable from partial success.
     #[tokio::test]
     async fn a_prune_that_cannot_remove_reports_failure_not_success() {
         if !denial_is_enforceable() {
@@ -1260,14 +1127,12 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(1100)).await;
         }
 
-        // Make the collection undeletable the way the real fault did: the
-        // snapshot dirs are selected, but the unlink is refused.
         let coll = dir.path().join("host");
         let mut perms = std::fs::metadata(&coll).unwrap().permissions();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            perms.set_mode(0o500); // r-x: entries readable, none removable
+            perms.set_mode(0o500);
         }
         std::fs::set_permissions(&coll, perms.clone()).unwrap();
 
@@ -1275,7 +1140,6 @@ mod tests {
             .prune("host", "default", &Retention::keep_last(1))
             .unwrap();
 
-        // Restore permissions before asserting so a failure still cleans up.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1303,7 +1167,6 @@ mod tests {
         );
     }
 
-    // #610 ask 3: know at configure time, not at prune time.
     #[test]
     fn prunability_is_knowable_before_a_prune_is_attempted() {
         let dir = tempfile::tempdir().unwrap();
@@ -1314,8 +1177,6 @@ mod tests {
             "a writable datastore probes clean"
         );
 
-        // A directory that cannot be written is exactly the NAS-identity fault.
-        // Only meaningful where mode bits actually deny the caller.
         #[cfg(unix)]
         if denial_is_enforceable() {
             use std::os::unix::fs::PermissionsExt;
@@ -1338,7 +1199,6 @@ mod tests {
             assert!(msg.contains("readonly"), "and names the directory: {msg}");
         }
 
-        // A store that does not exist yet is not a failure — nothing to prune.
         assert!(BackupStore::check_prunable(&dir.path().join("absent")).is_ok());
     }
 
@@ -1363,11 +1223,9 @@ mod tests {
     #[test]
     fn new_slot_disambiguates_same_second() {
         let (_tmp, store) = store();
-        // Two slots in quick succession: ids must differ.
         let a = store
             .new_slot(&coll("host", "default"), "host", "default")
             .unwrap();
-        // Pre-create the base id dir to force the suffix path deterministically.
         let base = utils::time::now().compact();
         let forced = store.root().join("host/default").join(&base);
         if !forced.exists() {
@@ -1408,14 +1266,11 @@ mod tests {
     #[test]
     fn prune_unions_keep_last_and_keep_daily() {
         let (_tmp, store) = store();
-        // Two backups on day A, one each on days B and C (newest-first: C,B,A2,A1).
         let a1 = seed_at(&store, "2026-01-01T01:00:00Z");
         let a2 = seed_at(&store, "2026-01-01T02:00:00Z");
         let b1 = seed_at(&store, "2026-01-02T01:00:00Z");
         let c1 = seed_at(&store, "2026-01-03T01:00:00Z");
 
-        // keep_last=1 → {C}; keep_daily=2 → newest of the 2 most-recent days {C,B}.
-        // Union keeps {C,B}; both day-A backups are pruned.
         let retention = Retention {
             keep_last: Some(1),
             keep_daily: Some(2),
@@ -1443,13 +1298,11 @@ mod tests {
     #[test]
     fn prune_keep_hourly_keeps_newest_per_hour() {
         let (_tmp, store) = store();
-        // Two backups in hour 01, one in hour 02, one in hour 03 of the same day.
         let h1a = seed_at(&store, "2026-01-01T01:10:00Z");
         let h1b = seed_at(&store, "2026-01-01T01:50:00Z");
         let h2 = seed_at(&store, "2026-01-01T02:30:00Z");
         let h3 = seed_at(&store, "2026-01-01T03:30:00Z");
 
-        // keep_hourly=2 → newest of the 2 most-recent hours (03,02) = {h3,h2}.
         let retention = Retention {
             keep_last: None,
             keep_hourly: Some(2),
@@ -1461,7 +1314,6 @@ mod tests {
         };
         let removed = store.prune("host", "default", &retention).unwrap();
         let removed_ids: HashSet<&String> = removed.removed.iter().map(|r| &r.id).collect();
-        // hour 01 entirely dropped (older than the 2 kept hours).
         assert!(removed_ids.contains(&h1a));
         assert!(removed_ids.contains(&h1b));
         let kept: HashSet<String> = store
@@ -1476,7 +1328,6 @@ mod tests {
     #[test]
     fn prune_size_cap_keeps_newest_that_fit() {
         let (_tmp, store) = store();
-        // Four 10-byte backups, oldest→newest; cap at 25 bytes → newest 2 fit.
         let o1 = seed_bytes(&store, "2026-01-01T01:00:00Z", 10);
         let o2 = seed_bytes(&store, "2026-01-01T02:00:00Z", 10);
         let o3 = seed_bytes(&store, "2026-01-01T03:00:00Z", 10);

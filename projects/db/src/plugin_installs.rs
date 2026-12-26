@@ -1,5 +1,3 @@
-//! Plugin install registry — channel/lock policy and reconciliation state per (system, plugin).
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -9,23 +7,14 @@ pub const LOCAL_SYSTEM: &str = "local";
 pub struct PluginInstallRow {
     pub system_id: String,
     pub plugin_id: String,
-    /// "latest" | "latest-rc" | "locked"
     pub channel: String,
-    /// Required when `channel == "locked"`; ignored otherwise.
     pub locked_version: Option<String>,
-    /// Last resolved version for the channel. The reconciler uses this as
-    /// the target for binary sync.
     pub desired_version: Option<String>,
-    /// Version actually present on disk; None until the reconciler reports
-    /// success.
     pub installed_version: Option<String>,
     pub installed_at: Option<String>,
     pub updated_at: String,
 }
 
-/// Set or update the install record for `(system_id, plugin_id)`. Channel +
-/// lock policy may be changed at any time; the reconciler picks up changes
-/// on its next pass and pulls the matching binary.
 pub fn upsert(
     conn: &Connection,
     system_id: &str,
@@ -79,9 +68,6 @@ pub fn set_versions(
     Ok(n > 0)
 }
 
-/// Remove the install record for `(system_id, plugin_id)`. Returns true if a
-/// row was deleted. Does not delete the actual binary — that's the file-sync
-/// layer's job to reconcile.
 pub fn delete(conn: &Connection, system_id: &str, plugin_id: &str) -> Result<bool> {
     let n = conn.execute(
         "DELETE FROM plugin_installs WHERE system_id = ?1 AND plugin_id = ?2",
@@ -90,7 +76,6 @@ pub fn delete(conn: &Connection, system_id: &str, plugin_id: &str) -> Result<boo
     Ok(n > 0)
 }
 
-/// Fetch the install record for `(system_id, plugin_id)`, or None.
 pub fn get(
     conn: &Connection,
     system_id: &str,
@@ -118,8 +103,6 @@ pub fn get(
     Ok(row)
 }
 
-/// List every install record for `system_id`. Used by the reconciler to walk
-/// the desired plugin set for this node.
 pub fn list(conn: &Connection, system_id: &str) -> Result<Vec<PluginInstallRow>> {
     let mut stmt = conn.prepare(
         "SELECT system_id, plugin_id, channel, locked_version, desired_version,
@@ -169,7 +152,6 @@ mod tests {
         assert_eq!(locked.channel, "locked");
         assert_eq!(locked.locked_version.as_deref(), Some("0.3.1"));
 
-        // Reconciler reports installed version.
         let updated = set_versions(
             &conn,
             LOCAL_SYSTEM,
@@ -186,7 +168,6 @@ mod tests {
         let all = list(&conn, LOCAL_SYSTEM).unwrap();
         assert_eq!(all.len(), 2);
 
-        // Switching channel back to latest should clear lock requirement.
         upsert(&conn, LOCAL_SYSTEM, "homeassistant", "latest-rc", None).unwrap();
         let row = get(&conn, LOCAL_SYSTEM, "homeassistant").unwrap().unwrap();
         assert_eq!(row.channel, "latest-rc");

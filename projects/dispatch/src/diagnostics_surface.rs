@@ -9,12 +9,9 @@ use serde_json::{Value, json};
 use crate::verb_meta::schema_value;
 use contract::diagnostics::{self, DiagnoseArgs, RepairArgs};
 
-/// Canonical MCP/REST tool names. The CLI exposes these as `orca diagnostics
-/// diagnose` / `orca diagnostics repair`.
 pub const DIAGNOSE_TOOL: &str = "diagnostics.diagnose";
 pub const REPAIR_TOOL: &str = "diagnostics.repair";
 
-/// True iff `name` is one of the fixed diagnostics ops.
 #[must_use]
 pub fn diagnostics_owns(name: &str) -> bool {
     name == DIAGNOSE_TOOL || name == REPAIR_TOOL
@@ -25,16 +22,11 @@ pub fn diagnostics_role_pairs() -> Vec<(&'static str, &'static str)> {
     vec![(REPAIR_TOOL, "admin")]
 }
 
-/// The diagnostics ops that are data mutations (write against a managed system),
-/// merged into the process-global mutation set alongside
-/// [`crate::data_mutation_names`]. Only `diagnostics.repair` mutates.
 #[must_use]
 pub fn diagnostics_mutation_names() -> Vec<&'static str> {
     vec![REPAIR_TOOL]
 }
 
-/// The two diagnostics ops as MCP `tools/list` entries, merged by
-/// [`crate::registry::mcp_definitions`].
 #[must_use]
 pub fn diagnostics_mcp_defs() -> Vec<Value> {
     vec![
@@ -42,8 +34,6 @@ pub fn diagnostics_mcp_defs() -> Vec<Value> {
             "name": DIAGNOSE_TOOL,
             "description": "Run every diagnostics provider and return typed findings (health + how to repair).",
             "inputSchema": schema_value::<DiagnoseArgs>(),
-            // Result is a record `{ findings: [...] }`, not a bare array — MCP
-            // result schemas must be objects. Mirrors [`run_diagnose`].
             "outputSchema": json!({
                 "type": "object",
                 "properties": { "findings": { "type": "array", "items": schema_value::<diagnostics::Finding>() } },
@@ -58,8 +48,6 @@ pub fn diagnostics_mcp_defs() -> Vec<Value> {
     ]
 }
 
-/// Route a `diagnostics.*` call back through [`contract::diagnostics`]. Returns
-/// `None` when `name` isn't a diagnostics op (so the caller falls through).
 pub async fn diagnostics_dispatch(name: &str, args: &Value) -> Option<Result<Value>> {
     match name {
         DIAGNOSE_TOOL => Some(run_diagnose(args).await),
@@ -75,9 +63,6 @@ async fn run_diagnose(args: &Value) -> Result<Value> {
         tool_registry::parse_named_args(DIAGNOSE_TOOL, args.clone())?
     };
     let findings = diagnostics::diagnose(a).await;
-    // Wrap in a record: MCP tool results must be a JSON object, not a bare
-    // array — returning `[...]` fails the result-schema validation and makes
-    // the tool unusable over MCP. `{ "findings": [...] }` is the object shape.
     let findings =
         serde_json::to_value(&findings).map_err(|e| anyhow::anyhow!("encode findings: {e}"))?;
     Ok(json!({ "findings": findings }))
@@ -89,7 +74,6 @@ async fn run_repair(args: &Value) -> Result<Value> {
     serde_json::to_value(&outcome).map_err(|e| anyhow::anyhow!("encode outcome: {e}"))
 }
 
-/// The top-level `orca diagnostics` clap command (static — two subcommands).
 #[must_use]
 pub fn diagnostics_cli_command() -> clap::Command {
     let json_arg = |name: &'static str| {

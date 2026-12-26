@@ -10,11 +10,8 @@ use serde_json::{Map, json};
 
 pub const HOOK_VERB: &str = "upstream_remediation";
 
-/// Settings whose absence changes what a guest is; a create is never rerun
-/// without them.
 pub const NEVER_STRIPPED: &[&str] = &["unprivileged", "firewall", "protection", "hookscript"];
 
-/// Arg names that route a call; a passed-back value never fills one.
 pub const ROUTING_KEYS: &[&str] = &["endpoint", "node", "system", "execute"];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -63,7 +60,7 @@ pub async fn lookup(
 ) -> Option<UpstreamAction> {
     let hook = format!("{software}.{HOOK_VERB}");
     let mut shown = args.clone();
-    utils::scrub::redact_json_in_place(&mut shown);
+    scrub::redact_json_in_place(&mut shown);
     let input = json!({ "tool": up.tool, "status": up.status, "body": up.body, "args": shown });
     if !dispatch::dispatchable(&hook, &input) {
         return None;
@@ -77,8 +74,6 @@ pub async fn lookup(
     }
 }
 
-/// A call asks to start the guest when `start` is set to anything other than
-/// `false` or `0`, at the top level or in `body`.
 fn starts_guest(args: &JsonRpcValue) -> bool {
     [
         args.get("start"),
@@ -87,14 +82,11 @@ fn starts_guest(args: &JsonRpcValue) -> bool {
     .into_iter()
     .flatten()
     .any(|v| {
-        utils::json_wire::truthy(v)
+        wire::json_wire::truthy(v)
             || !(matches!(v, JsonRpcValue::Bool(false)) || v.as_f64() == Some(0.0))
     })
 }
 
-/// A path the rerun may strip or replace: at least two segments under
-/// `body` (or one top-level key), and no segment that names an identity
-/// setting or routes the call.
 fn rerun_path_allowed(path: &str) -> bool {
     let segs: Vec<&str> = path.split('.').collect();
     let shape_ok = match segs.as_slice() {
@@ -109,8 +101,6 @@ fn rerun_path_allowed(path: &str) -> bool {
             .all(|s| !s.is_empty() && !NEVER_STRIPPED.contains(s) && !ROUTING_KEYS.contains(s))
 }
 
-/// The identity settings and routing args a call carries, top level and in
-/// `body`; a rerun must leave every one of them as it was.
 fn pinned(args: &JsonRpcValue) -> Vec<(String, JsonRpcValue)> {
     let mut out = Vec::new();
     for (prefix, obj) in [
@@ -126,8 +116,6 @@ fn pinned(args: &JsonRpcValue) -> Vec<(String, JsonRpcValue)> {
     out
 }
 
-/// `args` with the action's strips and replacements applied, or `None` when
-/// the rerun is not allowed or changes nothing.
 #[must_use]
 pub fn rerun_args(args: &JsonRpcValue, action: &UpstreamAction) -> Option<JsonRpcValue> {
     let paths: Vec<&String> = action
@@ -168,7 +156,6 @@ fn take_path(v: &mut JsonRpcValue, path: &str) -> Option<JsonRpcValue> {
     }
 }
 
-/// Set `path` in `v`, creating intermediate objects.
 pub fn set_path(v: &mut JsonRpcValue, path: &str, value: JsonRpcValue) {
     let Some(obj) = v.as_object_mut() else {
         return;
@@ -186,7 +173,6 @@ pub fn set_path(v: &mut JsonRpcValue, path: &str, value: JsonRpcValue) {
     }
 }
 
-/// Remove every sensitive leaf (any depth, by key) and return its dotted path.
 fn take_sensitive(v: &mut JsonRpcValue, prefix: &str, out: &mut Vec<String>) {
     let Some(obj) = v.as_object_mut() else {
         return;
@@ -198,7 +184,7 @@ fn take_sensitive(v: &mut JsonRpcValue, prefix: &str, out: &mut Vec<String>) {
         } else {
             format!("{prefix}.{k}")
         };
-        if utils::scrub::is_sensitive_key(&k) {
+        if scrub::is_sensitive_key(&k) {
             obj.remove(&k);
             out.push(path);
         } else if let Some(inner) = obj.get_mut(&k) {
@@ -212,7 +198,7 @@ pub fn with_retry(mut steps: ManualSteps, tool: &str, args: &JsonRpcValue) -> Ma
     let mut removed = Vec::new();
     take_sensitive(&mut kept, "", &mut removed);
     let before = kept.clone();
-    utils::scrub::redact_json_in_place(&mut kept);
+    scrub::redact_json_in_place(&mut kept);
     let completion = steps.completion.get_or_insert_with(Default::default);
     completion.check = None;
     if kept != before {
@@ -237,8 +223,6 @@ pub fn with_retry(mut steps: ManualSteps, tool: &str, args: &JsonRpcValue) -> Ma
     steps
 }
 
-/// Without a retry the hook's inputs could only fill args core never stored,
-/// and its check is not core's to trust.
 fn without_retry(mut steps: ManualSteps) -> ManualSteps {
     steps.completion = None;
     steps
@@ -267,9 +251,6 @@ fn follow_up_key(steps: &ManualSteps) -> String {
     serde_json::to_string(&steps).unwrap_or_default()
 }
 
-/// Whether core itself built these follow-up steps for `tool` (consumed on
-/// read). An api-surface op's output is otherwise the upstream reply, which
-/// must never raise an action item.
 pub fn take_core_follow_up(tool: &str, steps: &ManualSteps) -> bool {
     let key = (tool.to_owned(), follow_up_key(steps));
     let Ok(mut marks) = CORE_FOLLOW_UPS.lock() else {

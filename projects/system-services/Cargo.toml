@@ -23,7 +23,9 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true, features = ["reactor"] }
+net = { workspace = true }
+scrub = { workspace = true }
 db = { workspace = true, default-features = true }
 notifications = { workspace = true, default-features = true }
 containers = { workspace = true }
@@ -32,7 +34,7 @@ rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
@@ -41,9 +43,10 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 system = { workspace = true, features = ["test-util"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros"] }
 serial_test = { workspace = true }
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
+deploy-target = { workspace = true, features = ["in-process"] }
 
 [lints]
 workspace = true

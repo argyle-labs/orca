@@ -1,14 +1,3 @@
-//! Async stream consumption — an orca-owned surface over the executor's async
-//! `Stream`.
-//!
-//! A plugin that owns a domain client (docker → bollard) is often handed an
-//! async stream by that client — container logs, an exec's interleaved
-//! stdout/stderr, an event feed. Draining it directly would make the plugin name
-//! `futures`'s `StreamExt`. [`next`] keeps that dependency inside the toolkit, so
-//! the plugin pulls items through orca and owns only its domain client. tokio /
-//! futures are internal details here, exactly as in [`crate::process`] /
-//! [`crate::io`]. See [[plugins-stay-thin]].
-
 use std::future::poll_fn;
 use std::pin::Pin;
 

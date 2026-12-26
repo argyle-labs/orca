@@ -1,12 +1,8 @@
-/// Percent-encode `s` for safe inclusion in a URL path segment or query value
-/// (spaces → `%20`, `/` → `%2F`, etc.). Returns an owned `String`.
 #[must_use]
 pub fn encode(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
 
-/// Reverse [`encode`] — decode percent-escapes back to their bytes as a UTF-8
-/// string. Errors if the result is not valid UTF-8.
 pub fn decode(s: &str) -> Result<String, std::string::FromUtf8Error> {
     urlencoding::decode(s).map(std::borrow::Cow::into_owned)
 }
@@ -53,7 +49,6 @@ mod tests {
 
     #[test]
     fn join_preserves_absolute_path_shape() {
-        // A spec path like "/pets/{id}" joins without doubling the slash.
         assert_eq!(
             join("https://api.example.com", "/pets/42"),
             "https://api.example.com/pets/42"

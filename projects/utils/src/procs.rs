@@ -2,30 +2,22 @@ use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
-/// One process as seen at the moment of listing.
-///
-/// Fields come from separate kernel reads, so they may mix two processes if the pid is reused mid-snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
     pub pid: u32,
     pub ppid: u32,
-    /// Real uid.
     pub uid: u32,
     pub name: String,
-    /// Empty when the kernel withholds another user's arguments.
     pub args: Vec<String>,
-    /// `None` when the kernel withholds another user's accounting.
     pub cpu_time: Option<Duration>,
 }
 
-/// Restricts [`list`] to descendants of `ancestor` and/or processes owned by `uid`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Filter {
     pub ancestor: Option<u32>,
     pub uid: Option<u32>,
 }
 
-/// Every visible process matching `filter`; any pid whose read fails (exited, hidden, or malformed) is skipped.
 pub fn list(filter: &Filter) -> io::Result<Vec<Process>> {
     let heads = platform::heads()?;
     let parents: HashMap<u32, u32> = heads.iter().map(|p| (p.pid, p.ppid)).collect();
@@ -216,7 +208,6 @@ mod platform {
             .collect())
     }
 
-    /// Everything but `args`; `None` for a non-leader thread id, which `/proc/<tid>` also resolves.
     pub(super) fn head(pid: u32) -> io::Result<Option<Process>> {
         match read_head(pid) {
             Ok(p) => Ok(p),
@@ -288,7 +279,6 @@ mod platform {
             .collect()
     }
 
-    /// First value of a `/proc/<pid>/status` line; for `Uid:` that is the real uid.
     fn status_field(status: &str, key: &str) -> Option<u32> {
         status
             .lines()
@@ -299,7 +289,6 @@ mod platform {
             .ok()
     }
 
-    /// `/proc/<pid>/stat`: the comm sits in the outermost parentheses (it may contain spaces and `)`); ppid is field 4, utime/stime fields 14/15.
     pub(super) fn parse_stat(stat: &str) -> Option<(String, u32, u64)> {
         let open = stat.find('(')?;
         let close = stat.rfind(')')?;
@@ -361,7 +350,6 @@ mod tests {
             .unwrap();
         let me = std::process::id();
         let uid = me_uid();
-        // Until exec completes the child still carries this process's argv.
         loop {
             if let Some(st) = child.try_wait().unwrap() {
                 panic!("child exited before exec: {st}");

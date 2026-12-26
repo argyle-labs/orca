@@ -48,7 +48,6 @@ pub fn insert(conn: &Connection, req: &ApprovalRequest) -> Result<()> {
     if !utils::id::is_uuidv7(&req.id) {
         return Err(anyhow!("approval id must be a UUIDv7, got {:?}", req.id));
     }
-    // Only the `transition` state machine may produce a decided state.
     if req.state != ApprovalState::Pending
         || req.decided_by.is_some()
         || req.decided_at.is_some()
@@ -91,7 +90,6 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<ApprovalRequest>> {
         .optional()?)
 }
 
-/// Newest first (ids are time-ordered).
 pub fn list(conn: &Connection, state: Option<ApprovalState>) -> Result<Vec<ApprovalRequest>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM approval_requests
@@ -105,8 +103,6 @@ fn load(conn: &Connection, id: &str) -> Result<ApprovalRequest> {
     get(conn, id)?.ok_or_else(|| anyhow!("approval request {id} not found"))
 }
 
-/// Moves `req` to `to` only if it is still in `req.state`; a concurrent change
-/// loses and reports `Illegal`.
 fn apply(
     conn: &Connection,
     req: &ApprovalRequest,
@@ -132,8 +128,6 @@ fn apply(
     Ok(())
 }
 
-/// Approve or deny. A request whose window closed is recorded as expired and
-/// the approval is refused with [`TransitionError::Expired`].
 pub fn decide(conn: &Connection, d: &ApprovalDecision, now_ms: i64) -> Result<ApprovalRequest> {
     let req = load(conn, &d.request_id)?;
     let event = match d.verdict {
@@ -151,7 +145,6 @@ pub fn decide(conn: &Connection, d: &ApprovalDecision, now_ms: i64) -> Result<Ap
     load(conn, &d.request_id)
 }
 
-/// Consumes an approved request exactly once, bound to the args hash.
 pub fn mark_executed(
     conn: &Connection,
     id: &str,
@@ -164,7 +157,6 @@ pub fn mark_executed(
     load(conn, id)
 }
 
-/// Marks every pending request past its window as expired; returns the count.
 pub fn expire_due(conn: &Connection, now_ms: i64) -> Result<usize> {
     Ok(conn.execute(
         "UPDATE approval_requests SET state = 'expired'

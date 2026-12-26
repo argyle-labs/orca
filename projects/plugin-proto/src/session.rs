@@ -1,27 +1,7 @@
-//! Plugin-side session state machine: the blocking serve loop a plugin process
-//! runs after connecting its socket.
-//!
-//! Kept here (not in `plugin-toolkit`) so it stays dependency-light and
-//! unit-testable over any `Read + Write` — the toolkit layer wraps [`serve`]
-//! with the real `dispatch::dispatch` tool handler and a capability-backed
-//! `ToolCtx`.
-//!
-//! ## Serial contract
-//!
-//! orca dispatches **one `Invoke` at a time per plugin** (the supervisor
-//! enforces it). So while the handler runs, the only frames the plugin expects
-//! are the [`CapResult`](Frame::CapResult)s for capabilities *it* requested (or
-//! a [`Shutdown`](Frame::Shutdown)). This keeps the loop and the capability
-//! round-trip a simple synchronous exchange over one socket — no per-plugin
-//! read multiplexing.
-
 use serde_json::Value;
 
 use crate::{Frame, ProtoError, check_protocol, read_frame, write_frame};
 
-/// Capability channel handed to the invoke handler: lets a tool call back into
-/// orca for a host capability (`http.request`, `db.op`, `secret.get`, …) as a
-/// synchronous round-trip on the session socket.
 #[derive(Debug)]
 pub struct Caps<'a, S: std::io::Read + std::io::Write> {
     stream: &'a mut S,
@@ -76,18 +56,6 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
         }
     }
 
-    /// Request a STREAMING host capability and drive each chunk through `on_chunk`
-    /// as it arrives, blocking until the stream ends. The daemon answers the
-    /// `Cap` with zero or more [`Frame::CapStreamChunk`] (each `data` passed to
-    /// `on_chunk`) then one [`Frame::CapStreamEnd`]. `Ok(())` on a clean end;
-    /// `Err` carries a mid-stream failure or a session error. `on_chunk`'s own
-    /// `Err` aborts consumption early (the caller stops pulling; the daemon's
-    /// remaining chunks are drained-and-dropped by the next exchange).
-    ///
-    /// Additive to [`call`](Caps::call): a one-shot capability still returns a
-    /// single `CapResult`, which this method also accepts as a zero-chunk stream
-    /// whose `value` is delivered as the sole chunk — so a caller can treat any
-    /// capability uniformly if it wishes.
     pub fn call_stream(
         &mut self,
         cap: &str,
@@ -107,8 +75,6 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
                         Err(error.unwrap_or_else(|| format!("capability {cap} stream failed")))
                     };
                 }
-                // A one-shot daemon answered with a single CapResult: deliver its
-                // value as the sole chunk, then end.
                 Some(Frame::CapResult {
                     id: rid,
                     ok,

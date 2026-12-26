@@ -135,12 +135,12 @@ fn tls_server_end_point(cert_der: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use rustls::RootCertStore;
+    use tls::{TlsVersions, client_config, server_config};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use utils::tls::{TlsVersions, client_config, server_config};
 
     #[test]
     fn end_point_hash_follows_the_signature_hash() {
-        let (p256, _) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        let (p256, _) = pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
         assert_eq!(
             tls_server_end_point(p256.as_ref()),
             Some(Sha256::digest(p256.as_ref()).to_vec())
@@ -150,8 +150,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_adapter_connects_to_a_server_its_roots_trust() {
-        utils::tls::ensure_crypto_provider();
-        let (cert, key) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        tls::ensure_crypto_provider();
+        let (cert, key) = pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
         let key = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der().to_vec()).unwrap();
         let server = server_config(TlsVersions::Tls12And13)
             .unwrap()
@@ -187,9 +187,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_adapter_refuses_an_unknown_server() {
-        utils::tls::ensure_crypto_provider();
-        let (cert, key) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
-        let (other, _) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        tls::ensure_crypto_provider();
+        let (cert, key) = pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        let (other, _) = pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
         let key = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der().to_vec()).unwrap();
         let server = server_config(TlsVersions::Tls12And13)
             .unwrap()

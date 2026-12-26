@@ -9,7 +9,6 @@ license.workspace = true
 name = "plugin_toolkit"
 path = "src/lib.rs"
 
-# Default is the light core only; every consumer enables the features it uses.
 [features]
 default = []
 full = ["in-process", "tools", "endpoints", "containers", "notify", "graphql", "openapi", "http", "descriptor", "jemalloc-stats", "xml"]
@@ -20,71 +19,27 @@ in-process = [
     "deploy-target/in-process",
     "contract?/in-process",
 ]
-# Data-driven endpoint executor (`plugin_toolkit::descriptor`): an embedded
-# `EndpointDescriptor` table + one shared validating executor replaces a
-# compiled tool fn + JsonSchema type per operation. Dependency-free — the
-# validator is hand-rolled and transport rides `capsink::http_request` — so a
-# descriptor-driven OpenAPI plugin links neither progenitor nor reqwest.
 descriptor = []
 tools = ["dep:contract", "dep:tool-registry", "dep:derive-tool"]
-# `endpoint_resource!` registry layer — the PLUGIN-facing (thin) form. A plugin
-# declares tables + typed CRUD; the generated code routes every op through
-# `runtime::db_op` → the `db.op` capability (subprocess) or the host FFI channel
-# (cdylib). It links NO rusqlite and NOT the `db` crate (which drags
-# reqwest/mysql/postgres/moka): the daemon owns the one connection. `macro-runtime`
-# supplies the light `SchemaFragment` target the daemon applies. See
-# [[plugins-stay-thin]].
 endpoints = ["dep:macro-runtime", "dep:derive-resource"]
 db = ["endpoints"]
-# In-core (daemon-side) `endpoint_resource!` — for tables compiled INTO the
-# daemon (e.g. `system::managed_mounts`). There is no capability sink and no host
-# FFI channel in-process, so `runtime::db_op` falls back to the `db` crate's
-# pooled executor against orca's real connection; `#[derive(Replicated)]` mesh
-# sync also needs the rusqlite-backed `ReplicatedRegistration`. Enabled ONLY by
-# core crates, NEVER by a plugin.
 db-incore = ["endpoints", "dep:db", "dep:secrets", "dep:rusqlite", "macro-runtime/replication"]
 containers = ["dep:container-runtime"]
 notify = ["dep:notifications"]
 graphql = ["dep:graphql", "dep:graphql_client"]
 openapi = ["dep:openapi", "dep:progenitor-client", "dep:regress", "dep:bytes"]
-# HTTP transport facade (api_client/http modules + address reachability),
-# backed by reqwest + the utils http stack.
-http = ["utils/http", "graphql?/http", "dep:reqwest", "dep:http"]
-# Socket.IO client transport (plugin_toolkit::socketio) for socket-only services
-# like dockge. Agnostic async client; the plugin owns its event vocabulary.
+http = ["dep:net", "dep:tls", "graphql?/http", "dep:reqwest", "dep:http"]
 socketio = ["in-process", "dep:rust_socketio", "dep:native-tls"]
-# Delegated HTTP: a subprocess plugin performs HTTP through orca's `http.request`
-# capability instead of linking reqwest/rustls/hyper. Makes `plugin_toolkit::{
-# reqwest, progenitor_client, api_client}` resolve to the cap-backed shims in
-# `delegated_http` — so a progenitor-generated OpenAPI client retargets onto
-# orca's runtime with NO codegen change. Mutually exclusive with `http`/`openapi`
-# (which provide the real crates under the same names). Keeps `regress` (small —
-# generated string-pattern validation); sheds reqwest/rustls/hyper + the
-# progenitor-client crate — that HTTP/TLS bulk is the size win.
 delegated-http = ["dep:regress"]
-# Delegated WebSocket (`plugin_toolkit::delegated_ws::WsClient`) over orca's
-# `ws.*` capabilities. Separate from `delegated-http` because that feature
-# swaps the `reqwest`/`api_client` names and excludes `http`; a plugin on the
-# real `http` stack can still delegate WebSocket. Dependency-free.
 delegated-ws = []
-xml = ["utils/xml"]
-# Meta-feature: the canonical profile for a full OpenAPI plugin built with
-# `plugin_toolkit_build::openapi_plugin`. Bundles the tool surface (`tools`),
-# the endpoint registry (`db`), and delegated HTTP so the generated progenitor
-# client rides orca's `http.request` capability and links no reqwest/rustls.
+xml = ["dep:roxmltree"]
 openapi-plugin = ["tools", "endpoints", "delegated-http"]
 jemalloc = ["dep:tikv-jemallocator"]
 jemalloc-stats = ["jemalloc", "dep:tikv-jemalloc-ctl"]
-# Serve an embedded built site (`plugin_toolkit::ui`) on a claimed web prefix,
-# plus the typed `web` BackendDef builder.
 ui = ["dep:contract", "dep:rust-embed", "dep:mime_guess"]
 testing = []
 
 [dependencies]
-# ── Always-on light core ────────────────────────────────────────────────
-# Anchors every plugin needs regardless of profile: the serde/schemars/clap
-# derives `#[plugin_struct]` emits, the FFI seam, the storage domain, and the
-# pure-Rust helpers. None pulls a transitive heavyweight.
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true }
@@ -93,45 +48,24 @@ plugin-abi = { workspace = true }
 plugin-proto = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
-# The shared plugin reactor + the reactor-bound seams (`process`/`io`/`time`)
-# are always compiled, so tokio is a hard dep. Every dynamic plugin links it;
-# a purely-synchronous plugin pays only an idle current-thread runtime.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "process", "io-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "process"] }
 tracing = { workspace = true }
 tikv-jemallocator = { workspace = true, optional = true }
-# Reactor-free `block_on` for the thin (`in-process`-off) `serve.rs` socket loop:
-# a subprocess plugin drives its serial-dispatch futures on a bare executor with
-# no tokio. On the `in-process` profile the loop uses tokio's current-thread
-# runtime; both drive to completion on the socket-owning thread.
-# The light `utils` core (default-features off → no contract/dispatch/tokio/glob)
-# is re-exported to plugins as `plugin_toolkit::{hash,id,url}`.
 derive = { workspace = true }
 derive-resource = { workspace = true, optional = true }
 derive-tool = { workspace = true, optional = true }
-# The generic storage domain (thin: serde/trait/registry only) stays always-on
-# so storage adapters need no feature flag. `default-features = false` sheds its
-# tokio-bound host-side proxy; toolkit's `in-process` turns it back on.
 storage = { workspace = true }
 media = { workspace = true }
 acquisition = { workspace = true }
-# The generic service domain (same thin shape + a subprocess backup capability
-# that is also `in-process`-gated). Same propagation contract as storage.
 service = { workspace = true }
-# The generic deploy-target domain (same thin shape). Same propagation contract.
 deploy-target = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
 
-# ── Gated heavy core (see [features]) ───────────────────────────────────
 rusqlite = { workspace = true, optional = true }
-# mallctl reader for the opt-in auto-diagnostics provider (see `jemalloc-stats`).
 tikv-jemalloc-ctl = { workspace = true, optional = true }
-# graphql_client's derive + the build-time codegen (plugin-toolkit-build) emit
-# `::plugin_toolkit::graphql_client::*` paths, so the trait crate is re-exported
-# here. Plugins never dep it directly.
 graphql_client = { workspace = true, optional = true }
-# Internal infra re-exported (trait anchors, macro definitions, db).
 contract = { workspace = true, optional = true }
 db = { workspace = true, default-features = true, optional = true }
 secrets = { workspace = true, optional = true }
@@ -139,31 +73,21 @@ tool-registry = { workspace = true, optional = true }
 macro-runtime = { workspace = true, optional = true }
 notifications = { workspace = true, optional = true }
 container-runtime = { workspace = true, optional = true }
-# Runtime primitives — plugins reach these through the toolkit, never directly.
-utils = { workspace = true, features = ["scrub_text", "reactor"] }
-# `default-features = false` drops graphql's `shopify` feature, and with it
-# reqwest + toml. A plugin using the generic GraphQL client (unraid) goes
-# through delegated `utils::http`; only daemon-side `spec` proxies Shopify.
+utils = { workspace = true, features = ["reactor"] }
+wire = { workspace = true }
+scrub = { workspace = true }
+net = { workspace = true, optional = true }
+tls = { workspace = true, optional = true }
+roxmltree = { workspace = true, optional = true }
 graphql = { workspace = true, optional = true }
 openapi = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["cookies", "multipart"], optional = true }
-# Rebuild a `reqwest::Response` after transport-layer body rewriting (envelope
-# unwrap). reqwest 0.13 is built on http 1.x, so this unifies to one version.
 http = { workspace = true, optional = true }
-# Progenitor-generated OpenAPI client runtime — re-exported so the codegen's
-# rewritten `::plugin_toolkit::*` paths resolve and plugins drop these deps.
 progenitor-client = { workspace = true, optional = true }
 regress = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
-# Non-optional: the always-on `stream` seam (a plugin drains a domain client's
-# async stream without naming `futures`) needs the `Stream` trait. Tiny — trait
-# defs only, no executor.
 futures-core = { workspace = true }
-# Non-optional: backs the always-on `reactor` seam's `join_all` (the orca-owned
-# async fan-out plugins reach instead of naming `futures`). Tiny combinator crate
-# — no executor of its own; it polls on the already-unconditional tokio reactor.
 futures-util = { workspace = true }
-# Socket.IO async client transport (see the `socketio` feature).
 rust_socketio = { workspace = true, optional = true }
 native-tls = { workspace = true, optional = true }
 rust-embed = { workspace = true, optional = true }
@@ -183,13 +107,11 @@ libc = { workspace = true }
 rustix = { workspace = true, features = ["thread"] }
 
 [dev-dependencies]
-# Rotation tests write real files and must not touch the operator's state dir.
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["net", "test-util"] }
 wiremock = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
 
-# Pins the full plugin-facing surface (`#[orca_tool]`, ToolCtx, …).
 [[test]]
 name = "doc_authoring_anchor"
 required-features = ["full"]

@@ -11,27 +11,23 @@ path = "src/lib.rs"
 
 [dependencies]
 macro-runtime = { workspace = true }
-# Live in-daemon schema surface + liveness discriminator. `openapi::inject_*`
-# build the running spec from static tool inventory + the live plugin unit
-# catalog (`unit_surface::unit_ops`); no cycle — dispatch never deps this crate.
 dispatch = { workspace = true, default-features = true }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
-# Config-row + per-noun schema reads run against the daemon's pooled
-# in-process connection (mirrors `system`).
 db = { workspace = true, default-features = true }
 
 identities = { workspace = true }
 secrets = { workspace = true }
 plugin-abi = { workspace = true }
 rusqlite = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 utils = { workspace = true }
+scrub = { workspace = true }
 toml = { workspace = true }
 jsonschema = { workspace = true }
 anyhow = { workspace = true }
@@ -40,7 +36,7 @@ clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 
 [lints]

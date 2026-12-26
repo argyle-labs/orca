@@ -18,15 +18,12 @@ fn call<T: DeserializeOwned>(cap: &str, op: &impl Serialize) -> Result<T> {
     }
 }
 
-/// One host-brokered WebSocket session.
 #[derive(Debug)]
 pub struct WsClient {
     session: u64,
 }
 
 impl WsClient {
-    /// Open `req.url` (`ws://` / `wss://`) through the daemon. Set
-    /// `req.max_message_bytes` for peers that send messages over 1 MiB.
     pub fn connect(req: &WsOpen) -> impl Future<Output = Result<Self>> {
         ready(Self::open(req))
     }
@@ -64,8 +61,6 @@ impl WsClient {
         .map(drop)
     }
 
-    /// Next text message; `None` once the peer closed. A binary message is an
-    /// error here — use [`recv_chunk`](Self::recv_chunk) on mixed streams.
     pub fn recv(&self) -> impl Future<Output = Result<Option<String>>> {
         ready(self.recv_text())
     }
@@ -78,14 +73,10 @@ impl WsClient {
         }
     }
 
-    /// Next message of any kind; `None` once the peer closed. Errors on a
-    /// dropped connection or when nothing arrives within the daemon's timeout.
     pub fn recv_chunk(&self) -> impl Future<Output = Result<Option<WsChunk>>> {
         ready(self.recv_with(None))
     }
 
-    /// [`recv_chunk`](Self::recv_chunk) waiting at most `timeout`. The daemon
-    /// clamps it to its own maximum; timing out keeps the session open.
     pub fn recv_timeout(&self, timeout: Duration) -> impl Future<Output = Result<Option<WsChunk>>> {
         ready(self.recv_with(Some(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX))))
     }
@@ -100,7 +91,6 @@ impl WsClient {
         )
     }
 
-    /// Close with code 1000.
     pub fn close(self) -> impl Future<Output = Result<()>> {
         let unclosed = ManuallyDrop::new(self);
         ready(close_session(unclosed.session))
@@ -118,8 +108,6 @@ fn close_session(session: u64) -> Result<()> {
     .map(drop)
 }
 
-/// Closes the session, blocking the calling thread up to the host's close
-/// limit (2 s). In async code call [`WsClient::close`] explicitly instead.
 impl Drop for WsClient {
     fn drop(&mut self) {
         close_session(self.session).ok();
@@ -138,7 +126,6 @@ mod tests {
 
     type Calls = Rc<RefCell<Vec<(String, JsonRpcValue)>>>;
 
-    /// A cap sink that records each `(cap, op)` and answers from `replies`.
     fn fake_sink(
         replies: Vec<std::result::Result<JsonRpcValue, &'static str>>,
     ) -> (crate::capsink::CapSink, Calls) {

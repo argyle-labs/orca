@@ -24,6 +24,8 @@ use system_ops as _;
 use system_plugins as _;
 use system_services as _;
 use system_storage as _;
+use tool_registry as _;
+use views as _;
 
 mod account_gate;
 mod bucket_links;
@@ -48,3 +50,4 @@ mod secrets_write_gate;
 mod service_endpoint_delete_gate;
 mod support;
 mod system_update_args;
+mod view_dispatch;

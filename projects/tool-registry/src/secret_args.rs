@@ -73,7 +73,7 @@ pub fn redact(tool: &'static str, schema: impl FnOnce() -> Value, inputs: &mut V
     };
     for field in fields.iter() {
         if let Some(v) = obj.get_mut(field).filter(|v| !v.is_null()) {
-            *v = Value::String(utils::scrub::REDACTED.to_owned());
+            *v = Value::String(scrub::REDACTED.to_owned());
         }
     }
 }
@@ -188,7 +188,7 @@ mod tests {
     fn plan_inputs_are_redacted_by_secret_field_not_key_name() {
         let mut inputs = json!({ "name": "m", "apiKey": "CANARY-PLAIN" });
         redact("secretargs.test.e", args_schema, &mut inputs);
-        assert_eq!(inputs["apiKey"], utils::scrub::REDACTED);
+        assert_eq!(inputs["apiKey"], scrub::REDACTED);
         assert_eq!(inputs["name"], "m");
     }
 

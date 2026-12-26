@@ -4,8 +4,6 @@ use anyhow::{Context, Result};
 use derive_tool::orca_tool;
 
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
-// Fleet result types live in `system` so the hook signature is expressible
-// there without `system` depending on `mesh`.
 use mesh::fleet_targets::{Target, fleet_targets};
 use mesh::subscribe::{self, FleetUpdateEvent, FleetUpdateFrame};
 pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
@@ -13,31 +11,20 @@ use system_plugins::plugin_manager::{
     PluginListArgs, PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput,
 };
 
-/// Poll interval while waiting for a peer to restart onto the new version.
 const HEALTH_GATE_POLL: Duration = Duration::from_secs(5);
-/// Where a fan-out writes its run record. One file per run, under the orca
-/// home's `logs/`. `None` when no home is resolvable (nothing to persist to).
 fn run_record_path(started: &utils::time::Timestamp) -> Option<std::path::PathBuf> {
     let dir = contract::config::paths::orca_home()?.join(contract::config::APP_LOGS_SUBDIR);
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir.join(run_record_filename(started)))
 }
 
-/// Run-record filename for a start instant. Pure, so the naming is testable
-/// without resolving — or creating — an orca home.
 fn run_record_filename(started: &utils::time::Timestamp) -> String {
-    // Colons are legal on the filesystems we target but awkward in shells.
     format!(
         "fleet-update-{}.json",
         started.to_rfc3339().replace(':', "-")
     )
 }
 
-/// Write the report so far. Called after EVERY host, and in particular BEFORE
-/// the local apply: updating the local host restarts this daemon and severs the
-/// caller's connection, so anything only held in memory is lost (#625). The
-/// record is the durable copy — best-effort, and a failure here never fails the
-/// roll.
 fn persist(out: &FleetUpdateOutput, path: Option<&std::path::Path>) {
     let Some(path) = path else { return };
     match serde_json::to_vec_pretty(out) {
@@ -50,10 +37,6 @@ fn persist(out: &FleetUpdateOutput, path: Option<&std::path::Path>) {
     }
 }
 
-/// What's already been published to the bus, so each note/row goes out exactly
-/// once. Mirrors the "what's new since last call" counting `ProgressSeen` in
-/// `dispatch::cli` already does for the CLI's file-tailed progress narration —
-/// kept local here rather than reused cross-crate since that type is private.
 #[derive(Default)]
 struct FleetProgressSeen {
     notes: usize,
@@ -61,9 +44,6 @@ struct FleetProgressSeen {
     errors: usize,
 }
 
-/// Publish whatever notes/system rows/errors are new in `out` since the last
-/// call, one bus event per increment — matching the granularity `persist`
-/// already writes at (once per host, plus daemon-phase notes).
 fn publish_new_progress(out: &FleetUpdateOutput, seen: &mut FleetProgressSeen) {
     for note in out.notes.iter().skip(seen.notes) {
         subscribe::publish_fleet_update(FleetUpdateEvent::of(&FleetUpdateFrame::Note {
@@ -85,23 +65,12 @@ fn publish_new_progress(out: &FleetUpdateOutput, seen: &mut FleetProgressSeen) {
     seen.errors = seen.errors.max(out.errors.len());
 }
 
-/// How long a fleet lock stays valid without its holder finishing. A roll is
-/// bounded by the health gate per host, so this is sized well above a worst-case
-/// full-fleet roll — long enough that a slow run is never broken into, short
-/// enough that a controller killed mid-roll does not block the fleet forever.
 const FLEET_LOCK_TTL: Duration = Duration::from_mins(90);
 
-/// Where the fleet lock lives. The controller's orca home, NOT shared storage:
-/// the lock's job is to stop two rolls being driven at once, and every roll is
-/// driven from a controller. A second controller is a real gap, named in #616
-/// and deliberately not solved here — solving it needs fleet-shared state, and
-/// the measured incident was two sessions on ONE controller.
 fn fleet_lock_path() -> Option<std::path::PathBuf> {
     Some(contract::config::paths::orca_home()?.join("fleet-update.lock"))
 }
 
-/// Holder of the fleet lock; releases on drop so a panicking or early-returning
-/// roll cannot strand it.
 #[derive(Debug)]
 pub struct FleetLock {
     path: std::path::PathBuf,
@@ -117,11 +86,6 @@ impl Drop for FleetLock {
     }
 }
 
-/// Is a lock started at `started` stale as of `now`? Pure so the TTL boundary is
-/// testable without touching a filesystem or waiting 90 minutes.
-///
-/// An unparseable or future-dated timestamp counts as NOT stale: refusing a
-/// second roll is the safe failure, and the operator has `break_lock`.
 fn lock_is_stale(started: &str, now: &utils::time::Timestamp) -> bool {
     let Ok(started) = utils::time::Timestamp::parse_rfc3339(started) else {
         return false;
@@ -130,23 +94,14 @@ fn lock_is_stale(started: &str, now: &utils::time::Timestamp) -> bool {
         > i64::try_from(FLEET_LOCK_TTL.as_secs()).unwrap_or(i64::MAX)
 }
 
-/// What a lock file holds. Every field is `default`, so a lock written by an
-/// older (or newer) build still reads back well enough to name a holder —
-/// failing to parse the lock would make it look free, which is the one outcome
-/// this file exists to prevent.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 #[serde(default)]
 struct LockRecord {
-    /// The system driving the roll.
     host: String,
-    /// Its process id, so an operator can check whether it is genuinely stuck.
     pid: Option<u32>,
-    /// When the roll started, RFC3339 — also what the TTL is measured from.
     started_at: String,
 }
 
-/// Human-readable refusal for a live lock — names the holder and when it
-/// started, because "already running" with no holder is unactionable (#616).
 fn lock_refusal(rec: &LockRecord) -> String {
     let host = if rec.host.is_empty() {
         "unknown"
@@ -246,7 +201,6 @@ impl FleetLock {
     }
 }
 
-/// Strip a leading `v` so tag/version comparisons line up.
 fn norm(v: &str) -> &str {
     v.trim_start_matches('v')
 }
@@ -326,7 +280,7 @@ pub async fn health_gate(
             Err(e) => {
                 streak = 0;
                 let msg = e.to_string();
-                if utils::probe_error::classify(&msg) == utils::probe_error::ProbeOutcome::Permanent
+                if net::probe_error::classify(&msg) == net::probe_error::ProbeErrorClass::Permanent
                 {
                     return Err(format!(
                         "health-gate cannot verify {target}: {msg} (unretryable)"
@@ -343,7 +297,6 @@ pub async fn health_gate(
     ))
 }
 
-/// Probe (or apply, when `execute`) the daemon update on one host.
 const ASLEEP_SKIPPED: &str = "asleep, skipped";
 
 async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> FleetSystemResult {
@@ -352,14 +305,11 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
         id: t.peer_id.clone(),
         ..Default::default()
     };
-    if !t.is_local && utils::reachability::is_asleep(&t.peer_id) {
+    if !t.is_local && db::reachability::is_asleep(&t.peer_id) {
         row.status = UpdateRowStatus::Asleep;
         row.reason = Some(ASLEEP_SKIPPED.into());
         return row;
     }
-    // Pin `self_only` explicitly: the per-host leg of the fan-out must never
-    // re-enter it. Now that no id means EVERY system, this pin is what keeps a
-    // leg from fanning out again.
     let args = SystemUpdateArgs {
         execute,
         self_only: true,
@@ -386,21 +336,15 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
     row
 }
 
-/// Status and reason for one host's daemon row. Pure over the host's answer so
-/// the table is testable, and so an older peer's output maps onto the same
-/// statuses on this controller.
 fn system_row_outcome(
     out: &system::fleet::SystemUpdateOutput,
     execute: bool,
 ) -> (UpdateRowStatus, Option<String>) {
-    // Peers that predate the server-side flag still report both versions.
     let available = out.update_available.or_else(|| {
         let latest = out.latest.as_deref().filter(|l| !l.is_empty())?;
         (!out.current_version.is_empty())
             .then(|| system::update_state::is_update_available(&out.current_version, latest))
     });
-    // `fetch_blocked: None` is a peer too old to say; it is not blocked.
-    // Blocked only matters when there may be something to fetch.
     let blocked = out.fetch_blocked == Some(true) && available != Some(false);
     let blocked_reason = || {
         out.fetch_blocked_reason
@@ -409,8 +353,6 @@ fn system_row_outcome(
     };
     if !out.errors.is_empty() {
         let errors = out.errors.join("; ");
-        // An apply on a host that cannot fetch fails BECAUSE it cannot fetch;
-        // the structural cause names the remedy, the error alone does not.
         return if blocked {
             (
                 UpdateRowStatus::Blocked,
@@ -425,9 +367,6 @@ fn system_row_outcome(
     }
     match available {
         Some(true) if blocked => (UpdateRowStatus::Blocked, Some(blocked_reason())),
-        // An execute that left an available update unapplied without an error:
-        // the host's notes are the only account of why (e.g. a dev build skips
-        // release applies without a note).
         Some(true) if execute => {
             if out.notes.is_empty() {
                 (
@@ -447,7 +386,6 @@ fn system_row_outcome(
     }
 }
 
-/// Enumerate installed plugins on one host and probe/apply each to newest.
 #[derive(Clone, Copy)]
 struct RollMode {
     execute: bool,
@@ -460,7 +398,7 @@ async fn run_plugins(
     ctx: &contract::ToolCtx,
     out: &mut FleetUpdateOutput,
 ) {
-    if !t.is_local && utils::reachability::is_asleep(&t.peer_id) {
+    if !t.is_local && db::reachability::is_asleep(&t.peer_id) {
         return;
     }
     let list = match dispatch_at::<system_plugins::plugin_manager::PluginList>(
@@ -478,7 +416,6 @@ async fn run_plugins(
         }
     };
 
-    // Only rows that are actually present on the host are updatable.
     let installed: Vec<_> = list
         .plugins
         .into_iter()
@@ -490,14 +427,6 @@ async fn run_plugins(
         })
         .collect();
 
-    // A probe APPLIES NOTHING, so the per-plugin lookups have no ordering
-    // requirement and run concurrently. This was the inner loop of the cost in
-    // #626: one release-source lookup per plugin per host, in series, is what
-    // made a read-only fleet probe outlast an MCP client's idle timeout.
-    //
-    // An APPLY stays strictly sequential. Concurrent plugin installs on one
-    // host race the plugin manager, and a fast wrong answer is not the trade
-    // being made here.
     if mode.execute {
         for p in installed {
             let row = probe_or_apply(t, &p.name, p.installed_version.clone(), mode, ctx).await;
@@ -511,11 +440,6 @@ async fn run_plugins(
     out.plugins.extend(futures::future::join_all(probes).await);
 }
 
-/// Probe (or apply) one plugin on one host, yielding its result row.
-///
-/// Extracted so the concurrent probe path and the sequential apply path run
-/// IDENTICAL per-plugin logic — two copies would be two chances for a dry run
-/// and an apply to disagree about what they observed.
 async fn probe_or_apply(
     t: &Target,
     name: &str,
@@ -551,16 +475,19 @@ async fn probe_or_apply(
     row
 }
 
-/// Status, reason and applied version for one plugin row. Derived from the
-/// versions rather than the host's `update_available` alone, so an older peer
-/// that still reinstalls the same version reads as `up_to_date`.
 fn plugin_row_outcome(
     out: &PluginUpdateOutput,
 ) -> (UpdateRowStatus, Option<String>, Option<String>) {
     let target = out.target_version.as_str();
-    // No release source (sideloaded): the host's note says why.
     if target.is_empty() {
         return (UpdateRowStatus::Unknown, Some(out.note.clone()), None);
+    }
+    if let Some(e) = out.load_error.as_ref().filter(|_| !out.executed) {
+        return (
+            UpdateRowStatus::UpdateAvailable,
+            Some(format!("installed, failed to load: {e}")),
+            None,
+        );
     }
     let installed = out.installed_version.as_deref();
     let changed = installed.is_none_or(|cur| norm(cur) != norm(target));
@@ -580,32 +507,6 @@ fn plugin_row_outcome(
     }
 }
 
-/// [MUTATES STATE] Update the WHOLE fleet. Fires by default: applies to every
-/// joined peer's daemon then every installed plugin on every host.
-/// `dryRun`/`--dry-run` previews instead.
-///
-/// ## Order, and why
-///
-/// Per [[orca-must-never-bring-down-host]] the fleet is never updated
-/// concurrently and the controller never restarts itself mid-fan-out. Three
-/// phases deliver that:
-///
-/// 1. **Remote daemons** — sequential, health-gated between hosts.
-/// 2. **Plugins** — every installed plugin on every host, including this one.
-/// 3. **The LOCAL daemon** — genuinely last.
-///
-/// Phase 3 used to sit at the end of phase 1, which made "local last" true only
-/// *within* phase 1. Applying locally schedules a 2-second detached supervisor
-/// restart (sized for a host-scope update, where the RPC returns immediately),
-/// so SIGTERM landed a couple of seconds into a plugin phase that iterates every
-/// host — and which plugins actually got updated was a race decided by how far
-/// phase 2 had walked (#649). Moving the local apply behind phase 2 means the
-/// one step that kills this process is the last work there is.
-///
-/// A failing host is recorded and the fan-out continues past it.
-///
-/// Plain function, NOT an `#[orca_tool]`: reached only through
-/// [`crate::fleet::FleetUpdateHook`] from the one `system.update` tool.
 pub async fn fleet_update(
     req: system::fleet::FleetUpdateRequest,
     ctx: &contract::ToolCtx,
@@ -811,19 +712,8 @@ async fn roll_local_daemon(targets: &[Target], ctx: &contract::ToolCtx, run: &mu
     }
 }
 
-/// Does this controller hold the mesh identity needed to DIAL a peer? Returns a
-/// refusal when it does not.
-///
-/// A roll launched ~30s after the controller's own daemon restarted no-opped the
-/// entire fleet, reporting `No route to host` against all nine peers while the
-/// network was provably fine (#618). `system.health` said healthy at 17s uptime,
-/// because an HTTP daemon answering says nothing about whether the mesh
-/// transport can open an OUTBOUND connection — liveness is not readiness.
-///
-/// Checked only when there are remote targets: a founder alone in its own mesh
-/// updates itself perfectly well and must not be refused.
 fn controller_dial_readiness(pki_dir: &std::path::Path, version: &str) -> Option<String> {
-    let st = utils::pki::mesh_cert_status(pki_dir, version);
+    let st = pki::mesh_cert_status(pki_dir, version);
     let mut missing = Vec::new();
     if !st.membership.member {
         missing.push("mesh CA certificate");
@@ -843,9 +733,6 @@ fn controller_dial_readiness(pki_dir: &std::path::Path, version: &str) -> Option
     ))
 }
 
-/// Errors that mean "the connection never got there" — as opposed to a peer that
-/// answered and refused. Used to tell a controller-side fault from N independent
-/// target faults (#618).
 fn is_unreached(msg: &str) -> bool {
     const NEVER_REACHED: &[&str] = &[
         "No route to host",
@@ -860,16 +747,6 @@ fn is_unreached(msg: &str) -> bool {
     NEVER_REACHED.iter().any(|n| msg.contains(n))
 }
 
-/// When EVERY remote host failed and every failure is connect-class, say so once
-/// as a controller-side fault instead of leaving N rows that each blame a peer.
-///
-/// The measured output read as nine independent target failures when the single
-/// actual fault was local, which points diagnosis in exactly the wrong direction
-/// — the natural next step from that output is to investigate the network and
-/// the peers, and both were healthy (#618).
-///
-/// Requires more than one host: a single unreachable peer is far likelier to be
-/// that peer's own problem than the controller's.
 fn all_peers_unreached(rows: &[&FleetSystemResult]) -> Option<String> {
     if rows.len() < 2 {
         return None;
@@ -890,14 +767,6 @@ fn all_peers_unreached(rows: &[&FleetSystemResult]) -> Option<String> {
     ))
 }
 
-/// Warn that the gate logic this roll SHIPS is not the gate logic it RAN.
-///
-/// The controller updates itself last, so it runs the old gate for the whole
-/// fan-out and a fix to the health gate cannot be exercised by the release that
-/// delivers it (#623). Local-last is correct and stays — it is what stops the
-/// controller restarting itself mid-fan-out, per
-/// [[orca-must-never-bring-down-host]]. The defect is that nobody was told, so
-/// two consecutive releases shipped gate fixes that were inert.
 fn gate_skew_note(controller_version: &str, applied: &[&str]) -> Option<String> {
     let newer = applied
         .iter()
@@ -910,13 +779,6 @@ fn gate_skew_note(controller_version: &str, applied: &[&str]) -> Option<String> 
     ))
 }
 
-/// Log one host's daemon outcome as it happens.
-///
-/// The whole fan-out buffers its result until the end, so a multi-minute roll
-/// wrote one line of output for ~21 minutes and there was no way to tell work
-/// from a hang (#608). These lines land in `daemon.jsonl` while the roll is
-/// still running, which is the progress signal operators were reduced to
-/// grepping for side effects to get.
 fn note_system_progress(row: &FleetSystemResult) {
     let reason = row.reason.as_deref().unwrap_or("");
     match row.status {
@@ -940,9 +802,6 @@ fn note_system_progress(row: &FleetSystemResult) {
     }
 }
 
-/// Mesh's implementation of the `system` fleet-update seam. Registered on the
-/// `ToolCtx` by the server (see `server::mcp::build_tool_ctx`), alongside
-/// `ServerHostRefreshHook`.
 #[derive(Clone, Copy, Debug)]
 pub struct MeshFleetUpdateHook;
 
@@ -957,10 +816,6 @@ impl system::fleet::FleetUpdateHook for MeshFleetUpdateHook {
     }
 }
 
-/// Newest fleet-update run record on this host, if any.
-///
-/// Pure over a directory listing so the "newest" rule is testable without
-/// running a roll.
 fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .ok()?
@@ -973,9 +828,6 @@ fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
         })
         .collect();
-    // The filename encodes an RFC3339 instant, so lexicographic order IS
-    // chronological order — already pinned by
-    // `run_record_filename_is_shell_safe_and_sorts_chronologically`.
     names.sort();
     names.pop().map(|n| dir.join(n))
 }
@@ -1053,18 +905,6 @@ mod tests {
     use super::*;
     use mesh::fleet_targets::LOCAL_PEER;
 
-    /// Pins the plugin APPLY path to sequential dispatch.
-    ///
-    /// Structural for the same reason as the gate test below: the failure is a
-    /// race inside a remote plugin manager, which cannot be reproduced
-    /// in-process where a local target never crosses the wire.
-    ///
-    /// The probe path is deliberately concurrent (#626 — serial per-plugin
-    /// release lookups are what made a read-only fleet probe outlast an MCP
-    /// client's 300s idle timeout). The apply path must NOT follow it: two
-    /// concurrent installs on one host race each other, and the speed is not
-    /// worth it. The two paths sit next to each other in `run_plugins`, so the
-    /// tempting edit is to "finish the job" and parallelise both.
     #[test]
     fn the_plugin_apply_path_stays_sequential() {
         let src = include_str!("fleet_update.rs");
@@ -1089,9 +929,6 @@ mod tests {
 
     #[test]
     fn skipping_plugins_is_stated_not_left_to_inference() {
-        // An empty plugin list is indistinguishable from "this fleet has no
-        // plugins". A skipped phase has to say so, or the output quietly
-        // misreports what was examined.
         let src = include_str!("fleet_update.rs");
         assert!(
             src.contains("plugin phase SKIPPED"),
@@ -1099,28 +936,9 @@ mod tests {
         );
     }
 
-    /// Pins the gate's probe to the AUTHENTICATED dispatch path.
-    ///
-    /// A structural test rather than a behavioural one, deliberately: the bug it
-    /// guards is a *missing credential*, and the only observable difference is a
-    /// refusal from a remote peer — which cannot be reproduced in-process, since a
-    /// local target dispatches via `OrcaTool::run` and never crosses the wire at
-    /// all. So the thing worth pinning is the call itself.
-    ///
-    /// History: the probe used `peer_info::peer_update` -> `exec_peer`, whose
-    /// signature takes no `ToolCtx` and therefore cannot present a signed caller
-    /// token. Every peer enforcing `role = admin` on `system.update` refused it,
-    /// so this gate had never verified a peer on any host, and the refusal was
-    /// retried for the full 180s timeout — an inert safety check that looked
-    /// merely slow. Swapping the body back to either function would silently
-    /// restore that, with no failing test and no visible symptom beyond a gate
-    /// that always times out.
     #[test]
     fn health_gate_probes_through_the_authenticated_dispatch_path() {
         let src = include_str!("fleet_update.rs");
-        // Split at the signature so the doc comment above it — which names both
-        // forbidden functions while explaining why they are forbidden — is not
-        // itself mistaken for a call.
         let after_sig = src
             .split("async fn health_gate(")
             .nth(1)
@@ -1164,8 +982,6 @@ mod tests {
         assert!(a < b, "records must sort chronologically: {a} !< {b}");
     }
 
-    /// The record is the durable copy of a roll whose last act severs the
-    /// caller's connection, so it must be valid JSON that reads back.
     #[test]
     fn persist_writes_a_reloadable_report() {
         let dir = tempfile::tempdir().unwrap();
@@ -1316,9 +1132,7 @@ mod tests {
     fn lock_is_stale_only_past_the_ttl() {
         let start = "2026-09-26T04:00:00Z";
         let at = |s: &str| utils::time::Timestamp::parse_rfc3339(s).unwrap();
-        // Mid-roll: a long but live roll must not be broken into.
         assert!(!lock_is_stale(start, &at("2026-09-26T05:29:00Z")));
-        // Past the TTL: a crashed controller must not block the fleet forever.
         assert!(lock_is_stale(start, &at("2026-09-26T06:00:00Z")));
     }
 
@@ -1329,9 +1143,6 @@ mod tests {
         assert!(!lock_is_stale("not a timestamp", &now));
     }
 
-    /// "Already running" with no holder is unactionable. The refusal must name
-    /// who holds it and since when, so an operator can decide between waiting
-    /// and breaking it (#616).
     #[test]
     fn lock_refusal_names_the_holder_and_when_it_started() {
         let msg = lock_refusal(&LockRecord {
@@ -1345,8 +1156,6 @@ mod tests {
         assert!(msg.contains("--fleet-option break-lock"), "{msg}");
     }
 
-    /// A lock file missing its fields must still produce a usable refusal
-    /// rather than panicking or claiming a holder it cannot name.
     #[test]
     fn lock_refusal_degrades_without_fields() {
         let msg = lock_refusal(&LockRecord::default());
@@ -1363,7 +1172,7 @@ mod tests {
     #[tokio::test]
     async fn an_asleep_host_is_skipped_and_says_so() {
         let peer_id = uuid::Uuid::now_v7().to_string();
-        utils::reachability::mark_asleep(&peer_id, std::time::Instant::now());
+        db::reachability::mark_asleep(&peer_id, std::time::Instant::now());
         let target = Target {
             host: "brisk".into(),
             peer_ref: peer_id.clone(),
@@ -1387,7 +1196,7 @@ mod tests {
         )
         .await;
         assert!(plugins.errors.is_empty());
-        utils::reachability::remove(&peer_id);
+        db::reachability::remove(&peer_id);
     }
 
     #[tokio::test]
@@ -1420,8 +1229,6 @@ mod tests {
         }
 
         let cfg = Arc::new(contract::config::Config::sandboxed());
-        // No RemoteExec service registered: the mesh path would error, so a
-        // successful call proves the local target ran in-process (#451).
         let ctx = contract::ToolCtx::new(cfg);
 
         let local = Target {
@@ -1433,8 +1240,6 @@ mod tests {
         let out = dispatch_at::<Probe>(&local, A, &ctx).await.unwrap();
         assert_eq!(out, Out { ran_local: true });
 
-        // A remote target with no RemoteExec service registered errors — the
-        // local target above must NOT have taken this path.
         let remote = Target {
             host: "peer".into(),
             peer_id: "id-peer".into(),
@@ -1446,9 +1251,6 @@ mod tests {
 
     #[test]
     fn declares_no_empty_domain_update_tool() {
-        // The phantom top-level `update` DOMAIN is gone: this module declares no
-        // tool at all, so nothing registers with an empty domain. `orca update`
-        // survives only as the CLI alias for `system update --scope fleet`.
         assert!(
             dispatch::cli::ops().all(|o| !o.domain.is_empty()),
             "no op may register with an empty domain"
@@ -1458,9 +1260,6 @@ mod tests {
     #[test]
     fn bare_orca_update_is_a_cli_alias_for_system_update() {
         let root = dispatch::cli::build_root(clap::Command::new("orca"));
-        // `orca update` still parses. It no longer overrides any default:
-        // updating every system IS the default when no `--id` is given, so the
-        // alias and `orca system update` now mean exactly the same thing.
         let m = root
             .clone()
             .try_get_matches_from(["orca", "update"])
@@ -1468,14 +1267,12 @@ mod tests {
         let (name, sub) = m.subcommand().expect("update subcommand present");
         assert_eq!(name, "update");
         assert_eq!(sub.get_one::<String>("id"), None);
-        // `--scope` is gone from the CLI entirely.
         assert!(
             root.clone()
                 .try_get_matches_from(["orca", "update", "--scope", "fleet"])
                 .is_err(),
             "`--scope` must no longer parse"
         );
-        // `--execute` (and the other fleet args) still parse on the alias.
         let m = root
             .try_get_matches_from([
                 "orca",
@@ -1491,7 +1288,6 @@ mod tests {
             sub.get_many::<crate::commands::FleetOption>("fleet_options")
                 .is_some_and(|mut o| o.any(|f| *f == crate::commands::FleetOption::Prerelease))
         );
-        // The alias resolves back to the ONE `system.update` op.
         assert_eq!(
             dispatch::cli::alias_target("update"),
             Some(("system", "update"))
@@ -1500,13 +1296,9 @@ mod tests {
 
     #[test]
     fn hook_forwards_to_the_fan_out() {
-        // The seam is the only entry point; assert it is wired to the one
-        // fan-out function (type-level — running it would need a peer roster).
         fn assert_hook<T: system::fleet::FleetUpdateHook>() {}
         assert_hook::<MeshFleetUpdateHook>();
     }
-
-    // ── #618 controller readiness and blame ────────────────────────────────
 
     fn errored(host: &str, err: &str) -> FleetSystemResult {
         FleetSystemResult {
@@ -1538,8 +1330,6 @@ mod tests {
 
     #[test]
     fn a_peer_that_answered_and_refused_is_not_a_controller_fault() {
-        // A refusal proves the connection got there, so the fault is genuinely
-        // on that side and must keep being reported per-host.
         let rows = [
             errored(
                 "a",
@@ -1764,7 +1554,26 @@ mod tests {
             ),
             executed,
             note: "note".into(),
+            load_error: None,
         }
+    }
+
+    #[test]
+    fn a_plugin_that_failed_to_load_reads_as_installed_not_missing() {
+        let mut out = plugin_out(None, "0.1.1", false);
+        out.load_error = Some(system_plugins::plugin_manager::PluginLoadError {
+            reason: system_plugins::plugin_manager::PluginLoadFailure::CrashedOnStart,
+            message: "exit 3".into(),
+        });
+        let (status, reason, applied) = plugin_row_outcome(&out);
+        assert_eq!(status, UpdateRowStatus::UpdateAvailable);
+        let reason = reason.expect("reason");
+        assert!(
+            reason.starts_with("installed, failed to load: "),
+            "{reason}"
+        );
+        assert!(!reason.contains("not installed"), "{reason}");
+        assert!(applied.is_none());
     }
 
     #[test]
@@ -1801,7 +1610,6 @@ mod tests {
                 Updated,
                 Some("0.1.1"),
             ),
-            // An older peer reinstalls the same version and reports executed.
             (
                 "reinstalled same",
                 plugin_out(Some("0.1.0"), "v0.1.0", true),
@@ -1888,13 +1696,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let refusal =
             controller_dial_readiness(dir.path(), "0.2.1").expect("an empty pki dir cannot dial");
-        // Must point at the controller, not the targets — that misdirection is
-        // the whole defect in #618.
         assert!(refusal.contains("controller is not ready"), "{refusal}");
         assert!(refusal.contains("LOCAL"), "{refusal}");
     }
-
-    // ── #623 gate skew ─────────────────────────────────────────────────────
 
     #[test]
     fn rolling_peers_past_the_controller_discloses_the_gate_blind_spot() {
@@ -1906,7 +1710,6 @@ mod tests {
     #[test]
     fn no_gate_skew_when_the_controller_is_already_on_the_rolled_version() {
         assert!(gate_skew_note("0.2.1-rc.7", &["0.2.1-rc.7"]).is_none());
-        // A leading `v` is a spelling difference, not a version difference.
         assert!(gate_skew_note("0.2.1-rc.7", &["v0.2.1-rc.7"]).is_none());
     }
 
@@ -1917,7 +1720,6 @@ mod tests {
 
     #[test]
     fn the_newest_record_is_the_one_reported() {
-        // An operator whose client aborted wants THIS roll, not last week's.
         let dir = tempfile::tempdir().unwrap();
         for name in [
             "fleet-update-2026-09-26T04-05-54Z.json",
@@ -1944,13 +1746,10 @@ mod tests {
 
     #[test]
     fn an_empty_log_dir_reports_nothing_rather_than_failing() {
-        // "No roll has run here" is an answer, not an error.
         let dir = tempfile::tempdir().unwrap();
         assert!(newest_record_in(dir.path()).is_none());
     }
 
-    /// The whole point is recovering a roll the caller lost, so the record a
-    /// real roll writes must read back through the status path.
     #[test]
     fn a_persisted_roll_reads_back_as_status() {
         let dir = tempfile::tempdir().unwrap();

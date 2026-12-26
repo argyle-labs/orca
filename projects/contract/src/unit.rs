@@ -1,17 +1,3 @@
-//! Managed-unit — the universal capability surface.
-//!
-//! See `docs/MANAGED-UNIT.md`. Five canonical verbs cover everything:
-//! [`Verb::List`] (collection GET + query), [`Verb::Detail`] (item GET),
-//! [`Verb::Create`] (provision, backup, exec, add), [`Verb::Update`] (start,
-//! stop, restart, migrate, restore, configure, version-bump), [`Verb::Delete`]
-//! (destroy, remove). Plugins declare typed arg/outcome schemas per verb per
-//! kind; orca validates + routes generically. No domain concepts leak into core.
-//!
-//! Mirrors the other capability registries (trait + process-global
-//! `LazyLock<RwLock<Vec<Arc<dyn ..>>>>` + `register_from_def` FFI proxy). Async
-//! trait methods are hand-desugared to [`BoxFuture`] (no `async_trait` macro).
-//! Everything on the surface is fully typed — no opaque `serde_json::Value`.
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
@@ -21,8 +7,6 @@ use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
-
-// ── Identity ──────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[schemars(
@@ -44,20 +28,11 @@ pub struct UnitId {
 }
 
 impl UnitId {
-    /// Compose a per-instance manager from a provider base name and an instance
-    /// scope: `scoped_manager("proxmox", "cluster-a") == "proxmox@cluster-a"`.
-    /// The inverse of [`UnitId::manager_scope`]. This `<base>@<scope>` convention
-    /// is the one core routing ([`owner_of`]) recognises, so plugins must build
-    /// per-instance managers through this rather than hand-formatting `@`.
     #[must_use]
     pub fn scoped_manager(base: &str, scope: &str) -> String {
         format!("{base}@{scope}")
     }
 
-    /// Split this unit's manager into `(base, Some(scope))` for a per-instance
-    /// manager (`proxmox@cluster-a`) or `(base, None)` for a bare one (`local`).
-    /// The single parse point for the `@` convention — plugins read their
-    /// instance name from here instead of re-implementing `strip_prefix`.
     #[must_use]
     pub fn manager_scope(&self) -> (&str, Option<&str>) {
         match self.manager.split_once('@') {
@@ -66,14 +41,11 @@ impl UnitId {
         }
     }
 
-    /// The provider base name of this unit's manager, ignoring any `@scope`.
     #[must_use]
     pub fn manager_base(&self) -> &str {
         self.manager_scope().0
     }
 }
-
-// ── Six canonical verbs ───────────────────────────────────────────────────────
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -92,7 +64,6 @@ pub enum Verb {
 }
 
 impl Verb {
-    /// The [`Verb`] a set of [`VerbArgs`] carries.
     #[must_use]
     pub const fn of(args: &VerbArgs) -> Self {
         match args {
@@ -105,8 +76,6 @@ impl Verb {
         }
     }
 }
-
-// ── Typed verb payloads ───────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[schemars(
@@ -250,8 +219,6 @@ pub enum VerbArgs {
     Upsert(UpsertArgs),
 }
 
-// ── Typed outcomes ────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[schemars(
     description = "One contributing source of a (possibly deduplicated) unit — the manager that reported it and the locality of the path it was reached over. A unit seen by several managers (e.g. every node of a PVE cluster, or both a container runtime and its orchestrator) collapses to one [`ItemOutcome`] carrying every source, so nothing is lost and the router can later pick the cheapest path."
@@ -314,7 +281,7 @@ pub struct ItemOutcome {
     pub canonical: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "The resolved canonical identity — a uuidv7 (hyphenated string), filled in by core during the List merge from [`Self::canonical_key`] via the registered resolver ([`set_canonical_resolver`]). This is the pure, opaque identity references point at (dependents, delegated repairs); the descriptive `id` / `sources` are the routing axis and never *are* the identity. `None` when no resolver is installed (thin builds / unit tests)."
+        description = "The resolved canonical identity — a uuidv7 (hyphenated string), filled in by core during the List merge from [`Self::canonical_key`] via the registered resolver ([`set_canonical_resolver`]). This is the pure, opaque identity references point at (dependents, delegated repairs); the descriptive `id` / `sources` are the routing axis and never *are* the identity. `None` when no resolver is installed (thin builds / unit tests), and for up to a minute after core first sees a unit: the read path never mints, so an unseen key is queued and minted by a background task, and carries its id on the next List."
     )]
     pub canonical_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -330,9 +297,6 @@ pub struct ItemOutcome {
 }
 
 impl ItemOutcome {
-    /// A raw provider item — no canonical id, no sources yet (both are filled in
-    /// by the List merge). This is the constructor providers should use so new
-    /// dedup fields don't force call-site churn.
     #[must_use]
     pub const fn new(id: UnitId, payload: String) -> Self {
         Self {
@@ -345,23 +309,18 @@ impl ItemOutcome {
         }
     }
 
-    /// Set the provider-supplied canonical identity (builder style).
     #[must_use]
     pub fn with_canonical(mut self, canonical: impl Into<String>) -> Self {
         self.canonical = Some(canonical.into());
         self
     }
 
-    /// Set the datacenter / cluster name this unit belongs to (builder style).
     #[must_use]
     pub fn with_datacenter(mut self, datacenter: impl Into<String>) -> Self {
         self.datacenter = Some(datacenter.into());
         self
     }
 
-    /// The key this item deduplicates on: its explicit [`Self::canonical`], or
-    /// the fallback `manager/kind/id` (which never collides across managers, so
-    /// providers that set no canonical are never merged with anything else).
     #[must_use]
     pub fn canonical_key(&self) -> String {
         self.canonical
@@ -394,7 +353,6 @@ pub fn merge_by_canonical(items: Vec<ItemOutcome>) -> Vec<ItemOutcome> {
                         existing.sources.push(s);
                     }
                 }
-                // A later sighting may know the datacenter the first didn't.
                 if existing.datacenter.is_none() {
                     existing.datacenter = item.datacenter;
                 }
@@ -405,46 +363,26 @@ pub fn merge_by_canonical(items: Vec<ItemOutcome>) -> Vec<ItemOutcome> {
         .into_iter()
         .filter_map(|k| by_key.remove(&k).map(|item| (k, item)))
         .map(|(key, mut item)| {
-            // Emit sources cheapest-first by locality so a consumer can route to
-            // `sources[0]` and fall through the rest. Peer-hop + latency (which
-            // need mesh state) are layered on by `cheapest_source` at route time.
-            // Stable sort keeps registered order within a tier.
             item.sources
                 .sort_by_key(|s| locality_tier(s.locality.as_deref()));
-            // Point the representative id at the cheapest source's manager, so a
-            // Detail/Update/Delete on the deduped unit routes through `owner_of`
-            // over the lowest-cost path with no extra plumbing. For a single
-            // source this is a no-op; for a cluster it picks the best member.
             if let Some(best) = item.sources.first() {
                 item.id.manager = best.manager.clone();
             }
-            // Resolve the pure canonical identity from the DEDUP key — captured
-            // before the manager rewrite above, which would otherwise change the
-            // composite-fallback coordinates. `None` when no resolver installed.
             item.canonical_id = resolve_canonical(&key);
             item
         })
         .collect()
 }
 
-/// Resolver mapping a unit's dedup key ([`ItemOutcome::canonical_key`]) to its
-/// canonical uuidv7 identity (hyphenated string). Core installs this at daemon
-/// boot, backed by the persisted `unit_identity` registry (mint-once, stable
-/// after). Thin builds / unit tests leave it unset — [`resolve_canonical`] then
-/// returns `None` and identity resolution is simply skipped.
 type CanonicalResolver = dyn Fn(&str) -> Option<String> + Send + Sync;
 static CANONICAL_RESOLVER: RwLock<Option<Arc<CanonicalResolver>>> = RwLock::new(None);
 
-/// Install the canonical-identity resolver (called once at daemon boot).
-/// Idempotent — a later call replaces the resolver.
 pub fn set_canonical_resolver(resolver: Arc<CanonicalResolver>) {
     *CANONICAL_RESOLVER
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Some(resolver);
 }
 
-/// Resolve a dedup key to its canonical uuidv7 identity, or `None` when no
-/// resolver is installed.
 pub fn resolve_canonical(key: &str) -> Option<String> {
     CANONICAL_RESOLVER
         .read()
@@ -511,30 +449,20 @@ pub enum VerbOutcome {
     Action(ActionOutcome),
 }
 
-// ── Declarations (plugin declares HOW) ────────────────────────────────────────
-
-/// One action variant a plugin declares for [`Verb::Create`] or [`Verb::Update`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionDecl {
-    /// Action name (`start`, `stop`, `provision`, `backup`, `exec`, `add`, …).
     pub action: String,
-    /// JSON Schema for the action's payload. `None` = no payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_schema: Option<Schema>,
-    /// JSON Schema for the action's response payload. `None` = `ActionOutcome`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_schema: Option<Schema>,
 }
 
-/// A declared verb + its typed schema surface. List/Detail carry query schemas;
-/// Create/Update carry action rosters; Delete carries no schema.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerbDecl {
     pub verb: Verb,
-    /// For [`Verb::List`] / [`Verb::Detail`]: extra query param schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_schema: Option<Schema>,
-    /// For [`Verb::Create`] / [`Verb::Update`]: the actions this kind supports.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionDecl>,
 }
@@ -585,8 +513,6 @@ pub struct SetResourcesResult {
 }
 
 impl ActionDecl {
-    /// An action with no payload/response schema — the common case for
-    /// lifecycle verbs (`start`, `stop`, …) whose semantics are the action name.
     pub fn new(action: impl Into<String>) -> Self {
         Self {
             action: action.into(),
@@ -595,10 +521,6 @@ impl ActionDecl {
         }
     }
 
-    /// The canonical [`ACTION_SET_RESOURCES`] update action, wired with its typed
-    /// [`SetResourcesPayload`] / [`SetResourcesResult`] schemas. A runtime provider
-    /// adds this to its [`VerbDecl::update`] roster to advertise it can resize a
-    /// unit's compute resources.
     #[must_use]
     pub fn set_resources() -> Self {
         Self::with_schemas(
@@ -608,8 +530,6 @@ impl ActionDecl {
         )
     }
 
-    /// An action carrying typed payload and/or response schemas (e.g. a
-    /// `provision` create that takes a typed body and returns a typed result).
     pub fn with_schemas(
         action: impl Into<String>,
         payload_schema: Option<Schema>,
@@ -648,8 +568,6 @@ impl VerbDecl {
             actions: vec![],
         }
     }
-    /// A [`Verb::Update`] declaring the action roster it supports (lifecycle
-    /// verbs like `start`/`stop`/`restart`, config patches, …).
     #[must_use]
     pub const fn update(actions: Vec<ActionDecl>) -> Self {
         Self {
@@ -658,8 +576,6 @@ impl VerbDecl {
             actions,
         }
     }
-    /// A [`Verb::Create`] declaring the action roster it supports (`provision`,
-    /// `backup`, `add`, …), each typically carrying a payload/response schema.
     #[must_use]
     pub const fn create(actions: Vec<ActionDecl>) -> Self {
         Self {
@@ -668,9 +584,6 @@ impl VerbDecl {
             actions,
         }
     }
-    /// A [`Verb::Upsert`] declaring the action roster it supports (typically the
-    /// single `set` action). Create-or-replace by key; does not care whether the
-    /// item already exists.
     #[must_use]
     pub const fn upsert(actions: Vec<ActionDecl>) -> Self {
         Self {
@@ -683,23 +596,13 @@ impl VerbDecl {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KindDeclaration {
-    /// Free kind string (`vm`, `lxc`, `tv_show`, `movie`, `service`, …).
     pub kind: String,
     pub verbs: Vec<VerbDecl>,
-    /// This kind's minimal, restore-sufficient state (the generalization of
-    /// `service`'s `data_paths()`). `None` = the kind declares no state to core;
-    /// a provider may still implement the [`ACTION_BACKUP`] / [`ACTION_RESTORE`]
-    /// actions itself (proxmox drives `vzdump` regardless), but declaring a spec
-    /// makes the minimal state explicit and inspectable for the scheduler and the
-    /// backup-target layer. See [`crate::backup::BackupSpec`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_spec: Option<crate::backup::BackupSpec>,
 }
 
 impl KindDeclaration {
-    /// A kind declaring `verbs` and no backup spec. Use [`Self::with_backup_spec`]
-    /// to attach one. Keeps existing call sites terse and future field additions
-    /// from breaking them.
     pub fn new(kind: impl Into<String>, verbs: Vec<VerbDecl>) -> Self {
         Self {
             kind: kind.into(),
@@ -708,7 +611,6 @@ impl KindDeclaration {
         }
     }
 
-    /// Declare this kind's minimal state.
     #[must_use]
     pub fn with_backup_spec(mut self, spec: crate::backup::BackupSpec) -> Self {
         self.backup_spec = Some(spec);
@@ -731,27 +633,15 @@ pub struct UnitDescriptor {
     pub parent: Option<UnitId>,
 }
 
-// ── Provider trait ────────────────────────────────────────────────────────────
-
-/// A source of managed units/resources. One plugin may register multiple
-/// providers (one per resource domain). Each provider declares any number of
-/// kind surfaces. Async methods return [`BoxFuture`].
 pub trait UnitProvider: Send + Sync {
-    /// Provider/registry name (registry key; replace-in-place on re-register).
     fn name(&self) -> &str;
 
-    /// Declare all kind surfaces this provider implements. Sync + cheap.
     fn declarations(&self) -> Vec<KindDeclaration>;
 
-    /// Enumerate units for lifecycle-managed kinds (VMs, containers, services).
-    /// Pure query-based providers (media libraries) return `Ok(vec![])`.
     fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>>;
 
-    /// Perform a canonical verb. The verb is encoded in `args` ([`Verb::of`]).
     fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>>;
 }
-
-// ── Registry ──────────────────────────────────────────────────────────────────
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UnitProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
@@ -790,25 +680,13 @@ pub async fn all_units() -> Vec<UnitDescriptor> {
     out
 }
 
-// ── Host-side catalog + routing ─────────────────────────────────────────────────
-//
-// The catalog is the single source of truth for what the whole system exposes
-// at runtime. MCP (`tools/list`), the HTTP OpenAPI document, and the CLI
-// (`--help`) are all generated from [`catalog()`] — never hand-maintained.
-// Adding a plugin therefore self-enriches every surface with no code change.
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogEntry {
-    /// Registry key of the provider exposing this kind (`docker`, `proxmox`, …).
     pub provider: String,
-    /// The kind string (`container`, `vm`, `tv_show`, …).
     pub kind: String,
-    /// Every verb this provider implements for this kind, with typed schemas.
     pub verbs: Vec<VerbDecl>,
 }
 
-/// The complete runtime surface: every kind every registered provider exposes.
-/// Rebuilt on demand so it always reflects currently-loaded plugins.
 #[must_use]
 pub fn catalog() -> Vec<CatalogEntry> {
     let mut out = Vec::new();
@@ -825,7 +703,6 @@ pub fn catalog() -> Vec<CatalogEntry> {
     out
 }
 
-/// Providers that declare a given kind. Empty when nothing exposes it.
 #[must_use]
 pub fn providers_for_kind(kind: &str) -> Vec<Arc<dyn UnitProvider>> {
     providers()
@@ -840,14 +717,6 @@ pub fn owner_of(id: &UnitId) -> Option<Arc<dyn UnitProvider>> {
     providers().into_iter().find(|p| p.name() == base)
 }
 
-/// Route a verb to the right provider(s) and return the merged outcome.
-///
-/// - [`Verb::List`] fans out to every provider (or only those declaring
-///   `query.kind` when set) and merges the items.
-/// - [`Verb::Detail`] / [`Verb::Update`] / [`Verb::Delete`] / [`Verb::Upsert`]
-///   route to the single provider that [`owner_of`] the target id.
-/// - [`Verb::Create`] has no existing target to derive an owner from — callers
-///   must pick the provider explicitly via [`dispatch_to`].
 pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
     match args {
         VerbArgs::List(l) => {
@@ -860,28 +729,14 @@ pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
             for p in targets {
                 match p.invoke(VerbArgs::List(l.clone())).await {
                     Ok(VerbOutcome::Items(items)) => {
-                        // Per-provider totals are dropped: after cross-manager
-                        // dedup the only honest count is the merged item count,
-                        // recomputed below.
                         merged.items.extend(items.items);
                     }
-                    // A misbehaving provider returning a non-list outcome for a
-                    // broad List must not sink the whole fleet-wide query — warn
-                    // and skip it, exactly like an outright error below. (Also
-                    // removes a cross-test flake: the process-global registry is
-                    // shared, so a concurrently-registered provider answering
-                    // List with an Action outcome would otherwise abort dispatch.)
                     Ok(other) => {
                         tracing::warn!(
                             provider = %p.name(),
                             "unit List fan-out: provider returned non-list outcome {other:?}; skipping"
                         );
                     }
-                    // A single provider failing a broad list must not sink the
-                    // whole query — skip it and keep merging the rest. Log at
-                    // warn so the failure is observable: a silent skip makes a
-                    // misconfigured/erroring provider look like it simply has no
-                    // units, which is indistinguishable from success.
                     Err(e) => {
                         tracing::warn!(
                             provider = %p.name(),
@@ -891,11 +746,6 @@ pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
                     }
                 }
             }
-            // Collapse the same real unit reported by multiple managers (every
-            // node of a cluster, a container seen by runtime + orchestrator, …)
-            // into one item carrying all sources. Providers that set no
-            // canonical id dedup on `manager/kind/id`, which never collides
-            // cross-manager, so this is a no-op for them.
             merged.items = merge_by_canonical(merged.items);
             merged.total = u64::try_from(merged.items.len()).ok();
             Ok(VerbOutcome::Items(merged))
@@ -903,8 +753,6 @@ pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
         VerbArgs::Detail(d) => route_targeted(&d.id.clone(), VerbArgs::Detail(d)).await,
         VerbArgs::Update(u) => route_targeted(&u.id.clone(), VerbArgs::Update(u)).await,
         VerbArgs::Delete(d) => route_targeted(&d.id.clone(), VerbArgs::Delete(d)).await,
-        // Upsert carries the target id: route by its manager (owner_of resolves by
-        // manager name, so create-if-absent works even before the item exists).
         VerbArgs::Upsert(u) => route_targeted(&u.id.clone(), VerbArgs::Upsert(u)).await,
         VerbArgs::Create(_) => Err(anyhow::anyhow!(
             "Create has no target to route from; call dispatch_to(provider, args)"
@@ -941,25 +789,9 @@ pub async fn dispatch_to(provider: &str, args: VerbArgs) -> Result<VerbOutcome> 
     invoke_targeted(&*p, args).await
 }
 
-// ── Update-with-backup guard (MINIMAL-BACKUP.md §4.3) ──────────────────────────
-//
-// The centralized, gap-free replacement for per-host "backup before update"
-// shell wrappers: before a mutating verb runs, the same unit's `backup` action
-// is dispatched, and a backup failure ABORTS the mutation. Backup and restore
-// are ordinary managed-unit actions (`Update { action: "backup" | "restore" }`),
-// routable by unit id like any other verb — providers declare and implement
-// them; core only names them and sequences the guard.
-
-/// Canonical action name for taking a unit's minimal backup
-/// (`Update { action: "backup" }`), producing a [`crate::BackupRef`].
 pub const ACTION_BACKUP: &str = "backup";
-/// Canonical action name for restoring a unit from a backup
-/// (`Update { action: "restore" }` carrying a [`crate::RestorePayload`]).
 pub const ACTION_RESTORE: &str = "restore";
 
-/// No-data lifecycle / read actions that never warrant a pre-mutation backup —
-/// they change no persistent state, and `backup`/`restore` themselves must be
-/// excluded (guarding `backup` would recurse; a `restore` is already recovery).
 const UNGUARDED_ACTIONS: &[&str] = &[
     "start",
     "stop",
@@ -981,8 +813,6 @@ pub fn action_is_guarded(args: &VerbArgs) -> bool {
     }
 }
 
-/// The target unit id of a guarded verb (`Update` / `Upsert` / `Delete` all
-/// carry one; other verbs return `None`).
 const fn guarded_target(args: &VerbArgs) -> Option<&UnitId> {
     match args {
         VerbArgs::Update(u) => Some(&u.id),
@@ -992,17 +822,6 @@ const fn guarded_target(args: &VerbArgs) -> Option<&UnitId> {
     }
 }
 
-/// Run a mutating verb behind the pre-mutation backup guard.
-///
-/// When `back_up` is true and `args` is a [guarded](action_is_guarded) verb, the
-/// same unit's [`ACTION_BACKUP`] action is dispatched first; **if the backup
-/// fails, the mutation is aborted** and the backup error is returned. Otherwise
-/// the mutation proceeds. Non-guarded verbs (and `back_up == false`) pass
-/// straight through to [`dispatch`].
-///
-/// `back_up` is resolved by the caller from the unit's [`crate::BackupPolicy`] /
-/// [`crate::BackupGate`] (see [`crate::BackupGate::decide`]) plus any interactive
-/// consent — the contract layer stays free of prompting and policy storage.
 pub async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutcome> {
     if back_up
         && action_is_guarded(&args)
@@ -1026,9 +845,6 @@ pub async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutco
     dispatch(args).await
 }
 
-// ── FFI bridge ────────────────────────────────────────────────────────────────
-
-// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -1045,13 +861,11 @@ pub const UNITS_OP: &str = "units";
 pub const DECLARATIONS_OP: &str = "declarations";
 pub const INVOKE_OP: &str = "invoke";
 
-/// Wire payload for [`INVOKE_OP`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InvokeCall {
     pub args: VerbArgs,
 }
 
-// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     let declarations = invoke(DECLARATIONS_OP, serde_json::json!({}), None).map_or_else(
@@ -1066,7 +880,6 @@ pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     Ok(())
 }
 
-// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct FfiUnitProvider {
     name: String,
@@ -1143,8 +956,6 @@ impl UnitProvider for FfiUnitProvider {
 const fn changes_units(args: &VerbArgs) -> bool {
     !matches!(Verb::of(args), Verb::List | Verb::Detail)
 }
-
-// ── Plugin-side dispatch ──────────────────────────────────────────────────────
 
 pub async fn dispatch_op(
     provider: &dyn UnitProvider,
@@ -1230,8 +1041,6 @@ mod tests {
     #[test]
     fn kind_declaration_builder_and_backup_spec_serde() {
         use crate::backup::{BackupSpec, BackupStrategy};
-        // `new` leaves the spec absent, and an absent spec is skipped in JSON so
-        // every existing declaration serializes byte-identically.
         let bare = KindDeclaration::new("container", vec![VerbDecl::list()]);
         assert!(bare.backup_spec.is_none());
         let json = serde_json::to_string(&bare).unwrap();
@@ -1240,7 +1049,6 @@ mod tests {
             "absent spec must not serialize"
         );
 
-        // `with_backup_spec` attaches and round-trips.
         let spec = BackupSpec::paths(["/opt/stacks/app".to_owned()]);
         let decl =
             KindDeclaration::new("stack", vec![VerbDecl::list()]).with_backup_spec(spec.clone());
@@ -1266,7 +1074,6 @@ mod tests {
             "set_resources must declare a response schema"
         );
 
-        // Partial payload: only the present fields serialize (grow RAM only).
         let payload = SetResourcesPayload {
             memory_mib: Some(8192),
             ..Default::default()
@@ -1277,7 +1084,6 @@ mod tests {
         let round: SetResourcesPayload = serde_json::from_str(&json).unwrap();
         assert_eq!(round, payload);
 
-        // It rides the ordinary Update verb, so the backup guard covers it.
         let args = VerbArgs::Update(UpdateArgs {
             caller: None,
             id: UnitId {
@@ -1464,8 +1270,6 @@ mod tests {
         assert!(deregister_provider("prov-unit-target"));
     }
 
-    // ── Native mock provider for host-side routing tests ────────────────────────
-
     struct MockProvider {
         name: String,
         kinds: Vec<String>,
@@ -1571,19 +1375,16 @@ mod tests {
 
     #[test]
     fn manager_scope_round_trips_and_splits() {
-        // Compose → split is a round-trip.
         let m = UnitId::scoped_manager("proxmox", "cluster-a");
         assert_eq!(m, "proxmox@cluster-a");
         let scoped = uid(&m, "vm", "100");
         assert_eq!(scoped.manager_scope(), ("proxmox", Some("cluster-a")));
         assert_eq!(scoped.manager_base(), "proxmox");
 
-        // A bare manager has no scope.
         let bare = uid("local", "service", "sshd");
         assert_eq!(bare.manager_scope(), ("local", None));
         assert_eq!(bare.manager_base(), "local");
 
-        // Only the first `@` splits; scope may itself contain `@`.
         let odd = uid("docker@host@weird", "container", "x");
         assert_eq!(odd.manager_scope(), ("docker", Some("host@weird")));
         assert_eq!(odd.manager_base(), "docker");
@@ -1591,7 +1392,6 @@ mod tests {
 
     #[test]
     fn merge_collapses_same_canonical_across_managers() {
-        // The same cluster guest reported by three member-node managers.
         let items: Vec<ItemOutcome> = ["proxmox@host-d", "proxmox@host-b", "proxmox@host-c"]
             .iter()
             .map(|m| {
@@ -1614,9 +1414,6 @@ mod tests {
 
     #[test]
     fn merge_resolves_canonical_id_from_dedup_key() {
-        // With a resolver installed, each merged item carries the resolved pure
-        // identity (uuidv7 in prod; a deterministic stand-in here), keyed on the
-        // dedup key — not the descriptive/routing coordinates.
         set_canonical_resolver(Arc::new(|k: &str| Some(format!("id-for-{k}"))));
         let items = vec![
             ItemOutcome::new(uid("proxmox@host-a", "lxc", "100"), "{}".into())
@@ -1658,8 +1455,6 @@ mod tests {
 
     #[test]
     fn merge_without_canonical_falls_back_to_manager_kind_id_no_collision() {
-        // No canonical set: two different managers with the same kind+id must
-        // NOT be merged (fallback key includes the manager).
         let items = vec![
             ItemOutcome::new(uid("docker@a", "container", "web"), "{}".into()),
             ItemOutcome::new(uid("docker@b", "container", "web"), "{}".into()),
@@ -1670,7 +1465,6 @@ mod tests {
             2,
             "distinct managers never collide on fallback key"
         );
-        // Each carries exactly its own implicit self-source.
         assert_eq!(merged[0].sources.len(), 1);
         assert_eq!(merged[0].sources[0].manager, "docker@a");
     }
@@ -1695,8 +1489,6 @@ mod tests {
 
     #[test]
     fn cheapest_prefers_local_manager_over_lower_locality_peer() {
-        // A LAN path on a peer (tier 1 + 1 hop = 2) loses to a remote-tier path
-        // on THIS orca (tier 2 + 0 hops = 2)… tie → latency decides.
         let sources = vec![
             src("proxmox@peer", Some("lan")),
             src("proxmox@local", Some("fqdn")),
@@ -1722,7 +1514,6 @@ mod tests {
             src("proxmox@host-b", Some("lan")),
             src("proxmox@host-c", Some("lan")),
         ];
-        // host-d is tier 2; host-b/host-c tier 1 tie → lower latency (host-c) wins.
         let pick = cheapest_source(
             &sources,
             |_| true,
@@ -1764,7 +1555,6 @@ mod tests {
         let items = vec![
             ItemOutcome::new(uid("proxmox@host-d", "lxc", "100"), "{}".into())
                 .with_canonical("c/lxc/100"),
-            // Same manager reports it twice — must not double-count the source.
             ItemOutcome::new(uid("proxmox@host-d", "lxc", "100"), "{}".into())
                 .with_canonical("c/lxc/100"),
         ];
@@ -1775,7 +1565,6 @@ mod tests {
 
     #[test]
     fn merge_adopts_datacenter_from_later_sighting() {
-        // First sighting doesn't know the cluster; a later one does.
         let items = vec![
             ItemOutcome::new(uid("proxmox@host-d", "lxc", "100"), "{}".into())
                 .with_canonical("c/lxc/100"),
@@ -1798,7 +1587,6 @@ mod tests {
                 .with_datacenter("cluster-a"),
         ];
         let groups = group_by_datacenter(items);
-        // cluster-a (first seen) then the ungrouped None bucket.
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].0.as_deref(), Some("cluster-a"));
         assert_eq!(groups[0].1.len(), 2);
@@ -1837,13 +1625,10 @@ mod tests {
             vec![uid("own-local", "service", "sshd")],
         ));
 
-        // per-endpoint manager routes to the base provider
         let p = owner_of(&uid("own-proxmox@cluster-a", "vm", "100")).unwrap();
         assert_eq!(p.name(), "own-proxmox");
-        // exact-match manager
         let p = owner_of(&uid("own-local", "service", "sshd")).unwrap();
         assert_eq!(p.name(), "own-local");
-        // unknown manager → no owner
         assert!(owner_of(&uid("nobody@x", "vm", "1")).is_none());
 
         assert!(deregister_provider("own-proxmox"));
@@ -1865,7 +1650,6 @@ mod tests {
             vec![uid("fan-c", "container", "x")],
         ));
 
-        // broad list: every provider
         let out = dispatch(VerbArgs::List(ListArgs::default())).await.unwrap();
         let items = match out {
             VerbOutcome::Items(i) => i,
@@ -1873,7 +1657,6 @@ mod tests {
                 panic!("expected items, got {other:?}")
             }
         };
-        // at least our 4 (registry is process-global; other tests may add more)
         assert!(
             items
                 .items
@@ -1884,7 +1667,6 @@ mod tests {
         );
         assert_eq!(items.total, u64::try_from(items.items.len()).ok());
 
-        // kind-scoped list: only vm providers
         let out = dispatch(VerbArgs::List(ListArgs {
             query: QueryArgs {
                 kind: Some("vm".into()),
@@ -1996,12 +1778,9 @@ mod tests {
         assert!(deregister_provider("dt-proxmox"));
     }
 
-    // ── Update-with-backup guard ────────────────────────────────────────────────
-
     #[test]
     fn guarded_classification() {
         let id = uid("g-prov", "lxc", "100");
-        // Mutating verbs targeting an existing unit are guarded…
         assert!(action_is_guarded(&VerbArgs::Update(UpdateArgs {
             caller: None,
             id: id.clone(),
@@ -2018,7 +1797,6 @@ mod tests {
             action: "set".into(),
             payload: None,
         })));
-        // …but no-data lifecycle / read / backup-itself actions are not.
         for action in ["start", "stop", "reboot", ACTION_BACKUP, ACTION_RESTORE] {
             assert!(
                 !action_is_guarded(&VerbArgs::Update(UpdateArgs {
@@ -2030,7 +1808,6 @@ mod tests {
                 "{action} must not be guarded"
             );
         }
-        // Create has no prior state to protect; List is a read.
         assert!(!action_is_guarded(&VerbArgs::Create(CreateArgs {
             action: "provision".into(),
             payload: None,
@@ -2039,8 +1816,6 @@ mod tests {
         assert!(!action_is_guarded(&VerbArgs::List(ListArgs::default())));
     }
 
-    // Records every action it is invoked with, in order, and optionally fails
-    // the `backup` action to exercise abort-on-failure.
     struct RecordingProvider {
         name: String,
         calls: Arc<std::sync::Mutex<Vec<String>>>,
@@ -2157,7 +1932,6 @@ mod tests {
             fail_backup: false,
         }));
 
-        // back_up = false → straight through, no backup.
         dispatch_guarded(
             VerbArgs::Update(UpdateArgs {
                 caller: None,
@@ -2169,7 +1943,6 @@ mod tests {
         )
         .await
         .unwrap();
-        // Unguarded action (`start`) → no backup even with back_up = true.
         dispatch_guarded(
             VerbArgs::Update(UpdateArgs {
                 caller: None,
@@ -2189,8 +1962,6 @@ mod tests {
         );
         assert!(deregister_provider("grd-c"));
     }
-
-    // ── Pure serde / helper coverage (runs in thin AND full builds) ──────────────
 
     #[test]
     fn verb_serde_is_snake_case_round_trip() {
@@ -2270,7 +2041,6 @@ mod tests {
             let round: VerbArgs = serde_json::from_str(&json).unwrap();
             assert_eq!(Verb::of(&round), Verb::of(a));
         }
-        // Adjacently-tagged layout: `verb` discriminates, `args` carries payload.
         let json = serde_json::to_string(&VerbArgs::Delete(DeleteArgs {
             caller: None,
             id: uid("m", "vm", "1"),
@@ -2298,14 +2068,12 @@ mod tests {
         for o in [items, item, action] {
             let json = serde_json::to_string(&o).unwrap();
             let round: VerbOutcome = serde_json::from_str(&json).unwrap();
-            // ItemOutcome has no PartialEq; compare Debug shape instead.
             assert_eq!(format!("{round:?}"), format!("{o:?}"));
         }
     }
 
     #[test]
     fn upsert_args_defaults_action_to_set() {
-        // `action` omitted → default_upsert_action fills "set".
         let json = serde_json::json!({
             "id": {"manager": "m", "kind": "cfg", "id": "k", "name": "k"}
         });
@@ -2386,7 +2154,6 @@ mod tests {
     #[test]
     fn item_outcome_canonical_key_and_builders() {
         let raw = ItemOutcome::new(uid("docker@a", "container", "web"), "{}".into());
-        // Fallback dedup key is manager/kind/id.
         assert_eq!(raw.canonical_key(), "docker@a/container/web");
         assert!(raw.sources.is_empty() && raw.canonical.is_none());
 
@@ -2427,8 +2194,6 @@ mod tests {
         assert!(!deregister_provider("repl-x"), "second remove is a no-op");
     }
 
-    // ── Plugin-side dispatch_op (always compiled; needs a runtime) ───────────────
-
     #[tokio::test]
     async fn dispatch_op_handles_all_ops_and_unknown() {
         let prov = MockProvider {
@@ -2437,21 +2202,18 @@ mod tests {
             unit_ids: vec![uid("dop-a", "vm", "1")],
         };
 
-        // DECLARATIONS_OP → encoded declarations.
         let decls = dispatch_op(&prov, DECLARATIONS_OP, serde_json::json!({}))
             .await
             .unwrap();
         let decls: Vec<KindDeclaration> = serde_json::from_value(decls).unwrap();
         assert_eq!(decls[0].kind, "vm");
 
-        // UNITS_OP → encoded descriptors.
         let units = dispatch_op(&prov, UNITS_OP, serde_json::json!({}))
             .await
             .unwrap();
         let units: Vec<UnitDescriptor> = serde_json::from_value(units).unwrap();
         assert_eq!(units[0].id.id, "1");
 
-        // INVOKE_OP → decodes the call, runs it, encodes the outcome.
         let call = InvokeCall {
             args: VerbArgs::Update(UpdateArgs {
                 caller: None,
@@ -2471,7 +2233,6 @@ mod tests {
             }
         }
 
-        // Unknown op → error value.
         let err = dispatch_op(&prov, "bogus", serde_json::json!({}))
             .await
             .unwrap_err();
@@ -2480,7 +2241,6 @@ mod tests {
             "got: {err}"
         );
 
-        // Malformed invoke args → decode error value.
         let err = dispatch_op(&prov, INVOKE_OP, serde_json::json!({"nope": true}))
             .await
             .unwrap_err();
@@ -2611,8 +2371,6 @@ mod tests {
         assert_eq!(err.as_str(), Some("boom-invoke"));
     }
 
-    // ── Host-side dispatch / routing (ungated: runs in thin and full builds) ─────
-
     #[tokio::test]
     async fn dispatch_helpers_route_thin_build() {
         register_provider(mock("thin-a", &["vm"], vec![uid("thin-a", "vm", "1")]));
@@ -2622,20 +2380,16 @@ mod tests {
             vec![uid("thin-b", "container", "x")],
         ));
 
-        // providers_for_kind filters by declared kind.
         let vms = providers_for_kind("vm");
         assert!(vms.iter().any(|p| p.name() == "thin-a"));
         assert!(!vms.iter().any(|p| p.name() == "thin-b"));
 
-        // all_units aggregates across providers.
         let units = all_units().await;
         assert!(units.iter().any(|u| u.id.manager == "thin-a"));
 
-        // Broad List fans out.
         let out = dispatch(VerbArgs::List(ListArgs::default())).await.unwrap();
         assert!(matches!(out, VerbOutcome::Items(_)));
 
-        // Detail routes to the owner.
         let out = dispatch(VerbArgs::Detail(DetailArgs {
             id: uid("thin-a", "vm", "1"),
             query: QueryArgs::default(),
@@ -2644,7 +2398,6 @@ mod tests {
         .unwrap();
         assert!(matches!(out, VerbOutcome::Action(_)));
 
-        // Upsert routes to the owner by manager.
         let out = dispatch(VerbArgs::Upsert(UpsertArgs {
             caller: None,
             id: uid("thin-a", "vm", "1"),
@@ -2655,7 +2408,6 @@ mod tests {
         .unwrap();
         assert!(matches!(out, VerbOutcome::Action(_)));
 
-        // dispatch_to a named provider.
         let out = dispatch_to(
             "thin-a",
             VerbArgs::Update(UpdateArgs {
@@ -2674,7 +2426,6 @@ mod tests {
             }
         }
 
-        // Create with no target errors.
         let err = dispatch(VerbArgs::Create(CreateArgs {
             action: "provision".into(),
             payload: None,
@@ -2684,7 +2435,6 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("dispatch_to"), "got: {err}");
 
-        // dispatch_to an unknown provider errors.
         let err = dispatch_to("nope-prov", VerbArgs::List(ListArgs::default()))
             .await
             .unwrap_err();
@@ -2693,7 +2443,6 @@ mod tests {
             "got: {err}"
         );
 
-        // Targeted route to an unowned unit errors.
         let err = dispatch(VerbArgs::Delete(DeleteArgs {
             caller: None,
             id: uid("ghost@x", "vm", "9"),
@@ -2706,7 +2455,6 @@ mod tests {
         assert!(deregister_provider("thin-b"));
     }
 
-    // A List provider that either errors or returns the wrong outcome shape.
     struct WeirdListProvider {
         name: String,
         err: bool,
@@ -2727,7 +2475,6 @@ mod tests {
                 if err {
                     anyhow::bail!("list boom");
                 }
-                // Wrong outcome shape for a List request.
                 Ok(VerbOutcome::Action(ActionOutcome::default()))
             })
         }
@@ -2749,7 +2496,6 @@ mod tests {
             vec![uid("weird-ok", "wvm", "1")],
         ));
 
-        // A misbehaving provider must not sink the fleet-wide query.
         let out = dispatch(VerbArgs::List(ListArgs {
             query: QueryArgs {
                 kind: Some("wvm".into()),
@@ -2783,8 +2529,6 @@ mod tests {
             fail_backup: false,
         }));
 
-        // Both Delete and Upsert are guarded and carry a target id, so each is
-        // preceded by a backup dispatch.
         dispatch_guarded(
             VerbArgs::Delete(DeleteArgs {
                 caller: None,
@@ -2806,8 +2550,6 @@ mod tests {
         .await
         .unwrap();
 
-        // RecordingProvider records only Update actions; the two guard backups
-        // (Update{backup}) are the only recorded calls.
         let recorded = calls.lock().unwrap().clone();
         assert_eq!(
             recorded,
@@ -2820,9 +2562,6 @@ mod tests {
 
     #[tokio::test]
     async fn all_units_skips_providers_whose_units_error() {
-        // A provider whose `units()` returns Err must be silently skipped by
-        // `all_units` (the `if let Ok(units)` else arm) while a healthy provider's
-        // units still aggregate.
         register_provider(Arc::new(FailingProvider));
         register_provider(mock("au-ok", &["vm"], vec![uid("au-ok", "vm", "42")]));
 
@@ -2842,8 +2581,6 @@ mod tests {
 
     #[test]
     fn merge_keeps_first_datacenter_when_later_sighting_also_has_one() {
-        // First sighting already knows its datacenter; a later sighting carrying a
-        // different one must NOT overwrite it (the `is_none()` guard is false).
         let items = vec![
             ItemOutcome::new(uid("proxmox@host-d", "lxc", "100"), "{}".into())
                 .with_canonical("c/lxc/100")
@@ -2863,8 +2600,6 @@ mod tests {
 
     #[test]
     fn merge_gives_sourceless_item_its_own_manager_as_implicit_source() {
-        // A raw item with no explicit sources gets exactly one implicit source: its
-        // own manager, with no locality tag.
         let merged = merge_by_canonical(vec![ItemOutcome::new(
             uid("docker@a", "container", "web"),
             "{}".into(),
@@ -2882,8 +2617,6 @@ mod tests {
 
     #[test]
     fn resolve_canonical_returns_none_for_unmapped_key() {
-        // A resolver installed but returning None for an unknown key leaves
-        // `canonical_id` unset — the `and_then(|f| f(key))` None arm.
         set_canonical_resolver(Arc::new(|k: &str| {
             (k == "known").then(|| "id-known".to_owned())
         }));
@@ -2912,13 +2645,9 @@ mod tests {
         assert!(decl.response_schema.is_some());
     }
 
-    // ── FFI host-side proxy error paths (in-process only) ────────────────────────
-
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn ffi_provider_surfaces_declaration_and_units_and_outcome_errors() {
-        // declarations op errors → provider registers with empty declarations;
-        // units op errors → surfaced; invoke returns a non-outcome → decode error.
         let thunk: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
             DECLARATIONS_OP => Err(JsonRpcValue::String("no decls".into())),
             UNITS_OP => Err(JsonRpcValue::String("units exploded".into())),

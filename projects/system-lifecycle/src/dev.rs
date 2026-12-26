@@ -1,16 +1,3 @@
-//! `system.update`'s URL-fetch path — when a peer has a `dev_source` URL
-//! configured, `system.update` fetches the binary from that URL instead
-//! of GitHub releases.
-//!
-//! Misnamed historically (`dev_source` / `apply_update_dev`): from the
-//! system's POV this is just "fetch from an arbitrary URL," a system
-//! primitive used by every peer that configures one. The actual dev
-//! tooling that *serves* such binaries lives in the `dev` crate
-//! (`dev::serve` runs from a developer's checkout).
-//!
-//! A future rename (e.g. `dev_source` → `update_source`) is captured in
-//! the consolidation followups but deferred to keep this pass mechanical.
-
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -59,11 +46,9 @@ pub struct DevVersionInfo {
     pub sha256: String,
 }
 
-/// Check a local dev-serve endpoint for a newer binary.
-/// Returns `Some` if the sha256 on the server differs from the running binary.
 pub async fn check_for_update_dev(source_url: &str) -> Result<Option<String>> {
     let url = utils::url::join(source_url, "version.json");
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let info: DevVersionInfo = client
         .get(url)
         .send()
@@ -84,7 +69,7 @@ pub async fn check_for_update_dev(source_url: &str) -> Result<Option<String>> {
 const DEV_BINARY_MAX_BYTES: usize = 128 * 1024 * 1024;
 
 pub async fn apply_update_dev(source_url: &str) -> Result<()> {
-    let client = utils::http::shared();
+    let client = net::http::shared();
 
     let info: DevVersionInfo = client
         .get(utils::url::join(source_url, "version.json"))
@@ -129,11 +114,6 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
             .with_context(|| format!("mirror dev binary to {}", persist_bin.display()))?;
     }
 
-    // Write the pending_restart marker + schedule supervisor restart, same
-    // as the GitHub-release path. Without this, the binary swap lands on
-    // disk but the daemon keeps running the old in-memory bytes — visible
-    // to operators as "Apply does nothing." `info.sha256` doubles as the
-    // marker target since dev builds don't carry a semver tag.
     crate::console::say!("[orca] dev build applied — scheduling restart");
     system::update::write_pending_restart_marker(&info.sha256);
     let method = system::update::schedule_self_restart();

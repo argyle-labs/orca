@@ -8,49 +8,19 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-/// Global directive written to `~/.claude/CLAUDE.md` by `orca install`.
-/// Tells Claude Code to invoke the `orca` agent first and delegate from
-/// there. Distinct from the orca *project* CLAUDE.md (rust style rules)
-/// which lives at `~/code/argyle-labs/orca/CLAUDE.md` and is auto-loaded by Claude Code
-/// only when working inside that repo.
 const GLOBAL_CLAUDE_MD: &str = include_str!("templates/global_claude_md.md");
 
-/// Global git `commit-msg` guard materialized to `~/.config/git/hooks/commit-msg`
-/// and activated via `git config --global core.hooksPath`. Rejects an AI
-/// attribution trailer in any commit on this machine, in every repo. Chains to
-/// repo-local hooks so it shadows nothing.
 const COMMIT_MSG_GUARD: &str = include_str!("templates/commit_msg_block_coauthor.sh");
 
-/// Global git `pre-push` gate materialized into the same `core.hooksPath` dir as
-/// the commit-msg guard. A global `core.hooksPath` shadows every repo's own
-/// `.git/hooks/pre-push`, silently disabling dev/CI parity; this restores it by
-/// running `cargo fmt --check` + clippy + test for argyle-labs cargo repos
-/// before a push. No-op elsewhere; chains to a repo-local pre-push.
 const PRE_PUSH_GATE: &str = include_str!("templates/pre_push_ci_gate.sh");
 
 const CLAUDE_ATTRIBUTION_GUARD: &str = include_str!("templates/claude_attribution_guard.sh");
 
-/// One project discovered on disk: a git repo somewhere under `~/code/` (or
-/// `$HOME` itself for the global vault). Used to wire per-project Claude
-/// Code memory symlinks and to materialize per-project agents.
-///
-/// Replaces the previous hardcoded `MEMORY_PROJECTS` list — projects are now
-/// discovered dynamically so orca contains no references to specific user
-/// repos.
 struct DiscoveredProject {
     vault_name: String,
-    /// Claude Code's encoding of `root` — absolute path with separators
-    /// replaced by `-`. Used as the subdir name under `~/.claude/projects/`.
     slug: String,
 }
 
-/// Discover projects under `$HOME` whose memory we should wire up.
-///
-/// Always includes a `global` entry for `$HOME` itself. Then walks
-/// `$HOME/code/` and any subdir of `$HOME/code/<x>/` that looks like a
-/// git repo (has `.git/`). Two-level depth is enough for the common
-/// monorepo-of-repos layout (e.g. `~/code/<org>/<repo>`) without
-/// recursing into `node_modules` style trees.
 fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
     let mut out = vec![DiscoveredProject {
         vault_name: "global".to_owned(),
@@ -81,7 +51,6 @@ fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
                 slug: path_to_slug(&p1),
             });
         }
-        // One level deeper for monorepo-of-repos layouts.
         if let Ok(level2) = std::fs::read_dir(&p1) {
             for e2 in level2.flatten() {
                 let p2 = e2.path();
@@ -108,9 +77,6 @@ fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
     out
 }
 
-/// Claude Code encodes project paths by replacing `/` with `-` (and stripping
-/// the leading slash from the result, leaving a leading `-` from the empty
-/// first segment). This must match Claude Code's encoding exactly.
 fn path_to_slug(p: &Path) -> String {
     p.to_string_lossy().replace('/', "-")
 }
@@ -161,8 +127,6 @@ impl InstallReport {
     }
 }
 
-// ── public entry points ───────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Default)]
 pub struct InstallEnv {
     pub home: Option<PathBuf>,
@@ -211,25 +175,12 @@ fn install_report(env: &InstallEnv) -> InstallReport {
     };
     let mut report = InstallReport::new();
     step_install_binary(&home, &mut report);
-    // After the new binary is in place, terminate any `mcp-serve` stdio servers
-    // still running a pre-deploy image so their clients reconnect onto the new
-    // binary. Same-binary instances and the daemon are left untouched.
     step_reap_stale_mcp_serve(&home, &mut report);
     step_vault_dirs(&home, &mut report);
-    // Materialize the binary-embedded config docs (DELEGATION.md, RULES.md, …)
-    // to ~/.orca so the agent roster's ~/.orca/<doc> references resolve.
     step_config_docs(&home, &mut report);
     step_pki_init(&home, &mut report);
     step_cli_client_cert(env, &home, &mut report);
     step_claude_md(&home, &mut report);
-    // NOTE: Claude-artifact materialization (agents, skills, slash-commands,
-    // provider hooks) is intentionally NOT done here. That responsibility lives
-    // entirely in the external `argyle-labs/agents` plugin, invoked explicitly
-    // via `orca agents install` — core never writes the roster to
-    // `~/.claude/{agents,skills,commands}` and never touches the hooks subtree.
-    // Materialize the Claude PreToolUse attribution guard to
-    // ~/.claude/hooks/block-coauthor.sh so it is orca-owned (survives
-    // install/update, reaches every machine) rather than a hand-edit.
     step_claude_attribution_guard(&home, &mut report);
     step_memory_symlinks(&home, &mut report);
     step_git_hooks(env, &mut report);
@@ -255,13 +206,9 @@ fn uninstall_report(env: &InstallEnv) -> InstallReport {
     let mut report = InstallReport::new();
     step_remove_mcp(&home, &mut report);
     step_remove_claude_md(&home, &mut report);
-    // Agent artifact removal is owned by the `argyle-labs/agents` plugin
-    // (`orca agents ...`), not core — see the note in `cmd_install_report`.
     step_remove_binary(&home, &mut report);
     report
 }
-
-// ── install steps ─────────────────────────────────────────────────────────────
 
 fn step_install_binary(home: &Path, report: &mut InstallReport) {
     let dest = install_bin_path(home);
@@ -287,10 +234,6 @@ fn step_install_binary(home: &Path, report: &mut InstallReport) {
         return;
     }
 
-    // If a previous install left a symlink (e.g. pointing at target/release/orca),
-    // remove it before copying. fs::copy would otherwise follow the link and
-    // overwrite the build artifact in place, which is exactly the drift we're
-    // trying to prevent — the installed binary must be a real file.
     if is_symlink(&dest) {
         if let Err(e) = std::fs::remove_file(&dest) {
             report.err(format!(
@@ -314,14 +257,6 @@ fn step_install_binary(home: &Path, report: &mut InstallReport) {
     }
 }
 
-/// Reap `orca mcp-serve` instances left over from a previous binary image.
-///
-/// The deploy boundary is the installed binary's mtime: any `mcp-serve` that
-/// started before the binary on disk was last written is, by definition,
-/// running the old code. Those are signalled; instances started at/after the
-/// boundary (already on the new binary, or a client that reconnected during
-/// the deploy) are spared. A no-op when the binary is absent or nothing is
-/// stale.
 fn step_reap_stale_mcp_serve(home: &Path, report: &mut InstallReport) {
     let dest = install_bin_path(home);
     let boundary = if let Ok(mtime) = std::fs::metadata(&dest).and_then(|m| m.modified()) {
@@ -371,12 +306,6 @@ fn step_vault_dirs(home: &Path, report: &mut InstallReport) {
     }
 }
 
-/// Materialize every binary-embedded config doc to `~/.orca/<filename>`.
-///
-/// These are canonical, binary-owned docs (like the CLAUDE.md template) that
-/// the agent roster references at `~/.orca/DELEGATION.md` etc. Nothing wrote
-/// them to disk before, leaving those references dangling on every install.
-/// Overwrite on install/update — they are orca-owned, not user-edited.
 fn step_config_docs(home: &Path, report: &mut InstallReport) {
     let vault = home.join(APP_STATE_DIR);
     if let Err(e) = std::fs::create_dir_all(&vault) {
@@ -401,9 +330,8 @@ fn step_config_docs(home: &Path, report: &mut InstallReport) {
 
 fn step_pki_init(home: &Path, report: &mut InstallReport) {
     let pki_dir = home.join(APP_STATE_DIR).join(APP_PKI_DIR);
-    let already = utils::pki::ca_cert_path(&pki_dir).exists()
-        && utils::pki::server_cert_path(&pki_dir).exists();
-    match utils::pki::init(&pki_dir) {
+    let already = pki::ca_cert_path(&pki_dir).exists() && pki::server_cert_path(&pki_dir).exists();
+    match pki::init(&pki_dir) {
         Ok(()) if already => {
             report.skip(format!("pki: already initialized at {}", pki_dir.display()));
         }
@@ -412,28 +340,20 @@ fn step_pki_init(home: &Path, report: &mut InstallReport) {
     }
 }
 
-/// Issue this host's CLI client cert (CN=`cli.<host>`) signed by the local
-/// core CA. Used by the orca CLI to authenticate to the REST API over mTLS.
-/// Idempotent — skips if `client.cert.pem` already exists.
 fn step_cli_client_cert(env: &InstallEnv, home: &Path, report: &mut InstallReport) {
     let pki_dir = home.join(APP_STATE_DIR).join(APP_PKI_DIR);
-    if utils::pki::cli_client_cert_path(&pki_dir).exists()
-        && utils::pki::cli_client_key_path(&pki_dir).exists()
-    {
+    if pki::cli_client_cert_path(&pki_dir).exists() && pki::cli_client_key_path(&pki_dir).exists() {
         report.skip(format!(
             "pki/cli: client cert already present at {}",
-            utils::pki::cli_client_cert_path(&pki_dir).display()
+            pki::cli_client_cert_path(&pki_dir).display()
         ));
         return;
     }
-    // Hostname for CN — install runs in standalone CLI flows where the
-    // server-side host_identity OnceLock may not be populated. CN is
-    // cosmetic for routing; the trust gate is the signature, not the name.
     let host_cn = local_hostname(env);
-    match utils::pki::issue_cli_client_cert(&pki_dir, &host_cn) {
+    match pki::issue_cli_client_cert(&pki_dir, &host_cn) {
         Ok(_) => report.ok(format!(
             "pki/cli: issued client cert cli.{host_cn} at {}",
-            utils::pki::cli_client_cert_path(&pki_dir).display()
+            pki::cli_client_cert_path(&pki_dir).display()
         )),
         Err(e) => report.err(format!("pki/cli: issue failed: {e}")),
     }
@@ -446,10 +366,6 @@ fn step_claude_md(home: &Path, report: &mut InstallReport) {
         return;
     }
 
-    // Clear any legacy symlink at ~/.orca/CLAUDE.md left by older installs
-    // — the vault no longer hosts CLAUDE.md; the global directive lives
-    // directly at ~/.claude/CLAUDE.md and the per-project rules stay in
-    // each repo's CLAUDE.md.
     let legacy_vault_md = home.join(APP_STATE_DIR).join("CLAUDE.md");
     if let Ok(meta) = std::fs::symlink_metadata(&legacy_vault_md)
         && meta.file_type().is_symlink()
@@ -458,17 +374,12 @@ fn step_claude_md(home: &Path, report: &mut InstallReport) {
     }
 
     let dot_claude_md = claude_dir.join("CLAUDE.md");
-    // If a previous install symlinked ~/.claude/CLAUDE.md elsewhere, drop
-    // the link so std::fs::write doesn't follow it back into the repo.
     if let Ok(meta) = std::fs::symlink_metadata(&dot_claude_md)
         && meta.file_type().is_symlink()
     {
         drop(std::fs::remove_file(&dot_claude_md));
     }
 
-    // Compose the base directive with any CLAUDE.md fragments contributed by
-    // registered providers — each under its own heading. Empty today; the seam
-    // lets a plugin extend the global directive without editing this template.
     let mut contents = GLOBAL_CLAUDE_MD.to_owned();
     let fragments = agents::compose_prompt_fragments();
     for fragment in &fragments {
@@ -507,7 +418,6 @@ fn step_memory_symlinks(home: &Path, report: &mut InstallReport) {
         drop(std::fs::create_dir_all(&vault_dir));
 
         if memory_link.exists() && !is_symlink(&memory_link) {
-            // Real dir exists — back it up then remove
             let backup = project_dir.join("memory.bak");
             if let Err(e) = std::fs::rename(&memory_link, &backup) {
                 report.err(format!(
@@ -530,8 +440,6 @@ fn step_memory_symlinks(home: &Path, report: &mut InstallReport) {
 }
 
 fn step_git_hooks(env: &InstallEnv, report: &mut InstallReport) {
-    // Find the repo root by walking up from the current exe's directory.
-    // Falls back to CWD. Silently skips if we're not inside a git repo.
     let repo_root = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -584,7 +492,6 @@ fn step_claude_attribution_guard(home: &Path, report: &mut InstallReport) {
         return;
     }
     let hook_path = hooks_dir.join("block-coauthor.sh");
-    // Don't clobber a foreign script the operator maintains under this name.
     if hook_path.exists()
         && let Ok(current) = std::fs::read_to_string(&hook_path)
         && !current.contains("orca-managed: Claude attribution guard")
@@ -609,14 +516,9 @@ fn step_claude_attribution_guard(home: &Path, report: &mut InstallReport) {
     ));
 }
 
-/// Materialize the global `commit-msg` guard and point git's global
-/// `core.hooksPath` at it, so an AI attribution trailer is rejected in every
-/// repo on this machine — not just the orca repo. Idempotent; honors an
-/// existing global `core.hooksPath` by writing into it instead of overriding.
 fn step_global_commit_guard(env: &InstallEnv, home: &Path, report: &mut InstallReport) {
     let default_dir = home.join(".config/git/hooks");
 
-    // Honor an operator-set global core.hooksPath; otherwise use the default.
     let existing = env
         .command("git")
         .args(["config", "--global", "core.hooksPath"])
@@ -637,7 +539,6 @@ fn step_global_commit_guard(env: &InstallEnv, home: &Path, report: &mut InstallR
     }
 
     let hook_path = hooks_dir.join("commit-msg");
-    // Don't clobber a foreign commit-msg the operator already maintains.
     if hook_path.exists()
         && let Ok(current) = std::fs::read_to_string(&hook_path)
         && !current.contains("Global git commit-msg guard")
@@ -658,9 +559,6 @@ fn step_global_commit_guard(env: &InstallEnv, home: &Path, report: &mut InstallR
     }
     set_executable(&hook_path);
 
-    // Materialize the global pre-push gate into the same hooks dir. A global
-    // core.hooksPath shadows repo-local pre-push hooks, so without this nothing
-    // runs fmt/clippy/test before a push and CI is the first gate.
     materialize_pre_push_gate(&hooks_dir, report);
 
     if !set_path {
@@ -693,9 +591,6 @@ fn step_global_commit_guard(env: &InstallEnv, home: &Path, report: &mut InstallR
     }
 }
 
-/// Write the global pre-push CI gate into `hooks_dir` (the active
-/// `core.hooksPath`). Idempotent; won't clobber a foreign pre-push the operator
-/// already maintains.
 fn materialize_pre_push_gate(hooks_dir: &Path, report: &mut InstallReport) {
     let hook_path = hooks_dir.join("pre-push");
     if hook_path.exists()
@@ -722,10 +617,6 @@ fn materialize_pre_push_gate(hooks_dir: &Path, report: &mut InstallReport) {
     ));
 }
 
-/// Resolve which hooks dir to write into and whether we must set the global
-/// `core.hooksPath`. When git already reports a global `core.hooksPath`
-/// (`existing`), honor it — expanding a leading `~/` against `home` — and don't
-/// re-set the config. Otherwise fall back to `default_dir` and set the config.
 fn resolve_hooks_dir(
     home: &Path,
     existing: Option<String>,
@@ -751,26 +642,13 @@ fn find_git_root(start: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Materialize the Claude MCP client definition against the running daemon.
-///
-/// Orca owns both facts the client needs — the HTTP port (published to
-/// `$ORCA_HOME/http.port` at bind time) and the bearer token — so this is
-/// written on every install/update rather than hand-configured once. The old
-/// implementation shelled out to `claude mcp add` to register the *stdio*
-/// bridge and skipped whenever an entry of that name already existed, so it
-/// could never repair drift: #538 found the server defined three times with
-/// inconsistent env, two of them shadowing the global entry per-project.
 fn step_mcp_registration(env: &InstallEnv, home: &Path, report: &mut InstallReport) {
     let path = home.join(".claude.json");
 
-    // Absent config is normal (Claude Code not installed yet) — start from an
-    // empty object so the entry is there when it does appear.
     let raw = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_owned());
     let mut root: contract::JsonAny = match serde_json::from_str(&raw) {
         Ok(v) => v,
         Err(e) => {
-            // Never overwrite a config we failed to parse — that is someone
-            // else's data, and a bad write costs them every MCP server.
             report.err(format!(
                 "MCP: {} is not valid JSON ({e}) — leaving it untouched",
                 path.display()
@@ -779,8 +657,6 @@ fn step_mcp_registration(env: &InstallEnv, home: &Path, report: &mut InstallRepo
         }
     };
 
-    // Reuse a token already in the config (either name) before falling back to
-    // the env, so a working credential survives a reinstall.
     let token = mcp_client_config::existing_token(&root, APP_MCP_SERVER)
         .or_else(|| mcp_client_config::existing_token(&root, APP_MCP_SERVER_LEGACY))
         .or_else(|| env.token.as_ref().map(|t| t.expose_secret().clone()));
@@ -816,8 +692,6 @@ fn step_mcp_registration(env: &InstallEnv, home: &Path, report: &mut InstallRepo
     }
 }
 
-/// Write JSON via temp-file + rename so an interrupted install can't truncate
-/// the user's client config, keeping a one-shot `.bak` of the prior contents.
 fn write_json_atomic(path: &Path, value: &contract::JsonAny) -> std::io::Result<()> {
     let body = serde_json::to_string_pretty(value)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -831,12 +705,6 @@ fn write_json_atomic(path: &Path, value: &contract::JsonAny) -> std::io::Result<
     std::fs::rename(&tmp, path)
 }
 
-// ── uninstall steps ───────────────────────────────────────────────────────────
-
-/// Tear out every definition install could have written — current name and any
-/// prior one, global and per-project. Uninstall edits the config directly for
-/// the same reason install does: `claude mcp remove` takes one name and can't
-/// reach a project-scoped entry, so shelling out would leave orphans behind.
 fn step_remove_mcp(home: &Path, report: &mut InstallReport) {
     let path = home.join(".claude.json");
 
@@ -874,8 +742,6 @@ fn step_remove_claude_md(home: &Path, report: &mut InstallReport) {
     let vault_link = home.join(APP_STATE_DIR).join("CLAUDE.md");
     let dot_path = home.join(".claude/CLAUDE.md");
 
-    // Vault path: only remove if it's a legacy symlink (we no longer write
-    // a regular file here, so any plain file present is user-owned).
     if is_symlink(&vault_link) {
         match std::fs::remove_file(&vault_link) {
             Ok(()) => report.ok("vault CLAUDE.md: removed legacy symlink".to_owned()),
@@ -887,8 +753,6 @@ fn step_remove_claude_md(home: &Path, report: &mut InstallReport) {
         report.skip("vault CLAUDE.md: not present".to_owned());
     }
 
-    // ~/.claude/CLAUDE.md: orca-managed file (or legacy symlink). Remove
-    // only if it matches our directive content or is a symlink we placed.
     match std::fs::symlink_metadata(&dot_path) {
         Ok(meta) if meta.file_type().is_symlink() => match std::fs::remove_file(&dot_path) {
             Ok(()) => report.ok("~/.claude/CLAUDE.md: removed legacy symlink".to_owned()),
@@ -917,11 +781,6 @@ fn step_remove_binary(home: &Path, report: &mut InstallReport) {
     }
 }
 
-// ── helpers ───────────────────────────────────────────────────────────────────
-// Shared with `crate::install_status` (which reads the same real OS `$HOME`
-// install layout). These deliberately use `$HOME`, not the `$ORCA_HOME`-aware
-// `contract::config` resolver.
-
 pub(crate) fn install_bin_path(home: &Path) -> PathBuf {
     home.join(format!(".local/bin/{APP_NAME}"))
 }
@@ -942,7 +801,6 @@ fn local_hostname(env: &InstallEnv) -> String {
 }
 
 fn force_symlink(src: &Path, dest: &Path, report: &mut InstallReport, label: &str) {
-    // Remove existing symlink so we can replace it
     if is_symlink(dest) {
         drop(std::fs::remove_file(dest));
     }
@@ -989,8 +847,6 @@ mod tests {
     ];
     use std::collections::BTreeSet;
 
-    // ── path_to_slug ──────────────────────────────────────────────────────
-
     #[test]
     fn slug_replaces_all_slashes_with_dashes() {
         assert_eq!(path_to_slug(Path::new("/a/b/c")), "-a-b-c");
@@ -1011,8 +867,6 @@ mod tests {
         assert_eq!(path_to_slug(Path::new("home")), "home");
     }
 
-    // ── install_bin_path ──────────────────────────────────────────────────
-
     #[test]
     fn install_bin_path_is_local_bin_appname() {
         let home = Path::new("/home/u");
@@ -1027,8 +881,6 @@ mod tests {
         assert!(install_bin_path(Path::new("/home/u")).parent().is_some());
     }
 
-    // ── home_dir ──────────────────────────────────────────────────────────
-
     #[test]
     fn home_dir_reads_home_env() {
         let env = InstallEnv {
@@ -1037,8 +889,6 @@ mod tests {
         };
         assert_eq!(env.home_dir().unwrap(), PathBuf::from("/tmp/some-home"));
     }
-
-    // ── is_symlink ────────────────────────────────────────────────────────
 
     #[test]
     fn is_symlink_false_for_missing() {
@@ -1074,8 +924,6 @@ mod tests {
         assert!(is_symlink(&link));
     }
 
-    // ── find_git_root ─────────────────────────────────────────────────────
-
     #[test]
     fn find_git_root_finds_dot_git_at_start() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1101,8 +949,6 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(find_git_root(&dir), None);
     }
-
-    // ── resolve_hooks_dir ─────────────────────────────────────────────────
 
     #[test]
     fn resolve_hooks_dir_none_uses_default_and_sets() {
@@ -1134,8 +980,6 @@ mod tests {
         assert!(!set);
     }
 
-    // ── InstallReport ─────────────────────────────────────────────────────
-
     #[test]
     fn report_new_is_empty_and_successful() {
         let r = InstallReport::new();
@@ -1163,8 +1007,6 @@ mod tests {
         r.err("boom");
         assert!(!r.success());
     }
-
-    // ── force_symlink ─────────────────────────────────────────────────────
 
     #[cfg(unix)]
     #[test]
@@ -1196,8 +1038,6 @@ mod tests {
         assert_eq!(std::fs::read_link(&dest).unwrap(), new);
         assert!(report.errors.is_empty());
     }
-
-    // ── discover_projects ─────────────────────────────────────────────────
 
     fn mkrepo(base: &Path, rel: &str) {
         let p = base.join(rel);
@@ -1239,7 +1079,6 @@ mod tests {
     #[test]
     fn discover_org_and_nested_repo_both_when_both_git() {
         let tmp = tempfile::tempdir().unwrap();
-        // org itself is a repo AND contains a nested repo
         mkrepo(tmp.path(), "code/org");
         mkrepo(tmp.path(), "code/org/repo");
         let names: BTreeSet<_> = discover_projects(tmp.path())
@@ -1290,12 +1129,8 @@ mod tests {
         assert_eq!(proj.slug, path_to_slug(&tmp.path().join("code/proj")));
     }
 
-    // ── local_hostname ────────────────────────────────────────────────────
-
     #[test]
     fn local_hostname_nonempty() {
-        // Real subprocess to `hostname`; always yields a non-empty string
-        // (falls back to "unknown" if the command is unavailable).
         assert!(
             !local_hostname(&InstallEnv::from_env(
                 &contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool).unwrap()
@@ -1303,8 +1138,6 @@ mod tests {
             .is_empty()
         );
     }
-
-    // ── path_to_slug (more shapes) ────────────────────────────────────────
 
     #[test]
     fn slug_preserves_dashes_already_in_path() {
@@ -1319,11 +1152,8 @@ mod tests {
         assert_eq!(path_to_slug(Path::new("/a/b/")), "-a-b-");
     }
 
-    // ── resolve_hooks_dir: empty existing falls through as Some ────────────
-
     #[test]
     fn resolve_hooks_dir_bare_tilde_not_expanded() {
-        // Only a leading "~/" is expanded; a bare "~" stays literal.
         let (dir, set) = resolve_hooks_dir(
             Path::new("/home/u"),
             Some("~".to_owned()),
@@ -1333,12 +1163,9 @@ mod tests {
         assert!(!set);
     }
 
-    // ── discover_projects depth bound ─────────────────────────────────────
-
     #[test]
     fn discover_does_not_recurse_below_level_two() {
         let tmp = tempfile::tempdir().unwrap();
-        // A level-3 repo (code/org/repo/deep) must not be discovered.
         mkrepo(tmp.path(), "code/org/repo/deep");
         let names: BTreeSet<_> = discover_projects(tmp.path())
             .into_iter()
@@ -1373,8 +1200,6 @@ mod tests {
         assert!(proj.slug.starts_with('-'));
     }
 
-    // ── set_executable ────────────────────────────────────────────────────
-
     #[cfg(unix)]
     #[test]
     fn set_executable_sets_0755() {
@@ -1390,11 +1215,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn set_executable_missing_file_is_noop() {
-        // No panic on a nonexistent path.
         set_executable(Path::new("/nonexistent/orca/path/xyz"));
     }
-
-    // ── step_claude_attribution_guard: materialize + idempotency ──────────
 
     #[cfg(unix)]
     #[test]
@@ -1441,7 +1263,6 @@ mod tests {
         let dir = home.path().join(".claude/hooks");
         std::fs::create_dir_all(&dir).unwrap();
         let hook = dir.join("block-coauthor.sh");
-        // A stale orca-owned version (carries the marker) is refreshed.
         std::fs::write(
             &hook,
             "#!/usr/bin/env bash\n# orca-managed: Claude attribution guard\n# old\n",
@@ -1459,8 +1280,6 @@ mod tests {
         assert!(report.errors.is_empty());
     }
 
-    // ── InstallReport::print does not panic ───────────────────────────────
-
     #[test]
     fn report_print_runs() {
         let mut r = InstallReport::new();
@@ -1469,8 +1288,6 @@ mod tests {
         r.err("errored");
         r.print();
     }
-
-    // ── step_vault_dirs ───────────────────────────────────────────────────
 
     #[test]
     fn vault_dirs_creates_memory_and_logs_sessions() {
@@ -1492,12 +1309,9 @@ mod tests {
         step_vault_dirs(home.path(), &mut r1);
         let mut r2 = InstallReport::new();
         step_vault_dirs(home.path(), &mut r2);
-        // create_dir_all is a no-error no-op when the dir already exists.
         assert!(r2.errors.is_empty());
         assert_eq!(r2.done.len(), 2);
     }
-
-    // ── step_config_docs ──────────────────────────────────────────────────
 
     #[test]
     fn config_docs_materialized_to_vault_with_embedded_content() {
@@ -1527,7 +1341,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let vault = home.path().join(APP_STATE_DIR);
         std::fs::create_dir_all(&vault).unwrap();
-        // A stale hand-edit is replaced — these docs are orca-owned.
         std::fs::write(vault.join("DELEGATION.md"), "STALE").unwrap();
 
         let mut report = InstallReport::new();
@@ -1540,8 +1353,6 @@ mod tests {
         );
         assert!(report.errors.is_empty());
     }
-
-    // ── step_claude_md ────────────────────────────────────────────────────
 
     #[test]
     fn claude_md_writes_directive_file() {
@@ -1568,7 +1379,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let claude_dir = home.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
-        // A previous install left CLAUDE.md as a symlink into a repo file.
         let repo_file = home.path().join("repo_claude.md");
         std::fs::write(&repo_file, "ORIGINAL REPO CONTENT").unwrap();
         let link = claude_dir.join("CLAUDE.md");
@@ -1577,8 +1387,6 @@ mod tests {
         let mut report = InstallReport::new();
         step_claude_md(home.path(), &mut report);
 
-        // The link was dropped and replaced by a regular file; the repo file
-        // it used to point at must be untouched (write did not follow it).
         assert!(!is_symlink(&link));
         assert_eq!(
             std::fs::read_to_string(&repo_file).unwrap(),
@@ -1605,8 +1413,6 @@ mod tests {
         assert!(report.errors.is_empty());
     }
 
-    // ── step_memory_symlinks ──────────────────────────────────────────────
-
     #[cfg(unix)]
     #[test]
     fn memory_symlinks_creates_global_link() {
@@ -1630,7 +1436,6 @@ mod tests {
     #[test]
     fn memory_symlinks_backs_up_existing_real_dir() {
         let home = tempfile::tempdir().unwrap();
-        // Pre-create a REAL memory dir where the global link would go.
         let global_slug = path_to_slug(home.path());
         let project_dir = home.path().join(".claude/projects").join(&global_slug);
         std::fs::create_dir_all(project_dir.join("memory")).unwrap();
@@ -1639,7 +1444,6 @@ mod tests {
         let mut report = InstallReport::new();
         step_memory_symlinks(home.path(), &mut report);
 
-        // The real dir was moved to memory.bak and a symlink took its place.
         let backup = project_dir.join("memory.bak");
         assert!(backup.is_dir());
         assert_eq!(
@@ -1655,8 +1459,6 @@ mod tests {
         );
     }
 
-    // ── step_reap_stale_mcp_serve (no-binary skip branch) ─────────────────
-
     #[test]
     fn reap_skips_when_no_installed_binary() {
         let home = tempfile::tempdir().unwrap();
@@ -1671,8 +1473,6 @@ mod tests {
         assert!(report.done.is_empty());
         assert!(report.errors.is_empty());
     }
-
-    // ── step_install_binary ───────────────────────────────────────────────
 
     #[test]
     fn install_binary_copies_current_exe_to_local_bin() {
@@ -1693,7 +1493,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dest = install_bin_path(home.path());
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        // A prior install left a symlink pointing at a build artifact.
         let artifact = home.path().join("artifact");
         std::fs::write(&artifact, "artifact bytes").unwrap();
         std::os::unix::fs::symlink(&artifact, &dest).unwrap();
@@ -1701,8 +1500,6 @@ mod tests {
         let mut report = InstallReport::new();
         step_install_binary(home.path(), &mut report);
 
-        // The symlink was removed and replaced by a real copied file; the
-        // build artifact it pointed at was NOT overwritten in place.
         assert!(!is_symlink(&dest));
         assert!(dest.is_file());
         assert_eq!(
@@ -1718,8 +1515,6 @@ mod tests {
         );
     }
 
-    // ── step_pki_init + step_cli_client_cert ──────────────────────────────
-
     #[test]
     fn pki_init_then_reports_already_on_second_run() {
         let home = tempfile::tempdir().unwrap();
@@ -1733,8 +1528,8 @@ mod tests {
         assert!(r1.done.iter().any(|m| m.contains("pki: initialized")));
 
         let pki_dir = home.path().join(APP_STATE_DIR).join(APP_PKI_DIR);
-        assert!(utils::pki::ca_cert_path(&pki_dir).exists());
-        assert!(utils::pki::server_cert_path(&pki_dir).exists());
+        assert!(pki::ca_cert_path(&pki_dir).exists());
+        assert!(pki::server_cert_path(&pki_dir).exists());
 
         let mut r2 = InstallReport::new();
         step_pki_init(home.path(), &mut r2);
@@ -1744,7 +1539,6 @@ mod tests {
     #[test]
     fn cli_client_cert_issued_then_skipped_when_present() {
         let home = tempfile::tempdir().unwrap();
-        // CA must exist before a client cert can be signed.
         let mut init = InstallReport::new();
         step_pki_init(home.path(), &mut init);
         assert!(init.errors.is_empty());
@@ -1765,8 +1559,8 @@ mod tests {
         assert!(r1.done.iter().any(|m| m.contains("issued client cert")));
 
         let pki_dir = home.path().join(APP_STATE_DIR).join(APP_PKI_DIR);
-        assert!(utils::pki::cli_client_cert_path(&pki_dir).exists());
-        assert!(utils::pki::cli_client_key_path(&pki_dir).exists());
+        assert!(pki::cli_client_cert_path(&pki_dir).exists());
+        assert!(pki::cli_client_key_path(&pki_dir).exists());
 
         let mut r2 = InstallReport::new();
         step_cli_client_cert(
@@ -1778,8 +1572,6 @@ mod tests {
         );
         assert!(r2.skipped.iter().any(|m| m.contains("already present")));
     }
-
-    // ── step_remove_binary ────────────────────────────────────────────────
 
     #[test]
     fn remove_binary_skips_when_absent() {
@@ -1801,8 +1593,6 @@ mod tests {
         assert!(!bin.exists());
         assert!(report.done.iter().any(|m| m.contains("removed")));
     }
-
-    // ── step_remove_claude_md ─────────────────────────────────────────────
 
     #[test]
     fn remove_claude_md_all_absent_skips() {
@@ -1886,7 +1676,6 @@ mod tests {
                 .iter()
                 .any(|m| m.contains("~/.claude/CLAUDE.md: removed legacy symlink"))
         );
-        // The shared target the links pointed at must survive.
         assert!(target.exists());
     }
 
@@ -1903,11 +1692,6 @@ mod tests {
         assert!(vault_md.exists(), "a plain vault file is user-owned");
         assert!(report.skipped.iter().any(|m| m.contains("not a symlink")));
     }
-
-    // ── step_global_commit_guard: materialize_pre_push_gate ────────────────
-    // The full step runs `git config --global`, which touches real machine
-    // state, so it is not exercised here. The pre-push materializer is a pure
-    // file-render helper and is covered directly against a tempdir.
 
     #[cfg(unix)]
     #[test]
@@ -1931,13 +1715,9 @@ mod tests {
 
     #[test]
     fn pre_push_gate_embeds_branch_freshness_guard() {
-        // Lock the freshness guard into the shipped hook so a future template
-        // edit can't silently drop it. Checks the function, its ancestor test,
-        // and the documented escape hatch are all present.
         assert!(PRE_PUSH_GATE.contains("prepush_freshness_guard"));
         assert!(PRE_PUSH_GATE.contains("merge-base --is-ancestor"));
         assert!(PRE_PUSH_GATE.contains("ORCA_PREPUSH_SKIP_FRESH"));
-        // And that it is actually invoked (not just defined).
         let calls = PRE_PUSH_GATE.matches("prepush_freshness_guard").count();
         assert!(calls >= 2, "guard must be defined AND called");
     }
@@ -2112,10 +1892,6 @@ mod tests {
         local_ran: bool,
     }
 
-    /// Pushes a commit whose `.githooks/pre-push` records its stdin and exits
-    /// `gate_exit`; the working-tree copy and a local `.git/hooks/pre-push`
-    /// (which never reads stdin) only drop markers. `None` if bash or git is
-    /// unavailable.
     #[cfg(unix)]
     fn run_repo_hook_case(gate_exit: i32) -> Option<RepoHookRun> {
         use std::os::unix::fs::PermissionsExt;
@@ -2183,8 +1959,6 @@ mod tests {
         assert!(run.local_ran, "local hook chains after the gate passes");
     }
 
-    // ── InstallReport serde round-trip ────────────────────────────────────
-
     #[test]
     fn install_report_serde_round_trips() {
         let mut r = InstallReport::new();
@@ -2203,13 +1977,8 @@ mod tests {
         assert!(!back.success());
     }
 
-    // ── step_reap_stale_mcp_serve: binary present, nothing stale ───────────
-
     #[test]
     fn reap_skips_when_binary_present_but_nothing_stale() {
-        // A freshly-written binary has an mtime of "now", so any older
-        // mcp-serve would be stale — but in the hermetic test process there
-        // are none, so the step reports the no-stale skip.
         let home = tempfile::tempdir().unwrap();
         let bin = install_bin_path(home.path());
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
@@ -2226,12 +1995,6 @@ mod tests {
                 || report.done.iter().any(|m| m.contains("stale mcp-serve"))
         );
     }
-
-    // ── error branches: create_dir_all fails when a path component is a file ─
-    // On Unix, `create_dir_all` errors if an ancestor exists as a regular
-    // file. Each step below is driven into its error arm by planting such a
-    // file where a directory is expected, exercising the `report.err(...)`
-    // paths that the happy-path tests never reach.
 
     #[cfg(unix)]
     #[test]
@@ -2315,13 +2078,9 @@ mod tests {
         );
     }
 
-    // ── force_symlink error arm ───────────────────────────────────────────
-
     #[cfg(unix)]
     #[test]
     fn force_symlink_reports_error_when_dest_parent_missing() {
-        // symlink(2) fails with ENOENT when the destination's parent dir does
-        // not exist, driving the Err arm that the happy-path tests never hit.
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
         std::fs::create_dir(&src).unwrap();
@@ -2338,19 +2097,13 @@ mod tests {
         );
     }
 
-    // ── step_memory_symlinks backup-rename failure arm ────────────────────
-
     #[cfg(unix)]
     #[test]
     fn memory_symlinks_reports_error_when_backup_rename_fails() {
         let home = tempfile::tempdir().unwrap();
         let global_slug = path_to_slug(home.path());
         let project_dir = home.path().join(".claude/projects").join(&global_slug);
-        // A REAL memory dir occupies the link site (not a symlink) so the step
-        // tries to back it up to memory.bak.
         std::fs::create_dir_all(project_dir.join("memory")).unwrap();
-        // memory.bak already exists and is NON-empty, so rename onto it fails
-        // with ENOTEMPTY — exercising the "cannot back up existing dir" arm.
         std::fs::create_dir_all(project_dir.join("memory.bak/occupied")).unwrap();
         std::fs::write(project_dir.join("memory.bak/occupied/f"), b"x").unwrap();
 
@@ -2365,14 +2118,9 @@ mod tests {
             "expected backup-rename error, got {:?}",
             report.errors
         );
-        // The original real dir is left in place (no symlink took over).
         assert!(!is_symlink(&project_dir.join("memory")));
         assert!(project_dir.join("memory").is_dir());
     }
-
-    // ── cmd_{install,uninstall}_report home-resolution error arms ─────────
-    // nextest runs each test in its own process, so clearing HOME here does
-    // not leak into sibling tests; we restore it regardless.
 
     #[test]
     fn cmd_install_report_errors_without_home() {
@@ -2397,14 +2145,9 @@ mod tests {
         );
     }
 
-    // ── step_pki_init error arm ───────────────────────────────────────────
-
     #[cfg(unix)]
     #[test]
     fn pki_init_errors_when_state_dir_is_a_file() {
-        // Plant a regular file where the ~/.orca state dir must be, so the
-        // pki dir under it cannot be created and init fails — driving the
-        // `report.err("pki: init failed")` arm the happy path never reaches.
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join(APP_STATE_DIR), b"blocker").unwrap();
         let mut report = InstallReport::new();
@@ -2418,13 +2161,8 @@ mod tests {
         );
     }
 
-    // ── materialize_pre_push_gate write-failure arm ───────────────────────
-
     #[test]
     fn pre_push_gate_errors_when_hooks_dir_missing() {
-        // The materializer does not create its parent dir; pointing it at a
-        // nonexistent directory makes std::fs::write fail with ENOENT,
-        // exercising the "pre-push gate: write ... failed" error arm.
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("no_such_dir");
         let mut report = InstallReport::new();
@@ -2440,13 +2178,6 @@ mod tests {
         );
     }
 
-    // ── PATH-cleared subprocess arms ──────────────────────────────────────
-    // These functions shell out to `claude` / `hostname`. Callers are
-    // `#[serial(env)]`, so clearing PATH cannot leak into sibling tests. With PATH empty the commands fail to
-    // spawn (ENOENT), deterministically driving the not-found / fallback arms
-    // WITHOUT mutating any real machine state (no config is written because the
-    // spawn never succeeds).
-
     fn empty_path() -> InstallEnv {
         InstallEnv {
             path: Some(std::ffi::OsString::new()),
@@ -2456,11 +2187,8 @@ mod tests {
 
     #[test]
     fn local_hostname_falls_back_when_hostname_absent() {
-        // `hostname` cannot be spawned with an empty PATH → "unknown" fallback.
         assert_eq!(local_hostname(&empty_path()), "unknown");
     }
-
-    // ── step_mcp_registration / step_remove_mcp (own ~/.claude.json) ──────────
 
     #[test]
     fn mcp_registration_writes_entry_into_a_clean_home() {
@@ -2497,7 +2225,6 @@ mod tests {
             second.skipped
         );
 
-        // A config we cannot parse is someone else's data — leave it exactly.
         std::fs::write(&path, "not json at all").unwrap();
         let mut third = InstallReport::new();
         step_mcp_registration(&InstallEnv::default(), home.path(), &mut third);
@@ -2538,7 +2265,6 @@ mod tests {
                 .get(APP_MCP_SERVER_LEGACY)
                 .is_none()
         );
-        // Unrelated servers are never collateral.
         assert_eq!(cfg["mcpServers"]["other"]["type"], "stdio");
         assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
@@ -2563,10 +2289,6 @@ mod tests {
 
     #[test]
     fn cmd_uninstall_report_happy_path_on_clean_home() {
-        // A pristine temp HOME with nothing installed: every uninstall step
-        // takes its no-op / skip arm and the report is a success. PATH is
-        // cleared so the `claude mcp list` probe deterministically reports
-        // "not registered" instead of touching the real machine.
         let home = tempfile::tempdir().unwrap();
         let report = uninstall_report(&InstallEnv {
             home: Some(home.path().to_path_buf()),
@@ -2616,31 +2338,18 @@ mod tests {
         );
     }
 
-    // ── step_global_commit_guard (empty PATH → git cannot spawn) ──────────
-    // The full step materializes the commit-msg guard + pre-push gate into a
-    // hooks dir, then runs `git config --global`. Clearing PATH makes every
-    // `git` spawn fail with ENOENT, so the file-materialization arms run to
-    // completion and the final config write lands in the `git not found`
-    // error arm — WITHOUT touching any real machine git state (nothing is
-    // written by git because it never spawns). All files land under the temp
-    // HOME's default hooks dir.
-
     #[test]
     fn global_commit_guard_materializes_hooks_then_errors_on_git_absent() {
         let home = tempfile::tempdir().unwrap();
         let mut report = InstallReport::new();
         step_global_commit_guard(&empty_path(), home.path(), &mut report);
 
-        // With no reachable git, the `existing core.hooksPath` probe returns
-        // None → default dir under HOME, and set_path=true.
         let hooks = home.path().join(".config/git/hooks");
         let commit_msg = hooks.join("commit-msg");
         let pre_push = hooks.join("pre-push");
         assert!(commit_msg.is_file(), "commit-msg guard must be written");
         assert!(pre_push.is_file(), "pre-push gate must be written");
 
-        // The materialized guard carries its ownership marker (the same marker
-        // the idempotency check keys on).
         let body = std::fs::read_to_string(&commit_msg).unwrap();
         assert!(
             body.contains("Global git commit-msg guard"),
@@ -2653,7 +2362,6 @@ mod tests {
             assert_eq!(m & 0o777, 0o755, "commit-msg must be executable");
         }
 
-        // The pre-push materializer succeeded (its own done entry)…
         assert!(
             report
                 .done
@@ -2662,8 +2370,6 @@ mod tests {
             "pre-push gate should report installed: {:?}",
             report.done
         );
-        // …but the final `git config --global` set lands in the git-absent
-        // error arm.
         assert!(
             report
                 .errors
@@ -2676,9 +2382,6 @@ mod tests {
 
     #[test]
     fn global_commit_guard_leaves_foreign_commit_msg_untouched() {
-        // A pre-existing, non-orca commit-msg hook in the default dir must be
-        // left verbatim and reported as a skip (the guard never clobbers an
-        // operator's own hook).
         let home = tempfile::tempdir().unwrap();
         let hooks = home.path().join(".config/git/hooks");
         std::fs::create_dir_all(&hooks).unwrap();
@@ -2698,17 +2401,8 @@ mod tests {
             "expected a not-orca's skip, got {:?}",
             report.skipped
         );
-        // Bailed before the pre-push materialization / git config.
         assert!(report.done.is_empty());
     }
-
-    // ── step_git_hooks (empty PATH) ───────────────────────────────────────
-    // step_git_hooks resolves a repo root from the running exe (which, under
-    // the test harness, lives inside the orca worktree), then either skips
-    // (no .githooks) or shells out to `git config core.hooksPath`. With PATH
-    // cleared the git spawn fails, so the function lands in a skip or error
-    // arm and NEVER mutates the real repo's git config. Whichever branch the
-    // host takes, it must produce exactly one outcome and never a success.
 
     #[test]
     fn git_hooks_produces_single_outcome_without_mutating_repo() {
@@ -2716,14 +2410,11 @@ mod tests {
         step_git_hooks(&empty_path(), &mut report);
         let total = report.done.len() + report.skipped.len() + report.errors.len();
         assert_eq!(total, 1, "exactly one git-hooks outcome expected");
-        // `git config` cannot succeed with an empty PATH, so the success
-        // (done) arm is unreachable here.
         assert!(
             report.done.is_empty(),
             "git config must not succeed with an empty PATH: {:?}",
             report.done
         );
-        // The single outcome is a git-hooks-scoped message.
         let msg = report
             .skipped
             .iter()

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { capture } from "./parse.ts";
 
 interface LintSetting {
   tool: string;
@@ -32,12 +33,12 @@ function workspaceLints(manifest: string): LintSetting[] {
     if (tool === undefined || line.length === 0 || line.startsWith("#")) continue;
     const plain = PLAIN.exec(line);
     if (plain !== null) {
-      settings.push({ tool, name: plain[1], level: plain[2], priority: 0 });
+      settings.push({ tool, name: capture(plain, 1), level: capture(plain, 2), priority: 0 });
       continue;
     }
     const detailed = DETAILED.exec(line);
     if (detailed === null) throw new Error(`unparsed lint entry: ${line}`);
-    settings.push({ tool, name: detailed[1], ...parseDetailed(detailed[2]) });
+    settings.push({ tool, name: capture(detailed, 1), ...parseDetailed(capture(detailed, 2)) });
   }
   return settings;
 }

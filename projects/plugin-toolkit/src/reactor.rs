@@ -1,13 +1,3 @@
-//! The shared, orca-owned async reactor — the generic surface a dynamic
-//! (subprocess) plugin registers its async work against.
-//!
-//! Plugins reach async execution through this module (`block_on`,
-//! `spawn_detached`, `join_all`) and the [`crate::process`] / [`crate::io`] / [`crate::time`]
-//! seams, never by naming the runtime. The executor behind them (tokio today) is
-//! an orca implementation detail: one process-wide runtime backs the `serve`
-//! loop and every seam. See
-//! [[orca-north-star-abstract-system-differences]] and [[plugins-stay-thin]].
-
 use std::future::Future;
 use std::num::NonZeroUsize;
 
@@ -258,12 +248,7 @@ mod tests {
 
     #[test]
     fn join_all_preserves_input_order_and_runs_concurrently() {
-        // Futures complete out of registration order, but results stay ordered.
-        let out = block_on(join_all((0..5).map(|i| async move {
-            // No I/O needed to prove ordering; the point is the seam compiles and
-            // returns outputs positionally regardless of internal poll order.
-            i * 10
-        })));
+        let out = block_on(join_all((0..5).map(|i| async move { i * 10 })));
         assert_eq!(out, vec![0, 10, 20, 30, 40]);
     }
 
@@ -271,7 +256,6 @@ mod tests {
     fn join_all_accepts_borrowed_non_static_futures() {
         let name = String::from("unit");
         let name = &name;
-        // The async blocks borrow `name` — join_all must not require 'static.
         let out = block_on(join_all(
             (0..3).map(|i| async move { format!("{name}-{i}") }),
         ));

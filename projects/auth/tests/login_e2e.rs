@@ -1,7 +1,3 @@
-//! End-to-end test of `auth.login` / `auth.logout`: real argon2 verify,
-//! real `sessions` row insert, real session file on disk. Pins the contract
-//! [[project-orca-login-local-auth]] depends on.
-
 use auth::auth::{
     AuthLogin, AuthLoginArgs, AuthLogout, AuthLogoutArgs, AuthSessionCreate, AuthSessionDelete,
     AuthSessionDetail, AuthStatusArgs, AuthTokenCreate, AuthTokenDelete, AuthTokenList, LoginArgs,
@@ -158,17 +154,11 @@ async fn logout_with_no_session_is_noop() {
     assert!(!out.revoked);
 }
 
-// ── auth.session (provider credentials) ─────────────────────────────────────
-
-/// Full anthropic credential lifecycle across the three `auth.session` verbs:
-/// create stores + masks, detail reflects `configured=true`, delete removes it,
-/// and a second detail flips back to `configured=false`.
 #[tokio::test(flavor = "current_thread")]
 async fn anthropic_session_create_detail_delete_lifecycle() {
     let h = fixture_home().unwrap();
     let ctx = make_ctx(&h);
 
-    // Nothing configured yet.
     let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
         .await
         .unwrap();
@@ -179,7 +169,6 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
         .expect("anthropic row present");
     assert!(!anthropic.configured);
     assert!(anthropic.identity.is_none());
-    // Every provider row is always reported, even when unconfigured.
     for want in ["anthropic", "github", "atlassian"] {
         assert!(
             report.providers.iter().any(|p| p.provider == want),
@@ -187,7 +176,6 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
         );
     }
 
-    // Store a key.
     let out = AuthSessionCreate::run(
         AuthLoginArgs {
             provider: "anthropic".into(),
@@ -200,11 +188,9 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
     assert_eq!(out.provider, "anthropic");
     assert!(out.stored);
     let identity = out.identity.expect("masked identity returned");
-    // Masking must not leak the full key back.
     assert_ne!(identity, "sk-ant-secret-1234567890");
     assert_ne!(identity, "");
 
-    // Detail now reports it configured with the same masked identity.
     let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
         .await
         .unwrap();
@@ -216,7 +202,6 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
     assert!(anthropic.configured);
     assert_eq!(anthropic.identity.as_deref(), Some(identity.as_str()));
 
-    // Delete removes it.
     let del = AuthSessionDelete::run(
         AuthLogoutArgs {
             provider: "anthropic".into(),
@@ -228,7 +213,6 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
     assert_eq!(del.provider, "anthropic");
     assert!(del.removed);
 
-    // Deleting again is idempotent: nothing left to remove.
     let del2 = AuthSessionDelete::run(
         AuthLogoutArgs {
             provider: "anthropic".into(),
@@ -250,9 +234,6 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
     assert!(!anthropic.configured);
 }
 
-/// A seeded github OAuth row surfaces in `auth.session detail` and can be
-/// dropped via `auth.session delete` (exercises the OAuth-provider branches
-/// without a live device flow).
 #[tokio::test(flavor = "current_thread")]
 async fn github_oauth_session_detail_and_delete() {
     let h = fixture_home().unwrap();
@@ -350,10 +331,6 @@ async fn session_delete_unknown_provider_errors() {
     );
 }
 
-// ── auth.token (bearer tokens) ──────────────────────────────────────────────
-
-/// Mint → list → revoke lifecycle for a bearer token, asserting the plaintext
-/// shape, the round-tripped summary fields, and idempotent revoke.
 #[tokio::test(flavor = "current_thread")]
 async fn token_create_list_revoke_lifecycle() {
     let h = fixture_home().unwrap();
@@ -386,7 +363,6 @@ async fn token_create_list_revoke_lifecycle() {
     assert_eq!(row.role, "read");
     assert!(row.can_mutate);
     assert!(row.expires_at.is_some());
-    // The list surface never leaks the plaintext or hash.
     let listed_json = serde_json::to_string(&listed).unwrap();
     assert!(!listed_json.contains(&created.token));
 
@@ -400,7 +376,6 @@ async fn token_create_list_revoke_lifecycle() {
     .unwrap();
     assert!(revoked.revoked);
 
-    // Revoking a second time reports nothing was removed.
     let revoked2 = AuthTokenDelete::run(
         TokenRevokeArgs {
             id: created.id.parse().unwrap(),
@@ -420,8 +395,6 @@ async fn token_create_list_revoke_lifecycle() {
     );
 }
 
-/// A `None` expiry mints a never-expiring token (the `expires_at` column stays
-/// absent on the summary).
 #[tokio::test(flavor = "current_thread")]
 async fn token_create_without_expiry_never_expires() {
     let h = fixture_home().unwrap();
@@ -464,14 +437,12 @@ async fn token_create_rejects_bad_role_before_touching_db() {
         err.to_string().contains("role must be 'admin' or 'read'"),
         "got: {err}"
     );
-    // The rejected mint left no row behind.
     let listed = AuthTokenList::run(TokenListArgs::default(), &make_ctx(&h))
         .await
         .unwrap();
     assert!(listed.tokens.iter().all(|t| t.name != "bad"));
 }
 
-/// Listing is stable-sorted by id and honors the page limit.
 #[tokio::test(flavor = "current_thread")]
 async fn token_list_sorted_by_id_and_paginated() {
     let h = fixture_home().unwrap();
@@ -501,13 +472,9 @@ async fn token_list_sorted_by_id_and_paginated() {
     assert_eq!(page.tokens.len(), 2, "limit clamps the page size");
     assert_eq!(page.total, Some(3), "total counts across pages");
     assert!(page.next_cursor.is_some(), "more pages remain");
-    // Ascending id order within the page.
     assert!(page.tokens[0].id <= page.tokens[1].id);
 }
 
-/// Following `next_cursor` returns the remaining rows exactly once: the two
-/// pages together cover all ids with no overlap, and the final page reports no
-/// further cursor.
 #[tokio::test(flavor = "current_thread")]
 async fn token_list_cursor_follows_to_final_page() {
     let h = fixture_home().unwrap();
@@ -553,7 +520,6 @@ async fn token_list_cursor_follows_to_final_page() {
         "final page must not advertise another cursor"
     );
 
-    // Union covers all five ids with no duplicates across the page boundary.
     let mut ids: Vec<String> = first
         .tokens
         .iter()
@@ -563,12 +529,9 @@ async fn token_list_cursor_follows_to_final_page() {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 5, "pages partition the rows with no overlap");
-    // Global ordering is preserved across the boundary.
     assert!(first.tokens.last().unwrap().id <= second.tokens.first().unwrap().id);
 }
 
-/// An out-of-range page limit is clamped rather than rejected: a huge limit
-/// still returns every row on a single page with no trailing cursor.
 #[tokio::test(flavor = "current_thread")]
 async fn token_list_large_limit_returns_all_on_one_page() {
     let h = fixture_home().unwrap();
@@ -600,8 +563,6 @@ async fn token_list_large_limit_returns_all_on_one_page() {
     assert!(page.next_cursor.is_none());
 }
 
-/// A second anthropic `session create` overwrites the stored key in place: the
-/// masked identity tracks the new value and only one credential remains.
 #[tokio::test(flavor = "current_thread")]
 async fn anthropic_session_create_overwrites_existing_key() {
     let h = fixture_home().unwrap();
@@ -631,7 +592,6 @@ async fn anthropic_session_create_overwrites_existing_key() {
         "masked identity reflects the replacement key"
     );
 
-    // Detail reports the latest masked identity, and a single delete clears it.
     let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
         .await
         .unwrap();
@@ -666,8 +626,6 @@ async fn anthropic_session_create_overwrites_existing_key() {
     );
 }
 
-/// A seeded atlassian OAuth token surfaces in `detail` and is dropped by
-/// `delete`, exercising the atlassian provider branch without a live PKCE flow.
 #[tokio::test(flavor = "current_thread")]
 async fn atlassian_oauth_session_detail_and_delete() {
     let h = fixture_home().unwrap();
@@ -716,8 +674,6 @@ async fn atlassian_oauth_session_detail_and_delete() {
     assert!(!atlassian.configured);
 }
 
-/// Two tokens sharing a role but differing in name/mutate flags both round-trip
-/// through the list surface with their fields intact.
 #[tokio::test(flavor = "current_thread")]
 async fn token_list_reflects_per_row_can_mutate() {
     let h = fixture_home().unwrap();

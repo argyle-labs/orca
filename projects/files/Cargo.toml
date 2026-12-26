@@ -15,46 +15,42 @@ contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+toml = { workspace = true }
+roxmltree = { workspace = true }
+wire = { workspace = true, features = ["yaml"] }
 
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 anyhow = { workspace = true }
-# Forced-past-validation writes must leave a trace (#563): an unparseable
-# config written deliberately and one written by accident look identical later.
 tracing = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 clap = { workspace = true }
 
-# Embedded docs
 rust-embed = { workspace = true }
 
-# Tree schemas
 utoipa = { workspace = true }
 
-# Markdown stripping
 regex = { workspace = true }
 
 rustix = { workspace = true }
 
-# Atomic writes
 tempfile = { workspace = true }
 
-# Filesystem watch
 notify = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
-# Glob ignore patterns
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-db = { workspace = true, default-features = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+db = { workspace = true, features = ["test-util"] }
 
 [package.metadata.cargo-machete]
 ignored = ["macro-runtime"]

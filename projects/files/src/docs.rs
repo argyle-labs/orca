@@ -1,9 +1,5 @@
-//! Doc root registry + doc ignore patterns — search/index roots and global ignore globs.
-
 use anyhow::Result;
 use rusqlite::Connection;
-
-// ── Doc root registry ────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub struct RootRow {
@@ -49,8 +45,6 @@ pub fn remove_root(conn: &Connection, name: &str) -> Result<bool> {
     )?;
     Ok(n > 0)
 }
-
-// ── Doc ignore patterns ──────────────────────────────────────────────────────
 
 pub fn list_ignore_patterns(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("SELECT pattern FROM doc_ignore_patterns ORDER BY pattern")?;

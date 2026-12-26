@@ -16,30 +16,17 @@ use contract::unit::{
 
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct UnitOp {
-    /// Canonical dotted name: `<kind>.<verb-or-action>` (e.g. `vm.list`,
-    /// `container.exec`). No `unit.` prefix — that abstraction is internal.
     pub name: String,
-    /// The kind this op targets (`container`, `vm`, …).
     pub kind: String,
-    /// The canonical verb this op maps to.
     pub verb: Verb,
-    /// The create/update action (`exec`, `start`, …); `None` for list/detail/delete.
     pub action: Option<String>,
     pub description: String,
-    /// Providers exposing this (kind, verb, action). >1 ⇒ create needs `provider`.
     pub providers: Vec<String>,
-    /// Whether this op mutates state (everything but list/detail).
     pub mutates: bool,
-    /// Typed JSON Schema for the wire input envelope.
     pub input_schema: Value,
-    /// Typed JSON Schema for the response.
     pub output_schema: Value,
 }
 
-// ── Routing spec (cheap; no schema build) ───────────────────────────────────────
-
-/// The minimum needed to route a call — no schema construction. Used by
-/// [`unit_dispatch`] / [`unit_owns`] on the hot path.
 struct OpSpec {
     name: String,
     kind: String,
@@ -48,8 +35,6 @@ struct OpSpec {
     providers: Vec<String>,
 }
 
-/// Walk the live catalog and enumerate every routable op, merging providers
-/// that expose the same (kind, verb, action).
 fn op_specs() -> Vec<OpSpec> {
     let mut specs: Vec<OpSpec> = Vec::new();
     let mut push =
@@ -121,9 +106,6 @@ fn resolve(name: &str) -> Option<OpSpec> {
     op_specs().into_iter().find(|s| s.name == name)
 }
 
-/// True iff a loaded unit provider exposes an op with this name. Names are
-/// `<kind>.<verb>` (no `unit.` prefix — that's internal), so ownership is
-/// decided by live-catalog membership, not a name prefix.
 #[must_use]
 pub fn unit_owns(name: &str) -> bool {
     op_specs().iter().any(|s| s.name == name)
@@ -142,8 +124,6 @@ pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
 pub fn unit_dry_run_ok(name: &str) -> bool {
     resolve(name).is_some_and(|s| s.verb == Verb::Delete)
 }
-
-// ── Full ops (with schemas) ─────────────────────────────────────────────────────
 
 #[must_use]
 pub fn unit_ops() -> Vec<UnitOp> {
@@ -258,8 +238,6 @@ fn providers_for(kind: &str, verb: Verb, action: Option<&str>) -> Vec<String> {
     out
 }
 
-// ── Schema construction ─────────────────────────────────────────────────────────
-
 fn schema_to_value(s: &schemars::Schema) -> Value {
     strip_meta(serde_json::to_value(s).unwrap_or_else(|_| json!({ "type": "object" })))
 }
@@ -296,7 +274,6 @@ fn delete_input_schema() -> Value {
     )
 }
 
-/// `{ query?: QueryArgs (+ plugin query fields) }` — list.
 fn list_input_schema(extra: Option<&schemars::Schema>) -> Value {
     let mut defs = Map::new();
     let query = query_schema(extra, &mut defs);
@@ -309,7 +286,6 @@ fn list_input_schema(extra: Option<&schemars::Schema>) -> Value {
     )
 }
 
-/// `{ id: UnitId, query?: QueryArgs }` — detail.
 fn detail_input_schema(extra: Option<&schemars::Schema>) -> Value {
     let mut defs = Map::new();
     let id = target_schema(&mut defs);
@@ -324,7 +300,6 @@ fn detail_input_schema(extra: Option<&schemars::Schema>) -> Value {
     )
 }
 
-/// `{ id: UnitId, payload?: <declared> }` — update actions.
 fn update_input_schema(payload: Option<&Value>) -> Value {
     let mut defs = Map::new();
     let id = target_schema(&mut defs);
@@ -339,8 +314,6 @@ fn update_input_schema(payload: Option<&Value>) -> Value {
     )
 }
 
-/// `{ payload?: <declared>, provider?: string }` — create actions. `provider`
-/// is required only when more than one provider declares the kind.
 fn create_input_schema(payload: Option<&Value>, multi_provider: bool) -> Value {
     let mut defs = Map::new();
     let mut props = Map::new();
@@ -373,7 +346,6 @@ fn query_schema(extra: Option<&schemars::Schema>, defs: &mut Map<String, Value>)
     let base = schema_value::<QueryArgs>();
     match extra {
         Some(s) => {
-            // Merge plugin-declared extra query fields into QueryArgs' properties.
             let mut base = embed(base, defs);
             let extra_v = embed(schema_to_value(s), defs);
             if let (Some(bo), Some(eo)) = (base.as_object_mut(), extra_v.as_object())
@@ -390,9 +362,6 @@ fn query_schema(extra: Option<&schemars::Schema>, defs: &mut Map<String, Value>)
     }
 }
 
-/// Lift a sub-schema's own `$defs` up into the shared `defs` map (so `$ref`s
-/// that point at `#/$defs/X` resolve at the document root), returning the
-/// sub-schema with its `$defs` removed.
 fn embed(mut schema: Value, defs: &mut Map<String, Value>) -> Value {
     if let Some(obj) = schema.as_object_mut()
         && let Some(Value::Object(inner)) = obj.remove("$defs")
@@ -404,7 +373,6 @@ fn embed(mut schema: Value, defs: &mut Map<String, Value>) -> Value {
     schema
 }
 
-/// Attach the collected `$defs` (if any) to the root schema object.
 fn finish(mut root: Value, defs: Map<String, Value>) -> Value {
     if !defs.is_empty()
         && let Some(o) = root.as_object_mut()
@@ -414,9 +382,6 @@ fn finish(mut root: Value, defs: Map<String, Value>) -> Value {
     root
 }
 
-// ── MCP projection ──────────────────────────────────────────────────────────────
-
-/// Unit ops as MCP `tools/list` entries, merged by [`crate::registry`].
 #[must_use]
 pub fn unit_mcp_defs() -> Vec<Value> {
     unit_ops()
@@ -431,23 +396,11 @@ pub fn unit_mcp_defs() -> Vec<Value> {
         .collect()
 }
 
-// ── CLI projection ──────────────────────────────────────────────────────────────
-
-/// The live catalog as JSON, for the daemon's catalog endpoint. The CLI fetches
-/// this to build its command tree against what's actually loaded.
 #[must_use]
 pub fn unit_catalog_json() -> Value {
     serde_json::to_value(unit_ops()).unwrap_or_else(|_| json!([]))
 }
 
-/// Distinct kinds currently exposed by loaded providers — the set of top-level
-/// CLI commands the unit surface owns (`vm`, `lxc`, `container`, …).
-///
-/// This is the PRE-collision-filter list: it reports every kind the providers
-/// claim, including any whose name is already taken by a static command. Do NOT
-/// use it to decide dispatch routing — a caller that does will route a colliding
-/// name to the unit surface even though "static wins" kept it unregistered.
-/// `is_dynamic_domain` wants exactly this unfiltered view and documents why.
 #[must_use]
 pub fn unit_kinds_from(ops: &[UnitOp]) -> Vec<String> {
     let mut kinds: Vec<String> = Vec::new();
@@ -459,9 +412,6 @@ pub fn unit_kinds_from(ops: &[UnitOp]) -> Vec<String> {
     kinds
 }
 
-/// Build the top-level per-kind clap commands from the local catalog. See
-/// [`unit_cli_commands_from`] for the form the CLI uses with a catalog fetched
-/// from the daemon.
 #[must_use]
 pub fn unit_cli_commands() -> Vec<clap::Command> {
     unit_cli_commands_from(unit_ops())
@@ -499,14 +449,10 @@ pub fn register_unit_commands(
 pub fn unit_cli_commands_from(ops: Vec<UnitOp>) -> Vec<clap::Command> {
     use std::collections::BTreeMap;
 
-    // clap interns command names as `&'static str`. The CLI tree is built once
-    // per short-lived `orca` invocation, so leaking the handful of dynamic
-    // kind/op names is bounded and the accepted pattern for runtime clap trees.
     fn leak(s: String) -> &'static str {
         Box::leak(s.into_boxed_str())
     }
 
-    // group ops by kind
     let mut by_kind: BTreeMap<String, Vec<UnitOp>> = BTreeMap::new();
     for op in ops {
         by_kind.entry(op.kind.clone()).or_default().push(op);
@@ -520,7 +466,6 @@ pub fn unit_cli_commands_from(ops: Vec<UnitOp>) -> Vec<clap::Command> {
             .subcommand_required(true)
             .arg_required_else_help(true);
         for op in ops {
-            // Verb/action leaf name = last dotted segment (`vm.start` → `start`).
             let leaf = op.name.rsplit('.').next().unwrap_or(&op.name).to_owned();
             let help = format!(
                 "{}\n\nInput schema:\n{}",
@@ -549,8 +494,6 @@ pub fn unit_cli_commands_from(ops: Vec<UnitOp>) -> Vec<clap::Command> {
     }
     commands
 }
-
-// ── Dispatch ────────────────────────────────────────────────────────────────────
 
 pub async fn unit_dispatch(
     name: &str,
@@ -683,19 +626,10 @@ async fn target_id(spec: &OpSpec, args: &Value, resolve_wait: Duration) -> Resul
     }
 }
 
-#[cfg(feature = "in-process")]
 async fn bounded<T>(wait: Duration, fut: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(wait, fut)
         .await
         .map_err(|_| anyhow::anyhow!("timed out after {wait:?}"))?
-}
-
-#[cfg(not(feature = "in-process"))]
-async fn bounded<T>(
-    _wait: Duration,
-    fut: impl std::future::Future<Output = Result<T>>,
-) -> Result<T> {
-    fut.await
 }
 
 const MAX_LIST_PAGES: usize = 1000;
@@ -853,8 +787,6 @@ pub(crate) mod tests {
         );
     }
 
-    // Each test uses a UNIQUE (provider name, kind) pair so the process-global
-    // registry doesn't cross-contaminate parallel tests.
     struct TestProvider {
         name: String,
         kind: String,
@@ -944,7 +876,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Register a uniquely-named provider exposing a uniquely-named kind.
     fn setup(tag: &str) -> (String, String) {
         let name = format!("usurf-{tag}");
         let kind = format!("wid_{tag}");
@@ -980,7 +911,6 @@ pub(crate) mod tests {
             .iter()
             .find(|d| d["name"] == want.as_str())
             .expect("spin def");
-        // update op input requires an id (a UnitId)
         let schema = &spin["inputSchema"];
         assert_eq!(schema["type"], "object");
         assert!(schema["properties"]["id"].is_object());
@@ -1137,8 +1067,6 @@ pub(crate) mod tests {
         assert!(unit::deregister_provider(&name));
     }
 
-    // ── Rich provider: plugin-declared query/payload/response schemas + upsert ──
-
     fn q_extra() -> schemars::Schema {
         schemars::json_schema!({
             "type": "object",
@@ -1239,10 +1167,8 @@ pub(crate) mod tests {
             .iter()
             .find(|o| o.name == format!("{kind}.build"))
             .expect("build op");
-        // Declared payload embeds under `payload`; response is the declared schema.
         assert!(build.input_schema["properties"]["payload"].is_object());
         assert_eq!(build.output_schema["properties"]["size"]["type"], "integer");
-        // Sole provider ⇒ provider not required.
         assert_eq!(build.input_schema["required"], json!([]));
         assert!(unit::deregister_provider(&name));
     }
@@ -1256,7 +1182,6 @@ pub(crate) mod tests {
             .iter()
             .find(|o| o.name == format!("{kind}.list"))
             .expect("list op");
-        // Base QueryArgs props plus the plugin-declared `flavor` field.
         assert!(list.input_schema["properties"]["query"]["properties"]["flavor"].is_object());
         assert!(unit::deregister_provider(&name));
     }
@@ -1313,8 +1238,6 @@ pub(crate) mod tests {
         assert!(unit::deregister_provider(&name));
     }
 
-    // ── Multi-provider: same kind exposed by two providers ──
-
     #[test]
     fn create_input_requires_provider_when_multiple() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
@@ -1354,13 +1277,11 @@ pub(crate) mod tests {
             name: name_b.clone(),
             kind: kind.clone(),
         }));
-        // No provider ⇒ ambiguous error.
         let err = unit_dispatch(&format!("{kind}.build"), &json!({}), None, TEST_WAIT)
             .await
             .expect("is a unit op")
             .expect_err("ambiguous");
         assert!(err.to_string().contains("multiple providers"), "got: {err}");
-        // Explicit provider ⇒ routes cleanly.
         let out = unit_dispatch(
             &format!("{kind}.build"),
             &json!({ "provider": name_a }),
@@ -1374,8 +1295,6 @@ pub(crate) mod tests {
         assert!(unit::deregister_provider(&name_a));
         assert!(unit::deregister_provider(&name_b));
     }
-
-    // ── CLI / catalog projections ──
 
     #[test]
     fn cli_commands_expose_kind_and_leaf_subcommands() {
@@ -1444,7 +1363,6 @@ pub(crate) mod tests {
         let ops = unit_ops();
         let kinds = unit_kinds_from(&ops);
         assert!(kinds.contains(&kind));
-        // No duplicates even though the kind has many ops.
         let count = kinds.iter().filter(|k| **k == kind).count();
         assert_eq!(count, 1);
         assert!(unit::deregister_provider(&name));
@@ -1463,8 +1381,6 @@ pub(crate) mod tests {
         );
         assert!(unit::deregister_provider(&name));
     }
-
-    // ── Owner resolution: a bare name/id picks the manager that owns it ──
 
     struct OwnerProvider {
         name: String,

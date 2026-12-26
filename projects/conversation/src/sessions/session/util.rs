@@ -10,7 +10,6 @@ fn truncate_preview(s: &str, max_chars: usize) -> String {
 
 #[must_use]
 pub fn history_file() -> Option<std::path::PathBuf> {
-    // Canonical resolver (honors $ORCA_HOME); was dirs::home_dir().join(".orca").
     let dir = contract::config::orca_home()?;
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir.join("history"))
@@ -51,7 +50,6 @@ pub fn find_other_orca_pids() -> Vec<u32> {
     }
 }
 
-/// Produce a terminal-friendly summary of a tool result.
 #[must_use]
 pub fn summarize_result(tool: &str, content: &str, is_error: bool) -> String {
     if is_error {
@@ -101,15 +99,6 @@ pub fn summarize_result(tool: &str, content: &str, is_error: bool) -> String {
 mod tests {
     use super::*;
 
-    // agent_emoji is now frontmatter-driven (reads each agent's `emoji:` field
-    // via the profile-aware roster resolver) rather than a hardcoded roster in
-    // core. Its resolution logic is covered by `agents::resolve` /
-    // `frontmatter_field_from_str` in the agents crate; the wrench fallback is
-    // the documented behavior when no `emoji:` is declared or the agent is
-    // absent. No name-specific assertions belong in core.
-
-    // ── truncate_preview ──────────────────────────────────────────────────────
-
     #[test]
     fn truncate_preview_short_unchanged() {
         assert_eq!(truncate_preview("hello", 10), "hello");
@@ -125,8 +114,6 @@ mod tests {
     fn truncate_preview_exactly_at_limit_no_ellipsis() {
         assert_eq!(truncate_preview("12345", 5), "12345");
     }
-
-    // ── summarize_result ──────────────────────────────────────────────────────
 
     #[test]
     fn summarize_result_error_truncates_content() {

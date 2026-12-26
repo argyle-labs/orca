@@ -21,8 +21,6 @@ use system::update::{
 };
 use system::update_state::{Channel, read_channel_marker, write_channel_marker};
 
-// ── create{action=install} / delete{action=remove|kill} ────────────────────
-
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -161,15 +159,6 @@ fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDelet
     }
 }
 
-// ── system.serve_release — delegate-on-miss holder side ──────────────────
-//
-// Peer-dispatchable. A peer whose `github_token` secret is empty calls this
-// on a paired peer that DOES hold the token; the holder fetches the release
-// from GitHub, verifies the sha256, and returns the binary bytes
-// base64-encoded for the JSON-only wire transport. The token never leaves
-// the holder. See [[project-github-token-auto-provision]] and
-// [[project-secret-delegation-not-distribution]].
-
 #[derive::orca_struct(args)]
 #[orca(description = "Args for [`system_fetch_release_asset`].")]
 #[derive(Debug)]
@@ -193,9 +182,6 @@ pub struct FetchReleaseAssetArgs {
     pub channel: Option<String>,
 }
 
-// Wire stays snake_case for one release: a peer on the previous release
-// requires `asset_b64`, and this is its orca-native upgrade path. camelCase is
-// accepted.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[schemars(
@@ -218,12 +204,6 @@ async fn system_serve_release(
     args: FetchReleaseAssetArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<FetchReleaseAssetOutput> {
-    // Fast path — serve our own on-disk binary. When the requester wants the
-    // exact version + target this peer is already running, we don't need a
-    // github_token or GitHub at all: the bytes are already on disk. This makes
-    // the mesh self-seeding — once ONE peer of a given arch reaches the target
-    // version it can update every same-arch peer, token-holder or not. Only
-    // cross-arch or different-version requests fall through to the GitHub path.
     if let Some(req) = args
         .version
         .as_deref()
@@ -243,9 +223,6 @@ async fn system_serve_release(
         });
     }
 
-    // No token needed for the public repo — fetch_release_asset runs
-    // unauthenticated when the secret is absent. A token (if present) just
-    // raises the rate limit. This peer only needs GitHub egress to serve.
     let token = resolve_github_token(&ctx.config.env);
     let v_tag = match args
         .version
@@ -274,17 +251,9 @@ async fn channel_latest_version(channel: Option<&str>, token: &str) -> Result<St
     Ok(info.version)
 }
 
-// ── system.update — the one tool ───────────────────────────────────────────
-
-/// Default page size for the `available_versions` list when the caller doesn't
-/// specify `versions_per_page`.
 const DEFAULT_VERSIONS_PER_PAGE: usize = 20;
-/// Hard cap on page size — the GitHub listing window is one page of 100, so a
-/// larger request can never return more anyway.
 const MAX_VERSIONS_PER_PAGE: usize = 100;
 
-/// Zero-based `page` slice of `full` at `per_page` items each. A page past the
-/// end yields an empty vec (never panics — `skip` past the end is empty).
 fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
     full.iter()
         .skip(page.saturating_mul(per_page))
@@ -293,11 +262,6 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
         .collect()
 }
 
-// Wire stays snake_case for one release: a peer on the previous release drops
-// unknown camelCase keys, so a forwarded or fan-out leg would lose `self_only`
-// (and fan out again, with `execute`) or `release_source` and still report
-// success. camelCase is accepted. Flip to camelCase + snake_aliases once every
-// daemon is past this release.
 #[derive::camel_aliases]
 #[derive::orca_struct(args)]
 #[orca(
@@ -534,22 +498,17 @@ impl SystemUpdateArgs {
     }
 }
 
-/// A dry run forwarded to a peer that ignores `dryRun` still only probes.
 fn neutralize_system_update(args: &mut SystemUpdateArgs) {
     args.execute = false;
     args.version = None;
 }
 
-/// An addressed update forwarded to its owning system. Preserves the id and
-/// pins `self_only` (forwarding `id: None` would read as "every system" on the
-/// far side); spells `execute` because a `self_only` leg applies only on it.
 const fn forwarded_leg(mut args: SystemUpdateArgs, ctx: &contract::ToolCtx) -> SystemUpdateArgs {
     args.self_only = true;
     args.execute = !ctx.dry_run();
     args
 }
 
-/// A this-system mutation `dryRun` cannot preview: each applies directly.
 fn dry_run_unpreviewable_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     if args.has_host_action(HostAction::OsPackages) {
         return Some("os_packages");
@@ -557,9 +516,6 @@ fn dry_run_unpreviewable_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     fleet_incompatible_arg(args)
 }
 
-/// Args that configure THIS system and cannot mean anything fleet-wide.
-/// Their presence makes a call a this-system call rather than a fan-out, which
-/// is what keeps `orca system update --hostname x` working without an address.
 fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     [
         ("hostname", args.hostname.is_some()),
@@ -621,14 +577,6 @@ pub enum SystemUpdateResult {
     Retention(RetentionSetOutput),
 }
 
-// Not intercepted by the GENERIC gate: this verb already implements dry-run by
-// default and its plan is richer than `ExecutionPlan::generic` could be — the
-// generic one carries `detailed: false` and no changes, so gating here would
-// REPLACE a real plan with an empty one. Migrating it to return a typed
-// `ExecutionPlan` is the follow-up; that needs the body to run in plan mode,
-// which the intercept-before-body gate cannot express. `dry_run_aware` routes
-// `dryRun: true` to its own plan path; `execute` gates only `self_only` legs
-// (see its own doc comment).
 #[orca_tool(
     id = "1a7874cf-8e97-741f-bb79-e9abe23bf2ae",
     domain = "system",
@@ -660,29 +608,19 @@ async fn system_update(
         .into());
     }
 
-    // An id addresses ONE system. Resolve it here and route; a caller never
-    // picks a host. `self_only` is the terminal spelling — the fan-out's legs,
-    // the mesh liveness probe, and the far side of the hop below all carry it,
-    // so a forwarded update can never bounce onward.
     let addressed = args.id.clone();
     let this_system = match (&addressed, args.self_only) {
-        // Already the terminal leg — never resolve, never forward again.
         (_, true) => true,
         (Some(id), false) => {
             if !crate::system::addresses_this_system(id, ctx)? {
                 let leg = forwarded_leg(args, ctx);
                 return dispatch::cli::exec_remote::<SystemUpdate>(id, leg, ctx).await;
             }
-            // The id names us: this system is the termination point.
             true
         }
         (None, false) => false,
     };
 
-    // No id and not a single-system leg ⇒ every system. This-system args
-    // configure THIS system and cannot mean anything fleet-wide, so a call
-    // carrying one is a this-system call rather than a fan-out — that keeps
-    // `orca system update --hostname x` working without an address.
     if !this_system && fleet_incompatible_arg(&args).is_none() {
         return update_every_system(&args, ctx).await;
     }
@@ -760,7 +698,6 @@ async fn run_update_action(
     })
 }
 
-/// Extract the required capability provider name for the `*_cap` actions.
 fn require_cap_name(args: &SystemUpdateArgs) -> Result<&str> {
     args.name
         .as_deref()
@@ -795,7 +732,6 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// The default (`action` omitted) binary/host update flow.
 async fn run_system_update(
     args: SystemUpdateArgs,
     ctx: &contract::ToolCtx,
@@ -1309,22 +1245,6 @@ fn current_fqdn() -> Option<String> {
         .filter(|v| !v.trim().is_empty())
 }
 
-// ── helpers ────────────────────────────────────────────────────────────────
-
-/// Can this host obtain a release asset at all? Returns `(blocked, reason)`.
-///
-/// Mirrors the runtime fallback chain exactly, so a dry run cannot promise an
-/// update the apply will refuse (#652): a direct fetch needs a local
-/// `github_token`, and the only fallback is delegating to a present paired
-/// member. With neither, the apply reaches [`no_peer_message`] every time.
-///
-/// Scoped to GitHub sources. A Gitea origin serves the asset without a token —
-/// delegation cannot help it and is not attempted (#489) — so a tokenless host
-/// on Gitea is not blocked.
-///
-/// A peer-enumeration failure yields `(false, None)`: "unknown" must never be
-/// rendered as "blocked", because a false block would tell an operator to skip a
-/// host that can in fact update itself.
 pub(crate) fn fetch_capability(env: &contract::config::OrcaEnv) -> (bool, Option<String>) {
     if !system::update::source_is_github() || !resolve_github_token(env).is_empty() {
         return (false, None);
@@ -1341,18 +1261,6 @@ pub(crate) fn fetch_capability(env: &contract::config::OrcaEnv) -> (bool, Option
     (true, Some(no_peer_message()))
 }
 
-/// Delegate-on-miss: when this peer has no `github_token` secret, ask a
-/// paired member that does hold one to fetch the release asset on our
-/// behalf. The token never leaves the holder; we get back the verified bytes.
-///
-/// Returns `Ok(Some(version))` if a peer served the asset and the local
-/// binary swap succeeded, `Ok(None)` if no `version` was specified (the
-/// caller surfaces a hint), or `Err(_)` when candidate peers existed but
-/// every one failed (aggregated reasons in the message).
-///
-/// This slice requires an explicit `--version`. Channel-latest delegation
-/// (asking the holder to resolve the channel's newest tag itself) is a
-/// follow-up — see [[project-github-token-auto-provision]].
 async fn delegate_fetch_and_apply(
     request: Delegated<'_>,
     channel: &Channel,
@@ -1376,8 +1284,6 @@ async fn delegate_fetch_and_apply(
         anyhow::bail!(no_peer_message());
     }
 
-    // Sanity: surface a clear error if no transport is registered, rather
-    // than letting the macro-emitted peer_dispatch fail per-peer.
     ctx.service::<Arc<dyn RemoteExec>>()
         .context("no RemoteExec transport registered for delegate fetch")?;
 
@@ -1388,10 +1294,6 @@ async fn delegate_fetch_and_apply(
             target: target.clone(),
             channel: Some(channel.as_marker().to_owned()),
         };
-        // Setting ctx.peer triggers the macro-emitted peer_dispatch stanza
-        // inside `system_serve_release`, routing the call through
-        // RemoteExec to `peer.peer_id` and returning the typed
-        // `FetchReleaseAssetOutput` directly.
         let peered = ctx.clone().with_peer(peer.peer_id.clone());
         let out = match system_serve_release(args, &peered).await {
             Ok(o) => o,
@@ -1441,10 +1343,9 @@ fn normalise_version(v: &str) -> String {
     }
 }
 
-/// Apply a specific version by scanning recent releases for the matching tag.
 async fn apply_specific_version(
     channel: &Channel,
-    pinned_v_tag: &str, // "v0.0.6-rc.4"
+    pinned_v_tag: &str,
     token: &str,
     env: &contract::config::OrcaEnv,
     digests: &[system::update::AssetDigest],
@@ -1456,10 +1357,6 @@ async fn apply_specific_version(
     Ok(info.version)
 }
 
-/// First asset name matching any candidate triple, scanning candidates in
-/// preference order and preferring the versioned name (`orca-<v>-<triple>`)
-/// over the legacy (`orca-<triple>`) within each. Pure so the musl/gnu
-/// fallback is unit-testable without a network round-trip.
 fn resolve_asset_name(
     asset_names: &[&str],
     app: &str,
@@ -1477,8 +1374,6 @@ fn resolve_asset_name(
     })
 }
 
-/// Build a clear, actionable error for a failed release-by-tag fetch. Pure so
-/// the GitHub-mirror hint is unit-testable without a network round-trip.
 fn release_fetch_error(status: u16, v_tag: &str, api: &str, is_github: bool) -> String {
     let mut msg = format!("release {v_tag} not found at {api} (HTTP {status})");
     if is_github {
@@ -1497,15 +1392,6 @@ async fn find_release_by_tag(
     token: &str,
 ) -> Result<Option<UpdateInfo>> {
     use contract::config::APP_NAME;
-    // Resolve from the CONFIGURED release source (honors `--release-source` /
-    // the RELEASE_SOURCE_API override), not the compiled-in GitHub default.
-    // The GitHub mirror only syncs git tags — its release *assets* are partial
-    // (e.g. rc.37 shipped gnu+darwin but NOT musl), so a musl host pinning an
-    // explicit `--version` against GitHub hit "no asset matching musl" while
-    // the Gitea origin (which publishes every asset) has it. The channel-latest
-    // and delegate paths already use `release_api_base()`; this one regressed to
-    // the hardcoded base. A GitHub PAT is an invalid bearer against Gitea, so
-    // only send the token for a GitHub source.
     let api = system::update::release_api_base();
     let token = if system::update::source_is_github() {
         token
@@ -1513,7 +1399,7 @@ async fn find_release_by_tag(
         ""
     };
     let url = format!("{api}/releases/tags/{v_tag}");
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
     let req = client
         .get(url)
@@ -1526,9 +1412,6 @@ async fn find_release_by_tag(
         req.bearer(token)
     };
     let resp = req.send().await.context("fetch release by tag")?;
-    // Check the HTTP status before parsing: the GitHub mirror syncs git tags but
-    // not release assets, so `/releases/tags/<tag>` 404s with an error body that
-    // would otherwise surface as a cryptic "parse release json".
     if !(200..300).contains(&resp.status) {
         anyhow::bail!(release_fetch_error(
             resp.status,
@@ -1542,9 +1425,6 @@ async fn find_release_by_tag(
         .with_context(|| format!("parse release json for {v_tag} at {api}"))?;
     let stripped = release.tag_name.trim_start_matches('v').to_owned();
     let build_target = build_target();
-    // Resolve across the linux musl/gnu fallback (a static-musl asset also runs
-    // on glibc hosts), preferring the versioned name over legacy within each
-    // candidate — the same single rule the channel-latest + delegate paths use.
     let candidates = system_plugins::release_targets::linux_asset_candidates(build_target);
     let names: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
     let asset_name =
@@ -1572,7 +1452,6 @@ async fn find_release_by_tag(
     }))
 }
 
-/// Set the OS hostname. Linux uses `hostnamectl`; macOS uses `scutil`.
 async fn set_os_hostname(name: &str) -> Result<()> {
     if name.is_empty() || name.contains(char::is_whitespace) {
         anyhow::bail!("invalid hostname");
@@ -1608,7 +1487,6 @@ async fn set_os_hostname(name: &str) -> Result<()> {
     .context("hostname join")?
 }
 
-/// Run the OS package upgrade. Detects apt / apk / brew / unraid-plugin.
 async fn run_os_package_update() -> Result<String> {
     tokio::task::spawn_blocking(|| -> Result<String> {
         let run = |cmd: &str, args: &[&str]| -> Result<String> {
@@ -1653,25 +1531,16 @@ async fn run_os_package_update() -> Result<String> {
     .context("os package join")?
 }
 
-/// The host's OS package mechanism.
-///
-/// Selection is a pure function of which binaries exist, so the policy each
-/// distro needs is testable without that distro (#612).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OsPackageManager {
     AptGet,
     Apk,
     Brew,
     Pacman,
-    /// Fedora atomic (Bazzite). Immutable image.
     RpmOstree,
 }
 
 impl OsPackageManager {
-    /// Pick the manager for this host. `available` answers "is this on PATH".
-    ///
-    /// Image-based is tested FIRST: an atomic host also carries rpm tooling, and
-    /// treating it as a package host would try to mutate an immutable image.
     pub fn detect(available: impl Fn(&str) -> bool) -> Option<Self> {
         for (probe, mgr) in [
             ("rpm-ostree", Self::RpmOstree),
@@ -1698,14 +1567,11 @@ impl OsPackageManager {
         }
     }
 
-    /// True when applying writes a new deployment rather than changing the
-    /// running system — so the result must not be reported as "updated".
     #[must_use]
     pub const fn stages_only(self) -> bool {
         matches!(self, Self::RpmOstree)
     }
 
-    /// The commands to run, in order.
     #[must_use]
     pub fn apply_plan(self) -> Vec<(&'static str, &'static [&'static str])> {
         match self {
@@ -1715,12 +1581,7 @@ impl OsPackageManager {
             ],
             Self::Apk => vec![("apk", &["update"][..]), ("apk", &["upgrade"])],
             Self::Brew => vec![("brew", &["update"][..]), ("brew", &["upgrade"])],
-            // FULL upgrade, always, and never a targeted package. On a rolling
-            // release `pacman -Sy <pkg>` produces a partial upgrade and a broken
-            // system, so there is deliberately no single-package path here.
             Self::Pacman => vec![("pacman", &["-Syu", "--noconfirm"][..])],
-            // Stages a new deployment; the reboot that activates it is the
-            // operator's call, so it is not in this plan.
             Self::RpmOstree => vec![("rpm-ostree", &["upgrade"][..])],
         }
     }
@@ -1741,10 +1602,6 @@ fn which(cmd: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-// ── startup notice (called by serve loop) ──────────────────────────────────
-
-/// Non-blocking startup update check — prints a notice, never downloads or
-/// applies. Updates are only applied on an explicit operator `system update`.
 pub async fn startup_update_check(env: contract::config::OrcaEnv) {
     let token = resolve_github_token(&env);
     let channel = read_channel_marker().unwrap_or(Channel::Stable);
@@ -1762,15 +1619,12 @@ mod tests {
     use super::*;
     use system::update::VersionEntry;
 
-    // ── #612: the gaming hosts ──────────────────────────────────────────────
-
     fn host_with(present: &'static [&'static str]) -> impl Fn(&str) -> bool {
         move |c| present.contains(&c)
     }
 
     #[test]
     fn an_atomic_host_is_never_treated_as_a_package_host() {
-        // package manager there would try to mutate an immutable image.
         let bazzite = OsPackageManager::detect(host_with(&["rpm-ostree", "rpm", "brew"]));
         assert_eq!(bazzite, Some(OsPackageManager::RpmOstree));
         assert!(
@@ -1781,7 +1635,6 @@ mod tests {
 
     #[test]
     fn a_rolling_release_upgrade_is_never_partial() {
-        // broken system, so no targeted path may exist at all.
         let cachyos = OsPackageManager::detect(host_with(&["pacman"]));
         assert_eq!(cachyos, Some(OsPackageManager::Pacman));
 
@@ -1803,8 +1656,6 @@ mod tests {
 
     #[test]
     fn staging_never_includes_a_reboot() {
-        // Applying is separable from rebooting, and the reboot stays an explicit
-        // operator act — orca must never bring down the host it manages.
         for mgr in [
             OsPackageManager::RpmOstree,
             OsPackageManager::Pacman,
@@ -1866,11 +1717,6 @@ mod tests {
         assert!(!msg.contains("--release-source"));
     }
 
-    // ── resolve_asset_name: musl/gnu fallback for the `--version` path ────────
-    // Regression for the bug where a musl host pinning `--version` against a
-    // GitHub release that shipped gnu-but-not-musl (or vice-versa) got "no asset
-    // matching". The resolver must fall back across the linux musl↔gnu axis.
-
     fn musl_candidates() -> Vec<String> {
         system_plugins::release_targets::linux_asset_candidates("x86_64-unknown-linux-musl")
     }
@@ -1889,9 +1735,6 @@ mod tests {
 
     #[test]
     fn resolve_asset_falls_back_to_gnu_when_musl_absent() {
-        // The exact real-world case: release has gnu only; a musl host must
-        // still resolve (static gnu? no — here it takes the gnu asset via the
-        // documented fallback so the update isn't wrongly reported as missing).
         let names = [
             "orca-x86_64-unknown-linux-gnu",
             "orca-x86_64-unknown-linux-gnu.sha256",
@@ -1923,12 +1766,6 @@ mod tests {
         );
     }
 
-    // Simulates an rc.N controller decoding the response payload from a
-    // peer running an older rc.N-1 build that omits fields the controller
-    // learned about later. Prior to the `#[serde(default)]` attribute a
-    // missing field would fail the whole decode and the controller would
-    // falsely report the peer's successful apply as a failure. See
-    // [[project-update-path-fix-plan-2026-06-01]] fix #1.
     #[test]
     fn system_update_output_decodes_older_peer_response() {
         let older_peer_json = r#"{
@@ -1966,8 +1803,6 @@ mod tests {
         assert!(decoded.errors.is_empty());
     }
 
-    // ── require_cap_name ────────────────────────────────────────────────────
-
     #[test]
     fn require_cap_name_returns_trimmed_name() {
         let args = SystemUpdateArgs {
@@ -1993,8 +1828,6 @@ mod tests {
         assert!(require_cap_name(&args).is_err());
     }
 
-    // ── which ───────────────────────────────────────────────────────────────
-
     #[test]
     fn which_finds_sh() {
         assert!(which("sh"), "`sh` must resolve on any POSIX host");
@@ -2005,16 +1838,11 @@ mod tests {
         assert!(!which("orca-definitely-not-a-real-binary-xyzzy"));
     }
 
-    // ── normalise_version edge cases ─────────────────────────────────────────
-
     #[test]
     fn normalise_version_leaves_bare_v() {
-        // A stray leading `v` is preserved verbatim (no double-prefix).
         assert_eq!(normalise_version("v"), "v");
         assert_eq!(normalise_version("version1"), "version1");
     }
-
-    // ── set_os_hostname validation (error branch, no process spawn) ──────────
 
     #[tokio::test]
     async fn set_os_hostname_rejects_empty() {
@@ -2028,8 +1856,6 @@ mod tests {
         assert!(set_os_hostname("tab\tname").await.is_err());
     }
 
-    // ── enum defaults ────────────────────────────────────────────────────────
-
     #[test]
     fn create_action_defaults_to_install() {
         assert_eq!(SystemCreateAction::default(), SystemCreateAction::Install);
@@ -2039,8 +1865,6 @@ mod tests {
     fn delete_action_defaults_to_remove() {
         assert_eq!(SystemDeleteAction::default(), SystemDeleteAction::Remove);
     }
-
-    // ── enum serde (snake_case value_enum) ───────────────────────────────────
 
     #[test]
     fn update_action_serializes_snake_case() {
@@ -2067,13 +1891,8 @@ mod tests {
         assert_eq!(back, SystemDeleteAction::Remove);
     }
 
-    // ── untagged output shaping ──────────────────────────────────────────────
-
     #[test]
     fn update_result_update_variant_serializes_bare() {
-        // Untagged: the default Update variant must serialize as a bare
-        // SystemUpdateOutput (top-level `current_version`), preserving the
-        // wire contract older peers decode with.
         let out = SystemUpdateOutput {
             current_version: "0.0.9".to_owned(),
             channel: "beta".to_owned(),
@@ -2083,7 +1902,6 @@ mod tests {
         let json = serde_json::to_string(&result).unwrap();
         assert!(json.contains("\"current_version\":\"0.0.9\""), "{json}");
         assert!(json.contains("\"channel\":\"beta\""), "{json}");
-        // No enum tag wrapper on the untagged variant.
         assert!(!json.contains("\"Update\""), "{json}");
     }
 
@@ -2093,15 +1911,12 @@ mod tests {
             killed_patterns: vec!["mcp-serve".to_owned()],
         });
         let json = serde_json::to_string(&out).unwrap();
-        // Untagged: no `Kill` wrapper key — the payload is bare.
         assert!(!json.contains("\"Kill\""), "{json}");
         assert!(
             json.contains("\"killedPatterns\":[\"mcp-serve\"]"),
             "{json}"
         );
     }
-
-    // ── PendingRestart / FetchReleaseAssetOutput serde ───────────────────────
 
     #[test]
     fn pending_restart_round_trips() {
@@ -2113,7 +1928,6 @@ mod tests {
         let back: PendingRestart = serde_json::from_str(&json).unwrap();
         assert_eq!(back.target, "0.0.9");
         assert_eq!(back.age_secs, 42);
-        // #[serde(default)] tolerates a partial payload from an older peer.
         let partial: PendingRestart = serde_json::from_str(r#"{"target":"x"}"#).unwrap();
         assert_eq!(partial.age_secs, 0);
     }
@@ -2125,8 +1939,6 @@ mod tests {
         assert!(out.sha256.is_empty());
         assert!(out.version.is_empty());
     }
-
-    // ── SystemUpdateArgs serde defaults ──────────────────────────────────────
 
     #[test]
     fn update_args_empty_object_is_readonly_probe() {
@@ -2147,8 +1959,6 @@ mod tests {
         assert_eq!(args.reason.as_deref(), Some("maint"));
     }
 
-    // ── require_cap_name: reason present but name absent still errors ─────────
-
     #[test]
     fn require_cap_name_errors_when_only_reason_present() {
         let args = SystemUpdateArgs {
@@ -2158,14 +1968,10 @@ mod tests {
         assert!(require_cap_name(&args).is_err());
     }
 
-    // ── normalise_version: empty input ───────────────────────────────────────
-
     #[test]
     fn normalise_version_empty_gets_v_prefix() {
         assert_eq!(normalise_version(""), "v");
     }
-
-    // ── SystemCreateAction / SystemDeleteAction serde (snake_case) ───────────
 
     #[test]
     fn create_action_serializes_snake_case() {
@@ -2186,8 +1992,6 @@ mod tests {
         let back: SystemDeleteAction = serde_json::from_str("\"kill\"").unwrap();
         assert_eq!(back, SystemDeleteAction::Kill);
     }
-
-    // ── install / delete args serde defaults & parsing ───────────────────────
 
     #[test]
     fn install_args_empty_object_defaults_to_install() {
@@ -2215,7 +2019,6 @@ mod tests {
     fn install_args_omits_none_fields_on_serialize() {
         let args = SystemInstallArgs::default();
         let json = serde_json::to_string(&args).unwrap();
-        // skip_serializing_if = Option::is_none — only `action` survives.
         assert!(json.contains("\"action\":\"install\""), "{json}");
         assert!(!json.contains("service_user"), "{json}");
         assert!(!json.contains("port"), "{json}");
@@ -2233,8 +2036,6 @@ mod tests {
         assert_eq!(args.action, SystemDeleteAction::Kill);
     }
 
-    // ── SystemDeleteOutput::Remove untagged shaping ──────────────────────────
-
     #[test]
     fn delete_output_remove_serializes_as_bare_report() {
         let out = SystemDeleteOutput::Remove(InstallReport {
@@ -2243,7 +2044,6 @@ mod tests {
             errors: vec![],
         });
         let json = serde_json::to_string(&out).unwrap();
-        // Untagged: no `Remove` wrapper; InstallReport fields are bare.
         assert!(!json.contains("\"Remove\""), "{json}");
         assert!(
             json.contains("\"done\":[\"daemon supervisor removed\"]"),
@@ -2252,8 +2052,6 @@ mod tests {
         assert!(json.contains("\"skipped\":[]"), "{json}");
         assert!(json.contains("\"errors\":[]"), "{json}");
     }
-
-    // ── SystemUpdateResult::Capability untagged shaping ──────────────────────
 
     #[test]
     fn update_result_capability_serializes_bare_camel_case() {
@@ -2266,15 +2064,12 @@ mod tests {
         };
         let result = SystemUpdateResult::Capability(row);
         let json = serde_json::to_string(&result).unwrap();
-        // Untagged: no `Capability` wrapper; camelCase field names.
         assert!(!json.contains("\"Capability\""), "{json}");
         assert!(json.contains("\"provider\":\"docker\""), "{json}");
         assert!(json.contains("\"state\":\"disabled\""), "{json}");
         assert!(json.contains("\"lastProbed\":1700000000"), "{json}");
         assert!(json.contains("\"reason\":\"maintenance\""), "{json}");
     }
-
-    // ── FetchReleaseAssetArgs / Output serde ─────────────────────────────────
 
     #[test]
     fn fetch_release_args_parses_all_fields() {
@@ -2309,8 +2104,6 @@ mod tests {
         assert_eq!(back.sha256, "deadbeef");
         assert_eq!(back.version, "0.0.9");
     }
-
-    // ── SystemUpdateOutput full serialize shaping ────────────────────────────
 
     #[test]
     fn update_output_serializes_all_populated_fields() {
@@ -2363,8 +2156,6 @@ mod tests {
         assert!(out.update_available.is_none());
     }
 
-    // ── version-list pagination ──────────────────────────────────────────────
-
     fn v(tag: &str) -> VersionEntry {
         VersionEntry {
             tag: tag.into(),
@@ -2385,7 +2176,6 @@ mod tests {
             p1.iter().map(|e| e.tag.clone()).collect::<Vec<_>>(),
             ["c", "d"]
         );
-        // Last partial page.
         let p2 = page_slice(&full, 2, 2);
         assert_eq!(p2.iter().map(|e| e.tag.clone()).collect::<Vec<_>>(), ["e"]);
     }
@@ -2394,7 +2184,6 @@ mod tests {
     fn page_slice_past_end_is_empty_not_panic() {
         let full = vec![v("a"), v("b")];
         assert!(page_slice(&full, 5, 10).is_empty());
-        // Saturating multiply guards against overflow on absurd page indices.
         assert!(page_slice(&full, usize::MAX, 10).is_empty());
     }
 
@@ -2421,11 +2210,8 @@ mod tests {
         assert!(json.contains("\"versions_total\":42"), "{json}");
         assert!(json.contains("\"versions_page\":1"), "{json}");
         assert!(json.contains("\"versions_per_page\":20"), "{json}");
-        // dev_source is no longer on the response.
         assert!(!json.contains("dev_source"), "{json}");
     }
-
-    // ── SystemUpdateArgs parsing across surfaces ─────────────────────────────
 
     #[test]
     fn update_args_parses_versions_pagination_and_list_channels() {
@@ -2484,14 +2270,8 @@ mod tests {
         assert_eq!(args.retention.peer.as_deref(), Some("peer-1"));
     }
 
-    // ── SystemUpdateResult untagged DESERIALIZE direction ────────────────────
-
     #[test]
     fn update_result_decodes_bare_empty_object_as_update() {
-        // The mesh `peer_update_state` cache decodes a `{}` call straight into
-        // the untagged Update variant. Because Update is tried first and all
-        // its fields default, an empty object must land there — never as a
-        // Capability or Retention row.
         let decoded: SystemUpdateResult = serde_json::from_str("{}").unwrap();
         match decoded {
             SystemUpdateResult::Update(out) => {
@@ -2521,8 +2301,6 @@ mod tests {
         }
     }
 
-    // ── local_login arg parsing (both truthy states) ─────────────────────────
-
     #[test]
     fn update_args_parses_local_login_true_and_false() {
         let on: SystemUpdateArgs = serde_json::from_str(r#"{"localLogin":true}"#).unwrap();
@@ -2533,15 +2311,12 @@ mod tests {
         assert!(unset.local_login.is_none());
     }
 
-    // ── name / reason arg parsing for disable_cap trims and reports ──────────
-
     #[test]
     fn update_args_reason_preserved_and_name_trimmed() {
         let args: SystemUpdateArgs = serde_json::from_str(
             r#"{"action":"disable_cap","name":"  proxmox  ","reason":"scheduled maintenance"}"#,
         )
         .unwrap();
-        // require_cap_name trims surrounding whitespace.
         assert_eq!(require_cap_name(&args).unwrap(), "proxmox");
         assert_eq!(args.reason.as_deref(), Some("scheduled maintenance"));
     }
@@ -2554,8 +2329,6 @@ mod tests {
         assert_eq!(require_cap_name(&args).unwrap(), "proxmox");
     }
 
-    // ── PendingRestart clone / debug ─────────────────────────────────────────
-
     #[test]
     fn pending_restart_clone_and_debug() {
         let pr = PendingRestart {
@@ -2567,8 +2340,6 @@ mod tests {
         assert_eq!(cloned.age_secs, pr.age_secs);
         assert!(format!("{pr:?}").contains("0.0.9"));
     }
-
-    // ── SystemUpdateResult::Retention untagged shaping ───────────────────────
 
     #[test]
     fn update_result_retention_serializes_bare_camel_case() {
@@ -2585,14 +2356,11 @@ mod tests {
         };
         let result = SystemUpdateResult::Retention(out);
         let json = serde_json::to_string(&result).unwrap();
-        // Untagged: no `Retention` wrapper; the `effective` view is bare and
-        // camelCase (peerId, maxMb, maxRows).
         assert!(!json.contains("\"Retention\""), "{json}");
         assert!(json.contains("\"effective\""), "{json}");
         assert!(json.contains("\"peerId\":\"peer-1\""), "{json}");
         assert!(json.contains("\"maxMb\":512"), "{json}");
         assert!(json.contains("\"maxRows\":10000"), "{json}");
-        // skip_serializing_if drops the per-peer-null instance-global knobs.
         assert!(!json.contains("schedulerRunsPerJob"), "{json}");
     }
 
@@ -2605,8 +2373,6 @@ mod tests {
 
     #[test]
     fn which_detects_present_and_absent_commands() {
-        // `sh` is guaranteed present (we shell out through it), and this
-        // random string is guaranteed absent.
         assert!(which("sh"));
         assert!(!which("orca-nonexistent-command-xyz-123"));
     }
@@ -2655,10 +2421,6 @@ mod tests {
 
     #[test]
     fn system_update_result_update_variant_is_bare_output() {
-        // Untagged: the default `Update` variant must serialize as a bare
-        // `SystemUpdateOutput` object (no enum tag) so older wire decoders
-        // that expect `SystemUpdateOutput` straight from a `{}` call keep
-        // working.
         let out = SystemUpdateOutput {
             current_version: "9.9.9".to_owned(),
             channel: "beta".to_owned(),
@@ -2668,7 +2430,6 @@ mod tests {
         let json = serde_json::to_string(&res).unwrap();
         assert!(json.contains("\"current_version\":\"9.9.9\""));
         assert!(!json.contains("Update"));
-        // And it decodes back to the Update variant.
         match serde_json::from_str::<SystemUpdateResult>(&json).unwrap() {
             SystemUpdateResult::Update(b) => {
                 assert_eq!(b.current_version, "9.9.9");
@@ -2680,19 +2441,12 @@ mod tests {
         }
     }
 
-    // ── system_serve_release fast path (on-disk self-serve, no network) ──────
-
     fn serve_ctx() -> contract::ToolCtx {
         contract::ToolCtx::new(Arc::new(contract::config::Config::isolated()))
     }
 
     #[tokio::test]
     async fn serve_release_fast_path_serves_own_binary() {
-        // When the requester asks for the exact version + target this peer is
-        // already running, serve_release short-circuits to the on-disk binary
-        // with no GitHub call and no token. Verifies the returned version, that
-        // the base64 asset decodes, and that the reported sha256 matches the
-        // hash of the decoded bytes (the caller re-verifies before swapping).
         let args = FetchReleaseAssetArgs {
             version: Some(utils::build_info::version().to_owned()),
             target: build_target().to_owned(),
@@ -2711,8 +2465,6 @@ mod tests {
 
     #[tokio::test]
     async fn serve_release_fast_path_tolerates_v_prefix() {
-        // A leading `v` on the requested version is trimmed before the
-        // version comparison, so `vX.Y.Z` still hits the fast path.
         let args = FetchReleaseAssetArgs {
             version: Some(format!("v{}", utils::build_info::version())),
             target: build_target().to_owned(),
@@ -2729,13 +2481,6 @@ mod tests {
         );
     }
 
-    // ── delegate_fetch_and_apply peer-enumeration branches (offline) ─────────
-    //
-    // These exercise the db peer-enumeration + candidate-filtering logic that
-    // runs BEFORE any network/RemoteExec call: with no paired member to delegate
-    // to, the function bails with an actionable message and never touches the
-    // wire. An ephemeral, migrated SQLite file is scoped in via
-    // `db::with_db_path` so the enumeration sees exactly the peers we insert.
     fn scratch_db_path(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "orca-deleg-{tag}-{}-{}",
@@ -2766,13 +2511,6 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("no paired mesh member"), "{msg}");
     }
-
-    // ── system_update dispatch (the tool wrapper) — offline error arms ───────
-    //
-    // These drive the `system_update` match through each discrete action and
-    // assert on the actionable error surfaced before any db/network work. They
-    // exercise the dispatch arms + argument-validation paths that the pure
-    // `require_cap_name` unit tests can't reach on their own.
 
     #[tokio::test]
     async fn system_update_dry_run_with_a_version_does_not_apply() {
@@ -2925,8 +2663,6 @@ mod tests {
 
     #[tokio::test]
     async fn system_update_recheck_cap_requires_name() {
-        // recheck_cap with a blank name trips require_cap_name before the
-        // provider lookup.
         let args = SystemUpdateArgs {
             action: Some(SystemUpdateAction::RecheckCap),
             name: Some("   ".to_owned()),
@@ -2955,10 +2691,6 @@ mod tests {
 
     #[tokio::test]
     async fn delegate_fetch_and_apply_errors_when_no_remote_exec_transport() {
-        // A paired SECURE peer exists, so candidate filtering passes — but the
-        // serve_ctx() has no RemoteExec service registered. The function must
-        // bail with the "no RemoteExec transport" message BEFORE attempting any
-        // per-peer dispatch (covers the ctx.service::<RemoteExec>() guard).
         let ctx = serve_ctx();
         let dbp = scratch_db_path("secure-no-transport");
         let peer_id = utils::id::new();
@@ -3004,19 +2736,13 @@ mod tests {
         let back: PendingRestart = serde_json::from_str(&json).unwrap();
         assert_eq!(back.target, "0.0.7");
         assert_eq!(back.age_secs, 42);
-        // `#[serde(default)]` fills a missing target/age.
         let empty: PendingRestart = serde_json::from_str("{}").unwrap();
         assert!(empty.target.is_empty());
         assert_eq!(empty.age_secs, 0);
     }
 
-    // ── addressing: no id = every system, an id = one ───────────────────────
-
     #[test]
     fn system_update_args_are_sent_snake_case_and_accepted_either_way() {
-        // The fan-out legs, the forwarded hop and the liveness probe all send
-        // this wire form to peers that may be on the previous release, which
-        // drops unknown camelCase keys: losing `self_only` fans out again.
         let a: SystemUpdateArgs = serde_json::from_str(
             r#"{"self_only":true,"id":"019f0000-0000-7000-8000-000000000000"}"#,
         )
@@ -3038,8 +2764,6 @@ mod tests {
         .unwrap();
         assert_eq!(sent["self_only"], serde_json::json!(true), "{sent}");
         assert_eq!(sent["release_source"], serde_json::json!("gitea"), "{sent}");
-        // serde treats an alias as the same field, so a payload carrying both
-        // spellings is a duplicate-field error — never send both.
         assert!(
             serde_json::from_str::<SystemUpdateArgs>(r#"{"self_only":true,"selfOnly":true}"#)
                 .is_err()
@@ -3104,9 +2828,6 @@ mod tests {
     #[tokio::test]
     async fn a_bare_call_takes_the_fleet_path_not_this_host_only() {
         use contract::OrcaTool;
-        // The default flip, asserted behaviourally: with no id and no hook
-        // registered, a bare call must fail asking for the mesh wiring. Before
-        // #647 it silently meant "just me" and would have succeeded.
         let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         let err = SystemUpdate::run(SystemUpdateArgs::default(), &ctx)
             .await
@@ -3120,10 +2841,6 @@ mod tests {
     #[tokio::test]
     async fn a_stale_scope_key_is_rejected_rather_than_silently_widened() {
         use contract::OrcaTool;
-        // These args have no `deny_unknown_fields`, so an old client sending
-        // `{"scope":"host"}` would otherwise be accepted and promoted from
-        // "just me" to "every system" — the one migration that must not be
-        // silent.
         let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         let args: SystemUpdateArgs = serde_json::from_str(r#"{"scope":"host"}"#).unwrap();
         assert_eq!(args.scope.as_deref(), Some("host"));
@@ -3138,8 +2855,6 @@ mod tests {
 
     #[test]
     fn this_system_args_are_recognised_by_name() {
-        // Their presence is what keeps `orca system update --hostname x`
-        // working with no address, rather than being rejected as fleet-wide.
         for (args, want) in [
             (
                 SystemUpdateArgs {
@@ -3180,7 +2895,6 @@ mod tests {
             assert_eq!(fleet_incompatible_arg(&args), want);
         }
 
-        // The fleet-valid args do not mark a call as this-system.
         let args = SystemUpdateArgs {
             execute: true,
             fleet_options: vec![FleetOption::Prerelease],

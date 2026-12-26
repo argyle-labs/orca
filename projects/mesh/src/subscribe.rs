@@ -1,28 +1,12 @@
-//! In-process pub/sub bus for owned host data.
-//!
-//! Slice A of the subscription protocol (`project_data_ownership_and_realtime.md`).
-//! Each daemon owns its own data and broadcasts updates on a typed bus;
-//! local consumers (UI WebSocket sessions, the future mesh forwarder)
-//! subscribe with `tokio::sync::broadcast`.
-//!
-//! Lossy by design: if a slow subscriber lags by more than [`CAPACITY`]
-//! events, it gets `RecvError::Lagged` and skips ahead. Subscribers that
-//! need a complete history should read from `host_status` instead.
-
 use std::sync::OnceLock;
 use tokio::sync::broadcast;
 
-/// Bounded ring buffer per bus. Sized to absorb a multi-second stall in a
-/// subscriber without dropping events under steady-state cadence (≤ a few
-/// per second per topic in slice A).
 const CAPACITY: usize = 128;
 
 #[derive(Debug, Clone)]
 pub struct HostStatusEvent {
     pub peer_id: String,
     pub snapshot_at_unix: i64,
-    /// JSON-serialized `SystemInfoReport`. Kept as a string so the bus
-    /// stays cheap to clone and avoids re-serializing per subscriber.
     pub payload: String,
 }
 
@@ -34,22 +18,14 @@ fn host_status_bus() -> &'static broadcast::Sender<HostStatusEvent> {
     })
 }
 
-/// Publish a host-status snapshot to all active subscribers. Returns the
-/// number of subscribers that received the event (0 is fine — the bus is
-/// fire-and-forget).
 pub fn publish_host_status(event: HostStatusEvent) {
     publish_to(host_status_bus(), event);
 }
 
-/// Send `event` on `sender`, normalizing the "no subscribers" Err into 0.
-/// Extracted for testability — we can pass in a private sender to
-/// deterministically exercise the no-subscriber branch.
 fn publish_to<T>(sender: &broadcast::Sender<T>, event: T) -> usize {
     sender.send(event).unwrap_or(0)
 }
 
-/// Subscribe to host-status events. The returned receiver only sees events
-/// published AFTER subscription; backfill must come from the DB.
 #[must_use]
 pub fn subscribe_host_status() -> broadcast::Receiver<HostStatusEvent> {
     host_status_bus().subscribe()
@@ -60,12 +36,8 @@ pub fn host_status_subscriber_count() -> usize {
     host_status_bus().receiver_count()
 }
 
-/// One increment of a fleet-update roll's progress — a single new note or
-/// system row, narrated as it lands (see `persist` in `mesh::fleet_update`).
 #[derive(Debug, Clone)]
 pub struct FleetUpdateEvent {
-    /// JSON-serialized row or note — see `FleetUpdateOutput`/`system_progress_line`
-    /// in projects/dispatch/src/cli.rs for the existing shape being narrated today.
     pub payload: String,
 }
 
@@ -133,14 +105,10 @@ fn fleet_update_bus() -> &'static broadcast::Sender<FleetUpdateEvent> {
     })
 }
 
-/// Publish one fleet-update increment to all active subscribers. Returns the
-/// number of subscribers that received the event (0 is fine — fire-and-forget).
 pub fn publish_fleet_update(event: FleetUpdateEvent) {
     publish_to(fleet_update_bus(), event);
 }
 
-/// Subscribe to fleet-update events. The returned receiver only sees events
-/// published AFTER subscription.
 #[must_use]
 pub fn subscribe_fleet_update() -> broadcast::Receiver<FleetUpdateEvent> {
     fleet_update_bus().subscribe()
@@ -168,8 +136,6 @@ mod tests {
 
     #[tokio::test]
     async fn publish_never_panics_regardless_of_subscriber_count() {
-        // The bus is a global, so other concurrent tests may hold subscribers.
-        // We only guarantee fire-and-forget: any non-panicking return is fine.
         publish_host_status(HostStatusEvent {
             peer_id: "test-no-subs-peer".into(),
             snapshot_at_unix: 1,
@@ -179,8 +145,6 @@ mod tests {
 
     #[tokio::test]
     async fn publish_to_local_sender_returns_zero_when_no_subscribers() {
-        // Deterministic version of the above: a fresh sender with no
-        // subscribers must yield 0, exercising the Err → 0 branch.
         let (tx, _) = broadcast::channel::<HostStatusEvent>(4);
         let n = publish_to(
             &tx,
@@ -223,9 +187,6 @@ mod tests {
             payload: "before".into(),
         });
         let mut rx = subscribe_host_status();
-        // Nothing buffered for this subscriber — a short timeout should fire
-        // unless someone else's test publishes "test-late-peer", which they
-        // won't (unique peer_id per test).
         let res = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await;
         if let Ok(Ok(ev)) = res {
             assert_ne!(

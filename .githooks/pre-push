@@ -4,19 +4,11 @@ set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
-# The gate tests each pushed commit, never the working tree: a branch can be
-# pushed without checking it out, and uncommitted files (yours or a concurrent
-# session's) can't pass or fail it. Commits are synced into one fixed export
-# dir with its own target dir. `rsync -c` rewrites only files whose content
-# changed, so mtimes stay truthful and cargo rebuilds only what changed; a raw
-# `git archive` stamps every file with the commit date and lets cargo reuse
-# artifacts compiled from different source.
 ZERO=0000000000000000000000000000000000000000
 shas=()
 bases=()
 while read -r _lref lsha rref rsha; do
   [ "$lsha" = "$ZERO" ] && continue
-  # archive/* refs only preserve old work and are never merged or released.
   case "$rref" in refs/heads/archive/*) continue ;; esac
   base=""
   if [ "$rsha" != "$ZERO" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null \
@@ -110,31 +102,20 @@ if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
   export RUSTC_WRAPPER=sccache
   export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$GATE_DIR/src}"
 fi
-# Tests that open the db must never touch the operator's live ~/.orca.
 export ORCA_HOME="$GATE_TMP/orca-home"
 
-# Cheap KDF for the local test build (matches CI). Honored only in
-# debug/test builds (cfg!(debug_assertions)); release binaries ignore it, so
-# production KDF strength is never affected. Skips the memory-hard Argon2 +
-# SQLCipher PBKDF2 cost that makes auth tests run tens of seconds each.
 export ORCA_TEST_FAST_KDF=1
 
 export LMSTUDIO_URL="http://127.0.0.1:1"
 export OLLAMA_URL="http://127.0.0.1:1"
 
-# Hard wall-clock ceiling for the test phase so a genuinely wedged test (or a
-# leaked child holding a pipe) can never hang a push indefinitely. Uses GNU
-# `timeout` when present (linux CI, macOS with coreutils); degrades to running
-# without a ceiling when neither is available. nextest's own per-test
-# slow-timeout (.config/nextest.toml) still terminates individual stragglers;
-# this is the belt-and-suspenders outer bound.
 run_bounded() {
   if command -v timeout >/dev/null 2>&1; then
     timeout "$@"
   elif command -v gtimeout >/dev/null 2>&1; then
     gtimeout "$@"
   else
-    shift # drop the duration arg
+    shift
     "$@"
   fi
 }

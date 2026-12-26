@@ -1,40 +1,3 @@
-//! Root ops for a plugin on its own host, through orca's privileged seam.
-//!
-//! Plugins run as the unprivileged orca service user. When one needs root
-//! (write a `/boot` template, run a vendor CLI), it does not get a sudo grant
-//! of its own. Instead:
-//!
-//! * [`apply`] sends `{plugin, op, payload}` to `sudo -n $ORCA_BIN admin
-//!   plugin-apply`. As root, orca checks that `plugin` is installed and its
-//!   binary matches the hash recorded at install, then runs that binary as
-//!   `<plugin> --privileged-op` with `{op, payload}` on stdin.
-//! * In that mode the plugin's `main` hands stdin to a [`PrivilegedOps`]: a
-//!   closed set of named handlers, each validating its own payload. Any other
-//!   op is refused.
-//!
-//! The seam runs the plugin with a cleared environment except `PATH` and
-//! [`CALLER_UID_ENV`], the uid of the user who invoked `sudo` (0 for root
-//! itself). [`caller_uid`] is the only caller identity a handler may authorize
-//! against; treat `None` as unauthorized.
-//!
-//! The reply is one `{ok, detail | error}` JSON line ([`PrivilegedReply`]) on
-//! stdout, and success needs both exit 0 and `ok: true`.
-//!
-//! ```no_run
-//! # #[derive(serde::Deserialize)]
-//! # struct SetAutostart;
-//! # async fn set_autostart(_: SetAutostart) -> anyhow::Result<String> { Ok(String::new()) }
-//! fn main() -> anyhow::Result<()> {
-//!     if plugin_toolkit::privileged::requested() {
-//!         plugin_toolkit::privileged::PrivilegedOps::new()
-//!             .op("set_autostart", |p: SetAutostart| async move { set_autostart(p).await })
-//!             .serve_stdin();
-//!     }
-//!     // ... normal plugin serve
-//! #   Ok(())
-//! }
-//! ```
-
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -46,14 +9,10 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::lxc_exec::ORCA_BIN_ENV;
 
-/// Argument that puts a plugin binary into one-shot privileged mode.
 pub const PRIVILEGED_FLAG: &str = "--privileged-op";
 
-/// Set by the seam to the invoking user's uid.
 pub const CALLER_UID_ENV: &str = "ORCA_CALLER_UID";
 
-/// The uid that invoked the privileged seam, or `None` when absent or
-/// malformed. Fail closed on `None`.
 #[must_use]
 pub fn caller_uid() -> Option<u32> {
     parse_caller_uid(utils::env::var(CALLER_UID_ENV).as_deref())
@@ -63,7 +22,6 @@ fn parse_caller_uid(raw: Option<&str>) -> Option<u32> {
     raw?.parse().ok()
 }
 
-/// The one reply line of a privileged op, from the plugin or from the seam.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivilegedReply {
     pub ok: bool,
@@ -81,8 +39,6 @@ struct Request<'a> {
     payload: Option<&'a JsonRpcValue>,
 }
 
-/// Run `op` with `payload` as root through `sudo -n $ORCA_BIN admin
-/// plugin-apply`. Returns the op's `detail` on success.
 pub fn apply<P: Serialize>(
     plugin: &str,
     op: &str,
@@ -135,8 +91,6 @@ fn request_json<P: Serialize>(plugin: &str, op: &str, payload: Option<&P>) -> Re
     })?)
 }
 
-/// Read the seam's outcome: the LAST JSON line of stdout is the reply, and
-/// success needs both a zero exit and `ok: true`.
 pub fn parse_reply(success: bool, code: Option<i32>, stdout: &str, stderr: &str) -> Result<String> {
     let reply: Option<PrivilegedReply> = stdout
         .lines()
@@ -160,7 +114,6 @@ pub fn parse_reply(success: bool, code: Option<i32>, stdout: &str, stderr: &str)
     }
 }
 
-/// Whether this process was started as `<plugin> --privileged-op`.
 #[must_use]
 pub fn requested() -> bool {
     std::env::args().nth(1).as_deref() == Some(PRIVILEGED_FLAG)
@@ -169,7 +122,6 @@ pub fn requested() -> bool {
 type Handler =
     Box<dyn Fn(JsonRpcValue) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> + Send + Sync>;
 
-/// The closed set of ops a plugin accepts in `--privileged-op` mode.
 #[derive(Default)]
 pub struct PrivilegedOps {
     ops: BTreeMap<String, Handler>,
@@ -183,7 +135,6 @@ impl std::fmt::Debug for PrivilegedOps {
     }
 }
 
-/// What arrives on stdin. `plugin` is the seam's routing key, ignored here.
 #[derive(Deserialize)]
 struct Incoming {
     op: String,
@@ -197,8 +148,6 @@ impl PrivilegedOps {
         Self::default()
     }
 
-    /// Register `name`. The payload is deserialized into `T`; an absent payload
-    /// is `null`, so a no-payload op takes `()`.
     #[must_use]
     pub fn op<T, F, Fut>(mut self, name: &str, handler: F) -> Self
     where
@@ -223,7 +172,6 @@ impl PrivilegedOps {
         self
     }
 
-    /// Run one request and produce its reply. Unknown ops are refused.
     pub async fn dispatch(&self, input: &str) -> PrivilegedReply {
         let result = async {
             let req: Incoming = serde_json::from_str(input).context("decode privileged request")?;
@@ -247,8 +195,6 @@ impl PrivilegedOps {
         }
     }
 
-    /// The `--privileged-op` entry: read one request from stdin, print the
-    /// reply line, exit 0 on success and 1 otherwise.
     pub fn serve_stdin(&self) -> ! {
         let mut input = String::new();
         let reply = match std::io::Read::read_to_string(&mut std::io::stdin(), &mut input) {

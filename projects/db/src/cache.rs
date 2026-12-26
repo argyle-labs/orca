@@ -4,7 +4,7 @@ use std::time::Duration;
 
 pub static HOST_STATUS_LATEST: LazyLock<Cache<String, HostStatusEntry>> = LazyLock::new(|| {
     Cache::builder()
-        .max_capacity(1024) // fleet size cap
+        .max_capacity(1024)
         .time_to_live(Duration::from_secs(2))
         .build()
 });
@@ -25,12 +25,9 @@ pub static WEB_RESPONSE: LazyLock<Cache<String, WebResponseEntry>> = LazyLock::n
 
 #[derive(Debug, Clone)]
 pub struct WebResponseEntry {
-    /// Serialized `contract::web::WebResponse` JSON. Kept as a string so `db`
-    /// takes no dependency on `contract` — the server (de)serializes at the seam.
     pub response_json: String,
 }
 
-/// Invalidate every cached web response for `provider` (e.g. on plugin reload).
 pub fn invalidate_web_provider(provider: &str) {
     let needle = format!("{provider}:");
     if let Err(e) = WEB_RESPONSE.invalidate_entries_if(move |k, _| k.starts_with(&needle)) {
@@ -53,13 +50,10 @@ pub struct RuntimeSpecEntry {
     pub channel: Option<String>,
 }
 
-/// Invalidate a peer's `host_status` cache entry. Called from the writer
-/// after a successful INSERT so the next read sees the fresh row.
 pub fn invalidate_host_status(peer_id: &str) {
     HOST_STATUS_LATEST.invalidate(peer_id);
 }
 
-/// Invalidate a peer's runtime-spec cache entry.
 pub fn invalidate_peer_runtime(peer_id: &str) {
     PEER_RUNTIME_SPEC.invalidate(peer_id);
 }
@@ -80,7 +74,6 @@ mod tests {
         );
         assert!(HOST_STATUS_LATEST.get(&key).is_some());
         invalidate_host_status(&key);
-        // moka is eventually consistent on invalidation; force-sync.
         HOST_STATUS_LATEST.run_pending_tasks();
         assert!(HOST_STATUS_LATEST.get(&key).is_none());
     }

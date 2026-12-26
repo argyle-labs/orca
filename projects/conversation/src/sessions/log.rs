@@ -234,8 +234,6 @@ mod tests {
         SessionLog::new(project, dir).expect("SessionLog::new")
     }
 
-    // ── SessionLog construction ───────────────────────────────────────────────
-
     #[test]
     fn session_log_creates_file_on_new() {
         let tmp = tempfile::tempdir().unwrap();
@@ -259,8 +257,6 @@ mod tests {
         assert!(log.path().exists());
     }
 
-    // ── append + read_records ─────────────────────────────────────────────────
-
     #[test]
     fn append_writes_readable_jsonl() {
         let tmp = tempfile::tempdir().unwrap();
@@ -269,7 +265,6 @@ mod tests {
             .unwrap();
 
         let records = read_records(log.path());
-        // First record is session_start, second is the appended message
         let msg = records.iter().find(|r| r.role.as_deref() == Some("user"));
         assert!(msg.is_some(), "should have a user record");
         let msg = msg.unwrap();
@@ -285,8 +280,6 @@ mod tests {
         log.append("user", "wolf", "msg", &[]).unwrap();
         assert!(log.last_id.is_some());
     }
-
-    // ── flag_last ─────────────────────────────────────────────────────────────
 
     #[test]
     fn flag_last_marks_record_as_important() {
@@ -306,11 +299,8 @@ mod tests {
     fn flag_last_noop_when_no_last_id() {
         let tmp = tempfile::tempdir().unwrap();
         let mut log = make_log(tmp.path(), Some("proj"));
-        // No append — flag_last should be a no-op
         assert!(log.flag_last("note").is_ok());
     }
-
-    // ── list_sessions ─────────────────────────────────────────────────────────
 
     #[test]
     fn list_sessions_empty_dir_returns_empty() {
@@ -339,15 +329,12 @@ mod tests {
     #[test]
     fn list_sessions_respects_limit() {
         let tmp = tempfile::tempdir().unwrap();
-        // Create 3 session logs
         for i in 0..3 {
             drop(make_log(tmp.path(), Some(&format!("proj{i}"))));
         }
         let summaries = list_sessions(tmp.path(), 2).unwrap();
         assert_eq!(summaries.len(), 2);
     }
-
-    // ── search_logs ───────────────────────────────────────────────────────────
 
     #[test]
     fn search_logs_finds_matching_content() {
@@ -388,8 +375,6 @@ mod tests {
         let results = search_logs(tmp.path(), "match", 3).unwrap();
         assert_eq!(results.len(), 3);
     }
-
-    // ── recall_session ────────────────────────────────────────────────────────
 
     #[test]
     fn recall_session_returns_records_for_known_session() {

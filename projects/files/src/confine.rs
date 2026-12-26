@@ -144,7 +144,6 @@ mod tests {
             .read_to_string(&mut s)
             .unwrap();
         assert_eq!(s, "hi");
-        // `..` that stays inside the root is fine.
         open_beneath(t.path(), Path::new("a/../a/./f.md")).unwrap();
         assert!(
             open_beneath(t.path(), Path::new(""))

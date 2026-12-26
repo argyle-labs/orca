@@ -1,5 +1,3 @@
-//! Plugin identity rules shared by the loader and the seams plugins register on.
-
 pub const RESERVED_PLUGIN_IDS: &[&str] = &[
     "orca",
     "core",

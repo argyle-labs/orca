@@ -22,7 +22,8 @@ contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
 inventory = { workspace = true }
 rusqlite = { workspace = true }
 schemars = { workspace = true }
@@ -33,9 +34,8 @@ async-trait = { workspace = true }
 tracing = { workspace = true }
 toml = { workspace = true }
 anyhow = { workspace = true }
-uuid = { workspace = true }
 futures = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

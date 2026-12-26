@@ -1,12 +1,9 @@
-//! One-time startup routines: TOML → DB migrations, API key loading, runtime auto-registration.
-
 use std::sync::{Arc, OnceLock};
 
 use contract::config::Config;
 
 use crate::{open, to_json_arr, to_json_obj};
 
-/// Run all one-time startup tasks: TOML migrations.
 pub fn init(config: &Config) {
     let toml_path = config.orca_toml_path();
     if toml_path.exists() {

@@ -1,46 +1,3 @@
-//! Cross-crate guest-exec capability: run a command inside a guest and capture
-//! its stdout/stderr/exit code, plus write a file into a guest.
-//!
-//! This is the *same universal provider pattern* as [`crate::ups`] /
-//! [`crate::diagnostics`]: core owns the primitives, the types, and the
-//! orchestration *policy*; a plugin implements the mechanics as a provider. A
-//! provider is a channel into guests — the proxmox plugin backs it with the QEMU
-//! guest agent (VM path); a later docker/ssh backend fits the *same* trait
-//! unchanged. Nothing here is PVE-specific: [`GuestRef`] locates a guest in the
-//! provider's own namespace, and [`ExecRequest`] carries the run parameters.
-//!
-//! ## Blocking-from-the-caller contract, provider-run loop
-//!
-//! [`GuestExec::exec`] is blocking from the caller's view: it returns the final
-//! [`ExecOutput`] with exit code + captured output. Some transports (the QEMU
-//! guest agent) are *asynchronous* under the hood — a start call returns a pid
-//! and the caller must poll a status endpoint until the process exits. That
-//! pid+poll loop is a transport detail the provider owns; it is deliberately not
-//! in the trait, because a synchronous transport (ssh, `docker exec`) has no pid
-//! to poll and exposing one would leak the guest-agent model into a generic
-//! contract. What core *does* own is the loop **policy** — the poll interval, the
-//! overall deadline, and the output cap — carried in [`ExecRequest`] and defaulted
-//! from the `DEFAULT_*` constants here. The provider runs the mechanical loop
-//! honouring that policy; the decision of *how long / how often / how much* is
-//! core's.
-//!
-//! ## Secret safety (honoured now; provisioning lands in a later slice)
-//!
-//! Anything passed in [`ExecRequest::command`] becomes argv inside the guest — it
-//! lands in the guest's `/proc/<pid>/cmdline`, the guest-agent logs, and the PVE
-//! task log. **Never put a secret in argv.** The sanctioned channel for sensitive
-//! input is [`ExecRequest::input_data`] (stdin) or a [`GuestExec::write_file`]
-//! into a mode-restricted path. To keep secrets out of tracing/error output,
-//! [`ExecRequest`] and [`WriteFileRequest`] hand-roll `Debug` to redact the
-//! payload bytes. A future secret-provisioning slice injects secrets *only* over
-//! these two channels.
-//!
-//! ## Provider registry
-//!
-//! A provider registers into a process-global registry — either in-process or,
-//! for an external subprocess plugin, via the [`register_from_def`] JSON proxy the
-//! plugin-loader installs for `domain = "guest_exec"`.
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
@@ -51,20 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-// ── Orchestration policy (core-owned) ────────────────────────────────────────
-
 pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 
-/// Default interval between status polls, in **milliseconds**. Applied when
-/// [`ExecRequest::poll_interval_ms`] is `None`.
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
 
-/// Default cap on captured stdout/stderr, in **bytes**, each. Applied when
-/// [`ExecRequest::max_output_bytes`] is `None`. Output beyond it is dropped and
-/// the matching `*_truncated` flag is set.
 pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 1_048_576;
-
-// ── Model ─────────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[schemars(
@@ -119,27 +67,20 @@ pub struct ExecRequest {
 }
 
 impl ExecRequest {
-    /// The effective timeout: the request's value or [`DEFAULT_TIMEOUT_MS`].
     #[must_use]
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)
     }
-    /// The effective poll interval: the request's value or
-    /// [`DEFAULT_POLL_INTERVAL_MS`].
     #[must_use]
     pub fn poll_interval_ms(&self) -> u64 {
         self.poll_interval_ms.unwrap_or(DEFAULT_POLL_INTERVAL_MS)
     }
-    /// The effective per-stream output cap: the request's value or
-    /// [`DEFAULT_MAX_OUTPUT_BYTES`].
     #[must_use]
     pub fn max_output_bytes(&self) -> u64 {
         self.max_output_bytes.unwrap_or(DEFAULT_MAX_OUTPUT_BYTES)
     }
 }
 
-// Redact stdin bytes so a secret passed over the sanctioned channel never lands
-// in a tracing line or an error rendered with `{:?}`.
 impl std::fmt::Debug for ExecRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExecRequest")
@@ -230,31 +171,17 @@ impl std::fmt::Debug for WriteFileRequest {
     }
 }
 
-// ── Provider registry ───────────────────────────────────────────────────────
-
-/// A guest-exec channel — one per provider (`proxmox`, later `docker`/`ssh`).
-/// Registered into the process-global registry so a consumer routes to it by
-/// name without naming a concrete transport.
 pub trait GuestExec: Send + Sync {
-    /// Provider/registry name (e.g. `"proxmox"`). Registry key; used to
-    /// replace-in-place on re-register and to deregister on plugin unload.
     fn name(&self) -> &str;
 
-    /// Run `req.command` inside `guest`, returning once it exits (or the deadline
-    /// elapses). Blocking from the caller's view — the provider owns any pid+poll
-    /// loop internally, honouring the request's timeout/interval/output-cap policy.
     fn exec(&self, guest: GuestRef, req: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>>;
 
-    /// Write a file into `guest`, applying `mode`/`owner` when set (natively or via
-    /// a chained `chmod`/`chown`, per the transport).
     fn write_file(&self, guest: GuestRef, req: WriteFileRequest) -> BoxFuture<'_, Result<()>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn GuestExec>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a guest-exec provider. Re-registering the same `name()` replaces the
-/// existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn GuestExec>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
@@ -265,7 +192,6 @@ pub fn register_provider(provider: Arc<dyn GuestExec>) {
     }
 }
 
-/// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn GuestExec>> {
     GLOBAL
         .read()
@@ -273,7 +199,6 @@ pub fn providers() -> Vec<Arc<dyn GuestExec>> {
         .clone()
 }
 
-/// Look up a single provider by registry name.
 pub fn provider(name: &str) -> Option<Arc<dyn GuestExec>> {
     GLOBAL
         .read()
@@ -283,7 +208,6 @@ pub fn provider(name: &str) -> Option<Arc<dyn GuestExec>> {
         .cloned()
 }
 
-/// Deregister the provider named `name`, if present. Returns `true` if removed.
 pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -291,16 +215,12 @@ pub fn deregister_provider(name: &str) -> bool {
     before != g.len()
 }
 
-// ── Surface entry points ─────────────────────────────────────────────────────
-
-/// Route an `exec` to the named provider.
 pub async fn exec(provider_name: &str, guest: GuestRef, req: ExecRequest) -> Result<ExecOutput> {
     let p = provider(provider_name)
         .ok_or_else(|| anyhow::anyhow!("no guest_exec provider named '{provider_name}'"))?;
     targeted(provider_name, p.exec(guest, req)).await
 }
 
-/// Route a `write_file` to the named provider.
 pub async fn write_file(provider_name: &str, guest: GuestRef, req: WriteFileRequest) -> Result<()> {
     let p = provider(provider_name)
         .ok_or_else(|| anyhow::anyhow!("no guest_exec provider named '{provider_name}'"))?;
@@ -317,11 +237,6 @@ async fn targeted<T>(_provider_name: &str, f: BoxFuture<'_, Result<T>>) -> Resul
     f.await
 }
 
-// ── Wire args ───────────────────────────────────────────────────────────────
-// Typed args objects each proxied op serializes across the FFI invoke boundary.
-// Defined (not `json!`'d) so both halves — the host `GuestExecProxy` (encode) and
-// the plugin-side `dispatch_op` (decode) — share one shape.
-
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[schemars(description = "Args for the `exec` op.")]
 pub struct ExecArgs {
@@ -336,8 +251,6 @@ pub struct WriteFileArgs {
     pub request: WriteFileRequest,
 }
 
-// ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
-
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -350,14 +263,9 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation names the [`GuestExecProxy`] invokes across the FFI boundary. The
-/// plugin exposes tools `"{invoke_prefix}.{EXEC_OP|WRITE_FILE_OP}"`.
 pub const EXEC_OP: &str = "exec";
 pub const WRITE_FILE_OP: &str = "write_file";
 
-/// Plugin-side dispatch: answer a proxied guest-exec op by calling the typed
-/// [`GuestExec`]. `exec` decodes [`ExecArgs`]; `write_file` decodes
-/// [`WriteFileArgs`]. Symmetric with the host-side proxy.
 pub async fn dispatch_op(
     provider: &dyn GuestExec,
     op: &str,
@@ -381,22 +289,12 @@ pub async fn dispatch_op(
     }
 }
 
-/// Build and register a [`GuestExec`] from a plugin backend descriptor plus an
-/// [`InvokeThunk`]. The plugin-loader calls this from its domain dispatch table
-/// for `domain = "guest_exec"`.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_provider(Arc::new(GuestExecProxy { name, invoke }));
     Ok(())
 }
 
-/// A [`GuestExec`] backed by a subprocess plugin reached over the JSON-proxy FFI
-/// boundary. Each op offloads the synchronous [`InvokeThunk`] onto
-/// `spawn_blocking` and (de)serializes JSON at the seam.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct GuestExecProxy {
     name: String,
@@ -450,7 +348,6 @@ impl GuestExec for GuestExecProxy {
             request: req,
         })
         .unwrap_or_else(|_| serde_json::json!({}));
-        // `write_file` returns `Null`; decode into `()`.
         self.call(WRITE_FILE_OP, args)
     }
 }
@@ -546,7 +443,6 @@ mod tests {
         assert_eq!(out.exit_code, Some(0));
         assert!(out.stdout.contains("104"));
 
-        // Unknown provider is a clean error, never a panic.
         assert!(
             exec("nope", GuestRef::default(), ExecRequest::default())
                 .await

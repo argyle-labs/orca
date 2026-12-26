@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { takeValue } from "./parse.ts";
 
 type DependencyKind = "normal" | "dev" | "build";
 
@@ -56,11 +57,11 @@ function parseOptions(argv: string[]): Options {
     baselinePath: ".config/lint/architecture.baseline",
     update: false,
   };
-  for (let index = 0; index < argv.length; index += 1) {
-    const flag = argv[index];
+  const args = argv.values();
+  for (const flag of args) {
     if (flag === "--update") options.update = true;
-    else if (flag === "--rules") options.rulesPath = argv[++index];
-    else if (flag === "--baseline") options.baselinePath = argv[++index];
+    else if (flag === "--rules") options.rulesPath = takeValue(args, flag);
+    else if (flag === "--baseline") options.baselinePath = takeValue(args, flag);
     else throw new Error(`unknown argument: ${flag}`);
   }
   return options;
@@ -82,15 +83,20 @@ function edgesOf(metadata: CargoMetadata): Edge[] {
 
 function layerIndex(rules: ArchitectureRules): Map<string, number> {
   const index = new Map<string, number>();
-  rules.layers.forEach((crates, layer) => crates.forEach((name) => index.set(name, layer)));
+  rules.layers.forEach((crates, layer) => {
+    for (const name of crates) index.set(name, layer);
+  });
   return index;
 }
 
 function layerViolations(edges: Edge[], layers: Map<string, number>, workspace: Set<string>): string[] {
   return edges
     .filter((edge) => edge.kind !== "dev" && workspace.has(edge.to))
-    .filter((edge) => layers.has(edge.from) && layers.has(edge.to))
-    .filter((edge) => layers.get(edge.to)! >= layers.get(edge.from)!)
+    .filter((edge) => {
+      const from = layers.get(edge.from);
+      const to = layers.get(edge.to);
+      return from !== undefined && to !== undefined && to >= from;
+    })
     .map((edge) => `layer ${edge.from} -> ${edge.to}`);
 }
 
@@ -113,6 +119,12 @@ function seamViolations(edges: Edge[], layers: Map<string, number>, seams: Set<s
     .map((edge) => `seam ${edge.from} -> ${edge.to}`);
 }
 
+function tarjanIndex(map: Map<string, number>, key: string): number {
+  const value = map.get(key);
+  if (value === undefined) throw new Error(`missing tarjan index for ${key}`);
+  return value;
+}
+
 function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): string[][] {
   const index = new Map<string, number>();
   const lowLink = new Map<string, number>();
@@ -120,6 +132,8 @@ function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): strin
   const stack: string[] = [];
   const components: string[][] = [];
   let counter = 0;
+  const indexOf = (node: string): number => tarjanIndex(index, node);
+  const lowOf = (node: string): number => tarjanIndex(lowLink, node);
   const connect = (node: string): void => {
     index.set(node, counter);
     lowLink.set(node, counter);
@@ -129,16 +143,18 @@ function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): strin
     for (const next of graph.get(node) ?? []) {
       if (!index.has(next)) {
         connect(next);
-        lowLink.set(node, Math.min(lowLink.get(node)!, lowLink.get(next)!));
+        lowLink.set(node, Math.min(lowOf(node), lowOf(next)));
       } else if (onStack.has(next)) {
-        lowLink.set(node, Math.min(lowLink.get(node)!, index.get(next)!));
+        lowLink.set(node, Math.min(lowOf(node), indexOf(next)));
       }
     }
-    if (lowLink.get(node) !== index.get(node)) return;
+    if (lowOf(node) !== indexOf(node)) return;
     const component: string[] = [];
     let member: string;
     do {
-      member = stack.pop()!;
+      const popped = stack.pop();
+      if (popped === undefined) throw new Error(`tarjan stack emptied before ${node}`);
+      member = popped;
       onStack.delete(member);
       component.push(member);
     } while (member !== node);

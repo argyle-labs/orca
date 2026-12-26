@@ -4,8 +4,6 @@ use std::sync::{OnceLock, RwLock};
 static ROLES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
 static MUTATIONS: OnceLock<HashSet<&'static str>> = OnceLock::new();
 static SECOND_FACTOR: OnceLock<HashSet<&'static str>> = OnceLock::new();
-/// Plugin tools, installed at plugin load and removed at unload. The static
-/// tables are link-time and frozen; plugins come and go at runtime.
 static PLUGIN_TOOLS: RwLock<Option<HashMap<String, PluginToolPolicy>>> = RwLock::new(None);
 
 pub use plugin_abi::{ToolFlag, ToolRole};
@@ -155,8 +153,6 @@ impl PluginToolPolicy {
     }
 }
 
-/// Install the policies of one plugin's tools, replacing any previous entry
-/// under the same name.
 pub fn install_plugin_tools(entries: impl IntoIterator<Item = (String, PluginToolPolicy)>) {
     let mut guard = PLUGIN_TOOLS
         .write()
@@ -164,7 +160,6 @@ pub fn install_plugin_tools(entries: impl IntoIterator<Item = (String, PluginToo
     guard.get_or_insert_with(HashMap::new).extend(entries);
 }
 
-/// Drop the policies of unloaded plugin tools.
 pub fn remove_plugin_tools<'a>(names: impl IntoIterator<Item = &'a str>) {
     let mut guard = PLUGIN_TOOLS
         .write()
@@ -176,7 +171,6 @@ pub fn remove_plugin_tools<'a>(names: impl IntoIterator<Item = &'a str>) {
     }
 }
 
-/// True if a loaded plugin declared `tool` local-only.
 #[must_use]
 pub fn is_plugin_local_only(tool: &str) -> bool {
     plugin_policy(tool).is_some_and(PluginToolPolicy::is_local_only)
@@ -190,8 +184,6 @@ fn plugin_policy(tool: &str) -> Option<PluginToolPolicy> {
         .and_then(|m| m.get(tool).copied())
 }
 
-/// Whether a loaded plugin declared `tool` execute-gated, i.e. its own gate
-/// plans on `dryRun` instead of applying.
 #[must_use]
 pub fn plugin_execute_gated(tool: &str) -> bool {
     plugin_policy(tool).is_some_and(PluginToolPolicy::is_execute_gated)
@@ -213,21 +205,16 @@ pub fn is_tool_callable(tool: &str) -> bool {
         || plugin_policy(tool).is_some_and(PluginToolPolicy::is_tool_callable)
 }
 
-/// Whether a loaded plugin's `any` tool lacks an explicit read declaration.
 #[must_use]
 pub fn plugin_read_unconfirmed(tool: &str) -> bool {
     plugin_policy(tool).is_some_and(PluginToolPolicy::read_unconfirmed)
 }
 
-/// Install the lookup. Idempotent — first call wins; subsequent calls are
-/// no-ops. Matches the registry's single-instance lifecycle.
 pub fn install(pairs: impl IntoIterator<Item = (&'static str, &'static str)>) {
     let map: HashMap<&'static str, &'static str> = pairs.into_iter().collect();
     ROLES.set(map).ok();
 }
 
-/// Install the data-mutation lookup. Idempotent — first call wins. Populated
-/// once at startup from `dispatch::data_mutation_names`, sibling to [`install`].
 pub fn install_mutations(names: impl IntoIterator<Item = &'static str>) {
     let set: HashSet<&'static str> = names.into_iter().collect();
     MUTATIONS.set(set).ok();
@@ -239,9 +226,6 @@ pub fn is_data_mutation(tool: &str) -> bool {
         || crate::unit_surface::unit_policy(tool).is_some_and(|(_, m)| m)
 }
 
-/// Install the second-factor lookup. Idempotent — first call wins. Populated
-/// once at startup from `dispatch::second_factor_names`, sibling to
-/// [`install_mutations`].
 pub fn install_second_factor(names: impl IntoIterator<Item = &'static str>) {
     let set: HashSet<&'static str> = names.into_iter().collect();
     SECOND_FACTOR.set(set).ok();
@@ -264,19 +248,24 @@ pub fn known_role(tool: &str) -> Option<&'static str> {
     known_role_with(tool, crate::registry::dynamic_owns)
 }
 
+#[must_use]
+pub fn admission_role(tool: &str) -> Option<&'static str> {
+    if crate::registry::owner_scope(tool).is_some() {
+        return Some("read");
+    }
+    known_role(tool)
+}
+
 fn known_role_with(tool: &str, plugin_owns: impl Fn(&str) -> bool) -> Option<&'static str> {
     ROLES
         .get()
         .and_then(|m| m.get(tool).copied())
         .or_else(|| plugin_policy(tool).map(|p| p.role))
         .or_else(|| crate::unit_surface::unit_policy(tool).map(|(role, _)| role))
-        // Routable without an installed entry: the static table before
-        // `install`, the fixed surfaces' `any` reads (only their admin pairs
-        // are installed), and a loaded plugin tool with no installed policy,
-        // which fails closed to admin.
         .or_else(|| crate::registry::required_role(tool))
         .or_else(|| fixed_surface_role(tool))
         .or_else(|| plugin_owns(tool).then_some("admin"))
+        .or_else(|| crate::peer_tools::role(tool))
 }
 
 fn fixed_surface_role(tool: &str) -> Option<&'static str> {
@@ -318,10 +307,6 @@ pub use tool_registry::{CallerGrant, ToolRequirement, authorize, second_factor_m
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // `install` writes to a process-global OnceLock and is shared across the
-    // whole test binary, so we exercise its semantics through the public
-    // accessors without re-installing in every test.
 
     #[test]
     fn role_rank_orders_the_four_tiers_above_any() {
@@ -423,7 +408,6 @@ mod tests {
 
     #[test]
     fn authorize_opt_in_unlocks_data_mutation_for_non_admin() {
-        // read/member + can_mutate may run an admin-gated DATA MUTATION.
         assert!(authorize(
             CallerGrant::new("read", true),
             ToolRequirement::new("admin", true)
@@ -436,7 +420,6 @@ mod tests {
 
     #[test]
     fn authorize_opt_in_never_unlocks_control_plane_admin() {
-        // Same opt-in, but the tool is NOT a data mutation → still denied.
         assert!(!authorize(
             CallerGrant::new("read", true),
             ToolRequirement::new("admin", false)
@@ -449,7 +432,6 @@ mod tests {
 
     #[test]
     fn authorize_opt_in_requires_authenticated_identity() {
-        // A data mutation, opted in, but no real identity → denied.
         assert!(!authorize(
             CallerGrant::new("", true),
             ToolRequirement::new("admin", true)
@@ -480,9 +462,6 @@ mod tests {
 
     #[test]
     fn required_role_for_unknown_tool_is_any_when_uninstalled_or_missing() {
-        // Either we ran before `install` (uninstalled path) or after (installed
-        // path with no entry for this name). Either way, unknown names map to
-        // "any" so the gate falls open and the registry's own 404 wins.
         assert_eq!(required_role("__no_such_tool__"), "any");
     }
 
@@ -613,11 +592,7 @@ mod tests {
 
     #[test]
     fn install_seeds_lookup_and_required_role_returns_installed_value() {
-        // First-call-wins: if another test in this binary installed first,
-        // we read whatever is in there. Install our own as best-effort and
-        // verify lookup behaves consistently with whatever map is live.
         install([("system.dev_enable", "admin"), ("system.doctor", "any")]);
-        // Whichever install won, the lookup must be stable and deterministic.
         let role = required_role("system.dev_enable");
         assert!(role == "admin" || role == "any", "got {role}");
     }

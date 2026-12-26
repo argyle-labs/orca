@@ -1,25 +1,3 @@
-//! Ask every system in the mesh the same question, concurrently.
-//!
-//! The addressing rule orca is built on: **a caller names a resource, never a
-//! host.** Every machine exposes the same API, ids are the handle, and the
-//! mesh dispatches. `peer` is transport plumbing underneath — it must never
-//! surface as something an operator types.
-//!
-//! A domain that reads only its local registry quietly breaks that rule: the
-//! surface is then one host's, and seeing the rest of the fleet means naming
-//! a host, which is exactly what #647 removes. `containers` grew this fan-out
-//! first; `backup` needs the same shape, so it lives here rather than being
-//! copied — one implementation, so two domains cannot disagree about what a
-//! system reported or about what an unreachable one means.
-//!
-//! Two invariants, both about not lying:
-//!
-//! - **The local system is answered in process, never dialed.** It has no
-//!   roster row of its own; a host calling itself over the mesh is a bug.
-//! - **An unreachable system is reported, never silently dropped.** It lands
-//!   in `system_errors`, because "the fleet has none of these" means something
-//!   different when part of the fleet was never asked.
-
 use crate::ToolCtx;
 use std::sync::Arc;
 
@@ -43,17 +21,6 @@ pub async fn remote_systems(
     }
 }
 
-/// Dispatch one tool to one system and decode its typed output.
-///
-/// Every fan-out needs the same four steps — resolve the transport, encode the
-/// args, name the tool from its `OrcaToolDef`, decode the reply — and each
-/// domain had been writing them out again. `containers::exec_list_at` and the
-/// backup providers call were the same function with different types.
-///
-/// Forwarding the caller's identity and correlation id is not optional: the
-/// recipient re-applies role checks against the ORIGINAL caller, and a hop
-/// that dropped the correlation id would break tracing one action across the
-/// hosts it touched.
 pub async fn exec_at<D>(peer: &str, args: &D::Args, ctx: &ToolCtx) -> anyhow::Result<D::Output>
 where
     D: crate::OrcaToolDef,
@@ -80,26 +47,12 @@ where
     Ok(serde_json::from_value(value)?)
 }
 
-/// What a fan-out gathered: the merged rows, and the systems that could not
-/// be asked.
 #[derive(Debug, Default)]
 pub struct Gathered<T> {
     pub rows: Vec<T>,
-    /// One entry per system that failed, prefixed with its display name so an
-    /// operator can tell WHICH host is missing from the answer. Sorted, so the
-    /// output is stable between calls.
     pub system_errors: Vec<String>,
 }
 
-/// Run `call` against every REMOTE system concurrently and merge the results.
-///
-/// The caller supplies the local rows — the local system is never dialed, and
-/// answering it in process is what keeps a purely-local read costing no mesh
-/// traffic at all.
-///
-/// `call` receives a system's stable machine id. A failure becomes a
-/// `system_errors` entry rather than failing the whole read: one unreachable
-/// host must not hide what the others hold.
 pub async fn gather<T, F, Fut>(ctx: &ToolCtx, local: Vec<T>, call: F) -> Gathered<T>
 where
     T: Send + 'static,
@@ -116,8 +69,6 @@ where
         set.spawn(async move {
             match within_deadline(call(id, ctx)).await {
                 Ok(rows) => Ok(rows),
-                // Named, because an error that does not say which system it is
-                // about cannot be acted on.
                 Err(e) => Err(format!("{name}: {e:#}")),
             }
         });
@@ -205,7 +156,6 @@ mod tests {
 
     struct Roster {
         peers: Vec<PeerRef>,
-        /// Ids actually dialed, so a test can prove the local one was not.
         dialed: Mutex<Vec<String>>,
         fail: Option<String>,
     }

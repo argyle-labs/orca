@@ -10,6 +10,7 @@ name = "db_remote"
 path = "src/lib.rs"
 
 [dependencies]
+tls = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 db = { workspace = true, default-features = true }
@@ -21,10 +22,11 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "fs"] }
 tokio-postgres = { workspace = true }
 toml = { workspace = true }
-utils = { workspace = true, features = ["tls", "pki"] }
+utils = { workspace = true, features = ["reactor"] }
+pki = { workspace = true }
 rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 sha2 = { workspace = true }
@@ -33,6 +35,7 @@ x509-cert = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util"] }
 tempfile = { workspace = true }
 
 [lints]

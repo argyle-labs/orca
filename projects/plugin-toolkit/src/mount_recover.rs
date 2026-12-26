@@ -7,45 +7,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::process::Command;
 
-/// Tool / transport errors raised while sweeping container consumers.
 #[orca_error]
 pub enum RecoverError {
-    /// A runtime shell-out (`docker`/`pct`) exited non-zero.
     #[orca(display = "{tool} failed (exit {code:?}): {stderr}")]
     ToolFailed {
         tool: &'static str,
         code: Option<i32>,
         stderr: String,
     },
-    /// Spawning / awaiting the runtime process failed.
     #[orca(display = "io: {0}", from)]
     Io(std::io::Error),
-    /// The runtime does not implement this operation.
     #[orca(display = "{0} unsupported by this runtime")]
     Unsupported(&'static str),
 }
 
-/// Classify a `stat` failure's stderr as `"stale"` (the bind's underlying
-/// session/handle is dead — restart the consumer) or `"error: <stderr>"`
-/// (something else — do not restart). Covers BOTH network fstypes this module
-/// serves, because a wedged bind surfaces differently per protocol:
-///
-/// - **NFS** fast-fails only with ESTALE — `"Stale file handle"`.
-/// - **CIFS/SMB** drops the session with a wider errno set: `EBADF`
-///   sabnzbd), `EHOSTDOWN` (`"Host is down"`), `ENOTCONN`
-///   (`"Transport endpoint is not connected"` / `"Not connected"`), `EIO`
-///   (`"Input/output error"`), and a hung `EAGAIN`
-///   (`"Resource temporarily unavailable"`).
-///
-/// Every one of these means the mount behind the bind is gone, and the guard in
-/// [`recover_stale_consumers`] only reaches a restart when the HOST mount is
-/// healthy — so a broad match here cannot storm on a host-wide outage. A plain
-/// `ENOENT` / `EACCES` is NOT a session flap and stays a plain `error:`. Pure +
-/// case-insensitive so it is unit-testable without spawning `stat`.
 pub(crate) fn classify_stat_failure(stderr: &str) -> String {
-    // Stderr fragments (case-insensitive) that mean the bind's session/handle is
-    // dead across NFS and CIFS. `"transport endpoint is not connected"` is
-    // covered by the shorter `"not connected"` fragment.
     const STALE_SIGNATURES: &[&str] = &[
         "stale file handle",
         "bad file descriptor",
@@ -80,8 +56,6 @@ async fn stat_in_consumer(stat: Command, timeout: Duration) -> Result<ConsumerPr
     }
 }
 
-/// Does a host path fall under one of the watched prefixes? `/foo` matches `/foo`
-/// and `/foo/...` but not `/foobar`. An empty watch set matches everything.
 #[must_use]
 pub fn path_under_watch(path: &str, watch: &[String]) -> bool {
     if watch.is_empty() {
@@ -94,21 +68,14 @@ pub fn path_under_watch(path: &str, watch: &[String]) -> bool {
     })
 }
 
-/// One host→container bind of a watched path, as seen by a container runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumerBind {
-    /// Container id (runtime-native handle used for exec/restart).
     pub container_id: String,
-    /// Human-friendly container name for reporting.
     pub container_name: String,
-    /// The host path being bind-mounted (matches a watched prefix).
     pub host_source: String,
-    /// The path the bind is mounted at *inside* the container — the ROOT probed
-    /// for ESTALE.
     pub container_target: String,
 }
 
-/// Result of a `stat` probe of a bind ROOT inside a container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsumerProbe {
     Ok,
@@ -142,12 +109,8 @@ pub struct ConsumerRecoverResult {
 
 #[orca_async]
 pub trait ContainerRuntime: Send + Sync {
-    /// Enumerate containers bind-mounting any host path under one of `watch`.
     async fn binds_under(&self, watch: &[String]) -> Result<Vec<ConsumerBind>, RecoverError>;
 
-    /// Probe `path` inside container `id` with a timeout. ESTALE (or a hang past
-    /// the budget) → [`ConsumerProbe::Stale`]; success → `Ok`. Any other failure
-    /// is surfaced as `Err` for the caller to record.
     async fn probe_path(
         &self,
         id: &str,
@@ -155,17 +118,8 @@ pub trait ContainerRuntime: Send + Sync {
         timeout: Duration,
     ) -> Result<ConsumerProbe, RecoverError>;
 
-    /// Restart container `id` to re-bind the fresh mount.
     async fn restart(&self, id: &str) -> Result<(), RecoverError>;
 
-    /// Start any consumer that is currently STOPPED, declares a bind of a watched
-    /// host path, and whose covering host mount is healthy — the orca-owned
-    /// replacement for a host-local "refuse start until the mount is live" hook
-    /// that never retries. `host_healthy(host_source)` gates the start exactly
-    /// like the restart path, so a host-wide outage never starts a fleet of
-    /// guests against a dead mount. Returns the names started. Runtimes with no
-    /// notion of a stopped-but-configured consumer (e.g. Docker) keep the
-    /// default no-op.
     async fn start_gated(
         &self,
         _watch: &[String],
@@ -174,25 +128,19 @@ pub trait ContainerRuntime: Send + Sync {
         Vec::new()
     }
 
-    /// Stable runtime label keying [`StoppedConsumer`] records.
     fn name(&self) -> &'static str {
         ""
     }
 
-    /// Current state of consumer `id`; `None` when the runtime cannot tell, in
-    /// which case nothing is recorded for it.
     async fn state(&self, _id: &str) -> Result<Option<ConsumerState>, RecoverError> {
         Ok(None)
     }
 
-    /// Start stopped consumer `id`.
     async fn start(&self, _id: &str) -> Result<(), RecoverError> {
         Err(RecoverError::Unsupported("start"))
     }
 }
 
-/// Is `bin` on `PATH`? Used to pick which container runtimes to sweep — a host
-/// may run Docker, Proxmox (`pct`), both, or neither.
 async fn have_binary(bin: &str) -> bool {
     Command::new("sh")
         .arg("-c")
@@ -202,8 +150,6 @@ async fn have_binary(bin: &str) -> bool {
         .is_ok_and(|o| o.status.success)
 }
 
-/// Detect the container runtimes present on this host, in a stable order. Empty
-/// when neither Docker nor Proxmox is installed (recovery is then host-only).
 pub async fn detect_runtimes() -> Vec<Box<dyn ContainerRuntime>> {
     let mut runtimes: Vec<Box<dyn ContainerRuntime>> = Vec::new();
     if have_binary("docker").await {
@@ -234,8 +180,6 @@ where
     .await
 }
 
-/// [`recover_stale_consumers`], additionally recording into `stopped` every
-/// consumer the restart left stopped.
 async fn sweep_runtime<F>(
     runtime: &dyn ContainerRuntime,
     watch: &[String],
@@ -261,25 +205,17 @@ where
     }
 
     for bind in &binds {
-        // Probe the bind ROOT as seen inside the consumer.
         match runtime
             .probe_path(&bind.container_id, &bind.container_target, health_timeout)
             .await
         {
             Ok(ConsumerProbe::Ok) => result.healthy.push(bind.container_name.clone()),
             Ok(ConsumerProbe::Stale) => {
-                // Guard: only remediate a stale bind when the HOST mount is
-                // healthy. A host-wide outage makes every consumer stale;
-                // restarting then is pointless and stormy.
                 if !host_healthy(&bind.host_source) {
                     result.skipped_host_stale.push(bind.container_name.clone());
                     continue;
                 }
                 let restarted = runtime.restart(&bind.container_id).await;
-                // `docker restart` stops before it starts; a start refused by a
-                // vanished bind source leaves the consumer down for good. Checked
-                // after every restart because the exit status alone does not say
-                // whether the consumer ended up running (e.g. a stop timeout).
                 if let Ok(Some(ConsumerState::Stopped { finished_at, .. })) =
                     runtime.state(&bind.container_id).await
                 {
@@ -468,45 +404,32 @@ impl ConsumerRecoverResult {
     }
 }
 
-/// Consecutive sweeps a recorded consumer's host source must probe healthy
-/// before it is started again, so a flapping mount never bounces it.
 pub const RESTORE_CONFIRM_SWEEPS: u32 = 3;
 
-/// Failed starts after which a recorded consumer is given up on.
 pub const MAX_START_FAILURES: u32 = 5;
 
-/// Container label that opts a consumer out of being restored; checked before
-/// every start.
 pub const NO_RESTORE_LABEL: &str = "orca.mount_recover.no-restore";
 
-/// A consumer this sweep's restart left stopped, pending a start once its host
-/// source recovers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoppedConsumer {
     pub runtime: String,
     pub container_id: String,
     pub container_name: String,
     pub host_source: String,
-    /// The runtime's last-stop timestamp when recorded. It identifies this
-    /// particular stop: a different value later means someone else started and
-    /// stopped it since, so it is no longer ours.
     pub finished_at: String,
     pub healthy_sweeps: u32,
     #[serde(default)]
     pub start_failures: u32,
 }
 
-/// Live state of a consumer, as far as a runtime can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsumerState {
     Gone,
-    /// Running, or in a transition (paused/restarting/removing) someone else owns.
     Running,
     Stopped {
         finished_at: String,
         no_restore: bool,
     },
-    /// Present but in a state a start cannot fix (e.g. `dead`, `created`).
     Unrestorable {
         status: String,
     },
@@ -569,7 +492,6 @@ fn ledger_lock_handle(path: &Path) -> std::io::Result<&'static LedgerLock> {
     Ok(h)
 }
 
-/// `Ok(None)` when another sweep holds the lock; never blocks the caller's thread.
 fn lock_ledger(path: &Path) -> std::io::Result<Option<LedgerGuard>> {
     use std::sync::atomic::Ordering;
     let h = ledger_lock_handle(path)?;
@@ -591,8 +513,6 @@ fn lock_ledger(path: &Path) -> std::io::Result<Option<LedgerGuard>> {
     }
 }
 
-/// Missing → empty. Unreadable/corrupt → an error in `errors`, the file moved
-/// aside to `.corrupt.<nanos>` for inspection, and an empty ledger.
 fn load_stopped_at(path: &Path, errors: &mut Vec<String>) -> Vec<StoppedConsumer> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -629,7 +549,6 @@ fn load_stopped_at(path: &Path, errors: &mut Vec<String>) -> Vec<StoppedConsumer
 
 fn save_stopped_at(path: &Path, ledger: &[StoppedConsumer]) -> anyhow::Result<()> {
     utils::atomic::write_mkdir(path, &serde_json::to_vec_pretty(ledger)?)?;
-    // The rename is durable only once the directory entry is.
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         std::fs::File::open(dir)?.sync_all()?;
@@ -637,9 +556,6 @@ fn save_stopped_at(path: &Path, ledger: &[StoppedConsumer]) -> anyhow::Result<()
     Ok(())
 }
 
-/// Start `rt`'s recorded consumers whose host source has stayed healthy for
-/// [`RESTORE_CONFIRM_SWEEPS`]; drop any that were started, stopped again, or
-/// removed by someone else. Reported as `restored:<name>` in `recovered`.
 async fn restore_stopped(
     rt: &dyn ContainerRuntime,
     ledger: &mut Vec<StoppedConsumer>,
@@ -725,19 +641,14 @@ async fn restore_stopped(
     *ledger = keep;
 }
 
-/// Production [`ContainerRuntime`] that shells `docker`. All docker shell-outs
-/// are confined here so the sweep logic stays runtime-agnostic and mockable.
 #[derive(Debug, Clone, Copy)]
 pub struct DockerCli;
 
-/// Tab-separated one-line-per-bind format emitted by `docker inspect`:
-/// `id\tname\tsource\tdestination` for every `bind`-type mount.
 const DOCKER_BIND_FORMAT: &str = "{{range .Mounts}}{{if eq .Type \"bind\"}}{{$.Id}}\t{{$.Name}}\t{{.Source}}\t{{.Destination}}\n{{end}}{{end}}";
 
 #[orca_async]
 impl ContainerRuntime for DockerCli {
     async fn binds_under(&self, watch: &[String]) -> Result<Vec<ConsumerBind>, RecoverError> {
-        // Running container ids first, then inspect their bind mounts.
         let stdout = Command::host("docker")?
             .arg("ps")
             .arg("--no-trunc")
@@ -758,7 +669,6 @@ impl ContainerRuntime for DockerCli {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        // `Command::arg` consumes `self` (builder), so fold the ids in.
         let mut inspect = Command::host("docker")?
             .arg("inspect")
             .arg("--format")
@@ -850,11 +760,8 @@ impl ContainerRuntime for DockerCli {
     }
 }
 
-/// `status\tfinished_at\tno_restore_label` for [`DockerCli::state`]; `index` of
-/// a missing label yields an empty field.
 const DOCKER_STATE_FORMAT: &str = "{{.State.Status}}\t{{.State.FinishedAt}}\t{{index .Config.Labels \"orca.mount_recover.no-restore\"}}";
 
-/// Parse [`DOCKER_STATE_FORMAT`] output; `None` when it is not that shape.
 fn parse_docker_state(raw: &str) -> Option<ConsumerState> {
     let mut f = raw.trim_end_matches(['\r', '\n']).split('\t');
     let status = f.next().filter(|s| !s.is_empty())?;
@@ -872,9 +779,6 @@ fn parse_docker_state(raw: &str) -> Option<ConsumerState> {
     })
 }
 
-/// Parse the `id\tname\tsource\tdestination` lines emitted by
-/// [`DOCKER_BIND_FORMAT`], keeping only binds whose host source falls under a
-/// watched prefix. Pure so it's testable without Docker.
 fn parse_docker_binds(raw: &str, watch: &[String]) -> Vec<ConsumerBind> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -893,7 +797,6 @@ fn parse_docker_binds(raw: &str, watch: &[String]) -> Vec<ConsumerBind> {
         }
         out.push(ConsumerBind {
             container_id: id.to_owned(),
-            // docker prefixes names with '/'; strip it for reporting.
             container_name: name.trim_start_matches('/').to_owned(),
             host_source: source.to_owned(),
             container_target: dest.to_owned(),
@@ -902,8 +805,6 @@ fn parse_docker_binds(raw: &str, watch: &[String]) -> Vec<ConsumerBind> {
     out
 }
 
-/// One Proxmox guest row from `pct list` (LXC container). `status` is the raw
-/// `pct` state string (`running` / `stopped`); `name` is the guest hostname.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PctGuest {
     pub vmid: String,
@@ -914,8 +815,6 @@ pub struct PctGuest {
 #[derive(Debug, Clone, Copy)]
 pub struct PctCli;
 
-/// `pct list` → typed guest rows. A `pct` failure is a hard `Err` (the caller
-/// records it), mirroring `DockerCli::binds_under`.
 async fn pct_list() -> Result<Vec<PctGuest>, RecoverError> {
     let stdout = Command::host("pct")?
         .arg("list")
@@ -929,7 +828,6 @@ async fn pct_list() -> Result<Vec<PctGuest>, RecoverError> {
     Ok(parse_pct_list(&String::from_utf8_lossy(&stdout)))
 }
 
-/// `pct config <vmid>` → raw config text.
 async fn pct_config(vmid: &str) -> Result<String, RecoverError> {
     let stdout = Command::host("pct")?
         .arg("config")
@@ -944,7 +842,6 @@ async fn pct_config(vmid: &str) -> Result<String, RecoverError> {
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
-/// `pct start <vmid>`.
 async fn pct_start(vmid: &str) -> Result<(), RecoverError> {
     Command::host("pct")?
         .arg("start")
@@ -962,8 +859,6 @@ async fn pct_start(vmid: &str) -> Result<(), RecoverError> {
 #[orca_async]
 impl ContainerRuntime for PctCli {
     async fn binds_under(&self, watch: &[String]) -> Result<Vec<ConsumerBind>, RecoverError> {
-        // Only RUNNING guests can be `pct exec`-probed; stopped guests are the
-        // start_gated path. Collect the managed binds of each running guest.
         let mut out = Vec::new();
         for g in pct_list().await?.iter().filter(|g| g.status == "running") {
             let cfg = pct_config(&g.vmid).await?;
@@ -1019,8 +914,6 @@ impl ContainerRuntime for PctCli {
                 continue;
             };
             let binds = parse_pct_config_binds(&g.vmid, &g.name, &cfg, watch);
-            // Start only when a managed bind's covering host mount is healthy —
-            // never start a guest against a stale/absent mount.
             if binds.iter().any(|b| host_healthy(&b.host_source))
                 && pct_start(&g.vmid).await.is_ok()
             {
@@ -1031,9 +924,6 @@ impl ContainerRuntime for PctCli {
     }
 }
 
-/// Parse `pct list` output into guest rows. Columns are `VMID Status [Lock]
-/// Name` with a variable-width, sometimes-empty `Lock`; `Name` is always last.
-/// Pure so it's testable without `pct`.
 fn parse_pct_list(raw: &str) -> Vec<PctGuest> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -1042,8 +932,6 @@ fn parse_pct_list(raw: &str) -> Vec<PctGuest> {
             continue;
         }
         let fields: Vec<&str> = line.split_whitespace().collect();
-        // Need at least vmid + status + name; take vmid/status from the front and
-        // name from the end so a present-or-absent Lock column doesn't shift it.
         let (Some(vmid), Some(status), Some(name)) = (fields.first(), fields.get(1), fields.last())
         else {
             continue;
@@ -1060,12 +948,6 @@ fn parse_pct_list(raw: &str) -> Vec<PctGuest> {
     out
 }
 
-/// Parse the `mpN:` bind entries from a `pct config <vmid>` dump, keeping only
-/// binds whose host source falls under a watched prefix. Proxmox renders a
-/// mountpoint as `mpN: <volume-or-hostpath>,mp=<container_path>[,opt...]`. A
-/// **bind** of a host directory has an absolute path as its first token; a
-/// storage-volume mount (e.g. `local-lvm:vm-113-disk-1`) does not and is
-/// skipped. Pure so it's testable without `pct`.
 fn parse_pct_config_binds(
     vmid: &str,
     name: &str,
@@ -1078,7 +960,6 @@ fn parse_pct_config_binds(
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
-        // mpN: keys are the additional mountpoints; rootfs is never a network bind.
         let key = key.trim();
         if !key
             .strip_prefix("mp")
@@ -1090,7 +971,6 @@ fn parse_pct_config_binds(
         let Some(source) = parts.next().map(str::trim) else {
             continue;
         };
-        // Host bind, not a storage volume: absolute path only.
         if !source.starts_with('/') {
             continue;
         }
@@ -1124,7 +1004,6 @@ mod tests {
         assert!(path_under_watch("/mnt/data/media", &watch));
         assert!(!path_under_watch("/mnt/database", &watch));
         assert!(!path_under_watch("/mnt/other", &watch));
-        // Empty watch matches everything.
         assert!(path_under_watch("/anything", &[]));
     }
 
@@ -1143,8 +1022,6 @@ mod tests {
 
     #[test]
     fn classify_stat_failure_detects_cifs_flap_signatures() {
-        // The CIFS/SMB errno strings a wedged bind emits from an in-container
-        // `stat` — every one must classify stale so the restart recovery fires.
         for stderr in [
             "stat: cannot statx '/data': Bad file descriptor",
             "stat: cannot statx '/data': Host is down",
@@ -1156,7 +1033,6 @@ mod tests {
             assert_eq!(classify_stat_failure(stderr), "stale", "for: {stderr}");
         }
         assert_eq!(classify_stat_failure("BAD FILE DESCRIPTOR"), "stale");
-        // A plain permission error is NOT a flap and must not trigger a restart.
         assert!(classify_stat_failure("Permission denied").starts_with("error:"));
     }
 
@@ -1186,7 +1062,6 @@ mod tests {
         assert_eq!(guests[0].vmid, "110");
         assert_eq!(guests[0].status, "running");
         assert_eq!(guests[0].name, "node-17");
-        // Lock column present must not shift the name.
         assert_eq!(guests[2].vmid, "200");
         assert_eq!(guests[2].name, "db");
     }
@@ -1207,11 +1082,8 @@ mod tests {
         assert_eq!(binds[1].container_target, "/mnt/backups");
     }
 
-    // ── recover_stale_consumers with a fake runtime ─────────────────────────
-
     struct FakeRuntime {
         binds: Vec<ConsumerBind>,
-        // container_target -> probe results, popped front-to-back per call.
         probes: Mutex<HashMap<String, Vec<ConsumerProbe>>>,
         restarted: Mutex<Vec<String>>,
     }
@@ -1250,7 +1122,6 @@ mod tests {
     #[tokio::test]
     async fn stale_consumer_restarted_when_host_healthy() -> anyhow::Result<()> {
         let mut probes = HashMap::new();
-        // First probe stale, post-restart probe ok.
         probes.insert(
             "/data".to_owned(),
             vec![ConsumerProbe::Stale, ConsumerProbe::Ok],
@@ -1282,7 +1153,6 @@ mod tests {
             probes: Mutex::new(probes),
             restarted: Mutex::new(Vec::new()),
         };
-        // host_healthy = false → must NOT restart (outage guard).
         let res = recover_stale_consumers(
             &rt,
             &["/mnt/data".to_owned()],
@@ -1333,13 +1203,9 @@ mod tests {
         assert!(res.no_consumers_found);
     }
 
-    // ── stopped-consumer ledger ─────────────────────────────────────────────
-
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    /// Runtime whose first `restart` of each `fail_start` container leaves it
-    /// stopped, as a docker restart does when the bind source has vanished.
     #[derive(Default)]
     struct StatefulRuntime {
         binds: Vec<ConsumerBind>,
@@ -1560,7 +1426,6 @@ mod tests {
         assert_eq!(load(path, OWNER)[0].healthy_sweeps, 1);
         drop(first);
 
-        // A fresh process: only the on-disk record knows c1 was ours.
         let rt = StatefulRuntime::default();
         rt.set("c1", stopped("t1"));
         let (rts, started) = boxed(rt);
@@ -1598,7 +1463,6 @@ mod tests {
         rt.set("c2", stopped("t1"));
         let (rts, started) = boxed(rt);
 
-        // smb's sources are not nfs's: None leaves smb's ledger untouched.
         sweep_as("smb", &rts, None, home).await;
         sweep_as("nfs", &rts, Some(true), home).await;
         assert_eq!(started.lock().unwrap().as_slice(), ["c1"]);

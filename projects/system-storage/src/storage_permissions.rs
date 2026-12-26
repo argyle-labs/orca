@@ -14,11 +14,8 @@ use crate::mount_converge::source_of_route;
 use crate::{mounts, shares};
 use system::host_identity;
 
-/// Registry name for this provider (the `diagnostics.diagnose` `provider` field).
 const PROVIDER: &str = "storage-permissions";
 
-/// Register the core-owned storage-permissions diagnostics provider. Called once
-/// at daemon boot, alongside the other builtin providers.
 pub fn register() {
     register_provider(Arc::new(StoragePermissions));
 }
@@ -31,7 +28,6 @@ impl DiagnosticsProvider for StoragePermissions {
     }
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
-        // Pure DB reads; no awaiting needed, but the trait is async.
         Box::pin(async move { Ok(scan()) })
     }
 
@@ -40,9 +36,6 @@ impl DiagnosticsProvider for StoragePermissions {
     }
 }
 
-/// Scan this host's own placements for write-denied shares and build a finding
-/// for each. Only the owning host's `health` column is truth (it is host-local
-/// and never replicated), so we filter to placements this host owns.
 fn scan() -> Vec<Finding> {
     let me = host_identity::machine_id();
     let Ok(placements) = mounts::endpoint_db::list() else {
@@ -70,11 +63,6 @@ fn scan() -> Vec<Finding> {
         .collect()
 }
 
-/// Resolve the (server host, server-side path) a placement's write-denied source
-/// points at. Prefers the share route whose rendered source matches the source
-/// this placement is actually mounted from (`active_route`); falls back to the
-/// first enabled route that carries an export path. Returns `("unknown", None)`
-/// when nothing resolves so the finding still surfaces (visibility beats silence).
 fn resolve_server_path(
     ep: &mounts::EndpointRow,
     share: Option<&shares::EndpointRow>,
@@ -89,10 +77,6 @@ fn resolve_server_path(
     )
 }
 
-/// Pick the route a write-denied placement resolves through. If `active_route`
-/// (the source last mounted) matches a route's rendered source, that is the
-/// exact one; otherwise the first enabled route with an export path — the most
-/// likely server-side target when the live source is unknown.
 fn pick_route<'a>(
     fstype: &str,
     active_route: Option<&str>,
@@ -108,7 +92,6 @@ fn pick_route<'a>(
     routes.iter().find(|r| r.enabled && r.path.is_some())
 }
 
-/// Build the finding + suggest-only repair for one write-denied placement.
 fn build_finding(
     target: &str,
     source: Option<&str>,
@@ -117,9 +100,6 @@ fn build_finding(
 ) -> Finding {
     let path = server_path.unwrap_or("<share path>");
     let src = source.unwrap_or("<source>");
-    // The ready-to-run repair: a dry-run first (detect candidates from sibling
-    // shares), then apply the confirmed mode. `--peer {server}` runs it on the
-    // host that serves the share, where /mnt/user lives.
     let detect_cmd = format!("storage.share.repair-permissions --peer {server} --path {path}");
     let apply_cmd = format!(
         "storage.share.repair-permissions --peer {server} --path {path} --apply --mode <octal>"
@@ -145,7 +125,6 @@ fn build_finding(
     Finding {
         id: repair_id(target),
         provider: PROVIDER.to_owned(),
-        // Degraded, not broken: the share still serves reads.
         severity: Severity::Warn,
         title: format!("Share write-denied (permission drift): {target}"),
         detail,
@@ -153,7 +132,6 @@ fn build_finding(
     }
 }
 
-/// Stable per-placement repair id (unique within this provider).
 fn repair_id(target: &str) -> String {
     format!("write-denied:{target}")
 }
@@ -194,12 +172,10 @@ mod tests {
 
     #[test]
     fn pick_route_prefers_active_source_match() {
-        // Two enabled routes with paths; active_route names the second's source.
         let routes = vec![
             route("10.0.0.10", Some("/mnt/user/data"), true),
             route("10.0.0.11", Some("/mnt/user/data"), true),
         ];
-        // NFS source shape: host:/export.
         let active = source_of_route("nfs4", &routes[1]);
         let got = pick_route("nfs4", Some(&active), &routes).unwrap();
         assert_eq!(got.value, "10.0.0.11");
@@ -208,9 +184,9 @@ mod tests {
     #[test]
     fn pick_route_falls_back_to_first_enabled_with_path() {
         let routes = vec![
-            route("10.0.0.10", None, true), // no export path — skip
-            route("10.0.0.11", Some("/mnt/user/data"), false), // disabled — skip
-            route("10.0.0.12", Some("/mnt/user/data"), true), // first eligible
+            route("10.0.0.10", None, true),
+            route("10.0.0.11", Some("/mnt/user/data"), false),
+            route("10.0.0.12", Some("/mnt/user/data"), true),
         ];
         let got = pick_route("nfs4", None, &routes).unwrap();
         assert_eq!(got.value, "10.0.0.12");
@@ -237,8 +213,6 @@ mod tests {
         assert!(!r.automatic, "server-side fix must require confirmation");
         assert!(r.privileged, "server-side fix needs privilege");
         assert!(r.delegate.is_none());
-        // The server + server-side path are surfaced so an operator (or Slice 2)
-        // knows exactly where to act.
         assert!(f.detail.contains("10.0.0.10"));
         assert!(f.detail.contains("/mnt/user/data"));
     }

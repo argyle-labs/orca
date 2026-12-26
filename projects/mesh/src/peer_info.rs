@@ -13,15 +13,12 @@ pub const HOST_STATUS_TTL: Duration = Duration::from_secs(15);
 
 pub const PING_TTL: Duration = Duration::from_secs(30);
 
-/// One cached value with the monotonic instant it was fetched.
 #[derive(Clone)]
 struct CacheEntry<T> {
     value: T,
     fetched_at: Instant,
 }
 
-/// Pure freshness decision — extracted so the TTL logic is unit-testable
-/// without a network round-trip or a mockable clock.
 fn is_fresh(fetched_at: Instant, now: Instant, ttl: Duration) -> bool {
     now.duration_since(fetched_at) < ttl
 }
@@ -59,9 +56,6 @@ static DETAIL_AS_NODE: LazyLock<Swr<PeerDetail>> = LazyLock::new(|| Swr::per_sys
 static UPDATE_AS_NODE: LazyLock<Swr<PeerUpdateFields>> =
     LazyLock::new(|| Swr::per_system(UPDATE_TTL));
 
-/// The liveness slice a roster row needs: reachability + version + last probe
-/// error. Populated by the background refresher, read (never fetched) on the
-/// `system.list` read path.
 #[derive(Debug, Clone, Default)]
 pub struct PeerLiveness {
     pub reachable: bool,
@@ -82,8 +76,6 @@ pub fn liveness_if_fresh(peer_id: &str) -> Option<PeerLiveness> {
     None
 }
 
-/// Store a fresh liveness probe result. Called by the background refresher after
-/// each per-peer probe.
 pub fn put_liveness(peer_id: &str, value: PeerLiveness) {
     if let Ok(mut g) = PING_CACHE.write() {
         g.insert(
@@ -104,9 +96,6 @@ pub fn touch_liveness(peer_id: &str) {
     }
 }
 
-/// The update-state slice a `system.list` row needs, distilled from
-/// `SystemUpdateOutput`. Mirrors what the retired `peer_update_state` table
-/// stored, minus the DB plumbing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PeerUpdateFields {
     pub version: Option<String>,
@@ -114,8 +103,6 @@ pub struct PeerUpdateFields {
     pub pinned_to: Option<String>,
     pub latest: Option<String>,
     pub update_available: bool,
-    /// Wall-clock unix seconds of the successful fetch (for the UI "checked N
-    /// seconds ago" age).
     pub checked_at: i64,
 }
 
@@ -276,10 +263,6 @@ where
     ObservedAsNode::from_cached(&cached, what)
 }
 
-/// Distill `SystemUpdateOutput` into the cached slice. `current_version` is
-/// canonical (no `v` prefix); `latest` is kept verbatim from the release tag.
-/// Prefer the peer's own server-side `update_available` flag so list and detail
-/// views never disagree; fall back to recomputing for older peers.
 fn update_fields_from_output(out: system::fleet::SystemUpdateOutput) -> PeerUpdateFields {
     let version = (!out.current_version.is_empty()).then_some(out.current_version.clone());
     let channel = (!out.channel.is_empty()).then_some(out.channel.clone());
@@ -300,8 +283,6 @@ fn update_fields_from_output(out: system::fleet::SystemUpdateOutput) -> PeerUpda
     }
 }
 
-/// Drop a peer's cached observed-state (all datums). Called from peer-retirement
-/// paths (mesh kick / leave / forget) so cardinality stays bounded by live peers.
 pub fn remove(peer_id: &str) {
     contract::swr::forget_system_everywhere(peer_id);
     if let Ok(mut g) = PING_CACHE.write() {
@@ -309,8 +290,6 @@ pub fn remove(peer_id: &str) {
     }
 }
 
-/// Retain only the supplied peer ids; evict everything else. Called from the
-/// periodic peer reconcile to GC entries whose peer row has been removed.
 pub fn retain_only<S: std::hash::BuildHasher>(
     active_peer_ids: &std::collections::HashSet<String, S>,
 ) {
@@ -327,7 +306,6 @@ mod tests {
     #[test]
     fn touch_liveness_refreshes_without_a_value_change() {
         let peer = "touch-liveness-peer";
-        // No entry → touch is a no-op, still unknown.
         touch_liveness(peer);
         assert!(liveness_if_fresh(peer).is_none());
         put_liveness(
@@ -347,7 +325,6 @@ mod tests {
     #[test]
     fn liveness_cache_stores_and_serves_without_dialing() {
         let peer = "liveness-test-peer-a";
-        // Nothing cached yet → None (caller renders reachability unknown, no dial).
         assert!(liveness_if_fresh(peer).is_none());
         put_liveness(
             peer,
@@ -360,7 +337,6 @@ mod tests {
         let got = liveness_if_fresh(peer).expect("fresh entry served from cache");
         assert!(got.reachable);
         assert_eq!(got.version.as_deref(), Some("0.1.7"));
-        // remove() must evict the liveness datum too.
         remove(peer);
         assert!(liveness_if_fresh(peer).is_none());
     }
@@ -381,7 +357,6 @@ mod tests {
     fn is_fresh_respects_ttl_boundary() {
         let base = Instant::now();
         let ttl = Duration::from_secs(30);
-        // Just under TTL → fresh; at/over TTL → stale.
         assert!(is_fresh(base, base + Duration::from_secs(29), ttl));
         assert!(!is_fresh(base, base + Duration::from_secs(30), ttl));
         assert!(!is_fresh(base, base + Duration::from_secs(31), ttl));

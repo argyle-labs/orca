@@ -1,10 +1,3 @@
-//! Serve a built web UI from a plugin and declare its route.
-//!
-//! [`EmbeddedSite`] answers `contract::web` render requests from a
-//! [`rust_embed::RustEmbed`] dist with safe path handling, cache classes,
-//! ETag/304 and a default CSP. [`web_backend`] builds the `web` `BackendDef`
-//! the loader parses into a [`WebRoute`](contract::web::WebRoute).
-
 use std::marker::PhantomData;
 
 use contract::web::{
@@ -13,8 +6,6 @@ use contract::web::{
 };
 use rust_embed::RustEmbed;
 
-/// CSP applied to html responses unless overridden. SvelteKit/Vite emit an
-/// inline boot script and inline styles, hence `'unsafe-inline'` there.
 pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
 connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
@@ -22,7 +13,6 @@ connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
 const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const CACHE_NO_CACHE: &str = "no-cache";
 
-/// Serves the embedded dist `E` on a claimed web prefix.
 pub struct EmbeddedSite<E: RustEmbed> {
     prefix: String,
     immutable: fn(&str) -> bool,
@@ -40,8 +30,6 @@ impl<E: RustEmbed> std::fmt::Debug for EmbeddedSite<E> {
 }
 
 impl<E: RustEmbed> EmbeddedSite<E> {
-    /// A site mounted at `prefix` (e.g. `"/"` or `"/plugins/x/ui"`), with the
-    /// default immutable-asset predicate and [`DEFAULT_CSP`].
     pub fn new(prefix: impl Into<String>) -> Self {
         let prefix = prefix.into().trim_end_matches('/').to_owned();
         Self {
@@ -52,27 +40,21 @@ impl<E: RustEmbed> EmbeddedSite<E> {
         }
     }
 
-    /// Replace the predicate (over the asset's dist-relative path) that marks
-    /// a file as content-hashed and therefore cacheable forever.
     #[must_use]
     pub fn immutable_when(mut self, predicate: fn(&str) -> bool) -> Self {
         self.immutable = predicate;
         self
     }
 
-    /// Replace the html CSP; `None` sends no CSP header.
     #[must_use]
     pub fn csp(mut self, csp: Option<impl Into<String>>) -> Self {
         self.csp = csp.map(Into::into);
         self
     }
 
-    /// Answer one request. Every miss or refused path is a bare 404 so orca's
-    /// SPA fallback still applies.
     #[must_use]
     pub fn serve(&self, req: &WebRequest) -> WebResponse {
         let head = req.method.eq_ignore_ascii_case("HEAD");
-        // `WebRequest::default()` carries an empty method; serde defaults to GET.
         if !head && !req.method.is_empty() && !req.method.eq_ignore_ascii_case("GET") {
             return WebResponse::not_found();
         }
@@ -150,10 +132,6 @@ fn join(dir: &str, file: &str) -> String {
     }
 }
 
-/// Percent-decode and validate a request path into a dist-relative key.
-/// `None` for anything that could escape the dist or smuggle a separator:
-/// `.`/`..` segments, NUL, backslash, a residual `%` (double encoding), or
-/// non-UTF-8.
 fn normalise(path: &str) -> Option<String> {
     let decoded = String::from_utf8(percent_decode(path)?).ok()?;
     if decoded.contains(['\0', '\\', '%']) {
@@ -212,7 +190,6 @@ pub fn is_hashed_asset(rel: &str) -> bool {
     })
 }
 
-/// Start a typed `web` backend declaration for `name` mounted at `prefix`.
 pub fn web_backend(name: impl Into<String>, prefix: impl Into<String>) -> WebBackend {
     let name = name.into();
     WebBackend {
@@ -227,7 +204,6 @@ pub fn web_backend(name: impl Into<String>, prefix: impl Into<String>) -> WebBac
     }
 }
 
-/// Builder for a `web`-domain [`BackendDef`](crate::abi::BackendDef).
 #[derive(Clone, Debug)]
 pub struct WebBackend {
     name: String,
@@ -241,14 +217,12 @@ pub struct WebBackend {
 }
 
 impl WebBackend {
-    /// Route unmatched paths to this provider (only meaningful on `"/"`).
     #[must_use]
     pub const fn spa_fallback(mut self) -> Self {
         self.spa_fallback = true;
         self
     }
 
-    /// Dev-mode upstream origin orca proxies to instead of calling `render`.
     #[must_use]
     pub fn dev_upstream(mut self, url: impl Into<String>) -> Self {
         self.dev_upstream = Some(url.into());
@@ -273,7 +247,6 @@ impl WebBackend {
         self
     }
 
-    /// Tool prefix the loader invokes `"{prefix}.render"` on; defaults to `name`.
     #[must_use]
     pub fn invoke_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.invoke_prefix = prefix.into();

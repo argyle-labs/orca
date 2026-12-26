@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct DoctorEntry {
     pub category: String,
-    pub status: String, // "ok" | "warn" | "error"
+    pub status: String,
     pub message: String,
 }
 
@@ -201,7 +201,6 @@ mod tests {
         entries.iter().filter(|e| e.category == category).collect()
     }
 
-    /// Build a Config rooted at `app_dir` / `memory_root`, with no API key.
     fn cfg(app_dir: PathBuf, memory_root: PathBuf, api_key: Option<String>) -> Config {
         Config {
             anthropic_api_key: api_key,
@@ -237,8 +236,6 @@ mod tests {
     #[test]
     fn missing_vault_and_memory_and_logs_are_errors() {
         let tmp = tempfile::tempdir().unwrap();
-        // app_dir does NOT exist (subdir under tmp that we never create), and
-        // memory_root missing too.
         let app = tmp.path().join("no-vault");
         let mem = tmp.path().join("no-memory");
         let entries = collect(&cfg(app, mem, None)).unwrap();
@@ -248,7 +245,6 @@ mod tests {
         assert_eq!(vault[0].status, "error");
         assert!(vault[0].message.contains("vault not found"));
 
-        // logs_dir is app_dir/logs/sessions — absent because app_dir is absent.
         let logs = find(&entries, "logs");
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].status, "error");
@@ -291,8 +287,6 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         let entries = collect(&cfg(app, tmp.path().join("m"), None)).unwrap();
 
-        // Core embeds no roster; the entry reports the composed count and notes
-        // the roster is supplied by the external plugin.
         let agents_entry = find(&entries, "agents")
             .into_iter()
             .find(|e| e.message.contains("agents available via MCP"));
@@ -325,8 +319,6 @@ mod tests {
 
     #[test]
     fn the_service_check_always_reports_something() {
-        // The point of the category is that silence is never the answer: on any
-        // host it says ok, names what is broken, or says it could not look.
         let tmp = tempfile::tempdir().unwrap();
         let app = tmp.path().join("vault");
         std::fs::create_dir_all(&app).unwrap();

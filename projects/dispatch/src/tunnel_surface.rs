@@ -16,13 +16,11 @@ pub const PORT_ALIAS_SET_TOOL: &str = "tunnel.port_alias_set";
 const DRY_RUN_DESCRIPTION: &str =
     "Describe the change without applying it: resolves the owning provider and changes nothing.";
 
-/// True iff `name` is one of the fixed tunnel ops.
 #[must_use]
 pub fn tunnel_owns(name: &str) -> bool {
     name == LIST_TOOL || name == APPLY_TOOL || name == PORT_ALIAS_SET_TOOL
 }
 
-/// Both mutations rewrite firewall config, so they require `admin`.
 #[must_use]
 pub fn tunnel_role_pairs() -> Vec<(&'static str, &'static str)> {
     vec![(APPLY_TOOL, "admin"), (PORT_ALIAS_SET_TOOL, "admin")]
@@ -33,7 +31,6 @@ pub fn tunnel_mutation_names() -> Vec<&'static str> {
     vec![APPLY_TOOL, PORT_ALIAS_SET_TOOL]
 }
 
-/// The ops that honour `dryRun` in this surface.
 #[must_use]
 pub fn tunnel_dry_run_ok(name: &str) -> bool {
     name == APPLY_TOOL || name == PORT_ALIAS_SET_TOOL
@@ -60,7 +57,6 @@ pub fn tunnel_mcp_defs() -> Vec<Value> {
     ]
 }
 
-/// Route a `tunnel.*` call. Returns `None` when `name` isn't a tunnel op.
 pub async fn tunnel_dispatch(name: &str, args: &Value) -> Option<Result<Value>> {
     match name {
         LIST_TOOL => Some(run_list(args).await),
@@ -128,7 +124,6 @@ async fn run_port_alias_set(args: &Value) -> Result<Value> {
     encode(&tunnel::port_alias_set(a).await?, "port alias outcome")
 }
 
-/// The top-level `orca tunnel` clap command.
 #[must_use]
 pub fn tunnel_cli_command() -> clap::Command {
     let body = clap::Arg::new("args")

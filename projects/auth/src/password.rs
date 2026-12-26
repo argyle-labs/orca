@@ -1,36 +1,14 @@
-//! Argon2id password hashing for web-UI accounts.
-//!
-//! Hashes use the standard PHC encoded form
-//! `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`. Stored as-is in
-//! `users.password_hash`; verification re-parses the encoded form so
-//! parameters and salts are paired with the hash they produced.
-
 use anyhow::Result;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 
-/// True only in a debug/test build with `ORCA_TEST_FAST_KDF` set. Release
-/// builds compile `cfg!(debug_assertions)` to `false`, so this is a hard `false`
-/// in production regardless of the environment — the env var can never weaken a
-/// shipped binary. Test/dev builds honor it to skip the memory-hard KDF cost.
 fn fast_test_kdf() -> bool {
     cfg!(debug_assertions) && utils::env::var_os("ORCA_TEST_FAST_KDF").is_some()
 }
 
-/// OWASP-2024 recommended argon2id parameters for interactive auth
-/// (m=19 MiB, t=2 iters, p=1 lane). Under `ORCA_TEST_FAST_KDF` (debug/test only)
-/// the cheapest valid params are used instead — cost-only: algorithm, PHC
-/// encoded format, and the hash/verify roundtrip are identical; test hashes
-/// embed the cheap params so verify re-parses them and stays cheap too. This
-/// keeps the auth suite (many hashes/verifies under coverage instrumentation)
-/// from spending tens of seconds per test in the KDF. Production is unaffected.
 fn argon() -> Argon2<'static> {
     argon_with(fast_test_kdf())
 }
 
-/// Splitting the flag out from the env read keeps both arms — the OWASP-strength
-/// default and the cheap test params — reachable in a single test process,
-/// including under CI where `ORCA_TEST_FAST_KDF` is set for the whole run (which
-/// would otherwise leave the production arm uncovered). See `argon_with_covers_both_arms`.
 fn argon_with(fast: bool) -> Argon2<'static> {
     use argon2::{Algorithm, Params, Version};
     if fast && let Ok(cheap) = Params::new(8, 1, 1, None) {
@@ -40,8 +18,6 @@ fn argon_with(fast: bool) -> Argon2<'static> {
 }
 
 pub fn hash_password(plaintext: &str) -> Result<String> {
-    // Use the workspace's `rand` to fill 16 random salt bytes (avoids pinning
-    // the argon2 crate's internal rand_core version).
     use rand::Rng;
     let mut salt_bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut salt_bytes);
@@ -51,8 +27,6 @@ pub fn hash_password(plaintext: &str) -> Result<String> {
         .to_string())
 }
 
-/// Constant-time verify. Returns `Ok(true)` iff the password matches.
-/// `Ok(false)` for a mismatch, `Err` if the stored hash is malformed.
 pub fn verify_password(plaintext: &str, encoded_hash: &str) -> Result<bool> {
     let parsed = PasswordHash::new(encoded_hash)
         .map_err(|e| anyhow::anyhow!("parse stored password hash: {e}"))?;
@@ -90,11 +64,6 @@ mod tests {
 
     #[test]
     fn argon_with_covers_both_arms() {
-        // Exercise the production (OWASP-strength) params directly, not just the
-        // cheap test arm that the ambient ORCA_TEST_FAST_KDF selects. Both must
-        // produce a working hash/verify roundtrip. A single production hash is a
-        // few tens of ms — acceptable for one test — and this keeps the default
-        // branch covered on CI where the env var is set for the whole run.
         for fast in [false, true] {
             use rand::Rng;
             let mut salt_bytes = [0u8; 16];

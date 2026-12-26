@@ -1,19 +1,3 @@
-//! Typed remount policy for managed network mounts.
-//!
-//! A mount's remount behaviour used to be an opaque `remount_policy` string that
-//! [`RemountAggression::from_policy`] parsed at the last moment. This module
-//! replaces that with a fully-typed policy the whole engine shares: how
-//! aggressively a re-election may disrupt a busy mount ([`RemountAggression`]),
-//! whether and how to fail (back) between ordered sources ([`Failover`]), which
-//! transport-liveness probe a source election uses ([`SourceProbe`]), and how a
-//! coordinated drain releases a source ([`Drain`]).
-//!
-//! It lives in the `storage` domain (the dependency leaf both `system` and the
-//! backend plugins reach through `plugin_toolkit::storage`) so the policy shape
-//! and [`RemountAggression`] have a single home, imported rather than
-//! re-declared. All plain serde + `JsonSchema` so it crosses the plugin boundary
-//! and persists as one typed column.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -54,10 +38,6 @@ pub enum SourceProbe {
 }
 
 impl SourceProbe {
-    /// Resolve [`Auto`](Self::Auto) against a concrete `fstype`: NFS filesystem
-    /// types (`nfs`, `nfs4`, …) get the RPC-NULL [`Nfs`](Self::Nfs) probe; every
-    /// other type gets the bare-TCP [`Tcp`](Self::Tcp) probe. An explicit
-    /// [`Tcp`](Self::Tcp)/[`Nfs`](Self::Nfs) is returned unchanged.
     #[must_use]
     pub fn resolve(self, fstype: &str) -> Self {
         match self {
@@ -81,8 +61,6 @@ const fn default_confirm_ticks() -> u32 {
     2
 }
 
-// Persisted snake_case in the mesh-replicated `mounts.remount_policy` column so
-// v0.2.1-rc.11 hosts decode it instead of defaulting and re-writing it (LWW).
 #[derive::camel_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
 #[serde(rename_all = "snake_case")]
@@ -136,7 +114,6 @@ const fn default_settle_secs() -> u32 {
     15
 }
 
-// Persisted snake_case alongside [`Failover`]; see there.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
 #[serde(rename_all = "snake_case")]
@@ -182,11 +159,6 @@ pub struct RemountPolicy {
 }
 
 impl RemountPolicy {
-    /// Parse a persisted policy from an optional JSON string column, falling back
-    /// to [`RemountPolicy::default`] on `None` or a malformed value. The seam a
-    /// legacy TEXT `remount_policy` column (the retiring `managed_mounts` table)
-    /// is read through so the engine always works with the typed policy even
-    /// where the on-disk column is still a string.
     pub fn from_json_opt(s: Option<&str>) -> Self {
         s.map(str::trim)
             .filter(|s| !s.is_empty())
@@ -246,8 +218,6 @@ mod tests {
 
     #[test]
     fn a_policy_persisted_in_snake_case_keeps_its_non_default_values() {
-        // Every field is `default`, so a key mismatch silently decodes to the
-        // defaults rather than failing.
         let p = RemountPolicy::from_json_opt(Some(
             r#"{"aggression":"force","failover":{"enabled":true,"return_to_primary":false,"confirm_ticks":7,"probe":"nfs"},"drain":{"enabled":true,"mode":"force","settle_secs":42}}"#,
         ));
@@ -313,14 +283,12 @@ mod tests {
 
     #[test]
     fn partial_object_fills_missing_with_defaults() {
-        // Only aggression set; failover/drain default in, and inside failover
-        // only probe set with the rest defaulted.
         let p: RemountPolicy =
             serde_json::from_str(r#"{"aggression":"force","failover":{"probe":"tcp"}}"#).unwrap();
         assert_eq!(p.aggression, RemountAggression::Force);
         assert_eq!(p.failover.probe, SourceProbe::Tcp);
-        assert!(p.failover.enabled); // defaulted
-        assert_eq!(p.failover.confirm_ticks, 2); // defaulted
+        assert!(p.failover.enabled);
+        assert_eq!(p.failover.confirm_ticks, 2);
         assert_eq!(p.drain, Drain::default());
     }
 
@@ -330,7 +298,6 @@ mod tests {
         assert_eq!(SourceProbe::Auto.resolve("nfs4"), SourceProbe::Nfs);
         assert_eq!(SourceProbe::Auto.resolve("cifs"), SourceProbe::Tcp);
         assert_eq!(SourceProbe::Auto.resolve("smbfs"), SourceProbe::Tcp);
-        // An explicit choice is never re-resolved.
         assert_eq!(SourceProbe::Tcp.resolve("nfs4"), SourceProbe::Tcp);
         assert_eq!(SourceProbe::Nfs.resolve("cifs"), SourceProbe::Nfs);
     }

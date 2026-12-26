@@ -1,9 +1,6 @@
 ---
 name: sccache pre-warm dispatch
 
-# Plugins pin plugin-toolkit to an orca tag; warming the shared sccache bucket at
-# that tag lets the first plugin CI after a bump hit cache instead of building
-# orca cold. The warm itself lives in argyle-labs/.github.
 
 on:
   release:

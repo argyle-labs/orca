@@ -1,28 +1,3 @@
-//! Root half of the generic plugin privileged seam, `orca admin plugin-apply`.
-//!
-//! A plugin that needs root on its own host (the unraid plugin writing
-//! `/boot` templates, say) reaches it through `sudo -n <orca> admin
-//! plugin-apply` with `{plugin, op, payload}` on stdin. This module, running as
-//! root behind that `sudo`, never trusts the request:
-//!
-//! 1. `plugin` is a bare name resolved only inside the installed-plugin dir;
-//!    anything path-shaped is refused before touching the filesystem.
-//! 2. The binary's sha256 must equal the hash recorded in the root-owned
-//!    [`TrustStore`] by `orca admin plugin-trust`, a root step the daemon's
-//!    sudoers grant does not cover, so the caller can neither supply nor
-//!    influence the expected hash. The binary, owned by the invoking user, is
-//!    read through one `O_NOFOLLOW` fd and those verified bytes are staged in
-//!    a sealed memfd (or a fixed root-only directory where memfd is
-//!    unavailable) and run, so the file cannot change between check and exec.
-//! 3. The staged copy runs as `<plugin> --privileged-op` with `{op, payload}`
-//!    on stdin, a cleared environment, a fixed `PATH`, its own process group,
-//!    and a timeout covering the whole apply. The
-//!    plugin owns the op set and refuses anything outside it.
-//!
-//! The plugin's stdout and exit status are relayed unchanged; the plugin side
-//! (`plugin_toolkit::privileged`) reads the last JSON line as `{ok, detail |
-//! error}`.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -32,23 +7,16 @@ use serde_json::value::RawValue;
 
 pub use plugin_toolkit::privileged::CALLER_UID_ENV;
 
-/// Argument that puts a plugin binary into one-shot privileged mode.
 pub const PRIVILEGED_FLAG: &str = "--privileged-op";
 
-/// Long enough for the slowest known op (copying a docker volume into
-/// appdata), short enough that a wedged plugin cannot hold root forever.
 pub const PLUGIN_APPLY_TIMEOUT: Duration = utils::privileged::PLUGIN_OP_TIMEOUT;
 
-/// The only `PATH` a privileged plugin sees.
 pub const SAFE_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// Refuse to stage anything larger; plugin binaries are tens of MiB.
 const MAX_PLUGIN_BYTES: u64 = 512 * 1024 * 1024;
 
-/// A minisign signature is a few hundred bytes plus its trusted comment.
 const MAX_SIGNATURE_BYTES: u64 = 4096;
 
-/// One request on the seam's stdin.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginApplyRequest {
@@ -58,7 +26,6 @@ pub struct PluginApplyRequest {
     pub payload: Option<Box<RawValue>>,
 }
 
-/// What the plugin receives on stdin: the request minus `plugin`.
 #[derive(Serialize)]
 struct PluginOp<'a> {
     op: &'a str,
@@ -66,8 +33,6 @@ struct PluginOp<'a> {
     payload: Option<&'a RawValue>,
 }
 
-/// The reply shape the seam prints when it refuses before running a plugin.
-/// Matches what plugins print, so a caller parses one shape either way.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SeamReply {
     pub ok: bool,
@@ -88,16 +53,13 @@ impl SeamReply {
     }
 }
 
-/// The plugin's run, relayed verbatim.
 #[derive(Debug)]
 pub struct ApplyOutcome {
-    /// The plugin's exit code; a signal death maps to 1.
     pub exit_code: i32,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
 
-/// Parse the stdin request.
 pub fn parse_request(input: &str) -> Result<PluginApplyRequest> {
     let req: PluginApplyRequest =
         serde_json::from_str(input).context("parse {plugin, op, payload} request")?;
@@ -106,8 +68,6 @@ pub fn parse_request(input: &str) -> Result<PluginApplyRequest> {
     Ok(req)
 }
 
-/// A plugin name is a bare install-dir filename: lowercase alphanumerics, `-`
-/// and `_`, starting alphanumeric. No separators, dots or traversal.
 pub fn validate_plugin_name(name: &str) -> Result<()> {
     let mut chars = name.chars();
     let ok = name.len() <= 64
@@ -134,7 +94,7 @@ pub fn invoking_orca_home(sudo_uid: Option<u32>, own_home: &Path) -> Result<Path
 }
 
 pub fn orca_home_for_uid(uid: u32) -> Result<PathBuf> {
-    Ok(utils::user::home_for_uid(uid)?.join(contract::config::APP_STATE_DIR))
+    Ok(system::user::home_for_uid(uid)?.join(contract::config::APP_STATE_DIR))
 }
 
 #[must_use]
@@ -142,25 +102,17 @@ pub fn invoking_uid(sudo_uid: Option<u32>) -> u32 {
     sudo_uid.unwrap_or_else(|| rustix::process::geteuid().as_raw())
 }
 
-/// Root-owned directory of expected plugin hashes, one `<name>.sha256` each.
 pub const PLUGIN_TRUST_DIR: &str = "/etc/orca/plugin-trust";
 
-/// Fallback staging root when a sealed memfd is unavailable. Fixed, never
-/// taken from the environment.
 #[cfg(target_os = "linux")]
 const STAGE_DIR: &str = "/run/orca/plugin-apply";
 #[cfg(target_os = "linux")]
 const STAGE_ANCHOR: &str = "/run";
-// macOS `/var/run` is group-writable by `daemon`, so the checked chain stops
-// at the orca-created dir below it.
 #[cfg(not(target_os = "linux"))]
 const STAGE_DIR: &str = "/var/run/orca/plugin-apply";
 #[cfg(not(target_os = "linux"))]
 const STAGE_ANCHOR: &str = "/var/run/orca";
 
-/// A directory trusted only if it and every ancestor up to and including
-/// `anchor`, and each file read from it, are owned by `owner_uid` and not
-/// group/world-writable.
 #[derive(Debug, Clone)]
 pub struct TrustStore {
     pub dir: PathBuf,
@@ -195,9 +147,6 @@ impl TrustStore {
         check_owner(path, uid, mode, self.owner_uid)
     }
 
-    /// Checks the chain and returns `dir` with the anchor resolved. Only the
-    /// anchor is canonicalized (macOS `/etc` is a symlink to `/private/etc`);
-    /// every component below it must be a real directory.
     fn check_dirs(&self) -> Result<PathBuf> {
         use std::os::unix::fs::MetadataExt;
         let rel = self.dir.strip_prefix(&self.anchor).with_context(|| {
@@ -228,8 +177,6 @@ impl TrustStore {
         Ok(resolved)
     }
 
-    /// The recorded sha256 for `name`, read through one fd whose owner and mode
-    /// are checked.
     pub fn expected_hash(&self, name: &str) -> Result<String> {
         use std::io::Read;
         use std::os::unix::fs::MetadataExt;
@@ -262,8 +209,6 @@ impl TrustStore {
         Ok(hex)
     }
 
-    /// Record `hex` as the expected hash for `name`, replacing any previous
-    /// record atomically. Creates the store dir if missing.
     pub fn record(&self, name: &str, hex: &str) -> Result<()> {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -324,9 +269,6 @@ fn open_nofollow(path: &Path, extra_flags: i32) -> std::io::Result<std::fs::File
         .open(path)
 }
 
-/// The installed binary for `name` under `orca_home`, read through a single
-/// `O_NOFOLLOW` fd so the bytes hashed are the bytes returned. The file must
-/// be owned by `owner_uid` and not group/world-writable.
 fn read_installed(orca_home: &Path, name: &str, owner_uid: u32) -> Result<Vec<u8>> {
     validate_plugin_name(name)?;
     let path = orca_home.join("plugins").join(name);
@@ -335,8 +277,6 @@ fn read_installed(orca_home: &Path, name: &str, owner_uid: u32) -> Result<Vec<u8
     })
 }
 
-/// The release signature saved beside the installed binary, read with the
-/// same fd, owner and mode checks as the binary.
 fn read_signature(orca_home: &Path, name: &str, owner_uid: u32) -> Result<String> {
     validate_plugin_name(name)?;
     let path = orca_home.join("plugins").join(format!("{name}.minisig"));
@@ -349,8 +289,6 @@ fn read_signature(orca_home: &Path, name: &str, owner_uid: u32) -> Result<String
     String::from_utf8(bytes).with_context(|| format!("{} is not text", path.display()))
 }
 
-/// Read `path` through one `O_NOFOLLOW` fd, owned by `owner_uid` and not
-/// group/world-writable. `missing` describes a path that cannot be opened.
 fn read_owned(
     path: &Path,
     name: &str,
@@ -394,8 +332,6 @@ fn read_owned(
     Ok(bytes)
 }
 
-/// Read the installed binary for `name`, owned by `owner_uid`, and check it
-/// against the hash in `store`. Returns the verified bytes.
 pub fn verified_binary(
     orca_home: &Path,
     store: &TrustStore,
@@ -417,27 +353,18 @@ pub fn is_root() -> bool {
     rustix::process::geteuid().is_root()
 }
 
-/// How [`trust`] decides a binary may be recorded.
 #[derive(Debug, Clone, Copy)]
 pub enum Signing<'a> {
-    /// The `<name>.minisig` beside the binary must verify against one of these
-    /// keys (see [`crate::plugin_sig`]).
     Required(&'a [&'a str]),
-    /// Development override: record the binary without a signature.
     Unsigned,
 }
 
-/// What [`trust`] recorded.
 #[derive(Debug)]
 pub struct Trusted {
     pub sha256: String,
-    /// The signed release version; `None` for an unsigned record.
     pub version: Option<String>,
 }
 
-/// Record the currently installed binary for `name`, owned by `owner_uid`, as
-/// trusted once `signing` accepts it. Nothing is recorded on any failure. Only
-/// a root caller can write the system store.
 pub fn trust(
     orca_home: &Path,
     store: &TrustStore,
@@ -563,8 +490,6 @@ async fn run_staged(stage: &Stage, input: &[u8], caller_uid: u32) -> Result<Appl
     let child = &mut running.child;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     if let Some(mut stdin) = stdin {
-        // A plugin may exit without reading its op; its exit status is the
-        // outcome, so a closed pipe is not an error.
         let written = match stdin.write_all(input).await {
             Ok(()) => stdin.shutdown().await,
             Err(e) => Err(e),
@@ -594,9 +519,6 @@ async fn read_all(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> std::io::R
     Ok(buf)
 }
 
-/// Owns the plugin child and SIGKILLs its whole process group on drop, after
-/// a normal exit too, so nothing it forked keeps running as root. `drop`
-/// runs before the `child` field drops, so the group kill always comes first.
 struct GroupKill {
     pgid: Option<i32>,
     child: tokio::process::Child,
@@ -610,9 +532,7 @@ impl Drop for GroupKill {
     }
 }
 
-/// The verified bytes, staged where only root can change them.
 enum Stage {
-    /// A sealed, read-only memfd: no filesystem path an attacker can reach.
     #[cfg(target_os = "linux")]
     Memfd(std::os::fd::OwnedFd),
     Dir(DirStage),
@@ -720,9 +640,6 @@ impl Drop for DirStage {
     }
 }
 
-/// `bytes` in a memfd sealed against any change, returned as a read-only fd.
-/// The writable fd is closed before return: exec refuses a file with a
-/// writer open (ETXTBSY).
 #[cfg(target_os = "linux")]
 fn sealed_memfd(bytes: &[u8]) -> Result<std::os::fd::OwnedFd> {
     use rustix::fs::{MemfdFlags, SealFlags};
@@ -754,8 +671,6 @@ fn sealed_memfd(bytes: &[u8]) -> Result<std::os::fd::OwnedFd> {
 mod tests {
     use super::*;
 
-    /// A stand-in plugin: answers `ping` with its environment, refuses unknown
-    /// ops the way a real plugin's closed op set does, and `sleep`s on demand.
     const FAKE_PLUGIN: &str = r#"#!/bin/sh
 [ "$1" = "--privileged-op" ] || { echo "not privileged mode" >&2; exit 9; }
 read -r line
@@ -766,7 +681,6 @@ case "$line" in
 esac
 "#;
 
-    /// A trust store owned by the test user stands in for the root-owned one.
     fn store_in(home: &Path) -> TrustStore {
         TrustStore {
             dir: home.join("etc/orca/plugin-trust"),
@@ -798,7 +712,6 @@ esac
         rustix::process::geteuid().as_raw()
     }
 
-    /// A staging root owned by the test user stands in for the root-owned one.
     fn stage_in(home: &Path) -> TrustStore {
         TrustStore {
             dir: home.join("stage"),
@@ -898,8 +811,6 @@ esac
         assert!(staged.verify().is_err());
     }
 
-    /// A killed child stays a zombie where nothing reaps orphans (containers
-    /// without an init), and `kill(pid, 0)` still succeeds on it.
     fn alive(pid: i32) -> bool {
         let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .ok()
@@ -1146,8 +1057,6 @@ esac
         .unwrap()
     }
 
-    /// An orca home with the signed `demo` fixture installed, its signature
-    /// from `sig` (none when `None`), and the fixture key to verify against.
     fn signed_home(sig: Option<&str>) -> (tempfile::TempDir, String) {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("plugins");
@@ -1325,7 +1234,6 @@ esac
         let home = tempfile::tempdir().unwrap();
         let pidfile = home.path().join("child.pid");
         let script = format!(
-            // Rename so the pidfile never appears empty if the kill lands mid-write.
             "#!/bin/sh\nsleep 60 &\necho $! > {0}.tmp\nmv {0}.tmp {0}\nwait\n",
             pidfile.display()
         );
@@ -1346,8 +1254,6 @@ esac
             .unwrap();
             home
         };
-        // Under load the timeout can fire before the script forks and writes the
-        // pidfile; rerun with a longer budget until the child exists to be checked.
         for secs in [2, 4, 8, 16] {
             let err = apply_in(
                 home.path(),

@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Requires CARGO_REGISTRIES_GITEA_TOKEN ("Bearer <token>", used by cargo and the
-# packages API) and ORCA_RELEASE_VERSION (the tag version); fails if the workspace version
-# differs, so an unbumped tree can't skip every crate as already published.
-# `--dry-run` prints the order and each crate's index state without publishing.
-# After each publish the index is polled with exponential backoff:
-# PUBLISH_INDEX_WAIT_SECS (default 1200) total, starting at
-# PUBLISH_INDEX_WAIT_INITIAL_SECS (5), capped at PUBLISH_INDEX_WAIT_CAP_SECS (120).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -32,7 +25,6 @@ offver="$(jq -r --arg v "$ws_version" '
   | "\(.name) \(.version)"' <<<"$meta")"
 [ -z "$offver" ] || { echo "publishable crates not on workspace version $ws_version:" >&2; echo "$offver" >&2; exit 1; }
 
-# name<TAB>version, publishable members only, dependencies before dependents.
 order="$(jq -r '
   .workspace_members as $m
   | [.packages[] | select(.id as $id | $m | index($id))
@@ -58,7 +50,6 @@ order="$(jq -r '
     then error("dependency cycle among: \($g | keys - $placed | join(" "))")
     else $placed[] | [., $ver[.]] | @tsv end' <<<"$meta")"
 
-# Sparse index path: 1/, 2/, 3/<c>/, else <ab>/<cd>/ (lowercased).
 index_path() {
   local n
   n="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
@@ -70,8 +61,6 @@ index_path() {
   esac
 }
 
-# Sets $index_code, $index_versions and $index_parse_ok. The index is public (config.json has
-# "auth-required": false), so it is read anonymously.
 index_lookup() {
   local name="$1" body
   body="$(mktemp)"
@@ -80,8 +69,6 @@ index_lookup() {
   index_versions=""
   index_parse_ok=true
   if [ "$index_code" = 200 ]; then
-    # Slurp: jq 1.6 (Debian bookworm, the CI image) bases `-e` on the LAST
-    # input line only, so a per-line select misses any version not listed last.
     if ! index_versions="$(jq -rs 'map(.vers) | join(" ")' "$body" 2>&1)"; then
       echo "index entry for $name is not valid JSON: $index_versions" >&2
       index_versions=""
@@ -91,7 +78,6 @@ index_lookup() {
   rm -f "$body"
 }
 
-# Returns 0 = listed, 1 = not listed, 2 = unknown (other HTTP code or bad JSON).
 published() {
   local name="$1" version="$2"
   index_lookup "$name"
@@ -104,8 +90,6 @@ published() {
   esac
 }
 
-# HTTP status of the Gitea packages API for name/version; informational only,
-# since dependents resolve against the index.
 package_api_code() {
   local api="${index%/}" code
   api="${api%%/api/packages/*}/api/v1/packages/${api##*/api/packages/}"
@@ -123,7 +107,6 @@ matching_versions() {
   echo "${out:-none}"
 }
 
-# Exponential backoff until the version is in the index or the budget runs out.
 wait_for_index() {
   local name="$1" version="$2" waited=0 delay="$index_wait_initial" attempt=0
   while :; do
@@ -162,7 +145,6 @@ while IFS=$'\t' read -r name version; do
     echo "would   $name $version"
   else
     echo "publish $name $version"
-    # CI built and tested this commit; skip cargo's rebuild of each package.
     if out="$(cargo publish --locked --no-verify --registry gitea -p "$name" 2>&1)"; then
       printf '%s\n' "$out"
     else

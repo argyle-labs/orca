@@ -1,0 +1,57 @@
+[package]
+name = "orca-views"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "views"
+path = "src/lib.rs"
+
+[dependencies]
+plugin-toolkit = { workspace = true, features = ["tools"] }
+contract = { workspace = true }
+derive = { workspace = true }
+derive-tool = { workspace = true }
+dispatch = { workspace = true, default-features = true }
+db = { workspace = true, default-features = true }
+inventory = { workspace = true }
+macro-runtime = { workspace = true }
+rusqlite = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+schemars = { workspace = true, features = ["uuid1"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tool-registry = { workspace = true }
+utils = { workspace = true }
+uuid = { workspace = true, features = ["serde", "v7"] }
+route = { workspace = true }
+auth = { workspace = true }
+mesh = { workspace = true }
+system = { workspace = true }
+orca-inventory = { workspace = true }
+system-services = { workspace = true }
+system-storage = { workspace = true }
+system-plugins = { workspace = true }
+system-ops = { workspace = true }
+backup = { workspace = true }
+rollout = { workspace = true }
+config-source = { workspace = true }
+notifications = { workspace = true, default-features = true }
+media = { workspace = true }
+storage = { workspace = true }
+orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+tool-registry = { workspace = true, features = ["testing"] }
+
+[package.metadata.cargo-machete]
+ignored = ["clap", "plugin-toolkit"]
+
+[lints]
+workspace = true

@@ -1,8 +1,3 @@
-//! Lexical path helpers: they never touch the filesystem or follow symlinks,
-//! so trust boundaries must use [`crate::host_paths::canonical_in_roots`].
-
-/// Expand a leading `~/` to the user's `$HOME` directory. If `$HOME` is
-/// unset, the tilde is replaced with an empty string.
 #[must_use]
 pub fn expand_tilde(path: &str) -> String {
     path.strip_prefix("~/").map_or_else(
@@ -57,7 +52,6 @@ pub fn normalize_saturating(path: &str) -> Option<String> {
     Some(join(true, &out))
 }
 
-/// False on any `..`; deny-list checks use [`may_be_under`].
 #[must_use]
 pub fn contained_under(path: &str, root: &str) -> bool {
     let rooted = root.starts_with('/');
@@ -71,8 +65,6 @@ pub fn contained_under(path: &str, root: &str) -> bool {
     !p.contains(&"..") && !r.contains(&"..") && p.starts_with(&r)
 }
 
-/// Lexical only: `..` after a symlink resolves differently on disk, so this is
-/// never a trust boundary; use [`crate::host_paths::canonical_in_roots`].
 #[must_use]
 pub fn contained_under_normalized(path: &str, root: &str) -> bool {
     match (normalize_saturating(path), normalize_saturating(root)) {
@@ -81,15 +73,12 @@ pub fn contained_under_normalized(path: &str, root: &str) -> bool {
     }
 }
 
-/// True whenever `path` could resolve under `root`: any `..` in either input
-/// counts as a match, so a deny-list fails closed.
 #[must_use]
 pub fn may_be_under(path: &str, root: &str) -> bool {
     let dotdot = |s: &str| segments(s).contains(&"..");
     dotdot(path) || dotdot(root) || contained_under(path, root)
 }
 
-/// False on any `..`; deny-list checks use [`may_be_under`].
 #[must_use]
 pub fn overlaps(a: &str, b: &str) -> bool {
     contained_under(a, b) || contained_under(b, a)

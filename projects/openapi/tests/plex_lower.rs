@@ -31,7 +31,7 @@ fn plex_31_spec_lowers_and_deserializes_into_openapiv3() -> anyhow::Result<()> {
         reason = "an upstream OpenAPI document is free-form JSON"
     )]
     let mut value: serde_json::value::Value =
-        utils::yaml::from_str(&raw).expect("parse plex spec YAML");
+        wire::yaml::from_str(&raw).expect("parse plex spec YAML");
 
     assert!(
         openapi::lower_31::is_31(&value),
@@ -41,16 +41,13 @@ fn plex_31_spec_lowers_and_deserializes_into_openapiv3() -> anyhow::Result<()> {
     let report = openapi::lower_31::lower_to_30(&mut value)
         .expect("plex 3.1 spec must lower cleanly — if this errors, the spec uses a 3.1 construct with no 3.0 equivalent; investigate, do not weaken the error");
 
-    // Real proof: a 3.1.1 document is now valid `openapiv3`.
     let mut spec: openapiv3::OpenAPI = serde_json::value::from_value(value)
         .expect("lowered plex spec must deserialize into openapiv3");
     assert_eq!(spec.openapi, "3.0.3");
 
-    // And it survives the existing normalize pass without panicking.
     let normalized = openapi::normalize::for_progenitor(&mut spec);
     drop(normalized);
 
-    // The lowering should have done real work on a spec this size.
     let total = report.nullable_type_arrays.len()
         + report.examples_to_example.len()
         + report.numeric_exclusive.len()

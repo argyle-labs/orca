@@ -3,14 +3,13 @@ pub mod introspection;
 #[cfg(feature = "shopify")]
 pub mod shopify_proxy;
 
+#[cfg(feature = "http")]
+use net::http::{Client as HttpClient, HttpError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
-#[cfg(feature = "http")]
-use utils::http::{Client as HttpClient, HttpError};
 use utils::json::GraphqlValue;
 
-/// Standard GraphQL response envelope: `data` + optional `errors`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphQlResponse {
     #[serde(default)]
@@ -57,7 +56,7 @@ impl Client {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            http: utils::http::shared().clone(),
+            http: net::http::shared().clone(),
         }
     }
 
@@ -66,10 +65,6 @@ impl Client {
         Self { http }
     }
 
-    /// Execute a GraphQL query (or mutation — wire shape is identical).
-    /// Returns the parsed envelope. If `errors[]` is non-empty, returns
-    /// `GraphQlErrors::ServerErrors` so callers can choose to inspect or
-    /// short-circuit.
     pub async fn query(&self, req: QueryRequest<'_>) -> Result<GraphQlResponse, GraphQlErrors> {
         let payload = req.payload();
         let mut builder = self.http.post(req.endpoint).json(payload);
@@ -84,11 +79,6 @@ impl Client {
         check_envelope(resp.json()?)
     }
 
-    /// Execute a typed [`graphql_client::GraphQLQuery`] against `endpoint`,
-    /// returning the typed `ResponseData`. This is the path callers should
-    /// use whenever they have a codegen'd query (see
-    /// [[feedback-no-serde-json-value]]) — the raw [`Self::query`] is kept
-    /// for the schemaless introspection + shopify-proxy passthrough cases.
     pub async fn query_typed<Q>(
         &self,
         endpoint: &str,
@@ -111,7 +101,6 @@ impl Client {
         check_typed(resp.json()?)
     }
 
-    /// Run the standard `__schema` introspection query.
     pub async fn introspect(
         &self,
         endpoint: &str,
@@ -233,9 +222,6 @@ pub struct QueryPayload<'a> {
     pub operation_name: Option<&'a str>,
 }
 
-/// Subset of the canonical GraphQL introspection query. Sufficient to
-/// recover types, fields, and arguments — which is what every consumer
-/// of `introspect` actually needs.
 pub const INTROSPECTION_QUERY: &str = r"
 query IntrospectionQuery {
   __schema {

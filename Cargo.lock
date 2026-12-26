@@ -3780,12 +3780,12 @@ name = "orca-acquisition"
 version = "0.2.1-rc.21"
 dependencies = [
  "orca-contract",
+ "orca-utils",
  "schemars 1.2.1",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -3827,6 +3827,9 @@ dependencies = [
  "orca-identities",
  "orca-macro-runtime",
  "orca-model",
+ "orca-net",
+ "orca-pki",
+ "orca-scrub",
  "orca-secrets",
  "orca-tool-registry",
  "orca-utils",
@@ -3859,6 +3862,7 @@ dependencies = [
  "orca-hosts",
  "orca-mesh",
  "orca-notifications",
+ "orca-pki",
  "orca-plugin-loader",
  "orca-plugin-toolkit",
  "orca-system",
@@ -3890,6 +3894,7 @@ dependencies = [
  "orca-identities",
  "orca-macro-runtime",
  "orca-plugin-abi",
+ "orca-scrub",
  "orca-secrets",
  "orca-utils",
  "orca-workspace-hack",
@@ -3926,6 +3931,7 @@ dependencies = [
  "clap",
  "orca-container-runtime",
  "orca-contract",
+ "orca-deploy-target",
  "orca-derive",
  "orca-derive-tool",
  "orca-macro-runtime",
@@ -3950,12 +3956,16 @@ dependencies = [
  "include_dir",
  "orca-derive",
  "orca-env",
+ "orca-scrub",
  "orca-utils",
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -4005,8 +4015,11 @@ dependencies = [
  "orca-derive",
  "orca-derive-resource",
  "orca-macro-runtime",
+ "orca-net",
+ "orca-pki",
  "orca-plugin-abi",
  "orca-replicate",
+ "orca-tls",
  "orca-utils",
  "reqwest 0.13.5",
  "rusqlite",
@@ -4032,6 +4045,8 @@ dependencies = [
  "orca-db",
  "orca-derive",
  "orca-macro-runtime",
+ "orca-pki",
+ "orca-tls",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4063,7 +4078,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -4128,6 +4142,8 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-macro-runtime",
+ "orca-net",
+ "orca-pki",
  "orca-storage",
  "orca-utils",
  "orca-workspace-hack",
@@ -4158,6 +4174,7 @@ dependencies = [
  "orca-contract",
  "orca-dispatch",
  "orca-plugin-abi",
+ "orca-scrub",
  "orca-tool-registry",
  "orca-utils",
  "orca-verb-shape",
@@ -4167,7 +4184,6 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -4190,8 +4206,10 @@ dependencies = [
  "orca-derive-tool",
  "orca-macro-runtime",
  "orca-utils",
+ "orca-wire",
  "orca-workspace-hack",
  "regex",
+ "roxmltree 0.20.0",
  "rusqlite",
  "rust-embed",
  "rustix",
@@ -4201,6 +4219,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "utoipa",
 ]
@@ -4212,6 +4231,7 @@ dependencies = [
  "anyhow",
  "graphql-parser",
  "graphql_client",
+ "orca-net",
  "orca-utils",
  "schemars 1.2.1",
  "serde",
@@ -4260,16 +4280,20 @@ dependencies = [
  "anyhow",
  "clap",
  "orca-contract",
+ "orca-db",
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
  "orca-macro-runtime",
  "orca-mesh",
+ "orca-scrub",
  "orca-system",
  "orca-utils",
  "orca-workspace-hack",
  "schemars 1.2.1",
  "serde",
+ "serde_json",
+ "tempfile",
  "tracing",
 ]
 
@@ -4309,7 +4333,9 @@ dependencies = [
  "orca-system-plugins",
  "orca-system-services",
  "orca-system-storage",
+ "orca-tool-registry",
  "orca-utils",
+ "orca-views",
  "orca-workspace-hack",
  "serde",
  "serde_json",
@@ -4360,7 +4386,10 @@ dependencies = [
  "futures-util",
  "orca-contract",
  "orca-db",
+ "orca-net",
+ "orca-tls",
  "orca-utils",
+ "orca-wire",
  "orca-workspace-hack",
  "rusqlite",
  "schemars 1.2.1",
@@ -4408,10 +4437,14 @@ dependencies = [
  "orca-hosts",
  "orca-identities",
  "orca-notifications",
+ "orca-pki",
  "orca-plugin-toolkit",
+ "orca-scrub",
  "orca-secrets",
  "orca-system",
+ "orca-tls",
  "orca-utils",
+ "orca-wire",
  "orca-wol",
  "orca-workspace-hack",
  "rand 0.10.5",
@@ -4442,12 +4475,15 @@ dependencies = [
  "clap",
  "colored",
  "futures-util",
+ "glob",
  "orca-contract",
  "orca-db",
  "orca-derive",
  "orca-derive-tool",
  "orca-files",
  "orca-macro-runtime",
+ "orca-net",
+ "orca-tls",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4457,7 +4493,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "uuid",
 ]
 
 [[package]]
@@ -4482,6 +4517,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-net"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "hyper",
+ "orca-pki",
+ "orca-scrub",
+ "orca-tls",
+ "orca-utils",
+ "rand 0.10.5",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "wiremock",
+]
+
+[[package]]
 name = "orca-notifications"
 version = "0.2.1-rc.21"
 dependencies = [
@@ -4492,6 +4550,7 @@ dependencies = [
  "orca-db",
  "orca-derive",
  "orca-macro-runtime",
+ "orca-tls",
  "orca-utils",
  "rusqlite",
  "rustls-platform-verifier",
@@ -4516,11 +4575,40 @@ dependencies = [
  "openapiv3",
  "orca-plugin-abi",
  "orca-plugin-proto",
+ "orca-scrub",
  "orca-utils",
+ "orca-wire",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "orca-pki"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "libc",
+ "orca-derive",
+ "orca-tls",
+ "orca-utils",
+ "pem",
+ "rand 0.10.5",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time",
+ "x509-cert",
+ "zeroize",
 ]
 
 [[package]]
@@ -4545,13 +4633,19 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-dispatch",
+ "orca-identities",
+ "orca-net",
  "orca-openapi",
+ "orca-pki",
  "orca-plugin-proto",
  "orca-plugin-toolkit",
+ "orca-scrub",
  "orca-secrets",
  "orca-spec",
+ "orca-tls",
  "orca-utils",
  "orca-verb-shape",
+ "orca-wire",
  "orca-workspace-hack",
  "rusqlite",
  "rustls",
@@ -4605,18 +4699,23 @@ dependencies = [
  "orca-graphql",
  "orca-macro-runtime",
  "orca-media",
+ "orca-net",
  "orca-notifications",
  "orca-openapi",
  "orca-plugin-abi",
  "orca-plugin-proto",
+ "orca-scrub",
  "orca-secrets",
  "orca-service",
  "orca-storage",
+ "orca-tls",
  "orca-tool-registry",
  "orca-utils",
+ "orca-wire",
  "progenitor-client",
  "regress",
  "reqwest 0.13.5",
+ "roxmltree 0.20.0",
  "rusqlite",
  "rust-embed",
  "rust_socketio",
@@ -4650,6 +4749,7 @@ dependencies = [
  "orca-plugin-proto",
  "orca-utils",
  "orca-verb-shape",
+ "orca-wire",
  "prettyplease",
  "proc-macro2",
  "progenitor",
@@ -4711,6 +4811,7 @@ dependencies = [
  "orca-identities",
  "orca-macro-runtime",
  "orca-mesh",
+ "orca-net",
  "orca-notifications",
  "orca-system",
  "orca-system-lifecycle",
@@ -4725,7 +4826,6 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -4738,6 +4838,16 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "orca-scrub"
+version = "0.2.1-rc.21"
+dependencies = [
+ "orca-utils",
+ "regex-lite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4789,7 +4899,9 @@ dependencies = [
  "orca-mesh",
  "orca-model",
  "orca-namespace",
+ "orca-net",
  "orca-notifications",
+ "orca-pki",
  "orca-plugin-loader",
  "orca-plugin-toolkit",
  "orca-plugins",
@@ -4801,7 +4913,10 @@ dependencies = [
  "orca-system-plugins",
  "orca-system-services",
  "orca-system-storage",
+ "orca-tls",
  "orca-utils",
+ "orca-views",
+ "orca-wire",
  "orca-workspace-hack",
  "pulldown-cmark",
  "rpassword",
@@ -4858,8 +4973,10 @@ dependencies = [
  "orca-graphql",
  "orca-macro-runtime",
  "orca-mcp",
+ "orca-net",
  "orca-openapi",
  "orca-plugin-abi",
+ "orca-scrub",
  "orca-secrets",
  "orca-utils",
  "orca-workspace-hack",
@@ -4878,6 +4995,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "orca-derive",
  "orca-utils",
+ "orca-wire",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -4891,10 +5009,13 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chrono",
  "clap",
+ "croner",
  "if-addrs",
  "inventory",
  "libc",
+ "nix",
  "num-traits",
  "orca-contract",
  "orca-db",
@@ -4904,11 +5025,14 @@ dependencies = [
  "orca-files",
  "orca-hosts",
  "orca-identities",
+ "orca-net",
  "orca-plugin-toolkit",
+ "orca-scrub",
  "orca-secrets",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
+ "rustix",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -4916,7 +5040,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "uuid",
  "wiremock",
 ]
 
@@ -4941,9 +5064,12 @@ dependencies = [
  "orca-files",
  "orca-identities",
  "orca-mesh",
+ "orca-net",
  "orca-notifications",
+ "orca-pki",
  "orca-plugin-loader",
  "orca-plugin-toolkit",
+ "orca-scrub",
  "orca-spec",
  "orca-system",
  "orca-system-plugins",
@@ -4980,8 +5106,10 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
+ "orca-files",
  "orca-hosts",
  "orca-notifications",
+ "orca-pki",
  "orca-plugin-loader",
  "orca-plugin-toolkit",
  "orca-secrets",
@@ -5013,8 +5141,10 @@ dependencies = [
  "orca-derive",
  "orca-dispatch",
  "orca-files",
+ "orca-net",
  "orca-plugin-loader",
  "orca-plugin-toolkit",
+ "orca-scrub",
  "orca-secrets",
  "orca-system",
  "orca-utils",
@@ -5044,12 +5174,15 @@ dependencies = [
  "orca-containers",
  "orca-contract",
  "orca-db",
+ "orca-deploy-target",
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
  "orca-mesh",
+ "orca-net",
  "orca-notifications",
  "orca-plugin-toolkit",
+ "orca-scrub",
  "orca-secrets",
  "orca-system",
  "orca-utils",
@@ -5086,9 +5219,11 @@ dependencies = [
  "orca-mesh",
  "orca-notifications",
  "orca-plugin-toolkit",
+ "orca-scrub",
  "orca-secrets",
  "orca-system",
  "orca-utils",
+ "orca-wire",
  "orca-workspace-hack",
  "rustix",
  "schemars 1.2.1",
@@ -5110,6 +5245,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-tls"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "rcgen",
+ "rustls",
+]
+
+[[package]]
 name = "orca-tool-registry"
 version = "0.2.1-rc.21"
 dependencies = [
@@ -5120,7 +5265,9 @@ dependencies = [
  "inventory",
  "orca-contract",
  "orca-plugin-abi",
+ "orca-scrub",
  "orca-utils",
+ "orca-wire",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -5134,53 +5281,86 @@ name = "orca-utils"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
- "aws-lc-rs",
  "base64 0.23.1",
- "chrono",
- "croner",
- "ed25519-dalek",
- "futures-util",
- "glob",
  "libc",
  "nix",
- "orca-derive",
- "pem",
- "rand 0.10.5",
- "rcgen",
- "regex-lite",
- "reqwest 0.13.5",
- "roxmltree 0.20.0",
  "rustix",
- "rustls",
- "rustls-pemfile",
  "schemars 1.2.1",
  "serde",
  "serde_json",
- "serde_yaml",
  "sha2 0.11.3",
  "static_assertions",
  "subtle",
  "sysinfo",
  "tempfile",
- "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-rustls",
  "tokio-util",
- "toml 1.2.3+spec-1.1.0",
  "tracing",
- "tracing-subscriber",
- "url",
  "urlencoding",
  "uuid",
- "wiremock",
- "x509-cert",
  "zeroize",
 ]
 
 [[package]]
 name = "orca-verb-shape"
 version = "0.2.1-rc.21"
+
+[[package]]
+name = "orca-views"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "inventory",
+ "orca-auth",
+ "orca-backup",
+ "orca-config-source",
+ "orca-contract",
+ "orca-db",
+ "orca-derive",
+ "orca-derive-tool",
+ "orca-dispatch",
+ "orca-inventory",
+ "orca-macro-runtime",
+ "orca-media",
+ "orca-mesh",
+ "orca-notifications",
+ "orca-plugin-toolkit",
+ "orca-rollout",
+ "orca-route",
+ "orca-storage",
+ "orca-system",
+ "orca-system-ops",
+ "orca-system-plugins",
+ "orca-system-services",
+ "orca-system-storage",
+ "orca-tool-registry",
+ "orca-utils",
+ "orca-workspace-hack",
+ "rusqlite",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "orca-wire"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "clap",
+ "orca-utils",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+]
 
 [[package]]
 name = "orca-wol"
@@ -5196,6 +5376,7 @@ name = "orca-workspace-hack"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "base64 0.23.1",
  "bitflags 2.13.2",
  "cc",
  "chrono",
@@ -5234,6 +5415,7 @@ dependencies = [
  "num-traits",
  "objc2-core-foundation",
  "once_cell",
+ "parking_lot",
  "percent-encoding",
  "phf",
  "phf_shared",

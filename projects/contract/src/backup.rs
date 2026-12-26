@@ -1,14 +1,3 @@
-//! Minimal-backup contract — how a managed unit declares its restore-sufficient
-//! state, the policy that gates mutation on a prior backup, and the payload to
-//! restore from one.
-//!
-//! See `docs/BACKUP-SUBSYSTEM.md`. The guiding rule is **minimal = state, not
-//! bulk**: a unit declares only the paths that are irreplaceable (app configs +
-//! DBs, compose/stack definitions, unit definition), never media libraries,
-//! caches, re-pullable images, or the reproducible OS. Everything here is pure,
-//! typed declaration — the actual archive write is done by the `service` crate's
-//! `BackupMethod` (tar/pbs), keeping this crate free of backup machinery deps.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -57,7 +46,6 @@ pub struct BackupSpec {
 }
 
 impl BackupSpec {
-    /// A paths-only minimal spec (the common service-host / stack case).
     pub fn paths(include: impl IntoIterator<Item = String>) -> Self {
         Self {
             include: include.into_iter().collect(),
@@ -67,7 +55,6 @@ impl BackupSpec {
         }
     }
 
-    /// A tiny-container spec: the rootfs is the state.
     #[must_use]
     pub fn rootfs() -> Self {
         Self {
@@ -78,8 +65,6 @@ impl BackupSpec {
         }
     }
 
-    /// True if this spec captures nothing — a provider returning this is opting a
-    /// kind out of guarded backups and must be treated as "cannot back up".
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.strategies.is_empty()
@@ -111,9 +96,6 @@ pub enum BackupSchedule {
 }
 
 impl BackupSchedule {
-    /// The 5-field cron (`min hour dom mon dow`) this cadence runs on, evaluated
-    /// in the schedule's resolved timezone. `Manual` has no cron and returns
-    /// `None`; `Cron` returns its own expression verbatim.
     #[must_use]
     pub fn to_cron(&self) -> Option<String> {
         let expr = match self {
@@ -128,7 +110,6 @@ impl BackupSchedule {
     }
 }
 
-/// One gibibyte, the default [`Retention::max_total_bytes`] cap.
 pub const ONE_GIB: u64 = 1_073_741_824;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Copy)]
@@ -157,7 +138,6 @@ pub struct Retention {
 }
 
 impl Default for Retention {
-    /// The default: keep the last 25 backups, capped at 1 GiB total.
     fn default() -> Self {
         Self {
             keep_last: Some(25),
@@ -172,7 +152,6 @@ impl Default for Retention {
 }
 
 impl Retention {
-    /// A `keep-last N` retention with no size cap.
     #[must_use]
     pub const fn keep_last(n: u32) -> Self {
         Self {
@@ -186,7 +165,6 @@ impl Retention {
         }
     }
 
-    /// True if no axis is bounded — backups would grow forever.
     #[must_use]
     pub const fn is_unbounded(&self) -> bool {
         self.keep_last.is_none()
@@ -215,16 +193,6 @@ pub enum BackupGate {
 }
 
 impl BackupGate {
-    /// Resolve whether a pre-mutation backup should run.
-    ///
-    /// - [`BackupGate::Always`] → `Some(true)` (unconditional).
-    /// - [`BackupGate::Never`] → `Some(false)` (unconditional).
-    /// - [`BackupGate::Prompt`] → `None` when `interactive` (the caller must ask
-    ///   the user, default yes); `Some(true)` otherwise (non-interactive callers
-    ///   back up automatically).
-    ///
-    /// Keeps prompting and policy storage out of the contract layer: a caller
-    /// maps `None` to its own yes/no prompt, then feeds the answer to the guard.
     #[must_use]
     pub const fn decide(&self, interactive: bool) -> Option<bool> {
         match self {
@@ -250,23 +218,18 @@ pub enum PolicySource {
 }
 
 impl PolicySource {
-    /// True when the value is the built-in default — the only case a surface
-    /// annotates as "using the default".
     #[must_use]
     pub const fn is_default(&self) -> bool {
         matches!(self, Self::Default)
     }
 }
 
-/// A value together with the policy tier it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved<T> {
     pub value: T,
     pub source: PolicySource,
 }
 
-/// Resolve retention across the tiers, most specific first: the backup's own
-/// policy, then the storage default, then the built-in [`Retention::default`].
 #[must_use]
 pub fn resolve_retention(
     backup: Option<Retention>,
@@ -288,8 +251,6 @@ pub fn resolve_retention(
     }
 }
 
-/// Resolve a schedule across the tiers, most specific first: the backup's own
-/// policy, then the storage default, then the built-in [`BackupSchedule::default`].
 #[must_use]
 pub fn resolve_schedule(
     backup: Option<BackupSchedule>,
@@ -344,9 +305,6 @@ const fn default_true() -> bool {
 }
 
 impl Default for BackupPolicy {
-    /// Enabled, prompt-gated, auto method, inherited timezone, no targets — the
-    /// safe fleet default. Schedule/retention resolve per-target down to the
-    /// built-in default (weekly Sunday 04:00; keep 25 or 1 GiB).
     fn default() -> Self {
         Self {
             enabled: true,
@@ -443,8 +401,6 @@ pub struct BackupWriter {
 }
 
 impl BackupWriter {
-    /// Whether two writers are the same host: by machine id when both carry
-    /// one, else by hostname.
     #[must_use]
     pub fn same_host(&self, other: &Self) -> bool {
         if !self.machine_id.is_empty() && !other.machine_id.is_empty() {
@@ -456,9 +412,6 @@ impl BackupWriter {
 }
 
 impl BackupRecord {
-    /// The UTC calendar date (`YYYY-MM-DD`) this backup was taken, derived from
-    /// the sortable [`id`](Self::id) stamp. Falls back to the empty string if the
-    /// id is not in the expected `YYYYMMDD-HHMMSS` shape.
     #[must_use]
     pub fn date(&self) -> String {
         self.id
@@ -489,8 +442,6 @@ pub enum BackupSelector {
 }
 
 impl BackupSelector {
-    /// Parse a caller-supplied selector string. `""`, `"latest"` (any case) →
-    /// [`BackupSelector::Latest`]; anything else is treated as an explicit id.
     #[must_use]
     pub fn parse(s: &str) -> Self {
         let t = s.trim();
@@ -546,13 +497,11 @@ fn default_target_name() -> String {
 }
 
 impl BackupTargetRef {
-    /// The built-in `local`/`default` target — the always-available fallback.
     #[must_use]
     pub fn local() -> Self {
         Self::new("local", default_target_name())
     }
 
-    /// A named target of the given kind.
     pub fn new(kind: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -562,19 +511,11 @@ impl BackupTargetRef {
         }
     }
 
-    /// True if this is the built-in local file-path target.
     #[must_use]
     pub fn is_local(&self) -> bool {
         self.kind == "local"
     }
 
-    /// Whether this target, configured alongside `all`, receives backups of
-    /// `kind`:
-    ///
-    /// * an explicit `kinds` list receives exactly those kinds;
-    /// * a `shared` target without `kinds` receives nothing, so no kind (the
-    ///   `host` kind above all) lands in a cross-host pool by default;
-    /// * otherwise every kind no other target in `all` lists explicitly.
     #[must_use]
     pub fn accepts(&self, kind: &str, all: &[Self]) -> bool {
         match &self.kinds {
@@ -614,8 +555,6 @@ pub struct BackupTargetBinding {
 }
 
 impl BackupTargetBinding {
-    /// A binding on the given target that inherits the policy's schedule and
-    /// retention.
     #[must_use]
     pub const fn inherit(target: BackupTargetRef) -> Self {
         Self {
@@ -625,7 +564,6 @@ impl BackupTargetBinding {
         }
     }
 
-    /// A binding on the given target with its own schedule and retention.
     #[must_use]
     pub const fn new(
         target: BackupTargetRef,
@@ -657,14 +595,11 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// A placement with no labels — the conservative default (fits everything the
-    /// caller doesn't restrict).
     #[must_use]
     pub fn bare() -> Self {
         Self::default()
     }
 
-    /// A placement carrying the given labels.
     pub fn with_labels(labels: impl IntoIterator<Item = String>) -> Self {
         Self {
             host: None,
@@ -672,7 +607,6 @@ impl Placement {
         }
     }
 
-    /// True if this placement carries `label`.
     #[must_use]
     pub fn has(&self, label: &str) -> bool {
         self.labels.iter().any(|l| l == label)
@@ -698,7 +632,6 @@ pub struct BackupOutcome {
 }
 
 impl BackupOutcome {
-    /// The outcome of a backup that found nothing new to capture.
     #[must_use]
     pub const fn unchanged(note: Option<String>) -> Self {
         Self {
@@ -734,28 +667,16 @@ pub struct TargetLocation {
     pub backing_key: String,
 }
 
-/// The out-of-process backup KIND/TARGET wire protocol: the op names and the
-/// arg/reply envelopes exchanged as JSON across the plugin proxy boundary.
-///
-/// Both sides encode/decode the same types from here — the host proxy
-/// (`system::backup::proxy`) and the plugin-side dispatch helper
-/// (`plugin_toolkit::backup`) — so the contract is defined once and cannot
-/// drift. Every arg/reply carries owned fields (it crosses a process boundary
-/// as JSON) and both `Serialize` + `Deserialize` (each side does one direction).
 pub mod wire {
     use super::{Deserialize, Placement, Serialize};
 
-    /// Domain a plugin declares to contribute a backup KIND.
     pub const DOMAIN_KIND: &str = "backup_kind";
-    /// Domain a plugin declares to contribute a backup TARGET.
     pub const DOMAIN_TARGET: &str = "backup_target";
 
-    // KIND ops.
     pub const OP_INSTANCES: &str = "instances";
     pub const OP_LAYOUT: &str = "layout";
     pub const OP_BACKUP: &str = "backup";
     pub const OP_RESTORE: &str = "restore";
-    // TARGET ops.
     pub const OP_OPEN: &str = "open";
     pub const OP_SYNC: &str = "sync";
     pub const OP_REFRESH: &str = "refresh";
@@ -764,46 +685,31 @@ pub mod wire {
     pub const OP_DEFAULT_SCHEDULE: &str = "default_schedule";
     pub const OP_AVAILABLE: &str = "available";
     pub const OP_BACKING_KEY: &str = "backing_key";
-    /// Human-facing title op — both KIND and TARGET expose it so the proxy can
-    /// surface a plugin-supplied title over the wire (bridge Gap #4).
     pub const OP_TITLE: &str = "title";
 
-    /// KIND capability opting into `backup.sync` (restore the pool's latest,
-    /// then back up). Advertised in the backend def's `capabilities`; absent
-    /// means the kind is never synced.
     pub const CAP_SYNCABLE: &str = "syncable";
 
-    /// Args for the `layout` op — the instance whose layout segments are wanted.
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct InstanceArgs {
         pub instance: String,
     }
 
-    /// Args for `backup` / `restore` — the host-local payload dir the plugin
-    /// subprocess reads/writes directly (shared filesystem; bytes never cross
-    /// the wire) plus the instance being captured/restored.
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct PayloadArgs {
         pub payload_dir: String,
         pub instance: String,
     }
 
-    /// Args for the target ops keyed by instance name (`open`/`sync`/`refresh`/
-    /// `default_retention`/`default_schedule`/`backing_key`).
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct NameArgs {
         pub name: String,
     }
 
-    /// Args for the `fits` op — the placement a target is asked to fit.
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct FitsArgs {
         pub placement: Placement,
     }
 
-    /// Reply from the `open` op — the host-local root path the plugin
-    /// provisioned for this target instance. The generic store owns everything
-    /// beneath it.
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct OpenReply {
         pub root: String,
@@ -888,7 +794,6 @@ mod tests {
         assert_eq!(d, BackupTargetRef::local());
         assert_eq!(d.name, "default");
 
-        // A bare `{"kind":"example-remote"}` fills name=default; camelCase on wire.
         let r: BackupTargetRef = serde_json::from_str(r#"{"kind":"example-remote"}"#).unwrap();
         assert_eq!(r, BackupTargetRef::new("example-remote", "default"));
         assert!(!r.is_local());
@@ -900,13 +805,9 @@ mod tests {
 
     #[test]
     fn policy_targets_default_empty_and_round_trip() {
-        // Absent `targets` deserializes to empty (→ caller uses built-in local).
         let p: BackupPolicy = serde_json::from_str("{}").unwrap();
         assert!(p.targets.is_empty());
 
-        // Generic non-core kind names — core never blesses specific plugin target
-        // kinds (nfs/smb/s3 are plugins). One binding inherits policy defaults,
-        // the other overrides both schedule and retention.
         let p = BackupPolicy {
             targets: vec![
                 BackupTargetBinding::inherit(BackupTargetRef::local()),
@@ -924,7 +825,6 @@ mod tests {
 
     #[test]
     fn retention_and_schedule_resolve_backup_then_storage_then_default() {
-        // Neither backup nor storage set → built-in default, flagged as default.
         let r = resolve_retention(None, None);
         assert_eq!(r.value, Retention::default());
         assert_eq!(r.source, PolicySource::Default);
@@ -933,13 +833,11 @@ mod tests {
         assert_eq!(s.value, BackupSchedule::Weekly);
         assert_eq!(s.source, PolicySource::Default);
 
-        // Storage default fills in when the backup sets none → sourced to storage.
         let r = resolve_retention(None, Some(Retention::keep_last(3)));
         assert_eq!(r.value, Retention::keep_last(3));
         assert_eq!(r.source, PolicySource::Storage);
         assert!(!r.source.is_default());
 
-        // A value set at the backup wins over storage, even equal to the default.
         let r = resolve_retention(Some(Retention::default()), Some(Retention::keep_last(3)));
         assert_eq!(r.value, Retention::default());
         assert_eq!(r.source, PolicySource::Backup);
@@ -951,8 +849,6 @@ mod tests {
 
     #[test]
     fn placement_labels_are_opaque() {
-        // Labels are opaque; core assigns no meaning. A plugin's target `fits()`
-        // is what checks for a label like this one (used here only as test data).
         assert!(!Placement::bare().has("proxmox"));
         let p = Placement::with_labels(["proxmox".to_owned()]);
         assert!(p.has("proxmox"));
@@ -1005,12 +901,10 @@ mod tests {
 
     #[test]
     fn gate_decision_resolves_per_mode() {
-        // Unconditional modes ignore interactivity.
         assert_eq!(BackupGate::Always.decide(true), Some(true));
         assert_eq!(BackupGate::Always.decide(false), Some(true));
         assert_eq!(BackupGate::Never.decide(true), Some(false));
         assert_eq!(BackupGate::Never.decide(false), Some(false));
-        // Prompt: ask when interactive, default-yes when not.
         assert_eq!(BackupGate::Prompt.decide(true), None);
         assert_eq!(BackupGate::Prompt.decide(false), Some(true));
     }
@@ -1079,11 +973,9 @@ mod tests {
 
         assert!(saves.accepts("game-saves", &all));
         assert!(!saves.accepts("host", &all));
-        // Claimed by the explicit binding, so the unbound target skips it.
         assert!(!local.accepts("game-saves", &all));
         assert!(local.accepts("host", &all));
 
-        // A shared target that lists no kinds receives nothing.
         let mut pool = BackupTargetRef::new("smb", "pool");
         pool.shared = true;
         let all = vec![pool.clone()];
@@ -1133,7 +1025,6 @@ mod tests {
 
     #[test]
     fn record_optional_fields_default() {
-        // Only the required fields present; size/count default to 0, opts to None.
         let r: BackupRecord = serde_json::from_str(
             r#"{"id":"20260101-000000","kind":"d","instance":"i",
                 "createdMs":1,"path":"/p"}"#,
@@ -1148,7 +1039,6 @@ mod tests {
     #[test]
     fn record_date_derives_from_id() {
         assert_eq!(sample_record().date(), "2026-07-31");
-        // Malformed id → empty, never a panic.
         let mut bad = sample_record();
         bad.id = "nope".into();
         assert_eq!(bad.date(), "");
@@ -1156,7 +1046,6 @@ mod tests {
 
     #[test]
     fn ids_sort_chronologically() {
-        // The compact stamp is lexically == chronologically ordered.
         let mut ids = ["20260731-041500", "20260101-235959", "20260731-000001"];
         ids.sort_unstable();
         assert_eq!(

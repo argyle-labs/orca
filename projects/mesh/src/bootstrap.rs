@@ -1,12 +1,12 @@
 use super::refusal::{PeerRefusal, peer_facing_error, refuse_unless};
 use anyhow::{Context, Result};
+use pki::PeerRole;
+use pki::SignedEnvelope;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::server::TlsStream;
 use tracing::{info, warn};
-use utils::framing::{read_frame, write_frame};
-use utils::jsonrpc::{ErrorObject, Message, Request, Response};
-use utils::pki::PeerRole;
-use utils::pki::SignedEnvelope;
+use wire::framing::{read_frame, write_frame};
+use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 
 use super::pki_dir;
 use db::mesh as pdb;
@@ -17,49 +17,19 @@ const MESH_REQUEST_OFFER_METHOD: &str = "mesh/request-offer";
 const MESH_REFRESH_CERT_BOOTSTRAP_METHOD: &str = "mesh/refresh-cert-bootstrap";
 pub(crate) const MESH_CA_ATTEST_METHOD: &str = "mesh/ca-attest";
 
-/// Joiner → inviter, sent over an unauthenticated bootstrap TLS session (the
-/// joiner doesn't know the inviter's fp yet — TOFU). The inviter responds
-/// with a `RequestOfferResult` carrying the full signed `mesh/offer` payload
-/// the joiner would otherwise receive via an inviter-pushed offer. Refused
-/// unless `join_token` is a live, unused, admin-issued join token.
-///
-/// `joiner_pubkey_fp` lets the inviter pin the joiner's bootstrap pubkey for
-/// the matching `mesh/join-confirm` step that follows, without having to
-/// receive an mDNS broadcast first.
 #[derive(Debug, Serialize, Deserialize)]
 struct RequestOfferBody {
     joiner_peer_id: String,
     joiner_hostname: String,
     joiner_pubkey_fp: String,
-    /// Optional human-readable hostname for the inviter's discovery row.
     #[serde(default)]
     joiner_display_name: Option<String>,
-    /// The joiner's mesh LISTEN port — the port peers must dial to reach it.
-    ///
-    /// Required because the inviter cannot infer it: the only port it can see is
-    /// `peer.port()`, the ephemeral SOURCE port of the joiner's inbound TCP
-    /// connection, which nothing is listening on. Recording that produced a
-    /// fleet where all 7 hosts advertised a closed ephemeral port while every
-    /// one of them had :12002 open — peers dialled the dead port, got
-    /// `tls handshake eof`, marked each other unreachable, and flapped.
-    ///
-    /// `Option` + `serde(default)` so a peer on an older build still pairs; the
-    /// inviter then falls back to the canonical mesh port rather than the socket.
     #[serde(default)]
     joiner_mesh_port: Option<u16>,
     #[serde(default)]
     join_token: Option<String>,
 }
 
-/// The joiner's dialable mesh port.
-///
-/// Prefers what the joiner reported; falls back to this host's own mesh port
-/// (the fleet-wide default) when an older build sent nothing. Treats 0 and
-/// ephemeral-range ports as unreported: a value in the ephemeral range is the
-/// signature of the old bug (a TCP source port), and recording it again would
-/// re-break reachability. Falling back to the canonical port is self-healing —
-/// a homogeneous fleet listens on the same port, and a wrong-but-plausible
-/// guess still beats a port that is guaranteed closed.
 fn dialable_joiner_port(reported: Option<u16>) -> u16 {
     const EPHEMERAL_FLOOR: u16 = 32768;
     match reported {
@@ -68,15 +38,8 @@ fn dialable_joiner_port(reported: Option<u16>) -> u16 {
     }
 }
 
-/// Response to `mesh/request-offer`. Returns the same `code_hint` shape as
-/// `mesh/offer` plus the raw fields the joiner needs to land an inbound
-/// pending-offer row. The pairing code itself is NOT included — it's printed
-/// on the inviter's CLI so the user types it
-/// into `orca mesh accept`.
 #[derive(Debug, Serialize, Deserialize)]
 struct RequestOfferResult {
-    /// Inviter's bootstrap-key fp the joiner just spoke to (TOFU echo so the
-    /// joiner can record it).
     inviter_pubkey_fp: String,
     inviter_peer_id: String,
     inviter_hostname: String,
@@ -90,27 +53,15 @@ struct RequestOfferResult {
     inviter_display_name: Option<String>,
     #[serde(default)]
     code_hint: Option<String>,
-    /// Plaintext pairing code, returned only after the joiner presented a valid
-    /// admin-issued join token.
     #[serde(default)]
     code_plain: Option<String>,
-    /// The inviter's own reachable addresses; the joiner tries each (pinned to
-    /// `inviter_pubkey_fp`) for join-confirm. Same fix as the invite path —
-    /// robust to the TLS source IP being a tunnel address.
     #[serde(default)]
     inviter_addrs: Vec<String>,
 }
 
-/// Signed payload pushed by the inviter. The signing key's fp identifies the
-/// inviter; the joiner cross-checks it against the mDNS-advertised fp before
-/// surfacing the offer.
 #[derive(Debug, Serialize, Deserialize)]
 struct OfferBody {
     inviter_peer_id: String,
-    /// On the wire this is the inviter's stable identity label (today =
-    /// `machine_id_short`). Kept named `inviter_hostname` for wire compat
-    /// with rc.≤24 daemons; new field `inviter_display_name` carries the
-    /// human-readable hostname.
     inviter_hostname: String,
     inviter_addr: String,
     inviter_port: u16,
@@ -120,39 +71,23 @@ struct OfferBody {
     expires_at: i64,
     #[serde(default)]
     inviter_display_name: Option<String>,
-    /// Accepted for wire compat and ignored: an inviter push never admits the
-    /// joiner; its operator must `orca mesh accept <code>`.
     #[serde(default)]
     code_plain: Option<String>,
-    /// The inviter's own reachable addresses. The joiner tries each (pinned to
-    /// the bootstrap fp) for join-confirm rather than trusting only the TLS
-    /// source IP. `serde(default)` so an offer from a pre-candidate-addr
-    /// inviter parses (joiner then falls back to the source IP).
     #[serde(default)]
     inviter_addrs: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
 struct OfferAck {
-    /// First few chars of the pairing code that the joiner should display so
-    /// the user can confirm visually. (Joiner doesn't know the raw code; it
-    /// only has the hash.) Sent as null in v1 — the inviter displays the
-    /// code in its own CLI/log output and the user reads from there.
     code_hint: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct JoinConfirmBody {
     code: String,
-    /// Cert CN material — stable `machine_id_short` of the joiner. The
-    /// name `joiner_hostname` is kept for wire compat with rc.≤24
-    /// daemons (which conflated CN with hostname); new field
-    /// `joiner_display_name` carries the human label.
     joiner_hostname: String,
     csr_client_pem: String,
     csr_server_pem: String,
-    /// Human-readable hostname (slice 7). Optional + serde(default) for
-    /// rc.24 wire compat.
     #[serde(default)]
     joiner_display_name: Option<String>,
 }
@@ -173,8 +108,6 @@ pub async fn handle_mesh_bootstrap_connection(
     handle_mesh_bootstrap_connection_as(tls, peer, system::host_identity::machine_id()).await
 }
 
-/// Serve one bootstrap request as the member `own_id`; envelopes bound to any
-/// other receiver are refused.
 pub(crate) async fn handle_mesh_bootstrap_connection_as(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer: std::net::SocketAddr,
@@ -200,7 +133,7 @@ pub(crate) async fn handle_mesh_bootstrap_connection_as(
     Ok(())
 }
 
-fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Response {
+fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> RpcResponse {
     let id = request.id.clone();
     let method = request.method.as_str();
 
@@ -208,7 +141,7 @@ fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Respo
         Some(v) => match serde_json::from_value(v) {
             Ok(e) => e,
             Err(e) => {
-                return Response::err(
+                return RpcResponse::err(
                     id,
                     peer_facing_error(
                         method,
@@ -220,7 +153,7 @@ fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Respo
             }
         },
         None => {
-            return Response::err(
+            return RpcResponse::err(
                 id,
                 ErrorObject::internal("bootstrap requires signed params"),
             );
@@ -230,25 +163,25 @@ fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Respo
     match method {
         MESH_OFFER_METHOD => match handle_offer(&env, peer) {
             Ok(ack) => value_response(id, &ack),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
         MESH_JOIN_CONFIRM_METHOD => match handle_join_confirm(&env) {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
         MESH_REQUEST_OFFER_METHOD => match handle_request_offer(&env, peer) {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
         MESH_CA_ATTEST_METHOD => match handle_ca_attest() {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
         MESH_REFRESH_CERT_BOOTSTRAP_METHOD => match handle_refresh_cert_bootstrap(&env, own_id) {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
-        other => Response::err(
+        other => RpcResponse::err(
             id,
             ErrorObject::method_not_found(&format!("bootstrap method '{other}' not supported")),
         ),
@@ -256,8 +189,8 @@ fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Respo
 }
 
 fn handle_offer(env: &SignedEnvelope, peer: std::net::SocketAddr) -> Result<OfferAck> {
-    let (body, signer_vk) = utils::pki::verify_envelope::<OfferBody>(env)?;
-    let signer_fp = utils::pki::bootstrap_pubkey_fingerprint(&signer_vk);
+    let (body, signer_vk) = pki::verify_envelope::<OfferBody>(env)?;
+    let signer_fp = pki::bootstrap_pubkey_fingerprint(&signer_vk);
 
     let conn = db::open_default()?;
     let offer_id = utils::id::new();
@@ -265,9 +198,6 @@ fn handle_offer(env: &SignedEnvelope, peer: std::net::SocketAddr) -> Result<Offe
     if ttl <= 0 {
         anyhow::bail!("offer already expired");
     }
-    // The inviter intentionally does not embed its own routable address in the
-    // signed body (it may not know which of its interfaces is reachable from
-    // here). Fall back to the TLS source IP, which is by definition reachable.
     let inviter_addr_owned: String;
     let inviter_addr: &str = if body.inviter_addr.is_empty() {
         inviter_addr_owned = peer.ip().to_string();
@@ -277,11 +207,6 @@ fn handle_offer(env: &SignedEnvelope, peer: std::net::SocketAddr) -> Result<Offe
     };
     let inviter_label =
         select_peer_label(&body.inviter_hostname, body.inviter_display_name.as_deref());
-    // Candidate dial-back addresses for join-confirm, most-reliable first: the
-    // inviter's self-advertised addresses, then the TLS source IP (always
-    // reachable but possibly a tunnel address), then any legacy `inviter_addr`.
-    // The joiner tries each pinned to `signer_fp`, so a wrong candidate simply
-    // fails the pin and we move on. Deduped, order-preserving.
     let mut candidate_addrs: Vec<String> = Vec::new();
     for a in body
         .inviter_addrs
@@ -320,8 +245,8 @@ fn handle_offer(env: &SignedEnvelope, peer: std::net::SocketAddr) -> Result<Offe
 }
 
 fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
-    let (body, signer_vk) = utils::pki::verify_envelope::<JoinConfirmBody>(env)?;
-    let signer_fp = utils::pki::bootstrap_pubkey_fingerprint(&signer_vk);
+    let (body, signer_vk) = pki::verify_envelope::<JoinConfirmBody>(env)?;
+    let signer_fp = pki::bootstrap_pubkey_fingerprint(&signer_vk);
 
     let conn = db::open_default()?;
     let offer = pdb::find_outbound_offer_by_code_and_fp(&conn, &body.code, &signer_fp)?
@@ -334,21 +259,19 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
     )?;
 
     let pki_d = pki_dir();
-    let (client_cert_pem, ca_cert_pem) = utils::pki::sign_peer_csr(
+    let (client_cert_pem, ca_cert_pem) = pki::sign_peer_csr(
         &pki_d,
         &body.csr_client_pem,
         &body.joiner_hostname,
         PeerRole::Client,
     )?;
-    let (server_cert_pem, _) = utils::pki::sign_peer_csr(
+    let (server_cert_pem, _) = pki::sign_peer_csr(
         &pki_d,
         &body.csr_server_pem,
         &body.joiner_hostname,
         PeerRole::Server,
     )?;
 
-    // `joiner_hostname` IS the joiner's machine_id_short — the field name
-    // is misleading wire-compat (see struct docstring + feedback_no_id_prefixes).
     let joiner_peer_id = body.joiner_hostname.clone();
     let peer_label = select_peer_label(&body.joiner_hostname, body.joiner_display_name.as_deref());
     pdb::upsert_peer(
@@ -362,28 +285,14 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
         Some(&signer_fp),
         &ca_cert_pem,
     )?;
-    // Supersede any stale forget-tombstone for this joiner. `orca mesh join` re-admits
-    // a host under its *stable* machine_id, but a prior `mesh-forget` wrote a
-    // 30-day replicated delete-tombstone on that same id — so without this the
-    // resurrection guard reaps the row we just wrote (roster-sync skips it,
-    // apply_pending_deletes evicts it) and the re-pair silently evaporates
-    // within one replication cycle. An mTLS-authenticated join-confirm (we just
-    // signed the CSR) is a strictly stronger signal than the old forget.
     if let Err(e) = pdb::clear_forget_tombstone(&conn, &joiner_peer_id) {
         tracing::warn!(
             "[mesh] join-confirm: clear forget-tombstone for {joiner_peer_id} failed: {e:#}"
         );
     }
-    // Drop any legacy `"unknown"` stub that points at the same joiner. These
-    // were materialized by `ensure_peer_stub` for pre-rc.25 mTLS clients
-    // whose CN was literally the string `"unknown"`; they're dead weight
-    // once the real peer_id row exists at the same address.
     pdb::cleanup_unknown_stub_at(&conn, &offer.peer_addr)?;
     pdb::delete_pending_offer(&conn, &offer.offer_id)?;
 
-    // Defensive: any pending offer that survived migration without an
-    // inviter_peer_id field should still resolve to *this host's* identity,
-    // not the string "unknown". The offer is on OUR side; we know who we are.
     let inviter_peer_id = offer
         .inviter_peer_id
         .clone()
@@ -399,12 +308,6 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
     })
 }
 
-/// The joiner's id becomes the CN and identity name of the certs we sign, so
-/// an id already held by this system or by another member's bootstrap key
-/// would let the joiner answer as that system. A row pinned to the joiner's
-/// own key is the same host re-joining; a forgotten id with no row left is
-/// re-admitted the same way. A row with no pinned key cannot be matched to
-/// the joiner, so it is refused too.
 fn refuse_taken_joiner_id(
     conn: &rusqlite::Connection,
     joiner_id: &str,
@@ -426,12 +329,6 @@ fn refuse_taken_joiner_id(
     Ok(())
 }
 
-/// Body of `mesh/refresh-cert-bootstrap`: a peer whose mesh **leaf** cert has
-/// expired (so it can no longer authenticate an mTLS refresh) asks a CA-key
-/// holder to re-sign its CSRs. Identity is bound to the signed bootstrap key
-/// rather than a client cert — the bootstrap key is long-lived and unaffected
-/// by leaf expiry, which is what breaks the "expired leaf can't renew itself"
-/// deadlock.
 #[derive(Debug, Deserialize)]
 struct RefreshCertBootstrapBody {
     joiner_hostname: String,
@@ -451,7 +348,7 @@ struct RefreshCertBootstrapResult {
 
 fn consume_refresh_nonce(
     conn: &rusqlite::Connection,
-    binding: &utils::pki::BoundEnvelope,
+    binding: &pki::BoundEnvelope,
     sender: &str,
     now: i64,
 ) -> Result<()> {
@@ -478,11 +375,11 @@ fn handle_refresh_cert_bootstrap(
 ) -> Result<RefreshCertBootstrapResult> {
     let pki_d = pki_dir();
     anyhow::ensure!(
-        utils::pki::has_mesh_ca_key(&pki_d),
+        pki::has_mesh_ca_key(&pki_d),
         "this host does not have the mesh CA key — cannot refresh peer certs"
     );
-    let (body, signer_vk) = utils::pki::verify_envelope::<RefreshCertBootstrapBody>(env)?;
-    let signer_fp = utils::pki::bootstrap_pubkey_fingerprint(&signer_vk);
+    let (body, signer_vk) = pki::verify_envelope::<RefreshCertBootstrapBody>(env)?;
+    let signer_fp = pki::bootstrap_pubkey_fingerprint(&signer_vk);
 
     let conn = db::open_default()?;
     let peers = pdb::list_peers(&conn)?;
@@ -506,7 +403,7 @@ fn handle_refresh_cert_bootstrap(
             binding
                 .verify(
                     &signer_vk,
-                    utils::pki::EnvelopeRoute {
+                    pki::EnvelopeRoute {
                         method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
                         sender: &peer.peer_id,
                         receiver: own_id,
@@ -515,10 +412,10 @@ fn handle_refresh_cert_bootstrap(
                     now,
                 )
                 .map_err(|e| {
-                    PeerRefusal(utils::pki::with_receiver_time(
+                    PeerRefusal(pki::with_receiver_time(
                         &format!(
                             "refresh refused: {}",
-                            utils::refusal::deny("bound envelope", &format!("{e:#}"))
+                            contract::refusal::deny("bound envelope", &format!("{e:#}"))
                         ),
                         now,
                     ))
@@ -531,13 +428,13 @@ fn handle_refresh_cert_bootstrap(
         ),
     }
 
-    let (client_cert_pem, ca_cert_pem) = utils::pki::sign_peer_csr(
+    let (client_cert_pem, ca_cert_pem) = pki::sign_peer_csr(
         &pki_d,
         &body.csr_client_pem,
         &body.joiner_hostname,
         PeerRole::Client,
     )?;
-    let (server_cert_pem, _) = utils::pki::sign_peer_csr(
+    let (server_cert_pem, _) = pki::sign_peer_csr(
         &pki_d,
         &body.csr_server_pem,
         &body.joiner_hostname,
@@ -559,16 +456,16 @@ pub(crate) struct CaAttestResult {
 fn handle_ca_attest() -> Result<CaAttestResult> {
     let pki_d = pki_dir();
     refuse_unless!(
-        utils::pki::has_mesh_ca_key(&pki_d),
+        pki::has_mesh_ca_key(&pki_d),
         "mesh/ca-attest refused: this host cannot admit joiners"
     );
-    let mesh_ca_cert_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))
-        .context("read mesh CA cert")?;
-    let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
-    let fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
+    let mesh_ca_cert_pem =
+        std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d)).context("read mesh CA cert")?;
+    let signing = pki::load_or_init_bootstrap_key(&pki_d)?;
+    let fp = pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
     Ok(CaAttestResult {
         mesh_ca_cert_pem,
-        attestation_b64: utils::pki::attest_bootstrap_fp(&pki_d, &fp)?,
+        attestation_b64: pki::attest_bootstrap_fp(&pki_d, &fp)?,
     })
 }
 
@@ -594,10 +491,8 @@ fn handle_request_offer(
     env: &SignedEnvelope,
     peer: std::net::SocketAddr,
 ) -> Result<RequestOfferResult> {
-    let (body, signer_vk) = utils::pki::verify_envelope::<RequestOfferBody>(env)?;
-    let signer_fp = utils::pki::bootstrap_pubkey_fingerprint(&signer_vk);
-    // Envelope-signer must match the fp the joiner advertises. Otherwise any
-    // signer could request offers for an arbitrary fp.
+    let (body, signer_vk) = pki::verify_envelope::<RequestOfferBody>(env)?;
+    let signer_fp = pki::bootstrap_pubkey_fingerprint(&signer_vk);
     if signer_fp != body.joiner_pubkey_fp {
         anyhow::bail!(
             "envelope signer fp {} does not match advertised joiner_pubkey_fp {}",
@@ -607,17 +502,14 @@ fn handle_request_offer(
     }
 
     let conn = db::open_default()?;
-    // Inviter must already be a mesh member (have a mesh CA) to invite peers.
     let pki_d = pki_dir();
-    let mesh_ca_cert_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))
+    let mesh_ca_cert_pem = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))
         .context("this host has no mesh CA; run `orca mesh init` first")?;
     let joiner_label =
         select_peer_label(&body.joiner_hostname, body.joiner_display_name.as_deref());
     admit_offer_request(&conn, &body, joiner_label)?;
     let mesh_id = pdb::get_mesh_id(&conn)?.unwrap_or_else(|| "default".to_owned());
 
-    // Record the joiner in discovery (idempotent — same fp = same row).
-    // The port peers will DIAL. Never `peer.port()` — see `joiner_mesh_port`.
     let joiner_mesh_port = dialable_joiner_port(body.joiner_mesh_port);
     pdb::upsert_discovery(
         &conn,
@@ -636,10 +528,6 @@ fn handle_request_offer(
     let code_hash = pdb::hash_code(&code);
     let offer_id = utils::id::new();
     let expires_at = now_secs() + crate::scheduler::OFFER_TTL_SECS;
-    // Persist the inviter's own peer_id on the pending offer so the matching
-    // `mesh/join-confirm` step can echo it back to the joiner. Without this
-    // the joiner records the inviter as `"unknown"` and roster-sync skips
-    // every row that references it.
     let inviter_peer_id = system::host_identity::machine_id().to_owned();
     pdb::insert_pending_offer(
         &conn,
@@ -665,8 +553,8 @@ fn handle_request_offer(
         joiner_label, body.joiner_peer_id, body.joiner_pubkey_fp
     );
 
-    let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
-    let inviter_fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
+    let signing = pki::load_or_init_bootstrap_key(&pki_d)?;
+    let inviter_fp = pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
     let inviter_hostname = system::host_identity::hostname().to_owned();
     let inviter_display_name = system::host_identity::display_hostname().to_owned();
 
@@ -682,12 +570,6 @@ fn handle_request_offer(
         expires_at,
         inviter_display_name: Some(inviter_display_name),
         code_hint: Some(code.chars().take(2).collect()),
-        // S1: ship the plaintext code alongside the offer so `orca mesh join`
-        // can finish in one command. Authenticity is already covered by
-        // the TOFU pubkey pin + signed-envelope echo the joiner verifies;
-        // the code's prior role was only operator transcription. Keeping
-        // `code_hint` populated so manual `orca mesh accept` still works for
-        // out-of-band flows.
         code_plain: Some(code.clone()),
         inviter_addrs: crate::scheduler::self_advertised_addrs(),
     })
@@ -697,22 +579,15 @@ fn handle_request_offer(
     clippy::disallowed_types,
     reason = "a JSON-RPC response id is untyped at the wire boundary"
 )]
-fn value_response<T: Serialize>(id: serde_json::Value, v: &T) -> Response {
+fn value_response<T: Serialize>(id: serde_json::Value, v: &T) -> RpcResponse {
     match serde_json::to_value(v) {
-        Ok(val) => Response::ok(id, val),
-        Err(e) => Response::err(id, peer_facing_error("response", &e.into())),
+        Ok(val) => RpcResponse::ok(id, val),
+        Err(e) => RpcResponse::err(id, peer_facing_error("response", &e.into())),
     }
 }
 
 use utils::time::now_secs_since_epoch as now_secs;
 
-/// Pick the human-readable label to store in `mesh_peers.peer_hostname` (or
-/// `pending_offers.peer_hostname`) for a peer that's announcing itself.
-///
-/// rc.25+ peers send both an identity CN (`*_hostname` = `machine_id_short`)
-/// and an optional `*_display_name`. We prefer the display name when present
-/// and non-blank; otherwise fall back to the CN so rc.≤24 peers don't go
-/// nameless mid-rollout.
 fn select_peer_label<'a>(cn_hostname: &'a str, display_name: Option<&'a str>) -> &'a str {
     match display_name {
         Some(s) if !s.trim().is_empty() => s,
@@ -851,7 +726,6 @@ mod tests {
 
     #[test]
     fn offer_body_deserializes_rc11_without_code_plain() {
-        // rc.≤11 inviters don't send code_plain; must default to None.
         let json = serde_json::json!({
             "inviter_peer_id": "abc",
             "inviter_hostname": "abc123",
@@ -885,7 +759,6 @@ mod tests {
 
     #[test]
     fn request_offer_result_code_plain_defaults_none() {
-        // Older inviters omit code_plain; must not break deserialization.
         let json = serde_json::json!({
             "inviter_pubkey_fp": "fp",
             "inviter_peer_id": "x",
@@ -931,7 +804,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_unparseable_params_is_internal_error() {
-        // A bare number is not a SignedEnvelope object.
         let req = Request::new(7, MESH_OFFER_METHOD, Some(serde_json::json!(42)));
         let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("expected error");
@@ -1004,8 +876,6 @@ mod tests {
         assert_eq!(back.code_plain.as_deref(), Some("ABCDEF"));
         assert_eq!(back.inviter_addrs, vec!["10.0.0.1", "100.64.0.1"]);
     }
-
-    // ── serialize-shape guards (assert on serialized strings) ────────────────
 
     #[test]
     fn offer_ack_serializes_null_code_hint() {
@@ -1086,8 +956,6 @@ mod tests {
         assert_eq!(body.inviter_addrs, vec!["10.0.0.1", "100.64.0.1"]);
     }
 
-    // ── value_response ───────────────────────────────────────────────────────
-
     #[test]
     fn value_response_wraps_ok_result() {
         let ack = OfferAck {
@@ -1101,11 +969,9 @@ mod tests {
         assert!(s.contains(r#""id":7"#));
     }
 
-    // ── envelope sign / verify + fingerprint ─────────────────────────────────
-
-    fn signed_offer_fixture() -> (tempfile::TempDir, utils::pki::BootstrapKey, OfferBody) {
+    fn signed_offer_fixture() -> (tempfile::TempDir, pki::BootstrapKey, OfferBody) {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let body = OfferBody {
             inviter_peer_id: "abc".into(),
             inviter_hostname: "abc123".into(),
@@ -1125,12 +991,12 @@ mod tests {
     #[test]
     fn signed_offer_body_roundtrips_and_fp_is_deterministic() {
         let (_dir, key, body) = signed_offer_fixture();
-        let env = utils::pki::sign_envelope(&key, &body).unwrap();
-        let (back, vk): (OfferBody, _) = utils::pki::verify_envelope(&env).unwrap();
+        let env = pki::sign_envelope(&key, &body).unwrap();
+        let (back, vk): (OfferBody, _) = pki::verify_envelope(&env).unwrap();
         assert_eq!(back.inviter_peer_id, "abc");
         assert_eq!(back.mesh_id, "p1");
-        let fp = utils::pki::bootstrap_pubkey_fingerprint(&vk);
-        let fp_direct = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+        let fp = pki::bootstrap_pubkey_fingerprint(&vk);
+        let fp_direct = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
         assert_eq!(fp, fp_direct);
         assert!(!fp.is_empty());
     }
@@ -1138,13 +1004,11 @@ mod tests {
     #[test]
     fn tampered_envelope_fails_verification() {
         let (_dir, key, body) = signed_offer_fixture();
-        let mut env = utils::pki::sign_envelope(&key, &body).unwrap();
+        let mut env = pki::sign_envelope(&key, &body).unwrap();
         env.payload.push_str("tampered");
-        let res: Result<(OfferBody, _)> = utils::pki::verify_envelope(&env);
+        let res: Result<(OfferBody, _)> = pki::verify_envelope(&env);
         assert!(res.is_err());
     }
-
-    // ── dispatch guard branches (no DB / network required) ───────────────────
 
     #[tokio::test]
     async fn dispatch_rejects_missing_params() {
@@ -1157,7 +1021,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_rejects_unparseable_params() {
-        // An empty object is not a valid SignedEnvelope (missing fields).
         let params = serde_json::to_value(serde_json::Map::new()).unwrap();
         let req = Request::new(1u64, MESH_OFFER_METHOD, Some(params));
         let resp = dispatch(req, test_peer(), "own-id");
@@ -1168,8 +1031,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_unknown_method_returns_method_not_found() {
-        // A structurally valid SignedEnvelope parses fine; the method routing
-        // then rejects an unsupported method before any verification/DB work.
         let env = SignedEnvelope {
             payload: "{}".into(),
             signer_pubkey_b64: String::new(),
@@ -1183,10 +1044,6 @@ mod tests {
         assert_eq!(err.code, -32601);
         assert!(err.message.contains("not supported"));
     }
-
-    // ── dispatch: each real method returns an internal error when the
-    //    signed envelope fails verification (empty signer). None of these
-    //    reach the DB — verification bails first. ──────────────────────────────
 
     fn unverifiable_envelope() -> SignedEnvelope {
         SignedEnvelope {
@@ -1244,9 +1101,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_refresh_cert_bootstrap_bad_envelope_is_internal_error() {
-        // Either this host lacks the mesh CA key (ensure! bails) or it has one
-        // and verification of the empty-signer envelope fails — both are
-        // internal errors, neither touches the mesh DB.
         let req = Request::new(
             1u64,
             MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
@@ -1261,22 +1115,19 @@ mod tests {
         );
     }
 
-    // ── handle_request_offer: fp-mismatch guard fires before any DB access ─────
-
     #[test]
     fn handle_request_offer_rejects_fp_mismatch() {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let body = RequestOfferBody {
             joiner_peer_id: "abc".into(),
             joiner_hostname: "abc123".into(),
-            // Deliberately does NOT match the real signer fp.
             joiner_pubkey_fp: "fp-does-not-match".into(),
             joiner_display_name: None,
             joiner_mesh_port: None,
             join_token: None,
         };
-        let env = utils::pki::sign_envelope(&key, &body).unwrap();
+        let env = pki::sign_envelope(&key, &body).unwrap();
         let res = handle_request_offer(&env, test_peer());
         let err = res.expect_err("fp mismatch must be rejected");
         let msg = format!("{err:#}");
@@ -1284,12 +1135,10 @@ mod tests {
         assert!(msg.contains("fp-does-not-match"));
     }
 
-    // ── signed round-trips for the remaining bodies ───────────────────────────
-
     #[test]
     fn signed_join_confirm_body_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let body = JoinConfirmBody {
             code: "ABC123".into(),
             joiner_hostname: "xyz789".into(),
@@ -1297,18 +1146,18 @@ mod tests {
             csr_server_pem: "SS".into(),
             joiner_display_name: Some("host-h".into()),
         };
-        let env = utils::pki::sign_envelope(&key, &body).unwrap();
-        let (back, vk): (JoinConfirmBody, _) = utils::pki::verify_envelope(&env).unwrap();
+        let env = pki::sign_envelope(&key, &body).unwrap();
+        let (back, vk): (JoinConfirmBody, _) = pki::verify_envelope(&env).unwrap();
         assert_eq!(back.code, "ABC123");
         assert_eq!(back.joiner_hostname, "xyz789");
         assert_eq!(back.joiner_display_name.as_deref(), Some("host-h"));
-        assert!(!utils::pki::bootstrap_pubkey_fingerprint(&vk).is_empty());
+        assert!(!pki::bootstrap_pubkey_fingerprint(&vk).is_empty());
     }
 
     #[test]
     fn signed_request_offer_body_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let body = RequestOfferBody {
             joiner_peer_id: "abc".into(),
             joiner_hostname: "abc123".into(),
@@ -1317,8 +1166,8 @@ mod tests {
             joiner_mesh_port: None,
             join_token: None,
         };
-        let env = utils::pki::sign_envelope(&key, &body).unwrap();
-        let (back, _vk): (RequestOfferBody, _) = utils::pki::verify_envelope(&env).unwrap();
+        let env = pki::sign_envelope(&key, &body).unwrap();
+        let (back, _vk): (RequestOfferBody, _) = pki::verify_envelope(&env).unwrap();
         assert_eq!(back.joiner_peer_id, "abc");
         assert!(back.joiner_display_name.is_none());
     }
@@ -1327,17 +1176,17 @@ mod tests {
     fn envelope_signed_by_different_keys_have_distinct_fps() {
         let dir_a = tempfile::tempdir().unwrap();
         let dir_b = tempfile::tempdir().unwrap();
-        let key_a = utils::pki::load_or_init_bootstrap_key(dir_a.path()).unwrap();
-        let key_b = utils::pki::load_or_init_bootstrap_key(dir_b.path()).unwrap();
-        let fp_a = utils::pki::bootstrap_pubkey_fingerprint(&key_a.verifying_key());
-        let fp_b = utils::pki::bootstrap_pubkey_fingerprint(&key_b.verifying_key());
+        let key_a = pki::load_or_init_bootstrap_key(dir_a.path()).unwrap();
+        let key_b = pki::load_or_init_bootstrap_key(dir_b.path()).unwrap();
+        let fp_a = pki::bootstrap_pubkey_fingerprint(&key_a.verifying_key());
+        let fp_b = pki::bootstrap_pubkey_fingerprint(&key_b.verifying_key());
         assert_ne!(fp_a, fp_b);
     }
 
     #[test]
     fn envelope_with_wrong_signature_length_fails_verification() {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let body = JoinConfirmBody {
             code: "ABC123".into(),
             joiner_hostname: "xyz789".into(),
@@ -1345,16 +1194,11 @@ mod tests {
             csr_server_pem: String::new(),
             joiner_display_name: None,
         };
-        let mut env = utils::pki::sign_envelope(&key, &body).unwrap();
-        // Corrupt the signature so base64 decodes but the bytes don't verify.
-        env.signature_b64 = utils::pki::sign_envelope(&key, &"other")
-            .unwrap()
-            .signature_b64;
-        let res: Result<(JoinConfirmBody, _)> = utils::pki::verify_envelope(&env);
+        let mut env = pki::sign_envelope(&key, &body).unwrap();
+        env.signature_b64 = pki::sign_envelope(&key, &"other").unwrap().signature_b64;
+        let res: Result<(JoinConfirmBody, _)> = pki::verify_envelope(&env);
         assert!(res.is_err());
     }
-
-    // ── serialize-shape guards for request/offer bodies ───────────────────────
 
     #[test]
     fn request_offer_body_serializes_display_name_null_when_none() {
@@ -1392,11 +1236,8 @@ mod tests {
         assert!(s.contains(r#""inviter_addrs":[]"#));
     }
 
-    // ── deserialize error branches (missing required fields) ───────────────────
-
     #[test]
     fn offer_body_missing_required_field_errors() {
-        // Omits `inviter_port` — required (no serde default).
         let json = r#"{
             "inviter_peer_id":"abc","inviter_hostname":"abc123",
             "inviter_addr":"10.0.0.1",
@@ -1439,8 +1280,6 @@ mod tests {
         assert!(r.inviter_display_name.is_none());
     }
 
-    // ── value_response error path (id preserved) ──────────────────────────────
-
     #[test]
     fn value_response_preserves_string_id_and_result_shape() {
         let r = JoinConfirmResult {
@@ -1456,14 +1295,6 @@ mod tests {
         assert!(s.contains(r#""id":"req-1""#));
         assert!(s.contains(r#""inviter_peer_id":"host-g""#));
     }
-
-    // ── handle_offer: signed-envelope happy paths against an ephemeral DB ──────
-    //
-    // These reach the full offer-ingest body (ttl guard, source-IP fallback,
-    // candidate-addr dedup, pending-offer insert) without
-    // touching real mesh PKI: the signer key lives in a tempdir and the CA is
-    // never consulted by `handle_offer` (only `verify_envelope` runs, keyed by
-    // the in-test bootstrap key).
 
     fn mk_offer_body(expires_at: i64) -> OfferBody {
         OfferBody {
@@ -1484,15 +1315,13 @@ mod tests {
     #[tokio::test]
     async fn handle_offer_stores_pending_and_dedups_candidate_addrs() {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-        let expected_fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let expected_fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
         let tmp = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let mut body = mk_offer_body(utils::time::now_secs_since_epoch() + 3600);
-            // Two duplicate self-advertised addrs plus a distinct inviter_addr:
-            // the dedup loop must collapse to two entries, order preserved.
             body.inviter_addrs = vec!["10.0.0.2".into(), "10.0.0.2".into()];
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let ack = handle_offer(&env, test_peer()).unwrap();
             assert!(ack.code_hint.is_none());
 
@@ -1501,12 +1330,10 @@ mod tests {
             assert_eq!(offers.len(), 1);
             let o = &offers[0];
             assert_eq!(o.peer_pubkey_fp, expected_fp);
-            // Non-empty inviter_addr is stored as the primary peer_addr.
             assert_eq!(o.peer_addr, "10.0.0.1");
             assert_eq!(o.peer_port, 12002);
             assert_eq!(o.mesh_id.as_deref(), Some("mesh-x"));
             assert_eq!(o.inviter_peer_id.as_deref(), Some("inv-peer"));
-            // Candidate order: advertised addrs first (deduped), then inviter_addr.
             assert_eq!(o.candidate_addrs, vec!["10.0.0.2", "10.0.0.1"]);
         })
         .await;
@@ -1515,12 +1342,12 @@ mod tests {
     #[tokio::test]
     async fn handle_offer_with_code_plain_never_auto_accepts() {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let tmp = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let mut body = mk_offer_body(utils::time::now_secs_since_epoch() + 3600);
             body.code_plain = Some("SECRET-CODE".into());
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             handle_offer(&env, test_peer()).unwrap();
             let conn = db::open_default().unwrap();
             let offers = pdb::list_pending_offers(&conn, "in").unwrap();
@@ -1534,18 +1361,16 @@ mod tests {
     #[tokio::test]
     async fn handle_offer_rejects_already_expired_offer() {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let tmp = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // expires_at strictly in the past → ttl <= 0 → bail.
             let body = mk_offer_body(utils::time::now_secs_since_epoch() - 10);
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let err = handle_offer(&env, test_peer()).unwrap_err();
             assert!(
                 format!("{err:#}").contains("offer already expired"),
                 "got: {err:#}"
             );
-            // Nothing persisted on the expired path.
             let conn = db::open_default().unwrap();
             assert!(pdb::list_pending_offers(&conn, "in").unwrap().is_empty());
         })
@@ -1555,17 +1380,16 @@ mod tests {
     #[tokio::test]
     async fn handle_offer_falls_back_to_source_ip_when_inviter_addr_empty() {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let tmp = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let mut body = mk_offer_body(utils::time::now_secs_since_epoch() + 3600);
             body.inviter_addr = String::new();
             body.inviter_addrs = vec![];
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             handle_offer(&env, test_peer()).unwrap();
             let conn = db::open_default().unwrap();
             let offers = pdb::list_pending_offers(&conn, "in").unwrap();
-            // test_peer() is 127.0.0.1:9999 → the TLS source IP backfills addr.
             assert_eq!(offers[0].peer_addr, "127.0.0.1");
             assert_eq!(offers[0].candidate_addrs, vec!["127.0.0.1"]);
         })
@@ -1575,12 +1399,12 @@ mod tests {
     #[tokio::test]
     async fn dispatch_offer_valid_envelope_returns_ack_without_joining() {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let tmp = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let mut body = mk_offer_body(utils::time::now_secs_since_epoch() + 3600);
             body.code_plain = Some("AUTO-1".into());
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let params = serde_json::to_value(&env).unwrap();
             let req = Request::new(1u64, MESH_OFFER_METHOD, Some(params));
             let resp = dispatch(req, test_peer(), "own-id");
@@ -1592,23 +1416,13 @@ mod tests {
         .await;
     }
 
-    // ── full success paths that need a real mesh CA on disk (HOME-scoped) ──────
-    //
-    // `handle_join_confirm`, `handle_request_offer`, and
-    // `handle_refresh_cert_bootstrap` all resolve `pki_dir()` from `$HOME` and
-    // sign/read against the mesh CA. We repoint HOME at a tempdir holding a real
-    // CA, then drive each handler end to end
-    // against an ephemeral DB via a current-thread runtime.
-
-    // A canonical uuidv7 — `upsert_peer` rejects any non-uuidv7 peer id, so the
-    // joiner CN doubles as the peer id and must be a real v7.
     const JOINER_UUID: &str = "019e7105-0000-7000-8000-0000000abc07";
 
-    fn joiner_key_and_csrs() -> (utils::pki::BootstrapKey, String, String) {
+    fn joiner_key_and_csrs() -> (pki::BootstrapKey, String, String) {
         let dir = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-        let (csr_client, _) = utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
-        let (csr_server, _) = utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
+        let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let (csr_client, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
+        let (csr_server, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
         (key, csr_client, csr_server)
     }
 
@@ -1617,11 +1431,9 @@ mod tests {
         drop(system::test_env::fresh_home());
         let pki = pki_dir();
         std::fs::create_dir_all(&pki).unwrap();
-        // `handle_request_offer` reads the local machine id; init the global
-        // host identity once (idempotent OnceCell — later calls are no-ops).
         drop(system::host_identity::init(home.path()));
         if with_ca {
-            utils::pki::init_mesh_ca(&pki, "host-inviter").unwrap();
+            pki::init_mesh_ca(&pki, "host-inviter").unwrap();
         }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1635,8 +1447,8 @@ mod tests {
     fn handle_request_offer_success_persists_outbound_offer() {
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let body = RequestOfferBody {
                 joiner_peer_id: "join-peer".into(),
                 joiner_hostname: "joinhost".into(),
@@ -1645,13 +1457,11 @@ mod tests {
                 joiner_mesh_port: None,
                 join_token: Some("tok-ok".into()),
             };
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 pdb::insert_join_token(&db::open_default().unwrap(), "tok-ok", 300).unwrap();
                 let res = handle_request_offer(&env, test_peer()).unwrap();
-                // Inviter echoes a non-empty bootstrap fp and mesh CA; its own
-                // addr is blank (the joiner already dialed it).
                 assert!(!res.inviter_pubkey_fp.is_empty());
                 assert!(res.inviter_addr.is_empty());
                 assert!(!res.mesh_ca_cert_pem.is_empty());
@@ -1676,8 +1486,8 @@ mod tests {
     fn handle_request_offer_rejects_duplicate_outbound_offer() {
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let mk = |token: &str| {
                 let body = RequestOfferBody {
                     joiner_peer_id: "join-peer".into(),
@@ -1687,7 +1497,7 @@ mod tests {
                     joiner_mesh_port: None,
                     join_token: Some(token.into()),
                 };
-                utils::pki::sign_envelope(&key, &body).unwrap()
+                pki::sign_envelope(&key, &body).unwrap()
             };
             let (env1, env2) = (mk("tok-1"), mk("tok-2"));
             let db_file = tempfile::NamedTempFile::new().unwrap();
@@ -1696,8 +1506,6 @@ mod tests {
                 pdb::insert_join_token(&conn, "tok-1", 300).unwrap();
                 pdb::insert_join_token(&conn, "tok-2", 300).unwrap();
                 handle_request_offer(&env1, test_peer()).unwrap();
-                // Second request for the same joiner fp must be rejected while
-                // the first offer is still open.
                 let err = handle_request_offer(&env2, test_peer()).unwrap_err();
                 assert!(
                     format!("{err:#}").contains("already pending"),
@@ -1713,8 +1521,8 @@ mod tests {
     fn handle_request_offer_tokenless_with_pending_offer_is_refused_by_token() {
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let mk = |token: Option<&str>| {
                 let body = RequestOfferBody {
                     joiner_peer_id: "join-peer".into(),
@@ -1724,7 +1532,7 @@ mod tests {
                     joiner_mesh_port: None,
                     join_token: token.map(Into::into),
                 };
-                utils::pki::sign_envelope(&key, &body).unwrap()
+                pki::sign_envelope(&key, &body).unwrap()
             };
             let (env1, env2) = (mk(Some("tok-1")), mk(None));
             let db_file = tempfile::NamedTempFile::new().unwrap();
@@ -1744,8 +1552,8 @@ mod tests {
     fn request_offer_refusal(token: Option<&str>, seed: Option<(&str, i64)>, replay: bool) {
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let body = RequestOfferBody {
                 joiner_peer_id: "join-peer".into(),
                 joiner_hostname: "joinhost".into(),
@@ -1754,7 +1562,7 @@ mod tests {
                 joiner_mesh_port: None,
                 join_token: token.map(Into::into),
             };
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let conn = db::open_default().unwrap();
@@ -1807,8 +1615,8 @@ mod tests {
     fn handle_request_offer_without_mesh_ca_errors() {
         run_with_home(false, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let body = RequestOfferBody {
                 joiner_peer_id: "join-peer".into(),
                 joiner_hostname: "joinhost".into(),
@@ -1817,7 +1625,7 @@ mod tests {
                 joiner_mesh_port: None,
                 join_token: None,
             };
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let err = handle_request_offer(&env, test_peer()).unwrap_err();
@@ -1855,13 +1663,11 @@ mod tests {
     fn handle_join_confirm_signs_csrs_pins_peer_and_consumes_offer() {
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let code = "PAIR-CODE-123";
-            let (csr_client, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
-            let (csr_server, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
+            let (csr_client, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
+            let (csr_server, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
             let body = JoinConfirmBody {
                 code: code.into(),
                 joiner_hostname: JOINER_UUID.into(),
@@ -1869,11 +1675,10 @@ mod tests {
                 csr_server_pem: csr_server,
                 joiner_display_name: Some("Joiner Box".into()),
             };
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let conn = db::open_default().unwrap();
-                // Plant the matching outbound offer the joiner is confirming.
                 plant_outbound_offer(&conn, code, &fp);
 
                 let res = handle_join_confirm(&env).unwrap();
@@ -1883,7 +1688,6 @@ mod tests {
                 assert_eq!(res.inviter_peer_id, "inv-peer-id");
                 assert_eq!(res.mesh_id, "mesh-z");
 
-                // The joiner is now a member pinned to the signer fp…
                 let peers = pdb::list_peers(&conn).unwrap();
                 let p = peers
                     .iter()
@@ -1891,7 +1695,6 @@ mod tests {
                     .expect("joiner peer row");
                 assert_eq!(p.pubkey_fp.as_deref(), Some(fp.as_str()));
                 assert_eq!(p.peer_addr, "192.0.2.87");
-                // …and the pending offer has been consumed.
                 assert!(pdb::list_pending_offers(&conn, "out").unwrap().is_empty());
             }));
         });
@@ -1954,19 +1757,13 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn handle_join_confirm_clears_stale_forget_tombstone() {
-        // A host re-joins under its stable machine_id after a prior mesh-forget.
-        // The 30-day delete-tombstone on that id must be superseded by the
-        // authenticated join-confirm, or the resurrection guard reaps the
-        // re-paired row within one replication cycle.
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let code = "PAIR-CODE-456";
-            let (csr_client, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
-            let (csr_server, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
+            let (csr_client, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
+            let (csr_server, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
             let body = JoinConfirmBody {
                 code: code.into(),
                 joiner_hostname: JOINER_UUID.into(),
@@ -1974,11 +1771,10 @@ mod tests {
                 csr_server_pem: csr_server,
                 joiner_display_name: None,
             };
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let conn = db::open_default().unwrap();
-                // Precondition: this joiner was previously forgotten.
                 pdb::write_forget_tombstone(&conn, JOINER_UUID).unwrap();
                 assert!(
                     pdb::is_peer_forgotten(&conn, JOINER_UUID).unwrap(),
@@ -1988,8 +1784,6 @@ mod tests {
 
                 handle_join_confirm(&env).unwrap();
 
-                // The tombstone is superseded: the joiner is no longer suppressed
-                // and roster-sync/replication will keep its row.
                 assert!(
                     !pdb::is_peer_forgotten(&conn, JOINER_UUID).unwrap(),
                     "join-confirm must clear the stale forget-tombstone"
@@ -2017,7 +1811,7 @@ mod tests {
                 csr_server_pem: csr_server,
                 joiner_display_name: None,
             };
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let err = handle_join_confirm(&env).unwrap_err();
@@ -2034,23 +1828,19 @@ mod tests {
     fn handle_refresh_cert_bootstrap_signs_for_known_active_peer() {
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
-            let (csr_client, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
-            let (csr_server, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
-            // Sign a JSON payload matching RefreshCertBootstrapBody's shape —
-            // the body type is Deserialize-only, so we can't sign the struct.
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let (csr_client, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
+            let (csr_server, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
             let body = serde_json::json!({
                 "joiner_hostname": JOINER_UUID,
                 "csr_client_pem": csr_client,
                 "csr_server_pem": csr_server,
             });
-            let env = utils::pki::sign_bound_envelope(
+            let env = pki::sign_bound_envelope(
                 &key,
                 &body,
-                utils::pki::EnvelopeRoute {
+                pki::EnvelopeRoute {
                     method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
                     sender: JOINER_UUID,
                     receiver: system::host_identity::machine_id(),
@@ -2061,21 +1851,7 @@ mod tests {
             .unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                let conn = db::open_default().unwrap();
-                // The refreshing peer must already be a known, active member
-                // whose pinned bootstrap fp matches the envelope signer.
-                pdb::upsert_peer(
-                    &conn,
-                    pdb::PeerEndpoint {
-                        peer_id: JOINER_UUID,
-                        hostname: "Joiner",
-                        addr: "192.0.2.87",
-                        port: 12002,
-                    },
-                    Some(&fp),
-                    "",
-                )
-                .unwrap();
+                seed_joiner_peer(&fp);
 
                 let res = handle_refresh_cert_bootstrap(&env, system::host_identity::machine_id())
                     .unwrap();
@@ -2086,22 +1862,38 @@ mod tests {
         });
     }
 
+    fn seed_joiner_peer(fp: &str) {
+        let conn = db::open_default().unwrap();
+        pdb::upsert_peer(
+            &conn,
+            pdb::PeerEndpoint {
+                peer_id: JOINER_UUID,
+                hostname: "Joiner",
+                addr: "192.0.2.87",
+                port: 12002,
+            },
+            Some(fp),
+            "",
+        )
+        .unwrap();
+    }
+
     fn bound_bootstrap_refresh(
         key: &ed25519_dalek::SigningKey,
         receiver: &str,
         now: i64,
     ) -> SignedEnvelope {
-        let (csr_client, _) = utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
-        let (csr_server, _) = utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
+        let (csr_client, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
+        let (csr_server, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
         let body = serde_json::json!({
             "joiner_hostname": JOINER_UUID,
             "csr_client_pem": csr_client,
             "csr_server_pem": csr_server,
         });
-        utils::pki::sign_bound_envelope(
+        pki::sign_bound_envelope(
             key,
             &body,
-            utils::pki::EnvelopeRoute {
+            pki::EnvelopeRoute {
                 method: MESH_REFRESH_CERT_BOOTSTRAP_METHOD,
                 sender: JOINER_UUID,
                 receiver,
@@ -2117,24 +1909,12 @@ mod tests {
     ) -> Vec<Result<RefreshCertBootstrapResult>> {
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let envs = env(&key);
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                let conn = db::open_default().unwrap();
-                pdb::upsert_peer(
-                    &conn,
-                    pdb::PeerEndpoint {
-                        peer_id: JOINER_UUID,
-                        hostname: "Joiner",
-                        addr: "192.0.2.87",
-                        port: 12002,
-                    },
-                    Some(&fp),
-                    "",
-                )
-                .unwrap();
+                seed_joiner_peer(&fp);
                 envs.iter()
                     .map(|e| handle_refresh_cert_bootstrap(e, system::host_identity::machine_id()))
                     .collect()
@@ -2206,7 +1986,7 @@ mod tests {
             err_text(&out[0])
         );
         assert!(
-            utils::pki::receiver_time_in(&err_text(&out[0])).is_some(),
+            pki::receiver_time_in(&err_text(&out[0])).is_some(),
             "{}",
             err_text(&out[0])
         );
@@ -2262,13 +2042,13 @@ mod tests {
     fn handle_refresh_cert_bootstrap_without_ca_key_errors() {
         run_with_home(false, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
             let body = serde_json::json!({
                 "joiner_hostname": JOINER_UUID,
                 "csr_client_pem": "",
                 "csr_server_pem": "",
             });
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let err = handle_refresh_cert_bootstrap(&env, system::host_identity::machine_id())
@@ -2286,17 +2066,14 @@ mod tests {
     fn handle_refresh_cert_bootstrap_rejects_unknown_signer() {
         run_with_home(true, |rt| {
             let (key, csr_client, csr_server) = joiner_key_and_csrs();
-            // Sign a JSON payload matching RefreshCertBootstrapBody's shape —
-            // the body type is Deserialize-only, so we can't sign the struct.
             let body = serde_json::json!({
                 "joiner_hostname": JOINER_UUID,
                 "csr_client_pem": csr_client,
                 "csr_server_pem": csr_server,
             });
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                // No peer rows at all → signer fp is unknown.
                 let err = handle_refresh_cert_bootstrap(&env, system::host_identity::machine_id())
                     .unwrap_err();
                 assert!(
@@ -2312,26 +2089,20 @@ mod tests {
     fn handle_refresh_cert_bootstrap_rejects_peer_id_mismatch() {
         run_with_home(true, |rt| {
             let dir = tempfile::tempdir().unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let key = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let other_uuid = "019e7105-0000-7000-8000-0000000abc08";
-            let (csr_client, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
-            let (csr_server, _) =
-                utils::pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
-            // Sign a JSON payload matching RefreshCertBootstrapBody's shape —
-            // the body type is Deserialize-only, so we can't sign the struct.
+            let (csr_client, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Client).unwrap();
+            let (csr_server, _) = pki::build_peer_csr(JOINER_UUID, PeerRole::Server).unwrap();
             let body = serde_json::json!({
                 "joiner_hostname": JOINER_UUID,
                 "csr_client_pem": csr_client,
                 "csr_server_pem": csr_server,
             });
-            let env = utils::pki::sign_envelope(&key, &body).unwrap();
+            let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let conn = db::open_default().unwrap();
-                // The peer pinned to this fp claims a DIFFERENT id than the body
-                // asks certs for → the CN-binding guard must fire.
                 pdb::upsert_peer(
                     &conn,
                     pdb::PeerEndpoint {
@@ -2359,17 +2130,12 @@ mod tests {
 mod dialable_port_tests {
     use super::dialable_joiner_port;
 
-    /// A reported listen port is used as-is.
     #[test]
     fn prefers_the_reported_listen_port() {
         assert_eq!(dialable_joiner_port(Some(12002)), 12002);
         assert_eq!(dialable_joiner_port(Some(9100)), 9100);
     }
 
-    /// The regression this guards: every value below is what `peer.port()`
-    /// handed us — an ephemeral TCP source port. Recording one made all 7 fleet
-    /// hosts advertise a CLOSED port while :12002 was open on each, so peers
-    /// dialled the dead port and flapped. None may survive as a dial target.
     #[test]
     fn rejects_ephemeral_source_ports_and_zero() {
         let observed = [32934u16, 55156, 32902, 53804, 60370, 54648, 34352];
@@ -2384,8 +2150,6 @@ mod dialable_port_tests {
         assert_eq!(dialable_joiner_port(Some(0)), fallback);
     }
 
-    /// An absent value (older peer build) falls back rather than failing, and the
-    /// fallback is always a real, non-ephemeral port.
     #[test]
     fn missing_report_falls_back_to_a_sane_port() {
         let p = dialable_joiner_port(None);

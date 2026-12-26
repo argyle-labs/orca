@@ -2,24 +2,20 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
-/// Standard base64 (padded) encode.
 #[must_use]
 pub fn base64_encode(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
-/// Standard base64 (padded) decode. Errors on invalid input.
 pub fn base64_decode(s: &str) -> Result<Vec<u8>> {
     STANDARD.decode(s).context("base64 decode")
 }
 
-/// URL-safe base64, no padding — encode.
 #[must_use]
 pub fn base64url_encode(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// URL-safe base64, no padding — decode. Errors on invalid input.
 pub fn base64url_decode(s: &str) -> Result<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(s).context("base64url decode")
 }
@@ -38,7 +34,6 @@ mod tests {
 
     #[test]
     fn url_safe_has_no_padding() {
-        // 0xFB 0xFF encodes to "+/" under standard, "-_" under url-safe.
         let enc = base64url_encode(&[0xfb, 0xff]);
         assert_eq!(enc, "-_8");
         assert!(!enc.contains('='));

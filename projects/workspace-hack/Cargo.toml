@@ -12,6 +12,7 @@ workspace = true
 ### BEGIN HAKARI SECTION
 [dependencies]
 aho-corasick = { version = "1" }
+base64 = { version = "0.23" }
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
@@ -42,6 +43,7 @@ nix = { version = "0.31", default-features = false, features = ["fs", "socket", 
 num-integer = { version = "0.1", features = ["i128"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
+parking_lot = { version = "0.12" }
 percent-encoding = { version = "2" }
 phf = { version = "0.13", features = ["macros"] }
 phf_shared = { version = "0.13", default-features = false, features = ["std"] }
@@ -51,8 +53,6 @@ regex-automata = { version = "0.4" }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "cookies", "form", "json", "multipart", "query", "rustls-no-provider", "stream"] }
 rustix = { version = "1", features = ["fs", "process", "system"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
-rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 schemars = { version = "1", features = ["uuid1"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive"] }
@@ -89,6 +89,7 @@ zerovec = { version = "0.11", default-features = false, features = ["alloc", "de
 
 [build-dependencies]
 aho-corasick = { version = "1" }
+base64 = { version = "0.23" }
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
@@ -120,6 +121,7 @@ nix = { version = "0.31", default-features = false, features = ["fs", "socket", 
 num-integer = { version = "0.1", features = ["i128"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
+parking_lot = { version = "0.12" }
 percent-encoding = { version = "2" }
 phf = { version = "0.13", features = ["macros"] }
 phf_shared = { version = "0.13", default-features = false, features = ["std"] }
@@ -129,8 +131,6 @@ regex-automata = { version = "0.4" }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "cookies", "form", "json", "multipart", "query", "rustls-no-provider", "stream"] }
 rustix = { version = "1", features = ["fs", "process", "system"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
-rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 schemars = { version = "1", features = ["uuid1"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive"] }
@@ -173,6 +173,8 @@ idna = { version = "1" }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
 nix = { version = "0.31", features = ["ioctl", "poll", "signal", "term"] }
 rustix = { version = "1", default-features = false, features = ["event", "net", "param", "pipe", "stdio", "termios", "thread", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tokio = { version = "1", default-features = false, features = ["tracing"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
@@ -187,6 +189,8 @@ idna = { version = "1" }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
 nix = { version = "0.31", features = ["ioctl", "poll", "signal", "term"] }
 rustix = { version = "1", default-features = false, features = ["event", "net", "param", "pipe", "stdio", "termios", "thread", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tokio = { version = "1", default-features = false, features = ["tracing"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
@@ -200,6 +204,8 @@ idna = { version = "1" }
 nix = { version = "0.31", features = ["event", "ioctl", "signal", "term"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFBase", "CFData", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFPlugInCOM", "CFRunLoop", "CFString", "CFURL", "CFUUID", "std"] }
 rustix = { version = "1", default-features = false, features = ["pipe", "stdio", "termios"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tempfile = { version = "3" }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
@@ -214,6 +220,8 @@ idna = { version = "1" }
 nix = { version = "0.31", features = ["event", "ioctl", "signal", "term"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFBase", "CFData", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFPlugInCOM", "CFRunLoop", "CFString", "CFURL", "CFUUID", "std"] }
 rustix = { version = "1", default-features = false, features = ["pipe", "stdio", "termios"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tempfile = { version = "3" }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }

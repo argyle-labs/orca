@@ -1,7 +1,6 @@
 use anyhow::Result;
 use contract::config::Config;
 
-/// Resolved project context: system prompt + memory content.
 #[derive(Debug, Default)]
 pub struct ProjectContext {
     pub project: Option<String>,
@@ -9,12 +8,9 @@ pub struct ProjectContext {
 }
 
 impl ProjectContext {
-    /// Try to resolve a project name to its memory dir.
-    /// Matches: `<name>` → `~/.orca/memory/<name>/MEMORY.md`
     pub fn resolve(name: &str, config: &Config) -> Result<Self> {
         let memory_root = &config.memory_root;
 
-        // Exact match first
         let exact = memory_root.join(name).join("MEMORY.md");
         if exact.exists() {
             let content = std::fs::read_to_string(&exact)?;
@@ -24,7 +20,6 @@ impl ProjectContext {
             });
         }
 
-        // Fuzzy: find any dir that contains the name as a substring
         let fuzzy = std::fs::read_dir(memory_root)
             .into_iter()
             .flat_map(Iterator::flatten)
@@ -41,23 +36,17 @@ impl ProjectContext {
             });
         }
 
-        // No match — return empty context (general session)
         Ok(Self {
             project: Some(name.to_owned()),
             ..Default::default()
         })
     }
 
-    /// Build the system prompt for this context.
-    /// Loads Wolf's agent definition (filesystem first, embedded fallback) + injects memory.
     #[must_use]
     pub fn build_system_prompt(&self, config: &Config) -> String {
         self.build_system_prompt_for_backend(config, true)
     }
 
-    /// Build a system prompt appropriate for the backend capability level.
-    /// `full_persona` = true: full Wolf prompt with agent routing (Claude, capable local models).
-    /// `full_persona` = false: stripped-down prompt for local models that don't handle complex personas.
     #[must_use]
     pub fn build_system_prompt_for_backend(&self, config: &Config, full_persona: bool) -> String {
         let base = if full_persona {
@@ -66,8 +55,6 @@ impl ProjectContext {
                 "You are an AI assistant. Be precise, efficient, and honest.".to_owned()
             })
         } else {
-            // Local models (LMStudio, Ollama) get a clean minimal prompt — not a stripped Wolf.
-            // The Wolf persona (Otter narration, agent routing) causes them to loop and narrate.
             local_model_prompt()
         };
 
@@ -83,9 +70,6 @@ impl ProjectContext {
     }
 }
 
-/// Minimal system prompt for local models (LM Studio, Ollama).
-/// The full Wolf persona (Otter narration, agent routing) confuses local models — they narrate
-/// to themselves, loop, and repeat. This gives them a clean, direct instruction set instead.
 fn local_model_prompt() -> String {
     "You are a helpful AI assistant. Be concise, accurate, and direct.\n\
      \n\
@@ -122,8 +106,6 @@ mod tests {
             dev_mode: DevMode::Off,
         }
     }
-
-    // ── ProjectContext::resolve ───────────────────────────────────────────────
 
     #[test]
     fn resolve_exact_match_loads_memory() {
@@ -178,8 +160,6 @@ mod tests {
         assert!(ctx.memory_content.is_none());
     }
 
-    // ── build_system_prompt ───────────────────────────────────────────────────
-
     #[test]
     fn build_system_prompt_without_memory_returns_wolf_prompt() {
         let tmp = tempfile::tempdir().unwrap();
@@ -190,7 +170,6 @@ mod tests {
         };
 
         let prompt = ctx.build_system_prompt(&config);
-        // No memory — just the wolf prompt (or fallback)
         assert!(!prompt.is_empty());
         assert!(
             !prompt.contains("Project Context"),

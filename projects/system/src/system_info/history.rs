@@ -2,16 +2,10 @@ use crate::system_info_types::{GpuPoint, SystemHistoryPoint, SystemInfoReport};
 use std::path::PathBuf;
 use std::sync::Once;
 
-/// The time-series name this host records system metrics under.
 pub const SERIES: &str = "system";
 
-/// Fallback age cap (seconds) when no operator override is set AND the DB pool
-/// isn't available (early startup, tests).
 const FALLBACK_MAX_AGE_SECS: i64 = 24 * 60 * 60;
 
-/// Resolve the age cap (seconds) for the `system` series: a per-series override
-/// in `metrics.db` wins; otherwise the operator-set host default; otherwise
-/// [`FALLBACK_MAX_AGE_SECS`].
 fn current_max_age_secs() -> i64 {
     if let Ok(Some(ms)) = db::metrics::retention(SERIES) {
         return ms / 1000;
@@ -21,8 +15,6 @@ fn current_max_age_secs() -> i64 {
         .unwrap_or(FALLBACK_MAX_AGE_SECS)
 }
 
-/// Derive a history point from a fresh snapshot. Returns `None` when the
-/// snapshot lacks both CPU and memory (no signal worth persisting).
 #[must_use]
 pub fn point_from(snap: &SystemInfoReport) -> Option<SystemHistoryPoint> {
     let ts = snap.snapshot_at_unix?;
@@ -36,10 +28,6 @@ pub fn point_from(snap: &SystemInfoReport) -> Option<SystemHistoryPoint> {
         mem_total_mb: snap.mem_total_mb,
         process_rss_mb: snap.process_rss_mb,
         fs_total_gb: snap.orca_fs_total_gb,
-        // `avail`, not `total - used`: the snapshot carries avail, and deriving
-        // used here keeps the ring's orientation consistent with mem_used_mb.
-        // `saturating_sub` because avail can momentarily exceed total on a
-        // filesystem with reserved blocks being released.
         fs_used_gb: match (snap.orca_fs_total_gb, snap.orca_fs_avail_gb) {
             (Some(total), Some(avail)) => Some(total.saturating_sub(avail)),
             _ => None,
@@ -76,18 +64,11 @@ pub fn append(point: &SystemHistoryPoint) {
         if let Err(e) = db::metrics::sweep(SERIES, cutoff_ms) {
             tracing::warn!(error=%e, "history retention sweep failed");
         }
-    } else {
-        // retention = 0 ⇒ "no persistent history": keep only the sample we
-        // just wrote so the current datapoint survives, drop everything older.
-        if let Err(e) = db::metrics::sweep(SERIES, ts_ms) {
-            tracing::warn!(error=%e, "history truncate failed");
-        }
+    } else if let Err(e) = db::metrics::sweep(SERIES, ts_ms) {
+        tracing::warn!(error=%e, "history truncate failed");
     }
 }
 
-/// Read the last `n` history points, oldest-first (the order the JSONL ring
-/// returned, preserved for existing callers). Retention is enforced at write
-/// time, so anything still stored is fair to surface.
 pub fn read_tail(n: usize) -> Vec<SystemHistoryPoint> {
     migrate_legacy_jsonl_once();
     let page = match db::metrics::query(SERIES, 0, i64::MAX, n) {
@@ -97,7 +78,6 @@ pub fn read_tail(n: usize) -> Vec<SystemHistoryPoint> {
             return Vec::new();
         }
     };
-    // `query` returns newest-first; existing callers expect oldest-first.
     page.samples
         .into_iter()
         .rev()
@@ -105,8 +85,6 @@ pub fn read_tail(n: usize) -> Vec<SystemHistoryPoint> {
         .collect()
 }
 
-/// Read every history point at or after `since` (unix seconds), oldest-first,
-/// paging past the store's per-query cap.
 pub fn read_since(since: i64) -> Vec<SystemHistoryPoint> {
     migrate_legacy_jsonl_once();
     let start_ms = since.saturating_mul(1000);
@@ -142,10 +120,6 @@ fn legacy_jsonl_path() -> Option<PathBuf> {
     )
 }
 
-/// One-time migration: import the pre-metrics `system.jsonl` ring into the
-/// encrypted store, then DELETE it (it was plaintext on disk). Idempotent and
-/// best-effort — runs at most once per process, and only does work if the file
-/// still exists.
 fn migrate_legacy_jsonl_once() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -153,7 +127,7 @@ fn migrate_legacy_jsonl_once() {
             return;
         };
         let Ok(contents) = std::fs::read_to_string(&path) else {
-            return; // absent (already migrated) — the common case.
+            return;
         };
         let mut imported = 0usize;
         for line in contents.lines() {
@@ -168,9 +142,6 @@ fn migrate_legacy_jsonl_once() {
                 }
             }
         }
-        // Remove the plaintext ring regardless of import count — its data now
-        // lives (encrypted) in metrics.db, and leaving it would be an
-        // unencrypted copy of the same series.
         std::fs::remove_file(&path).ok();
         if imported > 0 {
             tracing::info!(imported, "migrated legacy history JSONL into metrics.db");

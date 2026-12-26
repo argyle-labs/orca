@@ -751,13 +751,13 @@ fn scrubbed(msg: &str, values: &[String]) -> String {
         .map(String::as_str)
         .filter(|v| !v.is_empty())
         .partition(|v| scrubbable(v));
-    let mut text = long.iter().fold(msg.to_owned(), |acc, v| {
-        acc.replace(v, utils::scrub::REDACTED)
-    });
+    let mut text = long
+        .iter()
+        .fold(msg.to_owned(), |acc, v| acc.replace(v, scrub::REDACTED));
     for v in short {
         text = redact_whole_words(&text, v);
     }
-    utils::scrub::redact_values(&text, &[])
+    scrub::redact_values(&text, &[])
 }
 
 fn redact_whole_words(text: &str, v: &str) -> String {
@@ -770,7 +770,7 @@ fn redact_whole_words(text: &str, v: &str) -> String {
         let after = tail.chars().next();
         out.push_str(head);
         if before.is_none_or(|c| !is_word(c)) && after.is_none_or(|c| !is_word(c)) {
-            out.push_str(utils::scrub::REDACTED);
+            out.push_str(scrub::REDACTED);
         } else {
             out.push_str(v);
         }
@@ -935,13 +935,13 @@ struct AccountProxy {
 
 #[cfg(feature = "in-process")]
 fn redact_outcome(mut out: AccountOutcome) -> AccountOutcome {
-    utils::scrub::redact_json_in_place(&mut out.detail);
+    scrub::redact_json_in_place(&mut out.detail);
     out
 }
 
 #[cfg(feature = "in-process")]
 fn redact_verify(mut out: VerifyOutcome) -> VerifyOutcome {
-    utils::scrub::redact_json_in_place(&mut out.detail);
+    scrub::redact_json_in_place(&mut out.detail);
     out
 }
 
@@ -1622,7 +1622,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(created.detail["password"], utils::scrub::REDACTED);
+        assert_eq!(created.detail["password"], scrub::REDACTED);
         proxy
             .update(UpdateRequest {
                 account: acct(),
@@ -2244,7 +2244,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(v.detail["token"], utils::scrub::REDACTED);
+        assert_eq!(v.detail["token"], scrub::REDACTED);
     }
 
     #[cfg(feature = "in-process")]
@@ -2298,7 +2298,7 @@ mod tests {
             .await
             .unwrap();
         assert!(out.executed);
-        assert_eq!(out.detail["password"], utils::scrub::REDACTED);
+        assert_eq!(out.detail["password"], scrub::REDACTED);
         assert_eq!(out.detail["id"], "x");
         assert!(!format!("{out:?}").contains(VALUE));
     }
@@ -2951,31 +2951,31 @@ mod tests {
     #[test]
     fn account_short_values_redact_as_whole_text_or_word() {
         let short = ["ab1".to_owned()];
-        assert_eq!(scrubbed("ab1", &short), utils::scrub::REDACTED);
+        assert_eq!(scrubbed("ab1", &short), scrub::REDACTED);
         assert_eq!(
             scrubbed("set key to ab1", &short),
-            format!("set key to {}", utils::scrub::REDACTED)
+            format!("set key to {}", scrub::REDACTED)
         );
         assert_eq!(
             scrubbed("ab1/ab1", &short),
-            format!("{0}/{0}", utils::scrub::REDACTED)
+            format!("{0}/{0}", scrub::REDACTED)
         );
         assert_eq!(scrubbed("tab1e row", &short), "tab1e row");
         let both = ["ab1".to_owned(), "ab1-long-value".to_owned()];
         assert_eq!(
             scrubbed("got ab1-long-value", &both),
-            format!("got {}", utils::scrub::REDACTED)
+            format!("got {}", scrub::REDACTED)
         );
         assert_eq!(
             scrubbed("tab1e row", &["ab1e".to_owned()]),
-            format!("t{} row", utils::scrub::REDACTED)
+            format!("t{} row", scrub::REDACTED)
         );
         let mut leaf =
             serde_json::json!({"detail": {"msg": "ab1", "other": "table"}, "n": ["ab1"]});
         scrub_known_values(&mut leaf, &short);
-        assert_eq!(leaf["detail"]["msg"], utils::scrub::REDACTED);
+        assert_eq!(leaf["detail"]["msg"], scrub::REDACTED);
         assert_eq!(leaf["detail"]["other"], "table");
-        assert_eq!(leaf["n"][0], utils::scrub::REDACTED);
+        assert_eq!(leaf["n"][0], scrub::REDACTED);
         let mut num = serde_json::json!({"msg": "got 7 for code 7"});
         scrub_known_values(&mut num, &["7".to_owned()]);
         assert!(!num["msg"].as_str().unwrap().contains('7'), "{num}");

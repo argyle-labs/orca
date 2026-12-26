@@ -1,7 +1,4 @@
 #!/bin/bash
-# opnsense-guard.sh — intercept any Bash command targeting OPNsense before execution
-# Fires on PreToolUse:Bash. Reads tool input JSON from stdin.
-# Exit 2 = block and surface message to Claude.
 
 input=$(cat)
 command=$(echo "$input" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('command',''))" 2>/dev/null)
@@ -10,9 +7,6 @@ if [[ -z "$command" ]]; then
   exit 0
 fi
 
-# Named-host patterns are safe to ship. The router's IP is deployment-private,
-# so it is NOT hardcoded: set ORCA_ROUTER_GUARD_IP to also block commands that
-# target the router by address. When unset, only the named patterns apply.
 OPNSENSE_PATTERNS=(
   "ssh.*opnsense"
   "opnsense-update"

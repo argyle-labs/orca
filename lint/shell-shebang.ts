@@ -12,14 +12,15 @@ function basename(path: string | undefined): string {
 
 function afterEnv(words: string[]): string[] {
   const rest = words.slice(1);
-  while (rest.length > 0) {
-    const word = rest[0];
+  let word = rest[0];
+  while (word !== undefined) {
     if (ENV_SPLIT_STRING.has(word)) rest.shift();
     else if (word.startsWith("--split-string=")) rest[0] = word.slice("--split-string=".length);
     else if (word.startsWith("-S")) rest[0] = word.slice(2);
     else if (ENV_OPTIONS_WITH_ARGUMENT.has(word)) rest.splice(0, 2);
     else if (word.startsWith("-") || word.includes("=")) rest.shift();
     else break;
+    word = rest[0];
   }
   return rest;
 }

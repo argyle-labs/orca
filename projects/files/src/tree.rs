@@ -37,7 +37,6 @@ fn parse_numeric_prefix(name: &str) -> (Option<u32>, String) {
 }
 
 fn strip_app_prefix(title: &str) -> String {
-    // Strip "AppName — " prefix from titles like "my-cli — Patterns"
     if let Some((_, rest)) = title.split_once(" \u{2014} ") {
         rest.trim().to_owned()
     } else {
@@ -47,7 +46,6 @@ fn strip_app_prefix(title: &str) -> String {
 
 fn extract_title(path: &Path) -> Option<String> {
     let content = std::fs::read_to_string(path).ok()?;
-    // Prefer frontmatter `name:` — authoritative for agent/command files
     if let Some(rest) = content.strip_prefix("---")
         && let Some(end) = rest.find("\n---")
     {
@@ -60,7 +58,6 @@ fn extract_title(path: &Path) -> Option<String> {
             }
         }
     }
-    // Fall back to first H1 heading
     content
         .lines()
         .find_map(|l| l.strip_prefix("# "))
@@ -71,7 +68,6 @@ fn is_dir(full: &Path) -> bool {
     if let Ok(meta) = full.metadata() {
         return meta.is_dir();
     }
-    // Handle broken symlinks gracefully
     false
 }
 
@@ -90,7 +86,6 @@ pub fn build_tree_raw<S: BuildHasher>(
         if name.starts_with('.') || ignored.contains(&name) {
             continue;
         }
-        // A link could point out of the root; `files.*` never follows one.
         if entry.file_type().is_ok_and(|t| t.is_symlink()) {
             continue;
         }
@@ -219,7 +214,6 @@ mod tests {
         make_file(&sub, "intro.md", "# Intro");
         let ignored = HashSet::new();
         let raw = build_tree_raw(tmp.path(), tmp.path(), &ignored);
-        // raw should keep guides/ as a dir, not collapse it
         assert_eq!(raw.len(), 1);
         assert_eq!(raw[0].node_type, NodeType::Dir);
         assert_eq!(raw[0].name, "guides");

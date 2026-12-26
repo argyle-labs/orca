@@ -15,7 +15,6 @@ p12="$1"
 kc="$HOME/Library/Keychains/orca-codesign.keychain-db"
 identity="Argyle Labs orca Code Signing"
 
-# shellcheck source=release-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release-lib.sh"
 
 q_kc_pw=$(secq "$ORCA_CODESIGN_KEYCHAIN_PASSWORD")

@@ -31,8 +31,6 @@ pub(crate) fn parse_external_id(raw: &str) -> anyhow::Result<media::ExternalId> 
     }))
 }
 
-// ── list ─────────────────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -108,8 +106,6 @@ fn media_list(args: MediaListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<M
         total: page.total,
     })
 }
-
-// ── detail (level 1: the media type) ───────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -215,8 +211,6 @@ async fn media_detail(
     })
 }
 
-// ── unit convergence ─────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -257,12 +251,6 @@ pub struct MediaUnitError {
     pub error: String,
 }
 
-/// Fan out over every backend contributing a unit view, tag each partial with the
-/// contributing backend by role, and merge by identity. The contributor is known
-/// here and its role is already decidable from its registration, so level 2 of the
-/// relation costs nothing extra — without the tag `merge_units` would flatten away
-/// which backend produced which partial. A backend that fails is a non-fatal
-/// `errors` row: one unreachable server must never fail the call.
 async fn gather_units(want_type: Option<MediaType>) -> (Vec<MediaUnit>, Vec<MediaUnitError>) {
     let mut partials: Vec<MediaUnit> = Vec::new();
     let mut errors: Vec<MediaUnitError> = Vec::new();
@@ -332,8 +320,6 @@ async fn media_unit_list(
     })
 }
 
-// ── unit detail (level 2: the managed unit) ──────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -377,8 +363,6 @@ async fn media_unit_detail(
             args.id
         )
     })?;
-    // Canonicalize the same way the merge did, or a caller's `IMDB/0133093` would
-    // never match the unit keyed under `imdb/tt0133093`.
     let want = media::identity::canonicalize(&media::ExternalId {
         source: source.to_owned(),
         id: id.to_owned(),
@@ -392,7 +376,6 @@ async fn media_unit_detail(
         .into_iter()
         .filter(|u| u.identity.external_ids.contains(&want))
         .collect();
-    // Ambiguity is reported, never silently resolved by picking the first.
     if matches.len() > 1 {
         let candidates = matches
             .iter()
@@ -423,8 +406,6 @@ async fn media_unit_detail(
     })?;
     Ok(MediaUnitDetailOutput { unit, errors })
 }
-
-// ── unit rescan (the path-invalidation event) ────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -470,8 +451,6 @@ pub struct MediaUnitRescanOutput {
     pub results: Vec<RescanOutcome>,
 }
 
-/// Infer the mutation from which paths the caller knew. An acquirer that reports
-/// both paths replaced a file; one path means it only appeared or only vanished.
 fn infer_change(old: Option<&str>, new: Option<&str>) -> anyhow::Result<PathChange> {
     match (old, new) {
         (Some(_), Some(_)) => Ok(PathChange::Replaced),
@@ -506,8 +485,6 @@ async fn media_unit_rescan(
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MediaUnitRescanOutput> {
     let ty = parse_media_type(&args.media_type)?;
-    // Canonicalize ids the same way `merge_units` did, or a caller's `TVDB/121361`
-    // would not match what the servers indexed.
     let external_ids = args
         .id
         .iter()
@@ -525,9 +502,6 @@ async fn media_unit_rescan(
         new_path: args.new_path,
         title: args.title,
     };
-    // Reject an unaddressable target rather than fan it out: with no locator each
-    // server could only fall back to a full-library refresh, which is the cost
-    // this seam exists to avoid.
     if !target.is_addressable() {
         return Err(anyhow::anyhow!(
             "nothing to rescan — supply at least one `--id` or a path (`--old-path` / `--new-path`)"
@@ -548,7 +522,6 @@ mod rescan_arg_tests {
 
     #[test]
     fn change_is_inferred_from_which_paths_the_acquirer_knew() {
-        // Both paths is the PROPER/REPACK case the incident came from.
         assert_eq!(
             infer_change(Some("/a/old.mkv"), Some("/a/new.mkv")).expect("both"),
             PathChange::Replaced
@@ -561,14 +534,11 @@ mod rescan_arg_tests {
             infer_change(None, Some("/a/new.mkv")).expect("new"),
             PathChange::Added
         );
-        // Nothing to infer from: the caller must say what happened.
         assert!(infer_change(None, None).is_err());
     }
 
     #[test]
     fn change_strings_match_the_domain_spelling() {
-        // The CLI arg and the wire enum must agree, or `--change replaced` reaches a
-        // backend as something it does not recognize.
         for c in [
             PathChange::Replaced,
             PathChange::Renamed,

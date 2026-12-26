@@ -10,22 +10,14 @@ use system::remediation::{self, RemediationPolicy};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-/// `source` the driver's dismissable notifications carry, for scoping.
 const NOTIFY_SOURCE: &str = "remediation:containers.reconcile";
-/// Stable key for the reconcile-proposal notification (idempotent upsert — a
-/// still-actionable condition surfaces as one row, not a per-tick spam).
 const NOTIFY_KEY: &str = "remediation:containers:reconcile";
 
-/// Seconds between reconcile ticks. Matches the storage converge cadence.
 pub const INTERVAL_SECS: u64 = 30;
 
-/// How a tick should run the reconciler, derived purely from the host policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconcilePlan {
-    /// True ⇒ read-only pass: the reconciler classifies + probes but takes NO
-    /// state-changing action (no start, no wedge recovery, no breaker mutation).
     pub dry_run: bool,
-    /// True ⇒ raise a dismissable notification summarizing the actionable rows.
     pub notify: bool,
 }
 
@@ -67,16 +59,12 @@ const fn action_word(a: ReconcileAction) -> &'static str {
         ReconcileAction::Started => "start",
         ReconcileAction::HeldPendingBreaker => "held (circuit breaker open)",
         ReconcileAction::BlockedStaleMount => "blocked (stale mount)",
-        // Non-actionable rows never reach here (filtered out above).
         ReconcileAction::SkippedPolicy | ReconcileAction::SkippedLabel | ReconcileAction::NoOp => {
             ""
         }
     }
 }
 
-/// Outcome of one reconcile pass — the raw reconcile result plus whether a
-/// notification was raised. Returned so the tick can log it and tests can assert
-/// on the policy gate + notification seam.
 #[derive(Debug)]
 pub struct PassOutcome {
     pub reconcile: ReconcileOutput,
@@ -127,10 +115,6 @@ pub async fn run_pass(
     })
 }
 
-/// Raise the dismissable proposal/record notification. Under a read-only pass
-/// the summary is the PROPOSED action set (operator approves by opting the host
-/// into an acting policy); under an acting pass it records what was applied.
-/// Best-effort: a DB/notify error must never fail the tick.
 fn raise_notification(dry_run: bool, summary: &[String]) {
     let verb = if dry_run { "proposed" } else { "applied" };
     let title = format!("Container reconcile: {} action(s) {verb}", summary.len());
@@ -150,18 +134,12 @@ fn raise_notification(dry_run: bool, summary: &[String]) {
     }
 }
 
-/// One reconcile pass for this host: resolve the registered adapters, read the
-/// remediation policy, run the reconciler under the policy gate, and raise a
-/// notification when the policy notifies. Best-effort — a db/policy error logs
-/// and the loop keeps ticking (defaulting to the conservative `notify`).
 async fn tick() -> anyhow::Result<()> {
     let adapters = containers::registered_adapters();
     if adapters.is_empty() {
         debug!("[containers.reconcile] no runtime adapters registered; skipping tick");
         return Ok(());
     }
-    // Read the policy synchronously (conn is `!Send`), then drop the conn
-    // before the reconcile await; a fresh conn is opened after for the notify.
     let policy = db::pool::with_pooled_or_open(|conn| {
         Ok(remediation::policy(conn).unwrap_or_else(|e| {
             warn!("[containers.reconcile] could not read remediation policy ({e}); defaulting to notify");
@@ -171,9 +149,6 @@ async fn tick() -> anyhow::Result<()> {
     let breaker_store = reconciler::default_breaker_store();
     let out = reconcile_pass(policy, adapters, breaker_store.as_ref()).await;
 
-    // Only notify when the policy notifies AND the pass produced actionable
-    // rows. In steady state (nothing actionable) this is a no-op, the common
-    // case since the gate defaults to dry-run notify.
     let plan = plan_from_policy(policy);
     let n = actionable_summary(&out).len();
     let notified = if plan.notify && n > 0 {
@@ -192,15 +167,6 @@ async fn tick() -> anyhow::Result<()> {
         );
     }
     for e in &out.adapter_errors {
-        // On a host without this runtime the adapter fails to list every ~2s
-        // (e.g. "Socket not found: /var/run/docker.sock"). Throttle the log per
-        // (runtime, error) so it surfaces once, then at most once per 5 min —
-        // control flow is unchanged, only the emission.
-        // Key by runtime ONLY — never embed `e.message`. The message carries
-        // variable content (os-error codes, paths, timings), so keying by it
-        // minted a fresh permanent throttle entry every tick (the fleet leak).
-        // One warn per runtime per interval is the intent; the body still logs
-        // the current message.
         let key = format!("reconcile:list:{}", e.runtime.as_str());
         if plugin_toolkit::logging::should_warn_throttled(&key, Duration::from_mins(5)) {
             warn!(
@@ -219,8 +185,6 @@ async fn tick() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Spawn the per-host container-reconcile loop. Returns the periodic handle the
-/// daemon leaks for the process lifetime (scheduler convention).
 #[must_use]
 pub fn spawn() -> JoinHandle<()> {
     periodic::spawn(
@@ -243,8 +207,6 @@ mod tests {
     use derive::orca_async;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Adapter over one down (`Created`, `unless-stopped`) container that counts
-    /// `start()` calls so the policy gate is observable without a live runtime.
     struct MockAdapter {
         starts: Arc<AtomicUsize>,
     }
@@ -302,7 +264,6 @@ mod tests {
         })]
     }
 
-    // (d) The default policy resolves to Notify and gates OUT the restart action.
     #[test]
     fn default_policy_gates_out_restart() {
         assert_eq!(RemediationPolicy::default(), RemediationPolicy::Notify);
@@ -314,8 +275,6 @@ mod tests {
         assert!(plan.notify, "default policy still notifies the proposal");
     }
 
-    // (a) A tick invokes reconcile; under an acting policy the down container is
-    // restarted (start() called exactly once).
     #[tokio::test]
     async fn auto_fix_invokes_reconcile_and_restarts() {
         let starts = Arc::new(AtomicUsize::new(0));
@@ -332,7 +291,6 @@ mod tests {
         assert_eq!(actionable_summary(&out.reconcile).len(), 1);
     }
 
-    // (b) policy=Notify → NO restart action taken, notification emitted.
     #[tokio::test]
     async fn notify_does_not_restart_but_notifies() {
         let starts = Arc::new(AtomicUsize::new(0));
@@ -349,7 +307,6 @@ mod tests {
         assert_eq!(actionable_summary(&out.reconcile).len(), 1);
     }
 
-    // (c) policy=AutoFixNotify → restart action taken AND notification emitted.
     #[tokio::test]
     async fn auto_fix_notify_restarts_and_notifies() {
         let starts = Arc::new(AtomicUsize::new(0));
@@ -361,7 +318,6 @@ mod tests {
         assert!(out.notified);
     }
 
-    // Disabled: read-only AND silent (no restart, no notification).
     #[tokio::test]
     async fn disabled_is_silent_and_does_not_restart() {
         let starts = Arc::new(AtomicUsize::new(0));
@@ -373,13 +329,6 @@ mod tests {
         assert!(!out.notified);
     }
 
-    // #583: the tests above raise a REAL notification — `notify_pass` writes to
-    // whatever store the process resolves. One of them put fixture data
-    // actionable for two weeks as the only notification on the fleet.
-    //
-    // The fix is that a test binary cannot resolve live state at all, so assert
-    // the property here, at the site that leaked, rather than trusting the
-    // harness: whatever these tests write, it is not the operator's store.
     #[test]
     fn a_raise_from_these_tests_cannot_land_in_the_live_store() {
         let db = contract::config::db_path().expect("db path resolves under test");

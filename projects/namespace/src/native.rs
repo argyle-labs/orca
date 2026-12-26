@@ -1,8 +1,3 @@
-//! Native implementations called directly from the `#[orca_tool]` entry
-//! points in `lib.rs`. No service trait, no embedder indirection.
-//!
-//! Moved from `platform::profile_native::ServerProfile` in slice 3.
-
 use crate::manager::{Grant, NamespaceManager, Role};
 use crate::{NamespaceDetail, NamespaceMutationResult, NamespaceShareEntry, NamespaceSummary};
 use anyhow::{Context, Result, anyhow};
@@ -175,9 +170,6 @@ mod tests {
     use contract::config::{DevMode, Ports};
     use std::path::PathBuf;
 
-    /// Extract an error message without requiring the `Ok` type to be `Debug`
-    /// (the `Namespace*` result types intentionally don't derive `Debug`, so
-    /// `Result::unwrap_err` is unavailable).
     fn err_str<T>(r: Result<T>) -> String {
         match r {
             Ok(_) => panic!("expected an error, got Ok"),
@@ -185,9 +177,6 @@ mod tests {
         }
     }
 
-    /// A `Config` whose `app_dir` (→ `profiles_dir`) and `db_path` live inside a
-    /// fresh tempdir, so every test operates on an isolated encrypted store and
-    /// filesystem tree. The `TempDir` guard is returned to keep it alive.
     fn test_cfg() -> (Config, tempfile::TempDir) {
         use contract::config::Model;
         let tmp = tempfile::TempDir::new().unwrap();
@@ -218,12 +207,10 @@ mod tests {
         assert_eq!(detail.access, "owner");
         assert_eq!(detail.description.as_deref(), Some("home stuff"));
 
-        // show by name resolves the same row.
         let shown = show(&cfg, Some("homelab")).unwrap();
         assert_eq!(shown.id, detail.id);
         assert_eq!(shown.access, "owner");
 
-        // list contains it; not active yet.
         let listed = list(&cfg).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, detail.id);
@@ -259,7 +246,6 @@ mod tests {
 
     #[test]
     fn show_without_active_errors() {
-        // No namespaces exist, so `resolve_active` has nothing to fall back to.
         let (cfg, _tmp) = test_cfg();
         let err = err_str(show(&cfg, None));
         assert!(err.contains("no active namespace"), "{err}");
@@ -267,8 +253,6 @@ mod tests {
 
     #[test]
     fn show_none_falls_back_to_first_accessible() {
-        // With no explicit active selection, `resolve_active` returns the first
-        // accessible namespace rather than erroring.
         let (cfg, _tmp) = test_cfg();
         let d = create(&cfg, "homelab", None).unwrap();
         let shown = show(&cfg, None).unwrap();
@@ -290,7 +274,6 @@ mod tests {
         assert!(res.changed);
         assert_eq!(res.id, d.id);
 
-        // active now reflected in list and in show(None).
         let listed = list(&cfg).unwrap();
         assert_eq!(listed.len(), 1);
         assert!(listed[0].is_active);
@@ -319,7 +302,6 @@ mod tests {
         assert_eq!(res.name, "homelab");
         assert!(!root.exists());
 
-        // gone from listing and no longer resolvable.
         assert!(list(&cfg).unwrap().is_empty());
         let err = err_str(show(&cfg, Some("homelab")));
         assert!(err.contains("namespace not found"), "{err}");

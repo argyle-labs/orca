@@ -9,9 +9,6 @@ license.workspace = true
 name = "spec"
 path = "src/lib.rs"
 
-# `spec.*` tool surface — OpenAPI + GraphQL specs registered in orca.db.
-# First-class objects that assign to a namespace via `namespace_id`; not
-# children of the namespace crate.
 
 [dependencies]
 macro-runtime = { workspace = true }
@@ -33,12 +30,14 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true, features = ["reactor"] }
+net = { workspace = true }
+scrub = { workspace = true }
 clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }

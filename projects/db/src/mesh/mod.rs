@@ -51,24 +51,12 @@ pub struct PeerSummary {
     pub port: u16,
     pub last_seen_at: i64,
     pub status: String,
-    /// Multi-channel routes learned for this peer (LAN v4/v6, Tailscale,
-    /// FQDN, etc.) as shared [`Route`]s. Empty if no rows in
-    /// `mesh_peer_addresses` for this peer.
     #[serde(default)]
     pub routes: Routes,
-    /// Bootstrap-pubkey fingerprint pinned for this peer, or `None` when the
-    /// row was learned via roster-sync from a third-party peer (those rows
-    /// arrive unpinned and need a transitive backfill).
     #[serde(default)]
     pub pubkey_fp: Option<String>,
 }
 
-/// Read the host-local `secure` flag from `mesh_self`. Returns `false`
-/// when the row is absent (host hasn't opted into Tier-2 cred sync yet).
-///
-/// This is a read-only helper exposed to non-server crates that need to
-/// surface the value in a snapshot. The mutating side (`set_secure`)
-/// stays in `server::system::mesh::db` next to the Tier-2 state machine.
 pub fn get_secure(conn: &Connection) -> Result<bool> {
     let row = conn
         .query_row("SELECT secure FROM mesh_self WHERE id = 1", [], |r| {
@@ -97,8 +85,6 @@ pub fn list_peer_summaries(conn: &Connection) -> Result<Vec<PeerSummary>> {
             Ok(PeerSummary {
                 peer_id: r.get::<_, String>(0)?,
                 hostname: r.get::<_, String>(1)?,
-                // Derived from the peer's primary route below (peer_addr is no
-                // longer a `mesh_peers` column).
                 addr: String::new(),
                 port: u16::try_from(r.get::<_, i64>(2)?).unwrap_or_default(),
                 last_seen_at: r.get::<_, i64>(3)?,
@@ -108,9 +94,6 @@ pub fn list_peer_summaries(conn: &Connection) -> Result<Vec<PeerSummary>> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    // Attach per-peer routes, then derive the primary `addr` from them.
-    // `mesh_peer_addresses` is the multi-route source of truth; each peer has
-    // 0..N rows, so this stays an N+1 (peer counts are small).
     for peer in &mut rows {
         peer.routes = host_addressing::list_peer_addresses(conn, &peer.peer_id)?;
         peer.addr = peer

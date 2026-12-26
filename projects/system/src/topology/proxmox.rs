@@ -6,8 +6,6 @@ pub(super) fn collect_all() -> Vec<TopologyClaim> {
     }
     let mut out = Vec::new();
 
-    // Preferred source: cluster-shared per-node tree. Path carries the node,
-    // so every guest gets an authoritative `runs_on` from any single daemon.
     let mut scanned_nodes = false;
     if let Ok(nodes) = std::fs::read_dir("/etc/pve/nodes") {
         for node in nodes.flatten() {
@@ -29,9 +27,6 @@ pub(super) fn collect_all() -> Vec<TopologyClaim> {
         }
     }
 
-    // Fallback for standalone/older layouts without a readable `nodes/` tree:
-    // the local-node symlinks. No node in the path → `runs_on` stays None and
-    // attribution falls back to the reporting peer.
     if !scanned_nodes {
         out.extend(scan_dir("/etc/pve/qemu-server", "vm", None));
         out.extend(scan_dir("/etc/pve/lxc", "lxc", None));
@@ -56,10 +51,6 @@ fn scan_dir(dir: &str, kind: &str, runs_on: Option<&str>) -> Vec<TopologyClaim> 
         let content = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => {
-                // EPERM here means the orca daemon isn't in `www-data`
-                // (pve confs are mode 640 root:www-data). Silent skip
-                // makes the topology tree look empty for no apparent
-                // reason — surface it so the install fix is obvious.
                 tracing::warn!(
                     error = %e,
                     path = %path.display(),
@@ -76,8 +67,6 @@ fn scan_dir(dir: &str, kind: &str, runs_on: Option<&str>) -> Vec<TopologyClaim> 
     out
 }
 
-/// Parse one `.conf`. Stops at the first snapshot section (`[snap-name]`) so
-/// snapshot-frozen state doesn't pollute the live MAC set.
 fn parse_conf(id: &str, kind: &str, content: &str) -> Option<TopologyClaim> {
     let mut name = String::new();
     let mut macs = Vec::new();
@@ -111,21 +100,13 @@ fn parse_conf(id: &str, kind: &str, content: &str) -> Option<TopologyClaim> {
         macs,
         provider: "proxmox".to_owned(),
         provider_instance: "local".to_owned(),
-        // Set by `scan_dir` from the pmxcfs `nodes/<node>/` path when
-        // available; left None on the standalone-symlink fallback.
         runs_on: None,
         ..Default::default()
     })
 }
 
-/// Pull a colon-separated MAC out of a Proxmox `netN:` line.
-/// Examples:
-///   `net0: virtio=02:00:00:00:00:01,bridge=vmbr0`
-///   `net0: name=eth0,bridge=vmbr0,hwaddr=02:00:00:00:00:01,ip=dhcp`
 fn extract_mac(line: &str) -> Option<String> {
-    // Lowercased; the inference layer also lowercases before matching.
     let lower = line.to_lowercase();
-    // Walk char-by-char looking for the MAC pattern XX:XX:XX:XX:XX:XX.
     let bytes = lower.as_bytes();
     for start in 0..bytes.len().saturating_sub(17) {
         let Some(win) = lower.get(start..start + 17) else {
@@ -231,15 +212,12 @@ mod tests {
 
     #[test]
     fn net_line_without_mac_yields_no_claim() {
-        // A `netN:` line present but carrying no MAC produces no macs → None.
         let s = "name: nm\nnet0: name=eth0,bridge=vmbr0,ip=dhcp\n";
         assert!(parse_conf("1", "vm", s).is_none());
     }
 
     #[test]
     fn name_wins_over_hostname_by_first_seen() {
-        // `hostname:` after `name:` overwrites (both branches assign `name`);
-        // last matching line wins.
         let s = "name: first\nhostname: second\nnet0: virtio=02:00:00:00:00:01,bridge=vmbr0\n";
         let c = parse_conf("1", "vm", s).unwrap();
         assert_eq!(c.name, "second");
@@ -268,8 +246,6 @@ mod tests {
 
     #[test]
     fn extract_mac_rejects_hex_prefixed_run() {
-        // A longer hex run should not have its 17-char tail matched as a MAC.
-        // Preceded by a hex digit → skipped.
         assert!(extract_mac("id=ff02:00:00:00:00:00:01").is_none());
     }
 
@@ -297,8 +273,6 @@ mod tests {
 
     #[test]
     fn scan_dir_stamps_runs_on_from_node() {
-        // A conf read out of a per-node pmxcfs dir must carry the node as
-        // authoritative `runs_on`; the fallback (None) must leave it unset.
         let dir = std::env::temp_dir().join("orca-pve-scan-test-node");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();

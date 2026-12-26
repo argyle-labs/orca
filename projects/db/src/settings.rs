@@ -1,16 +1,5 @@
-//! Settings — generic key/value store backed by the `settings` table.
-//!
-//! Two paired APIs exist for historical reasons:
-//! - `get`/`set`/`delete`/`list_prefix` (the canonical names)
-//! - `get_legacy`/`set_legacy`/`list_all` for callers that match the older shape
-//!
-//! Secrets live in this same SQLCipher-encrypted table under the `secrets.` prefix
-//! (see `secret_*` helpers).
-
 use anyhow::Result;
 use rusqlite::Connection;
-
-// ── Generic key/value ─────────────────────────────────────────────────────────
 
 pub fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
     let result = conn.query_row(
@@ -56,8 +45,6 @@ pub fn list_prefix(conn: &Connection, prefix: &str) -> Result<Vec<(String, Strin
         .map_err(Into::into)
 }
 
-// ── Legacy shape (used by older call sites; same table) ──────────────────────
-
 pub fn get_legacy(conn: &Connection, key: &str) -> Result<Option<String>> {
     let val = conn
         .query_row(
@@ -85,13 +72,6 @@ pub fn list_all(conn: &Connection) -> Result<Vec<(String, String)>> {
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
 }
-
-// ── Secrets (settings rows under the `secrets.` prefix) ──────────────────────
-//
-// These live in the SQLCipher-encrypted `settings` table, so values are at-rest
-// encrypted by the same key the rest of the orca DB uses. Read/write through
-// these helpers so the prefix stays consistent and we can later add a separate
-// table or audit log without touching call sites.
 
 const SECRET_PREFIX: &str = "secrets.";
 
@@ -131,7 +111,6 @@ pub fn secret_restore_marker_delete(conn: &Connection, name: &str) -> Result<boo
     delete(conn, &format!("{SECRET_PREFIX}{name}#restore"))
 }
 
-/// Mask an API key for display: first 8 chars + ellipsis + last 4. Short keys (≤12) are fully masked.
 #[must_use]
 pub fn mask_key(key: &str) -> String {
     let count = key.chars().count();
@@ -144,7 +123,6 @@ pub fn mask_key(key: &str) -> String {
     }
 }
 
-/// Returns true if the key looks like an Anthropic key (starts with `sk-ant-`).
 #[must_use]
 pub fn looks_like_anthropic_key(key: &str) -> bool {
     key.starts_with("sk-ant-")

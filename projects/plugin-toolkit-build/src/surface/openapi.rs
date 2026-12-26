@@ -10,27 +10,19 @@ use crate::surface::common::{
     option_inner, push_jsonschema_anchor, tool_policy,
 };
 
-/// Spec filename suffixes scanned for `x-orca-*` markers.
 const SPEC_SUFFIXES: &[&str] = &[".openapi.json", ".openapi.yaml", ".openapi.yml"];
 
-/// A generated `impl Client` method paired to its spec operation.
 struct Method {
     ident: String,
     http: String,
     path: String,
     params: Vec<Param>,
-    /// The `T` inside `ResponseValue<T>`, as source text with `types::` paths
-    /// rewritten to `crate::generated::types::`. `None` for `()` / unit.
     ret: Option<String>,
-    /// Bare `types::*` idents referenced by params + return — closure seeds.
     type_seeds: Vec<String>,
 }
 
-/// A single surfaceable method argument, with its emitted parts precomputed.
 struct Param {
-    /// Field declaration line inside the args struct (no trailing comma).
     field_decl: String,
-    /// Expression passed at the call site, in the method's positional order.
     call_expr: String,
 }
 
@@ -71,8 +63,6 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
         matched.push((m, mk));
     }
 
-    // Transitive closure of every type the surfaced tools touch, then anchor
-    // JsonSchema so the full request/response shape is runtime-introspectable.
     let field_refs = collect_type_field_refs(&file, &type_idents);
     let mut needed: BTreeSet<String> = BTreeSet::new();
     for (m, _) in &matched {
@@ -102,9 +92,6 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     Ok(())
 }
 
-/// `(METHOD_UPPER, path)` → markers across the spec file(s) in `specs_dir`.
-/// Reads the raw spec value (JSON/YAML) so vendor extensions are seen
-/// regardless of 3.1→3.0 lowering.
 fn operation_markers(specs_dir: &Path) -> Result<MarkerMap> {
     let mut out = MarkerMap::new();
     let rd = std::fs::read_dir(specs_dir)
@@ -123,7 +110,7 @@ fn operation_markers(specs_dir: &Path) -> Result<MarkerMap> {
         let value: OpenApiDoc = if raw.trim_start().starts_with('{') {
             serde_json::from_str(&raw).with_context(|| format!("parse {name} as JSON"))?
         } else {
-            utils::yaml::from_str(&raw).with_context(|| format!("parse {name} as YAML"))?
+            wire::yaml::from_str(&raw).with_context(|| format!("parse {name} as YAML"))?
         };
         markers_from_spec_value(&value, &mut out).with_context(|| name.to_owned())?;
     }
@@ -253,9 +240,6 @@ pub(crate) fn check_marker_usage(
     Ok(())
 }
 
-/// Walk every `impl Client` block and turn each surfaceable `pub async fn` into
-/// a [`Method`]. A method using an arg/return shape the emitter can't render is
-/// dropped (returns `None` from [`method_from_fn`]).
 fn collect_methods(file: &syn::File, locals: &BTreeSet<String>) -> Result<Vec<Method>> {
     let mut out = Vec::new();
     let mut total = 0usize;
@@ -324,13 +308,11 @@ fn method_from_fn(f: &syn::ImplItemFn, locals: &BTreeSet<String>) -> Result<Meth
 }
 
 fn classify(name: &str, ty: &syn::Type, locals: &BTreeSet<String>) -> Option<(Param, Vec<String>)> {
-    // `&str` / `&'a str` path param → `String`, passed by ref.
     if let syn::Type::Reference(r) = ty
         && is_ident(&r.elem, "str")
     {
         return Some((field(name, "String", &format!("&args.{name}")), vec![]));
     }
-    // `&Body` typed request body → nested typed field, passed by ref.
     if let syn::Type::Reference(r) = ty
         && let Some(rendered) = rendered_local_type(&r.elem, locals)
     {
@@ -338,7 +320,6 @@ fn classify(name: &str, ty: &syn::Type, locals: &BTreeSet<String>) -> Option<(Pa
         collect_types_idents_in_ty(&r.elem, &mut seeds);
         return Some((field(name, &rendered, &format!("&args.{name}")), seeds));
     }
-    // bare scalar path param (e.g. `vmid: i64`) → same type, by value.
     for scalar in SCALARS {
         if is_ident(ty, scalar) {
             return Some((field(name, scalar, &format!("args.{name}")), vec![]));
@@ -446,8 +427,6 @@ fn classify_optional_value(
 
 const SCALARS: &[&str] = &["u64", "i64", "u32", "i32", "u16", "f64", "bool"];
 
-/// `NonZero*` wrappers progenitor emits for `minimum: 1` integer params,
-/// paired with the primitive the surface exposes to callers.
 const NONZERO: &[(&str, &str)] = &[
     ("NonZeroU64", "u64"),
     ("NonZeroU32", "u32"),
@@ -463,7 +442,6 @@ fn field(name: &str, ty: &str, call_expr: &str) -> Param {
 
 const EXTERNAL_TYPES: &[(&str, &str)] = &[("Timestamp", "::plugin_toolkit::time::Timestamp")];
 
-/// Render a known external type by its leaf ident, or `None`.
 fn rendered_external_type(ty: &syn::Type) -> Option<String> {
     let syn::Type::Path(p) = ty else { return None };
     let last = p.path.segments.last()?.ident.to_string();
@@ -473,8 +451,6 @@ fn rendered_external_type(ty: &syn::Type) -> Option<String> {
         .map(|(_, path)| (*path).to_owned())
 }
 
-/// If `ty` is a `types::Foo` path (a locally-defined generated type), render it
-/// as `crate::generated::types::Foo`. Rejects non-local / primitive paths.
 fn rendered_local_type(ty: &syn::Type, locals: &BTreeSet<String>) -> Option<String> {
     let syn::Type::Path(p) = ty else { return None };
     let last = p.path.segments.last()?;
@@ -485,10 +461,6 @@ fn rendered_local_type(ty: &syn::Type, locals: &BTreeSet<String>) -> Option<Stri
     Some(rewrite_types_path(&ty.to_token_stream().to_string()))
 }
 
-/// Extract `T` from `Result<ResponseValue<T>, Error<...>>`, rewrite `types::`
-/// paths, and collect its `types::*` seeds. `None` return means an unsurfaceable
-/// output (byte streams, opaque JSON) → skip the method entirely. `Some(None)`
-/// return means unit `()`.
 fn return_inner(
     output: &syn::ReturnType,
     locals: &BTreeSet<String>,
@@ -498,7 +470,6 @@ fn return_inner(
     };
     let result_ok = first_generic(ty, "Result")?;
     let inner = first_generic(result_ok, "ResponseValue")?;
-    // Unit response.
     if let syn::Type::Tuple(t) = inner
         && t.elems.is_empty()
     {
@@ -513,9 +484,6 @@ fn return_inner(
     Some((Some(rendered), seeds))
 }
 
-/// True if the return type is something we can hand to schemars: a local
-/// `types::*`, a `Vec`/`Option` thereof, `String`, or a scalar. Byte streams and
-/// opaque `serde_json::Value` are rejected.
 fn return_is_surfaceable(ty: &syn::Type, locals: &BTreeSet<String>) -> bool {
     let syn::Type::Path(p) = ty else {
         return false;
@@ -533,7 +501,6 @@ fn return_is_surfaceable(ty: &syn::Type, locals: &BTreeSet<String>) -> bool {
     ok_leaf && type_args(last).all(|t| return_is_surfaceable(t, locals))
 }
 
-/// Emit the surface source: header + one `#[orca_tool]` block per matched method.
 fn emit_surface(matched: &[(&Method, Markers)], flavor: &str) -> String {
     let mut s = String::from(GENERATED_HEADER);
     for (m, mk) in matched {
@@ -587,7 +554,6 @@ fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
     )
 }
 
-/// All type idents defined under `pub mod types { ... }`.
 fn collect_type_idents(file: &syn::File) -> BTreeSet<String> {
     types_mod_items(file)
         .into_iter()
@@ -596,8 +562,6 @@ fn collect_type_idents(file: &syn::File) -> BTreeSet<String> {
         .collect()
 }
 
-/// For each type ident, the local type idents it references — the adjacency for
-/// the closure.
 fn collect_type_field_refs(
     file: &syn::File,
     locals: &BTreeSet<String>,
@@ -646,7 +610,6 @@ fn close_over(seed: &str, refs: &HashMap<String, Vec<String>>, out: &mut BTreeSe
     }
 }
 
-/// Add `#[derive(JsonSchema)] #[schemars(crate=...)]` to every type in `needed`.
 fn anchor_jsonschema(file: &mut syn::File, needed: &BTreeSet<String>) -> usize {
     let mut n = 0;
     if let Some(items) = types_mod_items_mut(file) {
@@ -692,7 +655,6 @@ fn types_mod_items_mut(file: &mut syn::File) -> Option<&mut Vec<syn::Item>> {
     })
 }
 
-/// If `ty` is `&[T]` or `Vec<T>`, return `T`.
 fn slice_or_vec_inner(ty: &syn::Type) -> Option<&syn::Type> {
     let syn::Type::Reference(r) = ty else {
         return first_generic(ty, "Vec");
@@ -733,7 +695,6 @@ fn wrapped_types(ty: &syn::Type) -> Vec<&syn::Type> {
     }
 }
 
-/// Collect bare `types::Ident` leaf idents referenced anywhere in `ty`.
 fn collect_types_idents_in_ty(ty: &syn::Type, out: &mut Vec<String>) {
     if let syn::Type::Path(p) = ty {
         if p.path.segments.first().is_some_and(|s| s.ident == "types")
@@ -750,7 +711,6 @@ fn collect_types_idents_in_ty(ty: &syn::Type, out: &mut Vec<String>) {
     }
 }
 
-/// Collect local (defined-in-`types`) idents referenced in `ty` for adjacency.
 fn collect_local_idents(ty: &syn::Type, locals: &BTreeSet<String>, out: &mut Vec<String>) {
     if let syn::Type::Path(p) = ty
         && let Some(last) = p.path.segments.last()
@@ -768,8 +728,6 @@ fn collect_local_idents(ty: &syn::Type, locals: &BTreeSet<String>, out: &mut Vec
     }
 }
 
-/// Rewrite `types :: ...` occurrences (as `to_token_stream` renders them) to
-/// `crate :: generated :: types :: ...` for use in emitted source.
 fn rewrite_types_path(s: &str) -> String {
     s.replace("types ::", "crate :: generated :: types ::")
 }
@@ -953,7 +911,6 @@ mod tests {
             .collect()
     }
 
-    // ── slice_or_vec_inner ──
     #[test]
     fn slice_or_vec_inner_handles_vec_and_slice() {
         assert!(is_ident(
@@ -967,7 +924,6 @@ mod tests {
         assert!(slice_or_vec_inner(&ty("String")).is_none());
     }
 
-    // ── rewrite_types_path ──
     #[test]
     fn rewrite_types_path_rewrites() {
         assert_eq!(
@@ -977,7 +933,6 @@ mod tests {
         assert_eq!(rewrite_types_path("String"), "String");
     }
 
-    // ── rendered_local_type ──
     #[test]
     fn rendered_local_type_types_prefixed() {
         let out = rendered_local_type(&ty("types::Vm"), &locals()).unwrap();
@@ -996,7 +951,6 @@ mod tests {
         assert!(rendered_local_type(&ty("&str"), &locals()).is_none());
     }
 
-    // ── collect_types_idents_in_ty ──
     #[test]
     fn collect_types_idents_nested() {
         let mut out = Vec::new();
@@ -1018,7 +972,6 @@ mod tests {
         assert_eq!(out, vec!["Node".to_owned()]);
     }
 
-    // ── collect_local_idents ──
     #[test]
     fn collect_local_idents_finds_locals_only() {
         let mut out = Vec::new();
@@ -1029,7 +982,6 @@ mod tests {
         assert!(out2.is_empty());
     }
 
-    // ── classify ──
     #[test]
     fn classify_str_ref_to_string() {
         let (p, seeds) = classify("node", &ty("&str"), &locals()).unwrap();
@@ -1048,13 +1000,8 @@ mod tests {
     #[test]
     fn classify_typed_body_ref() {
         let (p, seeds) = classify("body", &ty("&VmConfig"), &locals()).unwrap();
-        // A by-leaf local type renders as the bare leaf ident (see
-        // rendered_local_type_by_local_leaf); only `types::`-prefixed paths are
-        // rewritten to `crate::generated::types::`.
         assert!(p.field_decl.contains("VmConfig"));
         assert_eq!(p.call_expr, "&args.body");
-        // Only `types::`-prefixed idents seed the JsonSchema closure; a bare
-        // by-leaf local contributes no seed.
         assert!(seeds.is_empty());
     }
 
@@ -1102,10 +1049,6 @@ mod tests {
         assert!(classify("x", &ty("HashMap<String, String>"), &locals()).is_none());
     }
 
-    /// Regression: an array query with a NUMERIC element type used to return
-    /// `None`, and because one unrenderable param drops the whole method, a
-    /// single `labels: Option<&Vec<i64>>` filter erased the entire
-    /// `repo_list_pull_requests` operation from the gitea surface.
     #[test]
     fn classify_accepts_scalar_array_query_not_just_string() {
         let (p, _) = classify("labels", &ty("Option<&'a ::std::vec::Vec<i64>>"), &locals())
@@ -1118,10 +1061,6 @@ mod tests {
         assert_eq!(p.call_expr, "args.labels.as_ref()");
     }
 
-    /// `&Vec<T>` and `&[T]` need DIFFERENT call exprs: a `Vec` does not deref to
-    /// itself, so `as_deref()` there produces `Option<&[T]>` and the generated
-    /// tool fails to compile. Caught only by building the real gitea surface —
-    /// the unit tests alone passed.
     #[test]
     fn classify_array_query_ref_shape_picks_the_right_call() {
         let (vec_ref, _) =
@@ -1135,9 +1074,6 @@ mod tests {
         assert_eq!(owned.call_expr, "args.ids");
     }
 
-    /// Regression: `Option<&Timestamp>` date filters matched no branch, and one
-    /// unrenderable param drops the whole method — 24 gitea operations,
-    /// including `issue_search_issues`, were lost to `since`/`before`.
     #[test]
     fn classify_accepts_timestamp_date_filter_query() {
         let (p, seeds) = classify(
@@ -1161,9 +1097,6 @@ mod tests {
         assert_eq!(p.call_expr, "args.names");
     }
 
-    /// Regression: progenitor renders `minimum: 1` integers as `NonZero*`,
-    /// which matched neither `SCALARS` nor a local `types::` path, so every
-    /// paginated operation using it was dropped.
     #[test]
     fn classify_accepts_nonzero_pagination_as_plain_integer() {
         let (p, seeds) =
@@ -1190,7 +1123,6 @@ mod tests {
         }
     }
 
-    // ── return_inner / return_is_surfaceable ──
     fn ret(s: &str) -> syn::ReturnType {
         syn::parse_str(s).unwrap()
     }
@@ -1260,7 +1192,6 @@ mod tests {
         ));
     }
 
-    // ── close_over ──
     #[test]
     fn close_over_walks_adjacency() {
         let mut refs: HashMap<String, Vec<String>> = HashMap::new();
@@ -1271,7 +1202,6 @@ mod tests {
         assert_eq!(out, ["A", "B", "C"].into_iter().map(String::from).collect());
     }
 
-    // ── file-level: collect_type_idents / field_refs / anchor / methods ──
     const GEN: &str = r"
         pub mod types {
             pub struct Vm { pub config: VmConfig }
@@ -1320,7 +1250,6 @@ mod tests {
         let file = gen_file();
         let ids = collect_type_idents(&file);
         let methods = collect_methods(&file, &ids).unwrap();
-        // get_vm, create_vm, delete_vm pair; mystery drops (no doc path).
         let names: Vec<_> = methods.iter().map(|m| m.ident.as_str()).collect();
         assert!(names.contains(&"get_vm"));
         assert!(names.contains(&"create_vm"));
@@ -1375,7 +1304,6 @@ mod tests {
         assert!(collect_type_idents(&file).is_empty());
     }
 
-    // ── emit_one / emit_surface ──
     fn method(http: &str, path: &str) -> Method {
         Method {
             ident: "do_thing".into(),
@@ -1478,9 +1406,6 @@ mod tests {
         assert!(out.contains("anyhow::Result<()>"));
     }
 
-    // #642: a 204 No Content is how a well-behaved API reports a successful
-    // DELETE. Dropping those withheld 144 real mutating operations on the gitea
-    // spec alone — an absence produced by a predicate, not chosen by anyone.
     #[test]
     fn a_unit_returning_operation_still_becomes_a_tool() {
         let mut del = method("DELETE", "/vms/{id}");

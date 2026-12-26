@@ -1,16 +1,3 @@
-//! Secrets-backend: a plugin that resolves secret references to values.
-//!
-//! Core stores a secret's metadata (name, backend kind, `ref_path`) but must
-//! not embed the platform knowledge to turn a reference like
-//! `op://Personal/orca-gh/token` into a value — that lives in a backend plugin
-//! (1Password, Bitwarden, Vault, …). A colocated provider contributes
-//! resolution through a [`SecretsBackend`] registered into a process-global
-//! registry — either in-process or, for an external subprocess plugin, a
-//! [`register_from_def`] JSON proxy the plugin-loader installs for
-//! `domain = "secrets_backend"`. The `auth` crate's `get_secret` resolves a
-//! non-inline secret by dispatching to the provider whose `name()` matches the
-//! secret's backend kind, the same way the `host_facts` domain works.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
@@ -18,23 +5,12 @@ use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 
-// ── Provider registry ────────────────────────────────────────────────────────
-
-/// A backend that resolves a secret reference to its value — one per backend
-/// kind. Registered into the process-global registry so `auth` can dispatch to
-/// it plugin-agnostically.
 #[async_trait::async_trait]
 pub trait SecretsBackend: Send + Sync {
-    /// Backend KIND (e.g. `"onepassword"`). Registry key; used to replace-in-place
-    /// on re-register, to deregister on plugin unload, and to match a secret's
-    /// recorded backend.
     fn name(&self) -> &str;
 
     async fn resolve(&self, ref_path: &str) -> Result<String>;
 
-    /// One-shot restore contract: `put` keeps exactly one previous value,
-    /// `restore_previous` reinstates it and forgets it, so a second restore
-    /// without an intervening `put` errors. Core also refuses that second call.
     async fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities::read_only()
     }
@@ -133,9 +109,6 @@ type Registered = (Arc<dyn SecretsBackend>, String);
 
 static GLOBAL: LazyLock<RwLock<Vec<Registered>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a secrets backend with the process-global registry. Names are
-/// unique: a second registration under a held name is refused, so a reload
-/// must deregister first.
 pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
     let name = provider.name().to_owned();
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
@@ -147,7 +120,6 @@ pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
     Ok(())
 }
 
-/// Snapshot of every registered backend.
 pub fn providers() -> Vec<Arc<dyn SecretsBackend>> {
     GLOBAL
         .read()
@@ -157,7 +129,6 @@ pub fn providers() -> Vec<Arc<dyn SecretsBackend>> {
         .collect()
 }
 
-/// Identifies one registration of `name`; a re-registration gets a new epoch.
 pub fn provider_epoch(name: &str) -> Option<String> {
     GLOBAL
         .read()
@@ -167,8 +138,6 @@ pub fn provider_epoch(name: &str) -> Option<String> {
         .map(|(_, e)| e.clone())
 }
 
-/// Deregister the backend named `name`, if present. The reversal path a plugin
-/// unload needs. Returns `true` if a backend was removed.
 pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -202,9 +171,6 @@ pub async fn resolve_via_mesh(name: &str) -> Result<utils::secret::Secret<String
     source.resolve_owned(name).await
 }
 
-/// Resolve `ref_path` through the registered backend whose `name()` matches
-/// `backend_kind`. Errors — never logging or including the resolved value — when
-/// no such backend is registered on this host.
 pub async fn resolve(backend_kind: &str, ref_path: &str) -> Result<String> {
     find(backend_kind)?.resolve(ref_path).await
 }
@@ -306,8 +272,6 @@ pub async fn restore_previous(backend_kind: &str, ref_path: &str) -> Result<()> 
     }
 }
 
-// ── Host-side proxy for loaded plugins ────────────────────────────────────────
-
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -395,21 +359,11 @@ fn str_arg<'a>(args: &'a JsonRpcValue, field: &str) -> Option<&'a str> {
     args.get(field).and_then(|v| v.as_str())
 }
 
-/// Build and register a [`SecretsBackend`] from a plugin backend descriptor plus
-/// an [`InvokeThunk`]. The plugin-loader calls this from its domain dispatch
-/// table for `domain = "secrets_backend"`.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_provider(Arc::new(SecretsBackendProxy { name, invoke }))
 }
 
-/// A [`SecretsBackend`] backed by a subprocess plugin reached over the JSON-proxy
-/// FFI boundary. `resolve()` offloads the synchronous [`InvokeThunk`] onto
-/// `spawn_blocking` and deserializes the JSON string result.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct SecretsBackendProxy {
     name: String,
@@ -451,14 +405,14 @@ impl SecretsBackend for SecretsBackendProxy {
         )
         .await
         .map(drop)
-        .map_err(|e| anyhow::anyhow!(utils::scrub::redact_values(&format!("{e:#}"), &[value])))
+        .map_err(|e| anyhow::anyhow!(scrub::redact_values(&format!("{e:#}"), &[value])))
     }
 
     async fn restore_previous(&self, ref_path: &str) -> Result<()> {
         self.call(RESTORE_OP, serde_json::json!({ "ref_path": ref_path }))
             .await
             .map(drop)
-            .map_err(|e| anyhow::anyhow!(utils::scrub::redact_values(&format!("{e:#}"), &[])))
+            .map_err(|e| anyhow::anyhow!(scrub::redact_values(&format!("{e:#}"), &[])))
     }
 
     async fn item(&self, ref_path: &str) -> Result<BTreeMap<String, String>> {
@@ -622,7 +576,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!err.contains("hunter2-secret"), "{err}");
-        assert!(err.contains(utils::scrub::REDACTED), "{err}");
+        assert!(err.contains(scrub::REDACTED), "{err}");
     }
 
     #[tokio::test]

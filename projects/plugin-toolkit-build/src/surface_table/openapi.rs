@@ -18,30 +18,6 @@ use crate::surface::openapi::{MarkerMap, check_marker_usage, is_write, markers_f
 const METHODS: &[&str] = &["get", "put", "post", "delete", "patch"];
 const BODY_PARAM: &str = "body";
 
-/// Build scripts need no import outside this module:
-///
-/// ```
-/// use plugin_toolkit_build::surface_table::openapi::{
-///     AuthScheme, EndpointBinding, EndpointFields, Options, ResponseRules, SurfaceAuth,
-/// };
-///
-/// let opts = Options {
-///     api_root: "/api".into(),
-///     auth: Some(SurfaceAuth {
-///         scheme: AuthScheme::Header,
-///         header: "Authorization".into(),
-///         template: "Bearer {}".into(),
-///         secret: "token".into(),
-///     }),
-///     response: ResponseRules::default(),
-///     endpoint: EndpointBinding {
-///         fields: EndpointFields::default(),
-///         ..EndpointBinding::default()
-///     },
-///     ..Options::default()
-/// };
-/// assert_eq!(opts.api_root, "/api");
-/// ```
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub api_root: String,

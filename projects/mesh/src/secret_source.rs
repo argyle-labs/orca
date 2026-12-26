@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::refusal::{refuse, refuse_unless};
 use db::mesh as pdb;
-use utils::jsonrpc::Request;
+use wire::jsonrpc::Request;
 
 pub(crate) const MESH_SECRET_RESOLVE_METHOD: &str = "mesh/secret-resolve";
 

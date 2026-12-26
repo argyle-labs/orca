@@ -1,17 +1,3 @@
-//! FFI proxy seam for the `container_runtime` capability domain.
-//!
-//! Mirrors the `storage` / `service` domain proxies: a plugin cdylib advertises
-//! a `container_runtime` backend, and the loader hands us an [`InvokeThunk`]
-//! that maps an op to a `"{prefix}.{op}"` call across the FFI boundary. We wrap
-//! that thunk in a [`ContainerRuntimeProxy`] implementing [`RuntimeAdapter`],
-//! so a plugin-provided runtime adapter (docker/bollard, lxc/Proxmox-API) drives
-//! the reconciler exactly like an in-process adapter. No concrete runtime client
-//! (bollard, PVE API) lives in core — each rides in its owning plugin.
-//!
-//! Plugins reuse [`dispatch_op`] to route the op set back onto their own
-//! `dyn RuntimeAdapter` without hand-writing the match, symmetric with
-//! `storage::dispatch_op`.
-
 #![expect(
     clippy::disallowed_types,
     reason = "erased-invoke FFI seam: InvokeThunk and dispatch_op carry plugin wire JSON"
@@ -42,8 +28,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-// ── Host-side proxy ──────────────────────────────────────────────────────────
-
 struct ContainerRuntimeProxy {
     kind: RuntimeKind,
     capabilities: Vec<String>,
@@ -55,10 +39,6 @@ impl ContainerRuntimeProxy {
         self.capabilities.iter().any(|c| c == capability)
     }
 
-    /// Serialize `args`, run the sync thunk off the async runtime, decode the
-    /// result. FFI transport/decode failures and plugin-reported errors both
-    /// map back into [`AdapterError`] — a plugin error is a JSON-encoded
-    /// `AdapterError` (preserving the variant); anything else is `Transport`.
     async fn call<A: Serialize, R: DeserializeOwned>(
         &self,
         op: &'static str,
@@ -203,9 +183,6 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
     }
 
     fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
-        // The proxy itself performs recovery over FFI, but only when the backend
-        // advertised the capability — otherwise the reconciler escalates rather
-        // than round-tripping an op the plugin doesn't implement.
         self.advertises(CAP_WEDGE_RECOVER).then_some(self)
     }
 }

@@ -1,23 +1,3 @@
-//! Per-system remediation policy — the gate that governs whether orca's
-//! self-healing controllers may take automatic, state-changing action.
-//!
-//! The health *view* stays a pure read; this policy sits on the *controller*
-//! path only. A controller (today the storage self-heal loop; container
-//! wedge/reconcile is a planned second consumer) consults the local host's
-//! policy at the point of a would-be remediation and either acts, proposes the
-//! action for approval, or stays silent:
-//!
-//! * `auto_fix`        — remediate automatically, silently.
-//! * `auto_fix_notify` — remediate automatically AND emit a notification of
-//!   what was done.
-//! * `notify`          — do NOT act; emit a dismissable notification carrying
-//!   the PROPOSED remediation action for the operator to approve.
-//! * `disabled`        — do not act and do not notify (silent).
-//!
-//! The policy is a per-host [`db::settings`] row (`remediation.policy`) and
-//! defaults to [`RemediationPolicy::Notify`] when unset — the conservative
-//! stance: orca never auto-acts until the operator opts in.
-
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -59,14 +39,11 @@ impl RemediationPolicy {
         }
     }
 
-    /// Whether the controller may take state-changing remediation action.
     #[must_use]
     pub const fn acts(&self) -> bool {
         matches!(self, Self::AutoFix | Self::AutoFixNotify)
     }
 
-    /// Whether the controller emits a notification — the proposed action when it
-    /// does not act (`notify`), or a record of what it did (`auto_fix_notify`).
     #[must_use]
     pub const fn notifies(&self) -> bool {
         matches!(self, Self::Notify | Self::AutoFixNotify)
@@ -86,19 +63,13 @@ impl std::str::FromStr for RemediationPolicy {
     }
 }
 
-/// Settings-table key holding this host's remediation policy.
 pub const POLICY_KEY: &str = "remediation.policy";
 
-/// Read the local host's remediation policy, defaulting to
-/// [`RemediationPolicy::Notify`] when unset or unparseable (never auto-act
-/// until the operator opts in).
 pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
     Ok(db::settings::get(conn, POLICY_KEY)?
         .and_then(|v| v.parse().ok())
         .unwrap_or_default())
 }
-
-// ── Tools: system.remediation.{get,set} ──────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug)]
@@ -155,6 +126,18 @@ fn remediation_set(
     Ok(RemediationSetOutput {
         policy: args.policy,
     })
+}
+
+#[must_use]
+pub fn database_check(reason: &str, verify: &str) -> contract::Remediation {
+    contract::ManualSteps::new(reason)
+        .step(
+            "Check this system's database",
+            "it reports the database's health and schema version; restore the database from its last backup if it reports damage",
+        )
+        .command("orca db detail")
+        .verify(verify)
+        .into()
 }
 
 #[cfg(test)]

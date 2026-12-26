@@ -52,8 +52,6 @@ pub fn validate_url(raw: &str) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-/// True when `url` points at whichever system calls it. The unspecified
-/// address counts: connecting to it reaches the caller itself.
 pub fn is_loopback(url: &str) -> bool {
     match url::Url::parse(url).ok().as_ref().and_then(url::Url::host) {
         Some(url::Host::Ipv4(ip)) => is_self_v4(ip),
@@ -89,7 +87,6 @@ const fn is_private_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// 100.64.0.0/10, where Tailscale hands out its IPv4 addresses.
 const fn is_cgnat(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     a == 100 && (b & 0xc0) == 64
@@ -157,8 +154,6 @@ pub fn upsert(conn: &Connection, row: &ServiceEndpointRow) -> Result<()> {
     Ok(())
 }
 
-/// Rewrites a live row in place. A row tombstoned since it was read stays
-/// deleted; returns whether a live row was updated.
 pub fn update(conn: &Connection, row: &ServiceEndpointRow) -> Result<bool> {
     Ok(conn.execute(
         "UPDATE service_endpoints SET instance_id = ?2, url = ?3, protocol = ?4, tags = ?5,
@@ -189,10 +184,6 @@ fn export(conn: &Connection) -> Result<ReplicaJson> {
     ::replicate::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
 }
 
-/// Columns a peer's copy may carry. `label` is description only, so any member
-/// may edit it; everything that decides where calls go, what speaks there,
-/// whether the row is an LLM provider, or whether it exists is owned by the
-/// system that created the row.
 const PEER_WRITABLE: &[&str] = &[
     "instance_id",
     "url",

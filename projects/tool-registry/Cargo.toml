@@ -16,6 +16,7 @@ testing = []
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+wire = { workspace = true, features = ["cli"] }
 contract = { workspace = true }
 futures = { workspace = true }
 inventory = { workspace = true }
@@ -26,10 +27,11 @@ serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
 tracing = { workspace = true }
 utils = { workspace = true }
+scrub = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

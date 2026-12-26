@@ -1,7 +1,3 @@
-//! Email can't render interactive [`Action`](crate::Action) buttons, so actions
-//! degrade to `- {label}` lines and `click` becomes a trailing `Open: {url}`
-//! line, per the crate's rendering guidance.
-
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,8 +12,6 @@ use smtp_proto::{AUTH_LOGIN, AUTH_PLAIN, AUTH_XOAUTH2};
 
 use crate::{Backend, BackendError, Event, MessageRef, Severity};
 
-/// Resolved SMTP backend config. Built once at startup from settings; recipients
-/// come from a configured list because the identity directory has no email field.
 pub struct SmtpBackend {
     host: String,
     port: u16,
@@ -51,8 +45,6 @@ impl Backend for SmtpBackend {
     }
 
     async fn emit(&self, event: &Event) -> Result<MessageRef, BackendError> {
-        // Spam guard: SMTP only mails Warn+ by default, without touching global
-        // routing. Below the floor is a no-op success, not an error.
         if !passes_floor(event.severity, self.min_severity) {
             return Ok(MessageRef::new("smtp", "skipped"));
         }
@@ -93,8 +85,6 @@ impl Backend for SmtpBackend {
             .map_err(|e| BackendError::Transport(format!("smtp send: {e}")))?;
         drop(client.quit().await);
 
-        // The final line of the SMTP response often carries the queued id; fall
-        // back to a fixed marker so the MessageRef is always populated.
         let id = response
             .message
             .lines()
@@ -109,7 +99,7 @@ impl Backend for SmtpBackend {
 const SMTP_TIMEOUT: Duration = Duration::from_mins(1);
 
 fn smtp_client(backend: &SmtpBackend) -> Result<SmtpClientBuilder<String>, BackendError> {
-    let tls = utils::tls::client_config(utils::tls::TlsVersions::Tls12And13)
+    let tls = tls::client_config(tls::TlsVersions::Tls12And13)
         .map_err(|e| BackendError::Transport(format!("smtp tls setup: {e}")))?
         .with_platform_verifier()
         .map_err(|e| BackendError::Transport(format!("smtp tls roots: {e}")))?
@@ -202,12 +192,10 @@ fn is_domain(domain: &str) -> bool {
     })
 }
 
-/// True when `sev` clears the `floor` (the min-severity gate).
 fn passes_floor(sev: Severity, floor: Severity) -> bool {
     sev >= floor
 }
 
-/// Single-line subject: `[SEVERITY] title`, with newlines stripped.
 #[must_use]
 pub fn render_subject(event: &Event) -> String {
     let word = match event.severity {
@@ -220,9 +208,6 @@ pub fn render_subject(event: &Event) -> String {
     format!("[{word}] {title}")
 }
 
-/// Plain-text body: title, blank line, body; then Host/Source lines when set;
-/// then each field as `key: value`; actions degrade to `- label` lines; a set
-/// `click` becomes a trailing `Open: url` line.
 #[must_use]
 pub fn render_body(event: &Event) -> String {
     let mut out = String::new();
@@ -248,7 +233,6 @@ pub fn render_body(event: &Event) -> String {
     out
 }
 
-/// Split a recipients setting on commas/whitespace, trimming and dropping empties.
 #[must_use]
 pub fn parse_recipients(raw: &str) -> Vec<String> {
     raw.split([',', ' ', '\t', '\n', '\r'])
@@ -258,7 +242,6 @@ pub fn parse_recipients(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parse a severity name (case-insensitive), defaulting to `Warn` on unknown.
 #[must_use]
 pub fn parse_severity(raw: &str) -> Severity {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -269,9 +252,6 @@ pub fn parse_severity(raw: &str) -> Severity {
     }
 }
 
-/// Read SMTP settings and register an [`SmtpBackend`] iff host+from+recipients
-/// are all present. Best-effort: missing config logs and returns without
-/// registering; it never panics or fails daemon startup.
 pub fn register_from_settings() {
     let loaded = Db::process().read(|c| {
         let host = db::settings::get(c, "notify.smtp.host")?;

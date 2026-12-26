@@ -4,25 +4,17 @@ use anyhow::{Context, Result};
 
 use crate::{openapi, surface};
 
-/// How the generated `make_client` authenticates each request. The template
-/// forms produce a single header whose value the endpoint's `token` fills in.
 #[derive(Debug)]
 pub enum Auth<'a> {
-    /// `Authorization: Bearer <token>`.
     Bearer,
-    /// A single header. `value_template` must contain `{token}`, replaced with
-    /// the endpoint's stored token at call time — e.g.
-    /// `Auth::header("authorization", r#"MediaBrowser Token="{token}""#)`.
     Header {
         name: &'a str,
         value_template: &'a str,
     },
-    /// No auth header (public API). `token` is still stored but unused.
     None,
 }
 
 impl<'a> Auth<'a> {
-    /// Convenience constructor for [`Auth::Header`].
     #[must_use]
     pub const fn header(name: &'a str, value_template: &'a str) -> Self {
         Auth::Header {
@@ -31,9 +23,6 @@ impl<'a> Auth<'a> {
         }
     }
 
-    /// `(header_name, value_expr)` for the generated `make_client`, or `None`
-    /// for [`Auth::None`]. `value_expr` is a Rust expression string that
-    /// formats the header value from the in-scope `row.token`.
     fn header_wiring(&self) -> Option<(String, String)> {
         match self {
             Auth::Bearer => Some((
@@ -44,8 +33,6 @@ impl<'a> Auth<'a> {
                 name,
                 value_template,
             } => {
-                // Turn the `{token}` template into a `format!` call. `{` / `}`
-                // that are not the token placeholder are escaped for format!.
                 let fmt = value_template
                     .replace('{', "{{")
                     .replace('}', "}}")
@@ -57,19 +44,11 @@ impl<'a> Auth<'a> {
     }
 }
 
-/// The declaration a plugin's `build.rs` hands to [`openapi_plugin`].
 #[derive(Debug)]
 pub struct OpenApiPlugin<'a> {
-    /// orca domain **and** the generated module/flavor name — must be a valid
-    /// Rust identifier (no hyphens), since it names the `generated`/`surface`
-    /// modules and the `#[orca_tool(domain = …)]` on every emitted tool.
     pub domain: &'a str,
-    /// Path to the vendored spec file (its directory is scanned for the
-    /// `x-orca-user-callable` surface exceptions).
     pub spec: &'a str,
-    /// Restrict codegen to these paths (empty = the whole spec = full API).
     pub keep_paths: &'a [&'a str],
-    /// How the generated `make_client` authenticates.
     pub auth: Auth<'a>,
 }
 
@@ -80,11 +59,8 @@ pub fn openapi_plugin(cfg: &OpenApiPlugin<'_>) -> Result<()> {
         .parent()
         .context("spec path has no parent directory")?;
 
-    // 1. Progenitor client → <domain>_codegen.rs
     openapi::write_one(spec_path, &out_dir, cfg.domain, cfg.domain, cfg.keep_paths)?;
-    // 2. Tool surface (reads the codegen file, anchors JsonSchema, emits tools).
     surface::openapi::generate(specs_dir, &out_dir, cfg.domain)?;
-    // 3. endpoint_resource! registry + make_client, derived from the auth model.
     let wiring = emit_wiring(cfg.domain, &cfg.auth);
     let wiring_path = out_dir.join(format!("{}_wiring.rs", cfg.domain));
     std::fs::write(&wiring_path, wiring)
@@ -96,8 +72,6 @@ pub fn openapi_plugin(cfg: &OpenApiPlugin<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Emit the `endpoint_resource!` row struct + the async `make_client` the
-/// surface generator calls, for domain `domain` under auth scheme `auth`.
 fn emit_wiring(domain: &str, auth: &Auth<'_>) -> String {
     let struct_ident = format!("{}Endpoint", pascal(domain));
     let client_build = match auth.header_wiring() {
@@ -140,7 +114,6 @@ fn emit_wiring(domain: &str, auth: &Auth<'_>) -> String {
     )
 }
 
-/// `home_assistant` / `home-assistant` → `HomeAssistant`.
 fn pascal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut cap = true;
@@ -174,7 +147,6 @@ mod tests {
             .header_wiring()
             .unwrap();
         assert_eq!(name, "authorization");
-        // {token} → {}, the literal quotes survive, result is a valid format! arg.
         assert!(val.starts_with("format!("));
         assert!(val.contains("MediaBrowser Token="));
         assert!(val.contains("{}"));

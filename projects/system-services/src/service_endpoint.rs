@@ -1,7 +1,3 @@
-//! Typed endpoints on service instances, and the LLM-provider view derived
-//! from them. Every caller that needs "which LLM backends exist" reads
-//! [`llm_providers`] rather than re-filtering endpoints itself.
-
 use std::collections::{BTreeSet, HashSet};
 
 use anyhow::{Result, anyhow, bail};
@@ -127,7 +123,6 @@ pub fn instances() -> Result<Vec<InstanceRef>> {
     Ok(out)
 }
 
-/// Resolve an instance by its id or its `<provider>/<instance>` name.
 pub fn resolve_instance(key: &str) -> Result<InstanceRef> {
     let key = key.trim();
     instances()?
@@ -136,8 +131,6 @@ pub fn resolve_instance(key: &str) -> Result<InstanceRef> {
         .ok_or_else(|| anyhow!("service instance {key:?} not found"))
 }
 
-/// Endpoints whose instance still exists; rows orphaned by a missed cascade are
-/// left out.
 pub fn list(conn: &Connection, instance_id: Option<&str>) -> Result<Vec<Endpoint>> {
     let live: HashSet<String> = instances()?.into_iter().map(|i| i.id).collect();
     Ok(store::list(conn, instance_id)?
@@ -156,8 +149,6 @@ pub struct NewEndpoint<'a> {
     pub label: Option<&'a str>,
 }
 
-/// A loopback URL is only meaningful on the system it is relative to, so the
-/// instance's host must name a known system.
 fn require_system_for_loopback(conn: &Connection, url: &str, instance: &InstanceRef) -> Result<()> {
     if store::is_loopback(url) && system::system_id::resolve(conn, &instance.host).is_none() {
         bail!(
@@ -202,13 +193,11 @@ impl EndpointPatch<'_> {
         self.is_label_only() && self.label.is_none()
     }
 
-    /// A label is description only, so any member may edit it in place.
     const fn is_label_only(&self) -> bool {
         self.url.is_none() && self.protocol.is_none() && self.tags.is_none()
     }
 }
 
-/// The system a change to an endpoint must be applied on.
 enum Owner {
     Here,
     Origin(String),
@@ -232,13 +221,12 @@ fn audit_origin_failure(reference: &str, verb: &str, origin: &str, err: &anyhow:
         target: "audit",
         correlation_id = %reference,
         verb,
-        origin = %utils::scrub::redact_text(origin),
-        detail = %utils::scrub::redact_text(&format!("{err:#}")),
+        origin = %scrub::redact_text(origin),
+        detail = %scrub::redact_text(&format!("{err:#}")),
         "origin system did not apply the change"
     );
 }
 
-/// Applies `verb` on the endpoint's origin system, which alone may change it.
 async fn on_origin<T: serde::de::DeserializeOwned>(
     ctx: &contract::ToolCtx,
     origin: &str,
@@ -455,9 +443,6 @@ pub struct LlmProvider {
     pub protocol: String,
 }
 
-/// Every LLM backend reachable through an enabled service instance: endpoints
-/// tagged `llm` or speaking `openai-compatible`. Endpoints whose instance is
-/// disabled or gone are omitted.
 pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
     let live: std::collections::HashMap<String, InstanceRef> = instances()?
         .into_iter()

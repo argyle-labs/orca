@@ -1,11 +1,6 @@
-//! Admin gate for tools with `execute_gated = false`. Fail closed: a missing
-//! caller is refused, and the check is tier-aware via
-//! [`CallerIdentity::satisfies`], never role-string equality.
-
 use crate::contract::{CallerIdentity, ToolCtx};
 use anyhow::{Result, bail};
 
-/// Only [`verified_admin`] constructs one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admin(());
 
@@ -26,7 +21,7 @@ fn check_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
         Some(c) if c.satisfies("admin") => Ok(()),
         Some(c) => bail!(
             "{}",
-            utils::refusal::deny(
+            contract::refusal::deny(
                 subject,
                 &format!(
                     "requires role 'admin'; caller '{}' has '{}'",
@@ -36,7 +31,7 @@ fn check_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
         ),
         None => bail!(
             "{}",
-            utils::refusal::deny(
+            contract::refusal::deny(
                 subject,
                 "the call carries no caller identity, so admin cannot be verified",
             )

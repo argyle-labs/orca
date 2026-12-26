@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use derive_tool::orca_tool;
 
-// ── Typed entities ──────────────────────────────────────────────────────────
-
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Debug, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum FsNodeKind {
@@ -59,8 +57,6 @@ pub struct FsRootEntry {
     pub exists: bool,
     pub file_count: u32,
 }
-
-// ── Args / Outputs ──────────────────────────────────────────────────────────
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsListArgs {
@@ -264,10 +260,6 @@ pub struct FsDeleteOutput {
     pub applied: Vec<String>,
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Tools — call free fns in the crate root directly. No service trait.
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[orca_tool(
     id = "e082ca95-d32d-7c96-b8ba-dec4ae9ce5ad",
     domain = "files",
@@ -279,11 +271,16 @@ pub struct FsDeleteOutput {
 fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsListOutput> {
     let mut out = FsListOutput::default();
     if args.root.is_none() && args.path.is_empty() {
-        out.roots = crate::roots_list(&ctx.config)?;
+        out.roots = crate::roots_list(&ctx.config, crate::RootScope::for_ctx(ctx))?;
         let conn = db::open_default()?;
         out.ignore_patterns = crate::docs::list_ignore_patterns(&conn)?;
     } else {
-        let mut entries = crate::list(&ctx.config, args.root.as_deref(), &args.path)?;
+        let mut entries = crate::list(
+            &ctx.config,
+            crate::RootScope::for_ctx(ctx),
+            args.root.as_deref(),
+            &args.path,
+        )?;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         let params = contract::paging::PageParams {
             limit: args.limit,
@@ -308,7 +305,13 @@ fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsListOu
 fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsTreeOutput> {
     let FsTreeArgs { root, path, raw } = args;
     Ok(FsTreeOutput {
-        nodes: crate::tree(&ctx.config, root.as_deref(), &path, raw.unwrap_or(false))?,
+        nodes: crate::tree(
+            &ctx.config,
+            crate::RootScope::for_ctx(ctx),
+            root.as_deref(),
+            &path,
+            raw.unwrap_or(false),
+        )?,
     })
 }
 
@@ -321,7 +324,13 @@ fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsTreeOu
 )]
 fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsReadOutput> {
     let llm = args.format.as_deref() == Some("llm");
-    let content = crate::read(&ctx.config, args.root.as_deref(), &args.path, llm)?;
+    let content = crate::read(
+        &ctx.config,
+        crate::RootScope::for_ctx(ctx),
+        args.root.as_deref(),
+        &args.path,
+        llm,
+    )?;
     Ok(FsReadOutput {
         root: args.root,
         path: args.path,
@@ -338,7 +347,12 @@ fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsReadOu
 )]
 fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsSearchOutput> {
     let filter = args.root.as_deref().unwrap_or("all");
-    let hits = crate::search(&ctx.config, &args.query, filter)?;
+    let hits = crate::search(
+        &ctx.config,
+        crate::RootScope::for_ctx(ctx),
+        &args.query,
+        filter,
+    )?;
     Ok(FsSearchOutput {
         query: args.query,
         hits,
@@ -355,7 +369,12 @@ fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsSe
 )]
 fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsStatOutput> {
     let FsStatArgs { root, path } = args;
-    crate::stat(&ctx.config, root.as_deref(), &path)
+    crate::stat(
+        &ctx.config,
+        crate::RootScope::for_ctx(ctx),
+        root.as_deref(),
+        &path,
+    )
 }
 
 #[orca_tool(
@@ -479,8 +498,6 @@ mod tests {
         assert_eq!(cli.args.path, "a.md");
     }
 
-    // ── ctx / scratch helpers (mirrors lib.rs test style) ────────────────────
-
     fn process_home() -> PathBuf {
         contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)
             .unwrap()
@@ -521,8 +538,6 @@ mod tests {
         .unwrap();
     }
 
-    // ── fs_list ──────────────────────────────────────────────────────────────
-
     #[test]
     fn fs_list_directory_paginates_and_sorts() {
         let dir = scratch("list");
@@ -536,9 +551,7 @@ mod tests {
             cursor: None,
         };
         let out = fs_list(args, &ctx()).unwrap();
-        // Roots are only populated with no path; directory listing skips them.
         assert!(out.roots.is_empty());
-        // Limit clamps the page to 2 sorted-by-path entries; total spans all 3.
         assert_eq!(out.entries.len(), 2);
         assert_eq!(out.entries[0].name, "a.txt");
         assert_eq!(out.entries[1].name, "b.txt");
@@ -560,8 +573,6 @@ mod tests {
         assert!(err.to_string().contains("must be absolute"), "got: {err}");
     }
 
-    // ── fs_tree ──────────────────────────────────────────────────────────────
-
     #[test]
     fn fs_tree_returns_nodes_for_directory() {
         let dir = scratch("tree");
@@ -572,16 +583,12 @@ mod tests {
             raw: Some(true),
         };
         let out = fs_tree(args, &ctx()).unwrap();
-        // Path is the root-relative filename; the display name derives from the
-        // markdown title ("# hi" → "hi"), so match on path.
         assert!(
             out.nodes.iter().any(|n| n.path == "only.md"),
             "expected only.md in {:?}",
             out.nodes.iter().map(|n| &n.path).collect::<Vec<_>>()
         );
     }
-
-    // ── fs_read ──────────────────────────────────────────────────────────────
 
     #[test]
     fn fs_read_plain_returns_verbatim_content() {
@@ -738,11 +745,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ── fs_search ────────────────────────────────────────────────────────────
-
     #[test]
     fn fs_search_echoes_query_and_empty_on_unknown_root() {
-        // A filter matching no registered root and not "docs" yields no hits.
         let args = FsSearchArgs {
             query: "zzz_unlikely_term_qwxyz".into(),
             root: Some("no_such_root_filter".into()),
@@ -751,8 +755,6 @@ mod tests {
         assert_eq!(out.query, "zzz_unlikely_term_qwxyz");
         assert!(out.hits.is_empty());
     }
-
-    // ── fs_stat ──────────────────────────────────────────────────────────────
 
     #[test]
     fn fs_stat_reports_file_size_and_existence() {
@@ -782,8 +784,6 @@ mod tests {
         assert!(!out.exists);
         assert_eq!(out.size, 0);
     }
-
-    // ── fs_update ────────────────────────────────────────────────────────────
 
     #[test]
     fn fs_update_writes_file() {
@@ -823,8 +823,6 @@ mod tests {
             "got: {err}"
         );
     }
-
-    // ── fs_delete ────────────────────────────────────────────────────────────
 
     #[test]
     fn fs_delete_removes_file() {

@@ -1,5 +1,3 @@
-//! OAuth token storage — per-service access/refresh tokens persisted in orca.db.
-
 use anyhow::Result;
 use rusqlite::Connection;
 
@@ -76,7 +74,6 @@ mod tests {
         assert_eq!(found.access_token, "gha_abc");
         assert_eq!(found.refresh_token.as_deref(), Some("refresh_xyz"));
 
-        // Upsert updates
         let row2 = TokenRow {
             service: "github".into(),
             access_token: "new_token".into(),

@@ -12,7 +12,7 @@ function dependent(name: string, features: string[], ownFeatures: Record<string,
   };
 }
 
-test("only an allowed crate may enable orca-dispatch's core feature", () => {
+await test("only an allowed crate may enable orca-dispatch's core feature", () => {
   assert.deepEqual(
     restrictedFeatureViolations(
       [dependent("orca-system", ["core"]), dependent("some-plugin", ["core"]), dependent("other", ["in-process"])],
@@ -22,7 +22,7 @@ test("only an allowed crate may enable orca-dispatch's core feature", () => {
   );
 });
 
-test("enabling core through the crate's own feature table is caught", () => {
+await test("enabling core through the crate's own feature table is caught", () => {
   assert.deepEqual(
     restrictedFeatureViolations(
       [dependent("a", [], { x: ["dispatch/core"] }), dependent("b", [], { y: ["dispatch?/core"] })],

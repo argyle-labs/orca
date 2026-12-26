@@ -50,7 +50,7 @@ plugin's `tool_calls`, and allowed for that user's role. A parent invocation tha
 was not execute-confirmed forces the child into `dryRun`, so a tool without
 dry-run support refuses.
 
-Every successful result is passed through `utils::scrub::redact_result` before it
+Every successful result is passed through `scrub::redact_result` before it
 reaches the plugin (errors through `scrub_line`). One vocabulary, `is_sensitive_key`,
 decides which names are secret, and one marker, `***`, replaces what it hides:
 
@@ -160,6 +160,25 @@ let mut events = http.events(Request::new("GET", sse_url))?; // EventStream (SSE
 draining reqwest's `bytes_stream()`, so a plugin never names `futures`'s
 `StreamExt`. Source:
 [`../../projects/plugin-toolkit/src/client.rs`](../../projects/plugin-toolkit/src/client.rs).
+
+With the `http`, `graphql` and `openapi` features, `use plugin_toolkit::prelude::*;` puts `http::Client`,
+`graphql::Client` and `openapi::parse_str` in scope. Reach transport through
+these names, never `net::http`, `::graphql` or `::openapi` directly, so a
+transport fix lands once for every plugin.
+
+## Shared judgement (`scrub`, `capacity_trend`, `mount_audit`)
+
+A plugin gathers facts; orca owns the verdict. The toolkit re-exports these so
+every plugin applies the same rules:
+
+- `plugin_toolkit::scrub` redacts against the one secret keyword list the
+  daemon's log sink and the dry-run redactor use.
+- `plugin_toolkit::capacity_trend` projects time-to-full from
+  `(ts, used, total)` samples for any resource that fills (guest rootfs,
+  LVM-thin pool, share).
+- `plugin_toolkit::mount_audit` classifies mount risk. The plugin does the
+  `stat`-and-compare on the node; orca decides whether an uncapped bind mount on
+  the hypervisor root filesystem means a guest can fill the host.
 
 ## Long-lived child process (`process`)
 

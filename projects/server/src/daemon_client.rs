@@ -1,15 +1,3 @@
-//! Concrete `DaemonClient` — the CLI/embedder → local-daemon HTTP transport.
-//!
-//! This is the ONE place the `utils::http` client for the CLI→daemon round-trip
-//! lives. `dispatch` defines the [`dispatch::cli::DaemonClient`]
-//! trait and routes `exec_local_daemon` / `post_daemon_raw` / `fetch_unit_ops`
-//! through it, but links no HTTP stack itself — that is what lets a plugin
-//! (which links `dispatch` only for the `register_op!` / `OrcaTool` surface)
-//! shed reqwest/rustls entirely. See [[plugins-stay-thin]].
-//!
-//! The orca binary installs one of these at startup via
-//! [`dispatch::cli::set_daemon_client`].
-
 use anyhow::Result;
 use dispatch::cli::{DaemonClient, DaemonEndpoint};
 use std::future::Future;
@@ -20,7 +8,6 @@ use utils::json::JsonRpcValue;
 pub struct HttpDaemonClient;
 
 impl HttpDaemonClient {
-    /// Install the HTTP daemon client as the process-global transport.
     pub fn install() {
         dispatch::cli::set_daemon_client(Box::new(Self));
     }
@@ -56,10 +43,8 @@ impl DaemonClient for HttpDaemonClient {
     ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
         Box::pin(async move {
             let url = format!("{}/api/v1/{}", daemon.url(), name);
-            let mut req = local_request(utils::http::shared().post(&url)).json(&args);
+            let mut req = local_request(net::http::shared().post(&url)).json(&args);
             if let Some(sid) = daemon.state_dir().and_then(read_session_id) {
-                // Daemon middleware accepts cookie or bearer for the same session
-                // row. Cookie form keeps us bit-for-bit identical to the UI.
                 req = req.header("cookie", format!("orca_session={sid}"));
             } else if let Some(tok) = daemon.state_dir().and_then(read_loopback_token) {
                 req = req.header("authorization", format!("Bearer {tok}"));
@@ -74,7 +59,6 @@ impl DaemonClient for HttpDaemonClient {
             let status = resp.status;
             let text = String::from_utf8_lossy(&resp.body).into_owned();
             if !(200..300).contains(&status) {
-                // A remediation renders as numbered steps via `OrcaError`'s Display.
                 if let Ok(oe) = serde_json::from_str::<contract::OrcaError>(&text)
                     && oe.remediation.is_some()
                 {
@@ -94,7 +78,7 @@ impl DaemonClient for HttpDaemonClient {
     ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
         Box::pin(async move {
             let url = format!("{}{}", daemon.url(), path);
-            let mut req = local_request(utils::http::shared().get(&url));
+            let mut req = local_request(net::http::shared().get(&url));
             if let Some(sid) = daemon.state_dir().and_then(read_session_id) {
                 req = req.header("cookie", format!("orca_session={sid}"));
             } else if let Some(tok) = daemon.state_dir().and_then(read_loopback_token) {
@@ -117,8 +101,7 @@ impl DaemonClient for HttpDaemonClient {
     }
 }
 
-/// The local daemon never redirects; following one could replay args off-box.
-const fn local_request(req: utils::http::RequestBuilder) -> utils::http::RequestBuilder {
+const fn local_request(req: net::http::RequestBuilder) -> net::http::RequestBuilder {
     req.follow_redirects(false)
         .no_timeout()
         .max_body(usize::MAX)

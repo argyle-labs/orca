@@ -1,7 +1,7 @@
 use std::fmt;
 
 use tracing::warn;
-use utils::jsonrpc::ErrorObject;
+use wire::jsonrpc::ErrorObject;
 
 #[derive(Debug)]
 pub struct PeerRefusal(pub String);
@@ -28,10 +28,8 @@ macro_rules! refuse_unless {
     };
 }
 
-/// An authorization refusal: the peer sees only the generic denial, `detail`
-/// goes to the audit log.
 pub(crate) fn denial(subject: &str, detail: &str) -> PeerRefusal {
-    PeerRefusal(utils::refusal::deny(subject, detail))
+    PeerRefusal(contract::refusal::deny(subject, detail))
 }
 
 macro_rules! deny_unless {

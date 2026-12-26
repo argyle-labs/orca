@@ -14,14 +14,14 @@ pub fn render_invoke_error(err: &serde_json::Value) -> String {
         | serde_json::Value::Bool(_)
         | serde_json::Value::Number(_)
         | serde_json::Value::Array(_)
-        | serde_json::Value::Object(_)) => utils::scrub::redact_json(other.clone()).to_string(),
+        | serde_json::Value::Object(_)) => scrub::redact_json(other.clone()).to_string(),
     };
     redact_error_text(&text)
 }
 
 #[cfg(feature = "in-process")]
 fn redact_error_text(text: &str) -> String {
-    utils::scrub::redact_text(text)
+    scrub::redact_text(text)
 }
 
 #[cfg(not(feature = "in-process"))]
@@ -29,8 +29,6 @@ fn redact_error_text(text: &str) -> String {
     text.to_owned()
 }
 
-/// Wraps a serialized [`OrcaError`] on the backend error wire, so an upstream
-/// JSON body that happens to look like one stays plain text.
 const ORCA_ERROR_ENVELOPE: &str = "orca_error";
 
 #[expect(
@@ -68,8 +66,7 @@ pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
 )]
 pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
     let inner = err.get(ORCA_ERROR_ENVELOPE)?;
-    let mut oe: OrcaError =
-        serde_json::from_value(utils::scrub::redact_json(inner.clone())).ok()?;
+    let mut oe: OrcaError = serde_json::from_value(scrub::redact_json(inner.clone())).ok()?;
     oe.message = redact_error_text(&oe.message);
     oe.code = oe.code.as_deref().map(redact_error_text);
     oe.context = oe.context.as_deref().map(redact_error_text);
@@ -78,37 +75,32 @@ pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
             Some(context) => format!("{context}: {}", oe.message),
             None => oe.message.clone(),
         };
-        oe.message = utils::refusal::reason("plugin backend", &detail);
+        oe.message = refusal::reason("plugin backend", &detail);
     }
     Some(oe)
 }
 
 mod def;
-pub use def::{OrcaOp, OrcaToolDef};
+pub use def::{OrcaOp, OrcaToolDef, OwnedTarget};
 
 mod error;
 pub use error::{ErrorKind, OrcaError, OrcaResult};
 
 pub mod json_any;
 
-/// Shared pagination primitive for every `*.list` verb (PageParams + Page<T>).
 pub mod paging;
-/// Structured way out of a blocked state (automatic op or manual steps).
+pub mod refusal;
 pub mod remediation;
 pub use remediation::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, Blocked, Completion, CompletionInput,
     FollowUpCall, ManualStep, ManualSteps, MissingAccess, Remediation, Remedy, SaveTarget,
 };
-/// Dry-run plan returned by execute-gated tools (see `plan::ExecutionPlan`).
 pub mod plan;
-/// Per-verb risk level.
 pub mod risk;
 pub use risk::Risk;
 
 pub const SECRET_EXTENSION: &str = "x-orca-secret";
-/// Approval requests and their state machine.
 pub mod approval;
-/// Step-up policy and providers.
 pub mod step_up;
 pub use json_any::JsonAny;
 
@@ -152,7 +144,7 @@ mod render_invoke_error_tests {
         let back = crate::invoke_error_kind(&wire).expect("typed");
         assert_eq!(back.kind, crate::ErrorKind::Forbidden);
         assert!(back.message.contains("(ref "), "{}", back.message);
-        if !utils::refusal::detail_enabled() {
+        if !crate::refusal::detail_enabled() {
             assert!(!back.message.contains("admin"), "{}", back.message);
         }
     }
@@ -182,8 +174,6 @@ pub use arg_hint::ArgRefusalHint;
 pub mod cluster_roster;
 pub mod config_format;
 mod ctx;
-/// Ask every system the same question and merge the answers. `in-process`
-/// only: it spawns, and a thin plugin links no tokio.
 #[cfg(feature = "in-process")]
 pub mod fanout;
 pub mod mesh_relay;
@@ -199,7 +189,7 @@ mod tool;
 
 pub use cluster_roster::{AggregateClusterRoster, ClusterEntry, ClusterNode, ClusterRoster};
 pub use ctx::{Outgoing, ToolCtx};
-pub use remote::{CallerIdentity, PeerRef, RemoteCallOrigin, RemoteExec};
+pub use remote::{CallerIdentity, InPersonSession, PeerRef, RemoteCallOrigin, RemoteExec};
 pub use tool::OrcaTool;
 
 pub mod topology;
@@ -224,6 +214,8 @@ pub use guest_exec::{ExecOutput, ExecRequest, GuestExec, GuestRef, WriteFileRequ
 
 pub mod health;
 
+#[cfg(feature = "in-process")]
+mod backend_thunk;
 pub mod notification_source;
 
 pub mod permissions;

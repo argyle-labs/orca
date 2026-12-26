@@ -1,10 +1,3 @@
-//! `system profile <plugin>` — activate opt-in heap profiling for a plugin.
-//! Execute-gated: with `--dry-run` it returns the plan only.
-//!
-//! The auto-respawn + auto-collect of the dump paths is STUBBED for now (see the
-//! `respawned` field): the flag is set and the manual recipe returned. A
-//! follow-up wires the supervisor respawn + dump-path collection.
-
 use contract::plugin_instrument;
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
@@ -76,8 +69,6 @@ fn system_profile(args: ProfileArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
         plugin: args.plugin,
         enabled: on,
         prof_dir,
-        // Auto-respawn is stubbed; the operator restarts the plugin. TODO: wire
-        // supervisor respawn + collect the emitted jeprof.*.heap paths here.
         respawned: false,
         recipe,
     })

@@ -13,15 +13,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
-/// Generous per-chat timeout so a misbehaving local model can't hang the
-/// suite forever. Long enough that healthy slow models still complete.
 const CHAT_TIMEOUT: Duration = Duration::from_secs(90);
-
-// ── LM Studio serialization ──────────────────────────────────────────────────
-//
-// LM Studio serves one inference at a time. Tests that hit it must hold this
-// lock for the duration of their HTTP calls so they don't trample each other
-// when cargo runs tests in parallel (the default).
 
 static LMSTUDIO_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
@@ -29,8 +21,6 @@ async fn lmstudio_lock() -> MutexGuard<'static, ()> {
     LMSTUDIO_LOCK.lock().await
 }
 
-/// Result of `lmstudio_if_available()` — owns the serialization guard for
-/// the test's lifetime so the lock auto-releases when the test ends.
 fn skip_note(msg: std::fmt::Arguments<'_>) {
     use std::io::Write as _;
     writeln!(std::io::stderr().lock(), "{msg}").ok();
@@ -45,8 +35,6 @@ struct LmStudio {
     model_id: String,
     guard: MutexGuard<'static, ()>,
 }
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 fn test_env() -> contract::config::OrcaEnv {
     contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool).unwrap_or_default()
@@ -80,41 +68,26 @@ fn test_config() -> Config {
     }
 }
 
-/// True when the error indicates LM Studio is temporarily overloaded (500).
 fn is_server_busy(e: &anyhow::Error) -> bool {
     let s = e.to_string();
     s.contains("500") || s.contains("Internal Server Error") || s.contains("busy")
 }
 
-/// True when the error indicates a model failed to load (memory constraint / 400).
 fn is_model_unavailable(e: &anyhow::Error) -> bool {
     let s = e.to_string();
     s.contains("model not available")
         || s.contains("Failed to load model")
         || s.contains("insufficient system resources")
-        // After a long-running reasoning-model test, LM Studio sometimes returns
-        // an empty stream for the next few completions while it settles. That's
-        // a runtime/state quirk, not a code regression — skip rather than fail.
         || s.contains("model returned an empty response")
 }
 
-/// Returns Some(fixture) if LM Studio is reachable with at least one chat model,
-/// None otherwise (caller should return early — test passes trivially).
-///
-/// The returned `LmStudio` holds the serialization guard; the lock is released
-/// when the fixture is dropped at end of test scope.
 async fn lmstudio_if_available() -> Option<LmStudio> {
-    // Probe BEFORE taking the lock so a missing/unreachable LM Studio doesn't
-    // serialize the rest of the suite behind a connect-timeout chain. The
-    // first probe also caches the result so subsequent tests skip instantly.
     static AVAILABLE: tokio::sync::OnceCell<Option<Vec<String>>> =
         tokio::sync::OnceCell::const_new();
     let chat_models = AVAILABLE
         .get_or_init(|| async {
             let url = lmstudio_url();
             let probe = LMStudioBackend::new(&url, "");
-            // Short timeout: if LM Studio isn't up, fail fast instead of
-            // burning the default reqwest connect window per test.
             match tokio::time::timeout(Duration::from_secs(2), probe.list_models()).await {
                 Ok(Ok(models)) => {
                     let chat: Vec<_> = models
@@ -151,8 +124,6 @@ async fn lmstudio_if_available() -> Option<LmStudio> {
     })
 }
 
-// ── Discovery tests ───────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn list_models_returns_strings_when_available() {
     let _g = lmstudio_lock().await;
@@ -164,7 +135,6 @@ async fn list_models_returns_strings_when_available() {
         }
         Ok(models) => {
             eprintln!("Available models at {url}: {models:?}");
-            // IDs must be non-empty strings
             for id in &models {
                 assert!(!id.is_empty(), "model id must not be empty");
                 assert!(
@@ -187,7 +157,6 @@ async fn discover_all_deduplicates_backends() {
         found.iter().map(|m| &m.id).collect::<Vec<_>>()
     );
 
-    // No embedding models should appear
     for m in &found {
         assert!(
             !m.capabilities.preferred_tasks.is_empty(),
@@ -196,7 +165,6 @@ async fn discover_all_deduplicates_backends() {
         );
     }
 
-    // All entries must have a non-empty id and backend
     for m in &found {
         assert!(!m.id.is_empty());
         assert!(!m.backend.is_empty());
@@ -205,9 +173,6 @@ async fn discover_all_deduplicates_backends() {
 
 #[tokio::test]
 async fn discover_all_excludes_embed_models() {
-    // Even if LM Studio returns embedding models, discover_all must filter them.
-    // We can't force LM Studio to return them, so we test the filter indirectly
-    // by checking classify_model for an embed ID returns empty preferred_tasks.
     let caps = classify_model("nomic-embed-text-v1", "lmstudio");
     assert!(
         caps.preferred_tasks.is_empty(),
@@ -219,16 +184,12 @@ async fn discover_all_excludes_embed_models() {
     );
 }
 
-// ── Model selection tests ─────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn resolve_model_returns_something_when_lmstudio_available() {
-    // Hold the LM Studio lock for the duration of resolve_model since it
-    // probes LM Studio to discover models.
     let Some(fixture) = lmstudio_if_available().await else {
         return;
     };
-    let _fixture = fixture; // keep the guard alive
+    let _fixture = fixture;
 
     let config = test_config();
     match resolve_model(&config, Some(TaskKind::Chat)).await {
@@ -239,7 +200,6 @@ async fn resolve_model_returns_something_when_lmstudio_available() {
 
 #[tokio::test]
 async fn resolve_model_respects_explicit_config() {
-    // When a model is explicitly configured, we must use it — no discovery.
     let config = Config {
         default_model: Model::LMStudio {
             id: "explicit-model-id".into(),
@@ -253,7 +213,6 @@ async fn resolve_model_respects_explicit_config() {
 
 #[tokio::test]
 async fn resolve_model_errors_when_nothing_available() {
-    // No LM Studio, no Ollama, no API key — all backends point at dead ports.
     let config = Config {
         lmstudio_url: "http://localhost:19999".into(),
         ollama_url: "http://localhost:19998".into(),
@@ -307,7 +266,6 @@ async fn context_window_estimate_is_sensible() {
             url: String::new()
         }) >= 4_096
     );
-    // 128k model in the ID should get a larger window
     let w = estimate_context_window(&Model::LMStudio {
         id: "some-model-128k".into(),
         url: String::new(),
@@ -317,8 +275,6 @@ async fn context_window_estimate_is_sensible() {
         "128k model should have large context window, got {w}"
     );
 }
-
-// ── Basic chat tests ──────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn lmstudio_chat_returns_non_empty_response() {
@@ -363,16 +319,11 @@ async fn lmstudio_chat_returns_non_empty_response() {
     eprintln!("Streamed output length: {}", output.len());
 
     if resp.text.is_empty() {
-        // Some models (notably reasoning models in "thinking" mode) return an
-        // empty `text` for short prompts because all output lands in
-        // reasoning_content tokens. That's a model-config issue, not a code
-        // bug — SKIP rather than fail the suite.
         eprintln!(
             "SKIP: {model_id} returned empty text for short prompt — likely a reasoning model"
         );
         return;
     }
-    // Some local models (e.g. qwen variants) don't report token usage — treat as optional.
     if resp.input_tokens == 0 {
         eprintln!("Note: model did not report input_tokens (acceptable for local models)");
     }
@@ -429,8 +380,6 @@ async fn lmstudio_chat_streams_to_sink() {
 
 #[tokio::test]
 async fn lmstudio_empty_response_errors() {
-    // If a model returns an empty response, we should get a clear error, not silent Ok.
-    // We can't force this from the outside, so we test the error path via a disconnected URL.
     let backend = LMStudioBackend::new("http://localhost:19999", "test-model");
     let messages = vec![Message::user("hello")];
     let cancel = CancellationToken::new();
@@ -450,8 +399,6 @@ async fn lmstudio_empty_response_errors() {
     assert!(result.is_err(), "unreachable backend should return error");
 }
 
-// ── Cancellation ──────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn lmstudio_cancellation_returns_partial_response() {
     let Some(LmStudio {
@@ -470,7 +417,6 @@ async fn lmstudio_cancellation_returns_partial_response() {
     let cancel_clone = cancel.clone();
     let (sink, _) = buffer_sink();
 
-    // Cancel after 200ms — should get a partial response, not an error.
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(200)).await;
         cancel_clone.cancel();
@@ -488,7 +434,6 @@ async fn lmstudio_cancellation_returns_partial_response() {
         )
         .await;
 
-    // Cancellation should not produce an error — it's a graceful stop.
     match result {
         Ok(resp) => eprintln!(
             "Cancelled after {} chars, model: {model_id}",
@@ -496,10 +441,7 @@ async fn lmstudio_cancellation_returns_partial_response() {
         ),
         Err(e) => eprintln!("Got error on cancel (acceptable): {e}"),
     }
-    // We just check it doesn't panic. Partial response or clean error both acceptable.
 }
-
-// ── Tool calling tests ────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn lmstudio_tool_call_round_trip() {
@@ -512,7 +454,6 @@ async fn lmstudio_tool_call_round_trip() {
         return;
     };
 
-    // Only run this test on models that support tools.
     let caps = classify_model(&model_id, "lmstudio");
     if !caps.supports_tools {
         eprintln!("SKIP: {model_id} does not support tools");
@@ -558,7 +499,6 @@ async fn lmstudio_tool_call_round_trip() {
     eprintln!("stop_reason: {:?}", resp.stop_reason);
     eprintln!("tool_calls: {:?}", resp.tool_calls);
 
-    // Model should have called the tool
     if resp.stop_reason == StopReason::ToolUse {
         assert!(
             !resp.tool_calls.is_empty(),
@@ -567,7 +507,6 @@ async fn lmstudio_tool_call_round_trip() {
         let tc = &resp.tool_calls[0];
         assert_eq!(tc.name, "get_weather");
         assert!(!tc.id.is_empty(), "tool call id must not be empty");
-        // Input should have a location field
         assert!(
             tc.input["location"].is_string(),
             "expected location string in tool input, got: {:?}",
@@ -632,10 +571,7 @@ async fn lmstudio_multi_turn_conversation() {
         eprintln!("SKIP: {model_id} returned empty text — likely a reasoning model");
         return;
     }
-    // The model should mention Alice — but we can't guarantee it, so just verify we got a response.
 }
-
-// ── Model switching simulation ────────────────────────────────────────────────
 
 enum ChatOutcome {
     Reply(String),
@@ -722,12 +658,8 @@ async fn switching_models_mid_session() {
     );
 }
 
-// ── Reasoning model handling ──────────────────────────────────────────────────
-
 #[tokio::test]
 async fn reasoning_model_fallback_to_reasoning_content() {
-    // If we can detect a reasoning model is loaded, verify the reasoning_content
-    // fallback works (the backend should not return an empty-response error).
     let _g = lmstudio_lock().await;
     let url = lmstudio_url();
     let probe = LMStudioBackend::new(&url, "");
@@ -785,8 +717,6 @@ async fn reasoning_model_fallback_to_reasoning_content() {
     );
 }
 
-// ── Backend properties ────────────────────────────────────────────────────────
-
 #[test]
 fn lmstudio_backend_name_and_model_id() {
     let b = LMStudioBackend::new("http://localhost:1234", "qwen3-8b");
@@ -824,5 +754,5 @@ fn buffer_sink_captures_output() {
 fn stdout_sink_does_not_panic() {
     use ::model::sink_write;
     let sink = stdout_sink();
-    sink_write(&sink, ""); // should not panic
+    sink_write(&sink, "");
 }

@@ -5,15 +5,63 @@ use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 
+pub const PLUGINS_ROOT: &str = "orca-plugins";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootScope {
+    Standard,
+    Admin,
+}
+
+impl RootScope {
+    #[must_use]
+    pub fn for_ctx(ctx: &contract::ToolCtx) -> Self {
+        if ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin")) {
+            Self::Admin
+        } else {
+            Self::Standard
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct FileRoot {
     pub name: String,
     pub path: PathBuf,
     pub ignored: HashSet<String>,
+    pub inside_state_dir: bool,
+}
+
+impl FileRoot {
+    pub fn deny_key_material(&self, path: &Path, config: &Config) -> anyhow::Result<()> {
+        if self.inside_state_dir {
+            crate::guard::deny_key_material_beneath(path, &self.path, config)
+        } else {
+            crate::guard::deny_key_material(path, config)
+        }
+    }
 }
 
 #[must_use]
-pub fn file_roots(_config: &Config) -> Vec<FileRoot> {
+pub fn plugins_dir(config: &Config) -> PathBuf {
+    config.app_dir.join(contract::config::APP_PLUGINS_SUBDIR)
+}
+
+#[must_use]
+pub fn file_roots(config: &Config, scope: RootScope) -> Vec<FileRoot> {
+    let mut roots = registered_roots();
+    if scope == RootScope::Admin {
+        roots.push(FileRoot {
+            name: PLUGINS_ROOT.to_owned(),
+            path: plugins_dir(config),
+            ignored: HashSet::new(),
+            inside_state_dir: true,
+        });
+    }
+    roots
+}
+
+fn registered_roots() -> Vec<FileRoot> {
     let Ok(conn) = db::open_default() else {
         return vec![];
     };
@@ -27,6 +75,7 @@ pub fn file_roots(_config: &Config) -> Vec<FileRoot> {
             name: r.name,
             path: PathBuf::from(expand_tilde(&r.path)),
             ignored: patterns.clone(),
+            inside_state_dir: false,
         })
         .collect()
 }

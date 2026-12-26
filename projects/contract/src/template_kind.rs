@@ -183,13 +183,13 @@ const UNSUPPORTED_LAYER: &str = "unsupported layer";
 
 #[cfg(feature = "in-process")]
 fn redact_outcome(mut out: ApplyOutcome) -> ApplyOutcome {
-    utils::scrub::redact_json_in_place(&mut out.detail);
+    scrub::redact_json_in_place(&mut out.detail);
     out
 }
 
 #[cfg(feature = "in-process")]
 fn redact_status(mut out: StatusOutcome) -> StatusOutcome {
-    utils::scrub::redact_json_in_place(&mut out.detail);
+    scrub::redact_json_in_place(&mut out.detail);
     out
 }
 

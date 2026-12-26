@@ -3,19 +3,15 @@ use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// One stored sample: a timestamp (unix ms) + the domain's JSON payload.
 #[derive(Debug, Clone)]
 pub struct Sample {
     pub ts_ms: i64,
     pub payload: String,
 }
 
-/// A cursor-paginated window of samples, newest first.
 #[derive(Debug, Clone, Default)]
 pub struct Page {
     pub samples: Vec<Sample>,
-    /// Opaque cursor (a `ts_ms` boundary) to pass back as `cursor` for the next
-    /// older page. `None` when the window is exhausted.
     pub next_cursor: Option<i64>,
 }
 
@@ -23,22 +19,8 @@ fn metrics_path() -> Result<PathBuf> {
     Ok(contract::config::state_dir()?.join("metrics.db"))
 }
 
-// Single shared connection guarded by a mutex. The write rate is low (one
-// sample per refresher tick per series) and reads are infrequent, so a pool is
-// unnecessary.
-//
-// NOTE (perf/db-reader-pool seam): this is a SECOND serialization point, but it
-// guards a SEPARATE database (`metrics.db`), not `orca.db`, so it is outside the
-// `db::pool::Db` reader/writer seam entirely. It is deliberately left on a
-// single mutex: metrics reads are off the hot request path (history browsing
-// only, not `system.list`/`service.list`/etc.), and the write cadence is one row
-// per refresher tick. If a metrics read ever lands on the hot path, give this
-// module its own `Db`-style reader pool rather than folding metrics.db into the
-// orca.db pool (one key, two schemas, two files — keep them separate).
 static CONN: Mutex<Option<Connection>> = Mutex::new(None);
 
-/// Create the metrics schema. Idempotent. Called once per process on first use
-/// and directly by tests against a throwaway connection.
 pub fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "
@@ -87,10 +69,6 @@ pub fn with_conn<T>(f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     result
 }
 
-// ── core operations (take &Connection so tests can drive a throwaway DB) ──────
-
-/// Append one sample. Upserts on `(series, ts_ms)` so a re-emitted tick replaces
-/// rather than duplicates.
 pub fn record_on(conn: &Connection, series: &str, ts_ms: i64, payload: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO samples (series, ts_ms, payload) VALUES (?1, ?2, ?3)
@@ -115,7 +93,6 @@ pub fn query_on(
          ORDER BY ts_ms DESC
          LIMIT ?4",
     )?;
-    // Fetch one extra row to derive the next cursor without a second query.
     let fetch = i64::try_from(limit + 1)?;
     let rows = stmt
         .query_map(rusqlite::params![series, start_ms, end_ms, fetch], |r| {
@@ -135,7 +112,6 @@ pub fn query_on(
     })
 }
 
-/// Delete samples of `series` older than `cutoff_ms`. Returns rows removed.
 pub fn sweep_on(conn: &Connection, series: &str, cutoff_ms: i64) -> Result<usize> {
     let n = conn.execute(
         "DELETE FROM samples WHERE series = ?1 AND ts_ms < ?2",
@@ -144,8 +120,6 @@ pub fn sweep_on(conn: &Connection, series: &str, cutoff_ms: i64) -> Result<usize
     Ok(n)
 }
 
-/// Per-series retention override (max age in ms). `None` = inherit the system
-/// default. Setting `None` clears the override.
 pub fn set_retention_on(conn: &Connection, series: &str, max_age_ms: Option<i64>) -> Result<()> {
     match max_age_ms {
         Some(ms) => conn.execute(
@@ -161,8 +135,6 @@ pub fn set_retention_on(conn: &Connection, series: &str, max_age_ms: Option<i64>
     Ok(())
 }
 
-/// The configured retention (max age, ms) for `series`, or `None` when it
-/// inherits the system default.
 pub fn retention_on(conn: &Connection, series: &str) -> Result<Option<i64>> {
     let v = conn
         .query_row(
@@ -176,36 +148,27 @@ pub fn retention_on(conn: &Connection, series: &str) -> Result<Option<i64>> {
     Ok(v)
 }
 
-// ── process-shared wrappers (open metrics.db lazily) ──────────────────────────
-
-/// Record `payload` (already-serialized JSON) for `series` at `ts_ms`.
 pub fn record(series: &str, ts_ms: i64, payload: &str) -> Result<()> {
     with_conn(|c| record_on(c, series, ts_ms, payload))
 }
 
-/// Serialize `value` to JSON and record it. Convenience for domains that record
-/// a typed sample shape.
 pub fn record_json<T: serde::Serialize>(series: &str, ts_ms: i64, value: &T) -> Result<()> {
     let payload = serde_json::to_string(value).context("serialize metrics sample")?;
     record(series, ts_ms, &payload)
 }
 
-/// Newest-first cursor-paginated window over the shared metrics.db.
 pub fn query(series: &str, start_ms: i64, end_ms: i64, limit: usize) -> Result<Page> {
     with_conn(|c| query_on(c, series, start_ms, end_ms, limit))
 }
 
-/// Delete samples of `series` older than `cutoff_ms`. Returns rows removed.
 pub fn sweep(series: &str, cutoff_ms: i64) -> Result<usize> {
     with_conn(|c| sweep_on(c, series, cutoff_ms))
 }
 
-/// Set (or clear with `None`) the per-series retention override.
 pub fn set_retention(series: &str, max_age_ms: Option<i64>) -> Result<()> {
     with_conn(|c| set_retention_on(c, series, max_age_ms))
 }
 
-/// The per-series retention override, or `None` when inheriting the default.
 pub fn retention(series: &str) -> Result<Option<i64>> {
     with_conn(|c| retention_on(c, series))
 }
@@ -250,7 +213,6 @@ mod tests {
         for ts in 1..=5 {
             record_on(&c, "system", ts * 100, "\"x\"").unwrap();
         }
-        // First page: newest 2 (500, 400), cursor points below 400.
         let p1 = query_on(&c, "system", 0, i64::MAX, 2).unwrap();
         assert_eq!(
             p1.samples.iter().map(|s| s.ts_ms).collect::<Vec<_>>(),
@@ -258,7 +220,6 @@ mod tests {
         );
         let cursor = p1.next_cursor.expect("more pages");
         assert_eq!(cursor, 300);
-        // Next page ends at the cursor: 300, 200.
         let p2 = query_on(&c, "system", 0, cursor, 2).unwrap();
         assert_eq!(
             p2.samples.iter().map(|s| s.ts_ms).collect::<Vec<_>>(),

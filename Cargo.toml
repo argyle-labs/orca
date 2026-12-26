@@ -1,19 +1,9 @@
 [workspace.package]
 edition = "2024"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
-# Workspace-wide version. Every member crate sets `version.workspace = true`.
-# Bump this when cutting a release; the runtime binary reports its actual
-# build state (incl. -dev suffix for non-tagged commits) via build.rs →
-# ORCA_VERSION, not this value.
 version = "0.2.1-rc.21"
 
-# Single source of truth for shared external crate versions. Every member
-# crate that uses one of these MUST declare it as `dep = { workspace = true }`
-# (with optional `features = [...]` additions) — never re-pin a version
-# locally. This prevents the "we have rand 0.8 and rand 0.9 in the binary"
-# class of bug.
 [workspace.dependencies]
-# Standard
 anyhow = "1"
 thiserror = "2"
 async-trait = "0.1"
@@ -27,27 +17,19 @@ toml = "1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 serde_yaml = "0.9"
-# Names the offending field in a tool-args deserialization error.
 serde_path_to_error = "0.1"
-# XML well-formedness checking (utils::config_format). Strict DOM parser — it
-# rejects the unquoted-attribute corruption a lenient pull parser lets through.
 roxmltree = "0.20"
 
-# Async
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", default-features = false }
 tokio-util = "0.7"
 futures-util = "0.3"
-# Socket.IO client transport (dockge and other socket-only services). Async
-# client; EIO v4. Reachable via plugin_toolkit::socketio behind the feature.
 rust_socketio = { version = "0.6", features = ["async"] }
 native-tls = "0.2"
 
-# Tracing & terminal
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 colored = "3"
 
-# HTTP & TLS
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
     "stream",
@@ -65,70 +47,46 @@ mail-send = { version = "0.7", default-features = false, features = ["builder", 
 smtp-proto = { version = "0.2", default-features = false }
 gethostname = "1"
 
-# DB
 rusqlite = { version = "0.43", features = [
     "bundled-sqlcipher",
-    # `functions` lets us register scalar SQL functions (e.g. `uuidv7()` used by
-    # backfill migrations to mint time-ordered ids from utils::id::new).
     "functions",
     "hooks",
 ] }
 libsqlite3-sys = "0.40"
 
-# Cron expression parser for the in-process scheduler. Pure parser; the
-# loop driver lives in `projects/system/src/scheduler.rs`.
 croner = { version = "5.1", default-features = false, features = ["std", "chrono"] }
 
-# Web framework / API
 axum = { version = "0.8", features = ["macros"] }
 utoipa = { version = "5", features = ["axum_extras"] }
 schemars = { version = "1", features = ["derive"] }
 jsonschema = { version = "0.66", default-features = false }
 
-# Typed GraphQL client codegen. Used by per-backend integration crates that
-# need to call a remote GraphQL API with typed structs instead of opaque
-# JSON (see [[feedback-no-serde-json-value]]). `graphql_client` is the
-# runtime + derive; `graphql_client_codegen` is the build-script-time
-# codegen helper that turns an introspection JSON + .graphql query files
-# into typed Rust modules.
 graphql_client = { version = "0.16", default-features = false }
 graphql_client_codegen = "0.16"
 
-# Hashing & RNG
 sha2 = "0.11"
 subtle = { version = "2", default-features = false }
-# Plugin release signatures (`system::plugin_sig`).
 minisign-verify = "0.3"
 rand = "0.10"
 zeroize = "1"
 
-# Per-host bootstrap signing key for the pre-join channel (mesh/offer +
-# mesh/join-confirm). Independent of mesh PKI: this key is the orca's
-# "I am this host" anchor before any CA exists. PKCS8 PEM on disk.
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 
-# REPL/TUI
 rustyline = "18"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "all-widgets", "layout-cache", "macros"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 
-# CLI
 clap = { version = "4", default-features = false, features = ["derive", "std"] }
 inventory = "0.3"
 
-# Asset embedding — used by docs/agents modules (config/docs.rs,
-# files/embedded.rs). The frontend is no longer embedded (served by the peacock
-# plugin), so mime_guess is retained here only as an available workspace dep.
 rust-embed = "8"
 mime_guess = "2"
 
-# Test
 tempfile = { version = "3", default-features = false }
 static_assertions = "1"
 serial_test = "3"
 tower = { version = "0.5", features = ["util"] }
 
-# Misc
 glob = "0.3"
 grep-matcher = "0.1"
 grep-regex = "0.1"
@@ -136,14 +94,8 @@ grep-searcher = "0.1"
 ignore = "0.4"
 pulldown-cmark = "0.13"
 
-# System introspection for system.runtime-spec / system.list enrichment.
-# Maintained cross-platform crate (macOS/Linux/Windows). Interface MACs
-# come from `if-addrs` which is already in the server crate.
 sysinfo = { version = "0.39", default-features = false, features = ["system", "disk", "network"] }
 
-# Centralized member deps (dep-hygiene consolidation — single source of truth).
-# Previously pinned locally in individual member crates; hoisted here so there
-# is exactly one version per crate across the workspace.
 argon2 = "0.6"
 axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
 base64 = "0.23"
@@ -169,15 +121,7 @@ rustix = { version = "1", features = ["fs"] }
 nix = { version = "0.31", default-features = false }
 md-5 = "0.11"
 mdns-sd = "0.23"
-# `profiling` compiles jemalloc with `--enable-prof` so heap profiling is
-# available on every build via `MALLOC_CONF=prof:true,...` at runtime. It stays
-# inactive (near-zero cost) unless activated by MALLOC_CONF, so shipping it by
-# default lets any fleet host be leak-profiled without a bespoke debug build.
-# Symbolizing the dumps still needs debug symbols — see `strip` in profile.release.
 tikv-jemallocator = { version = "0.6", features = ["background_threads", "profiling", "stats"] }
-# Read jemalloc's own stats (allocated/active/resident/retained/mapped) via
-# mallctl — the runtime substrate the plugin auto-diagnostics provider reports.
-# Pairs with `tikv-jemallocator` as the global allocator.
 tikv-jemalloc-ctl = { version = "0.6", features = ["stats"] }
 moka = { version = "0.12", features = ["sync"] }
 mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-no-provider"] }
@@ -207,9 +151,6 @@ utoipa-axum = "0.2"
 wiremock = "0.6"
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 
-# Internal crates — declared once here; members use `x.workspace = true`.
-# The key is the flat import name; `package` is the published `orca-*` name.
-# The exact version pin keeps published crates in lockstep.
 acquisition = { path = "projects/acquisition", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-acquisition", default-features = false }
 agents = { path = "projects/agents", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-agents", default-features = false }
 auth = { path = "projects/auth", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-auth" }
@@ -260,11 +201,17 @@ system-lifecycle = { path = "projects/system-lifecycle", version = "=0.2.1-rc.21
 backup = { path = "projects/backup", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-backup" }
 system-services = { path = "projects/system-services", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-services" }
 system-ops = { path = "projects/system-ops", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-ops" }
+views = { path = "projects/views", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-views" }
 system-storage = { path = "projects/system-storage", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-storage" }
 system-plugins = { path = "projects/system-plugins", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-plugins" }
 mesh = { path = "projects/mesh", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-mesh" }
 system = { path = "projects/system", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system" }
 verb-shape = { path = "projects/verb-shape", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-verb-shape" }
+net = { path = "projects/net", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-net", default-features = false }
+tls = { path = "projects/tls", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-tls", default-features = false }
+pki = { path = "projects/pki", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-pki", default-features = false }
+scrub = { path = "projects/scrub", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-scrub", default-features = false }
+wire = { path = "projects/wire", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-wire", default-features = false }
 utils = { path = "projects/utils", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-utils", default-features = false }
 
 [workspace]
@@ -285,9 +232,6 @@ members = [
     "projects/plugin-abi",
     "projects/plugin-proto",
     "projects/plugin-loader",
-    # Domain crates — one per cohesive surface. HARD RULE: package names are
-    # `orca-*`; directories and import names stay flat. Each crate's
-    # `#[orca_tool]` fns and their service trait live in the same module file.
     "projects/auth",
     "projects/dev",
     "projects/inventory-tests",
@@ -314,6 +258,7 @@ members = [
     "projects/system-plugins",
     "projects/system-storage",
     "projects/system-ops",
+    "projects/views",
     "projects/system-services",
     "projects/backup",
     "projects/system-lifecycle",
@@ -324,9 +269,12 @@ members = [
     "projects/hosts",
     "projects/env",
     "projects/utils",
+    "projects/scrub",
+    "projects/wire",
+    "projects/tls",
+    "projects/pki",
+    "projects/net",
     "projects/wol",
-    # Per-backend integration crates — every backend builds + caches
-    # independently. No facade.
     "projects/graphql",
     "projects/openapi",
     "projects/plugin-toolkit",
@@ -369,6 +317,11 @@ default-members = [
     "projects/hosts",
     "projects/env",
     "projects/utils",
+    "projects/scrub",
+    "projects/wire",
+    "projects/tls",
+    "projects/pki",
+    "projects/net",
     "projects/wol",
     "projects/openapi",
     "projects/plugin-toolkit",
@@ -377,13 +330,6 @@ default-members = [
 ]
 resolver = "2"
 
-# Workspace-wide lint floor. `let _ = result_returning_call()` silently
-# discards Result/Option errors and was the load-bearing root cause of the
-# 2026-05-25 loopback token disk/memory divergence — both call sites of
-# `OnceLock::set` used `let _ = ...` and neither flagged that a second
-# caller would silently win. Promoting to deny means every "I intend to
-# ignore this" must be explicit (`.ok()`, `.expect(...)`, or a typed match)
-# and reviewed.
 [workspace.metadata.cargo-machete]
 ignored = ["orca-workspace-hack"]
 
@@ -459,12 +405,6 @@ cargo_common_metadata = "allow"
 opt-level = 3
 lto = "thin"
 codegen-units = 16
-# `strip = "debuginfo"` drops heavy DWARF (small binaries) but KEEPS the ELF
-# symbol table, so jemalloc heap profiles (see the `profiling` feature on
-# tikv-jemallocator) symbolize to function names via jeprof — otherwise a fully
-# stripped binary yields raw addresses and profiling is useless on the fleet.
-# `strip = true` would strip the symbol table too. Log events are unaffected —
-# `tracing::debug!` / `trace!` remain compiled in, gated at runtime by ORCA_LOG.
 strip = "debuginfo"
 
 [profile.rc]
@@ -477,15 +417,11 @@ incremental = false
 [profile.dev]
 opt-level = 0
 debug = 0
-# sccache caches deps only; workspace crates keep incremental state in target/.
-incremental = true
+incremental = false
 
 [profile.dev.package."*"]
 debug = 0
 
-# Heavy pure-Rust deps: compile once (cached by sccache), run fast in tests.
-# opt-level=1 = single optimization pass — much better runtime than 0 with
-# only marginally slower compile; the extra time is paid once and cached.
 [profile.dev.package.tokio]
 opt-level = 3
 [profile.dev.package.rustls]

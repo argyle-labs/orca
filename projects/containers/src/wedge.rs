@@ -1,43 +1,3 @@
-//! Wedged-container detection + auto-recovery state machine.
-//!
-//! ## Problem
-//!
-//! `ContainerState::Running` only says "the runtime thinks it's up." When
-//! PID 1 inside the container hangs (the originating incident: Jellyfin LXC
-//! 113 with a runaway `ffprobe`), `pct status` still reports `running`, the
-//! reconciler is happy, and nothing pages — but the service is dead. The
-//! [`crate::Liveness`] enum produced by [`crate::RuntimeAdapter::probe_liveness`]
-//! exposes the distinction; this module owns the cross-tick state that
-//! turns "we saw it wedged once" into "we have permission to act."
-//!
-//! ## State machine
-//!
-//! Per `(host, runtime, container_id)`:
-//!
-//! 1. First [`crate::Liveness::Wedged`] observation → upsert a record,
-//!    emit `containers.wedged_detected` once.
-//! 2. After `WEDGE_ARM_THRESHOLD` consecutive `Wedged` observations →
-//!    attempt recovery via the adapter's [`crate::WedgeRecoverer`].
-//!    Backoff between attempts is [`MIN_BACKOFF_BETWEEN_ATTEMPTS_SECS`].
-//!    Each attempt increments `recovery_attempts`.
-//! 3. After [`MAX_RECOVERY_ATTEMPTS`] failures → escalate to
-//!    `containers.wedged_unrecoverable` (ERROR severity). Stop trying.
-//! 4. Label `orca.unwedge=manual` short-circuits step 2 — the record
-//!    still tracks the wedge but auto-recovery is skipped and the
-//!    escalation event fires at the arm threshold for operator paging.
-//! 5. Any [`crate::Liveness::Live`] observation deletes the record; if
-//!    recovery attempts were made, `containers.wedge_recovered` fires
-//!    with the total wedged duration.
-//!
-//! ## Single code path
-//!
-//! [`attempt_unwedge`] is the one place recovery runs. The
-//! `containers.unwedge` tool body wraps it for manual operator
-//! triggering; the reconciler calls it directly for auto-recovery.
-//! Same handler, three skins (CLI, REST, MCP all dispatch to the tool;
-//! reconciler shares the underlying free fn). Mirrors the
-//! `containers.unhold` shape — see [[feedback-cli-api-mcp-one-path]].
-
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -47,66 +7,39 @@ use utils::time::Timestamp;
 
 use crate::{AdapterError, Container, Liveness, RuntimeAdapter, RuntimeKind};
 
-// ── Tunables ──────────────────────────────────────────────────────────────
-
-/// Consecutive `Wedged` observations required before the reconciler
-/// attempts auto-recovery. One blip won't act; two in a row will.
 pub const WEDGE_ARM_THRESHOLD: u32 = 2;
 
-/// Maximum recovery attempts before escalating to
-/// `containers.wedged_unrecoverable` and stopping.
 pub const MAX_RECOVERY_ATTEMPTS: u32 = 3;
 
-/// Minimum wall-clock seconds between recovery attempts on the same
-/// container. Prevents the reconciler from hammering a wedged
-/// container on every tick.
 pub const MIN_BACKOFF_BETWEEN_ATTEMPTS_SECS: i64 = 60;
 
-// ── Record ────────────────────────────────────────────────────────────────
-
-/// Outcome of one recovery attempt. `Failed` carries the message
-/// surface stamped into `containers.wedge_recovery_failed`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RecoveryOutcome {
-    /// Adapter returned Ok AND post-probe was `Live`.
     Succeeded,
-    /// Adapter returned Err, OR Ok but post-probe was still `Wedged`.
     Failed { error: String },
 }
 
-/// Per-container wedge state. Persisted by [`WedgeStore`] across
-/// reconciler ticks (and across daemon restarts when the file-backed
-/// store is in use).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WedgeRecord {
     pub host: String,
     pub runtime: RuntimeKind,
     pub container_id: String,
 
-    /// Run of `Wedged` observations including the most recent. Resets
-    /// on any non-`Wedged` observation.
     pub consecutive_wedged_ticks: u32,
 
-    /// First time we saw this container wedged in the current streak.
     pub first_wedged_at: Option<Timestamp>,
 
     pub recovery_attempts: u32,
     pub last_attempt_at: Option<Timestamp>,
     pub last_attempt_outcome: Option<RecoveryOutcome>,
 
-    /// True once we've emitted `containers.wedged_unrecoverable` for
-    /// this streak. Prevents repeated paging.
     pub escalated: bool,
 
-    /// True once we've emitted `containers.wedged_detected` for this
-    /// streak. Prevents flooding the dispatcher every tick.
     pub notified_detected: bool,
 }
 
 impl WedgeRecord {
-    /// Fresh record for the first wedged tick of a streak. Timestamps
-    /// the streak start with `now`.
     #[must_use]
     pub fn new(host: &str, runtime: RuntimeKind, container_id: &str, now: Timestamp) -> Self {
         Self {
@@ -123,9 +56,6 @@ impl WedgeRecord {
         }
     }
 
-    /// Whether enough time has passed since the last attempt that we're
-    /// allowed to try again. `None` for `last_attempt_at` means we've
-    /// never tried, so always Ok.
     #[must_use]
     pub const fn backoff_satisfied(&self, now: Timestamp) -> bool {
         match self.last_attempt_at {
@@ -134,9 +64,6 @@ impl WedgeRecord {
         }
     }
 
-    /// Duration the container has been wedged in the current streak,
-    /// in fractional seconds. Used in the `recovered` / `succeeded`
-    /// event payloads.
     #[must_use]
     pub fn wedged_duration_secs(&self, now: Timestamp) -> f64 {
         self.first_wedged_at
@@ -150,10 +77,6 @@ fn millis_as_secs(millis: i64) -> f64 {
     f64::from(whole) + f64::from(fraction) / 1_000.0
 }
 
-// ── Storage trait ─────────────────────────────────────────────────────────
-
-/// Persistence boundary. Tests inject [`MemoryStore`]; production uses
-/// [`FileStore`]. Mirrors [`crate::breaker::BreakerStore`] shape.
 pub trait WedgeStore: Send + Sync {
     fn load(
         &self,
@@ -171,38 +94,18 @@ pub trait WedgeStore: Send + Sync {
         container_id: &str,
     ) -> Result<(), WedgeError>;
 
-    /// Return every record currently in the store. Used by future
-    /// `containers.wedged` listing tool.
     fn list(&self) -> Result<Vec<WedgeRecord>, WedgeError>;
 
-    /// Garbage-collect records whose container is no longer live, bounding
-    /// the store's cardinality by the live fleet.
-    ///
-    /// `live_keys` is the set of `(host, runtime, container_id)` the
-    /// reconciler observed this pass. A record is evicted only when its key
-    /// is absent from `live_keys` AND it is not operator-actionable.
-    ///
-    /// An `escalated` record is the `containers.wedged_unrecoverable`
-    /// (page-an-operator) state — it must survive even after the container
-    /// disappears so the unresolved escalation is not silently lost.
-    /// Non-escalated records are in-flight observation / recovery state and
-    /// are safe to drop once the container is gone (the live-observation
-    /// path already deletes them on recovery).
     fn retain_active(
         &self,
         live_keys: &std::collections::HashSet<(String, RuntimeKind, String)>,
     ) -> Result<(), WedgeError>;
 }
 
-/// Whether a wedge record must survive eviction regardless of whether its
-/// container is still live. An `escalated` record corresponds to an
-/// unresolved `containers.wedged_unrecoverable` page; dropping it because the
-/// container vanished would erase an escalation the operator never cleared.
 const fn wedge_record_is_actionable(record: &WedgeRecord) -> bool {
     record.escalated
 }
 
-/// Errors the wedge surface returns. Closed.
 #[derive(Debug, thiserror::Error)]
 pub enum WedgeError {
     #[error("wedge store I/O: {0}")]
@@ -241,11 +144,6 @@ struct FileLayout {
     records: Vec<WedgeRecord>,
 }
 
-// ── File-backed store ─────────────────────────────────────────────────────
-
-/// JSON-file store at `<root>/wedge_state.json`. Atomic writes via
-/// tmpfile + rename, identical pattern to
-/// [`crate::breaker::FileStore`].
 #[derive(Debug)]
 pub struct FileStore {
     path: PathBuf,
@@ -254,8 +152,6 @@ pub struct FileStore {
 }
 
 impl FileStore {
-    /// Construct a store rooted at `dir`. Directory is created on first
-    /// save; load is lazy.
     #[must_use]
     pub fn new(dir: &Path) -> Self {
         let path = dir.join("wedge_state.json");
@@ -398,10 +294,6 @@ impl WedgeStore for FileStore {
     }
 }
 
-// ── In-memory store ───────────────────────────────────────────────────────
-
-/// Thread-safe in-memory store. Used in tests and as a fallback when
-/// no on-disk state dir resolves.
 #[derive(Debug)]
 pub struct MemoryStore {
     inner: Mutex<HashMap<RecordKey, WedgeRecord>>,
@@ -485,35 +377,14 @@ impl WedgeStore for MemoryStore {
     }
 }
 
-// ── Recovery action ───────────────────────────────────────────────────────
-
-/// Outcome of an unwedge attempt — flat fields for tool output.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnwedgeOutcome {
-    /// True iff post-attempt liveness probe returned [`Liveness::Live`].
     pub recovered: bool,
-    /// Wall-clock time from start of attempt to post-probe result.
     pub attempt_duration_secs: f64,
-    /// Liveness observed immediately after the recovery call returned.
     pub post_probe: Liveness,
-    /// Error message from the adapter if the recovery call itself
-    /// failed. `None` when the call returned Ok (regardless of
-    /// `recovered`).
     pub error: Option<String>,
 }
 
-/// Attempt to unwedge `container` via `adapter`'s [`crate::WedgeRecoverer`].
-///
-/// Errors with `AdapterError::Refused` when the adapter doesn't
-/// implement [`crate::RuntimeAdapter::wedge_recoverer`]. Otherwise
-/// always returns Ok with an outcome — failures of the recovery call
-/// itself are reported via `recovered=false` + `error=Some(_)` so the
-/// caller (tool body OR reconciler) can render a uniform result.
-///
-/// This is the single shared handler. The `containers.unwedge` tool
-/// body wraps it; the reconciler's auto-recovery loop calls it
-/// directly. Same logic, three skins (CLI/REST/MCP) plus the
-/// in-process call site.
 pub async fn attempt_unwedge(
     adapter: &dyn RuntimeAdapter,
     container: &Container,
@@ -544,12 +415,8 @@ pub async fn attempt_unwedge(
     })
 }
 
-// ── State-machine events ──────────────────────────────────────────────────
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum WedgeEvent {
-    /// First `Wedged` observation for a streak. Emitted exactly once
-    /// per streak via the `notified_detected` guard.
     Detected {
         host: String,
         runtime: RuntimeKind,
@@ -557,8 +424,6 @@ pub enum WedgeEvent {
         container_name: String,
         first_wedged_at: Timestamp,
     },
-    /// About to invoke recovery. Emitted right before the
-    /// `attempt_unwedge` call so an operator sees we're acting.
     RecoveryAttempted {
         host: String,
         runtime: RuntimeKind,
@@ -566,7 +431,6 @@ pub enum WedgeEvent {
         container_name: String,
         attempt_number: u32,
     },
-    /// Recovery call returned Ok AND post-probe was `Live`.
     RecoverySucceeded {
         host: String,
         runtime: RuntimeKind,
@@ -575,9 +439,6 @@ pub enum WedgeEvent {
         attempts_taken: u32,
         total_wedged_duration_secs: f64,
     },
-    /// Recovery call failed, OR returned Ok but post-probe was still
-    /// wedged. `error` carries the adapter message when the call
-    /// itself errored; `"post-attempt still wedged"` otherwise.
     RecoveryFailed {
         host: String,
         runtime: RuntimeKind,
@@ -586,9 +447,6 @@ pub enum WedgeEvent {
         attempt_number: u32,
         error: String,
     },
-    /// All `MAX_RECOVERY_ATTEMPTS` attempts failed (or
-    /// `orca.unwedge=manual` is set and the arm threshold was hit).
-    /// ERROR severity — this is the page-an-operator event.
     Unrecoverable {
         host: String,
         runtime: RuntimeKind,
@@ -597,10 +455,6 @@ pub enum WedgeEvent {
         attempts: u32,
         first_wedged_at: Timestamp,
     },
-    /// Container returned to `Live` after at least one recovery
-    /// attempt was made. Emitted on the spontaneous-recovery path —
-    /// the post-attempt success path uses `RecoverySucceeded`
-    /// instead.
     Recovered {
         host: String,
         runtime: RuntimeKind,
@@ -611,51 +465,25 @@ pub enum WedgeEvent {
     },
 }
 
-/// What the state machine wants the caller to do after a liveness
-/// observation. Pure result — caller applies via `store.save` /
-/// `store.delete` and `attempt_unwedge`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NextAction {
-    /// Persist `record`, do nothing else this tick.
     Save(WedgeRecord),
-    /// Delete the existing record this tick.
     Delete,
-    /// Persist the record AND call `attempt_unwedge`. The caller
-    /// chains [`process_recovery_outcome`] with the result to derive
-    /// the post-attempt record and follow-up events.
     AttemptRecovery(WedgeRecord),
-    /// No record exists and nothing needs to change.
     Noop,
 }
 
-/// Result of `process_liveness_observation` / `process_recovery_outcome`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObservationResult {
     pub next_action: NextAction,
     pub events: Vec<WedgeEvent>,
 }
 
-/// True iff `container` carries the opt-out label
-/// `orca.unwedge=manual`.
 #[must_use]
 pub fn is_unwedge_manual(container: &Container) -> bool {
     container.has_label("orca.unwedge", "manual")
 }
 
-/// Drive the wedge state machine forward by one liveness observation.
-///
-/// Pure function — no I/O, no notifications. Caller persists the
-/// returned record (or deletes per [`NextAction::Delete`]) and emits
-/// the `events`. If `next_action == AttemptRecovery`, caller invokes
-/// [`attempt_unwedge`] and chains [`process_recovery_outcome`].
-///
-/// `prior`: existing record from the store, if any.
-/// `observed`: the liveness this tick. `NotApplicable` / `Unknown`
-///   are treated as "no signal" — the record (if any) is left alone.
-/// `has_recoverer`: result of `adapter.wedge_recoverer().is_some()`.
-///   When false, recovery is skipped and we escalate at the arm
-///   threshold (matches the `orca.unwedge=manual` path).
-/// `now`: timestamp source — pass `utils::time::now()` in production.
 #[must_use]
 pub fn process_liveness_observation(
     prior: Option<WedgeRecord>,
@@ -667,7 +495,6 @@ pub fn process_liveness_observation(
     match observed {
         Liveness::Live => observation_live(prior, container, now),
         Liveness::Wedged => observation_wedged(prior, container, has_recoverer, now),
-        // No signal — leave the record alone if one exists.
         Liveness::NotApplicable | Liveness::Unknown => prior.map_or_else(
             || ObservationResult {
                 next_action: NextAction::Noop,
@@ -721,8 +548,6 @@ fn observation_wedged(
     let manual = is_unwedge_manual(container);
     let mut events = Vec::new();
 
-    // Upsert the record. `notified_detected=true` after this block
-    // means we emit `Detected` exactly once per streak.
     let mut record = match prior {
         Some(mut r) => {
             r.consecutive_wedged_ticks = r.consecutive_wedged_ticks.saturating_add(1);
@@ -742,8 +567,6 @@ fn observation_wedged(
         record.notified_detected = true;
     }
 
-    // Already escalated → nothing more to do (no attempts, no
-    // duplicate Unrecoverable).
     if record.escalated {
         return ObservationResult {
             next_action: NextAction::Save(record),
@@ -753,8 +576,6 @@ fn observation_wedged(
 
     let arm_reached = record.consecutive_wedged_ticks >= WEDGE_ARM_THRESHOLD;
 
-    // Manual-only or no recoverer available: escalate directly at the
-    // arm threshold. No auto-recovery attempts.
     if arm_reached && (manual || !has_recoverer) {
         record.escalated = true;
         events.push(WedgeEvent::Unrecoverable {
@@ -771,7 +592,6 @@ fn observation_wedged(
         };
     }
 
-    // Hit the cap: escalate, stop trying.
     if record.recovery_attempts >= MAX_RECOVERY_ATTEMPTS {
         record.escalated = true;
         events.push(WedgeEvent::Unrecoverable {
@@ -788,7 +608,6 @@ fn observation_wedged(
         };
     }
 
-    // Should we try this tick?
     if arm_reached && record.backoff_satisfied(now) {
         events.push(WedgeEvent::RecoveryAttempted {
             host: record.host.clone(),
@@ -803,8 +622,6 @@ fn observation_wedged(
         };
     }
 
-    // Wedged but not yet at the arm threshold, or backoff still in
-    // effect — just track it.
     ObservationResult {
         next_action: NextAction::Save(record),
         events,
@@ -837,8 +654,6 @@ pub fn process_recovery_outcome(
         };
     }
 
-    // Not recovered — either the call errored or post-probe was still
-    // wedged. Stamp Failed with whichever message we have.
     let error = outcome
         .error
         .clone()
@@ -856,8 +671,6 @@ pub fn process_recovery_outcome(
         error,
     }];
 
-    // Did this attempt push us over the cap? Escalate now so the
-    // operator gets paged on the same tick.
     if record.recovery_attempts >= MAX_RECOVERY_ATTEMPTS && !record.escalated {
         record.escalated = true;
         events.push(WedgeEvent::Unrecoverable {
@@ -875,8 +688,6 @@ pub fn process_recovery_outcome(
         events,
     }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -997,8 +808,6 @@ mod tests {
         assert!(store.load("h", RuntimeKind::Lxc, "113").unwrap().is_none());
     }
 
-    // ── State machine ────────────────────────────────────────────
-
     fn manual_container() -> Container {
         let mut c = sample_container();
         c.labels
@@ -1082,9 +891,6 @@ mod tests {
         let now = utils::time::now();
         let c = sample_container();
         let mut rec = WedgeRecord::new(&c.host, c.runtime, &c.id, now);
-        // Mark that we've already armed (two consecutive wedged ticks)
-        // so attempt counts grow without going back through the
-        // observation path.
         rec.consecutive_wedged_ticks = WEDGE_ARM_THRESHOLD;
         rec.notified_detected = true;
 
@@ -1115,7 +921,6 @@ mod tests {
         }
         assert!(current.escalated);
         assert_eq!(current.recovery_attempts, MAX_RECOVERY_ATTEMPTS);
-        // Last tick should include both Failed and Unrecoverable.
         assert!(
             last_events
                 .iter()
@@ -1127,8 +932,6 @@ mod tests {
                 .any(|e| matches!(e, WedgeEvent::Unrecoverable { .. }))
         );
 
-        // Further wedged observations on an escalated record do nothing
-        // beyond persisting — no extra Unrecoverable, no new attempt.
         let later = process_liveness_observation(
             Some(current),
             Liveness::Wedged,
@@ -1169,7 +972,6 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, WedgeEvent::Unrecoverable { .. }))
         );
-        // No RecoveryAttempted ever.
         assert!(
             !r2.events
                 .iter()
@@ -1230,7 +1032,6 @@ mod tests {
         rec.recovery_attempts = 1;
         rec.last_attempt_at = Some(now);
         rec.notified_detected = true;
-        // Observation 5s after the last attempt — inside backoff.
         let r = process_liveness_observation(
             Some(rec),
             Liveness::Wedged,
@@ -1257,8 +1058,6 @@ mod tests {
                 .any(|e| matches!(e, WedgeEvent::Detected { .. }))
         );
         let rec = assert_record(&r1.next_action).clone();
-        // Second tick: no-recoverer path will escalate (Unrecoverable),
-        // but Detected MUST NOT fire again.
         let r2 = process_liveness_observation(
             Some(rec),
             Liveness::Wedged,
@@ -1297,9 +1096,6 @@ mod tests {
     #[test]
     fn file_store_persists_across_instances() {
         let dir = tempfile::tempdir().unwrap();
-        // Anchor to a second-precision timestamp: `Timestamp` serializes at
-        // second precision, so a sub-second `now()` would not survive the
-        // JSON round-trip. All real persisted timestamps are second-precision.
         let anchor = Timestamp::parse_rfc3339("2026-06-12T18:30:00Z").unwrap();
         let rec = WedgeRecord::new("h", RuntimeKind::Lxc, "113", anchor);
         {
@@ -1310,8 +1106,6 @@ mod tests {
         let loaded = s2.load("h", RuntimeKind::Lxc, "113").unwrap().unwrap();
         assert_eq!(loaded, rec);
     }
-
-    // ── retain_active GC ─────────────────────────────────────────
 
     fn live_set(
         keys: &[(&str, RuntimeKind, &str)],

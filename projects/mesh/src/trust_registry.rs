@@ -1,12 +1,3 @@
-//! The CA-signed secure-member registry and mesh policy switches on top of
-//! `db::mesh::registry`. Only a mesh-CA key holder can write a record; every
-//! reader verifies it against the current or previous CA cert.
-//!
-//! A member may receive CA key material when a verified grant names it and no
-//! verified revocation was issued under the same or a newer CA. A revoked
-//! member can sign under the CA it kept, but never under the CA that rotation
-//! withholds from it, so only a rotation can lift a revocation.
-
 use anyhow::{Context, Result};
 use db::mesh as pdb;
 use rusqlite::Connection;
@@ -20,9 +11,9 @@ struct Signer {
 }
 
 fn signer(pki: &Path) -> Result<Signer> {
-    let key = std::fs::read_to_string(utils::pki::mesh_ca_key_path(pki))
+    let key = std::fs::read_to_string(pki::mesh_ca_key_path(pki))
         .context("only a member holding the mesh CA key can sign registry records")?;
-    let cert = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(pki))?;
+    let cert = std::fs::read_to_string(pki::mesh_ca_cert_path(pki))?;
     Ok(Signer {
         key,
         fp: ca_fp(&cert),
@@ -31,7 +22,7 @@ fn signer(pki: &Path) -> Result<Signer> {
 
 fn sign(signer: &Signer, fields: &[String]) -> Result<String> {
     let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
-    utils::pki::sign_ca_record(&signer.key, &fields)
+    pki::sign_ca_record(&signer.key, &fields)
 }
 
 fn record(conn: &Connection, signer: &Signer, member_id: &str, state: &str) -> Result<()> {
@@ -92,11 +83,9 @@ pub(crate) fn revoke(conn: &Connection, pki: &Path, member_id: &str) -> Result<(
     record(conn, &signer(pki)?, member_id, pdb::SECURE_REVOKED)
 }
 
-/// Register this member when it is a secure CA holder the registry does not
-/// list yet (founders, and holders that predate the registry).
 pub(crate) fn ensure_self_registered(conn: &Connection, pki: &Path, own_id: &str) -> Result<()> {
     if pdb::get_secure(conn)?
-        && utils::pki::has_mesh_ca_key(pki)
+        && pki::has_mesh_ca_key(pki)
         && !is_registered_secure(conn, pki, own_id)
         && !is_revoked(conn, pki, own_id)
     {
@@ -105,8 +94,6 @@ pub(crate) fn ensure_self_registered(conn: &Connection, pki: &Path, own_id: &str
     Ok(())
 }
 
-/// Demote this member locally when the registry revokes it, so the CA key it
-/// holds is purged without its cooperation.
 pub(crate) fn apply_own_revocation(conn: &Connection, pki: &Path, own_id: &str) -> Result<bool> {
     if is_revoked(conn, pki, own_id) && pdb::get_secure(conn)? {
         pdb::set_secure(conn, false)?;
@@ -115,8 +102,6 @@ pub(crate) fn apply_own_revocation(conn: &Connection, pki: &Path, own_id: &str) 
     Ok(false)
 }
 
-/// Rotation and key pushes go only to a member the registry grants that has
-/// also just proven its claim (`proved`).
 pub(crate) fn may_receive_ca_material(
     conn: &Connection,
     pki: &Path,
@@ -126,16 +111,13 @@ pub(crate) fn may_receive_ca_material(
     proved && is_registered_secure(conn, pki, member_id)
 }
 
-/// After a merge: when the registry now revokes this host, demote it and
-/// purge its CA key. The revoking holder signed the revocation, so the mesh
-/// keeps a CA-key holder.
 fn react_to_own_revocation(conn: &Connection) -> Result<()> {
     let Some(own_id) = system::host_identity::try_machine_id() else {
         return Ok(());
     };
     let pki = crate::pki_dir();
     if apply_own_revocation(conn, &pki, own_id)? || is_revoked(conn, &pki, own_id) {
-        utils::pki::remove_mesh_ca_keys(&pki)?;
+        pki::remove_mesh_ca_keys(&pki)?;
     }
     Ok(())
 }
@@ -147,10 +129,6 @@ inventory::submit! {
     }
 }
 
-/// Re-sign, under the current CA, every grant that is still in force and every
-/// policy switch, so records outlive the previous CA's overlap window.
-/// Revocations are not carried: a revoked member never receives the new CA,
-/// so it cannot forge a grant under it.
 pub(crate) fn resign_all(conn: &Connection, pki: &Path) -> Result<()> {
     let signer = signer(pki)?;
     let mut members: Vec<String> = pdb::registry_entries(conn)?
@@ -195,8 +173,6 @@ fn record_require_bound(conn: &Connection, signer: &Signer) -> Result<()> {
     pdb::insert_policy_entry(conn, &entry)
 }
 
-/// Turn on the mesh-wide refusal of unbound envelopes. One-way. Refused until
-/// every active member has advertised bound-envelope support.
 pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> {
     let laggards = pdb::members_without_bound_envelopes(conn)?;
     anyhow::ensure!(
@@ -207,8 +183,6 @@ pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> 
     record_require_bound(conn, &signer(pki)?)
 }
 
-/// An unbound envelope from `peer_id` is accepted only while the mesh has not
-/// switched to require-bound and the peer never advertised bound support.
 pub(crate) fn unbound_allowed(conn: &Connection, pki: &Path, peer_id: &str) -> bool {
     !require_bound(conn, pki) && !pdb::advertises_bound_envelopes(conn, peer_id).unwrap_or(true)
 }
@@ -221,7 +195,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path().join("pki");
         std::fs::create_dir_all(&pki).unwrap();
-        utils::pki::init_mesh_ca(&pki, "holder").unwrap();
+        pki::init_mesh_ca(&pki, "holder").unwrap();
         let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         (dir, conn, pki)
     }
@@ -253,9 +227,9 @@ mod tests {
         grant(&c, &pki, "m1").unwrap();
         grant(&c, &pki, "m2").unwrap();
         revoke(&c, &pki, "m1").unwrap();
-        utils::pki::rotate_mesh_ca(&pki).unwrap();
+        pki::rotate_mesh_ca(&pki).unwrap();
         resign_all(&c, &pki).unwrap();
-        utils::pki::drop_mesh_ca_previous(&pki).unwrap();
+        pki::drop_mesh_ca_previous(&pki).unwrap();
         assert!(is_registered_secure(&c, &pki, "m2"));
         assert!(!is_registered_secure(&c, &pki, "m1"));
         grant(&c, &pki, "m1").unwrap();
@@ -298,7 +272,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let guard = system::test_env::fresh_home();
         let pki = crate::pki_dir();
-        utils::pki::init_mesh_ca(&pki, "holder").unwrap();
+        pki::init_mesh_ca(&pki, "holder").unwrap();
         (guard, home, pki)
     }
 
@@ -311,7 +285,7 @@ mod tests {
         grant(&source, &pki, "m1").unwrap();
         grant(&source, &pki, "m2").unwrap();
         let rogue = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(rogue.path(), "rogue").unwrap();
+        pki::init_mesh_ca(rogue.path(), "rogue").unwrap();
         grant(&source, rogue.path(), "m3").unwrap();
         let mut rows = pdb::registry_entries(&source).unwrap();
         let good = rows.iter().find(|e| e.member_id == "m1").unwrap().clone();
@@ -354,7 +328,7 @@ mod tests {
     fn a_registry_record_not_signed_by_the_mesh_ca_is_ignored() {
         let (_d, c, pki) = fixture();
         let other = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(other.path(), "rogue").unwrap();
+        pki::init_mesh_ca(other.path(), "rogue").unwrap();
         grant(&c, other.path(), "m1").unwrap();
         assert!(!is_registered_secure(&c, &pki, "m1"));
     }
@@ -383,11 +357,11 @@ mod tests {
         enable_require_bound(&c, &pki).unwrap();
         assert!(require_bound(&c, &pki));
         let other = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(other.path(), "rogue").unwrap();
+        pki::init_mesh_ca(other.path(), "rogue").unwrap();
         assert!(!require_bound(&c, other.path()));
-        utils::pki::rotate_mesh_ca(&pki).unwrap();
+        pki::rotate_mesh_ca(&pki).unwrap();
         resign_all(&c, &pki).unwrap();
-        utils::pki::drop_mesh_ca_previous(&pki).unwrap();
+        pki::drop_mesh_ca_previous(&pki).unwrap();
         assert!(require_bound(&c, &pki));
     }
 }

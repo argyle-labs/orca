@@ -44,8 +44,6 @@ pub struct ArmReport {
     pub persist_error: Option<String>,
 }
 
-/// Held for as long as orca must keep the machine awake; dropping it releases
-/// the OS inhibitor.
 pub struct Inhibitor {
     _token: Box<dyn Send + Sync>,
 }
@@ -66,24 +64,18 @@ impl std::fmt::Debug for Inhibitor {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InhibitMode {
-    /// Sleep waits until this is released.
     Block,
-    /// Sleep waits a few seconds for this, so orca can announce it is going.
     Delay,
 }
 
-/// The `host.power` seam: one provider per OS.
 #[async_trait::async_trait]
 pub trait PowerProvider: Send + Sync {
     async fn wol(&self) -> Result<Vec<NicWol>>;
     async fn arm_wol(&self, iface: Option<&str>) -> Result<Vec<ArmReport>>;
     async fn suspend(&self) -> Result<()>;
     async fn inhibit(&self, why: &str, mode: InhibitMode) -> Result<Inhibitor>;
-    /// When the person at the machine last used it; `None` while they are.
     async fn idle_since(&self) -> Result<Option<SystemTime>>;
-    /// `true` just before the machine suspends, `false` once it resumes.
     async fn sleep_events(&self) -> Result<BoxStream<'static, bool>>;
-    /// logind's inhibitors and idle settings, for `system.power.inspect`.
     async fn logind_state(&self) -> Result<crate::power_inspect_tools::LogindState>;
 }
 

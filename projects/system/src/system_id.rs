@@ -1,12 +1,3 @@
-//! `SystemId` — the typed argument for every tool field that names a system.
-//!
-//! A system's id is the UUID persisted to `<app_dir>/machine_id`. Hostnames,
-//! display names and addresses are rejected at parse time, on every surface
-//! (clap for the CLI, serde for REST/MCP), so no verb ever resolves a name where
-//! an id was asked for. Parsing never reads the roster; [`SystemIdHint`], which a
-//! host registers on its `ToolCtx`, extends a refusal with the id of the one
-//! system the rejected text names, or every candidate when it names several.
-
 use utils::id::Id;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -20,11 +11,8 @@ impl SystemId {
     }
 }
 
-/// Leads every [`InvalidSystemId`] message, followed by the rejected input in
-/// backticks. [`SystemIdHint`] finds the input by it.
-const INVALID_PREFIX: &str = "expected a system id (UUID), got `";
+const INVALID_PREFIX: &str = "expected a system id (UUIDv7), got `";
 
-/// A non-UUID passed where a system id was required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidSystemId {
     input: String,
@@ -42,7 +30,6 @@ impl std::fmt::Display for InvalidSystemId {
 
 impl std::error::Error for InvalidSystemId {}
 
-/// What the rejected text names among the known systems.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Hint {
     One { kind: &'static str, id: String },
@@ -88,18 +75,10 @@ const ADDRESS: &str = "an address";
 #[derive(Debug)]
 struct KnownSystem {
     id: String,
-    /// `(kind, value)`, in the order a match is reported.
     labels: Vec<(&'static str, String)>,
-    /// `None` for this system.
     last_seen_at: Option<i64>,
 }
 
-/// Every system this host knows of: itself plus its non-departed mesh peers.
-/// The roster is read only through an already-open process pool: without one,
-/// `Db::process()` would open and migrate a database from inside a failed
-/// parse, so such a process matches only this system's hostname. A roster that
-/// cannot be read just means no hint. Rows whose id is not a UUID are skipped:
-/// naming one in a hint would point at an id the caller cannot pass.
 fn known_systems() -> Vec<KnownSystem> {
     if db::pool::Db::is_process_initialized()
         && let Ok(known) = db::pool::Db::process().read(|c| Ok(known_systems_in(Some(c))))
@@ -154,13 +133,10 @@ fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
     known
 }
 
-/// The id of the one known system `name` is, or names by hostname, display
-/// name or address. `None` when it names no known system or several.
 pub fn resolve(conn: &rusqlite::Connection, name: &str) -> Option<SystemId> {
     KnownSystems::load(conn).resolve(name)
 }
 
-/// The known systems read once, for resolving many names against one roster.
 #[derive(Debug)]
 pub struct KnownSystems(Vec<KnownSystem>);
 
@@ -169,7 +145,6 @@ impl KnownSystems {
         Self(known_systems_in(Some(conn)))
     }
 
-    /// See [`resolve`].
     #[must_use]
     pub fn resolve(&self, name: &str) -> Option<SystemId> {
         let name = name.trim();
@@ -183,8 +158,6 @@ impl KnownSystems {
     }
 }
 
-/// The system(s) `input` names by hostname, display name or address. Several
-/// rows for one system (same id) count as one.
 fn name_match(input: &str, known: &[KnownSystem]) -> Option<Hint> {
     let mut matches: Vec<(&'static str, &KnownSystem)> = known
         .iter()
@@ -220,7 +193,6 @@ fn name_match(input: &str, known: &[KnownSystem]) -> Option<Hint> {
     }
 }
 
-/// The input an [`InvalidSystemId`] rejected, found in a refusal message.
 fn rejected_input(message: &str) -> Option<&str> {
     let (_, rest) = message.split_once(INVALID_PREFIX)?;
     rest.split_once('`').map(|(input, _)| input)
@@ -299,6 +271,54 @@ impl schemars::JsonSchema for SystemId {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct LegacySystem;
+
+impl utils::id::IdRule for LegacySystem {
+    const NAME: &'static str = "LegacySystemId";
+    const EXPECTED: &'static str =
+        "a system id (any UUID version) — `orca system list` shows each system's id";
+    const UUID_FORMAT: bool = true;
+    const REF: Option<&'static str> = Some("system");
+    fn spell(s: &str) -> Option<String> {
+        utils::id::parse_canonical(s, |u| !u.is_nil() && !u.is_max())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StoredSystem;
+
+impl utils::id::IdRule for StoredSystem {
+    const NAME: &'static str = "StoredSystemId";
+    const EXPECTED: &'static str = "a stored system id (any UUID spelling)";
+    const UUID_FORMAT: bool = false;
+    const REF: Option<&'static str> = Some("system");
+    fn spell(s: &str) -> Option<String> {
+        utils::id::is_valid(s).then(|| s.to_owned())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredIdShape {
+    Legacy,
+    Placeholder,
+    Malformed,
+}
+
+#[must_use]
+pub fn stored_id_shape(stored: &str) -> StoredIdShape {
+    if stored
+        .parse::<Id<LegacySystem>>()
+        .is_ok_and(|id| id.as_str() == stored)
+    {
+        StoredIdShape::Legacy
+    } else if utils::id::parse_canonical(stored, |u| u.is_nil() || u.is_max()).is_some() {
+        StoredIdShape::Placeholder
+    } else {
+        StoredIdShape::Malformed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,8 +350,6 @@ mod tests {
                 ],
                 Some(10),
             ),
-            // A second row for the same system (re-keyed / multi-homed) is
-            // still one system.
             system(
                 NODE_12,
                 &[(HOSTNAME, "node-12"), (ADDRESS, "10.0.0.16")],
@@ -345,6 +363,64 @@ mod tests {
             Some(Hint::One { kind, id }) => (kind, id),
             other => panic!("expected one match for {input}, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn legacy_system_id_accepts_any_uuid_version_and_nothing_else() {
+        for ok in [
+            DEV_12,
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            "fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac",
+        ] {
+            assert_eq!(ok.parse::<Id<LegacySystem>>().unwrap().as_str(), ok);
+        }
+        assert_eq!(
+            "f47ac10b58cc4372a5670e02b2c3d479"
+                .parse::<Id<LegacySystem>>()
+                .unwrap()
+                .as_str(),
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        );
+        for bad in [
+            "nope",
+            "",
+            "00000000-0000-0000-0000-000000000000",
+            "{f47ac10b-58cc-4372-a567-0e02b2c3d479}",
+            "F47AC10B58CC4372A5670E02B2C3D479",
+        ] {
+            assert!(bad.parse::<Id<LegacySystem>>().is_err(), "{bad}");
+        }
+        assert!(
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+                .parse::<SystemId>()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn stored_ids_keep_their_exact_spelling_and_only_canonical_ones_are_legacy() {
+        let v4 = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+        let upper = DEV_12.to_ascii_uppercase();
+        let braced = format!("{{{v4}}}");
+        for stored in [v4, DEV_12, upper.as_str(), braced.as_str()] {
+            assert_eq!(stored.parse::<Id<StoredSystem>>().unwrap().as_str(), stored);
+        }
+        assert!("dev-12".parse::<Id<StoredSystem>>().is_err());
+        assert_eq!(stored_id_shape(v4), StoredIdShape::Legacy);
+        assert_eq!(stored_id_shape(&upper), StoredIdShape::Malformed);
+        assert_eq!(stored_id_shape(&braced), StoredIdShape::Malformed);
+        assert_eq!(
+            stored_id_shape("f47ac10b58cc4372a5670e02b2c3d479"),
+            StoredIdShape::Malformed
+        );
+        assert_eq!(
+            stored_id_shape("00000000-0000-0000-0000-000000000000"),
+            StoredIdShape::Placeholder
+        );
+        assert_eq!(
+            stored_id_shape("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"),
+            StoredIdShape::Placeholder
+        );
     }
 
     #[test]
@@ -411,7 +487,7 @@ mod tests {
         let err = "nope".parse::<SystemId>().unwrap_err();
         assert_eq!(
             err.to_string(),
-            "expected a system id (UUID), got `nope` — `orca system list` shows each system's id"
+            "expected a system id (UUIDv7), got `nope` — `orca system list` shows each system's id"
         );
     }
 

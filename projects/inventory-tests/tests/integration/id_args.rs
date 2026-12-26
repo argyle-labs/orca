@@ -1,12 +1,3 @@
-//! Every id-named tool argument is a UUID (#783).
-//!
-//! Walks the input schema of every tool on the real `tools/list` surface and
-//! requires each property named `id`, `*_id` or `*Id` to be declared
-//! `format: uuid` — the schema the typed ids (`utils::id::Id`,
-//! `system::system_id::SystemId`) emit, and which their parsers enforce on every
-//! surface. A plain `String` id would let a hostname or
-//! display name through to a verb that then resolves it.
-
 #![expect(
     clippy::disallowed_types,
     reason = "walks the registry's own dynamic JSON schemas"
@@ -17,9 +8,6 @@ use std::collections::BTreeSet;
 use inventory_tests::{is_id_name, is_uuid_typed};
 use serde_json::Value;
 
-/// `(tool, property, owner)` for ids that are natural keys minted outside orca's
-/// UUID space, so they can never be UUIDs. The third column names who owns the
-/// key's shape.
 const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
     (
         "backup.restore",
@@ -80,6 +68,11 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
         "storage backend locator (`s3://bucket/prefix`, …)",
     ),
     (
+        "system.mesh.delete",
+        "storedId",
+        "a mesh row's id exactly as stored — uppercase, braced, or URN — so a non-canonical row can be removed",
+    ),
+    (
         "tunnel.apply",
         "tunnel_id",
         "firewall provider's tunnel id, unique only within the `provider` it is addressed with",
@@ -94,8 +87,6 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
     ("ups.state", "id", "UPS provider's device name"),
 ];
 
-/// Collect every id-named property that is not UUID-typed, anywhere in the
-/// schema tree (nested arg structs and `$defs` included).
 fn collect(tool: &str, node: &Value, out: &mut BTreeSet<(String, String)>) {
     match node {
         Value::Object(map) => {

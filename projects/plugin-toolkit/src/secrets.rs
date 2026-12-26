@@ -1,22 +1,8 @@
-//! Plugin-facing secrets facade — the abstract secrets domain, backend-agnostic.
-//!
-//! Sensitive values (a PVE token, an API key) must be written here — never into
-//! a plaintext column on a plugin's own table ([[runtime-least-privilege-not-root]]).
-//! A plugin persists the [`SecretRef`] (an opaque name/URL handle), not the
-//! value, and resolves it at use time via [`ResolveSecret::resolve`].
-//!
-//! Naming: multi-instance secrets follow `<provider>.<instance>.<field>` — build
-//! the name with [`scoped_name`] so a plugin's secrets stay grouped and never
-//! collide with another provider's ([[secrets-and-credential-surfaces]]).
-
 use anyhow::{Result, anyhow};
 
 use crate::abi::SecretOp;
 use crate::runtime::secret_op;
 
-/// The `inline` backend: value stored in the encrypted orca.db. The one backend
-/// resolvable on every host; the offline copy the internal store keeps for a
-/// linked external secret also resolves through it.
 pub const BACKEND_INLINE: &str = "inline";
 
 pub use utils::secret::{Secret, SecretRef};
@@ -31,19 +17,10 @@ impl ResolveSecret for SecretRef {
     }
 }
 
-/// Build a `<provider>.<instance>.<field>` secret name. Matches the convention
-/// `secrets::list_provider_instances` enumerates, so secrets a plugin writes
-/// this way are discoverable per instance.
 pub fn scoped_name(provider: &str, instance: &str, field: &str) -> Result<SecretRef> {
     SecretRef::parse(format!("{provider}.{instance}.{field}")).map_err(|e| anyhow!(e))
 }
 
-/// Store `value` under `name` in the inline backend, creating or replacing it.
-/// Returns a [`SecretRef`] the caller persists in place of the value.
-///
-/// Backend-agnostic by design: this is the inline path today; when per-secret
-/// backends land, an overload will take a backend/policy and the return type is
-/// unchanged, so call sites don't move.
 pub fn set(name: &str, value: &str, description: Option<&str>) -> Result<SecretRef> {
     let secret_ref = SecretRef::parse(name).map_err(|e| anyhow!(e))?;
     secret_op(&SecretOp::Set {
@@ -55,8 +32,6 @@ pub fn set(name: &str, value: &str, description: Option<&str>) -> Result<SecretR
 }
 
 pub fn get(name: &str) -> Result<Option<Secret<String>>> {
-    // Core performs the backend resolution (inline decrypt; external backends
-    // error) on its pooled connection and returns the resolved value.
     Ok(secret_op(&SecretOp::Get {
         name: name.to_owned(),
     })?
@@ -64,7 +39,6 @@ pub fn get(name: &str) -> Result<Option<Secret<String>>> {
     .map(Secret::new))
 }
 
-/// Resolve `name`, erroring if it isn't registered.
 pub fn get_required(name: &str) -> Result<Secret<String>> {
     get(name)?.ok_or_else(|| anyhow!("no secret named '{name}'"))
 }
@@ -92,7 +66,6 @@ impl std::fmt::Display for MissingSecret {
 
 impl std::error::Error for MissingSecret {}
 
-/// True if a secret with this name is registered.
 pub fn exists(name: &str) -> Result<bool> {
     Ok(secret_op(&SecretOp::Exists {
         name: name.to_owned(),
@@ -100,9 +73,6 @@ pub fn exists(name: &str) -> Result<bool> {
     .found)
 }
 
-/// Remove a secret. For inline the value is zeroed; for external backends only
-/// the orca registration is dropped (the upstream vault is untouched). Returns
-/// whether anything was removed.
 pub fn delete(name: &str) -> Result<bool> {
     Ok(secret_op(&SecretOp::Delete {
         name: name.to_owned(),

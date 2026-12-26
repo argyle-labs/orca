@@ -1,6 +1,3 @@
-/// A fresh, time-ordered unique ID as a lowercase-hyphenated string.
-/// This is the default — use it anywhere you need a new identifier, nonce,
-/// session id, or correlation id.
 #[must_use]
 pub fn new() -> String {
     uuid::Uuid::now_v7().to_string()
@@ -11,8 +8,6 @@ pub fn new_short() -> String {
     new().chars().take(8).collect()
 }
 
-/// True if `s` is a syntactically valid orca ID (parses as a UUID). Use to
-/// validate externally-supplied identifiers without naming the UUID library.
 #[must_use]
 pub fn is_valid(s: &str) -> bool {
     uuid::Uuid::parse_str(s).is_ok()
@@ -20,18 +15,59 @@ pub fn is_valid(s: &str) -> bool {
 
 #[must_use]
 pub fn is_uuidv7(s: &str) -> bool {
-    uuid::Uuid::parse_str(s).is_ok_and(|u| is_v7(&u))
+    s.parse::<Id>().is_ok_and(|id| id.as_str() == s)
 }
 
-fn is_v7(u: &uuid::Uuid) -> bool {
+#[must_use]
+pub fn is_v7(u: &uuid::Uuid) -> bool {
     u.get_version_num() == 7 && u.get_variant() == uuid::Variant::RFC4122
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
-#[serde(transparent)]
-pub struct Id(String);
+#[must_use]
+pub fn parse_canonical(s: &str, accept: fn(&uuid::Uuid) -> bool) -> Option<String> {
+    let trimmed = s.trim();
+    let spelled = match trimmed.len() {
+        36 => true,
+        32 => !trimmed.bytes().any(|b| b.is_ascii_uppercase()),
+        _ => false,
+    };
+    uuid::Uuid::try_parse(trimmed)
+        .ok()
+        .filter(|u| spelled && accept(u))
+        .map(|u| u.hyphenated().to_string())
+}
+
+pub trait IdRule {
+    const NAME: &'static str;
+    const EXPECTED: &'static str;
+    const UUID_FORMAT: bool;
+    const REF: Option<&'static str>;
+    fn spell(s: &str) -> Option<String>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct UuidV7;
+
+impl IdRule for UuidV7 {
+    const NAME: &'static str = "Id";
+    const EXPECTED: &'static str = "an id (UUIDv7)";
+    const UUID_FORMAT: bool = true;
+    const REF: Option<&'static str> = None;
+    fn spell(s: &str) -> Option<String> {
+        parse_canonical(s, is_v7)
+    }
+}
+
+pub struct Id<R = UuidV7>(String, std::marker::PhantomData<R>);
 
 impl Id {
+    #[must_use]
+    pub fn mint() -> Self {
+        Self(new(), std::marker::PhantomData)
+    }
+}
+
+impl<R> Id<R> {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -43,34 +79,72 @@ impl Id {
     }
 }
 
+impl<R> Clone for Id<R> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), std::marker::PhantomData)
+    }
+}
+
+impl<R: IdRule> std::fmt::Debug for Id<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(R::NAME).field(&self.0).finish()
+    }
+}
+
+impl<R> PartialEq for Id<R> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<R> Eq for Id<R> {}
+
+impl<R> PartialOrd for Id<R> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<R> Ord for Id<R> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+impl<R> std::hash::Hash for Id<R> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidId(pub String);
+pub struct InvalidId {
+    pub input: String,
+    pub expected: &'static str,
+}
 
 impl std::fmt::Display for InvalidId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "expected an id (UUIDv7), got `{}`", self.0)
+        write!(f, "expected {}, got `{}`", self.expected, self.input)
     }
 }
 
 impl std::error::Error for InvalidId {}
 
-impl std::str::FromStr for Id {
+impl<R: IdRule> std::str::FromStr for Id<R> {
     type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let trimmed = s.trim();
-        let parsed = uuid::Uuid::try_parse(trimmed).ok().filter(is_v7);
-        match (parsed, trimmed.len()) {
-            (Some(u), 36) => Ok(Self(u.hyphenated().to_string())),
-            (Some(_), 32) if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) => {
-                Ok(Self(trimmed.to_owned()))
-            }
-            _ => Err(InvalidId(s.to_owned())),
-        }
+        R::spell(s)
+            .map(|spelled| Self(spelled, std::marker::PhantomData))
+            .ok_or_else(|| InvalidId {
+                input: s.to_owned(),
+                expected: R::EXPECTED,
+            })
     }
 }
 
-impl std::ops::Deref for Id {
+impl<R> std::ops::Deref for Id<R> {
     type Target = str;
 
     fn deref(&self) -> &str {
@@ -78,33 +152,37 @@ impl std::ops::Deref for Id {
     }
 }
 
-impl AsRef<str> for Id {
+impl<R> AsRef<str> for Id<R> {
     fn as_ref(&self) -> &str {
         &self.0
     }
 }
 
-impl std::fmt::Display for Id {
+impl<R> std::fmt::Display for Id<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl From<Id> for String {
-    fn from(id: Id) -> Self {
+impl<R> From<Id<R>> for String {
+    fn from(id: Id<R>) -> Self {
         id.0
     }
 }
 
-impl<'de> serde::Deserialize<'de> for Id {
+impl<R> serde::Serialize for Id<R> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de, R: IdRule> serde::Deserialize<'de> for Id<R> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         s.parse().map_err(serde::de::Error::custom)
     }
 }
 
-/// The schema every UUID-typed id shares, inlined so each id-named property
-/// carries `format: uuid` directly rather than behind a `$ref`.
 #[must_use]
 pub fn uuid_schema() -> schemars::Schema {
     schemars::json_schema!({
@@ -113,17 +191,25 @@ pub fn uuid_schema() -> schemars::Schema {
     })
 }
 
-impl schemars::JsonSchema for Id {
+impl<R: IdRule> schemars::JsonSchema for Id<R> {
     fn inline_schema() -> bool {
         true
     }
 
     fn schema_name() -> std::borrow::Cow<'static, str> {
-        "Id".into()
+        R::NAME.into()
     }
 
     fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        uuid_schema()
+        let mut schema = if R::UUID_FORMAT {
+            uuid_schema()
+        } else {
+            schemars::json_schema!({ "type": "string" })
+        };
+        if let Some(reference) = R::REF {
+            schema.insert("x-orca-ref".into(), reference.into());
+        }
+        schema
     }
 }
 
@@ -144,9 +230,6 @@ mod tests {
     fn v7_ids_sort_by_creation_order() {
         let first = new();
         let second = new();
-        // UUIDv7 is time-ordered: a later ID sorts lexicographically after an
-        // earlier one (same-millisecond ties are broken by random bits, so we
-        // only assert the two are ordered, not which way on a tie).
         assert!(first != second);
     }
 
@@ -157,17 +240,22 @@ mod tests {
 
     #[test]
     fn is_uuidv7_accepts_minted_ids_only() {
-        // A freshly minted id is UUIDv7.
         assert!(is_uuidv7(&new()));
-        // A bare 32-hex OS machine-id parses as a UUID (so `is_valid` passes)
-        // but is NOT v7 — the exact case that split the fleet's identities.
         assert!(is_valid("dd7a73cda6222ddfaae8fbff692f27f6"));
         assert!(!is_uuidv7("dd7a73cda6222ddfaae8fbff692f27f6"));
-        // A v4 UUID is a valid UUID but not v7.
         assert!(!is_uuidv7("f47ac10b-58cc-4372-a567-0e02b2c3d479"));
-        // Garbage / short hex is neither.
         assert!(!is_uuidv7("c56ccc7c2039"));
         assert!(!is_uuidv7("not-a-uuid"));
+        let minted = new();
+        for spelling in [
+            format!("{{{minted}}}"),
+            format!("urn:uuid:{minted}"),
+            minted.to_ascii_uppercase(),
+            format!(" {minted}"),
+        ] {
+            assert!(!is_uuidv7(&spelling), "{spelling}");
+        }
+        assert!(!is_uuidv7(&minted.replace('-', "")));
     }
 
     #[test]
@@ -177,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn id_parses_uuids_and_keeps_their_text() {
+    fn id_parses_uuids_into_the_hyphenated_spelling() {
         let minted = new();
         assert_eq!(minted.parse::<Id>().unwrap().as_str(), minted);
         assert_eq!(
@@ -185,7 +273,26 @@ mod tests {
             minted
         );
         let bare = minted.replace('-', "");
-        assert_eq!(bare.parse::<Id>().unwrap().as_str(), bare);
+        assert_eq!(bare.parse::<Id>().unwrap().as_str(), minted);
+    }
+
+    #[test]
+    fn parse_canonical_spells_every_accepted_form_hyphenated() {
+        let minted = new();
+        let any = |_: &uuid::Uuid| true;
+        for spelling in [
+            minted.clone(),
+            minted.to_ascii_uppercase(),
+            minted.replace('-', ""),
+            format!(" {minted}\n"),
+        ] {
+            assert_eq!(
+                parse_canonical(&spelling, any).as_deref(),
+                Some(minted.as_str())
+            );
+        }
+        assert_eq!(parse_canonical(&minted, |_| false), None);
+        assert_eq!(parse_canonical(&format!("{{{minted}}}"), any), None);
     }
 
     #[test]
@@ -204,7 +311,13 @@ mod tests {
             "urn:uuid:019f9f7b-1176-7e40-9e30-4987d8d12dcb",
             "019F9F7B11767E409E304987D8D12DCB",
         ] {
-            assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_owned()));
+            assert_eq!(
+                bad.parse::<Id>().unwrap_err(),
+                InvalidId {
+                    input: bad.to_owned(),
+                    expected: UuidV7::EXPECTED
+                }
+            );
         }
     }
 
@@ -217,7 +330,13 @@ mod tests {
             "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
             "ffffffffffffffffffffffffffffffff",
         ] {
-            assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_owned()));
+            assert_eq!(
+                bad.parse::<Id>().unwrap_err(),
+                InvalidId {
+                    input: bad.to_owned(),
+                    expected: UuidV7::EXPECTED
+                }
+            );
         }
     }
 
@@ -231,15 +350,34 @@ mod tests {
             "0e4f2ab9-1c3d-8a5b-9f00-112233445566",
             "dd7a73cda6222ddfaae8fbff692f27f6",
         ] {
-            assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_owned()));
+            assert_eq!(
+                bad.parse::<Id>().unwrap_err(),
+                InvalidId {
+                    input: bad.to_owned(),
+                    expected: UuidV7::EXPECTED
+                }
+            );
         }
+    }
+
+    #[test]
+    fn mint_is_a_fresh_v7_id() {
+        let (a, b) = (Id::mint(), Id::mint());
+        assert!(is_uuidv7(a.as_str()));
+        assert_ne!(a, b);
     }
 
     #[test]
     fn id_rejects_names_and_addresses() {
         for bad in ["dev-12", "192.0.2.5", "", "  ", "peer.c56ccc7c2039"] {
             let err = bad.parse::<Id>().unwrap_err();
-            assert_eq!(err, InvalidId(bad.to_owned()));
+            assert_eq!(
+                err,
+                InvalidId {
+                    input: bad.to_owned(),
+                    expected: UuidV7::EXPECTED
+                }
+            );
         }
     }
 
@@ -251,6 +389,34 @@ mod tests {
         assert_eq!(serde_json::to_string(&id).unwrap(), quoted);
         let err = serde_json::from_str::<Id>("\"harlo\"").unwrap_err();
         assert!(err.to_string().contains("`harlo`"), "{err}");
+    }
+
+    struct Lower;
+
+    impl IdRule for Lower {
+        const NAME: &'static str = "Lower";
+        const EXPECTED: &'static str = "a lowercase word";
+        const UUID_FORMAT: bool = false;
+        const REF: Option<&'static str> = Some("word");
+        fn spell(s: &str) -> Option<String> {
+            (!s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase())).then(|| s.to_owned())
+        }
+    }
+
+    #[test]
+    fn a_ruled_id_keeps_its_spelling_and_names_its_rule() {
+        let id: Id<Lower> = "harlo".parse().unwrap();
+        assert_eq!(id.as_str(), "harlo");
+        assert_eq!(format!("{id:?}"), "Lower(\"harlo\")");
+        assert_eq!(serde_json::to_string(&id).unwrap(), "\"harlo\"");
+        let err = "Harlo".parse::<Id<Lower>>().unwrap_err();
+        assert_eq!(err.to_string(), "expected a lowercase word, got `Harlo`");
+        let schema = schemars::schema_for!(Id<Lower>);
+        assert_eq!(
+            schema.get("x-orca-ref").and_then(|r| r.as_str()),
+            Some("word")
+        );
+        assert!(schema.get("format").is_none());
     }
 
     #[test]

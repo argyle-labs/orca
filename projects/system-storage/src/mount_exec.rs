@@ -1,30 +1,7 @@
-//! Generic native mount executor — the mechanism that replaces autofs.
-//!
-//! orca owns the mount lifecycle directly: it invokes the host's native
-//! `mount(8)` / `umount(8)` with a fully-rendered spec and lets the kernel's own
-//! mount helper (`mount.nfs`, `mount.cifs`, …) do the protocol work. There is no
-//! automounter, no map file, and no protocol-specific code here — a mount is
-//! `(source, target, fstype, options)`, all four supplied by the caller. The
-//! backend plugin (`argyle-labs/nfs`) renders `fstype` + `options`; core just
-//! runs the command.
-//!
-//! Why exec the native binary rather than `mount(2)` directly: the kernel NFS
-//! path still wants a resolved server address + negotiated version in its mount
-//! data, which `mount.nfs` builds. Exec-ing `mount` is portable across the
-//! fleet's Linux hosts (Proxmox/Debian, Unraid/Slackware), uses the OS's tested
-//! helper, and is trivially loggable. A pure `nix::mount(2)` applier is a viable
-//! swap later — the argv construction below is the only concrete contract, and
-//! it is isolated so the executor can change without touching callers.
-//!
-//! Runs **root-side only**, inside the `orca admin storage-apply` helper behind
-//! the existing `sudo -n` privilege boundary — the daemon never mounts directly.
-
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::process::Command;
 
-/// Unbounded, a hung helper piles up in D-state and starves the host watchdog
-/// into a softdog reboot (~60s). Stay under that margin.
 const MOUNT_EXEC_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,23 +10,12 @@ pub struct SecretFile {
     pub contents: String,
 }
 
-/// A single mount to realize on this host. Every field is already rendered by
-/// the owning backend; the executor interprets none of them beyond passing them
-/// to `mount(8)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountReq {
-    /// Source as the kernel mount helper expects it (`host:/export` for NFS).
-    /// For a mount with ordered failover sources this is the single elected
-    /// source — orca owns source election, one source per attempt.
     pub source: String,
-    /// Absolute mountpoint.
     pub target: String,
-    /// Filesystem / transport type passed as `-t` (`nfs4`, `cifs`, …).
     pub fstype: String,
-    /// Comma-joined option string passed as `-o`. Empty = no `-o` flag.
     pub options: String,
-    /// Optional root-owned secret-file the backend produced (inline-SMB creds).
-    /// Core writes it 0600 before mounting; `None` for NFS and file/guest-SMB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_file: Option<SecretFile>,
 }
@@ -84,15 +50,6 @@ pub fn umount_argv(target: &str) -> Vec<String> {
 
 pub async fn run_mount(req: &MountReq) -> Result<(), String> {
     if let Err(e) = tokio::fs::create_dir_all(&req.target).await {
-        // A stale/wedged NFS handle at the mountpoint (dead server) makes the
-        // path exist but not `stat`/traverse, so `create_dir_all` fails EEXIST —
-        // the failure mode that wedged convergence: it could never re-create the
-        // dir, so it could never remount. Force-release the target (`umount -lf`
-        // is idempotent — "not mounted" is success) and retry once. A prior
-        // plan()-emitted lazy Unmount may also still be detaching; this collapses
-        // the release+remount so a stale handle self-heals in one tick.
-        // Best-effort release; the create_dir_all retry below is authoritative
-        // for whether we can proceed, so a umount error here is discarded.
         let _released = run_umount(&req.target).await;
         if let Err(e2) = tokio::fs::create_dir_all(&req.target).await {
             return Err(format!(
@@ -101,19 +58,10 @@ pub async fn run_mount(req: &MountReq) -> Result<(), String> {
             ));
         }
     }
-    // Materialize the backend-produced secret-file (0600, root) before mounting so
-    // the mount helper can read it. Core validates the path against the secret-file
-    // allowlist — it never trusts an arbitrary path from the plugin — but knows
-    // nothing of the file's grammar (the plugin rendered `contents`).
     if let Some(sf) = &req.secret_file {
         materialize_secret_file(sf).await?;
     }
     exec("mount", &mount_argv(req)).await?;
-    // why: make the mountpoint `shared` so a re-established mount after a flap
-    // propagates into containers binding subpaths as `rslave`, instead of leaving
-    // them pinned to the detached old superblock (persistent ENOENT until restart,
-    // #402). Best-effort: the mount already succeeded and is the critical outcome,
-    // so a propagation-setup failure must not fail the mount — only warn loudly.
     match exec("mount", &make_rshared_argv(&req.target)).await {
         Ok(()) => tracing::debug!(target = %req.target, "mountpoint set rshared"),
         Err(e) => tracing::warn!(
@@ -145,7 +93,6 @@ pub async fn run_umount(target: &str) -> Result<(), String> {
     }
 }
 
-/// Spawn `program` with `argv`, mapping a non-zero exit to its trimmed stderr.
 async fn exec(program: &str, argv: &[String]) -> Result<(), String> {
     let child = Command::from(utils::command::new(program))
         .args(argv)
@@ -158,7 +105,6 @@ async fn exec(program: &str, argv: &[String]) -> Result<(), String> {
     let out = match tokio::time::timeout(MOUNT_EXEC_TIMEOUT, child.wait_with_output()).await {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => return Err(format!("wait {program}: {e}")),
-        // Dropping `child` here triggers kill_on_drop.
         Err(_) => {
             return Err(format!(
                 "{program} timed out after {}s (source unreachable) — killed",
@@ -219,8 +165,6 @@ mod tests {
 
     #[test]
     fn mount_argv_double_dash_precedes_source() {
-        // `--` must sit immediately before source/target so a leading-dash path
-        // can never be parsed as a flag.
         let argv = mount_argv(&req("10.0.0.10:/mnt/user/data", "ro"));
         let dd = argv.iter().position(|a| a == "--").unwrap();
         assert_eq!(&argv[dd + 1..], ["10.0.0.10:/mnt/user/data", "/mnt/data"]);

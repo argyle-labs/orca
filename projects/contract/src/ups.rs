@@ -1,24 +1,3 @@
-//! Cross-crate UPS / power capability types and provider registry.
-//!
-//! A UPS provider inspects and configures a host's uninterruptible power supply.
-//! It is the *same universal pattern* as [`crate::diagnostics`] / [`crate::topology`]:
-//! core owns the primitives and the surface; plugins implement them as providers.
-//! **NUT is one provider** (standalone `upsd`/`upsmon`); **unraid is another**
-//! (native apcupsd, driven over the Unraid GraphQL API). We have more systems than
-//! Unraid — each system's native UPS stack is a provider, no forced migration.
-//! Both surface the same `ups.*` capability, reached through different pathways.
-//!
-//! The surface layer (`dispatch::ups_surface`) fans `state`/`config_get` across
-//! every provider and routes `config_set` to the owning one, so the surface stays
-//! plugin-agnostic. Shutdown ordering (later) is built on these primitives plus
-//! the topology graph.
-//!
-//! ## Provider registry
-//!
-//! A provider registers into a process-global registry — either in-process or,
-//! for an external subprocess plugin, via the [`register_from_def`] JSON proxy the
-//! plugin-loader installs for `domain = "ups"`.
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
@@ -147,31 +126,19 @@ pub struct UpsConfigSetArgs {
     pub config: UpsConfig,
 }
 
-// ── Provider registry ───────────────────────────────────────────────────────
-
-/// A UPS state/config source — one per provider (nut, unraid, …). Registered
-/// into the process-global registry so the surface layer can fan out across
-/// providers plugin-agnostically.
 pub trait UpsProvider: Send + Sync {
-    /// Provider/registry name (e.g. `"nut"`). Registry key; used to
-    /// replace-in-place on re-register and to deregister on plugin unload.
     fn name(&self) -> &str;
 
-    /// Read live state of the UPS(es) this provider knows (honouring the filter).
     fn state(&self, args: UpsQueryArgs) -> BoxFuture<'_, Result<Vec<UpsState>>>;
 
-    /// Read the power/shutdown configuration of the UPS(es).
     fn config_get(&self, args: UpsQueryArgs) -> BoxFuture<'_, Result<Vec<UpsConfig>>>;
 
-    /// Apply a configuration change to one UPS.
     fn config_set(&self, config: UpsConfig) -> BoxFuture<'_, Result<UpsConfigOutcome>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UpsProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a UPS provider. Re-registering the same `name()` replaces the
-/// existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn UpsProvider>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
@@ -182,7 +149,6 @@ pub fn register_provider(provider: Arc<dyn UpsProvider>) {
     }
 }
 
-/// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn UpsProvider>> {
     GLOBAL
         .read()
@@ -190,7 +156,6 @@ pub fn providers() -> Vec<Arc<dyn UpsProvider>> {
         .clone()
 }
 
-/// Deregister the provider named `name`, if present. Returns `true` if removed.
 pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -198,11 +163,6 @@ pub fn deregister_provider(name: &str) -> bool {
     before != g.len()
 }
 
-// ── Surface entry points (used by dispatch::ups_surface) ─────────────────────
-
-/// Fan `state` across all providers (or one, if `args.provider` is set),
-/// concatenating results. A provider that errors is skipped — one broken
-/// provider must not blank the whole report.
 pub async fn state(args: UpsQueryArgs) -> Vec<UpsState> {
     let mut out = Vec::new();
     for p in providers() {
@@ -218,7 +178,6 @@ pub async fn state(args: UpsQueryArgs) -> Vec<UpsState> {
     out
 }
 
-/// Fan `config_get` across all providers (or one). Skips errored providers.
 pub async fn config_get(args: UpsQueryArgs) -> Vec<UpsConfig> {
     let mut out = Vec::new();
     for p in providers() {
@@ -234,7 +193,6 @@ pub async fn config_get(args: UpsQueryArgs) -> Vec<UpsConfig> {
     out
 }
 
-/// Route one `config_set` to the provider that owns it.
 pub async fn config_set(args: UpsConfigSetArgs) -> Result<UpsConfigOutcome> {
     let provider = providers()
         .into_iter()
@@ -242,8 +200,6 @@ pub async fn config_set(args: UpsConfigSetArgs) -> Result<UpsConfigOutcome> {
         .ok_or_else(|| anyhow::anyhow!("no ups provider named '{}'", args.provider))?;
     provider.config_set(args.config).await
 }
-
-// ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
 
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
@@ -257,8 +213,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation names the [`UpsProxy`] invokes across the FFI boundary. The plugin
-/// exposes tools `"{invoke_prefix}.{STATE_OP|CONFIG_GET_OP|CONFIG_SET_OP}"`.
 pub const STATE_OP: &str = "state";
 pub const CONFIG_GET_OP: &str = "config_get";
 pub const CONFIG_SET_OP: &str = "config_set";
@@ -294,22 +248,12 @@ pub async fn dispatch_op(
     }
 }
 
-/// Build and register a [`UpsProvider`] from a plugin backend descriptor plus an
-/// [`InvokeThunk`]. The plugin-loader calls this from its domain dispatch table
-/// for `domain = "ups"`.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_provider(Arc::new(UpsProxy { name, invoke }));
     Ok(())
 }
 
-/// A [`UpsProvider`] backed by a subprocess plugin reached over the JSON-proxy
-/// FFI boundary. Each op offloads the synchronous [`InvokeThunk`] onto
-/// `spawn_blocking` and (de)serializes JSON at the seam.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct UpsProxy {
     name: String,

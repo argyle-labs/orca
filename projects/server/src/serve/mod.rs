@@ -21,11 +21,6 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::info;
 use utils::state::{DaemonMode, DaemonState};
 
-/// Hard ceiling on graceful shutdown. If background + in-flight tasks haven't
-/// drained within this budget, the process force-exits rather than hanging a
-/// service-manager stop indefinitely. Generous enough to let an in-flight peer
-/// tool-call or a final DB flush finish; short enough that a wedged task can't
-/// block a deploy.
 const GLOBAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const RESTART_EXIT_CODE: i32 = 75;
@@ -47,12 +42,6 @@ fn release_daemon_state() {
     }
 }
 
-/// Drain background + in-flight tasks under the global timeout. Cancels the
-/// shutdown token, closes the tracker, and waits for tracked work (mesh
-/// in-flight peer tool-calls, etc.) to complete. Returns whether everything
-/// drained within budget; the caller logs a warning and proceeds either way —
-/// `state::clear()` must run AFTER this so on-disk state is released only once
-/// flushes have had their chance.
 async fn drain_with_timeout() {
     if !utils::shutdown::drain(GLOBAL_SHUTDOWN_TIMEOUT).await {
         tracing::warn!(
@@ -62,8 +51,6 @@ async fn drain_with_timeout() {
     }
 }
 
-/// Guard for `--dev`: refuse if more than one user is registered.
-/// Plain-HTTP + relaxed cookie attrs are only safe on a single-user host.
 pub(crate) fn dev_multi_user_guard(users: i64) -> Result<()> {
     if users > 1 {
         anyhow::bail!(
@@ -73,12 +60,6 @@ pub(crate) fn dev_multi_user_guard(users: i64) -> Result<()> {
     Ok(())
 }
 
-/// Publish the HTTP port this instance actually bound to a runtime hint file
-/// (`$ORCA_HOME/http.port`). The CLI can't depend on `db`/`files` (dependency
-/// cycle), so it can't resolve the per-instance DB-persisted port itself — it
-/// reads this file to dial the right port when an instance runs on a non-default
-/// port set via the DB rather than `ORCA_HTTP_PORT`. Best-effort: a write
-/// failure only means the CLI falls back to env/const resolution.
 fn publish_http_port(port: u16) {
     if let Some(home) = files::ops::orca_home() {
         publish_http_port_under(&home, port);
@@ -563,33 +544,17 @@ pub async fn run_daemon(port: u16, config: Arc<contract::config::Config>) -> Res
     Ok(())
 }
 
-/// Load the REST API's TLS config from the local core CA's server cert.
-/// Cert SAN is `core.orca.local` (no public domain baked in) — clients
-/// either pin the core CA out-of-band, or a fronting proxy like Caddy
-/// terminates a public cert and dials this listener over the local CA.
 fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
-    // Auto-init on first boot: previously this returned a hard error if the
-    // user hadn't run `orca install` yet, which also broke the daemon test
-    // harness (fresh HOME, no PKI). Init is idempotent and cheap.
-    if !utils::pki::ca_cert_path(pki_dir).exists()
-        || !utils::pki::server_cert_path(pki_dir).exists()
-    {
-        utils::pki::init(pki_dir).context("auto-init core PKI for REST TLS")?;
+    if !pki::ca_cert_path(pki_dir).exists() || !pki::server_cert_path(pki_dir).exists() {
+        pki::init(pki_dir).context("auto-init core PKI for REST TLS")?;
     } else {
-        // Pre-upgrade certs only had `core.orca.local` as SAN. Browsers
-        // won't store cookies for `https://localhost:…` with a mismatched
-        // hostname even after bypassing the self-signed-CA warning. Detect
-        // and re-issue automatically so the daemon fixes itself on restart.
-        let cert_pem =
-            std::fs::read_to_string(utils::pki::server_cert_path(pki_dir)).unwrap_or_default();
-        if !utils::pki::rest_server_cert_has_localhost_san(&cert_pem) {
-            utils::pki::refresh_rest_server_cert(pki_dir)
+        let cert_pem = std::fs::read_to_string(pki::server_cert_path(pki_dir)).unwrap_or_default();
+        if !pki::rest_server_cert_has_localhost_san(&cert_pem) {
+            pki::refresh_rest_server_cert(pki_dir)
                 .context("refresh REST server cert to add localhost SAN")?;
             info!("[pki] REST server cert refreshed — localhost SAN added");
-        } else if !utils::pki::rest_server_cert_is_browser_compatible(&cert_pem) {
-            // Pre-rc.9 cert used an Ed25519 leaf key. Firefox/Chrome reject
-            // Ed25519 in TLS server auth — re-issue with ECDSA P-256.
-            utils::pki::refresh_rest_server_cert(pki_dir)
+        } else if !pki::rest_server_cert_is_browser_compatible(&cert_pem) {
+            pki::refresh_rest_server_cert(pki_dir)
                 .context("refresh REST server cert to ECDSA P-256 for browser compatibility")?;
             info!("[pki] REST server cert refreshed — Ed25519 → ECDSA P-256 (browser TLS)");
         }
@@ -600,12 +565,12 @@ fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
 }
 
 fn rest_server_config(pki_dir: &std::path::Path) -> Result<rustls::ServerConfig> {
-    let bundle = utils::pki::load_server(pki_dir).context("load REST TLS bundle")?;
-    let certified = utils::pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
+    let bundle = pki::load_server(pki_dir).context("load REST TLS bundle")?;
+    let certified = pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
         .context("build rustls config from core server cert + key")?;
-    let mut config = utils::tls::server_config(utils::tls::TlsVersions::Tls13)?
+    let mut config = tls::server_config(tls::TlsVersions::Tls13)?
         .with_no_client_auth()
-        .with_cert_resolver(utils::pki::single_cert_resolver(certified));
+        .with_cert_resolver(pki::single_cert_resolver(certified));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
 }
@@ -615,9 +580,6 @@ struct BootstrapStatus {
     available: bool,
 }
 
-/// Open liveness probe consumed by the web UI's local-host card and any
-/// external monitor. Unauthenticated (listed in middleware open paths) so a
-/// down/locked daemon is still distinguishable from a healthy one.
 #[derive(serde::Serialize)]
 struct Health {
     ok: bool,
@@ -627,10 +589,6 @@ async fn ping_handler() -> axum::Json<Health> {
     axum::Json(Health { ok: true })
 }
 
-/// Live MCP catalog for the `mcp-serve` stdio bridge: this daemon's version
-/// plus the orca-core + plugin tool surface (federation is merged client-side
-/// by the bridge). Built from the SAME registry the bridge would use in-process
-/// — but from the running binary, so a stale bridge never lags a self-update.
 async fn mcp_catalog_handler(
     auth: Option<axum::Extension<middleware::AuthIdentity>>,
 ) -> impl IntoResponse {
@@ -665,9 +623,6 @@ async fn mcp_jsonrpc_handler(
     extensions: axum::http::Extensions,
     axum::Json(req): axum::Json<JsonRpcValue>,
 ) -> axum::response::Response {
-    // #626 instrumentation: one line per tools/call saying whether the client
-    // opted into progress. Temporary — it exists to size the fix, not to ship
-    // forever; remove once the question is settled.
     if let Some(progress_token) = progress_token_probe(&req) {
         tracing::info!(
             progress_token,
@@ -682,8 +637,6 @@ async fn mcp_jsonrpc_handler(
     let Some(cfg) = extensions.get::<Arc<contract::config::Config>>().cloned() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "config is not loaded").into_response();
     };
-    // Same registry + service wiring the /api/v1 nest and stdio bridge use; fold
-    // the request's resolved caller so peer-dispatch mints a token bound to it.
     let mut tool_ctx = crate::mcp::build_tool_ctx(Arc::clone(&cfg));
     tool_ctx.set_local_transport(false);
     tool_ctx.set_second_factor(false);
@@ -699,7 +652,6 @@ async fn mcp_jsonrpc_handler(
         .get::<middleware::AuthIdentity>()
         .map(|a| (a.role.clone(), a.can_mutate))
         .unzip();
-    // Per-request local registry: tools/list rebuilds federation on demand.
     let mut tool_registry = crate::mcp::FederatedTools::default();
     let rpc = crate::mcp::RpcContext {
         tool_ctx: &tool_ctx,
@@ -827,14 +779,6 @@ async fn docs_auth_js_handler() -> axum::response::Response {
 fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
     use axum::body::Body;
     use axum::http::header;
-    // Sign-in widget (`/docs/auth.js`). Scalar runs same-origin with the API, so the
-    // browser auto-attaches the `orca_session` cookie to every "try it"
-    // request once you sign in here. The widget lives in a fixed banner so
-    // it's visible regardless of which operation is open. It calls
-    // `/api/auth/web/signin` directly with `credentials: include` so the
-    // cookie ends up in the browser jar even though Scalar's own fetcher
-    // doesn't touch it. The "me" probe on load tells you whether an
-    // existing cookie is still good without forcing a sign-in.
     let html = format!(
         r#"<!doctype html>
 <html>
@@ -891,22 +835,7 @@ fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
         .into_response()
 }
 
-fn install_target_id_resolver() {
-    plugin_toolkit::deploy_target::set_target_id_resolver(Arc::new(|key: &str| {
-        db::pool::with_pooled_or_open(|conn| {
-            identities::claim_identity::resolve_or_mint(conn, "orca", "local", "deploy-target", key)
-        })
-        .ok()
-        .and_then(|id| id.parse().ok())
-    }));
-}
-
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
-    // Convert the on-disk db out of WAL to a rollback journal FIRST — before
-    // the pool or any background task opens a connection. SQLCipher + WAL +
-    // multiple in-process connections short-reads the shared wal-index and
-    // fails every fresh open with 522; the conversion needs exclusive access,
-    // so it must win uncontested here (see db::ensure_rollback_journal).
     if let Err(e) = db::ensure_rollback_journal() {
         tracing::warn!("rollback-journal conversion failed at startup: {e:#}");
     }
@@ -917,66 +846,24 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
             contract::config::OrcaEnv::default()
         }
     };
-    // Initialize the process-wide DB connection pool BEFORE any task that
-    // touches the DB spawns. Pays the SQLCipher KDF + page-cache allocation
-    // once at startup instead of on every tool call.
     if let Err(e) = db::pool::DbPool::init_or_get() {
         tracing::warn!("db pool init failed at startup, falling back to per-call opens: {e:#}");
     }
-    install_target_id_resolver();
     if let Err(e) = auth::loopback_token::install_at_startup() {
         tracing::warn!("loopback token install failed: {e:#}");
     }
-    // Register the core-owned backup providers (e.g. `host`) so `backup.*` and
-    // the per-domain verbs have something to drive. Plugin providers register
-    // themselves as they load, mirroring service-backend registration.
     backup::backup::register_builtin_providers();
-    // Core-owned diagnostics provider that surfaces write-denied (server-side
-    // permission-drift) shares through `diagnostics.diagnose`. Native, not a
-    // plugin: it reads the daemon's own placement/share tables.
     system_storage::storage_permissions::register();
-    // Core-owned diagnostics provider that reports config-parse failures found in
-    // orca's own logs — a service running on fallback defaults instead of the
-    // config it was given. No capability gate: it only reads `~/.orca/logs`.
     system_ops::config_parse_diagnostics::register(&env);
-    // Core-owned capacity provider: reports filesystems trending toward full by
-    // fitting the history ring, so "85% and climbing" is distinguishable from
-    // "85% for two years". Reads the metrics series only.
     system_ops::capacity_diagnostics::register();
-    // Core-owned mount-risk provider: reports provisioned mounts shaped to cause
-    // an outage — notably an uncapped writable bind mount backed by the host's
-    // own root filesystem, which measures zero bytes at rest and so is invisible
-    // to every level check. Gated on the `proxmox` capability; a host with no
-    // `pct` registers nothing rather than reporting an empty audit.
     system_storage::mount_diagnostics::register();
-    // Core-owned DNS-resolver provider: reports hosts whose resolv.conf has
-    // drifted from the internal nameserver/search-domain convention, which
-    // capability gate: it only reads /etc/resolv.conf.
     system_ops::dns_diagnostics::register(&env);
-    // Default POSIX permissions provider so the share-permission introspection
-    // capability works before any filesystem plugin loads; plugins may register
-    // richer providers for their filesystem.
     system_storage::share_permissions::register_builtin();
-    // Core-owned in-tree SMTP/email notification backend. Best-effort: registers
-    // only when notify.smtp.{host,from,recipients} are configured, otherwise a
-    // no-op. Never fails startup.
     notifications::smtp::register_from_settings();
-    // One-shot capability probe. Populates `host_capabilities` so
-    // topology collectors + provider tool surfaces can gate on
-    // `is_available` and stop logging warn-every-tick for absent
-    // runtimes. Operator-driven recheck via `system.capability.*`.
     if let Err(e) = system::capability::probe_all_capabilities().await {
         tracing::warn!("capability probe pass failed: {e:#}");
     }
-    // Core-owned `proxmox-lxc` guest-exec provider so `guest.exec` can run
-    // allowlisted in-guest diagnostics through the scoped `orca admin lxc-exec`
-    // seam. Native, not a plugin: it reuses the daemon's own privileged bridge.
-    // Registered after the probe above — it self-gates on the proxmox capability.
     system_lifecycle::guest_exec_provider::register_builtin_providers();
-    // Scan the persistent plugin install dir and spawn every installed plugin
-    // executable. Each plugin handshakes independently; a failed one is logged
-    // and skipped, never fatal. It runs inline before serving begins — loaded
-    // plugin tools are then routable the moment the listener binds.
     let (loaded, failed) = db::startup::shared_config().map_or_else(
         |_| (Vec::new(), Vec::new()),
         |cfg| system_plugins::plugin_manager::scan_and_load(&cfg),
@@ -988,17 +875,10 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
             "plugin install-dir scan complete"
         );
     }
-    // Replay the user's persisted web-route ownership choices now that every web
-    // provider has registered. Contested paths otherwise default to the incumbent
-    // (first registered); this promotes the provider the user selected.
     apply_persisted_web_owners();
-    // Logged, not fatal: a duplicate id must be visible without taking the host down.
     if let Err(e) = dispatch::validate_tool_ids() {
         tracing::error!(error = %e, "duplicate tool ids in the registry");
     }
-    // Install the cdylib-plugin fallback into `dispatch` so loaded plugin tools
-    // share the one REST/MCP/CLI dispatch entrypoint without dispatch having to
-    // depend on plugin-loader (which would be a cycle). The host owns the wiring.
     system_ops::action_items::install_sink();
     dispatch::set_dynamic_dispatch(
         Box::new(plugin_loader::invoke_plugin),
@@ -1008,10 +888,6 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         Ok(crate::mcp::build_tool_ctx(db::startup::shared_config()?))
     }));
     system::system_info::spawn_refresher(env.rss_ceiling_mb);
-    // Only this host's OWN status is captured on a timer, kept local, and
-    // retention-capped (host_status_sweep). Peer telemetry is NOT synced or
-    // polled — consumers fetch it on demand via `system::mesh::peer_info` (see the
-    // removed sync puller / fleet replicator / detail+update probes).
     mesh::host_status_writer::spawn_local_writer();
     mesh::host_status_sweep::spawn();
     match mesh::power_state::restore() {
@@ -1028,9 +904,6 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
     spawn_mesh_runtime(pki_dir, &env).await;
     spawn_scheduler_runtime();
-    // Migration: the version-pin feature was removed (hosts always track
-    // channel-latest). Clear any leftover pin file from an older build so a
-    // previously-pinned host resumes latest-tracking.
     if let Err(e) = system::update_state::clear_version_pin() {
         tracing::debug!("clear stale version pin: {e}");
     }
@@ -1099,12 +972,9 @@ async fn config_source_webhook_handler(
     }
 }
 
-/// Watches `~/.orca/dev-source` every 10 s; when a newer locally-built
-/// binary appears, applies it and self-exits so the service manager
-/// respawns into the new binary.
 async fn dev_source_auto_poll(src: String) {
     let mut interval = tokio::time::interval(Duration::from_secs(10));
-    interval.tick().await; // skip immediate tick
+    interval.tick().await;
     loop {
         interval.tick().await;
         match system_lifecycle::dev::check_for_update_dev(&src).await {
@@ -1123,37 +993,20 @@ async fn dev_source_auto_poll(src: String) {
     }
 }
 
-/// Best-effort startup of the mesh runtime: mDNS responder + auto-offer
-/// scheduler. Returns even if the bootstrap key can't be generated (e.g.
-/// PKI dir unwritable) — mesh features are simply unavailable for this run.
 static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> = std::sync::OnceLock::new();
 
 async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
-    // Reconcile the on-disk mesh leaf to this host's current identity/format,
-    // MIGRATING it in place from the existing CA when it has drifted (e.g. an
-    // older CN convention) rather than wiping pairing. Membership + peer trust
-    // are preserved on any CA-holding host; see `reconcile_mesh_leaf_identity`.
     if let Err(e) = mesh::reset_if_stale_mesh_identity(pki_dir) {
         tracing::warn!("[mesh] mesh leaf reconcile failed: {e:#}");
     }
 
     match mesh::mdns::build_advertisement(pki_dir, db::ports::mesh_port()) {
         Ok(ad) => {
-            // Self-heal stale-self identity rows: a mesh_discovery row whose
-            // hostname matches ours but whose pubkey_fp differs is a previous
-            // identity (key rotation, daemon reinstall, factory reset) that
-            // would otherwise show up in the UI as "DEAD/STALE SELF IDENTITY"
-            // every deploy. Evict on startup; mDNS will repopulate the
-            // current-identity row within a few seconds.
             match db::open_default() {
                 Ok(conn) => {
                     if let Err(e) = db::mesh::evict_stale_self(&conn, &ad.hostname, &ad.pubkey_fp) {
                         tracing::warn!("[mesh] stale-self eviction failed: {e:#}");
                     }
-                    // Rollout/upgrade reconcile: collapse duplicate mesh_peers
-                    // rows that are provably the same identity (same address +
-                    // same pinned key) into one canonical row. Runs every boot,
-                    // so each host self-cleans as it rolls onto a new build.
                     match db::mesh::dedup_same_identity_rows(&conn) {
                         Ok(n) if n > 0 => {
                             info!("[mesh] boot reconcile retired {n} duplicate peer row(s)");
@@ -1184,21 +1037,9 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     drop(mesh::scheduler::spawn());
     info!("[mesh] scheduler armed");
 
-    // Background liveness refresher: keeps the mesh roster's reachability/version
-    // warm off the read path so `system.list` never dials inline (the 3+s regression).
     drop(mesh::exec::spawn_liveness_refresher());
     info!("[mesh] liveness refresher armed");
 
-    // Mesh TCP+mTLS accept loop on `db::ports::mesh_port()` (default 12002).
-    //
-    // Always spawn — the BOOTSTRAP SNI path
-    // (`utils::pki::MESH_BOOTSTRAP_SAN`) is how unpaired hosts receive
-    // incoming offers and accept pairing. Gating on `mesh_server_cert`
-    // pairing can never start). `build_acceptor` materializes the
-    // bootstrap cert eagerly, and `HotReloadResolver` returns `None` for
-    // `MESH_SERVER_SAN` until the mesh server cert lands on disk — so
-    // paired-peer handshakes are correctly refused on unpaired hosts
-    // without blocking the bootstrap path.
     mesh::secret_source::install();
     system_services::sealed_secrets::install();
     match mesh::mesh_listener::spawn(pki_dir).await {
@@ -1215,9 +1056,6 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     drop(mesh::roster_sync::spawn());
     info!("[mesh] roster-sync armed (60s) — auto-fills mesh_peers from any paired peer");
 
-    // One-shot: retire any identity this host has shed (migration/wipe) so no
-    // dead id lingers as an orphan in peers' rosters. Fire-and-forget; retries
-    // next boot on failure.
     tokio::spawn(mesh::exec::retire_superseded_identities());
     tokio::spawn(mesh::exec::purge_insecure_ca_keys());
 
@@ -1226,11 +1064,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     }
     drop(db::replicate_engine::spawn());
 
-    // Catch-up on reconnect: when any dial loop observes a peer transition from
-    // unreachable/dormant back to reachable, force an unthrottled replicate sync
-    // with that peer and a roster re-sync so it receives everything it missed
-    // while down. Runs on a detached task so the reporting loop isn't blocked.
-    utils::reachability::set_on_peer_reachable(|peer_id| {
+    db::reachability::set_on_peer_reachable(|peer_id| {
         let peer = peer_id.to_owned();
         tokio::spawn(async move {
             info!("[reachability] {peer} back — forcing catch-up sync");
@@ -1247,32 +1081,23 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     info!("[host-addressing] refresh task armed (5m)");
 }
 
-/// Build the tool ctx and spawn the in-process cron scheduler. Nested tool
-/// dispatch (e.g. `schedule.run` invoking another tool) goes through the
-/// shared `dispatch::dispatch` free fn, which walks the inventory
-/// directly. Best-effort: a config-load failure disables the scheduler but
-/// does not abort the daemon.
 fn spawn_scheduler_runtime() {
-    // Install the canonical unit-identity resolver: map a unit's dedup key to a
-    // stable uuidv7, minted once and persisted in the `unit_identity` registry.
-    // Unconditional — identity resolution must work regardless of scheduler cfg.
     contract::unit::set_canonical_resolver(Arc::new(|key: &str| {
-        system::unit_identity::resolve_or_mint(key)
-            .ok()
-            .map(|id| id.to_string())
+        match system::unit_identity::lookup_or_queue(key) {
+            Ok(found) => found.map(|id| id.to_string()),
+            Err(e) => {
+                tracing::warn!(key, error = %format!("{e:#}"), "unit identity lookup failed");
+                None
+            }
+        }
     }));
+    drop(system::unit_identity::spawn_mint_task());
+    drop(system_lifecycle::system::spawn_id_scan_task());
     match db::startup::shared_config() {
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
             drop(system_lifecycle::scheduler::spawn(ctx));
             info!("[scheduler] in-process cron scheduler armed (60s tick)");
-            // Retire the legacy autofs direct map on this host. Native
-            // convergence below is the sole mount owner, so the
-            // `/-  /etc/auto.orca` direct map (written by the retired self-heal
-            // path) is a second, competing writer of the same tree — it stacked
-            // mounts and masked converge's active-source read, defeating
-            // option-drift reconcile. One-shot, self-healing for the already-
-            // deployed fleet; idempotent (a master with no orca block is a no-op).
             tokio::spawn(async {
                 let out = system_storage::autofs::retire_direct_map().await;
                 if !out.changed.is_empty() {
@@ -1285,27 +1110,12 @@ fn spawn_scheduler_runtime() {
                     tracing::warn!("[converge] retire autofs direct map: {e}");
                 }
             });
-            // Native-mount convergence loop (autofs-free) — the SINGLE owner of
-            // NFS/network-share mounts on this host. It materializes the
-            // replicated shares⋈mounts⋈routes desired state, owns source
-            // election / failover / stale-remount / option-drift reconcile, and
-            // (policy-gated) drives the backend consumer-stale ESTALE heal. The
-            // legacy autofs self-heal loop it replaced is retired: two loops
-            // reading two config sources produced option drift that never
-            // self-healed. The operator-driven autofs `apply`/`recover`
-            // imperatives (storage.mount.update) remain available.
             drop(system_storage::mount_converge::spawn());
             info!(
                 "[converge] native-mount convergence loop armed ({}s tick, confirm×{})",
                 system_storage::mount_converge::INTERVAL_SECS,
                 system_storage::mount_converge::CONFIRM_TICKS
             );
-            // Container-reconcile driver — schedules the (otherwise dormant)
-            // core containers reconciler (auto-start + crashloop breaker) on a
-            // timer, gated by the host remediation policy. The default policy
-            // (`notify`) runs it READ-ONLY: it detects and proposes but never
-            // restarts a container until the operator opts a host into an
-            // acting policy, so this is safe to arm fleet-wide.
             drop(system_services::container_reconcile::spawn());
             info!(
                 "[containers.reconcile] container reconcile driver armed ({}s tick, policy-gated)",
@@ -1316,11 +1126,6 @@ fn spawn_scheduler_runtime() {
     }
 }
 
-/// Walk the parent-process chain on Linux looking for `cargo-watch`. Catches
-/// legacy cargo-watch instances on peers that pre-date the
-/// `ORCA_DEV_PARENT_PID` env-var convention (the daemon's immediate parent
-/// is usually `sh` from `cargo watch -x run -- daemon start`, so we have to
-/// walk up). Returns false on non-Linux and on any /proc read error.
 #[cfg(not(target_os = "linux"))]
 const fn spawned_by_cargo_watch() -> bool {
     false
@@ -1376,22 +1181,10 @@ fn resolve_daemon_binary() -> String {
         .to_string()
 }
 
-// Web UI — served by a registered `contract::web::WebProvider` (the `peacock`
-// out-of-process plugin), not embedded in core. The fallback router dispatches
-// each request to the provider whose route prefix is the longest match, with
-// the owner of `/` as the catch-all. When no provider is registered (headless),
-// the handler returns a plain 404. Independently, the `ui.enabled` DB setting
-// gates the root (`/`) owner at runtime (default true, read once at startup).
-
 static UI_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 fn ui_enabled() -> bool {
     *UI_ENABLED.get_or_init(|| {
-        // Resolve through `db::open_default()` so we honour the same task-
-        // local / env-var / encrypted-default resolution path as every other
-        // handler. Doing this lazily on first request (not in build_router)
-        // avoids forcing the production encrypted-open codepath on tests
-        // that supplied an unencrypted DB via task-local.
         let enabled = db::open_default()
             .ok()
             .and_then(|c| db::feature_flags::get(&c, "ui.enabled").ok().flatten())
@@ -1401,9 +1194,6 @@ fn ui_enabled() -> bool {
     })
 }
 
-/// Replay every persisted web-route ownership choice into the registry at boot.
-/// Best-effort + logged: a choice referencing a provider that did not register
-/// this run is skipped (the incumbent holds), never fatal.
 fn apply_persisted_web_owners() {
     let Ok(conn) = db::open_default() else {
         return;
@@ -1492,8 +1282,6 @@ fn declared_csp(route: &contract::web::WebRoute) -> middleware::CspAdditions {
     middleware::CspAdditions(out)
 }
 
-/// Fallback handler in prod: route the request to the matching registered
-/// [`contract::web::WebProvider`], applying SPA fallback and a short-TTL cache.
 fn render_web_response(wr: contract::web::WebResponse) -> axum::response::Response {
     use axum::body::Body;
     use axum::http::{Response, header};
@@ -1523,8 +1311,6 @@ async fn render_static(
 
     let uri_path = req.uri().path().to_owned();
 
-    // The `ui.enabled` gate applies only to the root (`/`) owner — the SPA.
-    // Non-root asset/viewer providers are not toggled by it.
     if provider.route().prefix == "/" && !ui_enabled() {
         return (
             StatusCode::NOT_FOUND,
@@ -1548,8 +1334,6 @@ async fn render_static(
         .await
         .unwrap_or_default();
 
-    // Cache only bodyless GETs (assets / SPA shell); anything with a request
-    // body or a non-GET method bypasses the cache.
     let cacheable = method == "GET" && body_bytes.is_empty();
     let cache_key = format!("{}:{method} {uri_path}", provider.name());
 
@@ -1583,8 +1367,6 @@ async fn render_static(
         }
     };
 
-    // SPA fallback: a bare 404 (no body) on a fallback-enabled provider is
-    // retried as its index.html so client-side routing can resolve the path.
     if resp.status == 404
         && resp.body_b64.is_empty()
         && provider.route().spa_fallback
@@ -1614,20 +1396,11 @@ async fn render_static(
     render_web_response(resp)
 }
 
-// ── Dev proxy ─────────────────────────────────────────────────────────────────
-// In dev mode, Rust owns port 12000 and proxies non-API requests to Vite at
-// :12004. This means the browser always uses one port for both API and UI,
-// matching the prod layout exactly.
-
 const VITE_ORIGIN: &str = "http://127.0.0.1:12004";
 const VITE_WS_ORIGIN: &str = "ws://127.0.0.1:12004";
-// Storybook dev server. Launched by scripts/dev.sh alongside Vite so the
-// browser sees one unified origin: /storybook/* is forwarded here and the
-// rest of the UI continues to fall through to Vite.
 const STORYBOOK_ORIGIN: &str = "http://127.0.0.1:12002";
 const STORYBOOK_WS_ORIGIN: &str = "ws://127.0.0.1:12002";
 
-// Hop-by-hop headers that must not be forwarded.
 fn is_hop_by_hop(name: &str) -> bool {
     matches!(
         name,
@@ -1642,18 +1415,6 @@ fn is_hop_by_hop(name: &str) -> bool {
     )
 }
 
-/// Pick the dev upstream for `path` as `(http_origin, ws_origin)`.
-///
-/// Route-driven: forward to the matching web provider's registered
-/// `dev_upstream` (its `npm run dev` Vite server) rather than a hardcoded
-/// fallback origin (the web UI now ships as the out-of-process peacock
-/// plugin). Falls back to the legacy `VITE_ORIGIN` const only if no provider
-/// declares a dev upstream (keeps bare-repo dev working).
-///
-/// Split out from the handler so the SELECTION can be tested without dialing
-/// anything. Asserting selection through a proxied status made the test depend
-/// on `VITE_ORIGIN`'s port being free, which it is not on a machine running the
-/// dev server — see `dev_origins_fall_back_to_vite_without_a_provider`.
 fn dev_origins(path: &str) -> (String, String) {
     contract::web::resolve(path)
         .and_then(|p| p.route().dev_upstream.clone())
@@ -1740,11 +1501,9 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
         .to_owned();
     let url = format!("{origin}{path_and_query}");
 
-    let Ok(mut rb) = utils::http::shared().request_str(req.method().as_str(), &url) else {
+    let Ok(mut rb) = net::http::shared().request_str(req.method().as_str(), &url) else {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     };
-    // Relay 30x to the browser; following would forward its cookies and
-    // custom headers to whatever host the upstream names.
     rb = rb
         .follow_redirects(false)
         .retry(false)
@@ -1758,8 +1517,6 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
         rb = rb.append_header_bytes(k.as_str(), v.as_bytes());
     }
 
-    // Match DefaultBodyLimit (4 MiB). Larger payloads would buffer entirely in
-    // RAM here, defeating the global cap.
     let body = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
         .await
         .unwrap_or_default();
@@ -1773,8 +1530,6 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
                 if is_hop_by_hop(k) {
                     continue;
                 }
-                // An absolute Location at the upstream would take the browser
-                // off orca's origin; keep it relative.
                 if k.eq_ignore_ascii_case("location")
                     && let Some(rel) = v.strip_prefix(origin.as_str())
                 {
@@ -1825,12 +1580,6 @@ async fn proxy_ws(mut browser: ws::WebSocket, path: String, ws_origin: String) {
     drop(browser.close(None).await);
 }
 
-/// Push fleet-update progress to a subscribed browser as it happens.
-///
-/// Slice proving the subscribe pattern end to end for one topic (see
-/// `system::mesh::subscribe`): no backfill, no polling — one WS text frame per
-/// bus event. `RecvError::Lagged` means the client's view now has a gap, not
-/// just a skip, so it gets an explicit frame rather than silent catch-up.
 async fn fleet_update_ws_handler(ws: ws::WebSocketUpgrade) -> axum::response::Response {
     ws.on_upgrade(fleet_update_ws)
 }
@@ -1932,7 +1681,6 @@ async fn systems_ws(mut socket: ws::WebSocket, ctx: contract::ToolCtx) {
     drop(socket.close(None).await);
 }
 
-/// Build the axum `Router` — exposed so integration tests can call it directly.
 pub fn build_router(dev: bool, config: Arc<contract::config::Config>) -> Router {
     let db_path = config.db_path.clone();
     assemble_router(
@@ -1958,15 +1706,10 @@ fn assemble_router(
     config: Result<Arc<contract::config::Config>>,
     specs_dir: &std::path::Path,
 ) -> Router {
-    // Ensures reqwest (rustls-no-provider) has a crypto provider; idempotent.
     ::model::ensure_crypto_provider();
 
-    // Always mirror the requesting origin so cookie-bearing credentialed
-    // fetches work in all access patterns: Vite dev server (:12004 → :12000
-    // cross-port), direct embedded UI (same-origin), and remote browser
-    // access from another machine on the LAN.
     let cors = {
-        let _ = dev; // suppress unused warning if cfg changes
+        let _ = dev;
         CorsLayer::new()
             .allow_origin(AllowOrigin::mirror_request())
             .allow_methods([
@@ -1991,60 +1734,31 @@ fn assemble_router(
     ));
 
     let (api, spec) = openapi::openapi_router().split_for_parts();
-    // Stash the assembled spec so the spec-serving handlers can read it.
     openapi::install_spec(spec);
     write_orca_spec_to_disk(specs_dir);
 
     let api = api
-        // Spec endpoints — registered after split so they are not themselves
-        // documented in the spec (would be circular and noisy).
         .route("/api/health", get(ping_handler))
         .route("/docs.json", get(openapi::openapi_handler))
-        // Live managed-unit catalog for CLI runtime service discovery.
         .route("/api/catalog", get(openapi::unit_catalog_handler))
-        // Live MCP tool catalog + daemon version. The `mcp-serve` stdio bridge
-        // is a long-lived child that outlives self-updates; it reads this so it
-        // projects the running daemon's tool surface + version instead of its
-        // own frozen, compiled-in copy.
         .route("/api/mcp/catalog", get(mcp_catalog_handler))
-        // HTTP JSON-RPC MCP endpoint (#538 P2) — Claude Code connects here
-        // instead of the fragile stdio bridge. Behind require_auth (like
-        // /api/mcp/catalog); the tools/call path re-applies per-tool RBAC.
         .route("/api/mcp", post(mcp_jsonrpc_handler))
-        // Browser-facing push for fleet-update progress (one topic, proving the
-        // subscribe pattern end to end — see `system::mesh::subscribe`). Streams
-        // the same data as `system.update.status`, so `require_tool_role` gates
-        // it to `admin` via `EXTRA_PATH_ROLES`, not just `require_auth`.
         .route("/api/subscribe/fleet-update", get(fleet_update_ws_handler))
         .route("/api/subscribe/systems", get(systems_ws_handler))
         .route("/docs", get(docs_handler))
         .route("/docs/auth.js", get(docs_auth_js_handler))
-        // Open probe: lets the browser TokenGate decide which UI to show
-        // (one-click bootstrap vs. paste an existing token).
         .route("/api/auth/bootstrap", get(bootstrap_status_handler))
         .route(
             "/api/hooks/config-source",
             post(config_source_webhook_handler),
         )
-        // Web-UI account auth routes (signup_status / signup / signin /
-        // signout / me) are wired via `openapi_router()` so they appear in
-        // the emitted OpenAPI spec for the hey-api codegen pipeline.
         .with_state(mcp_pool);
 
-    // Mount the OrcaTool registry under /api/v1. Same registry as MCP stdio
-    // and CLI — one trait impl, three live surfaces (REST + MCP + CLI).
     let shared = config.as_ref().ok().cloned();
     let env_db_path = shared.as_ref().and_then(|c| c.env.db_path.clone());
     let api = match config {
         Ok(cfg) => {
-            // Reuse the same registry + service-trait setup that the CLI and
-            // MCP-stdio surfaces use, otherwise tools that look up services on
-            // ToolCtx (lifecycle, profile, pki, etc.) return 500.
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
-            // Share the ctx with the mesh relay so peer-relayed tool calls
-            // dispatch in-process instead of looping back over HTTPS with
-            // the admin token (M4 in the v1 hardening punch list). Dispatch
-            // walks the inventory directly — no registry to ship.
             mesh::dispatcher::install(Arc::clone(&ctx));
             api.nest("/api/v1", dispatch::axum_router(ctx))
         }
@@ -2054,14 +1768,7 @@ fn assemble_router(
         }
     };
 
-    // Layers apply AFTER all nesting so /api/v1/* inherits auth + logging.
-    // Outermost to innermost (last added = outermost): CORS → log_requests →
-    // require_auth → handler. Logging sits OUTSIDE auth so 401s are still
-    // logged — otherwise rejected requests vanish silently from the log.
     let api = if dev {
-        // Storybook lives at <baseUrl>/storybook in dev — see .storybook/main.ts
-        // (viteFinal sets base = '/storybook/') and scripts/dev.sh which launches
-        // it on :12002. The Rust proxy forwards both HTTP and HMR WebSockets.
         api.route("/storybook", any(storybook_proxy_handler))
             .route("/storybook/{*path}", any(storybook_proxy_handler))
             .fallback(|req| api_not_found_or(req, dev_proxy_handler))
@@ -2091,11 +1798,7 @@ fn assemble_router(
         Some(config) => api.layer(axum::Extension(config)),
         None => api,
     };
-    api
-        // Cap request bodies so a malicious or runaway client can't OOM the
-        // daemon by streaming an unbounded payload at a `Bytes`/raw-body
-        // extractor. Tool payloads are JSON and fit comfortably under this.
-        .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
+    api.layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(axum::Extension(Arc::new(
             auth::throttle::InviteThrottle::default(),
         )))
@@ -2163,7 +1866,6 @@ impl model::backend::member::MemberOpener for MemberModelServers {
 
 #[cfg(test)]
 mod tests {
-    // ── #626: does the MCP client actually ask for progress? ────────────
 
     #[test]
     fn a_tools_call_without_a_meta_reads_as_absent() {
@@ -2191,8 +1893,6 @@ mod tests {
 
     #[test]
     fn the_probe_says_nothing_about_frames_that_are_not_tool_calls() {
-        // Every handshake and listing frame would otherwise log a line each,
-        // which buries the one answer the probe exists to collect.
         for method in ["initialize", "tools/list", "notifications/initialized"] {
             let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method});
             assert_eq!(progress_token_probe(&req), None, "{method}");
@@ -2213,8 +1913,6 @@ mod tests {
         (router, specs)
     }
 
-    // ── M1 guard ──────────────────────────────────────────────────────────────
-
     #[test]
     fn dev_multi_user_guard_allows_zero_users() {
         dev_multi_user_guard(0).unwrap();
@@ -2230,8 +1928,6 @@ mod tests {
         let err = dev_multi_user_guard(2).unwrap_err();
         assert!(err.to_string().contains("--dev refused"), "got: {err}");
     }
-
-    // ── is_hop_by_hop ─────────────────────────────────────────────────────────
 
     #[test]
     fn is_hop_by_hop_matches_known_headers() {
@@ -2254,8 +1950,6 @@ mod tests {
         }
     }
 
-    // ── pid_alive ─────────────────────────────────────────────────────────────
-
     #[test]
     fn pid_alive_is_true_for_current_process() {
         assert!(pid_alive(std::process::id()));
@@ -2263,19 +1957,14 @@ mod tests {
 
     #[test]
     fn pid_alive_is_false_for_impossible_pid() {
-        // PID 4_000_000 is far beyond any real process ID on macOS/Linux.
         assert!(!pid_alive(4_000_000));
     }
-
-    // ── resolve_daemon_binary ─────────────────────────────────────────────────
 
     #[test]
     fn resolve_daemon_binary_returns_nonempty_string() {
         let path = resolve_daemon_binary();
         assert!(!path.is_empty());
     }
-
-    // ── is_hop_by_hop (extra cases) ────────────────────────────────────────────
 
     #[test]
     fn is_hop_by_hop_matches_proxy_headers() {
@@ -2285,24 +1974,15 @@ mod tests {
 
     #[test]
     fn is_hop_by_hop_is_case_sensitive_lowercase_only() {
-        // The matcher compares the exact lowercase forms; callers pass
-        // `HeaderName::as_str()` which is already lowercased. An uppercased
-        // spelling must NOT match, proving no accidental case-folding.
         assert!(!is_hop_by_hop("Connection"));
         assert!(!is_hop_by_hop("TRANSFER-ENCODING"));
     }
-
-    // ── spawned_by_cargo_watch ─────────────────────────────────────────────────
 
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn spawned_by_cargo_watch_is_false_off_linux() {
         assert!(!spawned_by_cargo_watch());
     }
-
-    // ── Health / BootstrapStatus serialization ─────────────────────────────────
-    // These probe payloads are consumed by the web UI and external monitors as
-    // fixed JSON shapes; assert on the serialized string (no serde_json::Value).
 
     #[test]
     fn health_serializes_to_ok_true() {
@@ -2318,8 +1998,6 @@ mod tests {
         assert_eq!(no, r#"{"available":false}"#);
     }
 
-    // ── ping_handler ────────────────────────────────────────────────────────────
-
     #[tokio::test]
     async fn ping_handler_returns_ok_true_json() {
         let axum::Json(health) = ping_handler().await;
@@ -2329,8 +2007,6 @@ mod tests {
             .unwrap();
         assert_eq!(&bytes[..], br#"{"ok":true}"#);
     }
-
-    // ── render_scalar ─────────────────────────────────────────────────────────
 
     #[tokio::test]
     async fn render_scalar_sets_html_content_type_and_embeds_inputs() {
@@ -2384,16 +2060,8 @@ mod tests {
         assert_eq!(api_not_found_or(req, static_handler).await.status(), 404);
     }
 
-    // ── proxy_http (upstream unreachable → 502) ────────────────────────────────
-
     #[tokio::test]
     async fn proxy_http_returns_502_when_upstream_unreachable() {
-        // Port 1 is not a listening dev server → connection refused → the
-        // handler's error branch returns a 502 with a diagnostic body. No
-        // listener is bound in-process; this only makes a failing outbound dial.
-        // The dev-proxy HTTP client needs a rustls crypto provider installed
-        // (normally done in build_router); do it here since we call proxy_http
-        // in isolation. Idempotent.
         ::model::ensure_crypto_provider();
         let req = axum::extract::Request::builder()
             .method("GET")
@@ -2442,11 +2110,6 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
-    // ── render_scalar (auth widget + Scalar wiring) ─────────────────────────────
-    // The Scalar viewer HTML carries an inline sign-in widget and the vendored
-    // Scalar bootstrap. These are load-bearing UI wiring, not decoration — assert
-    // they survive the format!().
-
     #[tokio::test]
     async fn render_scalar_embeds_auth_widget_and_pinned_scalar() {
         let resp = render_scalar("/docs.json", "Ref");
@@ -2454,12 +2117,10 @@ mod tests {
             .await
             .unwrap();
         let body = String::from_utf8(bytes.to_vec()).unwrap();
-        // Sign-in widget hooks the browser cookie jar for "try it" calls.
         assert!(
             body.contains(r#"id="orca-signin""#),
             "signin button missing"
         );
-        // Scalar renderer bootstrap.
         assert!(
             body.contains(r#"id="api-reference""#),
             "scalar mount missing"
@@ -2469,10 +2130,6 @@ mod tests {
         )));
         assert!(body.contains(r#"src="/docs/auth.js""#));
     }
-
-    // ── mcp_catalog_handler ─────────────────────────────────────────────────────
-    // The stdio bridge reads this to project the RUNNING daemon's version +
-    // tool surface. The version field must be the compiled crate version.
 
     #[tokio::test]
     async fn mcp_catalog_handler_embeds_crate_version_and_tools_key() {
@@ -2524,13 +2181,6 @@ mod tests {
         assert_eq!(listed, [false, true]);
     }
 
-    // ── bootstrap_status_handler ────────────────────────────────────────────────
-    // The open probe returns `available=true` only for a loopback peer on a
-    // daemon that has zero API tokens (the one-click admin-token bootstrap
-    // window). A remote peer never qualifies, regardless of token count.
-    // A fresh unencrypted db (via with_db_path) materializes the full schema
-    // with an empty `api_tokens` table, so token-count reads are deterministic.
-
     fn scratch_db_path(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "orca-serve-{tag}-{}-{:?}.db",
@@ -2559,7 +2209,6 @@ mod tests {
     #[tokio::test]
     async fn bootstrap_status_unavailable_for_remote_peer() {
         let db_path = scratch_db_path("boot-remote");
-        // Non-loopback source address: never eligible for one-click bootstrap.
         let addr: SocketAddr = "203.0.113.7:5555".parse().unwrap();
         let cleanup = db_path.clone();
         let axum::Json(status) = db::with_db_path(db_path, async move {
@@ -2570,11 +2219,6 @@ mod tests {
         assert_eq!(json, r#"{"available":false}"#);
         std::fs::remove_file(cleanup).ok();
     }
-
-    // ── static_handler (no web provider registered) ─────────────────────────────
-    // In a headless test binary no `WebProvider` is registered, so the prod
-    // fallback resolves to nothing and must return a plain 404 with the
-    // install-a-provider hint — never a panic or a 5xx.
 
     #[tokio::test]
     async fn static_handler_returns_404_when_no_provider_registered() {
@@ -2603,19 +2247,13 @@ mod tests {
         );
     }
 
-    // ── proxy_to (non-websocket → HTTP proxy, upstream unreachable) ──────────────
-    // A request without an `Upgrade: websocket` header takes the plain-HTTP
-    // proxy branch. Pointed at a dead origin it must surface the 502 from
-    // proxy_http rather than hanging or panicking. Exercises the is_ws=false
-    // path of proxy_to end-to-end.
-
     #[tokio::test]
     async fn proxy_to_non_ws_forwards_to_http_and_returns_502() {
         ::model::ensure_crypto_provider();
         let req = axum::extract::Request::builder()
             .method("GET")
             .uri("/asset.js")
-            .header("upgrade", "h2c") // not "websocket" → HTTP branch
+            .header("upgrade", "h2c")
             .body(axum::body::Body::empty())
             .unwrap();
         let resp = proxy_to(
@@ -2626,11 +2264,6 @@ mod tests {
         .await;
         assert_eq!(resp.status(), 502);
     }
-
-    // ── proxy_http (request header forwarding: hop-by-hop + Host stripped) ───────
-    // Even when the outbound dial fails (502), the header-forwarding loop must
-    // execute: end-to-end headers are copied, hop-by-hop + Host are dropped.
-    // This drives the `is_hop_by_hop(k) || k == HOST` continue branch.
 
     #[tokio::test]
     async fn proxy_http_strips_hop_by_hop_and_host_headers() {
@@ -2644,16 +2277,9 @@ mod tests {
             .header("x-correlation-id", "abc123")
             .body(axum::body::Body::from(r#"{"k":1}"#))
             .unwrap();
-        // Dead origin → 502, but the header loop + body buffering run first.
         let resp = proxy_http(req, "http://127.0.0.1:1".to_owned()).await;
         assert_eq!(resp.status(), 502);
     }
-
-    // ── build_router (end-to-end through the assembled Router) ───────────────────
-    // `build_router` wires the whole surface: openapi split/install, spec write,
-    // the /api/v1 nest, the auth/log/CORS layer stack, and the prod/dev fallback.
-    // Drive it with `tower::ServiceExt::oneshot` so these paths execute against a
-    // real request rather than being merely constructed.
 
     #[tokio::test]
     async fn build_router_prod_serves_open_health_probe() {
@@ -2672,7 +2298,6 @@ mod tests {
         .await;
         assert_eq!(resp.status(), 200);
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-        // Health is an open path (no auth) — the probe payload passes through.
         assert_eq!(&bytes[..], br#"{"ok":true}"#);
         std::fs::remove_file(cleanup).ok();
     }
@@ -2680,8 +2305,6 @@ mod tests {
     #[tokio::test]
     async fn build_router_prod_rejects_unauthenticated_protected_route() {
         use tower::ServiceExt;
-        // `/api/mcp/catalog` is NOT in the auth-open list, so the require_auth
-        // layer must reject an unauthenticated request before the handler runs.
         let db_path = scratch_db_path("router-noauth");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
@@ -2701,8 +2324,6 @@ mod tests {
     #[tokio::test]
     async fn build_router_prod_unknown_path_falls_back_to_static_handler_404() {
         use tower::ServiceExt;
-        // No web provider registered in the test binary → the prod fallback
-        // resolves to the static_handler's install-a-provider 404.
         let db_path = scratch_db_path("router-static");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
@@ -2728,8 +2349,6 @@ mod tests {
     #[tokio::test]
     async fn build_router_dev_serves_open_health_probe() {
         use tower::ServiceExt;
-        // The dev branch mounts the storybook proxy routes + dev_proxy fallback;
-        // the open health probe must still answer identically to prod.
         let db_path = scratch_db_path("router-dev-health");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
@@ -2746,33 +2365,14 @@ mod tests {
         std::fs::remove_file(cleanup).ok();
     }
 
-    // ── write_orca_spec_to_disk ─────────────────────────────────────────────────
-    // Best-effort spec dump. build_router calls it, but drive it directly so the
-    // serialize + write path is asserted: after a call the orca.json spec exists
-    // and is valid JSON.
-
-    // ── static_handler (provider registered) ────────────────────────────────────
-    // The existing static_handler test only covers the no-provider 404 path. A
-    // registered `WebProvider` drives the render → cache → SPA-fallback → 502
-    // branches that make up the bulk of the handler. The registry is
-    // process-global, so every mock uses a UNIQUE non-root path + name: resolve()
-    // only matches an exact path (or the `/` owner as SPA catch-all, which we
-    // never register), so these never contaminate the no-provider / build_router
-    // fallback tests.
-
     enum MockBehavior {
-        /// Fixed response with the given status/headers/body.
         Fixed {
             status: u16,
             headers: Vec<(String, String)>,
             body: Vec<u8>,
         },
-        /// 200 whose body is `v{n}` for the n-th render call — proves whether a
-        /// second request re-rendered (v2) or was served from cache (v1).
         Counter,
         Err,
-        /// Bare 404 for any path except `/index.html`, which returns 200 "INDEX".
-        /// Drives the SPA-fallback re-render branch.
         SpaFallback,
     }
 
@@ -3068,7 +2668,6 @@ mod tests {
         );
         let resp = static_handler(get(path)).await;
         assert_eq!(resp.status(), 200);
-        // The provider's own content-type survives (has_ct branch → no default).
         let ct = resp
             .headers()
             .get(axum::http::header::CONTENT_TYPE)
@@ -3096,8 +2695,6 @@ mod tests {
         );
         let resp = static_handler(get(path)).await;
         assert_eq!(resp.status(), 200);
-        // No content-type from the provider → render() applies the octet-stream
-        // default so the response is never sent header-less.
         let ct = resp
             .headers()
             .get(axum::http::header::CONTENT_TYPE)
@@ -3111,11 +2708,9 @@ mod tests {
     async fn static_handler_caches_bodyless_get_responses() {
         let path = "/__shrew_asset_cache__";
         register_mock("shrew-cache", path, false, None, MockBehavior::Counter);
-        // First GET renders v1 and caches it (200 + GET + empty body → cacheable).
         let first = static_handler(get(path)).await;
         let b1 = axum::body::to_bytes(first.into_body(), 64).await.unwrap();
         assert_eq!(&b1[..], b"v1");
-        // Second GET must be served from cache — if it re-rendered it would be v2.
         let second = static_handler(get(path)).await;
         let b2 = axum::body::to_bytes(second.into_body(), 64).await.unwrap();
         assert_eq!(
@@ -3128,8 +2723,6 @@ mod tests {
     #[tokio::test]
     async fn static_handler_applies_spa_fallback_to_index() {
         let path = "/__shrew_spa_route__";
-        // spa_fallback=true: a bare 404 for the requested path is retried as the
-        // provider's /index.html so client-side routing can resolve it.
         register_mock("shrew-spa", path, true, None, MockBehavior::SpaFallback);
         let resp = static_handler(get(path)).await;
         assert_eq!(resp.status(), 200);
@@ -3165,8 +2758,6 @@ mod tests {
                 body: b"{\"ok\":1}".to_vec(),
             },
         );
-        // A POST with a request body takes the non-cacheable branch (method != GET
-        // and body non-empty) and still round-trips the provider response.
         let req = axum::extract::Request::builder()
             .method("POST")
             .uri(path)
@@ -3178,12 +2769,6 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
         assert_eq!(&bytes[..], br#"{"ok":1}"#);
     }
-
-    // ── dev_proxy_handler (provider dev_upstream resolution) ─────────────────────
-    // When a provider declares a `dev_upstream`, the dev proxy forwards to it
-    // (deriving the ws origin from the http one) instead of the hardcoded VITE
-    // fallback. Pointed at a dead port the forward surfaces a deterministic 502
-    // from proxy_http — proving the provider-resolution branch executed.
 
     #[tokio::test]
     async fn dev_proxy_handler_forwards_to_provider_dev_upstream() {
@@ -3201,14 +2786,8 @@ mod tests {
             },
         );
         let resp = dev_proxy_handler(get(path)).await;
-        // Dead upstream (port 1) → 502; the provider's dev_upstream was used.
         assert_eq!(resp.status(), 502);
     }
-
-    // ── apply_persisted_web_owners ──────────────────────────────────────────────
-    // Replays the persisted `web.owner.<path>` choices. A path has one owner, so
-    // a choice naming any other provider (or an absent path) is skipped, never
-    // fatal, and the owner keeps serving.
 
     #[tokio::test]
     async fn apply_persisted_web_owners_skips_non_owners_and_absent_paths() {
@@ -3286,14 +2865,6 @@ mod tests {
         assert_eq!(resp.status(), 502);
     }
 
-    // Origin SELECTION, with nothing dialed.
-    //
-    // This replaces an assertion that the handler returns 502 for an unclaimed
-    // path. That only held while nothing listened on `VITE_ORIGIN`: a dev
-    // machine running `npm run dev` has a real Vite server on 127.0.0.1:12004,
-    // which answers 500 for an unknown path, so the test failed locally and
-    // passed in CI's empty container. The fallback is a pure decision — test it
-    // as one, and leave upstream behaviour to the tests that use a dead port.
     #[test]
     fn dev_origins_fall_back_to_vite_without_a_provider() {
         let (http, ws) = dev_origins("/__no_provider_owns_this_dev_path__");
@@ -3303,8 +2874,6 @@ mod tests {
 
     #[test]
     fn dev_origins_prefer_a_providers_dev_upstream_and_derive_its_ws_scheme() {
-        // The control for the fallback above: when a provider owns the path its
-        // upstream wins, and the ws origin is derived rather than left http.
         let path = "/__dev_origin_selection__";
         register_mock(
             "dev-origin-selection",
@@ -3322,19 +2891,12 @@ mod tests {
         assert_eq!(ws, "ws://127.0.0.1:1");
     }
 
-    // ── proxy_to (websocket branch, malformed upgrade → error response) ──────────
-    // A request carrying `Upgrade: websocket` takes the is_ws=true branch. Without
-    // the rest of a valid WS handshake (Connection: upgrade, Sec-WebSocket-Key/
-    // Version), `WebSocketUpgrade::from_request` rejects it and the handler returns
-    // that rejection as a response instead of attempting to dial the upstream. This
-    // drives the is_ws=true path + the Err(e) => e.into_response() arm of proxy_to.
     #[tokio::test]
     async fn proxy_to_ws_branch_rejects_malformed_upgrade() {
         let req = axum::extract::Request::builder()
             .method("GET")
             .uri("/hmr")
-            .header("upgrade", "websocket") // selects is_ws=true branch
-            // deliberately omit the other required WS handshake headers
+            .header("upgrade", "websocket")
             .body(axum::body::Body::empty())
             .unwrap();
         let resp = proxy_to(
@@ -3343,7 +2905,6 @@ mod tests {
             "ws://127.0.0.1:1".to_owned(),
         )
         .await;
-        // The upgrade rejection is a client error (never a panic, never a dial).
         assert!(
             resp.status().is_client_error(),
             "malformed WS upgrade must be a 4xx, got {}",
@@ -3351,11 +2912,6 @@ mod tests {
         );
     }
 
-    // ── proxy_http (success path: status + response-header passthrough) ──────────
-    // Every existing proxy_http test hits only the dead-origin 502 branch. Stand up
-    // a one-shot raw-HTTP upstream so the Ok(resp) arm runs: the upstream status is
-    // mapped through, an end-to-end response header is forwarded, and a hop-by-hop
-    // response header is stripped on the way back.
     #[tokio::test]
     async fn proxy_http_forwards_upstream_status_and_strips_response_hop_by_hop() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3365,8 +2921,6 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let origin = format!("http://{addr}");
 
-        // One-shot upstream: read the request, reply 418 with one end-to-end header
-        // (x-upstream) and one hop-by-hop header (connection) that must be dropped.
         let server = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 1024];
@@ -3409,11 +2963,6 @@ mod tests {
         server.await.unwrap();
     }
 
-    // ── load_rest_tls (auto-init + already-present branches) ────────────────────
-    // On a fresh PKI dir the loader must auto-init the core CA + server cert and
-    // build a usable RustlsConfig; a second call takes the "certs already exist"
-    // branch and must still succeed. Asserts the on-disk side effect (cert files
-    // materialized), not merely that the call returned Ok.
     #[test]
     fn load_rest_tls_auto_inits_pki_then_reuses_existing_certs() {
         let dir = std::env::temp_dir().join(format!(
@@ -3425,9 +2974,8 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        // Fresh dir: no CA/server cert present yet.
         assert!(
-            !utils::pki::ca_cert_path(&dir).exists(),
+            !pki::ca_cert_path(&dir).exists(),
             "precondition: CA cert must be absent on a fresh dir"
         );
         let first = load_rest_tls(&dir);
@@ -3436,16 +2984,14 @@ mod tests {
             "auto-init path must yield a TLS config: {:?}",
             first.err()
         );
-        // Behavioral side effect: init materialized the CA + server cert on disk.
         assert!(
-            utils::pki::ca_cert_path(&dir).exists(),
+            pki::ca_cert_path(&dir).exists(),
             "auto-init must create the CA cert"
         );
         assert!(
-            utils::pki::server_cert_path(&dir).exists(),
+            pki::server_cert_path(&dir).exists(),
             "auto-init must create the server cert"
         );
-        // Second call: certs now exist → the else (reuse/refresh-check) branch.
         let second = load_rest_tls(&dir).expect("reuse path (certs present) must still succeed");
         let config = second.get_inner();
         assert_eq!(
@@ -3458,7 +3004,7 @@ mod tests {
             .iter()
             .map(|g| g.name())
             .collect();
-        let orca: Vec<_> = utils::tls::crypto_provider()
+        let orca: Vec<_> = tls::crypto_provider()
             .kx_groups
             .iter()
             .map(|g| g.name())
@@ -3470,17 +3016,16 @@ mod tests {
     #[test]
     fn the_rest_listener_refuses_a_tls12_only_client() {
         let dir = tempfile::tempdir().unwrap();
-        utils::pki::init(dir.path()).unwrap();
+        pki::init(dir.path()).unwrap();
         let server_cfg = rest_server_config(dir.path()).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         for der in
-            utils::pki::parse_cert_chain(&utils::pki::load_server(dir.path()).unwrap().ca_cert_pem)
-                .unwrap()
+            pki::parse_cert_chain(&pki::load_server(dir.path()).unwrap().ca_cert_pem).unwrap()
         {
             roots.add(der).unwrap();
         }
         let client_cfg =
-            rustls::ClientConfig::builder_with_provider(Arc::new(utils::tls::crypto_provider()))
+            rustls::ClientConfig::builder_with_provider(Arc::new(tls::crypto_provider()))
                 .with_protocol_versions(&[&rustls::version::TLS12])
                 .unwrap()
                 .with_root_certificates(roots)
@@ -3501,10 +3046,6 @@ mod tests {
         );
     }
 
-    // ── drain_with_timeout ──────────────────────────────────────────────────────
-    // With no tracked in-flight work the global drain completes well within the
-    // budget rather than blocking the full 10s ceiling. Guard it with a short
-    // tokio timeout so a regression that made the drain hang fails loudly here.
     #[tokio::test]
     async fn drain_with_timeout_returns_promptly_when_nothing_tracked() {
         let res = tokio::time::timeout(Duration::from_secs(5), drain_with_timeout()).await;
@@ -3516,15 +3057,11 @@ mod tests {
 
     #[test]
     fn write_orca_spec_to_disk_emits_valid_json() {
-        // build_router (called by the router tests above) installs the spec; call
-        // the writer directly and confirm the on-disk artifact parses.
         let _router = test_router(false);
         let dir = tempfile::tempdir().unwrap();
         write_orca_spec_to_disk(dir.path());
         let path = dir.path().join("orca.json");
         let raw = std::fs::read_to_string(&path).expect("orca spec must be written");
-        // Re-parse to prove it's well-formed JSON, not a truncated write. Use
-        // IgnoredAny so no `serde_json::Value` is named (workspace lint).
         let parsed: std::result::Result<serde::de::IgnoredAny, _> = serde_json::from_str(&raw);
         assert!(parsed.is_ok(), "orca spec must be valid JSON at {path:?}");
         assert!(raw.contains("openapi"), "spec must carry the openapi key");

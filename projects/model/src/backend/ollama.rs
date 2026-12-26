@@ -1,14 +1,14 @@
 use super::openai_compat::{
-    ChatChunk, ModelList, OpenAiEndpoint, ToolAccumulator, apply_finish_reason, apply_usage,
-    drain_sse, open_chat_stream,
+    ChatChunk, ModelList, OpenAiEndpoint, ServerEndpoint, ToolAccumulator, apply_finish_reason,
+    apply_usage, drain_sse, open_chat_stream,
 };
 use super::{BoxFuture, ModelBackend, OutputSink, sink_write, sink_writeln};
 use crate::types::BackendResponse;
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
+use net::http::StreamResponse;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
-use utils::http::{Client, StreamResponse};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -24,25 +24,19 @@ struct TagEntry {
 
 #[derive(Debug)]
 pub struct OllamaBackend {
-    client: Client,
-    base_url: String,
-    model: String,
+    endpoint: ServerEndpoint,
 }
 
 impl OllamaBackend {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
-        crate::ensure_crypto_provider();
         Self {
-            client: utils::http::shared().clone(),
-            base_url: base_url.into(),
-            model: model.into(),
+            endpoint: ServerEndpoint::new(base_url, model),
         }
     }
 
     pub async fn list_models(&self) -> Result<Vec<String>> {
-        // Prefer native /api/tags endpoint; fall back to OpenAI-compat /v1/models.
-        let url = utils::url::join(&self.base_url, "api/tags");
-        let tags_failure = match self.client.get(&url).send().await {
+        let url = utils::url::join(&self.endpoint.base_url, "api/tags");
+        let tags_failure = match self.endpoint.client.get(&url).send().await {
             Ok(resp) => match resp.json::<Tags>() {
                 Ok(Tags {
                     models: Some(models),
@@ -53,10 +47,16 @@ impl OllamaBackend {
             Err(e) => e.to_string(),
         };
 
-        let url = utils::url::join(&self.base_url, "v1/models");
-        let resp = self.client.get(&url).send().await.with_context(|| {
-            format!("Ollama /v1/models unreachable (and /api/tags: {tags_failure})")
-        })?;
+        let url = utils::url::join(&self.endpoint.base_url, "v1/models");
+        let resp = self
+            .endpoint
+            .client
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| {
+                format!("Ollama /v1/models unreachable (and /api/tags: {tags_failure})")
+            })?;
         Ok(resp.json::<ModelList>()?.ids())
     }
 }
@@ -67,10 +67,9 @@ impl ModelBackend for OllamaBackend {
     }
 
     fn model_id(&self) -> &str {
-        &self.model
+        &self.endpoint.model
     }
 
-    // Ollama handles tool routing server-side for capable models.
     fn supports_tools(&self) -> bool {
         true
     }
@@ -84,9 +83,9 @@ impl ModelBackend for OllamaBackend {
         Box::pin(async move {
             let response = open_chat_stream(
                 OpenAiEndpoint {
-                    client: &self.client,
-                    base_url: &self.base_url,
-                    model: &self.model,
+                    client: &self.endpoint.client,
+                    base_url: &self.endpoint.base_url,
+                    model: &self.endpoint.model,
                     label: "Ollama",
                 },
                 prompt,
@@ -186,8 +185,6 @@ async fn parse_ollama_stream(
     Ok(result)
 }
 
-/// Pass content tokens through, stripping `<think>…</think>` blocks.
-/// Returns the visible (non-thinking) portion of `chunk`.
 fn filter_think_tokens(
     chunk: &str,
     in_think: &mut bool,
@@ -220,7 +217,6 @@ fn filter_think_tokens(
     visible
 }
 
-/// Remove duplicate paragraphs from a response — local models sometimes repeat themselves.
 fn dedupe_paragraphs(text: &str) -> String {
     let paragraphs: Vec<&str> = text.split("\n\n").collect();
     let mut seen: Vec<&str> = Vec::new();
@@ -231,14 +227,12 @@ fn dedupe_paragraphs(text: &str) -> String {
             out.push(p);
             continue;
         }
-        // Check if this paragraph is substantially the same as one already seen
-        // (exact match or starts with the same 60 chars).
         let key = trimmed
             .char_indices()
             .nth(60)
             .map_or(trimmed, |(end, _)| trimmed.get(..end).unwrap_or(trimmed));
         if seen.iter().any(|s| s.trim().starts_with(key)) {
-            continue; // skip duplicate
+            continue;
         }
         seen.push(trimmed);
         out.push(p);
@@ -254,20 +248,18 @@ mod tests {
     use crate::types::Message;
     use crate::types::StopReason;
 
-    // ── OllamaBackend construction / accessors ────────────────────────────────
-
     #[test]
     fn new_stores_base_url_and_model() {
         let b = OllamaBackend::new("http://localhost:11434", "qwen3:8b");
-        assert_eq!(b.base_url, "http://localhost:11434");
-        assert_eq!(b.model, "qwen3:8b");
+        assert_eq!(b.endpoint.base_url, "http://localhost:11434");
+        assert_eq!(b.endpoint.model, "qwen3:8b");
     }
 
     #[test]
     fn new_accepts_owned_strings() {
         let b = OllamaBackend::new(String::from("http://host:1/"), String::from("llama3"));
-        assert_eq!(b.base_url, "http://host:1/");
-        assert_eq!(b.model, "llama3");
+        assert_eq!(b.endpoint.base_url, "http://host:1/");
+        assert_eq!(b.endpoint.model, "llama3");
     }
 
     #[test]
@@ -294,8 +286,6 @@ mod tests {
         assert!(b.is_local());
     }
 
-    // ── request body / URL construction ───────────────────────────────────────
-
     fn user_msg(s: &str) -> Message {
         Message::User {
             content: s.to_owned(),
@@ -312,14 +302,11 @@ mod tests {
     fn list_models_urls_are_well_formed() {
         assert!(utils::url::join("http://h:1", "api/tags").ends_with("/api/tags"));
         assert!(utils::url::join("http://h:1", "v1/models").ends_with("/v1/models"));
-        // Trailing slash in base should not double up.
         assert_eq!(
             utils::url::join("http://h:1/", "api/tags"),
             utils::url::join("http://h:1", "api/tags")
         );
     }
-
-    // ── filter_think_tokens ───────────────────────────────────────────────────
 
     fn run_filter(chunk: &str, in_think: &mut bool, buf: &mut String) -> String {
         let (sink, _) = buffer_sink();
@@ -360,11 +347,9 @@ mod tests {
     fn filter_resumes_across_chunk_boundary() {
         let mut in_think = false;
         let mut buf = String::new();
-        // First chunk opens the think block and leaves us inside it.
         let v1 = run_filter("a<think>thinking ", &mut in_think, &mut buf);
         assert_eq!(v1, "a");
         assert!(in_think);
-        // Second chunk closes it and resumes visible output.
         let v2 = run_filter("more</think>done", &mut in_think, &mut buf);
         assert_eq!(v2, "done");
         assert!(!in_think);
@@ -394,8 +379,6 @@ mod tests {
         assert!(!in_think);
     }
 
-    // ── dedupe_paragraphs ─────────────────────────────────────────────────────
-
     #[test]
     fn dedupe_leaves_unique_paragraphs() {
         let text = "first paragraph\n\nsecond paragraph";
@@ -414,7 +397,6 @@ mod tests {
         let long = "the quick brown fox jumps over the lazy dog again and again forever";
         let text = format!("{long}\n\n{long} plus extra tail content here");
         let out = dedupe_paragraphs(&text);
-        // Second paragraph shares the first 60 chars, so it is dropped.
         assert_eq!(out, long);
     }
 
@@ -429,15 +411,6 @@ mod tests {
     fn dedupe_empty_string_is_empty() {
         assert_eq!(dedupe_paragraphs(""), "");
     }
-
-    // ── end-to-end over a local mock HTTP server ──────────────────────────────
-    //
-    // `list_models`, `chat`, and `parse_ollama_stream` all take a real
-    // `StreamResponse` / go through the reqwest-backed `Client`, so we exercise
-    // them against a throwaway TCP server that speaks just enough HTTP/1.1 to
-    // return canned bodies. The handler routes by request path so a single
-    // server can back both the native `/api/tags` and fallback `/v1/models`
-    // probes in `list_models`.
 
     #[tokio::test]
     async fn list_models_uses_native_tags() {
@@ -455,7 +428,6 @@ mod tests {
 
     #[tokio::test]
     async fn list_models_falls_back_to_v1_models() {
-        // /api/tags 500s (send() errors) so we drop through to /v1/models.
         let url = spawn_server(|path| {
             if path.contains("api/tags") {
                 (500, "nope".to_owned())
@@ -491,10 +463,8 @@ mod tests {
     async fn list_models_empty_when_no_arrays() {
         let url = spawn_server(|path| {
             if path.contains("api/tags") {
-                // "models" present but not an array -> as_array() is None, fall through.
                 (200, r#"{"models":null}"#.to_owned())
             } else {
-                // "data" present but not an array -> unwrap_or_default gives empty vec.
                 (200, r#"{"data":"nope"}"#.to_owned())
             }
         })
@@ -547,7 +517,6 @@ mod tests {
             ]);
             (200, body)
         }));
-        // Empty visible text but a proper stop signal => clean EndTurn, no bail.
         let resp = run_chat(url).unwrap();
         assert!(resp.text.is_empty());
         assert_eq!(resp.stop_reason, StopReason::EndTurn);
@@ -567,7 +536,6 @@ mod tests {
     #[test]
     fn chat_empty_stream_without_stop_bails() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        // Only [DONE]; no content, no tool calls, no stop signal.
         let url = rt.block_on(spawn_server(|_p| (200, "data: [DONE]\n".to_owned())));
         let err = run_chat(url).unwrap_err();
         assert!(format!("{err}").contains("empty response"));

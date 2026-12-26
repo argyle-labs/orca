@@ -1,24 +1,5 @@
 #!/usr/bin/env bash
-# Shared release library — single source of truth for the release pipeline.
-#
-# Used by:
-#   - scripts/release-local.sh                 (local orchestrator)
-#   - .github/actions/build-orca-target/       (per-target CI build)
-#   - .github/actions/compute-version/         (version math)
-#   - .github/actions/generate-changelog/      (changelog body)
-#   - Future Gitea pipelines (call functions directly via `source`)
-#
-# Rule: every release-related bug gets fixed here. Surfaces above are thin.
-#
-# Conventions:
-#   - Pure functions; no top-level side effects except setting REPO_ROOT and
-#     constants. Sourcing must be idempotent.
-#   - Bash 3.2 compatible (macOS) — no associative arrays, no `wait -n`,
-#     no `${var,,}`, no `mapfile`.
-#   - All cargo invocations honor RELEASE_CARGO_JOBS (defaults: see
-#     release_cargo_jobs). Parallel target builds honor RELEASE_PARALLEL_TARGETS.
 
-# Guard against double-sourcing.
 [ -n "${ORCA_RELEASE_LIB_SOURCED:-}" ] && return 0
 ORCA_RELEASE_LIB_SOURCED=1
 
@@ -27,36 +8,19 @@ SERVER_TOML="${REPO_ROOT}/projects/server/Cargo.toml"
 WOL_TOML="${REPO_ROOT}/projects/wol/Cargo.toml"
 DIST_DIR="${REPO_ROOT}/dist-release"
 
-# Extra cargo features for release builds. The web UI is no longer embedded in
-# core — it ships as the out-of-process peacock plugin — so a release build no
-# longer builds or bundles a frontend. Use this knob to add optional features
-# (e.g. `pdf`, `php-ast`); pass `--no-default-features` via cargo for headless.
 : "${RELEASE_FEATURES:=}"
 
 : "${RELEASE_PROFILE:=release}"
 
-# ── target sets ─────────────────────────────────────────────────────────────
 
-# Full catalog. Kept intact so opt-in builds (or a future fleet that needs
-# them) can request these without re-adding entries.
-#
-# All Linux targets are cross-compiled via cargo-zigbuild from any host.
 LINUX_TARGETS_ALL=(
   x86_64-unknown-linux-gnu
   x86_64-unknown-linux-musl
   aarch64-unknown-linux-gnu
   aarch64-unknown-linux-musl
 )
-# macOS targets require a macOS host (no osxcross).
 MAC_TARGETS_ALL=(aarch64-apple-darwin x86_64-apple-darwin)
 
-# Subset actually deployed today (2026-06-03):
-#   - aarch64-apple-darwin  → hotel (M3 Max workstation)
-#   - x86_64-unknown-linux-gnu  → alpha, echo (Unraid), delta, golf, foxtrot (Proxmox/Debian)
-#   - x86_64-unknown-linux-musl → bravo, charlie (Alpine)
-# Skipped: aarch64-linux-{gnu,musl}, x86_64-apple-darwin (no host on the fleet).
-# When a new host arch joins the fleet, add it here. To temporarily build
-# everything in the catalog, set RELEASE_TARGETS_ALL=1 in the environment.
 LINUX_TARGETS_ACTIVE=(
   x86_64-unknown-linux-gnu
   x86_64-unknown-linux-musl
@@ -64,10 +28,6 @@ LINUX_TARGETS_ACTIVE=(
 MAC_TARGETS_ACTIVE=(aarch64-apple-darwin)
 
 
-# Default target list for the current host. Callers can override by setting
-# RELEASE_TARGETS="t1 t2 ..." in the environment, or RELEASE_TARGETS_ALL=1 to
-# fall back to every catalog target, or by passing the list to
-# build_orca_targets directly.
 default_targets() {
   local out=()
   local mac_set=("${MAC_TARGETS_ACTIVE[@]}")
@@ -84,9 +44,6 @@ default_targets() {
 }
 
 host_target() {
-  # Prefer rustc so we agree with cargo's notion of host. Fall back to
-  # uname so this works on CI runners that haven't installed a toolchain
-  # (the package and package-macos-pkg jobs download pre-built binaries — no rustc).
   if command -v rustc >/dev/null 2>&1; then
     rustc -vV | awk '/^host:/ {print $2}'
     return
@@ -105,7 +62,6 @@ host_target() {
   echo "${arch}-${os}"
 }
 
-# ── log helpers ─────────────────────────────────────────────────────────────
 
 die() { echo "error: $*" >&2; exit 1; }
 log() { echo "→ $*"; }
@@ -302,11 +258,6 @@ write_cargo_version() {
   # under `|| true`, and shipped an rc-mismatched lock that broke `cargo
   # --locked` on every branch cut from the release commit. No error
   # swallowing here — a lock we can't refresh must abort the release.
-  #
-  # `cargo update --workspace` also re-resolves any drifted non-member entry,
-  # which would make the `--locked` check below pass on a lock nobody
-  # reviewed. Snapshot every sourced (non-member) entry and fail if the
-  # update touched one: only workspace members may change here.
   local lock_before lock_after
   lock_before="$(lock_sourced_entries)"
   ( cd "$REPO_ROOT" && cargo update --workspace ) \
@@ -317,29 +268,12 @@ write_cargo_version() {
     diff <(printf '%s\n' "$lock_before") <(printf '%s\n' "$lock_after") >&2 || true
     die "Cargo.lock had drifted from Cargo.toml — commit a consistent lock before releasing"
   fi
-  # Guard: fail loudly if the lock still doesn't match Cargo.toml, so this
-  # class of bug can never silently reach main again.
   ( cd "$REPO_ROOT" && cargo metadata --locked --format-version=1 >/dev/null 2>&1 ) \
     || die "Cargo.lock is out of sync with Cargo.toml after bump — aborting release"
-  # Bake the release version verbatim into the binary. build.rs reads this
-  # env var first; without it every build stamps `<cargo>-dev+g<sha>`. All subsequent cargo
-  # invocations in this shell — local `make release rc` AND the CI composite
-  # action that `source`s this lib — inherit it.
   export ORCA_RELEASE_VERSION="$new"
   log "exported ORCA_RELEASE_VERSION=$new for build.rs"
 }
 
-# Compute next RC version from latest stable tag.
-# In : $1 = patch|minor|major
-# Out: "STABLE_VERSION RC_VERSION PREVIOUS_STABLE PREVIOUS_RC" (space-separated)
-#
-# PREVIOUS_RC is the previous-RC tag used for the RC changelog range:
-#   * rc.N (N>1) -> the highest existing v{next_stable}-rc.* tag (i.e. rc.(N-1)),
-#     so the RC changelog covers only the diff since the prior RC.
-#   * rc.1 (no prior RC for this base) -> fall back to PREVIOUS_STABLE so the
-#     first RC of a series shows everything since the last stable (or the
-#     v0.0.0 root sentinel on a fresh repo, which generate_changelog treats as
-#     the repo root).
 compute_rc_version() {
   local bump="$1"
   cd "$REPO_ROOT" || return
@@ -657,15 +591,11 @@ build_os_packages() {
     # rpmbuild cannot cross-build Linux rpms on a non-Linux host: even with
     # `--target <arch>`, macOS rpmbuild (Homebrew) has no matching platform in
     # its arch tables and dies with "No compatible architectures found for
-    # build". Skip rpm on non-Linux hosts — build it on a Linux runner/CI when
-    # Fedora/RHEL assets are actually needed. deb cross-builds fine here.
     if [ "$fmt" = "rpm" ] && [ "$(uname -s)" != "Linux" ]; then
       log "skip ${fmt}/${arch} — rpmbuild cannot cross-build on $(uname -s); build on a Linux host"
       continue
     fi
     log "package ${fmt}/${arch} (binary: orca-${triple})"
-    # `system build` is execute-gated: without --execute, or on a binary that
-    # ignores it, it prints a dry-run plan and exits 0 having written nothing.
     marker="$(mktemp)"
     out="$("$runner" system build --execute \
       --format "$fmt" \
@@ -678,8 +608,6 @@ build_os_packages() {
       rm -f "$marker"
       die "package ${fmt}/${arch}: system build only dry-ran"
     fi
-    # Depth 2: a source-only format (apk without abuild) rewrites the files
-    # inside an existing orca-*-staging dir without touching the dir's mtime.
     if [ -z "$(find "$DIST_DIR" -mindepth 1 -maxdepth 2 -newer "$marker" -print -quit)" ]; then
       rm -f "$marker"
       die "package ${fmt}/${arch}: no new file in ${DIST_DIR}"
@@ -688,16 +616,6 @@ build_os_packages() {
   done
 }
 
-# ── rc cleanup ──────────────────────────────────────────────────────────────
-#
-# Delete every published RC release + matching git tag for a given stable
-# version. Used after `promote` so the GitHub releases page doesn't
-# accumulate dead `v0.0.3-rc.1 ... rc.N` entries forever.
-#
-# Args: $1 = stable version string WITHOUT the leading `v` (e.g. "0.0.3").
-#       $2 = optional "--dry-run" — print actions but make no changes.
-#
-# Idempotent: missing releases/tags are skipped silently.
 cleanup_rcs() {
   local stable="$1"; local dry="${2:-}"
   [ -n "$stable" ] || die "cleanup_rcs: stable version required (e.g. 0.0.3)"
@@ -707,8 +625,6 @@ cleanup_rcs() {
   local pattern="v${stable}-rc."
   log "cleaning up RC releases matching ${pattern}* on ${repo}"
 
-  # Releases: ask GH for everything, filter by prefix locally. Avoids the
-  # 30-item default `gh release list` page in case of long RC trains.
   local rc_tags
   rc_tags=$(gh release list --repo "$repo" --limit 200 --json tagName \
     --jq ".[] | .tagName | select(startswith(\"${pattern}\"))" || true)
@@ -723,7 +639,6 @@ cleanup_rcs() {
         log "  [dry-run] would delete release + remote tag ${tag}"
       else
         log "  deleting release + remote tag ${tag}"
-        # --cleanup-tag also removes the matching remote git tag in one call.
         gh release delete "$tag" --repo "$repo" --cleanup-tag --yes || \
           log "    warn: gh release delete ${tag} failed (skipping)"
       fi
@@ -732,8 +647,6 @@ $rc_tags
 EOF
   fi
 
-  # Local tags (separate from remote tags — `gh release delete --cleanup-tag`
-  # only touches the remote). Walk every local tag matching the prefix.
   local local_tags
   local_tags=$(git tag -l "${pattern}*")
   if [ -n "$local_tags" ]; then
@@ -751,14 +664,7 @@ EOF
   fi
 }
 
-# ── shared bump-then-build (the function the version bug lived in) ──────────
 
-# Bump Cargo.toml to $1, refresh Cargo.lock, build frontend, build every
-# target in $2..$N (parallel). Caller must set RB_CARGO=1 if it wants
-# rollback on subsequent failure.
-#
-# CARGO_PKG_VERSION is baked in at compile time, so the bump MUST precede the
-# build. Shared between rc and promote — fix once, fixed everywhere.
 bump_and_build() {
   local new="$1"; shift
   local targets=("$@")
@@ -769,8 +675,6 @@ bump_and_build() {
   build_os_packages
 }
 
-# Bash-3.2-safe replacement for `mapfile`. Reads stdin of $2 into array $1.
-# Usage: mapfile_to_array arr_name producer_fn_or_cmd
 mapfile_to_array() {
   local _name="$1"; shift
   local _line
@@ -780,11 +684,7 @@ mapfile_to_array() {
   done < <("$@")
 }
 
-# ── changelog ───────────────────────────────────────────────────────────────
 
-# Generate /tmp/orca-changelog.md.
-# Args: $1=previous_stable_tag $2=new_tag $3=rc|stable $4=optional_extra_notes
-#       $5..=target list (for install snippet)
 generate_changelog() {
   set +o pipefail
   local prev="$1"
@@ -835,18 +735,11 @@ generate_changelog() {
   set -o pipefail
 }
 
-# Prepend the current /tmp/orca-changelog.md into CHANGELOG.md under a
-# Keep-A-Changelog heading. RC releases are intentionally excluded (their
-# per-RC notes live in the GitHub release body only); stable promotions get
-# a full entry. Pass --include-rc to override.
-#
-# Args: $1=tag (e.g. "v0.0.4") [$2=--include-rc]
 prepend_changelog() {
   local tag="$1"
   local include_rc=0
   [ "${2:-}" = "--include-rc" ] && include_rc=1
 
-  # Skip RC tags unless explicitly asked
   if echo "$tag" | grep -qE '\-(rc|beta|alpha)\.' && [ "$include_rc" = "0" ]; then
     return 0
   fi
@@ -857,14 +750,12 @@ prepend_changelog() {
   local dest="${REPO_ROOT}/CHANGELOG.md"
   local tmp; tmp=$(mktemp)
 
-  # Write the new entry header + body into tmp
   {
     printf "## [%s] — %s\n\n" "$tag" "$date"
     cat /tmp/orca-changelog.md
     printf "\n---\n\n"
   } > "$tmp"
 
-  # Prepend to existing CHANGELOG.md (create if absent)
   if [ -f "$dest" ]; then
     cat "$dest" >> "$tmp"
   fi

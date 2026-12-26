@@ -143,7 +143,7 @@ becomes secure only by accepting a CA-signed promotion grant.
 ### Bound envelopes
 
 Every credential-changing mesh message is a bound envelope
-(`utils::pki::BoundEnvelope`): a signature over a length-prefixed encoding of
+(`pki::BoundEnvelope`): a signature over a length-prefixed encoding of
 the method, sender, receiver, nonce, expiry (at most 5 minutes) and the
 SHA-256 of the payload. The receiver checks every field and records the nonce
 in `mesh_seen_nonces`, which survives restarts and holds only UUID nonces that
@@ -314,9 +314,9 @@ fingerprints and pairing-code hashes.
 * No client cert on `mesh-bootstrap.orca.local` — application-layer
   signed envelopes (Ed25519 signature over canonical JSON, embedded
   pubkey for fp lookup) authenticate the sender instead.
-* Every rustls config is built with `utils::tls::client_config` or
-  `utils::tls::server_config`, which use the one provider from
-  `utils::tls::crypto_provider` (aws-lc-rs) and an explicit protocol-version
+* Every rustls config is built with `tls::client_config` or
+  `tls::server_config`, which use the one provider from
+  `tls::crypto_provider` (aws-lc-rs) and an explicit protocol-version
   set. Clippy's `disallowed-methods` rejects the bare
   `ClientConfig::builder()` / `ServerConfig::builder()`, the default-provider
   verifier builders and `CryptoProvider::get_default`, so no config can fall
@@ -326,7 +326,7 @@ fingerprints and pairing-code hashes.
   follows the client's group order: a client that lists X25519MLKEM768 first
   but only sent an X25519 key share is sent a HelloRetryRequest and ends up
   on X25519MLKEM768, while a client that lists X25519 first gets X25519.
-* Keys are generated and used through aws-lc-rs (`utils::pki::KeyPair`).
+* Keys are generated and used through aws-lc-rs (`pki::KeyPair`).
   Serialized private keys are returned as `Zeroizing` buffers, PEM-encoded
   into one exactly-sized allocation; parsed `PrivateKeyDer`s are zeroized on
   drop.

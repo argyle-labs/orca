@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Verify (and where possible install) the toolchain needed to build orca.
-# Supported hosts: macOS (brew), Arch / CachyOS (pacman), CI runners.
-#
-# Usage:
-#   bash scripts/setup.sh           — check + auto-install via package manager
-#   bash scripts/setup.sh --check   — check only; never install
-#   bash scripts/setup.sh --ci      — skip OS-package installs (CI bootstraps via setup actions)
-#
-# Exit codes:
-#   0 — all required tools present (or installed) and pass version requirements
-#   1 — missing tools that the script could not install automatically
 
 set -euo pipefail
 
@@ -33,18 +22,14 @@ case "$(uname -s)" in
   *) echo "unsupported OS: $(uname -s)" >&2; exit 2 ;;
 esac
 
-# ── package map: tool → (macos brew pkg, arch pacman pkg, debian apt pkg) ─────
-# For tools that must be present but where install is skipped (e.g. rustup is
-# not in pacman main repo), the install column is empty and we only print a
-# manual hint.
 declare -A BREW_PKG=(
-  [cc]=""             # provided by Xcode CLT
-  [make]=""           # Xcode CLT
-  [perl]=""           # macOS system perl
+  [cc]=""
+  [make]=""
+  [perl]=""
   [pkg-config]="pkg-config"
   [rustup]="rustup"
   [node]="node"
-  [npm]=""            # bundled with node
+  [npm]=""
   [go]="go"
   [java]="openjdk@21"
   [gradle]="gradle"
@@ -66,7 +51,7 @@ declare -A APT_PKG=(
   [make]="build-essential"
   [perl]="perl"
   [pkg-config]="pkg-config"
-  [rustup]=""         # use rustup.rs installer
+  [rustup]=""
   [node]="nodejs"
   [npm]="npm"
   [go]="golang-go"
@@ -79,7 +64,6 @@ WARN=()
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# Compare two semver-ish strings; returns 0 if $1 >= $2.
 ge() {
   [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" == "$2" ]]
 }
@@ -97,7 +81,6 @@ check_tool() {
   fi
 }
 
-# ── checks ────────────────────────────────────────────────────────────────────
 check_tool cc          "cc --version"
 check_tool make        "make --version"
 check_tool perl        "perl --version"
@@ -125,7 +108,6 @@ if [[ "$MODE" == "check" || "$MODE" == "ci" ]]; then
   [[ ${#MISSING[@]} -gt 0 ]] && exit 1 || exit 0
 fi
 
-# ── install ───────────────────────────────────────────────────────────────────
 install_one() {
   local tool="$1" pkg=""
   case "$PKG" in
@@ -159,9 +141,6 @@ for tool in "${MISSING[@]}"; do
   install_one "$tool" || failed=1
 done
 
-# Toolchain pinned by rust-toolchain.toml; rustup auto-installs on first cargo invoke,
-# but pre-pull it so subsequent commands don't pause. Targets only added here for
-# local dev convenience — CI installs them per matrix entry.
 if have rustup; then
   rustup show active-toolchain >/dev/null 2>&1 || rustup show >/dev/null
 fi

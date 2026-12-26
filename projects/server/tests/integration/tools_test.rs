@@ -5,12 +5,7 @@ use utils::json::JsonRpcValue;
 use ::model::tools::bash::BashPermissions;
 use agents::embedded::{list_embedded_agents, load_agent_prompt};
 use files::ops;
-use utils::search;
-
-// These tests verify the tool implementations work correctly.
-// They use real filesystem operations via the tempfile crate (no race conditions).
-
-// ── fs tool tests ─────────────────────────────────────────────────────────────
+use model::search;
 
 #[test]
 fn test_read_file() {
@@ -60,8 +55,6 @@ fn test_edit_file_old_string_not_found() {
     assert!(result.is_err());
 }
 
-// ── search tool tests ─────────────────────────────────────────────────────────
-
 #[test]
 fn test_glob_files_matches_pattern() {
     let dir = tempdir().unwrap();
@@ -69,7 +62,6 @@ fn test_glob_files_matches_pattern() {
     fs::write(dir.path().join("b.rs"), "").unwrap();
     fs::write(dir.path().join("c.txt"), "").unwrap();
 
-    // glob_files with full pattern (no base)
     let pattern = format!("{}/*.rs", dir.path().display());
     let result = search::glob_files(&pattern, None).unwrap();
     assert_eq!(
@@ -105,7 +97,7 @@ fn test_grep_content_finds_match() {
 
     let result = search::grep_content("needle", path.to_str().unwrap(), false).unwrap();
     assert!(result.contains("needle"));
-    assert!(result.contains(":2:")); // line 2 (1-indexed)
+    assert!(result.contains(":2:"));
 }
 
 #[test]
@@ -132,7 +124,6 @@ fn test_grep_content_no_match_returns_message() {
 fn test_grep_content_truncates_at_200_lines() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("big.txt");
-    // Write 300 lines each containing the search pattern
     let content = (0..300)
         .map(|i| format!("line {i} needle\n"))
         .collect::<Vec<_>>()
@@ -148,8 +139,6 @@ fn test_grep_content_path_not_found_returns_error() {
     let result = search::grep_content("x", "/no/such/path.txt", false);
     assert!(result.is_err());
 }
-
-// ── bash tool tests ───────────────────────────────────────────────────────────
 
 #[test]
 fn test_allowlist_auto_approve() {
@@ -175,21 +164,15 @@ fn test_allowlist_empty_denies_all() {
     assert!(!p.is_allowed("ls"));
 }
 
-// ── frontmatter strip test (agents.rs logic) ──────────────────────────────────
-
 #[test]
 fn test_strip_frontmatter_removes_yaml_block() {
     let input = "---\nname: test\ntype: agent\n---\n\nActual content here.";
-    // Core embeds no base roster — the roster is supplied by the external
-    // `argyle-labs/agents` plugin — so `list_embedded_agents()` is empty here.
-    // Any descriptions it does surface must still be frontmatter-stripped.
     for (name, desc) in list_embedded_agents() {
         assert!(
             !desc.starts_with("---"),
             "agent {name} description still has frontmatter"
         );
     }
-    // Verify the strip logic against the known input.
     let lines: Vec<&str> = input.lines().collect();
     let result = if lines.first().map(|l| l.trim()) == Some("---") {
         lines[1..]
@@ -207,9 +190,6 @@ fn test_strip_frontmatter_removes_yaml_block() {
 
 #[test]
 fn test_agent_prompt_loads_from_filesystem() {
-    // With no embedded fallback, prompts resolve from the filesystem. A missing
-    // file for an unknown agent yields None; a written file loads and is
-    // frontmatter-stripped.
     let dir = std::env::temp_dir().join(format!("orca_tools_test_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(
@@ -229,8 +209,6 @@ fn test_agent_prompt_loads_from_filesystem() {
     fs::remove_dir_all(&dir).ok();
 }
 
-// ── model parse test ──────────────────────────────────────────────────────────
-
 #[test]
 fn test_model_parse() {
     let specs = vec![
@@ -245,14 +223,6 @@ fn test_model_parse() {
         assert_eq!(is_claude_result, is_claude, "failed for: {spec}");
     }
 }
-
-// ── MCP tools/list schema validity ─────────────────────────────────────────────
-//
-// Walks the REAL, fully-linked tool inventory (this binary links `spec` +
-// `runtime`, so every `#[orca_tool]` is registered) and applies the same
-// "every input-schema property must resolve to a concrete JSON type" check
-// that the Claude Code MCP client runs. A `serde_json::Value` field renders
-// as a typeless "any" schema; that previously failed the entire `tools/list`.
 
 fn resolves_to_type(prop: &JsonRpcValue) -> bool {
     match prop {
@@ -293,12 +263,7 @@ fn collect_typeless(node: &JsonRpcValue, path: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Touch a public symbol from each registry crate so the linker keeps their
-/// `inventory::submit!` statics — without this, the separate test binary
-/// strips them and walks an incomplete inventory.
 fn force_link_registry_crates() {
-    // Consume the sizes (a `let _` trips `let_underscore_must_use`); the point
-    // is merely to name a symbol from each crate so its object code links.
     assert!(size_of::<spec::SpecUpdateArgs>() < usize::MAX);
     assert!(size_of::<plugins::plugins::PluginUpdateArgs>() < usize::MAX);
 }
@@ -308,8 +273,6 @@ fn mcp_tools_list_has_no_typeless_properties() {
     force_link_registry_crates();
     let defs = dispatch::mcp_definitions();
 
-    // Sanity: the real inventory is linked (spec + runtime tools present),
-    // otherwise this test would vacuously pass on an empty list.
     assert!(
         defs.len() > 30,
         "expected the full tool inventory to be linked, got {} tools",
@@ -335,8 +298,6 @@ fn previously_broken_value_properties_are_now_typed() {
     force_link_registry_crates();
     let defs = dispatch::mcp_definitions();
 
-    // Find the two opaque-`Value` properties that broke `tools/list`:
-    // `variables` (spec.graphql update) and `dataValue` (plugin update).
     let mut found_variables = false;
     let mut found_data_value = false;
 

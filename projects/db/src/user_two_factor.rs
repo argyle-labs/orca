@@ -1,5 +1,3 @@
-//! Per-user step-up preferences. Local only, like the approvals they gate.
-
 use std::collections::BTreeSet;
 
 use anyhow::Result;
@@ -7,7 +5,6 @@ use contract::risk::Risk;
 use contract::step_up::UserTwoFactor;
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// A user with no row has not enrolled.
 pub fn get(conn: &Connection, user_id: &str) -> Result<UserTwoFactor> {
     let row = conn
         .query_row(

@@ -10,13 +10,9 @@ pub struct PluginRow {
     pub tier: String,
     pub context_injection: String,
     pub enabled: bool,
-    /// Maps universal command name → plugin's internal MCP tool name.
     pub command_map: std::collections::HashMap<String, String>,
     pub nav_links: Vec<crate::plugin_manifest::NavLink>,
-    /// MCP tools this plugin exposes for orca's unified search (Cmd+K).
     pub search_tools: Vec<PluginSearchTool>,
-    /// Filesystem path to the directory containing this plugin's spec files.
-    /// Files here are served by orca's spec system with the plugin's id as namespace.
     pub specs_dir: Option<String>,
 }
 
@@ -101,7 +97,6 @@ pub fn remove(conn: &Connection, id: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// Record that `dep_id` was installed as a dependency of `parent_id`.
 pub fn add_dep(conn: &Connection, parent_id: &str, dep_id: &str) -> Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO plugin_deps (parent_id, dep_id) VALUES (?1, ?2)",
@@ -116,7 +111,6 @@ pub fn list_deps(conn: &Connection, parent_id: &str) -> Result<Vec<String>> {
     rows.map(|r| r.map_err(Into::into)).collect()
 }
 
-/// Remove all dep records for `parent_id` (called when parent is removed).
 pub fn remove_deps(conn: &Connection, parent_id: &str) -> Result<()> {
     conn.execute(
         "DELETE FROM plugin_deps WHERE parent_id = ?1",
@@ -125,7 +119,6 @@ pub fn remove_deps(conn: &Connection, parent_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Return true if `dep_id` is depended on by any other plugin.
 pub fn has_parent(conn: &Connection, dep_id: &str) -> Result<bool> {
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM plugin_deps WHERE dep_id = ?1",

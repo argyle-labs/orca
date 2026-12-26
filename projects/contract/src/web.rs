@@ -9,32 +9,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-// ── Registry errors ────────────────────────────────────────────────────────────
-
-/// Typed failure from the web registry. Every fallible path returns this rather
-/// than panicking, so a conflict or a poisoned lock can never abort the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebRegistryError {
-    /// The registry lock was poisoned by a panic in another thread. Surfaced as
-    /// a typed error instead of propagating the panic, so a single poisoned lock
-    /// never brings the daemon down through the registration/dispatch path.
     RegistryPoisoned,
-    /// [`set_owner`] was asked to make `provider` the active owner of `path`,
-    /// but no provider by that name has registered for that exact path.
     NoSuchOwner {
-        /// The exact path the user tried to assign.
         path: String,
-        /// The provider name that was requested but is not a candidate.
         provider: String,
     },
-    /// [`register_provider`] was asked to mount `provider` at `path`, which a
-    /// different provider already owns.
     PathTaken {
-        /// The contested exact path.
         path: String,
-        /// The provider that tried to register.
         provider: String,
-        /// The provider that owns `path`.
         owner: String,
     },
 }
@@ -107,8 +91,6 @@ pub struct WebRoute {
 }
 
 impl WebRoute {
-    /// Read a route off a `BackendDef`'s shared axes: `endpoint` is the prefix
-    /// (empty → `"/"`), `capabilities` carry `spa_fallback` / `dev_upstream=…`.
     pub fn from_def_axes(endpoint: &str, capabilities: &[String]) -> Self {
         Self {
             prefix: if endpoint.is_empty() {
@@ -159,12 +141,8 @@ pub fn is_csp_hash(s: &str) -> bool {
 
 pub const WEB_OWNER_SETTING_PREFIX: &str = "web.owner.";
 
-/// Capability string on a `BackendDef` that flips [`WebRoute::spa_fallback`].
 pub const CAP_SPA_FALLBACK: &str = "spa_fallback";
 
-/// Capability prefix on a `BackendDef` carrying the dev-mode upstream origin,
-/// e.g. `"dev_upstream=http://127.0.0.1:12004"`. Parsed into
-/// [`WebRoute::dev_upstream`] by the loader.
 pub const CAP_DEV_UPSTREAM: &str = "dev_upstream=";
 
 pub const CAP_CSP_SCRIPT_HASH: &str = "csp_script_hash=";
@@ -213,8 +191,6 @@ pub struct WebResponse {
 }
 
 impl WebResponse {
-    /// A bare 404 with no body — the signal the server uses to decide whether to
-    /// apply SPA fallback.
     #[must_use]
     pub const fn not_found() -> Self {
         Self {
@@ -225,28 +201,16 @@ impl WebResponse {
     }
 }
 
-// ── Provider registry ────────────────────────────────────────────────────────
-
-/// A source of HTTP responses mounted at a [`WebRoute`]. One per web plugin.
-/// Registered into the process-global registry so the server's fallback router
-/// can dispatch plugin-agnostically.
 pub trait WebProvider: Send + Sync {
-    /// Provider/registry name (e.g. `"peacock"`): the path's owner and the key
-    /// deregistered on plugin unload.
     fn name(&self) -> &str;
 
-    /// The exact path this provider is mounted at, and how it handles misses.
     fn route(&self) -> &WebRoute;
 
-    /// Render one request into a response.
     fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>>;
 }
 
-/// Plugin ids allowed to own `/` (the SPA catch-all).
 pub const ROOT_PATH_PLUGINS: &[&str] = &["peacock"];
 
-/// Whether plugin `plugin` may register the exact web `path`: `/plugins/<plugin>`
-/// or anything beneath it, or `/` for an id in [`ROOT_PATH_PLUGINS`].
 #[must_use]
 pub fn path_in_scope(plugin: &str, path: &str) -> bool {
     if path == "/" {
@@ -263,13 +227,6 @@ pub fn path_in_scope(plugin: &str, path: &str) -> bool {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn WebProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a web provider at its exact path.
-///
-/// - First claimant of a path owns it.
-/// - Re-registering the same `name()` at the same path replaces it in place (a
-///   dev rebuild / reload never duplicates it).
-/// - A different-named provider claiming an owned path is refused with
-///   [`WebRegistryError::PathTaken`].
 pub fn register_provider(
     provider: Arc<dyn WebProvider>,
 ) -> std::result::Result<(), WebRegistryError> {
@@ -292,7 +249,6 @@ pub fn register_provider(
     Ok(())
 }
 
-/// Snapshot of the owner of every registered exact path.
 pub fn providers() -> Vec<Arc<dyn WebProvider>> {
     let Ok(g) = GLOBAL.read() else {
         tracing::warn!("web registry poisoned; treating as empty");
@@ -301,15 +257,11 @@ pub fn providers() -> Vec<Arc<dyn WebProvider>> {
     g.clone()
 }
 
-/// Every currently-contested path. Always empty: a taken path is refused at
-/// registration, so no path has more than one claimant.
 #[must_use]
 pub const fn conflicts() -> Vec<WebConflict> {
     Vec::new()
 }
 
-/// Confirm `provider` as the owner of the exact `path` (the persisted choice
-/// replayed at boot). Fails typed unless `provider` is the path's owner.
 pub fn set_owner(path: &str, provider: &str) -> std::result::Result<(), WebRegistryError> {
     let g = GLOBAL
         .read()
@@ -326,7 +278,6 @@ pub fn set_owner(path: &str, provider: &str) -> std::result::Result<(), WebRegis
     }
 }
 
-/// The provider name that owns `path`, if any is registered there.
 pub fn active_owner(path: &str) -> Option<String> {
     let g = GLOBAL.read().ok()?;
     g.iter()
@@ -334,8 +285,6 @@ pub fn active_owner(path: &str) -> Option<String> {
         .map(|p| p.name().to_owned())
 }
 
-/// Deregister the provider named `name` wherever it appears; its paths become
-/// empty. Returns `true` if anything was removed.
 pub fn deregister_provider(name: &str) -> bool {
     let Ok(mut g) = GLOBAL.write() else {
         tracing::warn!("web registry poisoned; deregister of '{name}' skipped");
@@ -346,9 +295,6 @@ pub fn deregister_provider(name: &str) -> bool {
     g.len() != before
 }
 
-/// The provider that owns `"/"` (the SPA / catch-all fallback), if any. The
-/// server uses this both as the last-resort route and to repopulate the mesh
-/// `frontend` field ("which provider owns `/`").
 pub fn root_owner() -> Option<Arc<dyn WebProvider>> {
     let g = GLOBAL.read().ok()?;
     g.iter().find(|p| p.route().prefix == "/").cloned()
@@ -359,17 +305,13 @@ pub fn resolve(path: &str) -> Option<Arc<dyn WebProvider>> {
         tracing::warn!("web registry poisoned; no route resolved");
         return None;
     };
-    // Exact match first — literal key, no prefix subsumption.
     if let Some(p) = g.iter().find(|p| p.route().prefix == path) {
         return Some(Arc::clone(p));
     }
-    // Miss → root SPA catch-all, but only if it opted into spa_fallback.
     g.iter()
         .find(|p| p.route().prefix == "/" && p.route().spa_fallback)
         .cloned()
 }
-
-// ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
 
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
@@ -383,9 +325,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation name the [`WebProxy`] invokes across the FFI boundary. The plugin
-/// exposes a tool `"{invoke_prefix}.{RENDER_OP}"` taking a [`WebRequest`] and
-/// returning a [`WebResponse`].
 pub const RENDER_OP: &str = "render";
 
 #[cfg(feature = "in-process")]
@@ -401,11 +340,6 @@ pub fn register_from_def(
     }))
 }
 
-/// A [`WebProvider`] backed by a plugin reached over the JSON-proxy boundary.
-/// `render` offloads the synchronous [`InvokeThunk`] onto `spawn_blocking` and
-/// (de)serializes JSON at the seam.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct WebProxy {
     name: String,
@@ -528,9 +462,6 @@ mod tests {
         }
     }
 
-    // The registry is process-global, so tests must not run concurrently
-    // against it. This mutex serializes them; each test fully clears the
-    // registry while holding the guard.
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn guard() -> std::sync::MutexGuard<'static, ()> {
@@ -557,12 +488,8 @@ mod tests {
         }))
         .unwrap();
 
-        // Exact keys resolve to their own owner.
         assert_eq!(resolve("/stuff").unwrap().name(), "stuff");
-        // Owning /stuff does NOT imply /stuff/things — that misses /stuff and
-        // falls through to the spa_fallback root.
         assert_eq!(resolve("/stuff/things").unwrap().name(), "root");
-        // Arbitrary miss → spa_fallback root.
         assert_eq!(resolve("/dashboard").unwrap().name(), "root");
     }
 
@@ -571,7 +498,7 @@ mod tests {
         let _g = guard();
         register_provider(Arc::new(Fake {
             name: "root",
-            route: route("/", false), // NOT a SPA catch-all
+            route: route("/", false),
         }))
         .unwrap();
         assert!(resolve("/nope").is_none());
@@ -620,7 +547,6 @@ mod tests {
         assert!(deregister_provider("peacock"));
         assert!(resolve("/").is_none());
         assert!(active_owner("/").is_none());
-        // The emptied path is free for a new owner.
         register_provider(Arc::new(Fake {
             name: "otherui",
             route: route("/", true),
@@ -653,7 +579,6 @@ mod tests {
         assert_eq!(resolve("/only").unwrap().name(), "solo");
 
         assert!(deregister_provider("solo"));
-        // The path entry is gone — nothing resolves and no root fallback exists.
         assert!(resolve("/only").is_none());
         assert!(active_owner("/only").is_none());
         assert!(providers().is_empty());
@@ -667,7 +592,6 @@ mod tests {
             route: route("/", true),
         }))
         .unwrap();
-        // Nothing named "ghost" is registered.
         assert!(!deregister_provider("ghost"));
         assert_eq!(resolve("/").unwrap().name(), "keep");
     }
@@ -675,7 +599,6 @@ mod tests {
     #[test]
     fn set_owner_on_unregistered_path_is_typed_error() {
         let _g = guard();
-        // No provider has ever claimed "/missing".
         assert_eq!(
             set_owner("/missing", "whoever"),
             Err(WebRegistryError::NoSuchOwner {
@@ -749,13 +672,11 @@ mod tests {
 
     #[test]
     fn web_request_defaults_method_to_get() {
-        // `method`, `headers`, `body_b64` all default when absent from the wire.
         let req: WebRequest = serde_json::from_str(r#"{"path":"/x"}"#).unwrap();
         assert_eq!(req.path, "/x");
         assert_eq!(req.method, "GET");
         assert!(req.headers.is_empty());
         assert!(req.body_b64.is_empty());
-        // The default_method helper is the source of that "GET".
         assert_eq!(default_method(), "GET");
     }
 
@@ -763,7 +684,6 @@ mod tests {
     fn web_route_dev_upstream_is_skipped_when_none() {
         let r = route("/", true);
         let json = serde_json::to_string(&r).unwrap();
-        // `skip_serializing_if` drops the None upstream from the wire.
         assert!(!json.contains("dev_upstream"));
         assert!(json.contains("spa_fallback"));
 
@@ -797,7 +717,6 @@ mod tests {
         assert!(msg.contains("cannot assign path '/'"));
         assert!(msg.contains("provider 'ghost'"));
 
-        // Usable as a boxed std::error::Error.
         let taken = WebRegistryError::PathTaken {
             path: "/".to_owned(),
             provider: "evil".to_owned(),
@@ -828,7 +747,6 @@ mod tests {
         let serialized = guard();
         let invoke: InvokeThunk = Arc::new(|op: &str, args: JsonRpcValue, _call| {
             assert_eq!(op, RENDER_OP);
-            // The request path threads through as JSON.
             assert_eq!(args["path"], "/hello");
             Ok(serde_json::json!({
                 "status": 200,
@@ -841,8 +759,6 @@ mod tests {
         let provider = resolve("/").unwrap();
         assert_eq!(provider.name(), "peacock");
         assert_eq!(provider.route().prefix, "/");
-        // Hold only the provider Arc across the await — release the serialize
-        // guard (clippy: await_holding_lock).
         drop(serialized);
 
         let resp = provider
@@ -875,7 +791,6 @@ mod tests {
     #[tokio::test]
     async fn web_proxy_render_rejects_invalid_json_response() {
         let serialized = guard();
-        // `status` is a required u16 — a string cannot deserialize into WebResponse.
         let invoke: InvokeThunk =
             Arc::new(|_op, _args, _call| Ok(serde_json::json!({"status": "not-a-number"})));
         register_from_def("peacock".to_owned(), route("/", true), invoke).unwrap();

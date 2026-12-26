@@ -1,6 +1,5 @@
 use anyhow::{Result, bail};
 
-/// Accepts only `^[A-Za-z0-9_-]{1,64}$`, so the name is safe as one dotted secret-scope segment.
 pub fn endpoint_name(name: &str) -> Result<&str> {
     let ok = (1..=64).contains(&name.len())
         && name
@@ -12,7 +11,6 @@ pub fn endpoint_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-/// Accepts only non-empty `[A-Za-z0-9_-]`, so the id is safe as one URL path segment.
 pub fn alnum_id<'a>(what: &str, id: &'a str) -> Result<&'a str> {
     if id.is_empty()
         || !id

@@ -36,8 +36,6 @@ fn announce(
 #[derive(Clone)]
 struct Srv {
     binary_path: Arc<Path>,
-    /// Cached (sha256, bytes) keyed by binary mtime. Refreshed on each request
-    /// if the file has been touched since last read.
     cache: Arc<RwLock<BinaryCache>>,
 }
 
@@ -132,7 +130,6 @@ pub async fn cmd_dev_serve(binary: Option<&Path>, port: u16) -> Result<()> {
 
     let srv = Srv::new(binary_path.clone());
 
-    // Warm the cache immediately so the first request doesn't race a build.
     srv.ensure_fresh().await?;
     let (len, sha_prefix) = {
         let c = srv.cache.read().await;

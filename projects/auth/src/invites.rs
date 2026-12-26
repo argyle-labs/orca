@@ -1,6 +1,3 @@
-//! Admin-issued invites. The plaintext token lives only in the link returned
-//! once by `auth.invite.create`; rows store `sha256(token)`.
-
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -27,7 +24,6 @@ pub enum SendTo {
 }
 
 impl SendTo {
-    /// An address with `@` is an email; one starting `+` is an E.164 phone number.
     pub fn parse(s: &str) -> Result<Self> {
         let s = s.trim();
         if s.contains('@') {
@@ -140,8 +136,6 @@ pub struct Redemption {
     pub redeemed_at: String,
 }
 
-/// The catalog entries for `ids`. Refuses an empty list, an unknown or repeated
-/// grant, anything but exactly one role grant, and a role above the inviter's.
 pub fn validate_grants(ids: &[String], inviter_role: &str) -> Result<Vec<&'static GrantDef>> {
     if ids.is_empty() {
         bail!("an invite needs at least one grant");
@@ -160,7 +154,7 @@ pub fn validate_grants(ids: &[String], inviter_role: &str) -> Result<Vec<&'stati
         bail!("an invite carries exactly one role grant");
     };
     if contract::roles::role_rank(role.role) > contract::roles::role_rank(inviter_role) {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             "auth.invite.create",
             &format!(
                 "grant '{}' outranks the inviter's role '{inviter_role}'",
@@ -172,8 +166,6 @@ pub fn validate_grants(ids: &[String], inviter_role: &str) -> Result<Vec<&'stati
     Ok(defs)
 }
 
-/// The single role an accepted invite assigns. `None` if the stored grants no
-/// longer resolve to exactly one catalog role.
 fn role_of(grants: &[String]) -> Option<&'static str> {
     match grants {
         [id] => contract::grants::lookup(id).map(|g| g.role),
@@ -196,7 +188,6 @@ fn previews(grants: &[String]) -> Vec<GrantPreview> {
         .collect()
 }
 
-/// `<n>h` or `<n>d`, at least one hour and at most 30 days.
 pub fn parse_expires_in(s: &str) -> Result<Duration> {
     let s = s.trim();
     let (num, unit_secs) = if let Some(hours) = s.strip_suffix('h') {
@@ -237,8 +228,6 @@ fn rfc3339_from_millis(ms: i64) -> String {
         .map(|t| t.to_rfc3339())
         .unwrap_or_default()
 }
-
-// ── Store ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug)]
 pub struct NewInvite<'a> {
@@ -316,7 +305,6 @@ fn json_col<T: serde::de::DeserializeOwned>(i: usize, s: &str) -> rusqlite::Resu
     })
 }
 
-/// Every invite, newest first. Never reads `token_hash`.
 pub fn list(conn: &Connection) -> Result<Vec<InviteRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, created_by_name, note, grants, send_to_kind, send_to, device_access,
@@ -361,7 +349,6 @@ pub fn list(conn: &Connection) -> Result<Vec<InviteRow>> {
     Ok(rows)
 }
 
-/// Returns false if no such invite or it was already revoked.
 pub fn revoke(conn: &Connection, id: &str, now_ms: i64) -> Result<bool> {
     let n = conn.execute(
         "UPDATE invites SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
@@ -370,9 +357,6 @@ pub fn revoke(conn: &Connection, id: &str, now_ms: i64) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// The inviter's display name if `token` is a redeemable invite right now.
-/// The inviter's display name if `token` is redeemable right now, under the
-/// same creator check as [`redeem`].
 pub fn redeemable_inviter(conn: &Connection, token: &str, now_ms: i64) -> Result<Option<String>> {
     let row: Option<(String, String, Option<String>)> = conn
         .query_row(
@@ -393,8 +377,6 @@ pub fn redeemable_inviter(conn: &Connection, token: &str, now_ms: i64) -> Result
         .map(|_| name))
 }
 
-/// An invite is only as good as its creator: the creator must still exist and
-/// still hold at least the role the invite grants.
 fn creator_still_outranks(creator_role: Option<&str>, granted_role: &str) -> bool {
     creator_role
         .is_some_and(|r| contract::roles::role_rank(r) >= contract::roles::role_rank(granted_role))
@@ -402,8 +384,6 @@ fn creator_still_outranks(creator_role: Option<&str>, granted_role: &str) -> boo
 
 #[derive(Debug)]
 pub enum RedeemError {
-    /// Unknown, expired, used up, revoked, or carrying grants no longer in the
-    /// catalog. One variant so callers cannot tell which.
     Invalid,
     InvalidUsername,
     UsernameTaken,
@@ -435,7 +415,6 @@ impl From<anyhow::Error> for RedeemError {
     }
 }
 
-/// `(id, created_by, grants, device_access, send_to_kind, send_to)` of the use just taken.
 type ConsumedInvite = (
     String,
     String,
@@ -526,8 +505,6 @@ pub fn redeem(
         device_access,
     })
 }
-
-// ── Verbs ───────────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
@@ -658,8 +635,6 @@ pub struct InviteDeleteOutput {
     pub revoked: bool,
 }
 
-/// Control characters removed and whitespace trimmed; `None` when nothing is
-/// left. Longer than 500 characters is refused rather than truncated.
 fn clean_note(raw: &str) -> Result<Option<String>> {
     let note: String = raw.chars().filter(|c| !c.is_control()).collect();
     let note = note.trim();
@@ -962,8 +937,6 @@ mod tests {
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
     }
 
-    /// Every role pair: the demotion trigger revokes exactly when
-    /// `role_rank` drops, so the SQL CASE cannot drift from the Rust ranks.
     #[test]
     fn demotion_trigger_agrees_with_role_rank_for_every_pair() {
         const ROLES: [&str; 7] = [
@@ -1234,7 +1207,7 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("permission denied"), "{text}");
         assert!(
-            !text.contains("admin") || utils::refusal::detail_enabled(),
+            !text.contains("admin") || contract::refusal::detail_enabled(),
             "{text}"
         );
     }

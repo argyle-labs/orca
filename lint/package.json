@@ -2,8 +2,12 @@
   "name": "orca-lint",
   "license": "LicenseRef-PolyForm-Strict-1.0.0",
   "private": true,
+  "type": "module",
   "devDependencies": {
+    "@argyle-labs/eslint-config": "file:../projects/eslint-config",
+    "@types/node": "26.6.12",
     "jscpd": "5.4.3",
-    "smol-toml": "1.9.1"
+    "smol-toml": "1.9.1",
+    "typescript": "6.0.3"
   }
 }

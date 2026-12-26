@@ -1,37 +1,3 @@
-//! Generic backup/restore tool surface — a single `backup` domain, parameterized
-//! by `--kind` (mirroring how `service.*` is generic-over-service):
-//!
-//! * `backup.detail{view=providers}` — every registered backup kind + its instances.
-//! * `backup.detail{view=targets}`   — registered target kinds, placement fit, and
-//!   the concrete locations each exposes for selection.
-//! * `backup.list`      — dated backups (all, or narrowed by kind/instance).
-//! * `backup.run`       — run one `--kind`, or every kind with `--all` (opt-in;
-//!   neither refuses and lists the kinds). This is `orca backup`. Fans out
-//!   log-and-skip, per [[fail-loud-logging-levels]]. Writes each backup under a
-//!   provider-declared `category/class/name` layout beneath every configured
-//!   target root, then checks the fleet for collisions.
-//! * `backup.restore`   — date-selected restore with surface-safe gating.
-//! * `backup.check`     — fleet-wide same-folder collision detection; raises a
-//!   dismissable notification per collision ([[dismissable-notifications-subsystem]]).
-//! * `backup.sync`      — for one opted-in kind on THIS host: pull the newest
-//!   backup another host wrote to the kind's targets, then back up and push.
-//!
-//! Targets come only from config rows this host owns (`backup`/`targets`), never
-//! from another host's replica; with none, the built-in `local` target is used.
-//! Each target receives the kinds [`BackupTargetRef::accepts`] allows.
-//!
-//! Kinds are entries in the [`provider`] registry (host, service, …) — there is
-//! ONE backup system, not a per-kind verb surface. The store owns dating,
-//! listing, selection, and retention.
-//!
-//! Restore is destructive and gated by an explicit arg: it runs only when given
-//! `--id <id>` (a specific backup) or `--approve-all` (the latest). Given
-//! neither, it returns the available backups and asks for a selection, which
-//! requires MCP/REST callers to name an id and lets them list first.
-//!
-//! Dispatched through the single daemon handler so CLI / REST / MCP / UI share
-//! one path ([[feedback-cli-api-mcp-one-path]]).
-
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,21 +20,17 @@ use super::target::{self, TargetLocation};
 
 const DEFAULT_INSTANCE: &str = "default";
 
-/// Run a synchronous call that may block on a plugin round-trip off the async
-/// worker threads.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| anyhow::anyhow!("blocking backup call panicked: {e}"))
 }
 
-/// A provider's instances, enumerated off the async workers.
 async fn instances_of(p: &Arc<dyn BackupProvider>) -> anyhow::Result<Vec<String>> {
     let p = Arc::clone(p);
     blocking(move || p.instances()).await?
 }
 
-/// A provider's layout for `instance`, computed off the async workers.
 async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
     let (p2, i) = (Arc::clone(p), instance.to_owned());
     blocking(move || p2.layout(&i)).await.unwrap_or_else(|e| {
@@ -76,8 +38,6 @@ async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
         vec![p.kind().to_owned(), instance.to_owned()]
     })
 }
-
-// ── providers ─────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -207,8 +167,6 @@ async fn backup_providers() -> ProvidersOutput {
 async fn backup_providers_live() -> ProvidersOutput {
     let mut providers = Vec::new();
     for p in provider::providers() {
-        // Listing is tolerant: a provider whose enumeration momentarily
-        // fails shows no instances rather than failing the whole surface.
         let instances = instances_of(&p).await.unwrap_or_else(|e| {
             tracing::warn!("[backup] providers: enumerate {}: {e:#}", p.kind());
             Vec::new()
@@ -217,7 +175,6 @@ async fn backup_providers_live() -> ProvidersOutput {
             kind: p.kind().to_owned(),
             title: p.title().to_owned(),
             instances,
-            // Local rows carry an empty system — answered in process.
             system: String::new(),
         });
     }
@@ -227,19 +184,11 @@ async fn backup_providers_live() -> ProvidersOutput {
     }
 }
 
-/// Every provider in the MESH, not just this host's.
-///
-/// A backup surface that reports only the local registry forces the operator
-/// to name a host to see anything else, which is the addressing #647 removes.
-/// Each remote row is tagged with the system that advertises it, so the answer
-/// stays actionable without the caller ever selecting one.
 async fn backup_providers_fleetwide(ctx: &ToolCtx) -> ProvidersOutput {
     let local = backup_providers().await;
     let cache = &FLEET_PROVIDERS;
     let gathered = gather_cached(ctx, cache, "", local.providers, |id, ctx| async move {
         let mut rows = exec_providers_at(&id, &ctx).await?.providers;
-        // Stamp the owner on arrival: the remote reports its own rows with an
-        // empty system (it is local to itself), which would read as ours.
         for r in &mut rows {
             r.system.clone_from(&id);
         }
@@ -254,15 +203,11 @@ async fn backup_providers_fleetwide(ctx: &ToolCtx) -> ProvidersOutput {
     }
 }
 
-/// Ask one system for its backup providers, over the shared dispatch helper
-/// so a fan-out and any future owner search cannot disagree about what a
-/// system reported.
 async fn exec_providers_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<ProvidersOutput> {
     let out = contract::fanout::exec_at::<BackupDetail>(
         peer,
         &BackupDetailArgs {
             view: BackupDetailView::Providers,
-            // Terminates the fan-out at one hop.
             local_only: true,
         },
         ctx,
@@ -275,8 +220,6 @@ async fn exec_providers_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<Provider
         }
     }
 }
-
-// ── targets ───────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -371,12 +314,6 @@ async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
     })
 }
 
-/// Every backup target in the MESH.
-///
-/// This is the read that answers "where can backups actually go?" — and the
-/// answer is fleet-shaped: PBS lives on the Proxmox nodes, the Unraid boxes
-/// hold the shares, and a Mac has neither. Reporting only the local host made
-/// that question unanswerable without naming a host.
 async fn backup_targets_fleetwide(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
     let local = backup_targets(ctx).await?;
     let cache = &FLEET_TARGETS;
@@ -415,8 +352,6 @@ async fn exec_targets_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<TargetsOut
         }
     }
 }
-
-// ── list ──────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -469,23 +404,19 @@ pub struct BackupListOutput {
     description = "List available backups, newest first — the set a restore selects from. Aggregates across every configured target (refreshing each first)."
 )]
 async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<BackupListOutput> {
-    let local = list_locally(&args, ctx).await;
+    let (local, warming) = match list_locally(&args, ctx).await {
+        Ok(rows) => (rows, None),
+        Err(reason) => (Vec::new(), Some(format!("this system: {reason}"))),
+    };
     if args.local_only {
-        return Ok(finish_list(local, Vec::new(), &args));
+        return Ok(finish_list(local, warming.into_iter().collect(), &args));
     }
-    // Every system's backups, so a restore chooses from the FLEET's set. A
-    // backup is only restorable on the host holding it, so each record is
-    // stamped with its system on arrival — without that, `path` names a
-    // directory on an unidentified machine.
-    // Forward the caller's filters: a `--kind`/`--instance` the caller asked
-    // for must survive the hop, or each system answers a different question.
     let (kind, instance) = (args.kind.clone(), args.instance.clone());
     let view = format!("{kind:?}|{instance:?}");
     let gathered = gather_cached(ctx, &FLEET_BACKUPS, &view, local, move |id, ctx| {
         let args = BackupListArgs {
             kind: kind.clone(),
             instance: instance.clone(),
-            // Page the merged set, not each system's slice.
             limit: None,
             cursor: None,
             local_only: true,
@@ -501,21 +432,26 @@ async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<Back
         }
     })
     .await;
-    Ok(finish_list(gathered.rows, gathered.system_errors, &args))
+    let mut system_errors = gathered.system_errors;
+    system_errors.extend(warming);
+    Ok(finish_list(gathered.rows, system_errors, &args))
 }
 
-/// This host's backups across every configured target.
-async fn list_locally(args: &BackupListArgs, ctx: &ToolCtx) -> Vec<BackupRecord> {
+async fn list_locally(args: &BackupListArgs, ctx: &ToolCtx) -> Result<Vec<BackupRecord>, String> {
     let (kind, instance) = (args.kind.clone(), args.instance.clone());
     let key = contract::swr::caller_scoped_key("", ctx, &format!("{kind:?}|{instance:?}"));
     let shared = ctx.for_shared_fetch();
     let cached = LOCAL_BACKUPS
-        .read_filling(&key, move || {
+        .read(&key, move || {
             let (kind, instance, shared) = (kind.clone(), instance.clone(), shared.clone());
             async move { Ok(list_locally_live(kind.as_deref(), instance.as_deref(), &shared).await) }
         })
         .await;
-    cached.value.as_deref().cloned().unwrap_or_default()
+    cached
+        .value
+        .as_deref()
+        .cloned()
+        .ok_or_else(|| cached.missing_reason())
 }
 
 async fn list_locally_live(
@@ -533,15 +469,11 @@ async fn list_locally_live(
     backups
 }
 
-/// Sort newest-first and page ONCE over the merged set, so a page is a page of
-/// the fleet rather than of whichever system answered first.
 fn finish_list(
     mut backups: Vec<BackupRecord>,
     system_errors: Vec<String>,
     args: &BackupListArgs,
 ) -> BackupListOutput {
-    // The id stamp sorts chronologically; tie-break on system so a merged
-    // listing is stable rather than ordered by which host replied first.
     backups.sort_by(|a, b| b.id.cmp(&a.id).then_with(|| a.system.cmp(&b.system)));
     let page = contract::paging::Page::from_slice(
         backups,
@@ -557,8 +489,6 @@ fn finish_list(
         system_errors,
     }
 }
-
-// ── run ───────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -668,8 +598,6 @@ async fn backup_run_fleetwide(
     args: BackupRunArgs,
     ctx: &ToolCtx,
 ) -> anyhow::Result<BackupRunOutput> {
-    // Local first and unconditionally: this host's own backup must not be
-    // contingent on the mesh being healthy.
     let mut out = run_here(
         BackupRunArgs {
             local_only: true,
@@ -687,8 +615,6 @@ async fn backup_run_fleetwide(
         };
         async move {
             let got = contract::fanout::exec_at::<BackupRun>(&id, &args, &ctx).await?;
-            // One row per system, carrying that system's whole outcome, so the
-            // merge below can attribute produced records AND failures.
             Ok(vec![(id, got)])
         }
     })
@@ -708,8 +634,6 @@ async fn backup_run_fleetwide(
         out.errors.append(&mut got.errors);
         out.unchanged.append(&mut got.unchanged);
         for t in got.targets {
-            // Targets are `<kind>/<name>` and collide across systems; qualify
-            // them so "wrote to local/default" says WHOSE local.
             out.targets.push(format!("{system}:{t}"));
         }
     }
@@ -717,8 +641,6 @@ async fn backup_run_fleetwide(
     Ok(out)
 }
 
-/// `BackupRunArgs` is not `Clone` (it derives `clap::Args`), and the fan-out
-/// needs one copy per system.
 fn clone_run_args(a: &BackupRunArgs) -> BackupRunArgs {
     BackupRunArgs {
         kind: a.kind.clone(),
@@ -847,8 +769,6 @@ fn report_unplaced(
     }
 }
 
-// ── check (fleet-wide collisions) ──────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug, Clone, Copy)]
@@ -900,8 +820,6 @@ async fn backup_check(_args: BackupCheckArgs, ctx: &ToolCtx) -> anyhow::Result<B
     })
 }
 
-// ── restore ───────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -947,8 +865,6 @@ pub enum BackupRestoreOutput {
     Restored { record: BackupRecord },
 }
 
-// Restore is the most destructive verb in the system: it overwrites live app
-// data in place. Gated so an operator sees the plan before anything is touched.
 #[orca_tool(
     id = "b38b3d82-9043-7fb3-9ae7-83a6ba1229cc",
     domain = "backup",
@@ -983,11 +899,7 @@ async fn restore_where_held(
         .await;
     }
 
-    // A backup is restorable ONLY on the system holding it — `path` is local
-    // to that host. So the id is the address, and resolving it is orca's job.
     match resolve_backup_holder(&args, instance, ctx).await? {
-        // Ours, or no id to resolve yet (the no-id call lists what is
-        // available and restores nothing, which must stay a local answer).
         Holder::Here => {
             restore_one(
                 &args.kind,
@@ -1015,34 +927,19 @@ async fn restore_where_held(
     }
 }
 
-/// Which system holds the backup a restore named.
 enum Holder {
     Here,
     On(String),
 }
 
-/// Find the system holding `id` by consulting the fleet-wide listing — the
-/// same set the operator selected from, so a restore can never address a
-/// backup the listing did not show.
-///
-/// Refuses rather than guesses when the id is ambiguous: ids are a timestamp
-/// stamp, unique within a `(kind, instance)` on ONE host, so two systems can
-/// legitimately hold the same id. Picking one would restore from a machine the
-/// operator did not mean — on a destructive verb that is not a guess worth
-/// making. The same backup seen by several systems through a shared pool is
-/// not ambiguous: see [`backup_holders`].
 async fn resolve_backup_holder(
     args: &BackupRestoreArgs,
     instance: &str,
     ctx: &ToolCtx,
 ) -> anyhow::Result<Holder> {
-    // No id and no approval: the local listing path already answers by showing
-    // what is available and restoring nothing. Nothing to route.
     let Some(id) = args.id.as_deref() else {
         return Ok(Holder::Here);
     };
-    // `latest` is resolved per-system against that system's own set; routing it
-    // would need a fleet-wide notion of "latest" that does not exist.
     if id == "latest" {
         return Ok(Holder::Here);
     }
@@ -1091,8 +988,6 @@ async fn resolve_backup_holder(
         ),
     }
 }
-
-// ── sync ──────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -1238,7 +1133,6 @@ async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<Back
     Ok(out)
 }
 
-/// The provider `backup.sync` may run: registered, opted in, and never `host`.
 fn sync_provider(kind: &str) -> anyhow::Result<Arc<dyn BackupProvider>> {
     if kind == "host" {
         anyhow::bail!("kind `host` is never synced: restoring another host's state over this one");
@@ -1251,13 +1145,6 @@ fn sync_provider(kind: &str) -> anyhow::Result<Arc<dyn BackupProvider>> {
     Ok(p)
 }
 
-/// One instance of a sync: restore the newest backup across `opened` when
-/// another host wrote it, then back up and prune on every target. Indices of
-/// targets whose tree changed are added to `changed`.
-///
-/// Restoring only a FOREIGN newest backup means a host never overwrites its
-/// live state with its own older backup. A failed restore skips the backup, so
-/// a half-restored state is never published as the newest.
 struct SyncScope<'a> {
     provider: &'a Arc<dyn BackupProvider>,
     opened: &'a [(BackupTargetRef, BackupStore)],
@@ -1342,12 +1229,6 @@ async fn sync_instance(
     io
 }
 
-/// The systems holding the backups in `matching` (all with one id), deduped.
-///
-/// When every match names the same writer, they are ONE backup listed by each
-/// system that shares its pool, so any holder can restore it: this system if it
-/// is among them (its empty name sorts first), else the first by name. Matches
-/// without a writer, or from different writers, stay distinct.
 fn backup_holders(matching: &[&BackupRecord]) -> Vec<String> {
     let one_backup = matching
         .first()
@@ -1366,10 +1247,6 @@ fn backup_holders(matching: &[&BackupRecord]) -> Vec<String> {
     systems
 }
 
-// ── shared machinery ──────────────────────────────────────────────────
-
-/// The providers a run/restore targets: one named kind (erroring if unknown), or
-/// all registered providers when `kind` is `None`.
 fn resolve_providers(kind: Option<&str>) -> anyhow::Result<Vec<Arc<dyn BackupProvider>>> {
     match kind {
         Some(k) => {
@@ -1381,9 +1258,6 @@ fn resolve_providers(kind: Option<&str>) -> anyhow::Result<Vec<Arc<dyn BackupPro
     }
 }
 
-/// The providers a `backup.run` targets, enforcing that all-kinds is opt-in: a
-/// named `kind` resolves that one; `all` resolves every registered kind; neither
-/// refuses and lists the registered kinds so the caller chooses explicitly.
 fn resolve_run_providers(
     kind: Option<&str>,
     all: bool,
@@ -1405,16 +1279,11 @@ fn resolve_run_providers(
     }
 }
 
-/// The retention a target resolves to: its declared `default_retention` (the
-/// storage tier), else the built-in default. There is no per-backup override on
-/// a manual `backup run`, so the backup tier is `None`.
 fn resolve_target_retention(r: &BackupTargetRef) -> Retention {
     let storage = target::target(&r.kind).and_then(|tp| tp.default_retention(&r.name));
     contract::backup::resolve_retention(None, storage).value
 }
 
-/// [`resolve_target_retention`] off the async workers: a plugin target answers
-/// `default_retention` over a blocking round-trip.
 async fn target_retention(r: &BackupTargetRef) -> Retention {
     let owned = r.clone();
     blocking(move || resolve_target_retention(&owned))
@@ -1425,9 +1294,6 @@ async fn target_retention(r: &BackupTargetRef) -> Retention {
         })
 }
 
-/// Back up each provider (optionally narrowed to one instance), committing each
-/// slot and pruning per the target's resolved `retention`. Failures are
-/// collected, never fatal — a broken provider must not stop the rest.
 async fn run_backups(
     store: &BackupStore,
     providers: &[Arc<dyn BackupProvider>],
@@ -1442,9 +1308,6 @@ async fn run_backups(
             Some(i) => vec![i.to_owned()],
             None => match instances_of(p).await {
                 Ok(v) => v,
-                // A failed enumeration is a hard error, not "back up nothing":
-                // record it so the run reports failure instead of a green run
-                // that silently skipped every real instance of this kind.
                 Err(e) => {
                     tracing::error!(
                         "[backup] {}: enumerate instances failed, skipping kind: {e:#}",
@@ -1478,9 +1341,6 @@ async fn run_backups(
     out
 }
 
-/// Back up a single (provider, instance): allocate a slot, let the provider write
-/// it, commit or abort, then prune old backups. A backup that reports nothing
-/// changed discards its slot and skips the prune, leaving the store untouched.
 struct InstanceRun<'a> {
     store: &'a BackupStore,
     provider: &'a Arc<dyn BackupProvider>,
@@ -1516,7 +1376,6 @@ async fn run_one(job: InstanceRun<'_>, ctx: &ToolCtx, out: &mut BackupRunOutput)
             return;
         }
     };
-    // Release the borrow on `slot` before we consume it in commit/abort.
     let payload: PathBuf = slot.payload_dir().to_path_buf();
     match p.backup(&payload, instance, ctx).await {
         Ok(outcome) if outcome.unchanged => {
@@ -1548,13 +1407,6 @@ async fn run_one(job: InstanceRun<'_>, ctx: &ToolCtx, out: &mut BackupRunOutput)
                 .push(instance_error(kind, instance, format!("{e:#}")));
         }
     }
-    // Prune to the retention this target resolved to (its declared
-    // `default_retention`, else the built-in default), NOT an unconditional
-    // built-in default — otherwise a target asking to keep more than 25 / 1 GiB
-    // silently loses backups it meant to keep.
-    // Retention that cannot enforce itself is worse than none, because the
-    // surface claims the policy is applied. A prune that selected work and did
-    // not complete it is an ERROR on the run, not a log line nobody reads (#610).
     match store.prune(kind, instance, retention) {
         Ok(report) if report.is_complete() => {}
         Ok(report) => {
@@ -1585,8 +1437,6 @@ async fn run_one(job: InstanceRun<'_>, ctx: &ToolCtx, out: &mut BackupRunOutput)
     }
 }
 
-/// Restore one (kind, instance) with the surface-safe selection gate, searching
-/// across every configured target.
 async fn restore_one(
     kind: &str,
     instance: &str,
@@ -1603,7 +1453,6 @@ async fn restore_one(
             (Some(i), _) => BackupSelector::parse(i),
             (None, true) => BackupSelector::Latest,
             (None, false) => {
-                // Refuse: list the choices (across targets) instead of restoring blind.
                 let mut available = Vec::new();
                 for (_r, store) in &stores {
                     if let Ok(mut recs) = store.list(Some(kind), Some(instance)) {
@@ -1621,9 +1470,6 @@ async fn restore_one(
             }
         };
 
-        // Pick the store+record that satisfies the selector. For `Latest`, that is
-        // the newest record across all targets; for an explicit id, the first target
-        // that holds it.
         let mut best: Option<(&BackupStore, BackupRecord)> = None;
         for (_r, store) in &stores {
             if let Ok(rec) = store.resolve(kind, instance, &selector) {
@@ -1635,7 +1481,7 @@ async fn restore_one(
                     best = Some((store, rec));
                 }
                 if matches!(selector, BackupSelector::Id(_)) {
-                    break; // an explicit id is unique; first hit wins
+                    break;
                 }
             }
         }
@@ -1647,9 +1493,6 @@ async fn restore_one(
     .await
 }
 
-/// Restore `instance` from backup `id` in `store`, holding the stage lock so a
-/// concurrent reconcile cannot change the payload mid-restore. The record is
-/// re-resolved under the lock, so its payload path is the one on disk now.
 async fn restore_from(
     p: &Arc<dyn BackupProvider>,
     store: &BackupStore,
@@ -1667,12 +1510,6 @@ async fn restore_from(
     Ok(record)
 }
 
-// ── target resolution ─────────────────────────────────────────────────
-
-/// The targets `backup.run`/`list`/`restore`/`sync` operate on: the
-/// `backup`/`targets` config row THIS host owns, or the built-in `local`
-/// fallback when unset/empty. Another host's replica of the row is never used:
-/// its targets are where that host backs up, not this one.
 fn configured_target_refs() -> Vec<BackupTargetRef> {
     #[derive(serde::Deserialize, Default)]
     struct TargetsRow {
@@ -1703,9 +1540,6 @@ fn configured_target_refs() -> Vec<BackupTargetRef> {
     }
 }
 
-/// Open each of `refs` to its store, skipping (log-and-continue) any whose kind
-/// is not registered or fails to open. When `refresh` is true, each target's
-/// remote backing is pulled first (for list/restore reads).
 async fn open_targets(
     refs: &[BackupTargetRef],
     ctx: &ToolCtx,
@@ -1718,8 +1552,6 @@ async fn open_targets(
     opened
 }
 
-/// [`open_targets`], returning each skip/failure as a message instead of only
-/// logging it. A failed refresh is reported but the target is still opened.
 async fn open_targets_reporting(
     refs: &[BackupTargetRef],
     ctx: &ToolCtx,
@@ -1756,10 +1588,6 @@ async fn open_targets_reporting(
     (out, errors)
 }
 
-// ── fleet-wide collision machinery ─────────────────────────────────────
-
-/// The `backup`/`destinations` config row: this owner's resolved destinations,
-/// replicated so peers can detect fleet-wide collisions against them.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct DestinationsRow {
@@ -1767,8 +1595,6 @@ struct DestinationsRow {
     destinations: Vec<Destination>,
 }
 
-/// Self-report this host's destinations, then detect + reconcile fleet-wide
-/// collisions. Returns the current collision set.
 async fn refresh_and_check_collisions(ctx: &ToolCtx) -> anyhow::Result<Vec<collision::Collision>> {
     let owner = system::host_identity::cli_hostname_or_fallback();
     let local = resolve_local_destinations(ctx).await;
@@ -1781,8 +1607,6 @@ async fn refresh_and_check_collisions(ctx: &ToolCtx) -> anyhow::Result<Vec<colli
     Ok(collisions)
 }
 
-/// Resolve every (configured target × provider × instance) to a [`Destination`]:
-/// the target's backing key plus the provider's layout sub-path.
 async fn resolve_local_destinations(ctx: &ToolCtx) -> Vec<Destination> {
     let mut out = Vec::new();
     let refs = configured_target_refs();
@@ -1827,7 +1651,6 @@ async fn resolve_local_destinations(ctx: &ToolCtx) -> Vec<Destination> {
     out
 }
 
-/// Write this owner's destinations to the replicated `backup`/`destinations` row.
 fn persist_destinations(owner: &str, dests: &[Destination]) -> anyhow::Result<()> {
     let row = DestinationsRow {
         destinations: dests.to_vec(),
@@ -1849,7 +1672,6 @@ fn persist_destinations(owner: &str, dests: &[Destination]) -> anyhow::Result<()
     })
 }
 
-/// Union of every owner's reported destinations (fleet-wide).
 fn gather_fleet_destinations() -> anyhow::Result<Vec<OwnedDestination>> {
     let rows =
         db::pool::with_pooled_or_open(|conn| db::config_store::list(conn, Some("backup"), None))?;
@@ -1873,8 +1695,6 @@ fn gather_fleet_destinations() -> anyhow::Result<Vec<OwnedDestination>> {
     Ok(out)
 }
 
-/// Raise a dismissable notification for each current collision and clear any
-/// backup-collision notification whose condition no longer holds.
 fn reconcile_collision_notifications(collisions: &[collision::Collision]) -> anyhow::Result<()> {
     use notifications::dismissable as notify;
     let current: HashSet<String> = collisions.iter().map(collision::Collision::key).collect();
@@ -1891,7 +1711,6 @@ fn reconcile_collision_notifications(collisions: &[collision::Collision]) -> any
             user_id: None,
         })?;
     }
-    // Clear stale collisions we previously raised.
     let active = notify::list(notify::ListFilter {
         state: Some(notify::State::Active),
         audience: None,
@@ -1908,9 +1727,6 @@ pub fn register_builtin_providers() {
     provider::register_provider(Arc::new(HostBackupProvider::new()));
     provider::register_provider(Arc::new(ServiceKindProvider::new()));
     target::register_target(Arc::new(LocalTarget::new()));
-    // Inject the out-of-process KIND/TARGET domain constructors into the plugin
-    // loader so a subprocess plugin can contribute additional kinds/targets.
-    // Must happen before plugins load — this runs at daemon startup.
     super::proxy::install();
 }
 
@@ -1926,7 +1742,6 @@ mod tests {
         ToolCtx::new(Arc::new(Config::under(Path::new("/tmp"))))
     }
 
-    /// A provider that writes one fixed file and checks the payload on restore.
     struct StubProvider {
         kind: String,
     }
@@ -1965,8 +1780,6 @@ mod tests {
         }
     }
 
-    /// A provider whose instance enumeration always fails — models an OOP KIND
-    /// whose `instances` op errored (socket hiccup, bad JSON).
     struct FailEnumProvider;
     impl BackupProvider for FailEnumProvider {
         fn kind(&self) -> &'static str {
@@ -1993,7 +1806,6 @@ mod tests {
         }
     }
 
-    /// A target advertising a custom retention (keep only the last 2).
     struct RetentionTarget;
     impl target::BackupTargetProvider for RetentionTarget {
         fn kind(&self) -> &'static str {
@@ -2017,10 +1829,8 @@ mod tests {
     #[test]
     fn target_declared_retention_reaches_resolution() {
         target::register_target(Arc::new(RetentionTarget));
-        // A target that declares retention gets it applied (not the built-in 25).
         let resolved = resolve_target_retention(&BackupTargetRef::new("rtn-test", "default"));
         assert_eq!(resolved.keep_last, Some(2));
-        // A target with no declared retention falls back to the built-in default.
         let fallback = resolve_target_retention(&BackupTargetRef::new("no-such-kind", "default"));
         assert_eq!(fallback, Retention::default());
         target::deregister_target("rtn-test");
@@ -2032,8 +1842,6 @@ mod tests {
         let store = BackupStore::new(tmp.path().join("b"));
         let providers: Vec<Arc<dyn BackupProvider>> = vec![Arc::new(FailEnumProvider)];
         let out = run_backups(&store, &providers, None, &Retention::default(), &ctx()).await;
-        // Nothing captured, but the failure is LOUD in the run output — not a
-        // green run that silently skipped every instance.
         assert!(out.produced.is_empty());
         assert_eq!(out.errors.len(), 1);
         assert_eq!(out.errors[0].kind, "failenum");
@@ -2067,8 +1875,6 @@ mod tests {
         });
         provider::register_provider(Arc::clone(&p));
 
-        // restore_one uses the DEFAULT store, so this asserts the *gate* logic
-        // (no id, no approve_all): it must return AwaitingSelection, never Restored.
         let ctx = ctx();
         let res = restore_one("stub2", "default", None, false, &ctx)
             .await
@@ -2090,14 +1896,12 @@ mod tests {
 
     #[test]
     fn run_without_kind_or_all_refuses() {
-        // All-kinds is opt-in: neither --kind nor --all must refuse, not fan out.
         let err = match resolve_run_providers(None, false) {
             Ok(_) => panic!("expected a refusal when neither --kind nor --all is set"),
             Err(e) => e.to_string(),
         };
         assert!(err.contains("--kind"));
         assert!(err.contains("--all"));
-        // --all opts in explicitly (empty registry here → empty set, no error).
         assert!(resolve_run_providers(None, true).is_ok());
     }
 
@@ -2106,7 +1910,6 @@ mod tests {
         register_builtin_providers();
         assert!(provider::provider("host").is_some());
         assert!(provider::provider("service").is_some());
-        // Core owns exactly the built-in `local` target.
         let local = target::target("local").expect("local target registered");
         assert_eq!(local.title(), "Local filesystem");
         assert!(local.fits(&Placement::bare()), "local fits anywhere");
@@ -2114,8 +1917,6 @@ mod tests {
 
     #[test]
     fn placement_is_bare_without_config() {
-        // With no `backup/placement` config row (the unit-test env), placement
-        // carries no labels — core detects nothing platform-specific itself.
         assert!(target::placement().labels.is_empty());
     }
 
@@ -2148,12 +1949,9 @@ mod tests {
         assert_eq!(v["record"]["kind"], "host");
     }
 
-    // ── view enum: default + wire spelling ─────────────────────────────
-
     #[test]
     fn backup_detail_view_default_is_providers() {
         assert_eq!(BackupDetailView::default(), BackupDetailView::Providers);
-        // camelCase wire spelling for both variants.
         assert_eq!(
             serde_json::to_string(&BackupDetailView::Providers).unwrap(),
             "\"providers\""
@@ -2162,16 +1960,10 @@ mod tests {
             serde_json::to_string(&BackupDetailView::Targets).unwrap(),
             "\"targets\""
         );
-        // Args default the view to providers.
         let args = BackupDetailArgs::default();
         assert_eq!(args.view, BackupDetailView::Providers);
     }
 
-    // ── serde output shapes (camelCase, skip_serializing_if, untagged) ──
-
-    /// A restore addressed by id must never be routed by guesswork. These pin
-    /// the refusals, because the failure mode is restoring onto a machine the
-    /// operator did not mean.
     #[test]
     fn restore_routing_refuses_rather_than_guesses() {
         let src = include_str!("tools.rs");
@@ -2181,19 +1973,14 @@ mod tests {
             .1;
         let f = f.split_once("\n/// ").map_or(f, |(a, _)| a);
 
-        // Ambiguity: ids are unique per (kind, instance) on ONE host, so two
-        // systems can hold the same id.
         assert!(
             f.contains("many => anyhow::bail!"),
             "an id on several systems must be refused, not picked"
         );
-        // Incompleteness: "not found" is a different claim when part of the
-        // fleet was never reached.
         assert!(
             f.contains("could not be asked"),
             "a miss with unreachable systems must not be reported as absent"
         );
-        // And the routed hop must terminate.
         let caller = src
             .split_once("async fn backup_restore(")
             .expect("tool present")
@@ -2222,8 +2009,6 @@ mod tests {
 
     #[test]
     fn a_merged_listing_is_newest_first_across_every_system() {
-        // Paging must be applied over the MERGED set, not per system, or a
-        // page is a page of whichever host replied first.
         let args = BackupListArgs::default();
         let out = finish_list(
             vec![
@@ -2243,9 +2028,6 @@ mod tests {
 
     #[test]
     fn a_merged_listing_is_ordered_stably_when_stamps_collide() {
-        // Two systems can take a backup in the same second. Without the
-        // tie-break the order depends on which host answered first, so the
-        // same command would page differently each run.
         let args = BackupListArgs::default();
         let out = finish_list(
             vec![
@@ -2261,8 +2043,6 @@ mod tests {
 
     #[test]
     fn an_unreachable_system_is_reported_on_the_listing_a_restore_selects_from() {
-        // Silence here would be the dangerous case: the operator concludes a
-        // backup does not exist when its host was simply never asked.
         let out = finish_list(
             vec![rec("20260101-000000", "")],
             vec!["mossa: unreachable".to_owned()],
@@ -2276,16 +2056,10 @@ mod tests {
         );
     }
 
-    /// The fan-out dispatches `backup.detail` to every system. If the
-    /// recipient fanned out in turn, one `orca backup detail` would become an
-    /// exponential storm across the mesh. The internal `local_only` flag is
-    /// what terminates it at one hop — this pins that it is SET on the
-    /// outbound call and HONOURED on receipt.
     #[test]
     fn the_fan_out_cannot_recurse_across_the_mesh() {
         let src = include_str!("tools.rs");
 
-        // Set on the wire.
         let sender = src
             .split_once("async fn exec_providers_at(")
             .expect("fan-out call present")
@@ -2297,8 +2071,6 @@ mod tests {
             "the fan-out must mark its calls local_only, or every hop re-fans"
         );
 
-        // Honoured on receipt: the local branch must be matched BEFORE the
-        // fleet-wide one, or the guard never fires.
         let dispatch = src
             .split_once("async fn backup_detail(")
             .expect("tool present")
@@ -2315,8 +2087,6 @@ mod tests {
         );
     }
 
-    /// `local_only` is transport plumbing. An operator addresses resources by
-    /// id and never selects a host, so it must not appear as a CLI flag.
     #[test]
     fn the_internal_flag_is_not_part_of_the_operator_surface() {
         let src = include_str!("tools.rs");
@@ -2348,8 +2118,6 @@ mod tests {
 
     #[test]
     fn backup_detail_output_providers_is_untagged() {
-        // The untagged enum must serialize as the bare ProvidersOutput shape —
-        // no enum discriminant wrapper — so callers key on `providers`.
         let out = BackupDetailOutput::Providers(ProvidersOutput {
             system_errors: Vec::new(),
             providers: vec![ProviderInfo {
@@ -2468,8 +2236,6 @@ mod tests {
         );
     }
 
-    // ── run-args / restore-args parsing surface ────────────────────────
-
     #[test]
     fn run_args_all_defaults_false() {
         let args = BackupRunArgs::default();
@@ -2480,14 +2246,11 @@ mod tests {
 
     #[test]
     fn restore_args_default_instance_is_default_const() {
-        // A restore with no explicit instance resolves to DEFAULT_INSTANCE.
         let args = BackupRestoreArgs::default();
         let instance = args.instance.as_deref().unwrap_or(DEFAULT_INSTANCE);
         assert_eq!(instance, "default");
         assert!(!args.approve_all);
     }
-
-    // ── provider resolution branches ───────────────────────────────────
 
     #[test]
     fn resolve_providers_named_success_returns_one() {
@@ -2503,16 +2266,12 @@ mod tests {
     fn resolve_run_providers_named_kind_resolves_that_one() {
         let kind = "run-one-stub";
         provider::register_provider(Arc::new(StubProvider { kind: kind.into() }));
-        // A named --kind resolves exactly that provider, --all irrelevant.
         let got = resolve_run_providers(Some(kind), false).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].kind(), kind);
-        // An unknown --kind still errors even with --all set.
         assert!(resolve_run_providers(Some("no-such-run-kind"), true).is_err());
         provider::deregister_provider(kind);
     }
-
-    // ── backup_providers listing tolerance ─────────────────────────────
 
     #[tokio::test]
     async fn backup_providers_maps_fields_and_tolerates_enum_failure() {
@@ -2528,8 +2287,6 @@ mod tests {
             .expect("good provider listed");
         assert_eq!(g.instances, vec!["default".to_owned()]);
 
-        // A provider whose enumeration fails shows NO instances rather than
-        // failing the whole surface (log-and-continue tolerance).
         let f = out
             .providers
             .iter()
@@ -2555,12 +2312,8 @@ mod tests {
         assert!(matches!(res, BackupDetailOutput::Providers(_)));
     }
 
-    // ── configured targets fallback ────────────────────────────────────
-
     #[test]
     fn configured_target_refs_defaults_to_local_without_config() {
-        // With no `backup/targets` config row, the fleet falls back to the
-        // always-available built-in local target.
         let refs = configured_target_refs();
         assert_eq!(refs.len(), 1);
         assert!(refs[0].is_local());
@@ -2569,17 +2322,11 @@ mod tests {
 
     #[test]
     fn resolve_target_retention_ignores_backup_tier_on_manual_run() {
-        // A manual run has no per-backup override, so an unregistered target
-        // kind resolves to the built-in default (keep 25, 1 GiB cap).
         let r = resolve_target_retention(&BackupTargetRef::local());
         assert_eq!(r, Retention::default());
         assert_eq!(r.keep_last, Some(25));
     }
 
-    // ── additional fakes ───────────────────────────────────────────────
-
-    /// A provider whose `backup` op always fails — models a capture that errored
-    /// mid-run. The tool layer must abort the slot and record the failure.
     struct FailBackupProvider {
         kind: String,
     }
@@ -2608,12 +2355,8 @@ mod tests {
         }
     }
 
-    // ── run_backups: instance filter, backup-failure, and mixed fan-out ─
-
     #[tokio::test]
     async fn run_backups_honors_instance_filter() {
-        // With an explicit instance filter, that instance is backed up verbatim
-        // — the provider's own enumeration is bypassed.
         let tmp = tempfile::tempdir().unwrap();
         let store = BackupStore::new(tmp.path().join("b"));
         let providers: Vec<Arc<dyn BackupProvider>> =
@@ -2633,8 +2376,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_backups_records_backup_failure_and_aborts_slot() {
-        // A provider whose capture fails is recorded as an error, produces no
-        // record, and leaves no committed backup behind (the slot is aborted).
         let tmp = tempfile::tempdir().unwrap();
         let store = BackupStore::new(tmp.path().join("b"));
         let providers: Vec<Arc<dyn BackupProvider>> = vec![Arc::new(FailBackupProvider {
@@ -2646,7 +2387,6 @@ mod tests {
         assert_eq!(out.errors[0].kind, "failbk");
         assert_eq!(out.errors[0].instance, "default");
         assert!(out.errors[0].error.contains("capture exploded"));
-        // Nothing was committed, so listing sees no completed backup.
         assert!(
             store
                 .list(Some("failbk"), Some("default"))
@@ -2657,7 +2397,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_backups_mixed_providers_isolate_failures() {
-        // A broken provider must not stop the others: one good record, one error.
         let tmp = tempfile::tempdir().unwrap();
         let store = BackupStore::new(tmp.path().join("b"));
         let providers: Vec<Arc<dyn BackupProvider>> = vec![
@@ -2675,8 +2414,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_backups_prunes_to_retention_keep_last() {
-        // Two runs of the same instance with keep_last=1 leaves exactly one
-        // backup — the newest — after pruning.
         let tmp = tempfile::tempdir().unwrap();
         let store = BackupStore::new(tmp.path().join("b"));
         let providers: Vec<Arc<dyn BackupProvider>> = vec![Arc::new(StubProvider {
@@ -2684,13 +2421,10 @@ mod tests {
         })];
         let keep_one = Retention::keep_last(1);
         run_backups(&store, &providers, None, &keep_one, &ctx()).await;
-        // A second slot in the same second is disambiguated by the store.
         run_backups(&store, &providers, None, &keep_one, &ctx()).await;
         let listed = store.list(Some("prune-kind"), Some("default")).unwrap();
         assert_eq!(listed.len(), 1, "keep_last=1 prunes older backups");
     }
-
-    // ── resolve_providers / resolve_run_providers: all-kinds branches ───
 
     #[test]
     fn resolve_providers_none_returns_all_registered() {
@@ -2712,7 +2446,6 @@ mod tests {
 
     #[test]
     fn resolve_run_providers_refusal_lists_registered_kinds() {
-        // The refusal names the registered kinds so a caller can choose one.
         let kind = "refusal-list-stub";
         provider::register_provider(Arc::new(StubProvider { kind: kind.into() }));
         let err = match resolve_run_providers(None, false) {
@@ -2723,11 +2456,8 @@ mod tests {
         provider::deregister_provider(kind);
     }
 
-    // ── restore_one: error branches ────────────────────────────────────
-
     #[tokio::test]
     async fn restore_one_unknown_kind_errors() {
-        // No provider for the kind → hard error before touching any store.
         let err = restore_one(
             "no-such-restore-kind",
             "default",
@@ -2763,8 +2493,6 @@ mod tests {
 
     #[tokio::test]
     async fn restore_one_missing_id_errors_with_no_match() {
-        // A concrete id that no target holds yields a "no matching backup" error,
-        // not a blind restore.
         let kind = "restore-missing-stub";
         provider::register_provider(Arc::new(StubProvider { kind: kind.into() }));
         let err = restore_one(kind, "default", Some("20200101-000000"), false, &ctx())
@@ -2774,8 +2502,6 @@ mod tests {
         assert!(err.contains("no matching backup"), "got: {err}");
         provider::deregister_provider(kind);
     }
-
-    // ── args parsing surface ───────────────────────────────────────────
 
     #[test]
     fn list_args_default_all_none() {
@@ -2799,8 +2525,6 @@ mod tests {
         assert_eq!(args.id.as_deref(), Some("20260101-000000"));
         assert!(args.approve_all);
     }
-
-    // ── serde output shapes not already covered ────────────────────────
 
     #[test]
     fn awaiting_selection_serializes_message_and_available() {
@@ -2864,14 +2588,6 @@ mod tests {
         );
     }
 
-    // ── detail: targets view ───────────────────────────────────────────
-
-    // ── DB-backed helpers: isolated thread-local sqlite ────────────────────
-    //
-    // `with_thread_db_path` scopes a private on-disk db to this test thread so
-    // these never race the rest of the suite. `open_default` runs the core
-    // schema; `apply_fragments` materialises the endpoint tables.
-
     fn with_db<F: FnOnce()>(name: &str, f: F) {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_fragment_db(&dir.path().join(name), f).expect("open temp db");
@@ -2891,7 +2607,6 @@ mod tests {
     #[test]
     fn configured_target_refs_reads_a_set_config_row() {
         with_db("cfg_targets.db", || {
-            // A well-formed backup/targets row overrides the local fallback.
             let json = r#"{"targets":[{"kind":"nfs","name":"nas"}]}"#;
             db::pool::with_pooled_or_open(|conn| {
                 db::config_store::set(
@@ -2919,8 +2634,6 @@ mod tests {
     #[test]
     fn configured_target_refs_falls_back_to_local_on_bad_shape() {
         with_db("cfg_targets_bad.db", || {
-            // Valid JSON but the wrong shape for TargetsRow (targets is a string):
-            // the parse fails, is logged, and the local fallback is used.
             let json = r#"{"targets":"not-an-array"}"#;
             db::pool::with_pooled_or_open(|conn| {
                 db::config_store::set(
@@ -2983,7 +2696,6 @@ mod tests {
             };
             let key = collision.key();
 
-            // First pass: the collision is active → a notification is raised.
             reconcile_collision_notifications(std::slice::from_ref(&collision))
                 .expect("reconcile raise");
             let active = notify::list(notify::ListFilter {
@@ -2997,7 +2709,6 @@ mod tests {
                 .expect("collision notification raised");
             assert_eq!(raised.source, "backup-collision");
 
-            // Second pass: no collisions → the stale notification is dismissed.
             reconcile_collision_notifications(&[]).expect("reconcile clear");
             let still_active = notify::list(notify::ListFilter {
                 state: Some(notify::State::Active),
@@ -3011,11 +2722,6 @@ mod tests {
         });
     }
 
-    // ── target provider fake rooted at a real dir ──────────────────────
-    //
-    // Opens to a store beneath a fixed root so the same backups are visible
-    // across repeated `open` calls (as list/restore need), and can advertise
-    // locations or fail enumeration to exercise the tolerance paths.
     struct RootedTarget {
         kind: String,
         root: PathBuf,
@@ -3106,9 +2812,6 @@ mod tests {
         target::deregister_target(kind);
     }
 
-    /// A current-thread runtime so async helpers run on THIS thread — the one
-    /// `with_db` scoped the thread-local db to. `#[tokio::test]` can't be used
-    /// here: a nested `block_on` inside the sync `with_db` closure would panic.
     fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -3127,7 +2830,6 @@ mod tests {
             fail_available: false,
         }));
         with_db("open_targets.db", || {
-            // Config names one registered kind and one that has no provider.
             let json = format!(
                 r#"{{"targets":[{{"kind":"{kind}","name":"default"}},{{"kind":"missing-kind","name":"nas"}}]}}"#
             );
@@ -3184,7 +2886,6 @@ mod tests {
                 .iter()
                 .find(|d| d.kind == pkind)
                 .expect("provider instance mapped to a destination");
-            // default backing_key is `<kind>://<name>`; subpath is the provider layout.
             assert_eq!(d.backing_key, format!("{tkind}://default"));
             assert_eq!(d.instance, "default");
             assert_eq!(d.subpath, format!("{pkind}/default"));
@@ -3223,7 +2924,6 @@ mod tests {
                 )
             })
             .expect("set config row");
-            // Seed one real backup into the same store the target opens.
             let store = BackupStore::new(root.clone());
             let providers: Vec<Arc<dyn BackupProvider>> =
                 vec![Arc::new(StubProvider { kind: pkind.into() })];
@@ -3237,7 +2937,6 @@ mod tests {
             assert_eq!(out.produced.len(), 1);
             let seeded = out.produced[0].id.clone();
 
-            // approve_all restores the latest across configured targets.
             let res = rt()
                 .block_on(restore_one(pkind, "default", None, true, &ctx()))
                 .expect("restore succeeds");
@@ -3269,15 +2968,8 @@ mod tests {
         assert!(matches!(res, BackupDetailOutput::Targets(_)));
     }
 
-    // ── backup.run tool body: fan out to a configured target end-to-end ────
-
     #[test]
     fn backup_run_writes_to_configured_target_and_labels_it() {
-        // Drive the `backup.run` tool body (not just run_backups): it resolves the
-        // named provider, opens the one configured target, captures a backup,
-        // labels the run with the target, and runs the best-effort collision
-        // check — all without aborting. A named --kind keeps it deterministic
-        // regardless of what else is in the process-global provider registry.
         let tkind = "run-tool-tgt";
         let pkind = "run-tool-prov";
         let tmp = tempfile::tempdir().unwrap();
@@ -3327,7 +3019,6 @@ mod tests {
                 "the run is labeled with the configured target"
             );
             assert!(out.errors.is_empty(), "unexpected errors: {:?}", out.errors);
-            // The backup really landed in the target's on-disk store.
             let store = BackupStore::new(root.clone());
             assert_eq!(
                 store.list(Some(pkind), Some("default")).unwrap().len(),
@@ -3339,8 +3030,6 @@ mod tests {
         provider::deregister_provider(pkind);
     }
 
-    /// Records every `exec` call and reports one peer, so a test can assert
-    /// whether `backup.run` fanned out to the mesh or stayed single-host.
     struct RecordingRemoteExec(Mutex<Vec<String>>);
 
     #[async_trait::async_trait]
@@ -3367,7 +3056,6 @@ mod tests {
 
     #[tokio::test]
     async fn backup_run_already_routed_to_a_peer_does_not_refan_the_mesh() {
-        // A plain top-level call with no peer still fans out to the mesh.
         let rec = Arc::new(RecordingRemoteExec(Mutex::new(Vec::new())));
         let mut top_level = ctx();
         top_level.register_service::<Arc<dyn contract::RemoteExec>>(
@@ -3386,8 +3074,6 @@ mod tests {
         .unwrap();
         assert_eq!(*rec.0.lock().unwrap(), vec!["peer-a:backup.run"]);
 
-        // The same call, but having already arrived via the mesh (RelayingPeer
-        // set), must terminate here instead of re-broadcasting from peer-a.
         rec.0.lock().unwrap().clear();
         let mut relayed = ctx();
         relayed.register_service::<Arc<dyn contract::RemoteExec>>(
@@ -3411,13 +3097,8 @@ mod tests {
         );
     }
 
-    // ── backup.check tool body: a real fleet-wide collision is mapped out ──
-
     #[test]
     fn backup_check_maps_a_detected_collision() {
-        // A DIFFERENT owner already writes the exact backing+sub-path this host
-        // resolves to. `backup.check` must re-publish our destinations, union the
-        // fleet's, detect the same-folder clash, and map it into the output.
         let tkind = "chk-tool-tgt";
         let pkind = "chk-tool-prov";
         target::register_target(Arc::new(RootedTarget {
@@ -3444,7 +3125,6 @@ mod tests {
             })
             .expect("set config row");
 
-            // What THIS host resolves for the stub provider on the configured target.
             let local = rt().block_on(resolve_local_destinations(&ctx()));
             let mine = local
                 .iter()
@@ -3452,7 +3132,6 @@ mod tests {
                 .expect("stub provider resolves a destination")
                 .clone();
 
-            // A foreign peer already claims the identical destination → collision.
             persist_destinations("foreign-peer-xyz", std::slice::from_ref(&mine))
                 .expect("persist foreign destination");
 
@@ -3472,8 +3151,6 @@ mod tests {
         target::deregister_target(tkind);
         provider::deregister_provider(pkind);
     }
-
-    // ── host-scoped targets, kind binding, unchanged, sync ─────────────
 
     fn set_targets(json: &str) {
         db::pool::with_pooled_or_open(|conn| {
@@ -3518,8 +3195,6 @@ mod tests {
         });
     }
 
-    /// A syncable provider recording each restore and backing up `data.txt`, or
-    /// reporting unchanged.
     struct SyncStub {
         kind: String,
         unchanged: bool,
@@ -3580,7 +3255,6 @@ mod tests {
         )
     }
 
-    /// Plant a committed backup written by another host into `root`.
     fn plant_foreign(root: &Path, kind: &str, instance: &str, id: &str) -> BackupRecord {
         let slot = root.join(kind).join(instance).join(id);
         std::fs::create_dir_all(slot.join("payload")).unwrap();
@@ -3751,7 +3425,6 @@ mod tests {
         }));
         let (p, restored) = sync_stub(pkind, false);
         provider::register_provider(p);
-        // A game only the other host has ever backed up.
         let theirs = plant_foreign(&root, pkind, "their-game", "20200101-000000-other-host");
         with_db("sync.db", || {
             set_targets(&format!(
@@ -3784,7 +3457,6 @@ mod tests {
             assert_eq!(local.produced.len(), 1);
             assert_eq!(*restored.lock().unwrap(), vec!["their-game".to_owned()]);
 
-            // Our own backup is now the newest: a second sync must not restore it.
             let again = rt()
                 .block_on(backup_sync(
                     BackupSyncArgs {
@@ -3828,7 +3500,6 @@ mod tests {
             vec!["eskar".to_owned()]
         );
 
-        // Different writers, or no writer, stay ambiguous.
         let mut by_other = rec("20260101-000000", "mossa");
         by_other.writer = writer("other");
         let mut by_brisk = rec("20260101-000000", "corvo");

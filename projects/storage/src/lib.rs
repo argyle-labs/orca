@@ -1,31 +1,17 @@
-//! Generic storage domain. One model, one adapter trait, one registry — many
-//! backends (NFS, SMB, Proxmox-managed disk storage, …).
-//!
-//! orca does not care *what kind* of storage a provider is; it cares that it
-//! has access to storage and what that storage can do. A plugin contributes
-//! facts ("this share exists, it is mountable on host X") and capabilities
-//! ("I can mount/unmount/list"). Consumers (the topology aggregator, the
-//! self-healing mount reconciler, `storage.*` tools) iterate the registered
-//! backends rather than reaching for `nfs`/`smb`/`proxmox` by name.
-//!
-//! Follows the same plug-in shape as `notifications` and `containers`:
-//! a [`StorageBackend`] trait + a process-global registry every adapter
-//! registers itself against at bootstrap.
-
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
 
+pub mod capacity_trend;
 pub mod export_policy;
 
+pub mod mount_audit;
 pub mod mount_table;
 
 pub mod options;
 
-/// Typed per-mount remount policy (aggression / failover / drain) shared by the
-/// convergence engine and the backend plugins.
 pub mod remount_policy;
 
 pub mod replication_status;
@@ -45,15 +31,6 @@ pub use replication_status::{
     ReplicationStatus, ReplicationStatusProvider, deregister_status_provider,
     register_status_provider, resolve as resolve_replication_status, status_providers,
 };
-
-// ── Mount contract (Phase 1) ──────────────────────────────────────────────────
-//
-// The typed mount lifecycle contract. orca core owns the declarative mount store
-// (`managed_mounts`) and the autofs applier; these types let a backend own the
-// grammar of its own mount options (nfs vers/timeo/hard, smb creds) and pick how
-// its mounts are realized (kernel mount vs a userspace helper process), instead
-// of core treating options as an opaque comma-string. All types are plain serde
-// so they cross the plugin JSON/FFI boundary unchanged.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -100,7 +77,6 @@ pub fn is_valid_secret_file_path(path: &str) -> bool {
     let Some(name) = path.strip_prefix(&format!("{SECRET_FILE_DIR}/")) else {
         return false;
     };
-    // Exactly one path component ending in `.secret`, no separators or traversal.
     if name.contains('/') || name.contains("..") {
         return false;
     }
@@ -195,8 +171,6 @@ pub struct NormalizedSpec {
     pub enabled: bool,
 }
 
-// ── Model ───────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
@@ -247,8 +221,6 @@ pub enum StorageCapability {
     RecoverStale,
 }
 
-/// Previous name of [`StorageCapability`], kept until every out-of-tree plugin
-/// has been rebuilt against the new name.
 pub type Capability = StorageCapability;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -289,12 +261,8 @@ pub struct StorageProvider {
     pub capabilities: Vec<StorageCapability>,
 }
 
-/// Previous name of [`StorageProvider`], kept until every out-of-tree plugin
-/// has been rebuilt against the new name.
 pub type Provider = StorageProvider;
 
-/// Previous name of [`MountHealth`], kept until every out-of-tree plugin
-/// has been rebuilt against the new name.
 pub type Health = MountHealth;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -382,15 +350,12 @@ pub enum StorageError {
     Other(String),
 }
 
-// ── Backend trait ─────────────────────────────────────────────────────────
-
 #[orca_async]
 pub trait StorageBackend: Send + Sync {
     fn name(&self) -> &str;
     fn kind(&self) -> StorageKind;
     fn capabilities(&self) -> Vec<StorageCapability>;
 
-    /// Provider descriptor for `storage.list` / topology.
     fn provider(&self) -> StorageProvider {
         StorageProvider {
             name: self.name().to_owned(),
@@ -400,51 +365,24 @@ pub trait StorageBackend: Send + Sync {
         }
     }
 
-    /// Non-secret endpoint string for display.
     fn endpoint(&self) -> String;
 
     fn supports(&self, cap: StorageCapability) -> bool {
         self.capabilities().contains(&cap)
     }
 
-    /// How this backend's mounts are realized on the host. Network shares are
-    /// kernel mounts (the default); an object-store backend overrides this to
-    /// [`MountStyle::UserspaceProcess`] so core drives its helper path instead of
-    /// the autofs map.
     fn mount_style(&self) -> MountStyle {
         MountStyle::KernelMount
     }
 
-    /// The kernel filesystem-type strings this backend's mounts appear as in the
-    /// mount table (`nfs4`/`nfs` for nfs, `cifs`/`smbfs` for smb). Core unions
-    /// these across every registered backend to learn which mount-table entries
-    /// are network shares it elects/reads sources for — so no fstype literal lives
-    /// in core. Default empty: a backend with no kernel-mount presence (disk,
-    /// object) contributes nothing.
     fn net_fstypes(&self) -> Vec<String> {
         Vec::new()
     }
 
-    /// The default TCP port core probes to test transport liveness of a source
-    /// this backend owns (nfs → `2049`, smb → `445`). The port is fstype grammar
-    /// the owning plugin holds, not core: core parses a source into its host
-    /// generically, then asks the backend that owns the fstype for the port to
-    /// probe. Default `None`: a backend with no network transport to probe (disk,
-    /// object) contributes no port and its sources are not TCP-probed.
     fn default_source_port(&self) -> Option<u16> {
         None
     }
 
-    /// Validate + normalize a declarative mount spec, turning its raw option
-    /// string into the typed [`OptionSet`] this backend guarantees it can render.
-    /// A backend that owns an option grammar (nfs vers/timeo/hard, smb creds)
-    /// overrides this to reject malformed options at declare time rather than at
-    /// mount time.
-    ///
-    /// The default is an identity normalization: it carries the spec's fields
-    /// through and wraps the raw option string in [`OptionSet::Raw`], so an
-    /// un-migrated backend (and the JSON proxy) validates every spec exactly as
-    /// core handled it before this method existed.
     async fn validate_spec(&self, spec: &MountSpec) -> Result<NormalizedSpec, StorageError> {
         Ok(NormalizedSpec {
             backend: spec.backend.clone(),
@@ -462,15 +400,6 @@ pub trait StorageBackend: Send + Sync {
         })
     }
 
-    /// Render a normalized spec's options back into the comma-joined option string
-    /// the kernel mount / mount helper consumes. Core applies its own fstab-only
-    /// filter (stripping `_netdev`/`nofail`) to the result before writing the
-    /// autofs map, so a backend renders the full option set here and need not know
-    /// about autofs.
-    ///
-    /// The default renders [`OptionSet::Raw`] as the original string verbatim
-    /// (and any typed variant on a best-effort basis), preserving the exact bytes
-    /// core produced before backends owned rendering.
     fn render_options(&self, spec: &NormalizedSpec) -> String {
         render_option_set(&spec.options)
     }
@@ -482,12 +411,6 @@ pub trait StorageBackend: Send + Sync {
         ))
     }
 
-    /// Enumerate the exports this host *serves* — the read-side inverse of
-    /// [`list_shares`](StorageBackend::list_shares). The default reports
-    /// [`StorageCapability::Exports`] as unsupported so the `storage.exports` aggregator
-    /// skips a backend that doesn't advertise it; the actual readers (nfs parsing
-    /// `/etc/exports` / `showmount -e`, unraid reading share config) live in their
-    /// owning plugins.
     async fn list_exports(&self) -> Result<Vec<ExportEntry>, StorageError> {
         Err(StorageError::Unsupported(
             self.name().into(),
@@ -495,24 +418,6 @@ pub trait StorageBackend: Send + Sync {
         ))
     }
 
-    /// Author the export at `entry.path` — create it when absent, otherwise
-    /// converge the existing definition to `entry`. The write-side inverse of
-    /// [`list_exports`](StorageBackend::list_exports).
-    ///
-    /// Idempotent: applying the same entry twice is a no-op, so this is safe to
-    /// drive from a reconcile loop. Returns the definition as it stands *after*
-    /// the write, read back from the backend — never the requested value echoed,
-    /// so a field the backend normalized, defaulted or refused is visible to the
-    /// caller instead of being silently assumed applied.
-    ///
-    /// Backends must persist the definition **and** make it live: on an appliance
-    /// these are two different files (a config store that survives reboot, and the
-    /// running export table). Writing only one leaves intent and reality diverged
-    /// — the failure mode this method exists to prevent.
-    ///
-    /// `fsid` is the caller's to choose. Uniqueness is fleet-level — no single
-    /// host can observe a collision with a *different* server — so allocation
-    /// belongs to orca, not here. A backend must persist what it is given.
     async fn upsert_export(&self, _entry: &ExportEntry) -> Result<ExportEntry, StorageError> {
         Err(StorageError::Unsupported(
             self.name().into(),
@@ -529,8 +434,6 @@ pub trait StorageBackend: Send + Sync {
         self.upsert_export(entry).await
     }
 
-    /// Withdraw the export at `path`, leaving the underlying data untouched.
-    /// Idempotent: an export that is already absent is `Ok`, not an error.
     async fn remove_export(&self, _path: &str) -> Result<(), StorageError> {
         Err(StorageError::Unsupported(
             self.name().into(),
@@ -538,11 +441,6 @@ pub trait StorageBackend: Send + Sync {
         ))
     }
 
-    /// Bring share `id` up at `target`. Vestigial for kernel-mount backends —
-    /// autofs owns their mount mechanics, so nfs/smb leave this at the default.
-    /// It is retained as the entry point a [`MountStyle::UserspaceProcess`]
-    /// backend will drive its helper process through (an object-store gateway,
-    /// realized later); kept now so that contract has a stable home.
     async fn mount(&self, _id: &str, _target: &str) -> Result<MountOutcome, StorageError> {
         Err(StorageError::Unsupported(
             self.name().into(),
@@ -564,14 +462,6 @@ pub trait StorageBackend: Send + Sync {
         ))
     }
 
-    /// Probe every (optionally `watch`-filtered) mount this backend manages,
-    /// self-heal any stale or vanished ones, and report the outcome. `watch` is
-    /// an optional allow-list of mountpoints (empty = all); `health_timeout`
-    /// bounds each per-mount liveness probe.
-    ///
-    /// Default is a no-op success so backends that can't self-heal (disk
-    /// storage, object stores) need not override it; the empty
-    /// [`RecoverOutcome`] reports `no_stale_found = true`.
     async fn recover_stale(
         &self,
         _watch: &[String],
@@ -591,8 +481,6 @@ pub fn render_option_set(set: &OptionSet) -> String {
     }
 }
 
-// ── Process-global registry ─────────────────────────────────────────────────
-
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn StorageBackend>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
@@ -606,8 +494,6 @@ pub fn register_backend(backend: Arc<dyn StorageBackend>) {
     }
 }
 
-/// Snapshot of every registered backend. Consumers iterate this rather than
-/// naming specific storage kinds.
 pub fn backends() -> Vec<Arc<dyn StorageBackend>> {
     GLOBAL
         .read()
@@ -621,8 +507,6 @@ pub fn deregister_backend(name: &str) -> bool {
     g.retain(|b| b.name() != name);
     before != g.len()
 }
-
-// ── Guest mount appliers ─────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(
@@ -655,18 +539,10 @@ pub struct GuestMountSpec {
 
 #[orca_async]
 pub trait GuestMountApplier: Send + Sync {
-    /// The guest runtime this applier serves (e.g. `proxmox`). Core routes a
-    /// placement to the applier whose runtime hosts the named guest.
     fn name(&self) -> &str;
 
-    /// Reconcile the guest's mount for `spec` to present — idempotent. Renders the
-    /// mount into the guest's config and ensures it is (or will be, on next guest
-    /// start) live. Errors are surfaced for the convergence loop to log.
     async fn apply(&self, spec: &GuestMountSpec) -> Result<(), StorageError>;
 
-    /// Remove the mount at `target` inside `guest` — the counterpart to a deleted
-    /// or disabled placement. Idempotent: absent ⇒ `Ok`. `source` is the
-    /// placement's last-applied primary source, when known.
     async fn remove(
         &self,
         guest: &str,
@@ -678,8 +554,6 @@ pub trait GuestMountApplier: Send + Sync {
 static GUEST_APPLIERS: LazyLock<RwLock<Vec<Arc<dyn GuestMountApplier>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a [`GuestMountApplier`] with the process-global registry. Re-registering
-/// the same `name` replaces the entry so a reload does not duplicate appliers.
 pub fn register_guest_applier(applier: Arc<dyn GuestMountApplier>) {
     let mut g = GUEST_APPLIERS
         .write()
@@ -692,7 +566,6 @@ pub fn register_guest_applier(applier: Arc<dyn GuestMountApplier>) {
     }
 }
 
-/// Snapshot of every registered guest applier.
 pub fn guest_appliers() -> Vec<Arc<dyn GuestMountApplier>> {
     GUEST_APPLIERS
         .read()
@@ -700,7 +573,6 @@ pub fn guest_appliers() -> Vec<Arc<dyn GuestMountApplier>> {
         .clone()
 }
 
-/// Deregister the guest applier named `name`. Returns `true` if one was removed.
 pub fn deregister_guest_applier(name: &str) -> bool {
     let mut g = GUEST_APPLIERS
         .write()
@@ -710,15 +582,12 @@ pub fn deregister_guest_applier(name: &str) -> bool {
     before != g.len()
 }
 
-/// Wire args for [`GuestMountApplier::apply`] — the whole spec crosses the plugin
-/// boundary.
 #[cfg(feature = "in-process")]
 #[derive(Serialize)]
 struct GuestApplyArgs {
     spec: GuestMountSpec,
 }
 
-/// Wire args for [`GuestMountApplier::remove`].
 #[cfg(feature = "in-process")]
 #[derive(Serialize)]
 struct GuestRemoveArgs {
@@ -727,10 +596,6 @@ struct GuestRemoveArgs {
     source: Option<String>,
 }
 
-/// Host-side proxy driving a loaded plugin's guest-mount applier over the
-/// subprocess wire — the guest counterpart to [`StorageProxy`]. Async trait
-/// methods run the sync [`InvokeThunk`] on the blocking pool, matching how the
-/// storage proxy bridges async → the wire.
 #[cfg(feature = "in-process")]
 async fn invoke_on_blocking_pool<A: Serialize>(
     invoke: &InvokeThunk,
@@ -924,10 +789,6 @@ fn parse_capability(s: &str) -> Result<StorageCapability, StorageError> {
     }
 }
 
-/// A [`StorageBackend`] backed by a subprocess plugin reached over the JSON-proxy
-/// wire. Each async trait method serializes its args to JSON, offloads
-/// the synchronous [`InvokeThunk`] onto `spawn_blocking` (so a slow/wedged
-/// plugin never blocks the async runtime), and deserializes the JSON result.
 #[cfg(feature = "in-process")]
 struct StorageProxy {
     name: String,
@@ -942,9 +803,6 @@ struct StorageProxy {
 
 #[cfg(feature = "in-process")]
 impl StorageProxy {
-    /// Run one proxied op on the blocking pool and deserialize its JSON result.
-    /// `op` is the bare operation name (the loader's thunk prepends the
-    /// plugin's invoke prefix); `args` is the op's typed args object.
     async fn call<A, R>(&self, op: &'static str, args: A) -> Result<R, StorageError>
     where
         A: Serialize,
@@ -984,26 +842,21 @@ impl StorageBackend for StorageProxy {
         self.default_source_port
     }
 
-    /// Proxied validation: the plugin owns its option grammar, so validation is
-    /// routed over the wire to it. The plugin returns the typed [`NormalizedSpec`].
     async fn validate_spec(&self, spec: &MountSpec) -> Result<NormalizedSpec, StorageError> {
         self.call("validate_spec", ValidateSpecArgs { spec: spec.clone() })
             .await
     }
 
-    /// Rendered locally from the already-validated typed [`OptionSet`]: rendering
-    /// is a deterministic function of the normalized spec the plugin produced, so
-    /// no second round-trip is needed (and this method is sync — it cannot await).
     fn render_options(&self, spec: &NormalizedSpec) -> String {
         render_option_set(&spec.options)
     }
 
     async fn list_shares(&self) -> Result<Vec<Share>, StorageError> {
-        self.call("list_shares", NoArgs {}).await
+        self.call("list_shares", wire::json_wire::NoArgs {}).await
     }
 
     async fn list_exports(&self) -> Result<Vec<ExportEntry>, StorageError> {
-        self.call("list_exports", NoArgs {}).await
+        self.call("list_exports", wire::json_wire::NoArgs {}).await
     }
 
     async fn upsert_export(&self, entry: &ExportEntry) -> Result<ExportEntry, StorageError> {
@@ -1078,17 +931,6 @@ impl StorageBackend for StorageProxy {
     }
 }
 
-// ── Proxy wire-args ───────────────────────────────────────────────────────
-// Typed args objects each proxied op serializes across the FFI invoke boundary.
-// Defined (not `json!`'d) so the wire contract is explicit and a plugin's
-// `invoke` arm deserializes against the same shape — no opaque `Value`.
-
-// Serialize-only: only the host-side proxy encodes it; `dispatch_op` decodes the
-// other arg structs. Gated with the proxy so the thin profile stays warning-free.
-#[cfg(feature = "in-process")]
-#[derive(Serialize)]
-struct NoArgs {}
-
 #[derive(Serialize, Deserialize)]
 struct MountArgs {
     id: String,
@@ -1128,17 +970,6 @@ struct ValidateSpecArgs {
     spec: MountSpec,
 }
 
-/// Plugin-side inverse of [`StorageProxy`]: decode a proxied op's JSON args and
-/// route it to an in-process [`StorageBackend`], returning the op's
-/// JSON-encoded result (or an error string).
-///
-/// Both halves of the storage FFI boundary live here so the wire contract has a
-/// single source of truth: `StorageProxy` (orca side) encodes `op` + args into
-/// `"{invoke_prefix}.{op}"` calls; this (plugin side) decodes them back against
-/// the *same* wire-arg structs and dispatches to the backend. A backend
-/// plugin's `invoke` is therefore one call to this function — never a
-/// hand-copied per-op `match` that drifts from the proxy. `op` is the bare
-/// operation name (the loader's thunk strips the invoke prefix first).
 #[expect(
     clippy::disallowed_types,
     reason = "the plugin FFI invoke boundary carries raw JSON-RPC args and results"
@@ -1211,7 +1042,6 @@ pub async fn dispatch_op(
     }
 }
 
-/// Look up a single backend by name.
 pub fn backend(name: &str) -> Option<Arc<dyn StorageBackend>> {
     GLOBAL
         .read()
@@ -1221,7 +1051,6 @@ pub fn backend(name: &str) -> Option<Arc<dyn StorageBackend>> {
         .cloned()
 }
 
-/// Descriptor rows for every registered provider — the `storage.list` view.
 #[must_use]
 pub fn providers() -> Vec<StorageProvider> {
     backends().iter().map(|b| b.provider()).collect()
@@ -1235,11 +1064,6 @@ pub fn source_port_for_fstype(fstype: &str) -> Option<u16> {
         .and_then(|b| b.default_source_port())
 }
 
-// The suite drives async via `#[tokio::test]` and exercises the host-side
-// `register_from_def` proxy, so it is owned by the `in-process` profile (the one
-// that links tokio). `cargo test -p orca-storage` uses the default (in-process)
-// profile; a thin `--no-default-features` build compiles with no tests rather
-// than dragging tokio in as a dev-dep on the reactor-free profile.
 #[cfg(all(test, feature = "in-process"))]
 mod tests {
     use super::*;
@@ -1331,7 +1155,6 @@ mod tests {
         let nas = FakeNas {
             name: "nas-d".into(),
         };
-        // list_shares: NoArgs in, Vec<Share> out.
         let out = dispatch_op(&nas, "list_shares", serde_json::json!({}))
             .await
             .expect("list_shares dispatch");
@@ -1339,7 +1162,6 @@ mod tests {
         assert_eq!(shares.len(), 1);
         assert_eq!(shares[0].id, "pool");
 
-        // unmount: typed UnmountArgs decoded against the proxy's wire struct.
         let out = dispatch_op(&nas, "unmount", serde_json::json!({"target":"/mnt/pool"}))
             .await
             .expect("unmount dispatch");
@@ -1352,21 +1174,18 @@ mod tests {
         let nas = FakeNas {
             name: "nas-e".into(),
         };
-        // `usage` is a real op but unsupported by this backend → error value.
         let e = dispatch_op(&nas, "usage", serde_json::json!({"id":"pool"}))
             .await
             .expect_err("usage unsupported");
         let e = e.to_string();
         assert!(e.contains("not supported"), "got: {e}");
 
-        // A name that is not a storage op at all.
         let e = dispatch_op(&nas, "frobnicate", serde_json::json!({}))
             .await
             .expect_err("unknown op");
         let e = e.to_string();
         assert!(e.contains("no operation 'frobnicate'"), "got: {e}");
 
-        // Malformed args for a known op → decode error, not a panic.
         let e = dispatch_op(&nas, "unmount", serde_json::json!("not json"))
             .await
             .expect_err("bad args");
@@ -1388,9 +1207,6 @@ mod tests {
         assert_eq!(shares.len(), 1);
     }
 
-    /// A backend that does not author exports reports `ExportWrite` unsupported
-    /// rather than silently accepting a write it will never perform — the same
-    /// contract as every other optional capability.
     #[tokio::test]
     async fn export_write_unsupported_without_override() {
         let nas = FakeNas {
@@ -1418,9 +1234,6 @@ mod tests {
 
     #[tokio::test]
     async fn register_from_def_proxies_ops_and_deregisters() {
-        // Thunk standing in for the FFI invoke boundary: it answers the two ops
-        // the proxy calls, (de)serializing through the same typed domain structs
-        // the real boundary uses — no opaque `Value`.
         let thunk: InvokeThunk = Arc::new(|op: &str, args_json: String, _call| match op {
             "list_shares" => {
                 let shares = vec![Share {
@@ -1482,8 +1295,6 @@ mod tests {
         );
     }
 
-    // ── Mount contract (Phase 1) ──────────────────────────────────────────
-
     fn nfs_spec(options: Option<&str>) -> MountSpec {
         MountSpec {
             backend: "nfs".into(),
@@ -1506,8 +1317,6 @@ mod tests {
 
     #[tokio::test]
     async fn default_validate_spec_is_identity_raw_and_renders_verbatim() {
-        // A backend that hasn't migrated must normalize to Raw and render the
-        // declared option string byte-for-byte — the backward-compat guarantee.
         let nas = FakeNas { name: "s".into() };
         let spec = nfs_spec(Some("vers=4.2,hard,_netdev"));
         let normalized = nas.validate_spec(&spec).await.expect("identity validate");
@@ -1536,8 +1345,6 @@ mod tests {
         assert_eq!(render_option_set(&OptionSet::Raw { options: None }), "");
     }
 
-    // ── secret-file path convention + validation ──────────────────────────
-
     #[test]
     fn secret_file_path_slugs_target_under_secret_dir() {
         assert_eq!(
@@ -1548,7 +1355,6 @@ mod tests {
             secret_file_path("/mnt/pool/data"),
             "/etc/orca/secret-files/mnt_pool_data.secret"
         );
-        // dots and dashes collapse to `_`; result stays a single component.
         assert_eq!(
             secret_file_path("/mnt/a.b-c"),
             "/etc/orca/secret-files/mnt_a_b_c.secret"
@@ -1562,8 +1368,6 @@ mod tests {
 
     #[test]
     fn secret_file_path_can_never_escape_the_secret_dir() {
-        // A pathological target with traversal bytes still produces a single
-        // slugged component inside the secret dir — the `..` becomes `__`.
         let p = secret_file_path("/../../etc/shadow");
         assert!(p.starts_with(&format!("{SECRET_FILE_DIR}/")));
         assert!(!p.contains(".."));
@@ -1684,8 +1488,6 @@ mod tests {
 
     #[test]
     fn source_port_for_fstype_resolves_from_the_owning_backend() {
-        // A proxy backend that owns `nfs4`/`nfs` and declares port 2049 — the
-        // fstype→port grammar lives on the backend, not in core.
         let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("null".into()));
         register_from_def_styled(
             StyledBackendDef {
@@ -1703,11 +1505,8 @@ mod tests {
 
         assert_eq!(source_port_for_fstype("nfs4"), Some(2049));
         assert_eq!(source_port_for_fstype("nfs"), Some(2049));
-        // An fstype no registered backend owns has no probe port.
         assert_eq!(source_port_for_fstype("ext4"), None);
 
-        // And `source_endpoint` composes the generic host parse with the
-        // backend-resolved port.
         assert_eq!(
             source_endpoint("primary:/srv/pool", "nfs4"),
             Some(("primary".to_owned(), 2049))
@@ -1716,10 +1515,6 @@ mod tests {
         deregister_backend("port-nfs");
     }
 
-    // #605: unraid rc.9 declared `export_write`, a capability that existed only
-    // on orca main. Every fleet host refused it with "unknown storage capability
-    // `export_write`" — true, and useless: it never said the plugin was built
-    // against a newer orca, so the fix was not discoverable from the error.
     #[test]
     fn an_unknown_capability_says_it_is_a_version_problem() {
         let err = parse_capability("export_write_from_the_future").unwrap_err();
@@ -1742,8 +1537,6 @@ mod tests {
             "and what to do about it: {msg}"
         );
 
-        // A capability this orca DOES implement still parses — the message is
-        // the only thing that changed.
         assert!(parse_capability("export_write").is_ok());
     }
 }

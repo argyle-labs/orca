@@ -1,24 +1,3 @@
-//! Ordered endpoint reachability paths.
-//!
-//! An addressable thing (a plugin endpoint, a mesh peer, a mounted share) is
-//! reachable by several independent paths — a LAN `IP`, an IPv6 address, a
-//! Tailscale address, an FQDN via a reverse proxy, or a local unix socket.
-//! There is **no scalar `baseUrl`/`host`/`url`/`socketPath` anywhere**: every
-//! addressable thing carries ONE ordered `routes: Vec<Route>`, index 0 = the
-//! primary/base, the rest alternates in priority order. A consumer tries each
-//! enabled [`Route`] in order until one answers.
-//!
-//! This is the single shared type across the whole system — the mesh
-//! (`contract::ClaimAddress`, `db::MeshPeerAddress`, `system::mesh::PeerAddressDto`)
-//! and every plugin endpoint (`#[endpoint_resource]`'s built-in `routes`
-//! column) all use `Route`, not just a shared field name. `utils` is the
-//! dependency-free leaf so this one type can be shared without a dependency
-//! cycle.
-//!
-//! A `Route` is a reachability path, NOT an IP routing-table entry or an HTTP
-//! route — the mandatory [`Route::kind`] tag (`lan_v4`, `tailscale_v4`, `unix`,
-//! …) disambiguates.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -60,7 +39,6 @@ pub struct Route {
     )]
     pub register: bool,
 
-    // ── mesh-only, defaulted so plugin endpoints ignore them ──────────────────
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "How this route was learned (`mdns`, `proxmox`, `autodetect`, …).")]
     pub source: Option<String>,
@@ -77,7 +55,6 @@ const fn default_true() -> bool {
 }
 
 impl Route {
-    /// An enabled plugin-endpoint route: `scheme://value:port`.
     pub fn new(
         kind: impl Into<String>,
         scheme: impl Into<String>,
@@ -98,13 +75,6 @@ impl Route {
         }
     }
 
-    /// A *learned* schemeless mesh route: dialed by `value`, tagged with where
-    /// it was learned (`source`) and when it was last observed reachable
-    /// (`last_seen_at`, epoch seconds). The one constructor for turning an
-    /// addressing DB row (`mesh_peer_addresses`, `host_addressing`) into a
-    /// [`Route`] — callers never hand-assemble the `source`/`last_seen_at`
-    /// `Option` wrapping. `kind_label` is left unset; it is a presentation
-    /// concern stamped at the edge (the mesh label vocabulary lives in `system`).
     pub fn learned(
         kind: impl Into<String>,
         value: impl Into<String>,
@@ -118,7 +88,6 @@ impl Route {
         }
     }
 
-    /// A schemeless mesh route: dialed by `value` (+ optional `port`), no URL.
     pub fn mesh(kind: impl Into<String>, value: impl Into<String>, port: Option<u16>) -> Self {
         Self {
             kind: kind.into(),
@@ -134,15 +103,10 @@ impl Route {
         }
     }
 
-    /// Reconstruct the base URL `scheme://value[:port]`, or `None` when this
-    /// route has no scheme (a schemeless mesh entry that is not URL-addressable).
-    /// An IPv6 literal `value` is bracketed. No trailing slash, no path — the
-    /// caller appends any plugin-specific suffix.
     #[must_use]
     pub fn base_url(&self) -> Option<String> {
         let scheme = self.scheme.as_ref()?;
         let host = if self.value.contains(':') && !self.value.starts_with('[') {
-            // Bare IPv6 literal → bracket it for URL authority form.
             format!("[{}]", self.value)
         } else {
             self.value.clone()
@@ -151,6 +115,106 @@ impl Route {
             || format!("{scheme}://{host}"),
             |p| format!("{scheme}://{host}:{p}"),
         ))
+    }
+
+    #[must_use]
+    pub fn route_kind(&self) -> Option<RouteKind> {
+        RouteKind::parse(&self.kind)
+    }
+
+    #[must_use]
+    pub fn url(&self) -> Option<String> {
+        self.base_url()
+            .map(|base| format!("{base}{}", self.path.as_deref().unwrap_or("")))
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[schemars(description = "Where a route can be reached from.")]
+pub enum RouteReach {
+    Lan,
+    Tailnet,
+    Remote,
+    Local,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[schemars(description = "The kind of a route, in the order a person should try them.")]
+pub enum RouteKind {
+    Fqdn,
+    PublicFqdn,
+    TailscaleFqdn,
+    LanV4,
+    LanV6,
+    TailscaleV4,
+    TailscaleV6,
+    Unix,
+}
+
+impl RouteKind {
+    pub const ALL: [Self; 8] = [
+        Self::Fqdn,
+        Self::PublicFqdn,
+        Self::TailscaleFqdn,
+        Self::LanV4,
+        Self::LanV6,
+        Self::TailscaleV4,
+        Self::TailscaleV6,
+        Self::Unix,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fqdn => "fqdn",
+            Self::PublicFqdn => "public_fqdn",
+            Self::TailscaleFqdn => "tailscale_fqdn",
+            Self::LanV4 => "lan_v4",
+            Self::LanV6 => "lan_v6",
+            Self::TailscaleV4 => "tailscale_v4",
+            Self::TailscaleV6 => "tailscale_v6",
+            Self::Unix => "unix",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == raw)
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fqdn => "FQDN",
+            Self::PublicFqdn => "Public FQDN",
+            Self::TailscaleFqdn => "Tailscale FQDN",
+            Self::LanV4 => "LAN IPv4",
+            Self::LanV6 => "LAN IPv6",
+            Self::TailscaleV4 => "Tailscale IPv4",
+            Self::TailscaleV6 => "Tailscale IPv6",
+            Self::Unix => "Unix socket",
+        }
+    }
+
+    #[must_use]
+    pub const fn reach(self) -> RouteReach {
+        match self {
+            Self::Fqdn | Self::LanV4 | Self::LanV6 => RouteReach::Lan,
+            Self::TailscaleFqdn | Self::TailscaleV4 | Self::TailscaleV6 => RouteReach::Tailnet,
+            Self::PublicFqdn => RouteReach::Remote,
+            Self::Unix => RouteReach::Local,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_name(self) -> bool {
+        matches!(self, Self::Fqdn | Self::PublicFqdn | Self::TailscaleFqdn)
     }
 }
 
@@ -162,17 +226,11 @@ impl Route {
 pub struct Routes(Vec<Route>);
 
 impl Routes {
-    /// An empty set.
     #[must_use]
     pub const fn new() -> Self {
         Self(Vec::new())
     }
 
-    /// Append `route` unless an equal-identity path (same `kind` + `value`,
-    /// matching the `mesh_peer_addresses` PK and the inventory union semantics)
-    /// is already present. Preserves priority order — the first occurrence
-    /// wins, so a higher-priority earlier entry is never displaced by a later
-    /// duplicate.
     pub fn push(&mut self, route: Route) {
         if !self
             .0
@@ -183,58 +241,35 @@ impl Routes {
         }
     }
 
-    /// Number of routes in the set (enabled or not).
     #[must_use]
     pub const fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// True when the set holds no routes. Named inherently (not only via the
-    /// `Deref` slice method) so it is reachable as a `Routes::is_empty` path in
-    /// `#[serde(skip_serializing_if = "Routes::is_empty")]`.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// The primary reachable path: the first enabled route. `None` when the set
-    /// is empty or every route is disabled.
     #[must_use]
     pub fn primary(&self) -> Option<&Route> {
         self.0.iter().find(|r| r.enabled)
     }
 
-    /// The enabled routes in priority order — the sequence a resolver probes.
     pub fn enabled(&self) -> impl Iterator<Item = &Route> {
         self.0.iter().filter(|r| r.enabled)
     }
 
-    /// The highest-priority route of a given `kind` (`"lan_v4"`, `"fqdn"`, …).
     #[must_use]
     pub fn find_kind(&self, kind: &str) -> Option<&Route> {
         self.0.iter().find(|r| r.kind == kind)
     }
 
-    /// Consume into the underlying `Vec<Route>`.
-    /// The primary reachable URL (`scheme://value[:port]`) — the first enabled,
-    /// URL-addressable route. Empty when nothing here is URL-addressable.
-    ///
-    /// This is the single-URL convenience for a caller that probes one path; a
-    /// caller that wants failover walks [`Routes::enabled`] in priority order
-    /// itself. There is no scalar `base_url` anywhere — reachability IS the
-    /// ordered set, and this only reconstructs a URL from it.
     #[must_use]
     pub fn primary_url(&self) -> String {
         self.enabled().find_map(Route::base_url).unwrap_or_default()
     }
 
-    /// The host port a workload should publish on. Taken from the dedicated
-    /// `lan_v4` route — the LOCAL bind, distinct from the reach paths
-    /// (fqdn/tailscale/wireguard) — falling back to `default`, the software's
-    /// own in-container port, when no `lan_v4` route pins one.
-    ///
-    /// This is what lets N instances of one provider coexist on a host: each
-    /// binds its own port.
     #[must_use]
     pub fn publish_port(&self, default: u16) -> u16 {
         self.find_kind("lan_v4")
@@ -256,15 +291,12 @@ impl std::ops::Deref for Routes {
 }
 
 impl From<Vec<Route>> for Routes {
-    /// Adopt an existing vec as-is (order preserved; NOT de-duplicated — the
-    /// caller asserted the order). Use [`Routes::push`] to dedup on insert.
     fn from(v: Vec<Route>) -> Self {
         Self(v)
     }
 }
 
 impl FromIterator<Route> for Routes {
-    /// Collect with dedup-on-insert via [`Routes::push`], preserving priority.
     fn from_iter<I: IntoIterator<Item = Route>>(iter: I) -> Self {
         let mut routes = Self::new();
         for r in iter {
@@ -287,33 +319,6 @@ impl<'a> IntoIterator for &'a Routes {
     type IntoIter = std::slice::Iter<'a, Route>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
-    }
-}
-
-/// Budget for the probe request itself; the shared client's first build is
-/// awaited beforehand so a slow build (macOS proxy read) never counts against it.
-#[cfg(feature = "http")]
-const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
-#[cfg(feature = "http")]
-pub async fn probe_http(url: &str, insecure: bool) -> bool {
-    probe_with(crate::http::shared(), url, insecure).await
-}
-
-#[cfg(feature = "http")]
-async fn probe_with(client: &crate::http::Client, url: &str, insecure: bool) -> bool {
-    if client.ready(insecure).await.is_err() {
-        return false;
-    }
-    match client
-        .get(url)
-        .insecure(insecure)
-        .timeout(PROBE_TIMEOUT)
-        .send()
-        .await
-    {
-        Ok(_) | Err(crate::http::HttpError::Status { .. }) => true,
-        Err(_) => false,
     }
 }
 
@@ -342,7 +347,6 @@ where
             "endpoint '{key}' has no enabled URL-addressable routes; register one with `--route kind=scheme://value[:port]`"
         );
     }
-    // One route leaves nothing to choose; the request's own error is the answer.
     if let [(url, _)] = candidates.as_slice() {
         return Ok(url.clone());
     }
@@ -409,11 +413,9 @@ mod tests {
     fn serde_omits_none_and_defaults_enabled() {
         let json =
             serde_json::to_string(&Route::new("lan_v4", "http", "10.0.0.15", Some(80))).unwrap();
-        // No null scheme/port noise; camelCase; enabled present.
         assert!(json.contains("\"kind\":\"lan_v4\""));
         assert!(json.contains("\"value\":\"10.0.0.15\""));
         assert!(!json.contains("lastSeenAt"));
-        // Round-trips.
         let back: Route = serde_json::from_str(&json).unwrap();
         assert!(back.enabled);
     }
@@ -422,7 +424,6 @@ mod tests {
     fn routes_push_dedups_by_kind_and_value_preserving_priority() {
         let mut routes = Routes::new();
         routes.push(Route::new("lan_v4", "http", "10.0.0.5", Some(80)));
-        // Same (kind, value) — dropped even though port differs (first wins).
         routes.push(Route::new("lan_v4", "https", "10.0.0.5", Some(443)));
         routes.push(Route::new("fqdn", "https", "x.example.com", None));
         assert_eq!(routes.len(), 2);
@@ -513,32 +514,5 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(url, "http://10.0.0.1:1");
-    }
-
-    #[cfg(feature = "http")]
-    #[tokio::test(start_paused = true)]
-    async fn probe_budget_excludes_a_slow_client_build() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("GET"))
-            .respond_with(wiremock::ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        let (client, gate, done) = crate::http::gated_client(Some(PROBE_TIMEOUT * 10));
-        let url = server.uri();
-        let mut probe = std::pin::pin!(probe_with(&client, &url, false));
-        let poll = |cx: &mut std::task::Context<'_>| {
-            std::task::Poll::Ready(probe.as_mut().poll(cx).is_pending())
-        };
-        let mut poll = poll;
-        assert!(std::future::poll_fn(&mut poll).await, "build is gated");
-        tokio::time::advance(PROBE_TIMEOUT * 2).await;
-        assert!(
-            std::future::poll_fn(&mut poll).await,
-            "a build outlasting the probe budget is still awaited"
-        );
-        gate.send(()).unwrap();
-        done.notified().await;
-        tokio::time::resume();
-        assert!(probe.await);
     }
 }

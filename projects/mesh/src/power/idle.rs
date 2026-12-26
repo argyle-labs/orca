@@ -1,7 +1,3 @@
-//! Automatic sleep, for members whose policy opts in with
-//! `sleepAfterIdleSecs`, and the announcements around every sleep however it
-//! was started.
-
 use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::atomic::AtomicBool;
@@ -21,8 +17,6 @@ const ANNOUNCER_RESTART: Duration = Duration::from_secs(5);
 const DELAY_REASON: &str = "orca: tell the mesh";
 const WAKE_PATH_RECHECK: Duration = Duration::from_mins(5);
 
-/// Automatic sleep waits on this: without the announcer nothing tells the mesh
-/// on resume, and the member would stay fenced off.
 #[cfg(not(test))]
 static ANNOUNCER_ALIVE: AtomicBool = AtomicBool::new(false);
 
@@ -36,7 +30,6 @@ fn set_announcer_alive(alive: bool) {
     ANNOUNCER_ALIVE.store(alive, Ordering::SeqCst);
 }
 
-// Per test thread, so one test's announcer never gates another test's sleep.
 #[cfg(test)]
 thread_local! {
     static ANNOUNCER_ALIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -52,8 +45,6 @@ fn set_announcer_alive(alive: bool) {
     ANNOUNCER_ALIVE.set(alive);
 }
 
-/// When this member last started or resumed: a machine woken over the network
-/// gets a full idle period before it can sleep again.
 static AWAKE_SINCE_UNIX: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +57,6 @@ pub enum Decision {
 pub struct Inputs<'a> {
     pub sleep_after_idle: Option<Duration>,
     pub work: &'a [String],
-    /// `None` while the person at the machine is using it.
     pub user_idle_since: Option<SystemTime>,
     pub orca_active_unix: i64,
     pub awake_since_unix: i64,
@@ -99,7 +89,6 @@ pub fn decide(i: &Inputs<'_>) -> Decision {
     Decision::Sleep
 }
 
-/// What orca itself is doing, read from the daemon's process-wide state.
 struct OrcaActivity {
     announcer_alive: bool,
     work: Vec<String>,
@@ -212,10 +201,6 @@ async fn sleep_if_idle(
     Ok(())
 }
 
-/// Announce every sleep, including ones the user or the OS started. The delay
-/// inhibitor gives the announcement time to leave before the machine stops; it
-/// is released for the sleep and taken again on resume. Returns when the
-/// event stream ends.
 async fn announce_around_sleep(provider: &dyn PowerProvider) -> Result<()> {
     let mut events = provider.sleep_events().await?;
     let mut delay = Some(provider.inhibit(DELAY_REASON, InhibitMode::Delay).await?);
@@ -238,9 +223,6 @@ async fn announce_around_sleep(provider: &dyn PowerProvider) -> Result<()> {
     Ok(())
 }
 
-/// Keeps the announcer running. Whenever it stops, this member cannot be
-/// asleep any more as far as anyone should know: the fence comes down and the
-/// mesh hears `awake` before the announcer starts again.
 async fn supervise_announcer(
     provider: Arc<dyn PowerProvider>,
     restart_after: Duration,

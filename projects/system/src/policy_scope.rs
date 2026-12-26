@@ -1,5 +1,3 @@
-//! Policy rows layered fleet → class → member: the most specific scope wins.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -137,8 +135,6 @@ impl ScopeWrite {
     }
 }
 
-/// Rows are read only by the member that wrote them until #1249 replicates
-/// them, so another member's layer would be stored and never applied.
 pub fn scope_write_check(scope: &Scope, local: &str) -> anyhow::Result<Option<String>> {
     match scope {
         Scope::Member(id) if id != local => {

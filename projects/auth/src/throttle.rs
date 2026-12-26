@@ -2,14 +2,11 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Window in which failures accumulate. Older entries are pruned on each call.
 const WINDOW: Duration = Duration::from_mins(15);
-/// Max failures per key within `WINDOW` before signin is refused.
 const MAX_FAILURES: usize = 8;
 
 #[derive(Default)]
 struct Bucket {
-    /// Failure timestamps within the window. Sorted ascending.
     failures: Vec<Instant>,
 }
 
@@ -46,15 +43,12 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     out
 }
 
-/// Outcome of a pre-check. `Allowed` means the caller may attempt signin;
-/// `Throttled` carries the seconds to wait before retrying.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum CheckOutcome {
     Allowed,
     Throttled { retry_after_secs: u64 },
 }
 
-/// Test seam: makes `now` injectable so the unit tests don't sleep.
 pub(crate) fn check_at(ip: &str, username: &str, now: Instant) -> CheckOutcome {
     let user_key = username.to_lowercase();
     with_state(|s| {
@@ -65,9 +59,6 @@ pub(crate) fn check_at(ip: &str, username: &str, now: Instant) -> CheckOutcome {
             .count(now);
         let ip_only = s.ip.entry(ip.to_owned()).or_default().count(now);
         let user_only = s.user.entry(user_key.clone()).or_default().count(now);
-        // Pruning during count() drains expired entries but leaves empty
-        // buckets in the map. Scanners that hit many (ip, username) pairs
-        // would otherwise accumulate permanent empty entries.
         s.ip_user.retain(|_, b| !b.failures.is_empty());
         s.ip.retain(|_, b| !b.failures.is_empty());
         s.user.retain(|_, b| !b.failures.is_empty());
@@ -121,19 +112,10 @@ pub(crate) fn reset_for_tests() {
     });
 }
 
-/// Failed invite lookups across every client within `WINDOW` before every
-/// further failure is answered 429. Tokens are unguessable; this bounds the
-/// throttle's own state, not the cost of each request, which still does a
-/// token lookup.
 const INVITE_GLOBAL_MAX_FAILURES: usize = 256;
-/// Clients tracked at once. Past it an untracked client's failure is answered
-/// 429, so memory stays bounded under address rotation.
 const INVITE_MAX_CLIENTS: usize = 4096;
 const INVITE_PRUNE_EVERY: Duration = Duration::from_mins(1);
 
-/// Invite failures live apart from signin's buckets, so a bad invite link
-/// never costs anyone a password sign-in. Every bucket holds at most its
-/// threshold, so the whole state is bounded.
 #[derive(Default)]
 struct InviteState {
     by_client: HashMap<String, Bucket>,
@@ -210,9 +192,6 @@ mod tests {
     use super::*;
     use std::sync::OnceLock;
 
-    /// Tests in this module share the process-wide `STATE` mutex, so we
-    /// serialise them through a dedicated test lock — each test resets first,
-    /// then operates without interleaving.
     fn test_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
@@ -242,7 +221,6 @@ mod tests {
         for i in 0..MAX_FAILURES {
             record_failure_at("2.2.2.2", &format!("u{i}"), now);
         }
-        // Same IP, totally fresh username should still be throttled.
         assert!(matches!(
             check_at("2.2.2.2", "new-user", now),
             CheckOutcome::Throttled { .. }
@@ -289,7 +267,6 @@ mod tests {
         for _ in 0..MAX_FAILURES {
             record_failure_at("5.5.5.5", "dave", old);
         }
-        // Far in the future, the old failures should be pruned out.
         let now = old + WINDOW + Duration::from_mins(2);
         assert_eq!(check_at("5.5.5.5", "dave", now), CheckOutcome::Allowed);
     }
@@ -383,11 +360,9 @@ mod tests {
     fn public_wrappers_delegate_correctly() {
         let _g = test_guard();
         reset_for_tests();
-        // record_failure delegates to record_failure_at
         for _ in 0..MAX_FAILURES {
             record_failure("7.7.7.7", "frank");
         }
-        // check delegates to check_at
         assert!(matches!(
             check("7.7.7.7", "frank"),
             CheckOutcome::Throttled { .. }

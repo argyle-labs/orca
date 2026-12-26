@@ -1,4 +1,5 @@
 mod erased;
+pub mod ownership;
 pub mod secret_args;
 
 pub mod cli;
@@ -15,6 +16,8 @@ pub use erased::{invalid_message, test_ctx};
 
 use contract::config::DevMode;
 use contract::roles::satisfies;
+
+pub use wire::json_wire::NoArgs;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ToolRegistration {

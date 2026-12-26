@@ -1,6 +1,3 @@
-//! Runner trait — implementations carry the async `run` body.
-//! See `OrcaToolDef` for the metadata supertrait.
-
 use crate::{OrcaToolDef, ToolCtx};
 use anyhow::Result;
 use async_trait::async_trait;

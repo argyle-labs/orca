@@ -1,10 +1,3 @@
-# Workspace-wide clippy config for orca.
-#
-# Policy: no opaque-JSON types anywhere in the workspace. Tool Args, Outputs,
-# service-trait signatures, and integration crate surfaces must all use
-# concrete typed shapes. `serde_json::Value` and `orca_tool::JsonAny`
-# are escape hatches — they erase contracts at the boundary and silently
-# accept whatever the other side sends.
 disallowed-types = [
     { path = "serde_json::Value", reason = "no opaque JSON anywhere in the workspace — model the payload as a typed struct deriving serde + schemars. If the data is genuinely free-form upstream, add a #[expect(clippy::disallowed_types, reason = \"...\")]." },
     { path = "orca_contract::JsonAny", reason = "JsonAny is the same escape hatch as serde_json::Value — replace with a typed struct. Only legitimate for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent passthrough)." },
@@ -21,17 +14,17 @@ disallowed-methods = [
     { path = "std::env::vars_os", reason = "read environment through config" },
     { path = "std::env::home_dir", reason = "read environment through config" },
     { path = "std::thread::sleep", reason = "blocks the async runtime; tests wait on signals, never timeouts" },
-    { path = "rustls::ClientConfig::builder", reason = "build TLS configs through utils::tls::client_config so the orca crypto provider (post-quantum first) is always used" },
-    { path = "rustls::ClientConfig::builder_with_protocol_versions", reason = "build TLS configs through utils::tls::client_config so the orca crypto provider (post-quantum first) is always used" },
-    { path = "rustls::ServerConfig::builder", reason = "build TLS configs through utils::tls::server_config so the orca crypto provider (post-quantum first) is always used" },
-    { path = "rustls::ServerConfig::builder_with_protocol_versions", reason = "build TLS configs through utils::tls::server_config so the orca crypto provider (post-quantum first) is always used" },
-    { path = "rustls::client::WebPkiServerVerifier::builder", reason = "use builder_with_provider with utils::tls::crypto_provider" },
-    { path = "rustls::server::WebPkiClientVerifier::builder", reason = "use builder_with_provider with utils::tls::crypto_provider" },
-    { path = "rustls::crypto::CryptoProvider::get_default", reason = "use utils::tls::crypto_provider; the process default may not be the orca provider" },
-    { path = "axum_server::tls_rustls::RustlsConfig::from_pem", reason = "build the ServerConfig through utils::tls::server_config and use RustlsConfig::from_config" },
-    { path = "axum_server::tls_rustls::RustlsConfig::from_pem_file", reason = "build the ServerConfig through utils::tls::server_config and use RustlsConfig::from_config" },
-    { path = "axum_server::tls_rustls::RustlsConfig::from_pem_chain_file", reason = "build the ServerConfig through utils::tls::server_config and use RustlsConfig::from_config" },
-    { path = "axum_server::tls_rustls::RustlsConfig::from_der", reason = "build the ServerConfig through utils::tls::server_config and use RustlsConfig::from_config" },
+    { path = "rustls::ClientConfig::builder", reason = "build TLS configs through tls::client_config so the orca crypto provider (post-quantum first) is always used" },
+    { path = "rustls::ClientConfig::builder_with_protocol_versions", reason = "build TLS configs through tls::client_config so the orca crypto provider (post-quantum first) is always used" },
+    { path = "rustls::ServerConfig::builder", reason = "build TLS configs through tls::server_config so the orca crypto provider (post-quantum first) is always used" },
+    { path = "rustls::ServerConfig::builder_with_protocol_versions", reason = "build TLS configs through tls::server_config so the orca crypto provider (post-quantum first) is always used" },
+    { path = "rustls::client::WebPkiServerVerifier::builder", reason = "use builder_with_provider with tls::crypto_provider" },
+    { path = "rustls::server::WebPkiClientVerifier::builder", reason = "use builder_with_provider with tls::crypto_provider" },
+    { path = "rustls::crypto::CryptoProvider::get_default", reason = "use tls::crypto_provider; the process default may not be the orca provider" },
+    { path = "axum_server::tls_rustls::RustlsConfig::from_pem", reason = "build the ServerConfig through tls::server_config and use RustlsConfig::from_config" },
+    { path = "axum_server::tls_rustls::RustlsConfig::from_pem_file", reason = "build the ServerConfig through tls::server_config and use RustlsConfig::from_config" },
+    { path = "axum_server::tls_rustls::RustlsConfig::from_pem_chain_file", reason = "build the ServerConfig through tls::server_config and use RustlsConfig::from_config" },
+    { path = "axum_server::tls_rustls::RustlsConfig::from_der", reason = "build the ServerConfig through tls::server_config and use RustlsConfig::from_config" },
     { path = "uuid::Uuid::new_v1", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::Uuid::now_v1", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::Uuid::new_v3", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
@@ -69,6 +62,10 @@ disallowed-methods = [
     { path = "uuid::Builder::from_fields_le", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
     { path = "uuid::Builder::from_u128", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
     { path = "uuid::Builder::from_u128_le", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
+    { path = "uuid::Builder::with_version", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
+    { path = "uuid::Builder::set_version", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
+    { path = "uuid::Builder::with_variant", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
+    { path = "uuid::Builder::set_variant", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
     { path = "uuid::NonNilUuid::new_v1", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::NonNilUuid::now_v1", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::NonNilUuid::new_v3", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
@@ -77,6 +74,9 @@ disallowed-methods = [
     { path = "uuid::NonNilUuid::new_v6", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::NonNilUuid::now_v6", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::NonNilUuid::new_v8", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
+]
+disallowed-macros = [
+    { path = "uuid::uuid", reason = "ids are UUIDv7 only; a compile-time literal can be any version — mint with utils::id::Id::mint or parse with utils::id::Id" },
 ]
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true

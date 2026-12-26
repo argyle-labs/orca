@@ -1,6 +1,3 @@
-//! Comic filename parsing: issue/volume numbers, release tags, source ranking,
-//! and series-name similarity. Pure functions; no I/O.
-
 use std::cmp::Ordering;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -419,7 +416,6 @@ pub fn is_mobile(tags: &[String]) -> bool {
     })
 }
 
-/// Source quality from tags: 2 = `(Digital)`, 1 = untagged, 0 = mobile/webrip.
 #[must_use]
 pub fn digital_tier(tags: &[String]) -> u8 {
     if is_mobile(tags) {
@@ -691,8 +687,6 @@ impl SourceRank {
         }
     }
 
-    /// `Less` when `self` should be kept over `other`; the filename tie-break
-    /// keeps the ordering total and deterministic.
     #[must_use]
     pub fn keep_order(&self, other: &Self) -> Ordering {
         other

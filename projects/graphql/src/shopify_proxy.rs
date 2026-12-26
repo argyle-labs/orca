@@ -80,7 +80,7 @@ pub async fn proxy_graphql(
         operation_name,
     };
 
-    let resp = utils::http::shared()
+    let resp = net::http::shared()
         .post(&url)
         .header("X-Shopify-Access-Token", target.token)
         .json(payload)

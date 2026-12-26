@@ -72,7 +72,7 @@ fn require_verified_dispatch(tool: &str) -> anyhow::Result<()> {
         .into());
     };
     if !dispatch::tool_roles::satisfies(&verb.caller().role, "admin") {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             tool,
             &format!("requires role 'admin'; caller has '{}'", verb.caller().role),
         ))

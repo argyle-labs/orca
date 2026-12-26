@@ -9,16 +9,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
-/// The outcome of a finished process.
 #[derive(Clone, Copy, Debug)]
 pub struct ExitStatus {
-    /// True if the process exited 0.
     pub success: bool,
-    /// The exit code, or `None` if killed by a signal.
     pub code: Option<i32>,
 }
 
-/// A finished process's status plus captured output.
 #[derive(Clone, Debug)]
 pub struct Output {
     pub status: ExitStatus,
@@ -41,13 +37,9 @@ impl std::fmt::Display for ToolError {
 
 impl std::error::Error for ToolError {}
 
-/// A subprocess to run. Builder-style; the child is killed on drop so a dropped
-/// or timed-out command never leaks a process.
 #[derive(Debug)]
 pub struct Command {
     inner: tokio::process::Command,
-    /// The program name, retained so [`run_checked`](Command::run_checked) can
-    /// name the tool in a [`ToolError`] without re-plumbing it from the caller.
     program: String,
     kill_group: bool,
     kill_on_exit: bool,
@@ -56,7 +48,6 @@ pub struct Command {
 }
 
 impl Command {
-    /// A command that will run `program`.
     pub fn new(program: impl AsRef<OsStr>) -> Self {
         let program = program.as_ref();
         let name = program.to_string_lossy().into_owned();
@@ -77,11 +68,6 @@ impl Command {
         Ok(Self::new(program))
     }
 
-    /// Start the child in its own process group so a timeout SIGKILLs the whole
-    /// group, grandchildren included, as does cancelling the future. A child that
-    /// exits in time leaves the group alone, so processes it backgrounded keep
-    /// running. Opt-in because a separate group leaves the tty foreground group.
-    /// Unix only; elsewhere only the direct child is killed.
     #[must_use]
     pub fn kill_process_group_on_timeout(mut self) -> Self {
         #[cfg(unix)]
@@ -109,14 +95,11 @@ impl Command {
         self
     }
 
-    /// Run to completion and return captured stdout bytes on success, or a
-    /// [`ToolError`] (tool name, exit code, trimmed stderr) on a non-zero exit.
     pub async fn run_checked(self) -> std::result::Result<Vec<u8>, ToolError> {
         let program = self.program.clone();
         checked(program, self.output().await.map(Some))
     }
 
-    /// [`run_checked`](Self::run_checked) bounded by `budget`.
     pub async fn run_checked_within(
         self,
         budget: Duration,
@@ -125,9 +108,6 @@ impl Command {
             .await
     }
 
-    /// [`run_checked`](Self::run_checked) bounded by `deadline`, with
-    /// [`output_until`](Self::output_until) semantics. A timeout or held pipe is
-    /// a [`ToolError`] with no exit code.
     pub async fn run_checked_until(
         self,
         deadline: tokio::time::Instant,
@@ -136,14 +116,12 @@ impl Command {
         checked(program, self.output_until(deadline).await)
     }
 
-    /// Append one argument.
     #[must_use]
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
         self.inner.arg(arg);
         self
     }
 
-    /// Append several arguments.
     #[must_use]
     pub fn args<I, S>(mut self, args: I) -> Self
     where
@@ -154,8 +132,6 @@ impl Command {
         self
     }
 
-    /// Set an environment variable for the child. Lets a plugin inject e.g.
-    /// `DOCKER_HOST` without naming the executor's process API.
     #[must_use]
     pub fn env(mut self, key: impl AsRef<OsStr>, val: impl AsRef<OsStr>) -> Self {
         self.inner.env(key, val);
@@ -192,29 +168,23 @@ impl Command {
         self
     }
 
-    /// Set the child's working directory.
     #[must_use]
     pub fn current_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.inner.current_dir(dir);
         self
     }
 
-    /// Run to completion, capturing stdout + stderr.
     pub async fn output(self) -> std::io::Result<Output> {
         self.output_or(std::future::pending())
             .await?
             .ok_or_else(|| std::io::Error::other("unbounded run reported a timeout"))
     }
 
-    /// Spawn and wait up to `budget`. `Ok(Some(status))` if it exited in time;
-    /// `Ok(None)` if it timed out (the child is killed). Output is not captured —
-    /// use for liveness/exit-code probes.
     pub async fn status_within(self, budget: Duration) -> std::io::Result<Option<ExitStatus>> {
         self.status_until(tokio::time::Instant::now() + budget)
             .await
     }
 
-    /// [`status_within`](Self::status_within) with an absolute deadline.
     pub async fn status_until(
         self,
         deadline: tokio::time::Instant,
@@ -222,8 +192,6 @@ impl Command {
         self.status_or(tokio::time::sleep_until(deadline)).await
     }
 
-    /// [`status_within`](Self::status_within) ended by `cancel` instead of a
-    /// clock; completing `cancel` is handled exactly like reaching the deadline.
     pub async fn status_or(
         mut self,
         cancel: impl Future<Output = ()>,
@@ -263,7 +231,6 @@ impl Command {
             .await
     }
 
-    /// [`output_within`](Self::output_within) with an absolute deadline.
     pub async fn output_until(
         self,
         deadline: tokio::time::Instant,
@@ -366,15 +333,6 @@ impl Command {
             .transpose()
     }
 
-    /// Spawn a long-lived child with piped stdin/stdout, returning an orca-owned
-    /// [`Child`] handle. The analogue of [`Command::output`] / [`Command::status_within`]
-    /// for processes a plugin talks to over their lifetime — e.g. a JSON-RPC peer
-    /// spoken to line-by-line — rather than running to completion in one shot.
-    ///
-    /// stderr is inherited from the parent so the child's diagnostics surface in
-    /// the operator's logs. Like every seam here the child is killed on drop, so a
-    /// dropped [`Child`] never leaks the subprocess. The plugin never names the
-    /// runtime's process, stdin, or stdout types — they are orca's own.
     pub fn spawn(mut self) -> std::io::Result<Child> {
         self.inner
             .stdin(std::process::Stdio::piped())
@@ -433,7 +391,6 @@ impl std::fmt::Display for PipeHeldOpen {
 
 impl std::error::Error for PipeHeldOpen {}
 
-// `Ok(true)` once both pipes hit EOF, `Ok(false)` if `cancel` came first.
 async fn drain_pipes<F>(reader: &mut F, cancel: impl Future<Output = ()>) -> std::io::Result<bool>
 where
     F: Future<Output = std::result::Result<std::io::Result<()>, tokio::task::JoinError>> + Unpin,
@@ -445,7 +402,6 @@ where
     }
 }
 
-// A launch failure, timeout or held pipe has no exit code, like a signal kill.
 fn checked(
     program: String,
     out: std::io::Result<Option<Output>>,
@@ -540,7 +496,6 @@ fn take_buf(buf: &SharedBuf) -> Vec<u8> {
     )
 }
 
-// Reads into shared buffers so output survives the reader being aborted.
 async fn read_pipes(
     stdout: ChildStdout,
     stderr: tokio::process::ChildStderr,
@@ -651,9 +606,6 @@ impl Drop for GroupGuard {
     }
 }
 
-/// The child's pipe handles, held together behind [`Child`]'s internal
-/// [`Mutex`] so a single lock serializes a whole write→read exchange — no two
-/// concurrent callers can interleave a request and steal each other's response.
 struct Stdio {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -685,21 +637,6 @@ impl Stdio {
     }
 }
 
-/// A running long-lived subprocess with line-oriented stdin/stdout, spawned via
-/// [`Command::spawn`]. Owns the child and its pipe handles; killed on drop so a
-/// dropped `Child` never leaks the process.
-///
-/// The wrapped tokio [`Child`](tokio::process::Child) / [`ChildStdin`] /
-/// `BufReader<ChildStdout>` are internal — a plugin drives the peer through the
-/// request/response API ([`request`](Child::request) / [`notify`](Child::notify))
-/// or the low-level [`write_line`](Child::write_line) /
-/// [`read_line`](Child::read_line), and never names the runtime's process API.
-///
-/// The stdio handles live behind an internal async [`Mutex`], so every method
-/// takes `&self`: concurrent callers are serialized in-core and cannot corrupt
-/// or interleave each other's lines. A JSON-RPC `id` is minted per
-/// [`request`](Child::request) from an in-core atomic counter and responses are
-/// correlated by that id, so many concurrent requests never cross-talk.
 pub struct Child {
     inner: tokio::process::Child,
     stdio: Mutex<Stdio>,
@@ -715,17 +652,6 @@ impl std::fmt::Debug for Child {
 }
 
 impl Child {
-    /// Send a JSON-RPC request and await its correlated response, up to `timeout`.
-    ///
-    /// `line` is parsed as a JSON object; a fresh in-core `id` (an atomic
-    /// counter) is injected, overwriting any caller-supplied `id`. The request is
-    /// written and responses are read back under the single stdio lock, and only
-    /// the line whose `"id"` matches the one we minted is returned — any
-    /// non-matching line (a stray notification, or a response to another peer
-    /// message) is skipped. Because the whole write→correlate exchange holds the
-    /// lock, concurrent `request` calls are serialized and can never receive each
-    /// other's response. Returns the raw matching response line (no trailing
-    /// newline).
     pub async fn request(&self, line: &str, timeout: Duration) -> Result<String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut msg: JsonRpcValue =
@@ -748,9 +674,6 @@ impl Child {
             .unwrap_or_else(|_| Err(anyhow!("request id {id} timed out after {timeout:?}")))
     }
 
-    /// Send a JSON-RPC notification — a message with no `id` and no response to
-    /// await. Written under the stdio lock so it never interleaves with a
-    /// concurrent [`request`](Child::request) or [`notify`](Child::notify).
     pub async fn notify(&self, line: &str) -> Result<()> {
         let mut stdio = self.stdio.lock().await;
         let sent = stdio.send_line(line).await;
@@ -758,9 +681,6 @@ impl Child {
         Ok(sent?)
     }
 
-    /// Write `line` to the child's stdin followed by a newline, then flush. Use
-    /// for newline-delimited protocols (e.g. JSON-RPC over stdio). Acquires the
-    /// internal stdio lock, so it is safe alongside the request/response API.
     #[cfg(test)]
     pub async fn write_line(&self, line: &str) -> std::io::Result<()> {
         let mut stdio = self.stdio.lock().await;
@@ -769,18 +689,12 @@ impl Child {
         sent
     }
 
-    /// Read one newline-terminated line from the child's stdout, appending into
-    /// `buf` (including the trailing newline, matching [`AsyncBufReadExt::read_line`]).
-    /// Returns the number of bytes read; `Ok(0)` signals EOF (the child closed
-    /// its stdout). Acquires the internal stdio lock.
     #[cfg(test)]
     pub async fn read_line(&self, buf: &mut String) -> std::io::Result<usize> {
         let mut stdio = self.stdio.lock().await;
         stdio.stdout.read_line(buf).await
     }
 
-    /// Request the child be killed and reaped. Idempotent; `kill_on_drop` also
-    /// covers the drop path, so this is only needed for an explicit early stop.
     pub async fn kill(&mut self) -> std::io::Result<()> {
         self.inner.kill().await
     }
@@ -827,7 +741,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_checked_errors_with_tool_code_and_stderr() {
-        // `sh -c 'echo boom >&2; exit 3'` fails with a code and stderr.
         let err = Command::new("sh")
             .arg("-c")
             .arg("echo boom >&2; exit 3")
@@ -869,14 +782,9 @@ mod tests {
         assert!(st.is_none(), "expected timeout → None");
     }
 
-    /// The leader forks a holder in its group that blocks on a pipe only the
-    /// leader writes to. The group kill leaves fd 6 silent; a holder that
-    /// outlives the leader sees EOF and reports it there.
     #[cfg(unix)]
     const SURVIVOR_REPORTER: &str = r"exec perl -MPOSIX -e 'pipe(R, W) or die; my $k = fork; die unless defined $k; if (!$k) { close W; POSIX::close(4); sysread(R, my $b, 1); POSIX::write(6, qq(survived\n), 9); exit } close R; POSIX::close(6); POSIX::write(4, qq($k\n), length qq($k\n)); POSIX::close(4); select(undef, undef, undef, undef)'";
 
-    /// Run under a paused clock: the pending blocking pid read inhibits
-    /// auto-advance, so the budget only elapses once the child reported ready.
     #[cfg(unix)]
     async fn grandchild_dies_after_timeout(run: impl AsyncFnOnce(Command) -> bool) {
         let dir = HolderDir::new("pgkill");
@@ -1000,9 +908,6 @@ mod tests {
         .await;
     }
 
-    /// The group leader exits only once the holder has left the group (sent its
-    /// pid up fd 3), so the group kill can never reach it first; `linger` keeps
-    /// the leader alive after that.
     #[cfg(unix)]
     fn detached_holder(dir: &HolderDir, linger: bool) -> Command {
         let script = format!(
@@ -1021,8 +926,6 @@ mod tests {
         dir.command(&script).kill_process_group_on_timeout()
     }
 
-    /// Both ends close on exec; [`HolderDir::command`] dups the write end into
-    /// the child only, so the process under test is its sole writer.
     #[cfg(unix)]
     fn cloexec_pipe() -> (std::fs::File, std::os::fd::OwnedFd) {
         let _gate = FORK_GATE
@@ -1035,7 +938,6 @@ mod tests {
         (std::fs::File::from(read), write)
     }
 
-    /// Every spawn in this file reads it; [`cloexec_pipe`] writes it.
     #[cfg(unix)]
     pub(super) static FORK_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
@@ -1055,8 +957,6 @@ mod tests {
         }
     }
 
-    /// Reads byte by byte so a second line on the same pipe is left unread;
-    /// returns what was read if every writer closes first.
     #[cfg(unix)]
     async fn read_line(file: &std::fs::File) -> String {
         use std::io::Read;
@@ -1073,7 +973,6 @@ mod tests {
         .unwrap()
     }
 
-    /// Returns once every process holding the pipe's write end has exited.
     #[cfg(unix)]
     async fn read_to_eof(file: std::fs::File) -> String {
         tokio::task::spawn_blocking(move || std::io::read_to_string(file).unwrap())
@@ -1081,8 +980,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Kills every holder and group leader it has seen and removes the dir, on
-    /// every exit path of the test.
     #[cfg(unix)]
     struct HolderDir {
         path: std::path::PathBuf,
@@ -1108,9 +1005,6 @@ mod tests {
             }
         }
 
-        /// The child gets the pid pipe on fd 4, the mark pipe on fd 5 and the
-        /// death watch on fd 6. The parent's write ends drop with the command,
-        /// so a child that exits without writing yields EOF.
         fn command(&self, script: &str) -> Command {
             use command_fds::CommandFdExt;
             let writers = std::mem::take(&mut *self.writers.lock().unwrap());
@@ -1202,8 +1096,6 @@ mod tests {
         Ok(())
     }
 
-    /// The holder sends its pid before the leader exits, so the test kills it
-    /// and the pipe then reaches EOF.
     #[cfg(unix)]
     async fn grandchild_holding_stdout(opt_in: bool) {
         let dir = HolderDir::new("pgpipe");
@@ -1508,8 +1400,6 @@ mod tests {
         (writer, reader, buf)
     }
 
-    /// A deadline already in the past makes the timeout fire on its first poll,
-    /// so the held-pipe path is reached without waiting on any clock.
     #[tokio::test]
     async fn drain_pipes_reports_held_pipe_at_deadline() -> Result<()> {
         let (writer, mut reader, _buf) = pipe_reader();
@@ -1582,7 +1472,6 @@ mod tests {
         Ok(())
     }
 
-    /// The child reports its pid on fd 4 once running; that report is the cancel.
     #[cfg(unix)]
     async fn group_dies_on_cancel(run: impl AsyncFnOnce(Command, &HolderDir) -> bool) {
         let dir = HolderDir::new("pgcancelsig");
@@ -1696,7 +1585,6 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_round_trips_a_line_through_the_child() {
-        // `cat` echoes each stdin line to stdout — the minimal persistent peer.
         let child = Command::new("cat").spawn().expect("spawn cat");
         child.write_line("ping").await.expect("write line");
         let mut buf = String::new();
@@ -1715,8 +1603,6 @@ mod tests {
 
     #[tokio::test]
     async fn request_injects_and_correlates_id() {
-        // `cat` echoes each request line verbatim, injected id included — so the
-        // echoed response's id matches the one `request` minted.
         let child = Command::new("cat").spawn().expect("spawn cat");
         let resp = child
             .request(
@@ -1738,7 +1624,6 @@ mod tests {
 
     #[tokio::test]
     async fn request_times_out_when_peer_is_silent() {
-        // `sleep` never writes to stdout, so the read side never completes.
         let child = Command::new("sleep")
             .arg("30")
             .spawn()
@@ -1750,10 +1635,6 @@ mod tests {
         assert!(err.to_string().contains("timed out"), "{err}");
     }
 
-    // Proves no cross-talk: 50 concurrent `request` calls against one `cat`
-    // echo peer each get back the response carrying THEIR OWN minted id. If the
-    // stdio lock or id correlation were wrong, responses would be swapped and
-    // the per-task id assertion would fail.
     #[tokio::test]
     async fn concurrent_requests_never_cross_talk() -> Result<()> {
         use std::sync::Arc;
@@ -1769,8 +1650,6 @@ mod tests {
                     .await
                     .expect("request");
                 let v: JsonRpcValue = serde_json::from_str(&resp).expect("parse");
-                // The response must carry the marker we sent AND an id — and the
-                // id the peer echoed must equal the id injected for that marker.
                 (
                     v.get("marker").and_then(JsonRpcValue::as_u64).unwrap(),
                     v.get("id").and_then(JsonRpcValue::as_u64).unwrap(),

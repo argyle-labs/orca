@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { capture, takeValue } from "./parse.ts";
 
 interface CargoPackage {
   name: string;
@@ -28,10 +29,10 @@ const ORCA_OWNER_PREFIX = "orca:";
 
 function parseOptions(argv: string[]): Options {
   const options: Options = { baselinePath: ".config/lint/shared-types.baseline", update: false };
-  for (let index = 0; index < argv.length; index += 1) {
-    const flag = argv[index];
+  const args = argv.values();
+  for (const flag of args) {
     if (flag === "--update") options.update = true;
-    else if (flag === "--baseline") options.baselinePath = argv[++index];
+    else if (flag === "--baseline") options.baselinePath = takeValue(args, flag);
     else throw new Error(`unknown argument: ${flag}`);
   }
   return options;
@@ -58,6 +59,11 @@ function rustFiles(dir: string, ownedByOther: Set<string>): string[] {
 
 type Scope = "module" | "test" | "body";
 
+function rawStringOpener(source: string, index: number): RegExpExecArray | null {
+  if (/[A-Za-z0-9_]/.test(source[index - 1] ?? "")) return null;
+  return /^b?r(#*)"/.exec(source.slice(index, index + 260));
+}
+
 function blankLiteralsAndComments(source: string): string {
   const out = source.split("");
   const blank = (from: number, to: number): void => {
@@ -81,24 +87,26 @@ function blankLiteralsAndComments(source: string): string {
       }
       blank(index, cursor);
       index = cursor;
-    } else if (/^b?r#*"/.test(source.slice(index, index + 260)) && !/[A-Za-z0-9_]/.test(source[index - 1] ?? "")) {
-      const opener = /^b?r(#*)"/.exec(source.slice(index))!;
-      const closer = `"${opener[1]}`;
-      const end = source.indexOf(closer, index + opener[0].length);
-      const stop = end === -1 ? source.length : end + closer.length;
-      blank(index, stop);
-      index = stop;
-    } else if (source[index] === '"') {
-      let cursor = index + 1;
-      while (cursor < source.length && source[cursor] !== '"') cursor += source[cursor] === "\\" ? 2 : 1;
-      blank(index, cursor + 1);
-      index = cursor + 1;
-    } else if (source[index] === "'") {
-      const literal = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/.exec(source.slice(index, index + 12));
-      if (literal !== null) blank(index, index + literal[0].length);
-      index += literal === null ? 1 : literal[0].length;
     } else {
-      index += 1;
+      const rawOpener = rawStringOpener(source, index);
+      if (rawOpener !== null) {
+        const closer = `"${capture(rawOpener, 1)}`;
+        const end = source.indexOf(closer, index + rawOpener[0].length);
+        const stop = end === -1 ? source.length : end + closer.length;
+        blank(index, stop);
+        index = stop;
+      } else if (source[index] === '"') {
+        let cursor = index + 1;
+        while (cursor < source.length && source[cursor] !== '"') cursor += source[cursor] === "\\" ? 2 : 1;
+        blank(index, cursor + 1);
+        index = cursor + 1;
+      } else if (source[index] === "'") {
+        const literal = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/.exec(source.slice(index, index + 12));
+        if (literal !== null) blank(index, index + literal[0].length);
+        index += literal === null ? 1 : literal[0].length;
+      } else {
+        index += 1;
+      }
     }
   }
   return out.join("");
@@ -109,13 +117,13 @@ function itemLevelDefinitions(source: string): string[] {
   const scopes: Scope[] = [];
   const names: string[] = [];
   let statementStart = 0;
-  let lineStart = 0;
   const atItemLevel = (): boolean => scopes.every((scope) => scope === "module");
   const checkLine = (from: number): void => {
     if (!atItemLevel()) return;
     const end = code.indexOf("\n", from);
     const match = TYPE_DEFINITION.exec(code.slice(from, end === -1 ? code.length : end));
-    if (match !== null) names.push(match[1]);
+    const name = match?.[1];
+    if (name !== undefined) names.push(name);
   };
   checkLine(0);
   for (let index = 0; index < code.length; index += 1) {
@@ -130,8 +138,7 @@ function itemLevelDefinitions(source: string): string[] {
     } else if (char === ";") {
       statementStart = index + 1;
     } else if (char === "\n") {
-      lineStart = index + 1;
-      checkLine(lineStart);
+      checkLine(index + 1);
     }
   }
   return names;

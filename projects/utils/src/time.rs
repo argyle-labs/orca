@@ -1,19 +1,14 @@
-//! Wall-clock time utility.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::time::format_description::well_known::{Iso8601, Rfc3339};
 use ::time::{Date, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-#[cfg(feature = "clock")]
+#[cfg(feature = "reactor")]
 mod poll;
-#[cfg(feature = "clock")]
+#[cfg(feature = "reactor")]
 pub use poll::{Deadline, Polled, Probe, poll_until};
 
-/// Seconds since the Unix epoch as i64, saturating to 0 on the
-/// (effectively impossible) pre-epoch clock case. Centralizes the
-/// `SystemTime::now().duration_since(UNIX_EPOCH)...` boilerplate.
 #[must_use]
 pub fn now_secs_since_epoch() -> i64 {
     SystemTime::now()
@@ -28,14 +23,11 @@ pub fn now_millis_since_epoch() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Current time as an RFC3339 string. Single source of truth so
-/// mesh/replication timestamps stay byte-identical across crates.
 #[must_use]
 pub fn now_rfc3339() -> String {
     Timestamp::now().to_rfc3339()
 }
 
-/// The current UTC instant.
 #[must_use]
 pub fn now() -> Timestamp {
     Timestamp::now()
@@ -45,39 +37,18 @@ pub fn now() -> Timestamp {
 pub struct Timestamp(OffsetDateTime);
 
 impl Timestamp {
-    /// The current UTC instant.
     #[must_use]
     pub fn now() -> Self {
         Self(OffsetDateTime::now_utc())
     }
 
-    /// Gated on the only feature that consumes it: `utils` is tree-shakable, so
-    /// in a thin build without `schedule` this pair is genuinely unreachable and
-    /// an ungated `pub(crate)` trips `dead_code`.
-    #[cfg(feature = "schedule")]
     #[must_use]
-    pub(crate) const fn inner(&self) -> Option<chrono::DateTime<chrono::Utc>> {
-        chrono::DateTime::from_timestamp(self.0.unix_timestamp(), self.0.nanosecond())
-    }
-
-    /// Crate-internal inverse of [`inner`](Self::inner).
-    #[cfg(feature = "schedule")]
-    #[must_use]
-    pub(crate) fn from_inner(dt: chrono::DateTime<chrono::Utc>) -> Option<Self> {
-        Self::from_unix_nanos(
-            i128::from(dt.timestamp()) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos()),
-        )
-    }
-
-    #[must_use]
-    fn from_unix_nanos(nanos: i128) -> Option<Self> {
+    pub fn from_unix_nanos(nanos: i128) -> Option<Self> {
         OffsetDateTime::from_unix_timestamp_nanos(nanos)
             .ok()
             .map(Self)
     }
 
-    /// RFC 3339 / ISO 8601 with second precision and a `Z` suffix
-    /// (`2026-07-09T18:20:05Z`).
     #[must_use]
     pub fn to_rfc3339(&self) -> String {
         let year = year_string(self.0.year());
@@ -91,7 +62,6 @@ impl Timestamp {
         )
     }
 
-    /// Parse an RFC 3339 string into a UTC timestamp.
     pub fn parse_rfc3339(s: &str) -> Result<Self, ParseError> {
         let mut normalized = s.to_owned();
         if let Some(sep) = normalized.find(['T', 't', ' ']) {
@@ -114,42 +84,36 @@ impl Timestamp {
         Ok(Self(parsed))
     }
 
-    /// Seconds since the Unix epoch.
     #[must_use]
     pub const fn unix_seconds(&self) -> i64 {
         self.0.unix_timestamp()
     }
 
-    /// Milliseconds since the Unix epoch.
+    #[must_use]
+    pub const fn subsec_nanos(&self) -> u32 {
+        self.0.nanosecond()
+    }
+
     #[must_use]
     pub fn unix_millis(&self) -> i64 {
         self.0.unix_timestamp() * 1_000 + i64::from(self.0.millisecond())
     }
 
-    /// A timestamp `secs` seconds after the Unix epoch, or `None` if out of range.
     #[must_use]
     pub fn from_unix_seconds(secs: i64) -> Option<Self> {
         OffsetDateTime::from_unix_timestamp(secs).ok().map(Self)
     }
 
-    /// A timestamp `millis` milliseconds after the Unix epoch, or `None` if out
-    /// of range. Inverse of [`unix_millis`](Self::unix_millis).
     #[must_use]
     pub fn from_unix_millis(millis: i64) -> Option<Self> {
         Self::from_unix_nanos(i128::from(millis) * 1_000_000)
     }
 
-    /// Stable calendar-period bucket keys, for retention pruning that keeps "the
-    /// newest N per hour/day/week/month/year". Two instants in the same period
-    /// share a key; keys are only ever compared for equality, never parsed.
-    ///
-    /// The day bucket is [`date`](Self::date) (`YYYY-MM-DD`).
     #[must_use]
     pub fn hour_bucket(&self) -> String {
         format!("{}-{:02}", self.date(), self.0.hour())
     }
 
-    /// Month bucket key (`YYYY-MM`). See [`hour_bucket`](Self::hour_bucket).
     #[must_use]
     pub fn month_bucket(&self) -> String {
         format!(
@@ -159,21 +123,17 @@ impl Timestamp {
         )
     }
 
-    /// ISO-week bucket key (`GGGG-Www`, ISO-8601 week-year). See
-    /// [`hour_bucket`](Self::hour_bucket).
     #[must_use]
     pub fn iso_week_bucket(&self) -> String {
         let (year, week, _) = self.0.to_iso_week_date();
         format!("{}-W{week:02}", year_string(year))
     }
 
-    /// Year bucket key (`YYYY`). See [`hour_bucket`](Self::hour_bucket).
     #[must_use]
     pub fn year_bucket(&self) -> String {
         year_string(self.0.year())
     }
 
-    /// A sortable compact stamp (`YYYYMMDD-HHMMSS`) for naming artifacts.
     #[must_use]
     pub fn compact(&self) -> String {
         format!(
@@ -187,8 +147,6 @@ impl Timestamp {
         )
     }
 
-    /// The calendar date in UTC as `YYYY-MM-DD` — for day-bucketed names (log
-    /// files, daily rollups) where the time of day is not wanted.
     #[must_use]
     pub fn date(&self) -> String {
         format!(
@@ -199,20 +157,16 @@ impl Timestamp {
         )
     }
 
-    /// This instant plus `dur`. Saturates on overflow.
     #[must_use]
     pub fn plus(&self, dur: Duration) -> Self {
         Self(self.0.checked_add(signed(dur)).unwrap_or_else(max_instant))
     }
 
-    /// This instant minus `dur`. Saturates on overflow.
     #[must_use]
     pub fn minus(&self, dur: Duration) -> Self {
         Self(self.0.checked_sub(signed(dur)).unwrap_or_else(min_instant))
     }
 
-    /// Time elapsed from `self` to now, or `Duration::ZERO` if `self` is in the
-    /// future.
     #[must_use]
     pub fn elapsed(&self) -> Duration {
         (OffsetDateTime::now_utc() - self.0)
@@ -220,9 +174,6 @@ impl Timestamp {
             .unwrap_or(Duration::ZERO)
     }
 
-    /// Whole seconds elapsed from `self` to now as a signed count — the
-    /// vocabulary uptime/age readouts expect. Carries the `i64` so callers
-    /// never cast at the boundary.
     #[must_use]
     pub fn elapsed_seconds(&self) -> i64 {
         (OffsetDateTime::now_utc() - self.0).whole_seconds().max(0)
@@ -276,8 +227,6 @@ const fn min_instant() -> OffsetDateTime {
     PrimitiveDateTime::new(Date::MIN, Time::MIDNIGHT).assume_utc()
 }
 
-/// Error parsing an RFC 3339 timestamp. orca-owned so callers never name the
-/// datetime library's error type.
 #[derive(Debug, Clone)]
 pub struct ParseError(String);
 
@@ -463,7 +412,6 @@ mod tests {
 
     #[test]
     fn calendar_buckets() {
-        // 2026-07-09 is a Thursday, ISO week 28 of 2026.
         let t = Timestamp::parse_rfc3339("2026-07-09T18:20:05Z").unwrap();
         assert_eq!(t.date(), "2026-07-09");
         assert_eq!(t.hour_bucket(), "2026-07-09-18");
@@ -471,7 +419,6 @@ mod tests {
         assert_eq!(t.year_bucket(), "2026");
         assert_eq!(t.iso_week_bucket(), "2026-W28");
 
-        // Same day, different hour → same day bucket, different hour bucket.
         let u = Timestamp::parse_rfc3339("2026-07-09T09:00:00Z").unwrap();
         assert_eq!(t.date(), u.date());
         assert_ne!(t.hour_bucket(), u.hour_bucket());

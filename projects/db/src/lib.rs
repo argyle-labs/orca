@@ -2,29 +2,16 @@ pub mod action_items;
 pub mod approvals;
 pub mod cache;
 pub mod config_store;
-// `docker` runtime registry now lives in the docker plugin via
-// `plugin_toolkit::endpoint_resource!` (docker.{list,detail,create,update,
-// delete}) — the daemon owns the table through the SchemaFragment inventory.
-// `dockge` endpoint registry now lives in the dockge plugin via
-// `plugin_toolkit::endpoint_resource!` — that macro emits the row
-// struct, the CRUD module, and a SchemaFragment registration.
 pub mod endpoints_replication;
 pub mod feature_flags;
 pub mod host_addressing;
-// `home_assistant` endpoint registry now lives in the homeassistant plugin via
-// `plugin_toolkit::endpoint_resource!` — that macro emits the row
-// struct, the CRUD module, and a SchemaFragment registration.
 pub mod maintenance;
+pub mod mesh;
 pub mod metrics;
 pub mod models;
-// `ntfy` endpoint registry now lives in the ntfy plugin via
-// `plugin_toolkit::endpoint_resource!`.
-pub mod mesh;
 pub mod openapi_specs;
 #[cfg(feature = "http")]
 pub mod openapi_specs_registry;
-/// Resolves plugin credentials, including over HTTP. Gated by `http` for the
-/// same reason as [`openapi_specs_registry`].
 #[cfg(feature = "http")]
 pub mod plugin_creds;
 pub mod plugin_data;
@@ -37,6 +24,7 @@ pub mod plugin_tools;
 pub mod plugin_types;
 pub mod plugins;
 pub mod pool;
+pub mod reachability;
 pub mod replicate;
 pub mod replicate_engine;
 pub mod replication_ops;
@@ -45,8 +33,6 @@ pub mod service_endpoints;
 
 mod cron_dow;
 pub mod ports;
-// `proxmox` endpoint registry now lives in the proxmox plugin via
-// `plugin_toolkit::endpoint_resource!`.
 pub mod schedule_owners;
 pub mod scheduler_runs;
 pub mod schema_databases;
@@ -60,19 +46,11 @@ use anyhow::{Context, Result};
 use contract::config::APP_DB_FILE;
 use rusqlite::Connection;
 
-// Re-export so downstream native crates can name `db::Connection` without
-// taking a direct rusqlite dep.
 pub use rusqlite::Connection as Conn;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 
-/// Tracks which DB paths have already had `apply_schema` + `run_pending_migrations`
-/// run in this process. Subsequent opens of the same path skip both — the schema
-/// only needs to be ensured once per process lifetime, and re-running on every
-/// open is a hot-path cost (CREATE TABLE IF NOT EXISTS × ~30 tables + a
-/// `user_version` probe) that adds up fast in long-running services like
-/// `mcp-serve`, where every tool dispatch opens a connection.
 static SCHEMA_INITIALIZED: Mutex<Option<HashSet<std::path::PathBuf>>> = Mutex::new(None);
 
 static SCHEMA_INIT_LOCK: Mutex<()> = Mutex::new(());
@@ -100,8 +78,6 @@ fn ensure_schema_once(conn: &Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Forget the process-wide schema-initialized cache. Used by tests that need to
-/// re-run schema setup on a fresh DB path.
 #[doc(hidden)]
 pub fn reset_schema_init_cache() {
     if let Ok(mut guard) = SCHEMA_INITIALIZED.lock() {
@@ -132,41 +108,8 @@ fn default_search_arg() -> String {
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
-    // Durability (journal_mode + synchronous) is chosen by the test-speed switch:
-    // production is durable FULL+DELETE; fast test builds drop to OFF+MEMORY so
-    // the suite's many temp-DB opens skip the per-commit fsync barrier. Release
-    // builds always get the durable pair (see `fast_test_mode`).
     let durability = durability_pragmas(fast_test_mode());
     conn.execute_batch(&format!(
-        // journal_mode=DELETE (rollback journal), NOT WAL. SQLCipher + WAL +
-        // multiple connections in ONE process reliably short-reads the shared
-        // wal-index (-shm) and fails with SQLITE_IOERR_SHORT_READ (522): every
-        // fresh `open_default()` connection opened while the long-lived
-        // `db::pool` connection is active floods 522s seconds after boot
-        // (observed: 244 host_status_writer + 49 replicate errors in a few
-        // seconds), while an external single-connection process reads the same
-        // file fine. A rollback journal removes the -wal/-shm coordination
-        // entirely and eliminates the whole failure class for every open path
-        // at once. The daemon's real concurrency is low and `db::pool` already
-        // serializes access behind a Mutex, so WAL bought nothing here but the
-        // race.
-        //
-        // synchronous=FULL is the safe pairing for a rollback journal (NORMAL's
-        // no-corruption-on-power-loss guarantee is WAL-specific); the db is a
-        // few MB so the extra fsync cost is negligible.
-        //
-        // cache_size negative => kibibytes; -65536 = 64 MiB per-conn page cache.
-        // mmap_size=0: memory-mapped I/O is DISABLED. SQLCipher decrypts every
-        // page into the pager cache and cannot serve pages through the memory
-        // map, so a non-zero mmap_size on the encrypted connection is a no-op at
-        // best and a footgun at worst. (This is the only db we open; the
-        // unencrypted test path is in-memory and ignores mmap regardless.)
-        // temp_store=MEMORY keeps temp tables/indices off disk.
-        //
-        // busy_timeout is deliberately NOT set here: it must be active BEFORE
-        // the key-verification read and the journal_mode pragma, both of which
-        // take a lock. It is set right after Connection::open — see open() /
-        // open_unencrypted() and the BUSY_TIMEOUT const.
         "
         {durability}
         PRAGMA foreign_keys      = ON;
@@ -215,22 +158,7 @@ const fn kdf_iter_value(fast: bool) -> u32 {
 }
 
 fn apply_cipher_pragmas(conn: &Connection) -> Result<()> {
-    // kdf_iter=64000: PBKDF2 iterations dropped from default 256000.
-    //   Cuts db-open latency by ~150 ms. Safe with our 256-bit random key
-    //   (loaded from OS keychain) — KDF iterations only matter against
-    //   weak passwords, and our key has 256 bits of entropy.
-    //
-    // Under ORCA_TEST_FAST_KDF (debug/test builds only — `cfg!(debug_assertions)`
-    //   is false in release, so a shipped binary ignores the env entirely) drop
-    //   to 4000 so the many DB opens in the test suite (amplified by coverage
-    //   instrumentation) stop paying full PBKDF2 each time. Cost-only: same key,
-    //   cipher, and on-disk format; all opens within a test run use the same
-    //   value, and test DBs are ephemeral tempdirs never read by production.
     let kdf_iter = kdf_iter_value(fast_test_mode());
-    // cipher_memory_security=OFF: skip per-page zero-on-free.
-    //   ~5-15% faster reads. Tradeoff: plaintext db pages can linger in
-    //   process heap until overwritten naturally. Acceptable given that
-    //   the host process is already trusted with the encryption key.
     conn.execute_batch(&format!(
         "
         PRAGMA cipher_default_kdf_iter      = {kdf_iter};
@@ -242,11 +170,6 @@ fn apply_cipher_pragmas(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Turn a failed post-`PRAGMA key` probe into an error whose message reflects
-/// the ACTUAL cause. A wrong key or non-database file surfaces as
-/// `SQLITE_NOTADB (26)`; anything else — most importantly the I/O errors like
-/// `SQLITE_IOERR_SHORT_READ (522)` seen under connection contention — is passed
-/// through verbatim so it is not misdiagnosed as a key mismatch.
 fn classify_key_check_error(e: rusqlite::Error) -> anyhow::Error {
     if let rusqlite::Error::SqliteFailure(err, _) = &e
         && err.code == rusqlite::ErrorCode::NotADatabase
@@ -257,19 +180,16 @@ fn classify_key_check_error(e: rusqlite::Error) -> anyhow::Error {
     anyhow::Error::new(e).context("failed to read database after applying key")
 }
 
-#[cfg(any(test, feature = "test-util"))]
 thread_local! {
     static OPENS_ON_THIS_THREAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(any(test, feature = "test-util"))]
 #[must_use]
 pub fn opens_on_this_thread() -> usize {
     OPENS_ON_THIS_THREAD.with(std::cell::Cell::get)
 }
 
 fn count_open() {
-    #[cfg(any(test, feature = "test-util"))]
     OPENS_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
 }
 
@@ -292,32 +212,15 @@ fn open_encrypted_keyed(path: &Path, legacy_key: Option<&Path>) -> Result<Connec
     let mut conn = Connection::open(path).context("failed to open database")?;
     mesh::watch_roster_writes(&mut conn);
 
-    // Set the busy timeout FIRST, before any statement that can take a lock.
-    // Both the key-verification read (`PRAGMA user_version`, below) and
-    // `PRAGMA journal_mode = DELETE` (in apply_tuning_pragmas) acquire a
-    // database lock; without an active busy timeout they fail *instantly* with
-    // SQLITE_BUSY the moment another connection holds a write lock. On a
-    // that surfaced as a storm of "failed to read database after applying key:
-    // database is locked" and "failed to apply tuning pragmas: database is
-    // locked". busy_timeout is a connection-local setting that takes no lock to
-    // set and does not affect SQLCipher key derivation, so it is safe here.
     conn.busy_timeout(BUSY_TIMEOUT)
         .context("failed to set busy_timeout")?;
 
-    // Cipher tuning MUST come before PRAGMA key — kdf_iter and
-    // cipher_memory_security affect how the key is processed.
     apply_cipher_pragmas(&conn)?;
 
-    // Load or generate the 32-byte encryption key
     let key_hex = load_or_create_key(&db_key_path(path), legacy_key)?;
-    // SQLCipher hex key syntax: x'...' — bypasses PBKDF2 and uses the raw key directly
     conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
         .context("failed to apply SQLCipher key")?;
 
-    // Verify the key works (SQLCipher returns an error on wrong key when first
-    // accessing data). Distinguish a genuine key/format rejection from an I/O
-    // error (e.g. SQLITE_IOERR_SHORT_READ 522): masking every failure as
-    // "key rejected" sent live debugging down the wrong path for hours.
     if let Err(e) = conn.execute_batch("PRAGMA user_version;") {
         return Err(classify_key_check_error(e));
     }
@@ -333,22 +236,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-// Task-local DB path override — flows with the tokio task tree, surviving
-// `.await` points, `tokio::spawn`, and worker-thread moves alike. This is
-// the primary, robust override mechanism. Use `with_db_path(path, fut)` to
-// scope a future.
-//
-// Why task_local and not thread_local: handlers in axum can await mid-request,
-// and the multi-threaded runtime is free to resume them on a different worker.
-// A thread_local set on the test thread is invisible there → silent fallback
-// to `~/.orca/orca.db`, which on a clean machine doesn't exist → 500s.
 tokio::task_local! {
     static TASK_DB_PATH: std::path::PathBuf;
 }
 
-// Legacy thread-local override — kept as a fallback for tests written before
-// the task-local existed. New code should use `with_db_path`. Removal is
-// blocked on migrating ~20 call sites in tests/plugin_host.rs.
 thread_local! {
     static THREAD_DB_PATH: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
@@ -364,21 +255,11 @@ where
     TASK_DB_PATH.scope(path, fut)
 }
 
-/// Snapshot the active task-local DB path override, if any.
-///
-/// `tokio::task_local!` does NOT propagate into `spawn_blocking` closures — they
-/// run outside the task tree. The async DB wrappers (`Db::read_async` /
-/// `write_async`) snapshot the override on the async side (where the task-local
-/// is in scope) and re-establish it as a thread-local on the blocking thread, so
-/// a per-call connection opened inside `spawn_blocking` still honors the override
-/// instead of silently falling back to the production `~/.orca/orca.db`.
 #[must_use]
 pub fn task_db_path_snapshot() -> Option<std::path::PathBuf> {
     TASK_DB_PATH.try_with(Clone::clone).ok()
 }
 
-/// Snapshot the active DB-path override (task-local, else thread-local) so
-/// work moved onto another thread can reopen the same database.
 #[must_use]
 pub fn db_path_override_snapshot() -> Option<std::path::PathBuf> {
     task_db_path_snapshot().or_else(|| {
@@ -388,8 +269,6 @@ pub fn db_path_override_snapshot() -> Option<std::path::PathBuf> {
     })
 }
 
-/// Legacy: set a per-thread DB path override. Prefer `with_db_path` — this
-/// breaks the moment a handler awaits and resumes on another worker thread.
 pub fn set_thread_db_path(path: Option<&str>) {
     THREAD_DB_PATH.with(|p| *p.borrow_mut() = path.map(str::to_owned));
 }
@@ -419,13 +298,6 @@ where
     f()
 }
 
-/// Open orca database using the default path (`~/.orca/orca.db`).
-///
-/// Resolution order:
-///   1. Task-local override set by `with_db_path` (preferred — async-safe).
-///   2. Thread-local override set by `set_thread_db_path` (legacy fallback).
-///   3. `ORCA_DB_PATH` env var (CI / scripts).
-///   4. `~/.orca/orca.db` (encrypted, production).
 pub fn open_default() -> Result<Connection> {
     open_default_from(utils::env::var("ORCA_DB_PATH"))
 }
@@ -499,8 +371,6 @@ fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
 
 pub fn ensure_rollback_journal() -> Result<()> {
     let conn = open_default()?;
-    // Flush any pending WAL into the main db, then convert. `query_row` reads the
-    // mode the pragma returns so we can verify the conversion actually took.
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
     let mode: String = conn
         .query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0))
@@ -522,7 +392,6 @@ pub fn open_unencrypted(path: &Path) -> Result<Connection> {
     }
     let mut conn = Connection::open(path).context("failed to open unencrypted database")?;
     mesh::watch_roster_writes(&mut conn);
-    // Match open(): busy timeout before any lock-taking pragma. See open().
     conn.busy_timeout(BUSY_TIMEOUT)
         .context("failed to set busy_timeout")?;
     apply_tuning_pragmas(&conn)?;
@@ -530,21 +399,12 @@ pub fn open_unencrypted(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-// ── Migrations ───────────────────────────────────────────────────────────────
-
-/// Direction to migrate: one step up or one step down.
 #[derive(Debug, Clone, Copy)]
 pub enum MigrateDirection {
     Up,
     Down,
 }
 
-/// One discovered migration on disk — a pair of `.up.sql` / `.down.sql` files
-/// in `projects/db/migrations/`, embedded into the binary via `include_dir!`.
-///
-/// File naming: `<14-digit-YYYYMMDDHHMMSS>__<slug>.up.sql` (+ `.down.sql`).
-/// Slugs are descriptive; the timestamp is the canonical ordering key and
-/// the value stored in `schema_migrations.version`.
 #[derive(Debug, Clone)]
 struct Migration {
     version: i64,
@@ -556,12 +416,8 @@ struct Migration {
 static MIGRATION_DIR: include_dir::Dir<'_> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
 
-/// Walk the embedded `migrations/` directory and produce sorted Migration
-/// entries. Cheap — called once per process via `discover_migrations()`.
 fn discover_migrations_inner() -> Vec<Migration> {
     use std::collections::HashMap;
-    // Group files by `<version>__<slug>` stem; each may contribute .up.sql
-    // and/or .down.sql.
     let mut groups: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
     for f in MIGRATION_DIR.files() {
         let name = f.path().file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -584,8 +440,6 @@ fn discover_migrations_inner() -> Vec<Migration> {
     let mut out: Vec<Migration> = groups
         .into_iter()
         .filter_map(|(stem, (up, down))| {
-            // Stem format: `<14-digit-ts>__<slug>`. The version is the
-            // numeric timestamp; the slug is everything after `__`.
             let (ts, slug) = stem.split_once("__")?;
             let version: i64 = ts.parse().ok()?;
             Some(Migration {
@@ -614,9 +468,6 @@ fn ensure_migrations_table(conn: &Connection) -> Result<()> {
             applied_at INTEGER NOT NULL
         );",
     )?;
-    // One-time bootstrap from legacy user_version. user_version=0 on fresh
-    // DBs (no bootstrap row needed); >0 means we're upgrading from the
-    // squash-baseline regime and have to stamp the table to skip v1..v26.
     let already_seeded: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 0)",
@@ -633,13 +484,11 @@ fn ensure_migrations_table(conn: &Connection) -> Result<()> {
             "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (0, ?1, ?2)",
             rusqlite::params![format!("baseline_user_version_{legacy}"), now],
         )?;
-        // Zero out the legacy pragma so we don't re-bootstrap on next open.
         conn.execute_batch("PRAGMA user_version = 0;")?;
     }
     Ok(())
 }
 
-/// Highest applied migration version, or 0 if none have been applied.
 pub fn schema_version(conn: &Connection) -> Result<i64> {
     ensure_migrations_table(conn)?;
     let v: i64 = conn
@@ -652,14 +501,11 @@ pub fn schema_version(conn: &Connection) -> Result<i64> {
     Ok(v)
 }
 
-/// Total number of migrations defined on disk (applied + pending combined).
 #[must_use]
 pub fn migration_count() -> usize {
     discover_migrations().len()
 }
 
-/// Number of migrations recorded as applied (excludes the synthetic
-/// baseline row at version=0).
 pub fn applied_count(conn: &Connection) -> Result<u32> {
     ensure_migrations_table(conn)?;
     let n: i64 = conn
@@ -672,7 +518,6 @@ pub fn applied_count(conn: &Connection) -> Result<u32> {
     Ok(u32::try_from(n.max(0)).unwrap_or(u32::MAX))
 }
 
-/// Run pending up-migrations automatically after `apply_schema`. Idempotent.
 fn run_pending_migrations(conn: &Connection) -> Result<()> {
     migrate(conn, MigrateDirection::Up, usize::MAX)?;
     converge_mesh_self_tier(conn)?;
@@ -704,37 +549,25 @@ fn converge_mesh_self_tier(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Marker a migration puts on its first line to declare that a missing source
-/// table means "already in the target state", not a failure.
 const TOLERATE_MISSING_TABLE: &str = "orca:tolerate-missing-table";
 
-/// Does this migration opt into tolerating `no such table`?
-///
-/// Needed by rename migrations once the BASELINE creates the target name: on a
-/// fresh database `apply_schema` has already produced the final schema, so
-/// there is nothing to rename and the rename must be a no-op — while on an
-/// existing database the same statements do the real work.
-///
-/// Opt-in, never global: `no such table` is a genuine error in every other
-/// migration, and silently swallowing it fleet-wide would turn a broken
-/// migration into a silently skipped one.
 fn tolerates_missing_table(sql: &str) -> bool {
-    sql.lines()
-        .take_while(|l| l.trim_start().starts_with("--") || l.trim().is_empty())
-        .any(|l| l.contains(TOLERATE_MISSING_TABLE))
+    declares(sql, TOLERATE_MISSING_TABLE)
 }
 
-/// Apply or revert migrations.
-///
-/// - `Up` with `steps = usize::MAX` runs all pending migrations (startup default).
-/// - `Up` with `steps = 1` applies the next pending migration.
-/// - `Down` with `steps = 1` reverts the most recently applied migration.
-///
-/// Returns the new schema version.
+const TOLERATE_EXISTING: &str = "orca:tolerate-existing";
+
+fn tolerates_existing(sql: &str) -> bool {
+    declares(sql, TOLERATE_EXISTING)
+}
+
+fn declares(sql: &str, marker: &str) -> bool {
+    sql.lines()
+        .take_while(|l| l.trim_start().starts_with("--") || l.trim().is_empty())
+        .any(|l| l.contains(marker))
+}
+
 pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> Result<i64> {
-    // `uuidv7()` (used by backfill migrations) is registered on every connection
-    // in `apply_tuning_pragmas`. Re-register defensively in case a caller drove
-    // `migrate` on a bare connection that skipped the standard open path.
     register_sql_functions(conn)?;
     ensure_migrations_table(conn)?;
 
@@ -759,46 +592,39 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
             }
 
             for m in pending {
-                if let Err(e) = conn.execute_batch(&m.up) {
-                    let msg = e.to_string().to_lowercase();
-                    if msg.contains("duplicate column") || msg.contains("already exists") {
-                        // Column/table already present — idempotent, mark as done.
-                    } else if tolerates_missing_table(&m.up) && msg.contains("no such table") {
-                        // A rename-style migration whose source table is absent
-                        // because the baseline already creates the target name.
-                        // Opt-in per migration (see `tolerates_missing_table`):
-                        // "no such table" is a real failure everywhere else.
-                    } else {
+                let record = |c: &Connection| {
+                    c.execute(
+                        "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
+                    )
+                    .map(drop)
+                };
+                let tolerance = Tolerance::declared_by(&m.up).map_err(|refusal| {
+                    anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug)
+                })?;
+                if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
+                    let nothing_to_rename = tolerates_missing_table(&m.up)
+                        && e.to_string().to_lowercase().contains("no such table");
+                    if !nothing_to_rename {
                         return Err(anyhow::anyhow!(
                             "migration {} ({}) failed: {e}",
                             m.version,
                             m.slug
                         ));
                     }
+                    record(conn)?;
                 }
-                let now = utils::time::now().unix_seconds();
-                conn.execute(
-                    "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![m.version, m.slug, now],
-                )?;
                 tracing::info!("migration applied: {} {}", m.version, m.slug);
             }
         }
 
         MigrateDirection::Down => {
-            // Roll back the most-recently-applied versions first. Skip the
-            // synthetic baseline row at version=0 — it represents the
-            // pre-migration-system schema and isn't reversible.
             let mut applied_sorted: Vec<i64> = applied.iter().copied().filter(|v| *v > 0).collect();
             applied_sorted.sort_unstable();
             applied_sorted.reverse();
 
             for v in applied_sorted.into_iter().take(steps) {
                 let Some(m) = all.iter().find(|m| m.version == v) else {
-                    // Clearing the row here would leave the ledger claiming a
-                    // schema this binary cannot produce: the tables keep whatever
-                    // the newer binary did to them while `db.detail` reports the
-                    // older version. Refuse, and name the binary that can revert it.
                     anyhow::bail!(
                         "migration {v} was applied by a newer orca than this one, which carries \
                          no down step for it. Revert it with a binary that has {v}, or upgrade \
@@ -806,23 +632,24 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
                          version disagree with the tables."
                     );
                 };
-                match &m.down {
-                    Some(sql) => {
-                        conn.execute_batch(sql)?;
-                        tracing::info!("migration reverted: {} {}", m.version, m.slug);
-                    }
-                    None => {
-                        tracing::warn!(
-                            "{} {}: no down migration — clearing tracking row only",
-                            m.version,
-                            m.slug
-                        );
-                    }
+                let forget = |c: &Connection| {
+                    c.execute(
+                        "DELETE FROM schema_migrations WHERE version = ?1",
+                        rusqlite::params![m.version],
+                    )
+                    .map(drop)
+                };
+                if let Some(sql) = &m.down {
+                    execute_atomically(conn, sql, Tolerance::None, forget)?;
+                    tracing::info!("migration reverted: {} {}", m.version, m.slug);
+                } else {
+                    tracing::warn!(
+                        "{} {}: no down migration — clearing tracking row only",
+                        m.version,
+                        m.slug
+                    );
+                    forget(conn)?;
                 }
-                conn.execute(
-                    "DELETE FROM schema_migrations WHERE version = ?1",
-                    rusqlite::params![m.version],
-                )?;
             }
         }
     }
@@ -830,20 +657,118 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
     schema_version(conn)
 }
 
-// ── Schema ───────────────────────────────────────────────────────────────────
+const TRANSACTION_CONTROL: &[&str] = &[
+    "BEGIN",
+    "BEGIN TRANSACTION",
+    "BEGIN DEFERRED",
+    "BEGIN DEFERRED TRANSACTION",
+    "BEGIN IMMEDIATE",
+    "BEGIN IMMEDIATE TRANSACTION",
+    "BEGIN EXCLUSIVE",
+    "BEGIN EXCLUSIVE TRANSACTION",
+    "COMMIT",
+    "COMMIT TRANSACTION",
+    "END TRANSACTION",
+];
+
+fn manages_its_own_transaction(sql: &str) -> bool {
+    sql.lines()
+        .filter_map(|line| line.trim().strip_suffix(';'))
+        .map(|statement| statement.trim().to_ascii_uppercase())
+        .any(|statement| TRANSACTION_CONTROL.contains(&statement.as_str()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tolerance {
+    None,
+    ExistingObjects,
+}
+
+impl Tolerance {
+    fn declared_by(sql: &str) -> std::result::Result<Self, &'static str> {
+        if !tolerates_existing(sql) {
+            return Ok(Self::None);
+        }
+        if manages_its_own_transaction(sql) || sql.to_ascii_uppercase().contains("TRIGGER") {
+            return Err(
+                "declares orca:tolerate-existing but runs its own transaction or a trigger, which cannot be applied statement by statement",
+            );
+        }
+        if !statements(sql)
+            .iter()
+            .any(|statement| creates_one_object(statement))
+        {
+            return Err("declares orca:tolerate-existing but creates no table, index or column");
+        }
+        Ok(Self::ExistingObjects)
+    }
+
+    fn excuses(self, statement: &str, error: &rusqlite::Error) -> bool {
+        let msg = error.to_string().to_lowercase();
+        self == Self::ExistingObjects
+            && creates_one_object(statement)
+            && (msg.contains("duplicate column") || msg.contains("already exists"))
+    }
+}
+
+fn statements(sql: &str) -> Vec<String> {
+    sql.lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn creates_one_object(statement: &str) -> bool {
+    let upper = statement.to_ascii_uppercase();
+    (upper.starts_with("ALTER TABLE") && upper.contains(" ADD COLUMN "))
+        || upper.starts_with("CREATE TABLE")
+        || upper.starts_with("CREATE INDEX")
+        || upper.starts_with("CREATE UNIQUE INDEX")
+}
+
+fn run_statements(conn: &Connection, sql: &str, tolerance: Tolerance) -> rusqlite::Result<()> {
+    if tolerance == Tolerance::None {
+        return conn.execute_batch(sql);
+    }
+    for statement in statements(sql) {
+        match conn.execute_batch(&statement) {
+            Err(e) if tolerance.excuses(&statement, &e) => {
+                tracing::info!(statement = %statement, "migration statement already applied");
+            }
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
+fn execute_atomically(
+    conn: &Connection,
+    sql: &str,
+    tolerance: Tolerance,
+    ledger: impl Fn(&Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
+    if manages_its_own_transaction(sql) {
+        conn.execute_batch(sql)?;
+        return ledger(conn);
+    }
+    conn.execute_batch("SAVEPOINT migration_step")?;
+    match run_statements(conn, sql, tolerance).and_then(|()| ledger(conn)) {
+        Ok(()) => conn.execute_batch("RELEASE migration_step"),
+        Err(e) => {
+            conn.execute_batch("ROLLBACK TO migration_step; RELEASE migration_step")?;
+            Err(e)
+        }
+    }
+}
 
 fn apply_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(include_str!("schema_baseline.sql"))?;
-    // Toolkit-emitted tables (endpoint_resource! and friends) register
-    // their CREATE TABLE statements through inventory. Apply them after
-    // the hand-coded schema so any cross-table FKs upstream still resolve.
     schema_fragments::apply_fragments(conn)?;
-    // db owns no production `Replicated` entity of its own (the domain tables
-    // that carried one — e.g. `users` — now live in their domain crates). Its
-    // replication-engine tests exercise the real merge path against a
-    // self-contained `replica_fixture` entity, so its table must exist on every
-    // connection the test binary opens (including `open_default`/`with_db_path`,
-    // not just `test_conn`). Never created in production.
     #[cfg(test)]
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS replica_fixture (
@@ -856,8 +781,6 @@ fn apply_schema(conn: &Connection) -> Result<()> {
     )?;
     Ok(())
 }
-
-// ── Key management ───────────────────────────────────────────────────────────
 
 fn load_or_create_key(key_path: &Path, legacy_key: Option<&Path>) -> Result<String> {
     static KEY_LOCK: Mutex<()> = Mutex::new(());
@@ -975,9 +898,6 @@ fn write_private(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-/// Read + validate the on-disk DB key. `Ok(None)` when the file is absent;
-/// `Err` when present but corrupt — never silently regenerate, that would orphan
-/// an existing encrypted orca.db.
 fn read_key_file(key_path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(key_path) {
         Ok(raw) => {
@@ -996,9 +916,6 @@ fn read_key_file(key_path: &Path) -> Result<Option<String>> {
     }
 }
 
-// ── Learning progress ─────────────────────────────────────────────────────────
-
-/// Retrieve the last saved learning page, if any.
 pub fn get_learning_progress(conn: &Connection) -> Result<Option<String>> {
     let page = conn
         .query_row(
@@ -1010,7 +927,6 @@ pub fn get_learning_progress(conn: &Connection) -> Result<Option<String>> {
     Ok(page)
 }
 
-/// Save (upsert) the current learning page.
 pub fn save_learning_progress(conn: &Connection, page: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO learning_progress(key, value) VALUES('current_page', ?1)
@@ -1020,9 +936,6 @@ pub fn save_learning_progress(conn: &Connection, page: &str) -> Result<()> {
     Ok(())
 }
 
-// ── Write helpers ─────────────────────────────────────────────────────────────
-
-/// Insert a session event record. Tags should be a JSON array string or empty.
 #[derive(Debug, Clone, Copy)]
 pub struct SessionEvent<'a> {
     pub id: &'a str,
@@ -1059,8 +972,6 @@ pub fn insert_event(conn: &Connection, session_event: SessionEvent<'_>) -> Resul
     Ok(())
 }
 
-// ── Query helpers ─────────────────────────────────────────────────────────────
-
 #[derive(Debug)]
 pub struct EventRow {
     pub id: String,
@@ -1074,7 +985,6 @@ pub struct EventRow {
     pub tags: Option<String>,
 }
 
-/// Full-text search across session event content.
 pub fn search_events(conn: &Connection, query: &str, limit: usize) -> Result<Vec<EventRow>> {
     let mut stmt = conn.prepare(
         "SELECT e.id, e.session, e.project, e.timestamp, e.role, e.agent, e.content, e.important, e.tags
@@ -1109,7 +1019,6 @@ impl EventRow {
     }
 }
 
-/// Retrieve all important events for a project.
 pub fn important_events(conn: &Connection, project: &str, limit: usize) -> Result<Vec<EventRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, session, project, timestamp, role, agent, content, important, tags
@@ -1134,13 +1043,6 @@ pub fn fs_allow_unrestricted(conn: &Connection) -> bool {
         .unwrap_or(false)
 }
 
-// Exposed behind the `test-util` feature (not just `#[cfg(test)]`) so domain
-// crates that took ownership of query helpers moved out of `db` (auth, model,
-// files, mcp) can drive the same in-memory schema in their OWN test binaries.
-// A `#[cfg(test)]`-only module is invisible across crate boundaries; the
-// feature makes `test_conn` a first-class, opt-in test dependency. Downstream
-// crates enable it via `db = { path = "../db", features = ["test-util"] }`
-// under `[dev-dependencies]`, so it never leaks into a production build.
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
     use super::{Connection, Result, apply_schema, apply_tuning_pragmas, run_pending_migrations};
@@ -1157,8 +1059,6 @@ pub mod testing {
         Ok(conn)
     }
 
-    /// Create the db-local replication fixture table. `#[cfg(test)]` only — it is
-    /// absent from `test-util` consumers, which never touch the fixture entity.
     #[cfg(test)]
     fn create_replica_fixture_table(conn: &Connection) {
         conn.execute_batch(
@@ -1173,10 +1073,6 @@ pub mod testing {
         .expect("create replica_fixture table");
     }
 
-    /// Raw-SQL `users`-row seed for db's OWN `replication_ops` tests. db no longer
-    /// owns the typed `users` helpers (they live in `auth`), so its self-contained
-    /// tests insert the fixture row directly against the still-resident `users`
-    /// table (its DDL stays in `apply_schema`).
     #[cfg(test)]
     pub(crate) fn insert_user(conn: &Connection, id: &str, username: &str, role: &str, now: &str) {
         let username_lower = username.to_lowercase();
@@ -1191,8 +1087,6 @@ pub mod testing {
         .expect("insert users fixture row");
     }
 
-    /// Insert a `replica_fixture` row and fire the origin-write bookkeeping
-    /// (command-log upsert + notify) exactly as a real replicated helper would.
     #[cfg(test)]
     pub(crate) fn fx_insert(
         conn: &Connection,
@@ -1219,8 +1113,6 @@ pub mod testing {
         replicate::notify_write("replica_fixture");
     }
 
-    /// Delete a `replica_fixture` row by id, recording the delete command-log op
-    /// keyed by the natural key (`name_lower`). Returns whether a row was removed.
     #[cfg(test)]
     pub(crate) fn fx_delete(conn: &Connection, id: &str) -> bool {
         use rusqlite::OptionalExtension;
@@ -1254,7 +1146,6 @@ pub mod testing {
         n > 0
     }
 
-    /// Look up a `replica_fixture` row by natural key, returning `(id, payload)`.
     #[cfg(test)]
     pub(crate) fn fx_find(conn: &Connection, name: &str) -> Option<(String, String)> {
         use rusqlite::OptionalExtension;
@@ -1268,12 +1159,6 @@ pub mod testing {
     }
 }
 
-/// db-local replicated fixture entity — the self-contained stand-in for `users`
-/// in db's own replication-engine tests. Registered via `#[derive(Replicated)]`
-/// only in db's test binary (`#[cfg(test)]`), so it never collides with the
-/// real `users` registration the `auth` crate contributes to production builds.
-/// `name_lower` is a natural UNIQUE key distinct from the `id` primary key, which
-/// is what lets the tests exercise the divergent-id / same-natural-key merge path.
 #[cfg(test)]
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, derive_resource::Replicated,
@@ -1321,33 +1206,23 @@ mod registry_tests {
 
     #[test]
     fn kdf_iter_value_selects_by_flag() {
-        // Production PBKDF2 cost vs the cheap test cost. Pure selector, so both
-        // arms are covered without touching the env or opening a DB (CI runs with
-        // ORCA_TEST_FAST_KDF set, which would otherwise leave the 64000 arm dead).
         assert_eq!(kdf_iter_value(false), 64000);
         assert_eq!(kdf_iter_value(true), 4000);
     }
 
     #[test]
     fn durability_pragmas_selects_by_flag() {
-        // Production is durable (FULL + rollback journal); fast test mode drops
-        // the fsync barrier (OFF) and uses an in-memory journal. Pure selector,
-        // so both arms are covered without the env or a DB — CI runs with
-        // ORCA_TEST_FAST_KDF set, which would otherwise leave the durable arm dead.
         let prod = durability_pragmas(false);
         assert!(prod.contains("synchronous = FULL"), "{prod}");
         assert!(prod.contains("journal_mode = DELETE"), "{prod}");
         let fast = durability_pragmas(true);
         assert!(fast.contains("synchronous = OFF"), "{fast}");
         assert!(fast.contains("journal_mode = MEMORY"), "{fast}");
-        // Never WAL in either arm (SQLCipher + WAL multi-connection short-reads).
         assert!(!prod.contains("WAL") && !fast.contains("WAL"));
     }
 
     #[test]
     fn uuidv7_fn_mints_distinct_valid_ids_per_row() {
-        // The registered scalar must be non-deterministic: called once per row,
-        // never a single value fanned across the table.
         let conn = test_conn().unwrap();
         conn.execute_batch(
             "CREATE TEMP TABLE t(n INTEGER); INSERT INTO t(n) VALUES (1),(2),(3);
@@ -1372,9 +1247,6 @@ mod registry_tests {
 
     #[test]
     fn plugins_uid_migration_backfills_preexisting_rows() {
-        // Simulate an existing db: apply the baseline schema, insert a plugin
-        // row BEFORE migrations, then run migrations. The expand migration must
-        // add `uid` and backfill the pre-existing row with a valid v7.
         let conn = Connection::open_in_memory().expect("open");
         apply_tuning_pragmas(&conn).expect("pragmas");
         apply_schema(&conn).expect("schema");
@@ -1394,9 +1266,6 @@ mod registry_tests {
 
     #[test]
     fn uid_trigger_self_mints_on_new_insert() {
-        // After the expand migration, a freshly inserted row (via the normal
-        // path that never sets `uid`) must get a valid v7 auto-filled by the
-        // AFTER INSERT trigger — no per-table Rust wiring required.
         let conn = test_conn().unwrap();
         conn.execute(
             "INSERT INTO plugins (id, manifest_path) VALUES ('newplug', '/y')",
@@ -1410,7 +1279,6 @@ mod registry_tests {
             .expect("uid auto-filled by trigger");
         assert!(utils::id::is_uuidv7(&uid), "trigger uid not v7: {uid}");
 
-        // A second row must get a DISTINCT id (trigger fires per-row).
         conn.execute(
             "INSERT INTO mcp_servers (name, command) VALUES ('srv', 'run')",
             [],
@@ -1432,18 +1300,12 @@ mod registry_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rj.db");
         with_thread_db_path(&path, || {
-            // Force the fresh db into WAL first so the conversion has real work.
             {
                 let conn = open_default().expect("open");
                 conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
                     .expect("set wal");
             }
-            // ensure_rollback_journal explicitly sets & re-reads DELETE (its own
-            // WAL-escape assertion), so it succeeds regardless of build mode.
             ensure_rollback_journal().expect("ensure_rollback_journal");
-            // A fresh open then applies the tuning journal for this build: DELETE
-            // in production, MEMORY under the fast test-durability switch. The
-            // property that matters either way is that WAL is gone.
             let conn = open_default().expect("reopen");
             let mode: String = conn
                 .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -1456,12 +1318,6 @@ mod registry_tests {
 
     #[test]
     fn busy_timeout_active_on_fresh_connection() {
-        // Regression: busy_timeout must be set immediately after open, before
-        // the key-check read and journal_mode pragma. If it regresses to being
-        // set late (or not at all), a fresh open under write contention fails
-        // instantly with SQLITE_BUSY ("failed to read database after applying
-        // key" / "failed to apply tuning pragmas"). PRAGMA busy_timeout reads
-        // back the active value in milliseconds.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("bt.db");
         let conn = open_unencrypted(&path).expect("open");
@@ -1488,8 +1344,6 @@ mod registry_tests {
 
     #[test]
     fn with_thread_db_path_restores_on_panic() {
-        // Guarantees a panicking test body doesn't leak its override into
-        // the next test scheduled on this thread.
         set_thread_db_path(None);
         let result = std::panic::catch_unwind(|| {
             with_thread_db_path(Path::new("/leak/path.db"), || {
@@ -1502,8 +1356,6 @@ mod registry_tests {
             "override must be cleared after panic unwind"
         );
     }
-
-    // ── Migrations ────────────────────────────────────────────────────────────
 
     #[test]
     fn env_db_path_is_an_unencrypted_override_below_thread_and_task() {
@@ -1523,22 +1375,15 @@ mod registry_tests {
     #[test]
     fn migrations_run_to_latest() {
         let conn = test_conn().unwrap();
-        // After test_conn opens, every on-disk migration should be recorded.
         assert_eq!(
             usize::try_from(applied_count(&conn).unwrap()).unwrap(),
             migration_count()
         );
     }
 
-    /// The 20260728000000 cleanup migration renames the legacy addressing
-    /// columns to the clean `Route` names, preserving existing rows — the path
-    /// every fleet DB (which already holds `addresses`/`key`/`detected_at` data)
-    /// takes. Simulates a pre-cleanup DB, applies just that migration, and
-    /// asserts the columns are renamed and the data survived.
     #[test]
     fn routes_cleanup_migration_renames_columns_and_preserves_data() {
         let conn = Connection::open_in_memory().unwrap();
-        // Legacy (pre-cleanup) schema + one row in each table.
         conn.execute_batch(
             "CREATE TABLE endpoints (
                  id TEXT PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL,
@@ -1555,14 +1400,12 @@ mod registry_tests {
         )
         .unwrap();
 
-        // Apply ONLY the cleanup migration's up SQL.
         let m = discover_migrations()
             .iter()
             .find(|m| m.version == 20_260_728_000_000)
             .expect("cleanup migration present");
         conn.execute_batch(&m.up).unwrap();
 
-        // Columns renamed, data intact.
         let (routes, enabled): (String, i64) = conn
             .query_row(
                 "SELECT routes, enabled FROM endpoints WHERE id = 'e1'",
@@ -1595,8 +1438,6 @@ mod registry_tests {
         assert_eq!(applied_count(&conn).unwrap(), applied_before);
     }
 
-    // ── Learning progress ─────────────────────────────────────────────────────
-
     #[test]
     fn learning_progress_round_trip() {
         let conn = test_conn().unwrap();
@@ -1606,15 +1447,12 @@ mod registry_tests {
             get_learning_progress(&conn).unwrap().as_deref(),
             Some("page-42")
         );
-        // Upsert overwrites
         save_learning_progress(&conn, "page-99").unwrap();
         assert_eq!(
             get_learning_progress(&conn).unwrap().as_deref(),
             Some("page-99")
         );
     }
-
-    // ── Session events ────────────────────────────────────────────────────────
 
     #[test]
     fn insert_and_search_event() {
@@ -1733,18 +1571,13 @@ mod registry_tests {
         assert!(results[0].important);
     }
 
-    // ── Settings (fs flag) ───────────────────────────────────────────────────
-
     #[test]
     fn fs_allow_unrestricted_seeded_false() {
         let conn = test_conn().unwrap();
-        // Seeded as 0 in the feature_flags baseline.
         assert!(!fs_allow_unrestricted(&conn));
         feature_flags::set(&conn, "fs.allow_unrestricted", true).unwrap();
         assert!(fs_allow_unrestricted(&conn));
     }
-
-    // ── JSON serialization helpers ────────────────────────────────────────────
 
     #[test]
     fn to_json_arr_and_obj_serialize_values() {
@@ -1757,8 +1590,6 @@ mod registry_tests {
         assert_eq!(to_json_obj(&m), r#"{"a":1,"b":2}"#);
     }
 
-    // ── PluginSearchTool serde default ────────────────────────────────────────
-
     #[test]
     fn plugin_search_tool_defaults_arg_when_absent() {
         let t: PluginSearchTool =
@@ -1770,8 +1601,6 @@ mod registry_tests {
             serde_json::from_str(r#"{"tool":"find","arg":"q","root":"hits"}"#).unwrap();
         assert_eq!(t2.arg, "q");
     }
-
-    // ── Key-check error classification ────────────────────────────────────────
 
     #[test]
     fn classify_key_check_error_flags_not_a_database() {
@@ -1794,8 +1623,6 @@ mod registry_tests {
         );
         assert!(!msg.contains("key rejected"));
     }
-
-    // ── DB key file read/validate ─────────────────────────────────────────────
 
     fn staged_keys(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir)
@@ -1962,8 +1789,6 @@ mod registry_tests {
         );
     }
 
-    // ── Migrations: legacy bootstrap + down direction ─────────────────────────
-
     #[test]
     fn ensure_migrations_table_bootstraps_from_legacy_user_version() {
         let conn = Connection::open_in_memory().unwrap();
@@ -2020,7 +1845,6 @@ mod registry_tests {
         assert_eq!(applied_count(&conn).unwrap(), applied_before);
     }
 
-    /// Reverts every applied migration down to and including the one named `slug`.
     fn revert_through(conn: &Connection, slug: &str) {
         let target = discover_migrations()
             .iter()
@@ -2062,6 +1886,225 @@ mod registry_tests {
         assert!(!has_tables(&conn));
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert!(has_tables(&conn));
+    }
+
+    fn candidate_ids(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT candidate_id FROM mesh_discovery ORDER BY pubkey_fp")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn candidate_claims(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT native_id, uuid FROM claim_identity WHERE kind = 'candidate' ORDER BY native_id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    fn seed_pre_candidate_discovery(conn: &Connection, minted: &str) {
+        conn.execute_batch(&format!(
+            "INSERT INTO mesh_discovery
+                 (pubkey_fp, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+             VALUES ('fp-a', 'a', '192.0.2.1', 1, 'unclaimed', 0, 0, 0),
+                    ('fp-b', 'b', '192.0.2.2', 1, 'unclaimed', 0, 0, 0),
+                    ('fp-c', 'c', '192.0.2.3', 1, 'unclaimed', 0, 0, 0);
+             INSERT INTO claim_identity (provider, provider_instance, kind, native_id, uuid, minted_at)
+             VALUES ('mesh', 'local', 'candidate', 'fp-a', '{minted}', 0),
+                    ('orca', 'local', 'deploy-target', 'h/lxc/proxmox', uuidv7(), 0);"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn candidate_id_migration_carries_minted_ids_and_requires_one_on_every_row() {
+        let conn = test_conn().unwrap();
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        let minted = utils::id::new();
+        seed_pre_candidate_discovery(&conn, &minted);
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        let ids = candidate_ids(&conn);
+        assert_eq!(ids.len(), 3);
+        assert_eq!(
+            ids[0], minted,
+            "an id already minted for the candidate is kept"
+        );
+        assert!(ids.iter().all(|id| utils::id::is_uuidv7(id)), "{ids:?}");
+        assert_ne!(
+            ids[1], ids[2],
+            "rows without a carried id each get their own"
+        );
+        assert!(!ids[1..].contains(&minted));
+        assert!(candidate_claims(&conn).is_empty());
+        let not_null: bool = conn
+            .query_row(
+                "SELECT \"notnull\" FROM pragma_table_info('mesh_discovery') WHERE name = 'candidate_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(not_null);
+        let older_shape = conn.execute(
+            "INSERT INTO mesh_discovery
+                 (pubkey_fp, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+             VALUES ('fp-d', 'd', '192.0.2.4', 1, 'unclaimed', 0, 0, 0)",
+            [],
+        );
+        assert!(
+            older_shape.is_err(),
+            "a row without a candidate id is refused"
+        );
+        assert_eq!(mesh::list_discovery(&conn).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn candidate_id_migration_round_trips_every_candidate_id() {
+        let conn = test_conn().unwrap();
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        seed_pre_candidate_discovery(&conn, &utils::id::new());
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        let ids = candidate_ids(&conn);
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        let restored = candidate_claims(&conn);
+        let fps: Vec<&str> = restored.iter().map(|(fp, _)| fp.as_str()).collect();
+        assert_eq!(fps, ["fp-a", "fp-b", "fp-c"]);
+        let restored_ids: Vec<String> = restored.into_iter().map(|(_, id)| id).collect();
+        assert_eq!(restored_ids, ids);
+        let carried_minted_at: i64 = conn
+            .query_row(
+                "SELECT minted_at FROM claim_identity WHERE kind = 'candidate' AND native_id = 'fp-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(carried_minted_at, 0, "minted_at survives the round trip");
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert_eq!(candidate_ids(&conn), ids);
+    }
+
+    #[test]
+    fn a_failing_migration_leaves_no_partial_schema() {
+        let conn = test_conn().unwrap();
+        let ledger =
+            |c: &Connection| c.execute_batch("CREATE TABLE IF NOT EXISTS ledger_written (x)");
+        let failed = execute_atomically(
+            &conn,
+            "CREATE TABLE half_applied (x); CREATE TABLE half_applied (x);",
+            Tolerance::None,
+            ledger,
+        );
+        assert!(failed.is_err());
+        assert!(!table_exists(&conn, "half_applied"));
+        assert!(!table_exists(&conn, "ledger_written"));
+        let refused = execute_atomically(
+            &conn,
+            "CREATE TABLE schema_only (x);",
+            Tolerance::None,
+            |c| c.execute_batch("SELECT * FROM no_such_ledger"),
+        );
+        assert!(refused.is_err());
+        assert!(
+            !table_exists(&conn, "schema_only"),
+            "a failed ledger write rolls the schema change back"
+        );
+        execute_atomically(
+            &conn,
+            "CREATE TABLE whole_applied (x);",
+            Tolerance::None,
+            ledger,
+        )
+        .unwrap();
+        assert!(table_exists(&conn, "whole_applied"));
+        assert!(table_exists(&conn, "ledger_written"));
+        for control in [
+            "PRAGMA foreign_keys=OFF;\nBEGIN;",
+            "BEGIN TRANSACTION;",
+            "begin immediate;",
+            "END TRANSACTION;",
+        ] {
+            assert!(manages_its_own_transaction(control), "{control}");
+        }
+        for wrapped in [
+            "PRAGMA foreign_keys=OFF;\nCREATE TABLE t (x);",
+            "CREATE TRIGGER t AFTER INSERT ON x\n    BEGIN\n    SELECT 1;\n    END;",
+        ] {
+            assert!(!manages_its_own_transaction(wrapped), "{wrapped}");
+        }
+    }
+
+    #[test]
+    fn an_existing_object_fails_a_migration_unless_it_opts_in() {
+        assert!(!tolerates_existing("CREATE TABLE t (x);"));
+        assert!(tolerates_existing(
+            "-- orca:tolerate-existing\nALTER TABLE t ADD COLUMN y;"
+        ));
+        assert!(!tolerates_existing(
+            "CREATE TABLE t (x);\n-- orca:tolerate-existing"
+        ));
+    }
+
+    #[test]
+    fn a_tolerant_migration_skips_only_the_statement_already_applied() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE api_tokens (id TEXT, can_mutate INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE sessions (id TEXT);",
+        )
+        .unwrap();
+        let sql = include_str!("../migrations/20260707000000__auth_can_mutate.up.sql");
+        let tolerance = Tolerance::declared_by(sql).unwrap();
+        execute_atomically(&conn, sql, tolerance, |_| Ok(())).unwrap();
+        let has_column = |table: &str| -> bool {
+            conn.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'can_mutate'"
+                ),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+                == 1
+        };
+        assert!(has_column("api_tokens"));
+        assert!(
+            has_column("sessions"),
+            "the statement after the skipped one still runs"
+        );
+        let refused = execute_atomically(
+            &conn,
+            "-- orca:tolerate-existing\nALTER TABLE sessions ADD COLUMN extra INTEGER;\nINSERT INTO no_such (x) VALUES (1);",
+            Tolerance::ExistingObjects,
+            |_| Ok(()),
+        );
+        assert!(
+            refused.is_err(),
+            "only object-creating statements are excused"
+        );
+    }
+
+    #[test]
+    fn every_tolerant_migration_can_be_applied_statement_by_statement() {
+        for m in discover_migrations() {
+            assert!(
+                Tolerance::declared_by(&m.up).is_ok(),
+                "{} ({})",
+                m.version,
+                m.slug
+            );
+        }
+        assert!(Tolerance::declared_by("-- orca:tolerate-existing\nUPDATE t SET x = 1;").is_err());
+        assert!(
+            Tolerance::declared_by(
+                "-- orca:tolerate-existing\nCREATE TABLE t (x);\nCREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END;"
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -2155,9 +2198,6 @@ mod registry_tests {
 
     #[test]
     fn migrate_down_refuses_a_version_this_binary_cannot_revert() {
-        // A version applied by a NEWER orca. Clearing its tracking row would leave
-        // the tables as that binary shaped them while `db.detail` reports the older
-        // ledger claiming they were still derived (2026-09-26).
         let conn = test_conn().unwrap();
         let now = utils::time::now().unix_seconds();
         conn.execute("INSERT INTO schema_migrations (version, slug, applied_at) VALUES (99999999999999, 'ghost', ?1)", rusqlite::params![now]).unwrap();
@@ -2181,12 +2221,6 @@ mod registry_tests {
         assert!(still_there, "the ledger keeps saying what the tables are");
     }
 
-    // ── the pod→mesh rename, from BOTH database shapes ─────────────────────
-
-    /// Build a database shaped like a pre-rename fleet host: `pod_*` tables
-    /// with rows in them, and `schema_migrations` already recording every
-    /// migration that predates the rename (which is why those migrations may
-    /// safely spell `mesh_*` today — they never replay here).
     #[cfg(test)]
     fn legacy_pod_database() -> Connection {
         let conn = Connection::open_in_memory().expect("open");
@@ -2208,7 +2242,14 @@ mod registry_tests {
                  id INTEGER PRIMARY KEY, self_secure INTEGER NOT NULL DEFAULT 0, pod_id TEXT,
                  ca_previous_expires_at INTEGER, set_at INTEGER NOT NULL DEFAULT 0
              );
-             CREATE TABLE pod_discovery (pubkey_fp TEXT PRIMARY KEY);
+             CREATE TABLE pod_discovery (
+                 pubkey_fp TEXT PRIMARY KEY, peer_id TEXT, hostname TEXT NOT NULL,
+                 addr TEXT NOT NULL, port INTEGER NOT NULL, state TEXT NOT NULL,
+                 can_invite INTEGER NOT NULL DEFAULT 0, first_seen_at INTEGER NOT NULL,
+                 last_seen_at INTEGER NOT NULL
+             );
+             INSERT INTO pod_discovery (pubkey_fp, hostname, addr, port, state, first_seen_at, last_seen_at)
+                 VALUES ('fp-node-15', 'node-15', '192.0.2.15', 12000, 'unclaimed', 0, 0);
              CREATE TABLE pod_pending_offers (
                  offer_id       TEXT PRIMARY KEY,
                  pod_id         TEXT,
@@ -2223,7 +2264,6 @@ mod registry_tests {
              INSERT INTO pod_self (id, pod_id) VALUES (1, 'mesh-1');",
         )
         .expect("legacy schema");
-        // Everything before the rename is already applied on such a host.
         for m in discover_migrations() {
             if m.version < 20_260_927_000_000 {
                 conn.execute(
@@ -2249,8 +2289,6 @@ mod registry_tests {
     fn an_existing_fleet_database_keeps_its_rows_through_the_rename() {
         let conn = legacy_pod_database();
         register_sql_functions(&conn).expect("fns");
-        // apply_schema now creates EMPTY mesh_* shells alongside the real
-        // pod_* data — the exact situation the migration has to survive.
         apply_schema(&conn).expect("apply_schema");
         migrate(&conn, MigrateDirection::Up, usize::MAX).expect("migrate");
 
@@ -2260,8 +2298,6 @@ mod registry_tests {
             "the pod-named table must be gone after the rename"
         );
 
-        // The rows are the point: an empty shell winning the name would be
-        // silent data loss for every host on the fleet.
         let hosts: Vec<String> = {
             let mut st = conn
                 .prepare("SELECT peer_hostname FROM mesh_peers ORDER BY peer_hostname")
@@ -2275,6 +2311,15 @@ mod registry_tests {
             .query_row("SELECT mesh_id FROM mesh_self", [], |r| r.get(0))
             .expect("pod_id became mesh_id, carrying its value");
         assert_eq!(mesh_id, "mesh-1");
+
+        let candidate: String = conn
+            .query_row(
+                "SELECT candidate_id FROM mesh_discovery WHERE pubkey_fp = 'fp-node-15'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("the discovered row survives with a minted candidate id");
+        assert!(utils::id::is_uuidv7(&candidate), "{candidate}");
     }
 
     fn legacy_mesh_self(old_flag: i64) -> Connection {
@@ -2343,8 +2388,6 @@ mod registry_tests {
 
     #[test]
     fn a_fresh_database_needs_no_rename_and_says_so() {
-        // apply_schema already produces mesh_*, so the rename has nothing to do
-        // and must record itself as applied rather than failing startup.
         let conn = Connection::open_in_memory().expect("open");
         register_sql_functions(&conn).expect("fns");
         apply_schema(&conn).expect("apply_schema");
@@ -2368,8 +2411,6 @@ mod registry_tests {
             "-- orca:tolerate-missing-table\nALTER TABLE x RENAME TO y;"
         ));
         assert!(!tolerates_missing_table("ALTER TABLE x RENAME TO y;"));
-        // The marker is only honoured in the leading comment block, so a
-        // migration cannot acquire it by mentioning the string in its body.
         assert!(!tolerates_missing_table(
             "ALTER TABLE x RENAME TO y; -- orca:tolerate-missing-table"
         ));

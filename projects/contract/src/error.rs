@@ -36,7 +36,6 @@ impl ErrorKind {
         }
     }
 
-    /// CLI exit code (1..125 reserved for shell semantics; 64..78 sysexits).
     #[must_use]
     pub const fn cli_exit_code(self) -> i32 {
         match self {
@@ -74,12 +73,14 @@ impl ErrorKind {
 pub struct OrcaError {
     pub kind: ErrorKind,
     pub message: String,
-    /// Stable error code for client matching (e.g. `"secrets.backend_missing"`).
-    /// `kind` is the broad bucket; `code` is the specific reason.
+    #[schemars(
+        description = "Stable error code for client matching (e.g. `\"secrets.backend_missing\"`). `kind` is the broad bucket; `code` is the specific reason."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    /// Caller-correlatable context (request id, tool name) — populated by
-    /// the surface layer (axum middleware / cli wrapper / mcp handler).
+    #[schemars(
+        description = "Caller-correlatable context (request id, tool name) — populated by the surface layer (axum middleware / cli wrapper / mcp handler)."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,8 +88,9 @@ pub struct OrcaError {
         description = "The argument the failure is about, as a dotted path into the request body, when there is one."
     )]
     pub field: Option<String>,
-    /// How to unblock the failure, when the tool knows. Carried intact
-    /// through REST, MCP, and plugin transport rather than flattened to text.
+    #[schemars(
+        description = "How to unblock the failure, when the tool knows. Carried intact through REST, MCP, and plugin transport rather than flattened to text."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remediation: Option<Box<crate::remediation::Remediation>>,
 }
@@ -111,7 +113,6 @@ impl OrcaError {
         }
     }
 
-    /// An `Unavailable` failure with a stable `reason_code` and the way out.
     pub fn blocked(
         reason_code: impl Into<String>,
         detail: impl Into<String>,
@@ -131,9 +132,6 @@ impl OrcaError {
         self
     }
 
-    /// Attach a stable machine-readable code. Use for cross-language
-    /// clients that need to branch on specific failures (e.g. show a
-    /// "set up 1Password" button when `secrets.backend_missing` returns).
     #[must_use]
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
@@ -195,9 +193,6 @@ impl std::error::Error for OrcaError {}
 
 impl From<anyhow::Error> for OrcaError {
     fn from(e: anyhow::Error) -> Self {
-        // anyhow::Error has no kind info — default to Internal. Tools that
-        // want classification should return OrcaError directly with a
-        // specific kind instead of bailing through anyhow.
         Self::new(ErrorKind::Internal, format!("{e:#}"))
     }
 }
@@ -308,14 +303,10 @@ mod tests {
             ErrorKind::Unavailable,
             ErrorKind::Internal,
         ] {
-            // serde round-trip uses the snake_case representation.
             let s = serde_json::to_string(&k).unwrap();
             let back: ErrorKind = serde_json::from_str(&s).unwrap();
             assert_eq!(k, back);
-            // as_str matches the serde tag (with quotes stripped).
             assert_eq!(format!("\"{}\"", k.as_str()), s);
-            // http_status + cli_exit_code never panic and stay in plausible
-            // ranges.
             assert!((400..=599).contains(&k.http_status()));
             assert!((64..=78).contains(&k.cli_exit_code()));
         }

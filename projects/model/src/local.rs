@@ -1,6 +1,6 @@
+use net::http::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use utils::http::Client;
 
 #[derive(Debug, Deserialize)]
 struct ModelList {
@@ -50,7 +50,6 @@ pub struct RerankHit {
     pub matches: Vec<String>,
 }
 
-/// A local LLM provider endpoint.
 #[derive(Debug, Clone)]
 pub struct LocalLlm {
     pub url: String,
@@ -91,11 +90,7 @@ impl LocalLlm {
     }
 }
 
-/// Try to discover available local LLM providers.
-///
-/// Returns the first reachable provider with at least one chat model.
 pub async fn discover_local_llm(config: &contract::config::Config) -> Option<LocalLlm> {
-    // 1. DB-registered providers
     if let Some(llm) = first_registered_provider().await {
         return Some(llm);
     }
@@ -104,7 +99,6 @@ pub async fn discover_local_llm(config: &contract::config::Config) -> Option<Loc
 
     let (lms, ollama) = tokio::join!(probe_lmstudio(&lms_url), probe_ollama(&ollama_url),);
 
-    // Prefer LM Studio; fall back to Ollama
     if lms {
         return Some(LocalLlm::lmstudio(lms_url));
     }
@@ -146,10 +140,8 @@ fn probe_client() -> &'static Client {
 }
 
 async fn probe_lmstudio(base_url: &str) -> bool {
-    // Fast probe: give up on a dead endpoint in 500ms (connect) / 2s (total).
     let client = probe_client();
 
-    // `send()` errors on a non-2xx status, so a bad status hits this else.
     let Ok(resp) = client
         .get(utils::url::join(base_url, "v1/models"))
         .timeout(Duration::from_secs(2))
@@ -164,11 +156,8 @@ async fn probe_lmstudio(base_url: &str) -> bool {
 }
 
 async fn probe_ollama(base_url: &str) -> bool {
-    // Fast probe: give up on a dead endpoint in 500ms (connect) / 2s (total).
     let client = probe_client();
 
-    // Ollama exposes /api/tags or /v1/models (via OpenAI compat layer).
-    // `send()` succeeds only on a 2xx, so reachability == `is_ok`.
     client
         .get(utils::url::join(base_url, "api/tags"))
         .timeout(Duration::from_secs(2))
@@ -177,8 +166,6 @@ async fn probe_ollama(base_url: &str) -> bool {
         .is_ok()
 }
 
-/// POST a single-turn prompt to a local LLM and return the response text.
-/// Returns `None` on any error, connection failure, or timeout.
 pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<String> {
     static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
     let client = CLIENT.get_or_init(|| {
@@ -198,8 +185,6 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
         temperature: 0.1,
     };
 
-    // `send()` returns `Err` on a non-2xx status, so `.ok()?` folds the old
-    // explicit status check into the `None` path.
     let resp = client
         .post(llm.completions_url())
         .header("content-type", "application/json")
@@ -213,11 +198,6 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
     reply.choices.into_iter().next().map(|c| c.message.content)
 }
 
-/// Rerank and filter a JSON search result list using a local LLM.
-///
-/// Input: `[{root, path, matches}]`. Returns the same structure sorted by
-/// relevance, with irrelevant entries removed. Returns `None` if no local
-/// LLM is available or the response can't be parsed.
 pub async fn rerank_results(
     llm: &LocalLlm,
     query: &str,
@@ -241,11 +221,6 @@ pub async fn rerank_results(
     extract_json_array(&text)
 }
 
-/// Format raw text search results into a readable summary using a local LLM.
-///
-/// Input is the raw text from `search_docs` (path + matching lines).
-/// Returns a formatted, relevance-sorted presentation, or `None` if no
-/// local LLM is available.
 pub async fn present_text_results(
     llm: &LocalLlm,
     query: &str,
@@ -266,7 +241,6 @@ pub async fn present_text_results(
     complete(llm, &prompt, timeout_ms).await
 }
 
-/// Extract the first JSON array from an LLM response, handling markdown fences.
 fn extract_json_array(text: &str) -> Option<Vec<RerankHit>> {
     let text = text.trim();
     let inner = text
@@ -285,8 +259,6 @@ fn extract_json_array(text: &str) -> Option<Vec<RerankHit>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ── LocalLlm constructors / kind ─────────────────────────────────────────
 
     #[test]
     fn lmstudio_constructor_sets_kind_and_url() {
@@ -315,8 +287,6 @@ mod tests {
         assert_eq!(dup.url, llm.url);
         assert_eq!(dup.kind, llm.kind);
     }
-
-    // ── completions_url ──────────────────────────────────────────────────────
 
     #[test]
     fn completions_url_appends_openai_path() {
@@ -403,18 +373,16 @@ mod tests {
         assert_eq!(extract_json_array(&text), Some(vec![hit()]));
     }
 
-    // ── async early-return guards (no network reached) ───────────────────────
-
     #[tokio::test]
     async fn rerank_results_empty_input_returns_none_without_calling_llm() {
-        let llm = LocalLlm::ollama("http://127.0.0.1:1"); // never dialed
+        let llm = LocalLlm::ollama("http://127.0.0.1:1");
         let out = rerank_results(&llm, "q", &[], 10).await;
         assert!(out.is_none());
     }
 
     #[tokio::test]
     async fn present_text_results_blank_raw_returns_none_without_calling_llm() {
-        let llm = LocalLlm::lmstudio("http://127.0.0.1:1"); // never dialed
+        let llm = LocalLlm::lmstudio("http://127.0.0.1:1");
         assert!(present_text_results(&llm, "q", "", 10).await.is_none());
         assert!(
             present_text_results(&llm, "q", "   \n\t ", 10)
@@ -422,11 +390,6 @@ mod tests {
                 .is_none()
         );
     }
-
-    // ── network error paths (dead endpoint → false / None) ───────────────────
-    //
-    // Port 1 on loopback refuses the connection immediately, so these exercise
-    // the connection-failure branches deterministically and fast.
 
     #[tokio::test]
     async fn probe_lmstudio_unreachable_returns_false() {
@@ -446,7 +409,6 @@ mod tests {
 
     #[tokio::test]
     async fn rerank_results_unreachable_llm_returns_none() {
-        // Non-empty input passes the early guard, then complete() fails to dial.
         let llm = LocalLlm::ollama("http://127.0.0.1:1");
         let results = vec![hit()];
         assert!(rerank_results(&llm, "q", &results, 500).await.is_none());
@@ -454,7 +416,6 @@ mod tests {
 
     #[tokio::test]
     async fn present_text_results_unreachable_llm_returns_none() {
-        // Non-blank raw passes the early guard, then complete() fails to dial.
         let llm = LocalLlm::lmstudio("http://127.0.0.1:1");
         assert!(
             present_text_results(&llm, "q", "some raw text", 500)

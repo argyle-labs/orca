@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Shipped builds must never enable utils' `test-scope` feature: it exposes
-# keyless constructors for core-verb and daemon invocation scopes and swaps the
-# privileged-exec seam for test fakes. Checked for every binary crate.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 found=0

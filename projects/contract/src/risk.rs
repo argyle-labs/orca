@@ -1,5 +1,3 @@
-//! How dangerous a verb is, declared per tool via `#[orca_tool(risk = "...")]`.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -48,8 +46,6 @@ impl Risk {
         }
     }
 
-    /// Risk for a verb that declared none: reads are low, everything else is
-    /// medium. Never `High`.
     #[must_use]
     pub const fn derived(read_shaped: bool) -> Self {
         if read_shaped { Self::Low } else { Self::Medium }

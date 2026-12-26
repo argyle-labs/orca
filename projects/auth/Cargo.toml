@@ -21,13 +21,16 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
+pki = { workspace = true }
+scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 identities = { workspace = true }
 secrets = { workspace = true }
 anyhow = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 clap = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
@@ -38,13 +41,14 @@ rpassword = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "io-util"] }
 model = { workspace = true }
+tool-registry = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

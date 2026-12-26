@@ -1,31 +1,15 @@
-//! Dismissable (stateful) notifications store.
-//!
-//! The second notification plane. The first — `notifications::emit(Event)` —
-//! is EPHEMERAL: it fans an event out to backends and keeps no state. This is
-//! the STATEFUL plane: notifications that persist with a lifecycle
-//! (`active` → `dismissed`/`suppressed`), are ingested from many sources
-//! (external systems + orca's own diagnostics), are classified by *audience*
-//! (user vs system), and can be dismissed locally (and later at their source).
-//!
-//! `key` is a stable dedup id (e.g. `unraid:<host>:<src_id>`,
-//! `diag:<provider>:<finding_id>`). Re-[`raise`]ing the same key is an
-//! idempotent upsert that reactivates the row and refreshes its fields;
-//! raising a `suppressed` key is a **no-op** — that is what "ignore
-//! permanently" means. Schema lives in
-//! `migrations/20260714000000__dismissable_notifications.up.sql`.
-//!
-//! This crate deliberately does not depend on the `notifications` crate, so
-//! [`Severity`] here is local; the diagnostics→notification bridge (a later
-//! change) maps between `diagnostics::Severity`, `notifications::Severity`,
-//! and this one. All timestamps are unix milliseconds.
-
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-/// Severity ladder. Ordered so `>= Error` is meaningful for audience routing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
+#[schemars(
+    rename = "NotificationSeverity",
+    description = "Severity ladder. Ordered so `>= Error` is meaningful for audience routing."
+)]
 pub enum Severity {
     Info,
     Warn,
@@ -55,13 +39,10 @@ impl Severity {
     }
 }
 
-/// Who a notification is for. Derived on raise; see [`derive_audience`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Audience {
-    /// Surfaced to the user (pushed once through the ephemeral dispatcher too).
     User,
-    /// Recorded and queryable by orca, but not pushed to the user.
     System,
 }
 
@@ -83,15 +64,15 @@ impl Audience {
     }
 }
 
-/// Lifecycle state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
+#[schemars(rename = "NotificationState", description = "Lifecycle state.")]
 pub enum State {
-    /// Live and (if user-audience) shown to the user.
+    #[schemars(description = "Live and (if user-audience) shown to the user.")]
     Active,
-    /// User dismissed it. A later re-raise reactivates it.
+    #[schemars(description = "User dismissed it. A later re-raise reactivates it.")]
     Dismissed,
-    /// "Ignore permanently" — a later re-raise is a no-op.
+    #[schemars(description = "\"Ignore permanently\" — a later re-raise is a no-op.")]
     Suppressed,
 }
 
@@ -115,25 +96,17 @@ impl State {
     }
 }
 
-/// Optional remediation attached to a notification. An external URL and/or an
-/// in-orca deep link (a diagnostics repair, or a unit action). All fields
-/// optional; an all-`None` `Fix` is treated as "no fix".
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fix {
-    /// External page that documents or performs the fix.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub url: Option<String>,
-    /// Diagnostics provider that owns the repair (pairs with `repair_id`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub provider: Option<String>,
-    /// `RepairSpec` id to invoke via `diagnostics.repair`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub repair_id: Option<String>,
-    /// Canonical unit id the fix acts on (pairs with `action`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub unit: Option<String>,
-    /// Action verb to run against `unit`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub action: Option<String>,
 }
@@ -148,7 +121,6 @@ impl Fix {
     }
 }
 
-/// A persisted dismissable notification row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
     pub key: String,
@@ -166,8 +138,6 @@ pub struct Notification {
     pub updated_at: i64,
 }
 
-/// Everything a caller supplies to [`raise`]. `audience` is derived, `state`
-/// and timestamps are managed by the store, so they are absent here.
 #[derive(Debug, Clone)]
 pub struct RaiseInput {
     pub key: String,
@@ -190,23 +160,12 @@ pub fn derive_audience(severity: Severity, actionable: bool) -> Audience {
     }
 }
 
-/// Filter for [`list`]. `None` fields match everything.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ListFilter {
     pub state: Option<State>,
     pub audience: Option<Audience>,
 }
 
-/// Raise (create or reactivate) a notification.
-///
-/// * A `suppressed` row with this key is left untouched — raising it is a no-op
-///   and the existing (suppressed) row is returned.
-/// * An existing `active`/`dismissed` row is upserted: its fields are refreshed
-///   and its state is set back to `active` (a recurring condition re-surfaces),
-///   preserving `created_at`.
-/// * Otherwise a fresh `active` row is inserted.
-///
-/// `audience` is always (re)derived from `severity`+`actionable`.
 pub(super) fn raise(conn: &Connection, input: &RaiseInput, now_ms: i64) -> Result<Notification> {
     if let Some(existing) = get(conn, &input.key)?
         && existing.state == State::Suppressed
@@ -255,8 +214,6 @@ pub(super) fn raise(conn: &Connection, input: &RaiseInput, now_ms: i64) -> Resul
     get(conn, &input.key)?.ok_or_else(|| anyhow::anyhow!("notification vanished after raise"))
 }
 
-/// Transition a notification to a terminal-ish state. Returns the updated row,
-/// or `None` if no row with `key` exists. Idempotent.
 fn set_state(
     conn: &Connection,
     key: &str,
@@ -270,13 +227,10 @@ fn set_state(
     get(conn, key)
 }
 
-/// Dismiss a notification (user acknowledged it). A later re-raise reactivates.
 pub(super) fn dismiss(conn: &Connection, key: &str, now_ms: i64) -> Result<Option<Notification>> {
     set_state(conn, key, State::Dismissed, now_ms)
 }
 
-/// Suppress a notification permanently ("ignore permanently"). A later
-/// re-raise is a no-op until this row is deleted.
 pub(super) fn suppress(conn: &Connection, key: &str, now_ms: i64) -> Result<Option<Notification>> {
     set_state(conn, key, State::Suppressed, now_ms)
 }
@@ -329,9 +283,6 @@ pub(super) fn list(conn: &Connection, filter: ListFilter) -> Result<Vec<Notifica
     rows.into_iter().collect()
 }
 
-/// rusqlite row → `Result<Notification>` (the outer `Result` is for the JSON /
-/// enum parses that can fail on a corrupt row; the inner `rusqlite::Result`
-/// is for column access).
 fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Notification>> {
     let severity_s: String = r.get(3)?;
     let audience_s: String = r.get(8)?;
@@ -387,9 +338,7 @@ mod tests {
     fn audience_policy_user_on_error_or_actionable() {
         assert_eq!(derive_audience(Severity::Info, false), Audience::System);
         assert_eq!(derive_audience(Severity::Warn, false), Audience::System);
-        // Non-actionable warning stays system-side (the unraid driver case).
         assert_eq!(derive_audience(Severity::Warn, false), Audience::System);
-        // Actionable warning is promoted to the user.
         assert_eq!(derive_audience(Severity::Warn, true), Audience::User);
         assert_eq!(derive_audience(Severity::Error, false), Audience::User);
         assert_eq!(derive_audience(Severity::Critical, false), Audience::User);

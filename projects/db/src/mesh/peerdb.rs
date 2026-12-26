@@ -1,7 +1,6 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// SHA-256 of a raw pairing code, hex-encoded (lowercase, 64 chars).
 #[must_use]
 pub fn hash_code(raw: &str) -> String {
     utils::hash::sha256_hex(raw.as_bytes())
@@ -9,13 +8,10 @@ pub fn hash_code(raw: &str) -> String {
 
 use utils::time::now_secs_since_epoch as now_secs;
 
-// ── mesh_discovery ────────────────────────────────────────────────────────────
-
-/// One row per orca seen on the wire (mDNS or manual probe), keyed by
-/// bootstrap pubkey fingerprint so IP/hostname churn doesn't fragment it.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DiscoveryRow {
     pub pubkey_fp: String,
+    pub candidate_id: String,
     pub peer_id: Option<String>,
     pub hostname: String,
     pub addr: String,
@@ -48,17 +44,10 @@ pub fn upsert_discovery(conn: &Connection, peer: DiscoveredPeer<'_>) -> Result<(
         can_invite,
     } = peer;
     let now = now_secs();
-    // Evict stale rows for the same hostname carrying a different fp. A peer
-    // that regenerates its bootstrap key (daemon reinstall, key rotation,
-    // factory reset) advertises a new fp; the old row would otherwise live on
-    // forever and the scheduler would keep dialing it and hitting
-    // `pinned bootstrap pubkey mismatch`.
     conn.execute(
         "DELETE FROM mesh_discovery WHERE hostname = ? AND pubkey_fp <> ?",
         params![hostname, pubkey_fp],
     )?;
-    // Also drop any stale outbound offers pinned to the evicted fp so the
-    // scheduler stops retrying them.
     conn.execute(
         "DELETE FROM mesh_pending_offers
          WHERE direction = 'out' AND peer_hostname = ? AND peer_pubkey_fp <> ?",
@@ -66,8 +55,8 @@ pub fn upsert_discovery(conn: &Connection, peer: DiscoveredPeer<'_>) -> Result<(
     )?;
     conn.execute(
         "INSERT INTO mesh_discovery
-             (pubkey_fp, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(pubkey_fp) DO UPDATE SET
              peer_id      = COALESCE(excluded.peer_id, mesh_discovery.peer_id),
              hostname     = excluded.hostname,
@@ -78,6 +67,7 @@ pub fn upsert_discovery(conn: &Connection, peer: DiscoveredPeer<'_>) -> Result<(
              last_seen_at = excluded.last_seen_at",
         params![
             pubkey_fp,
+            utils::id::new(),
             peer_id,
             hostname,
             addr,
@@ -101,7 +91,7 @@ pub fn evict_stale_self(conn: &Connection, hostname: &str, pubkey_fp: &str) -> R
 
 pub fn list_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
     let mut stmt = conn.prepare(
-        "SELECT pubkey_fp, peer_id, hostname, addr, port, state, can_invite,
+        "SELECT pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite,
                 first_seen_at, last_seen_at
          FROM mesh_discovery
          ORDER BY last_seen_at DESC",
@@ -109,18 +99,120 @@ pub fn list_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
     let rows = stmt.query_map([], |r| {
         Ok(DiscoveryRow {
             pubkey_fp: r.get(0)?,
-            peer_id: r.get(1)?,
-            hostname: r.get(2)?,
-            addr: r.get(3)?,
-            port: u16::try_from(r.get::<_, i64>(4)?).unwrap_or_default(),
-            state: r.get(5)?,
-            can_invite: r.get::<_, i64>(6)? != 0,
-            first_seen_at: r.get(7)?,
-            last_seen_at: r.get(8)?,
+            candidate_id: r.get(1)?,
+            peer_id: r.get(2)?,
+            hostname: r.get(3)?,
+            addr: r.get(4)?,
+            port: u16::try_from(r.get::<_, i64>(5)?).unwrap_or_default(),
+            state: r.get(6)?,
+            can_invite: r.get::<_, i64>(7)? != 0,
+            first_seen_at: r.get(8)?,
+            last_seen_at: r.get(9)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyIdRow {
+    pub table: &'static str,
+    pub id: String,
+    pub hostname: String,
+    pub departed_at: Option<i64>,
+    pub last_seen_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegacyIdScan {
+    Pending,
+    Ready(Vec<LegacyIdRow>),
+    Unreadable,
+}
+
+struct LegacyIdScanCache {
+    answers_for: Option<std::path::PathBuf>,
+    scan: LegacyIdScan,
+}
+
+fn same_database(conn: &Connection) -> Option<std::path::PathBuf> {
+    let scanned = std::fs::canonicalize(conn.path()?).ok()?;
+    crate::default_db_path()
+        .ok()
+        .filter(|default| std::fs::canonicalize(default).is_ok_and(|d| d == scanned))
+}
+
+static LEGACY_ID_SCAN: std::sync::LazyLock<std::sync::RwLock<Option<LegacyIdScanCache>>> =
+    std::sync::LazyLock::new(std::sync::RwLock::default);
+
+pub fn rescan_legacy_ids(conn: &Connection) {
+    let scan = match list_legacy_id_rows(conn) {
+        Ok(rows) => LegacyIdScan::Ready(rows),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "mesh: scanning for non-UUIDv7 ids failed");
+            LegacyIdScan::Unreadable
+        }
+    };
+    *LEGACY_ID_SCAN
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(LegacyIdScanCache {
+        answers_for: same_database(conn),
+        scan,
+    });
+}
+
+#[must_use]
+pub fn cached_legacy_id_scan() -> LegacyIdScan {
+    let db = crate::default_db_path().ok();
+    if db.is_none() {
+        return LegacyIdScan::Pending;
+    }
+    LEGACY_ID_SCAN
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|cache| cache.answers_for == db)
+        .map_or(LegacyIdScan::Pending, |cache| cache.scan.clone())
+}
+
+pub fn list_legacy_id_rows(conn: &Connection) -> Result<Vec<LegacyIdRow>> {
+    let mut legacy = legacy_id_rows_in(
+        conn,
+        "mesh_peers",
+        "SELECT peer_id, peer_hostname, departed_at, last_seen_at FROM mesh_peers ORDER BY peer_id",
+    )?;
+    legacy.extend(legacy_id_rows_in(
+        conn,
+        "mesh_discovery",
+        "SELECT peer_id, hostname, NULL, last_seen_at FROM mesh_discovery
+         WHERE peer_id IS NOT NULL ORDER BY peer_id",
+    )?);
+    Ok(legacy)
+}
+
+fn legacy_id_rows_in(
+    conn: &Connection,
+    table: &'static str,
+    sql: &str,
+) -> Result<Vec<LegacyIdRow>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| {
+        Ok(LegacyIdRow {
+            table,
+            id: r.get(0)?,
+            hostname: r.get(1)?,
+            departed_at: r.get(2)?,
+            last_seen_at: r.get(3)?,
+        })
+    })?;
+    let mut legacy = Vec::new();
+    for row in rows {
+        let row = row?;
+        if utils::id::is_valid(&row.id) && !utils::id::is_uuidv7(&row.id) {
+            legacy.push(row);
+        }
+    }
+    Ok(legacy)
 }
 
 pub fn list_unclaimed_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
@@ -130,12 +222,10 @@ pub fn list_unclaimed_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> 
         .collect())
 }
 
-// ── mesh_pending_offers ───────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PendingOffer {
     pub offer_id: String,
-    pub direction: String, // "in" | "out"
+    pub direction: String,
     pub peer_pubkey_fp: String,
     pub peer_hostname: String,
     pub peer_addr: String,
@@ -146,18 +236,10 @@ pub struct PendingOffer {
     pub mesh_id: Option<String>,
     pub expires_at: i64,
     pub created_at: i64,
-    /// Plaintext pairing code — embedded on inbound offers only after the
-    /// joiner's admin-issued join token is consumed.
     pub code_plain: Option<String>,
-    /// The inviter's self-advertised reachable addresses (LAN v4/v6,
-    /// tailscale). The joiner tries each, pinned to `peer_pubkey_fp`, for
-    /// join-confirm — robust to the TLS source IP being a tunnel address.
-    /// Empty for offers from pre-candidate-addr inviters (falls back to
-    /// `peer_addr`).
     pub candidate_addrs: Vec<String>,
 }
 
-/// Serialize/parse the CSV storage form of `candidate_addrs`.
 fn join_addrs(addrs: &[String]) -> String {
     addrs.join(",")
 }
@@ -322,8 +404,6 @@ pub fn find_pending_offer_by_code(conn: &Connection, code: &str) -> Result<Optio
     Ok(row)
 }
 
-/// Outbound side (inviter): verify code+pubkey match a pending outbound offer
-/// and return the offer. Used by mesh/join-confirm before signing CSRs.
 pub fn find_outbound_offer_by_code_and_fp(
     conn: &Connection,
     code: &str,
@@ -372,8 +452,6 @@ pub fn delete_outbound_offers_by_fp(conn: &Connection, peer_pubkey_fp: &str) -> 
     Ok(u32::try_from(n)?)
 }
 
-/// True if we already have an open outbound offer to this peer fp. Used by
-/// the auto-offer scheduler to avoid spamming a target.
 pub fn has_open_outbound_offer(conn: &Connection, peer_pubkey_fp: &str) -> Result<bool> {
     let now = now_secs();
     let count: i64 = conn.query_row(
@@ -408,8 +486,6 @@ pub fn consume_join_token(conn: &Connection, raw: &str) -> Result<bool> {
     Ok(n == 1)
 }
 
-// ── mesh_peers ────────────────────────────────────────────────────────────────
-
 pub(crate) const PRIMARY_ROUTE: &str = "\
     SELECT peer_id, value FROM (\
         SELECT peer_id, value, ROW_NUMBER() OVER (\
@@ -425,9 +501,6 @@ pub(crate) const PRIMARY_ROUTE: &str = "\
 pub struct PeerRow {
     pub peer_id: String,
     pub peer_hostname: String,
-    /// Primary reachability address, DERIVED from the peer's `mesh_peer_addresses`
-    /// routes (see [`PRIMARY_ROUTE`]) — no longer a stored `mesh_peers` column.
-    /// Empty when the peer has no routes yet.
     pub peer_addr: String,
     pub peer_port: u16,
     pub pubkey_fp: Option<String>,
@@ -496,9 +569,6 @@ pub fn upsert_peer(
     Ok(())
 }
 
-/// Classify a bare address into a `mesh_peer_addresses` route `kind`: `lan_v6`
-/// when it carries a colon (an IPv6 literal), else `lan_v4`. An FQDN falls into
-/// `lan_v4` — still dialable; ping refines the peer's channels afterward.
 pub(crate) fn addr_route_kind(addr: &str) -> &'static str {
     if addr.contains(':') {
         "lan_v6"
@@ -520,14 +590,6 @@ pub fn cleanup_unknown_stub_at(conn: &Connection, peer_addr: &str) -> Result<()>
     Ok(())
 }
 
-/// Fold a set of stale sibling `mesh_peers` rows into `canonical_id`, carrying
-/// forward everything that must not be lost, then hard-delete the siblings
-/// (their `mesh_peer_addresses` cascade). Every address record is copied over —
-/// no reference or controller path is dropped. `pubkey_fp` is deliberately NOT taken from a
-/// sibling: a stale row may pin an old bootstrap key, and the authoritative fp
-/// is refreshed against `canonical_id` by roster-sync / the live handshake.
-///
-/// Caller guarantees the canonical row already exists. No-op on an empty set.
 fn merge_peer_rows(conn: &Connection, canonical_id: &str, stale_ids: &[String]) -> Result<()> {
     if stale_ids.is_empty() {
         return Ok(());
@@ -556,12 +618,6 @@ fn merge_peer_rows(conn: &Connection, canonical_id: &str, stale_ids: &[String]) 
 }
 
 pub fn converge_peer_identity(conn: &Connection, peer_id: &str, peer_addr: &str) -> Result<u32> {
-    // The pinned key of the row we just wrote. Address-based folding is ONLY
-    // safe when a sibling shares this key — two DISTINCT hosts can transiently
-    // present the same dial address (stale IPv6 / DHCP reuse / NAT), and folding
-    // them by address alone fuses them into one Frankenstein identity (one
-    // host's uuid carrying another's hostname/addresses/key). Locality is a
-    // flag, never an identity: same address ≠ same host, but same key does.
     struct R {
         id: String,
         last_seen: i64,
@@ -576,9 +632,6 @@ pub fn converge_peer_identity(conn: &Connection, peer_id: &str, peer_addr: &str)
         .flatten();
     let mut cands: Vec<R> = Vec::new();
     {
-        // `has_addr` = the peer carries `peer_addr` as one of its
-        // `mesh_peer_addresses` routes (peer_addr is no longer a `mesh_peers`
-        // column). Bound as ?1; an empty `peer_addr` matches nothing.
         let mut stmt = conn.prepare(
             "SELECT p.peer_id,
                     EXISTS(SELECT 1 FROM mesh_peer_addresses a
@@ -597,12 +650,6 @@ pub fn converge_peer_identity(conn: &Connection, peer_id: &str, peer_addr: &str)
         })?;
         for row in rows {
             let (id, has_addr, fp, last_seen) = row?;
-            // Fold a sibling ONLY when it shares this address AND the identical
-            // pinned key (both present and equal) — that is the same host under
-            // a duplicate row. A different or missing key at the same address is
-            // a different host (stale IPv6 / DHCP reuse / NAT); never fold it.
-            // The self row matches here (its own address + key), so it is always
-            // a candidate and becomes canonical when it wins the sort.
             let same_addr_same_key = !peer_addr.is_empty()
                 && has_addr
                 && matches!(
@@ -636,9 +683,6 @@ pub fn dedup_same_identity_rows(conn: &Connection) -> Result<u32> {
     let mut groups: std::collections::BTreeMap<(String, String), Vec<R>> =
         std::collections::BTreeMap::default();
     {
-        // Group by (primary route, pinned key). The primary address is derived
-        // from `mesh_peer_addresses` (see PRIMARY_ROUTE) — peers with no route
-        // are excluded (INNER-equivalent via the `pa.value != ''` filter).
         let mut stmt = conn.prepare(&format!(
             "SELECT p.peer_id, pa.value, p.pubkey_fp, p.last_seen_at
              FROM mesh_peers p
@@ -688,9 +732,6 @@ pub fn pinned_pubkey_fp(conn: &Connection, peer_id: &str) -> Result<Option<Strin
     Ok(fp)
 }
 
-/// True if a `mesh_peers` row with this `peer_id` exists. Used by the
-/// roster-sync loop to avoid double-counting newly-learned peers when an
-/// upsert would otherwise be a silent no-op vs an actual insert.
 pub fn peer_exists(conn: &Connection, peer_id: &str) -> Result<bool> {
     let exists: bool = conn
         .query_row(
@@ -714,8 +755,6 @@ pub fn peer_pubkey_fp_raw(conn: &Connection, peer_id: &str) -> Result<Option<Opt
     Ok(row)
 }
 
-/// Record that `peer_id` has presented a server cert bound to its id. Local
-/// to this host: each dialler pins what it has itself seen.
 pub fn pin_peer_identity(conn: &Connection, peer_id: &str) -> Result<()> {
     conn.execute(
         "UPDATE mesh_peers SET identity_pinned_at = ? WHERE peer_id = ? AND identity_pinned_at IS NULL",
@@ -724,9 +763,6 @@ pub fn pin_peer_identity(conn: &Connection, peer_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Drop the pin so `peer_id` is accepted without an identity name again, e.g.
-/// after it was renewed by a signer that predates identity names. `true` when
-/// a pin was cleared.
 pub fn unpin_peer_identity(conn: &Connection, peer_id: &str) -> Result<bool> {
     let n = conn.execute(
         "UPDATE mesh_peers SET identity_pinned_at = NULL WHERE peer_id = ? AND identity_pinned_at IS NOT NULL",
@@ -812,21 +848,16 @@ pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
         )?;
     write_forget_tombstone(&tx, peer_id)?;
     tx.commit()?;
+    rescan_legacy_ids(conn);
     if peer_rows > 0 {
         crate::mesh::roster_written();
     }
     Ok(u32::try_from(removed).unwrap_or(u32::MAX))
 }
 
-/// Replicated entity/key-column under which a forgotten `peer_id` is tombstoned
-/// in the command-log (see [`crate::replication_ops`]). The entity is the real
-/// `mesh_peers` table so a merged tombstone's `apply_pending_deletes` also
-/// physically evicts a resurrected row on any peer.
 pub(crate) const PEER_TOMBSTONE_ENTITY: &str = "mesh_peers";
 pub(crate) const PEER_TOMBSTONE_KEY_COL: &str = "peer_id";
 
-/// Write the durable forget-tombstone for `peer_id`. Idempotent: LWW keyed by
-/// `(entity, key_val)` in [`crate::replication_ops::note_delete`].
 pub fn write_forget_tombstone(conn: &Connection, peer_id: &str) -> Result<()> {
     crate::replication_ops::note_delete(
         conn,
@@ -861,14 +892,6 @@ pub const MESH_NONCE_SENDER_CAP: i64 = 10_000;
 pub const MESH_EXEC_NONCE_METHOD: &str = "mesh/exec";
 pub const MESH_PROMOTE_NONCE_METHOD: &str = "mesh/promote";
 
-/// Record a single-use mesh nonce for `method` from `sender` until
-/// `expires_at`. Returns false for a replay.
-///
-/// Bounded: nonces past `expires_at + MESH_NONCE_PRUNE_MARGIN_SECS` are pruned,
-/// a nonce valid beyond [`MESH_NONCE_HORIZON_SECS`] is refused, and running
-/// counters cap the store at [`MESH_NONCE_CAP`] overall,
-/// [`MESH_NONCE_SENDER_CAP`] per sender and [`MESH_NONCE_EXEC_CAP`] for
-/// `mesh/exec`, leaving headroom for credential methods.
 #[derive(Debug, Clone, Copy)]
 pub struct MeshNonce<'a> {
     pub method: &'a str,
@@ -975,8 +998,6 @@ fn record_nonce_in(conn: &Connection, record: MeshNonce<'_>, now: i64) -> Result
     Ok(inserted)
 }
 
-/// True when `nonce` is a promotion grant this member consumed from `issuer`
-/// and it has not been pruned.
 pub fn consumed_promotion_from(conn: &Connection, issuer: &str, nonce: &str) -> Result<bool> {
     Ok(conn
         .query_row(
@@ -1017,11 +1038,10 @@ pub fn wipe_mesh_membership(conn: &Connection) -> Result<()> {
     tx.execute("DELETE FROM mesh_discovery", [])?;
     tx.execute("DELETE FROM mesh_self", [])?;
     tx.commit()?;
+    rescan_legacy_ids(conn);
     crate::mesh::roster_written();
     Ok(())
 }
-
-// ── mesh_self ─────────────────────────────────────────────────────────────────
 
 pub fn set_secure(conn: &Connection, secure: bool) -> Result<()> {
     let now = now_secs();
@@ -1085,7 +1105,7 @@ pub fn consume_promotion_grant(
         },
         now,
     )? {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             "mesh.promote",
             "already used",
         ))
@@ -1154,10 +1174,6 @@ mod tests {
         (dir, conn)
     }
 
-    // Canonical uuidv7 test identities (all ids MUST be uuidv7 — the legacy
-    // `peer.`/`unclaimed.` prefix forms are retired). Distinct hosts get
-    // distinct ids; a "duplicate row for the same host" is modeled as a second
-    // uuidv7 sharing the same address + pinned key.
     const NODE_1: &str = "019e7105-0000-7000-8000-0000000f0001";
     const NODE_1_DUP: &str = "019e7105-0000-7000-8000-0000000f0002";
     const NAS_1: &str = "019e7105-0000-7000-8000-0000000a0001";
@@ -1167,11 +1183,6 @@ mod tests {
     const HOSTY: &str = "019e7105-0000-7000-8000-000000000012";
     const REAL: &str = "019e7105-0000-7000-8000-000000000021";
 
-    /// Insert a legacy `"unknown"` stub row (a non-uuidv7 placeholder from
-    /// rc.≤24) directly, bypassing the uuidv7 guard on `upsert_peer` — these
-    /// rows can only pre-exist, never be freshly minted, and this exercises the
-    /// cleanup path that retires them. Seeds a matching route so the
-    /// address-based cleanup can find it.
     fn insert_legacy_unknown_stub(c: &Connection, addr: &str) {
         c.execute(
             "INSERT INTO mesh_peers (peer_id, peer_hostname, peer_port, ca_cert_pem,
@@ -1290,8 +1301,6 @@ mod tests {
     fn forget_writes_durable_replicated_tombstone() {
         let (_d, c) = test_conn();
         forget_peer(&c, NAS_1).unwrap();
-        // A `delete` op for (mesh_peers, peer_id) now exists in the command-log so
-        // the eviction replicates and cannot be resurrected.
         let op: String = c
             .query_row(
                 "SELECT op FROM replication_ops WHERE entity = 'mesh_peers' AND key_val = ?1",
@@ -1300,9 +1309,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(op, "delete");
-        // The ingest gate reports the peer as forgotten.
         assert!(is_peer_forgotten(&c, NAS_1).unwrap());
-        // An unrelated peer is unaffected.
         assert!(!is_peer_forgotten(&c, NODE_1).unwrap());
     }
 
@@ -1310,7 +1317,6 @@ mod tests {
     fn forget_tombstone_expires_after_ttl() {
         let (_d, c) = test_conn();
         write_forget_tombstone(&c, NAS_1).unwrap();
-        // Within the TTL window the peer is suppressed.
         let now = utils::time::now_millis_since_epoch();
         assert!(
             crate::replication_ops::is_deleted(
@@ -1322,8 +1328,6 @@ mod tests {
             )
             .unwrap()
         );
-        // Once `now` moves past stamp + TTL, suppression lifts so a peer that
-        // legitimately re-pairs (with a new identity) is not blocked forever.
         let future = now + crate::replication_ops::DEFAULT_TTL_MS + 1;
         assert!(
             !crate::replication_ops::is_deleted(
@@ -1340,12 +1344,8 @@ mod tests {
     #[test]
     fn clear_forget_tombstone_supersedes_delete() {
         let (_d, c) = test_conn();
-        // A prior forget leaves a replicated delete-tombstone.
         write_forget_tombstone(&c, NAS_1).unwrap();
         assert!(is_peer_forgotten(&c, NAS_1).unwrap());
-        // Re-admission on either side (inviter join-confirm / joiner accept)
-        // supersedes it with an LWW upsert, so the resurrection guard no longer
-        // reaps the peer and the clear propagates to peers still holding it.
         clear_forget_tombstone(&c, NAS_1).unwrap();
         assert!(!is_peer_forgotten(&c, NAS_1).unwrap());
         let op: String = c
@@ -1356,7 +1356,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(op, "upsert");
-        // No-op when no tombstone is present.
         clear_forget_tombstone(&c, NODE_1).unwrap();
         assert!(!is_peer_forgotten(&c, NODE_1).unwrap());
     }
@@ -1377,6 +1376,7 @@ mod tests {
             },
         )
         .unwrap();
+        let first_candidate_id = list_discovery(&c).unwrap()[0].candidate_id.clone();
         upsert_discovery(
             &c,
             DiscoveredPeer {
@@ -1392,9 +1392,73 @@ mod tests {
         .unwrap();
         let rows = list_discovery(&c).unwrap();
         assert_eq!(rows.len(), 1);
+        assert!(utils::id::is_uuidv7(&rows[0].candidate_id));
+        assert_eq!(rows[0].candidate_id, first_candidate_id);
         assert_eq!(rows[0].addr, "192.0.2.6");
         assert_eq!(rows[0].state, "mesh:abc");
         assert!(rows[0].can_invite);
+    }
+
+    #[test]
+    fn legacy_id_rows_list_every_non_v7_uuid_in_peers_and_discovery() {
+        let (_d, c) = test_conn();
+        let v4 = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+        let v5 = "fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac";
+        let v7 = utils::id::new();
+        let upper = v7.to_ascii_uppercase();
+        let braced = format!("{{{v4}}}");
+        c.execute(
+            "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at, departed_at)
+             VALUES (?1, 'old', '', 0, 40, 50), (?2, 'new', '', 0, 0, NULL),
+                    ('not-a-uuid', 'named', '', 0, 0, NULL), (?3, 'shouty', '', 0, 7, NULL),
+                    (?4, 'braced', '', 0, 8, NULL)",
+            params![v4, v7, upper, braced],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO mesh_discovery
+                 (pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+             VALUES ('fp-old', ?1, ?2, 'old-disc', '192.0.2.9', 1, 'unclaimed', 0, 0, 9)",
+            params![utils::id::new(), v5],
+        )
+        .unwrap();
+        let row = |table, id: &str, hostname: &str, departed_at, last_seen_at| LegacyIdRow {
+            table,
+            id: id.to_owned(),
+            hostname: hostname.to_owned(),
+            departed_at,
+            last_seen_at,
+        };
+        let mut expected = vec![
+            row("mesh_peers", &upper, "shouty", None, 7),
+            row("mesh_peers", &braced, "braced", None, 8),
+            row("mesh_peers", v4, "old", Some(50), 40),
+        ];
+        expected.sort_by(|a, b| a.id.cmp(&b.id));
+        expected.push(row("mesh_discovery", v5, "old-disc", None, 9));
+        assert_eq!(list_legacy_id_rows(&c).unwrap(), expected);
+        let db = c.path().map(std::path::PathBuf::from).unwrap();
+        crate::with_thread_db_path(&db, || {
+            assert_eq!(cached_legacy_id_scan(), LegacyIdScan::Pending);
+            rescan_legacy_ids(&c);
+            assert_eq!(cached_legacy_id_scan(), LegacyIdScan::Ready(expected));
+            for id in [v4, v5, upper.as_str(), braced.as_str()] {
+                assert_eq!(forget_peer(&c, id).unwrap(), 1, "{id}");
+            }
+            assert!(list_legacy_id_rows(&c).unwrap().is_empty());
+            assert_eq!(
+                cached_legacy_id_scan(),
+                LegacyIdScan::Ready(Vec::new()),
+                "a forget refreshes the cached scan"
+            );
+            let other = Connection::open_in_memory().unwrap();
+            rescan_legacy_ids(&other);
+            assert_eq!(
+                cached_legacy_id_scan(),
+                LegacyIdScan::Pending,
+                "a scan of another database never answers for this one"
+            );
+        });
     }
 
     fn active_ids(c: &Connection) -> std::collections::HashSet<String> {
@@ -1446,7 +1510,6 @@ mod tests {
             "both distinct identities survive"
         );
 
-        // Same address AND same key = genuinely the same host → DOES fold.
         let dup = "019e7105-aaaa-7bbb-8ccc-000000000001";
         upsert_peer(
             &c,
@@ -1494,7 +1557,6 @@ mod tests {
         )
         .unwrap();
         bump_last_seen(&c, NODE_1_DUP);
-        // handshake path.
         upsert_peer(
             &c,
             PeerEndpoint {
@@ -1605,7 +1667,6 @@ mod tests {
             "ca",
         )
         .unwrap();
-        // Different key AND different addr = different hosts: no merge.
         assert_eq!(converge_peer_identity(&c, HOSTX, "10.0.0.1").unwrap(), 0);
         assert_eq!(active_ids(&c).len(), 2);
     }
@@ -1636,7 +1697,6 @@ mod tests {
         let found = find_pending_offer_by_code(&c, code).unwrap().unwrap();
         assert_eq!(found.offer_id, "off1");
         assert_eq!(found.peer_hostname, "host-i");
-        // candidate_addrs round-trips through the CSV storage form.
         assert_eq!(found.candidate_addrs, vec!["10.0.0.1", "100.64.0.1"]);
         assert!(find_pending_offer_by_code(&c, "BAD").unwrap().is_none());
     }
@@ -1747,8 +1807,6 @@ mod tests {
     fn cleanup_unknown_stub_at_different_addr_is_noop() {
         let (_d, c) = test_conn();
         insert_legacy_unknown_stub(&c, "10.0.0.1");
-        // Caller passes the addr of a NEW peer we just paired with — if that
-        // addr doesn't match the stub, the stub stays (other host's leftover).
         cleanup_unknown_stub_at(&c, "10.0.0.2").unwrap();
         let peers = list_peers(&c).unwrap();
         assert_eq!(peers.len(), 1);
@@ -2131,11 +2189,8 @@ mod tests {
         assert!(!crate::mesh::get_secure(&c).unwrap());
     }
 
-    // ── hash_code / addr_route_kind / csv helpers ────────────────────────────
-
     #[test]
     fn hash_code_is_stable_sha256_hex() {
-        // Deterministic, lowercase, 64 hex chars; distinct inputs differ.
         let h = hash_code("4F2X9K");
         assert_eq!(h.len(), 64);
         assert!(
@@ -2171,8 +2226,6 @@ mod tests {
         assert_eq!(split_addrs(&join_addrs(&addrs)), addrs);
         assert_eq!(join_addrs(&[]), "");
     }
-
-    // ── serde shapes (assert on serialized strings, never Value) ──────────────
 
     #[test]
     fn discovery_row_serialize_shape() {
@@ -2254,12 +2307,9 @@ mod tests {
         assert!(!peer_json.contains("secure"), "{peer_json}");
     }
 
-    // ── discovery: evict_stale_self / list_unclaimed_discovery ────────────────
-
     #[test]
     fn evict_stale_self_drops_other_fp_same_hostname() {
         let (_d, c) = test_conn();
-        // A stale self identity (old key) plus an unrelated host's row.
         upsert_discovery(
             &c,
             DiscoveredPeer {
@@ -2286,7 +2336,6 @@ mod tests {
             },
         )
         .unwrap();
-        // Our current identity is "new-fp": evict any "me" row not matching it.
         evict_stale_self(&c, "me", "new-fp").unwrap();
         let ids: Vec<String> = list_discovery(&c)
             .unwrap()
@@ -2295,7 +2344,6 @@ mod tests {
             .collect();
         assert!(!ids.iter().any(|f| f == "old-fp"), "stale self row evicted");
         assert!(ids.iter().any(|f| f == "keep-fp"), "other host untouched");
-        // A row that DOES match the current fp survives.
         upsert_discovery(
             &c,
             DiscoveredPeer {
@@ -2353,8 +2401,6 @@ mod tests {
         assert_eq!(unclaimed[0].pubkey_fp, "fp-u");
     }
 
-    // ── pending offers: outbound / any-expiry / delete / has-open ─────────────
-
     #[test]
     fn find_any_expiry_returns_expired_offer() {
         let (_d, c) = test_conn();
@@ -2377,14 +2423,11 @@ mod tests {
             },
         )
         .unwrap();
-        // Non-expiry variant hides it; any-expiry surfaces it (wrong-code vs
-        // expired distinction the CLI relies on).
         assert!(find_pending_offer_by_code(&c, "EXP").unwrap().is_none());
         let found = find_pending_offer_by_code_any_expiry(&c, "EXP")
             .unwrap()
             .unwrap();
         assert_eq!(found.offer_id, "off-e");
-        // A code that matches nothing is None even any-expiry.
         assert!(
             find_pending_offer_by_code_any_expiry(&c, "NOPE")
                 .unwrap()
@@ -2414,7 +2457,6 @@ mod tests {
             },
         )
         .unwrap();
-        // Correct code + fp matches.
         assert_eq!(
             find_outbound_offer_by_code_and_fp(&c, "OUT", "fp-target")
                 .unwrap()
@@ -2422,13 +2464,11 @@ mod tests {
                 .offer_id,
             "off-o"
         );
-        // Wrong fp → no match even with right code.
         assert!(
             find_outbound_offer_by_code_and_fp(&c, "OUT", "fp-other")
                 .unwrap()
                 .is_none()
         );
-        // Inbound-only lookups never see the 'out' row.
         assert!(find_pending_offer_by_code(&c, "OUT").unwrap().is_none());
     }
 
@@ -2479,7 +2519,6 @@ mod tests {
         )
         .unwrap();
         assert!(has_open_outbound_offer(&c, "fp-x").unwrap());
-        // An expired outbound offer does not count as open.
         insert_pending_offer(
             &c,
             NewPendingOffer {
@@ -2527,7 +2566,6 @@ mod tests {
         assert_eq!(list_pending_offers(&c, "in").unwrap().len(), 1);
         delete_pending_offer(&c, "off-d").unwrap();
         assert!(list_pending_offers(&c, "in").unwrap().is_empty());
-        // Deleting a non-existent id is a silent no-op.
         delete_pending_offer(&c, "ghost").unwrap();
     }
 
@@ -2591,9 +2629,7 @@ mod tests {
             },
         )
         .unwrap();
-        // Both offers at the addr (incl. the expired one) are removed.
         assert_eq!(delete_outbound_offers_by_addr(&c, "10.0.0.1").unwrap(), 2);
-        // The other addr is untouched; a second call removes nothing.
         assert_eq!(delete_outbound_offers_by_addr(&c, "10.0.0.1").unwrap(), 0);
         assert_eq!(list_pending_offers(&c, "out").unwrap().len(), 1);
     }
@@ -2676,8 +2712,6 @@ mod tests {
         assert_eq!(list_pending_offers(&c, "out").unwrap()[0].offer_id, "out1");
     }
 
-    // ── upsert_peer uuidv7 guard ──────────────────────────────────────────────
-
     #[test]
     fn upsert_peer_rejects_non_uuidv7() {
         let (_d, c) = test_conn();
@@ -2717,7 +2751,6 @@ mod tests {
             "ca",
         )
         .unwrap();
-        // No route seeded → derived peer_addr is empty.
         assert_eq!(list_peers(&c).unwrap()[0].peer_addr, "");
     }
 
@@ -2736,7 +2769,6 @@ mod tests {
             "ca",
         )
         .unwrap();
-        // A later upsert with None fp must COALESCE-preserve the pinned key.
         upsert_peer(
             &c,
             PeerEndpoint {
@@ -2751,8 +2783,6 @@ mod tests {
         .unwrap();
         assert_eq!(pinned_pubkey_fp(&c, HOSTG).unwrap().as_deref(), Some("fp1"));
     }
-
-    // ── pinned_pubkey_fp / peer_exists / peer_pubkey_fp_raw ───────────────────
 
     #[test]
     fn pinned_pubkey_fp_none_for_unknown_departed_or_unpinned() {
@@ -2875,9 +2905,7 @@ mod tests {
     #[test]
     fn peer_pubkey_fp_raw_three_way_signal() {
         let (_d, c) = test_conn();
-        // No row → None.
         assert!(peer_pubkey_fp_raw(&c, HOSTG).unwrap().is_none());
-        // Row without pinned fp → Some(None).
         upsert_peer(
             &c,
             PeerEndpoint {
@@ -2891,7 +2919,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(peer_pubkey_fp_raw(&c, HOSTG).unwrap(), Some(None));
-        // Row with pinned fp → Some(Some(fp)).
         upsert_peer(
             &c,
             PeerEndpoint {
@@ -2910,8 +2937,6 @@ mod tests {
         );
     }
 
-    // ── unmark_peer_departed ──────────────────────────────────────────────────
-
     #[test]
     fn unmark_peer_departed_only_when_departed() {
         let (_d, c) = test_conn();
@@ -2927,18 +2952,13 @@ mod tests {
             "ca",
         )
         .unwrap();
-        // Not departed → returns false, no change.
         assert!(!unmark_peer_departed(&c, HOSTG).unwrap());
         mark_peer_departed(&c, HOSTG).unwrap();
         assert!(is_peer_departed(&c, HOSTG).unwrap());
-        // Departed → clears flag, returns true.
         assert!(unmark_peer_departed(&c, HOSTG).unwrap());
         assert!(!is_peer_departed(&c, HOSTG).unwrap());
-        // Already cleared → false again.
         assert!(!unmark_peer_departed(&c, HOSTG).unwrap());
     }
-
-    // ── forget_peer full sweep ────────────────────────────────────────────────
 
     #[test]
     fn forget_peer_purges_all_tables_and_counts() {
@@ -2993,20 +3013,15 @@ mod tests {
         assert!(is_peer_forgotten(&c, NAS_1).unwrap());
     }
 
-    // ── mesh_self: ca_previous_expires_at ─────────────────────────────────────
-
     #[test]
     fn ca_previous_expires_at_roundtrip() {
         let (_d, c) = test_conn();
         assert!(get_ca_previous_expires_at(&c).unwrap().is_none());
         set_ca_previous_expires_at(&c, Some(1_234_567)).unwrap();
         assert_eq!(get_ca_previous_expires_at(&c).unwrap(), Some(1_234_567));
-        // Setting None clears it back out.
         set_ca_previous_expires_at(&c, None).unwrap();
         assert!(get_ca_previous_expires_at(&c).unwrap().is_none());
     }
-
-    // ── reconcile edge branches ───────────────────────────────────────────────
 
     #[test]
     fn converge_noop_for_single_row() {
@@ -3029,7 +3044,6 @@ mod tests {
     #[test]
     fn dedup_ignores_peers_without_routes() {
         let (_d, c) = test_conn();
-        // Rows with no seeded route are excluded from the grouping entirely.
         upsert_peer(
             &c,
             PeerEndpoint {
